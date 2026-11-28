@@ -61,6 +61,17 @@ class RawOCIMember(tarfile.TarInfo):
         return super()._proc_member(archive)
 
 
+class HashingReader:
+    def __init__(self, source):
+        self.source = source
+        self.digest = hashlib.sha256()
+
+    def read(self, size):
+        data = self.source.read(size)
+        self.digest.update(data)
+        return data
+
+
 def verify_blob(directory, name, signature, binding, trusted_root):
     try:
         from cryptography import x509
@@ -149,29 +160,45 @@ def extract_entry(archive, entry, target):
 
 
 @contextmanager
-def verified_raw_oci(path, build_metadata):
+def verified_raw_oci(path, build_metadata, expected_digest=None):
     if shutil.disk_usage(path.parent).free < DISK_RESERVE + path.stat().st_size:
         raise ValueError("insufficient disk space to verify the raw OCI layout")
     with tempfile.TemporaryDirectory(prefix="raw-layout.", dir=path.parent) as temp:
         layout = Path(temp)
         (layout / "blobs/sha256").mkdir(parents=True)
         dirs = {"blobs", "blobs/sha256"}
-        with tarfile.open(path, "r|", tarinfo=RawOCIMember, bufsize=CHUNK_SIZE) as archive:
-            for member in tar_entries(archive, limit=MAX_OCI_MEMBERS):
-                if member.isdir() and member.name in dirs and member.size == 0:
-                    dirs.remove(member.name)
-                    continue
-                cap = METADATA_LIMIT if member.name in ("oci-layout", "index.json") else MAX_OCI_TAR_SIZE
-                if (
-                    not member.isreg() or not 0 < member.size <= cap
-                    or (cap != METADATA_LIMIT and not re.fullmatch(r"blobs/sha256/[0-9a-f]{64}", member.name))
-                ):
-                    raise ValueError(f"invalid raw OCI archive entry: {member.name}")
-                with archive.extractfile(member) as source, (layout / member.name).open("xb") as output:
-                    shutil.copyfileobj(source, output, CHUNK_SIZE)
+        digests = {}
+        with path.open("rb") as source:
+            reader = HashingReader(source) if expected_digest else source
+            with tarfile.open(fileobj=reader, mode="r|", tarinfo=RawOCIMember, bufsize=CHUNK_SIZE) as archive:
+                extract_raw_layout(archive, layout, dirs, digests)
+            if expected_digest and f"sha256:{reader.digest.hexdigest()}" != expected_digest:
+                raise ValueError("retained raw OCI differs from its signed digest")
         if dirs:
             raise ValueError("raw OCI archive is missing blob store directories")
-        yield layout, verify_layout(layout, build_metadata)
+        yield layout, verify_layout(layout, build_metadata), digests
+
+
+def extract_raw_layout(archive, layout, dirs, digests):
+    for member in tar_entries(archive, limit=MAX_OCI_MEMBERS):
+        if member.isdir() and member.name in dirs and member.size == 0:
+            dirs.remove(member.name)
+            continue
+        metadata = member.name in ("oci-layout", "index.json")
+        if (
+            not member.isreg() or not 0 < member.size <= (METADATA_LIMIT if metadata else MAX_OCI_TAR_SIZE)
+            or (not metadata and not re.fullmatch(r"blobs/sha256/[0-9a-f]{64}", member.name))
+        ):
+            raise ValueError(f"invalid raw OCI archive entry: {member.name}")
+        name = Path(member.name)
+        with archive.extractfile(member) as source, (layout / name).open("xb") as output:
+            if metadata:
+                data = source.read()
+                output.write(data)
+                digests[name] = hashlib.sha256(data).hexdigest()
+            else:
+                shutil.copyfileobj(source, output, CHUNK_SIZE)
+                digests[name] = name.name  # verify_layout checks the content address.
 
 
 def verify_offline_staging(zip_path, *, out_parent, binding, approved, trusted_root, retain_oci=False):
@@ -217,7 +244,8 @@ def verify_offline_staging(zip_path, *, out_parent, binding, approved, trusted_r
             checksums = verify_checksums(directory, binary, bundle, parts)
             _match_github(binding, checksums, "staged checksums")
             result = {"asset_directory": directory, "binding": {"bedrock_index": expected_oci["index"], **checksums}}
-            with verified_raw_oci(staging / raw_oci, staging / BUILD_METADATA) as (layout, observed):
+            raw_digest = hashes[raw_oci] if retain_oci else None
+            with verified_raw_oci(staging / raw_oci, staging / BUILD_METADATA, raw_digest) as (layout, observed, digests):
                 if observed != expected_oci:
                     raise ValueError("raw OCI graph differs from attested index or platform digests")
                 verify_bundle(directory, binding, binding["fabric_ref"], approved)
@@ -225,6 +253,10 @@ def verify_offline_staging(zip_path, *, out_parent, binding, approved, trusted_r
                     retained = layout.rename(scratch / f"{directory.name}.oci")
                     result["oci_layout"] = retained
                     result["raw_oci"] = (staging / raw_oci).rename(directory / raw_oci)
+                    result["file_digests"] = {
+                        **{directory / name: hashes[name].removeprefix("sha256:") for name in (*binary, raw_oci)},
+                        **{retained / name: digest for name, digest in digests.items()},
+                    }
         return result
     except BaseException:
         shutil.rmtree(directory)
