@@ -1,0 +1,432 @@
+"""Pinned, single-guest QEMU backend for the offline desktop launcher."""
+
+import hashlib
+import json
+import os
+import re
+import shlex
+import shutil
+import socket
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+import zipfile
+from pathlib import Path
+
+from release_smoke_qemu_image import check_image
+from release_smoke_qemu_seed import make_seed
+
+
+SCHEMA = "bedrock-offline-single-qemu-guest/v3"
+IMAGE_POLICY = "pinned-format-no-backing-or-external-data"
+TOOLS = ("qemu", "qemu-img", "ssh", "ssh-keygen", "nc", "xorriso", "firmware-code", "firmware-vars", "libslirp")
+MACHINE = "pc-q35-10.2"
+MAC = "52:54:00:12:34:56"
+PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+LIMIT = 65536
+GIB = 1024**3
+
+
+def unique(items):
+    result = dict(items)
+    if len(result) != len(items):
+        raise ValueError("duplicate fixture JSON field")
+    return result
+
+
+def json_object(raw, fields):
+    if not 0 < len(raw) <= LIMIT:
+        raise ValueError("fixture record size is invalid")
+    value = json.loads(raw, object_pairs_hook=unique)
+    if type(value) is not dict or value.keys() != set(fields):
+        raise ValueError("fixture record fields differ from the contract")
+    return value
+
+
+def canonical(path):
+    if not re.fullmatch(r"/[a-zA-Z0-9_./-]+", str(path)) or path.resolve() != path:
+        raise ValueError("fixture requires an absolute canonical path without QEMU delimiters")
+    return path
+
+
+def private_dir(path):
+    info = canonical(path).lstat()
+    if not stat.S_ISDIR(info.st_mode) or stat.S_IMODE(info.st_mode) != 0o700 or info.st_uid != os.getuid():
+        raise ValueError("fixture directory must be private and owned")
+    return path
+
+
+def private_record(path, fields):
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:
+        info = os.fstat(stream.fileno())
+        if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_uid != os.getuid()
+                or info.st_mode & 0o077):
+            raise ValueError("fixture record must be an owned private file")
+        return json_object(stream.read(LIMIT + 1), fields)
+
+
+def protected_unit(profile):
+    unit = profile["launcher_unit"]
+    own = Path("/proc/self/cgroup").read_text().strip()
+    if not re.fullmatch(r"[a-zA-Z0-9_.-]+[.]service", unit) or not own.startswith("0::/"):
+        raise ValueError("fixture requires its approved systemd cgroup on cgroup v2")
+    scope = canonical(Path("/sys/fs/cgroup") / own[4:])
+    if scope != Path("/sys/fs/cgroup/system.slice") / unit or not scope.is_dir():
+        raise ValueError("fixture process is outside its approved launcher cgroup")
+    mounts = [line.split() for line in Path("/proc/self/mountinfo").read_text().splitlines()]
+    kinds = [parts[parts.index("-", 6) + 1] for parts in mounts if parts[4] == "/sys/fs/cgroup"]
+    if kinds != ["cgroup2"]:
+        raise ValueError("fixture requires the unified kernel cgroup filesystem")
+    return scope
+
+
+def require_private_network(profile):
+    approved_host = profile["host_netns_inode"]
+    if (type(approved_host) is not int or approved_host <= 0
+            or Path("/proc/self/ns/net").stat().st_ino == approved_host
+            or [name for _, name in socket.if_nameindex()] != ["lo"]):
+        raise ValueError("fixture requires an isolated loopback-only host network namespace")
+    status = dict(line.split(":\t", 1) for line in Path("/proc/self/status").read_text().splitlines() if ":\t" in line)
+    if status["NoNewPrivs"] != "1" or any(int(status[key], 16) for key in ("CapEff", "CapAmb")):
+        raise ValueError("fixture requires no-new-privileges and no host capabilities")
+
+
+def pinned_file(pin, *, executable):
+    if type(pin) is not dict or pin.keys() != {"path", "sha256"}:
+        raise ValueError("invalid fixture tool pin")
+    path = canonical(Path(pin["path"]))
+    for parent in path.parents:
+        info = parent.stat()
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
+            raise ValueError("fixture tool and runtime paths must have root-controlled parents")
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:
+        info = os.fstat(stream.fileno())
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022
+                or (executable and not info.st_mode & 0o111)):
+            raise ValueError("fixture tool or firmware must be root-controlled")
+        if hashlib.file_digest(stream, "sha256").hexdigest() != pin["sha256"]:
+            raise ValueError(f"fixture tool or runtime digest mismatch: {path}")
+    return path
+
+
+def pinned_tool(pins, name):
+    return pinned_file(pins[name], executable=name not in ("firmware-code", "firmware-vars", "libslirp"))
+
+
+def check_runtime(profile):
+    if not isinstance(profile["runtime"], list) or not profile["runtime"]:
+        raise ValueError("independently pinned fixture runtime dependencies are required")
+    for pin in profile["runtime"]:
+        pinned_file(pin, executable=False)
+
+
+def preflight(profile):
+    scope = protected_unit(profile)
+    require_private_network(profile)
+    if not os.access(scope, os.W_OK | os.X_OK) or not os.access(scope / "cgroup.procs", os.W_OK):
+        raise ValueError("fixture launcher needs an approved delegated cgroup")
+    check_runtime(profile)
+    for name in TOOLS:
+        pinned_tool(profile["tools"], name)
+    return {"profile": SCHEMA, "network": "private-loopback-restricted-user"}
+
+
+def qemu_args(qemu, home, guest, inputs, firmware, osd):
+    instance = home / guest
+    control = home / ".runner"
+    argv = [
+        str(qemu), "-nodefaults", "-no-user-config", "-display", "none", "-serial", "none",
+        "-monitor", "none", "-parallel", "none", "-machine", f"{MACHINE},accel=kvm", "-cpu", "host",
+        "-smp", "24", "-m", "32G", "-name", guest, "-daemonize", "-pidfile", str(instance / "qemu.pid"),
+        "-sandbox", "on,obsolete=deny,elevateprivileges=deny,spawn=deny,resourcecontrol=deny",
+        "-drive", f"if=pflash,unit=0,format=raw,readonly=on,file={firmware}",
+        "-drive", f"if=pflash,unit=1,format=raw,file={instance / 'vars.fd'}",
+        "-drive", f"if=none,id=root,format=qcow2,file={instance / 'root.qcow2'}",
+        "-device", "virtio-blk-pci,drive=root,bootindex=1,romfile=",
+        "-netdev", f"user,id=control,restrict=on,ipv6=off,hostfwd=unix:{control / 'ssh.sock'}-10.0.2.15:22",
+        "-device", f"virtio-net-pci,netdev=control,mac={MAC},romfile=",
+        "-virtfs", f"local,path={inputs},mount_tag=brinputs,security_model=mapped-xattr,readonly=on",
+        "-drive", f"if=none,id=seed,format=raw,readonly=on,file={control / 'seed.iso'}",
+        "-device", "ide-cd,drive=seed,bus=ide.0",
+        "-no-shutdown",
+    ]
+    if osd is not None:
+        argv.extend(("-drive", f"if=none,id=osd,format=raw,file={home / '_disks' / osd / 'data.raw'}",
+                     "-device", "virtio-blk-pci,drive=osd,romfile="))
+    return argv
+
+
+def ssh_args(ssh, nc, control, endpoint, argv):
+    return [
+        str(ssh), "-F", "/dev/null", "-T", "-n", "-o", "BatchMode=yes", "-o", "ConnectTimeout=3",
+        "-o", "IdentitiesOnly=yes", "-o", "IdentityAgent=none", "-o", "ClearAllForwardings=yes",
+        "-o", "ForwardAgent=no", "-o", "StrictHostKeyChecking=yes", "-o", "HostKeyAlias=bedrock-smoke",
+        "-o", f"UserKnownHostsFile={control / 'known-hosts'}", "-o", "GlobalKnownHostsFile=/dev/null",
+        "-o", "UpdateHostKeys=no", "-i", str(control / "client"),
+        "-o", "ProxyCommand=" + shlex.join((str(nc), "-U", str(endpoint))),
+        "bedrock-smoke@bedrock-smoke", "cd / && exec " + shlex.join(argv),
+    ]
+
+
+class Fixture:
+    def __init__(self, home, profile):
+        self.home = private_dir(home)
+        tag = re.fullmatch(r"brup\.([0-9a-f]{16})", home.name)
+        if home.parent != Path("/var/tmp") or tag is None or os.getuid() == 0 or os.getuid() != os.geteuid():
+            raise ValueError("fixture requires a generated unprivileged private home")
+        self.guest = f"br-{tag[1]}"
+        self.osd = f"osd-{tag[1]}"
+        self.control = private_dir(home / ".runner")
+        self.instance = home / self.guest
+        self.disk_root = home / "_disks"
+        self.disk = self.disk_root / self.osd
+        self.pidfile = self.instance / "qemu.pid"
+        self.endpoint = self.control / "ssh.sock"
+        self.profile = profile
+        self.tools = profile["tools"]
+        self.scope = protected_unit(profile) / self.guest
+
+    def request(self, path):
+        if path != self.control / "guest.json":
+            raise ValueError("fixture request is outside its admitted control directory")
+        req = private_record(path, (
+            "schema", "guest", "vmType", "arch", "images", "cpus", "memory", "disk", "mounts", "containerd",
+            "additionalDisks", "isolation", "image_policy", "fixture_log_limit_bytes", "fixture_contract_sha256",
+        ))
+        images, mounts, disks = (req[key] for key in ("images", "mounts", "additionalDisks"))
+        if (not isinstance(images, list) or len(images) != 1 or not isinstance(mounts, list) or len(mounts) != 1
+                or disks not in ([], [{"name": self.osd, "format": False}])):
+            raise ValueError("fixture requires one base, one input mount, and at most its owned OSD")
+        image, mount = images[0], mounts[0]
+        if (type(image) is not dict or image.keys() != {"location", "arch", "digest", "format"}
+                or type(mount) is not dict or mount.keys() != {"location", "mountPoint", "writable"}):
+            raise ValueError("fixture base image or mount fields differ from the contract")
+        expected = {
+            "schema": SCHEMA, "guest": self.guest, "vmType": "qemu", "arch": "x86_64", "cpus": 24,
+            "memory": "32GiB", "disk": "175GiB" if disks else "160GiB",
+            "containerd": {"system": False, "user": False}, "isolation": "isolated-control-only",
+            "image_policy": IMAGE_POLICY, "fixture_log_limit_bytes": 64 * 1024**2,
+        }
+        if (any(type(req[key]) is not type(value) or req[key] != value for key, value in expected.items())
+                or any(value is not False for value in req["containerd"].values())
+                or (disks and disks[0]["format"] is not False)
+                or not re.fullmatch(r"[0-9a-f]{64}", req["fixture_contract_sha256"])
+                or image["arch"] != "x86_64" or image["format"] not in ("raw", "qcow2")
+                or not re.fullmatch(r"sha256:[0-9a-f]{64}", image["digest"])
+                or mount["writable"] is not False or mount["location"] != mount["mountPoint"]):
+            raise ValueError("fixture request differs from the approved single-guest profile")
+        inputs = private_dir(Path(mount["location"]))
+        base = canonical(Path(image["location"]))
+        if (inputs.is_relative_to(self.home) or self.home.is_relative_to(inputs)
+                or base.is_relative_to(self.home) or base.is_relative_to(inputs)):
+            raise ValueError("fixture inputs and base must be separate from owned runtime state")
+        return base, image["format"], image["digest"][7:], inputs, self.osd if disks else None
+
+    def owned_pids(self):
+        if not self.scope.exists():
+            return []
+        self.check_scope()
+        return [int(line) for line in (self.scope / "cgroup.procs").read_text().splitlines()]
+
+    def check_scope(self):
+        info = self.scope.lstat()
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid():
+            raise ValueError("fixture cgroup is not independently owned")
+        identity = private_record(self.control / "cgroup.json", ("device", "inode"))
+        if identity != {"device": info.st_dev, "inode": info.st_ino}:
+            raise ValueError("fixture cgroup differs from its owned identity")
+
+    def create_scope(self):
+        pin = self.control / "cgroup.json"
+        if os.path.lexists(pin):
+            raise ValueError("fixture cgroup ownership has already been recorded")
+        self.scope.mkdir()
+        info = self.scope.lstat()
+        with tempfile.NamedTemporaryFile(dir=self.control, delete=False) as output:
+            temp = Path(output.name)
+            try:
+                output.write(json.dumps({"device": info.st_dev, "inode": info.st_ino}).encode())
+                output.flush()
+                os.fsync(output.fileno())
+                os.replace(temp, pin)
+            finally:
+                temp.unlink(missing_ok=True)
+        self.check_scope()
+
+    def scope_populated(self):
+        if not self.scope.exists():
+            return False
+        self.check_scope()
+        events = dict(line.split() for line in (self.scope / "cgroup.events").read_text().splitlines())
+        if events["populated"] not in ("0", "1"):
+            raise ValueError("fixture cgroup population is unconfirmed")
+        return events["populated"] == "1"
+
+    def enter_scope(self):
+        # The fixture is single-threaded. Enter before exec, including before QEMU forks.
+        (self.scope / "cgroup.procs").write_text(str(os.getpid()))
+
+    def disk_create(self):
+        if self.instance.exists() or self.scope.exists():
+            raise ValueError("disk creation requires an unused guest scope")
+        self.disk_root.mkdir(mode=0o700, exist_ok=True)
+        private_dir(self.disk_root)
+        self.disk.mkdir(mode=0o700)
+        fd = os.open(self.disk / "data.raw", os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        try:
+            os.ftruncate(fd, 60 * GIB)
+        finally:
+            os.close(fd)
+
+    def disk_list(self):
+        if not self.disk_root.exists():
+            return []
+        entries = sorted(p.name for p in private_dir(self.disk_root).iterdir())
+        if entries not in ([], [self.osd]):
+            raise ValueError("unexpected fixture disk inventory")
+        return entries
+
+    def disk_delete(self):
+        if self.instance.exists() or self.scope.exists():
+            raise ValueError("guest absence is required before deleting its OSD")
+        if self.osd in self.disk_list():
+            private_dir(self.disk)
+            (self.disk / "data.raw").unlink(missing_ok=True)
+            self.disk.rmdir()
+
+    def start(self, path):
+        require_private_network(self.profile)
+        base, fmt, digest, inputs, osd = self.request(path)
+        if not all(os.statvfs(item).f_flag & os.ST_RDONLY for item in (inputs, base)):
+            raise ValueError("QEMU base and input export require read-only host views")
+        check_image(base, fmt, digest)
+        check_runtime(self.profile)
+        tools = {name: pinned_tool(self.tools, name) for name in TOOLS}
+        if osd is not None:
+            private_dir(self.disk)
+            info = (self.disk / "data.raw").lstat()
+            if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_uid != os.getuid()
+                    or info.st_size != 60 * GIB):
+                raise ValueError("fixture OSD differs from the owned blank disk")
+        self.create_scope()
+        self.instance.mkdir(mode=0o700)
+        shutil.copyfile(tools["firmware-vars"], self.instance / "vars.fd")
+        subprocess.run([
+            str(tools["qemu-img"]), "create", "-f", "qcow2", "-F", fmt, "-b", str(base),
+            str(self.instance / "root.qcow2"), "175G" if osd else "160G",
+        ], check=True, stdin=subprocess.DEVNULL, timeout=60)
+        make_seed(self.control, inputs, self.guest, ssh_keygen=tools["ssh-keygen"], iso_tool=tools["xorriso"])
+        qemu = tools["qemu"]
+        require_private_network(self.profile)
+        subprocess.run(qemu_args(qemu, self.home, self.guest, inputs, tools["firmware-code"], osd),
+                       stdin=subprocess.DEVNULL, check=True, timeout=60, preexec_fn=self.enter_scope)
+        self.wait_ready(qemu, tools["ssh"], tools["nc"], inputs)
+
+    def require_owned_qemu(self, qemu):
+        pids = self.owned_pids()
+        if len(pids) != 1 or not os.path.samestat(Path(f"/proc/{pids[0]}/exe").stat(), qemu.stat()):
+            raise ValueError("fixture requires its exact live owned QEMU process")
+
+    def check_endpoint(self):
+        info = self.endpoint.lstat()
+        if not stat.S_ISSOCK(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+            raise ValueError("fixture SSH endpoint must be a private owned Unix socket")
+
+    def wait_ready(self, qemu, ssh, nc, inputs):
+        deadline = time.monotonic() + 540
+        self.check_endpoint()
+        probe = (
+            "sudo", "-n", "/bin/sh", "-ec",
+            "cloud-init status --wait >/dev/null; test -c /dev/kvm; "
+            'set -- $(findmnt -nr -o FSTYPE,SOURCE,OPTIONS --mountpoint "$1"); '
+            'test "$#" -eq 3 && test "$1" = 9p && test "$2" = brinputs && '
+            'case ",$3," in *,ro,*) exit 0;; esac; exit 1',
+            "sh", str(inputs),
+        )
+        while time.monotonic() < deadline:
+            self.require_owned_qemu(qemu)
+            try:
+                result = subprocess.run(ssh_args(ssh, nc, self.control, self.endpoint, probe), timeout=10,
+                                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                if result.returncode == 0:
+                    return
+            except subprocess.TimeoutExpired:
+                pass
+            time.sleep(2)
+        raise ValueError("owned QEMU did not prove private SSH and read-only guest inputs")
+
+    def shell(self, argv):
+        require_private_network(self.profile)
+        _, _, _, inputs, _ = self.request(self.control / "guest.json")
+        if (argv[:5] != ["sudo", "/usr/bin/env", "-i", f"PATH={PATH}", "/bin/bash"]
+                or len(argv) < 6 or not canonical(Path(argv[5])).is_relative_to(inputs)):
+            raise ValueError("fixture shell requires an approved mounted script")
+        self.require_owned_qemu(pinned_tool(self.tools, "qemu"))
+        self.check_endpoint()
+        ssh = pinned_tool(self.tools, "ssh")
+        nc = pinned_tool(self.tools, "nc")
+        os.execv(ssh, ssh_args(ssh, nc, self.control, self.endpoint, argv))
+
+    def delete(self):
+        if self.scope.exists():
+            if (self.control / "cgroup.json").exists():
+                if self.scope_populated():
+                    (self.scope / "cgroup.kill").write_text("1")
+                deadline = time.monotonic() + 15
+                while self.scope_populated():
+                    if time.monotonic() >= deadline:
+                        raise ValueError("owned QEMU cgroup did not drain")
+                    time.sleep(0.1)
+            # Without the published identity, rmdir may remove only an empty cgroup.
+            self.scope.rmdir()
+        if self.instance.exists():
+            private_dir(self.instance)
+            for name in ("root.qcow2", "vars.fd", "qemu.pid"):
+                (self.instance / name).unlink(missing_ok=True)
+            self.instance.rmdir()
+        self.endpoint.unlink(missing_ok=True)
+
+    def dispatch(self, argv):
+        if argv == ["list"]:
+            return [self.guest] if self.scope_populated() else []
+        if argv == ["disk-list"]:
+            return self.disk_list()
+        if argv == ["disk-create", self.osd, "60GiB"]:
+            return self.disk_create()
+        if argv == ["disk-delete", self.osd]:
+            return self.disk_delete()
+        if argv == ["delete", self.guest]:
+            return self.delete()
+        if argv[:3] == ["shell", self.guest, "--"]:
+            return self.shell(argv[3:])
+        if len(argv) == 2 and argv[0] in ("check-image", "start"):
+            path = Path(argv[1])
+            if argv[0] == "start":
+                return self.start(path)
+            base, fmt, digest, _, _ = self.request(path)
+            return check_image(base, fmt, digest)
+        raise ValueError("unsupported fixture operation")
+
+
+def main():
+    os.umask(0o077)
+    try:
+        with zipfile.ZipFile(sys.argv[0]) as archive:
+            profile = json_object(archive.read("tool-pins.json"), ("tools", "runtime", "launcher_unit", "host_netns_inode"))
+        if type(profile["tools"]) is not dict or profile["tools"].keys() != set(TOOLS):
+            raise ValueError("fixture tool pins differ from the approved profile")
+        argv = sys.argv[1:]
+        if argv == ["preflight"]:
+            result = preflight(profile)
+        else:
+            result = Fixture(Path(os.environ["LIMA_HOME"]), profile).dispatch(argv)
+        if result is not None:
+            print(json.dumps(result, separators=(",", ":")))
+    except (OSError, KeyError, TypeError, ValueError, subprocess.SubprocessError) as exc:
+        sys.exit(f"QEMU fixture refused: {exc}")
+
+
+if __name__ == "__main__":
+    main()

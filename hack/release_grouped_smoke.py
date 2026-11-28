@@ -344,8 +344,11 @@ def run_stage(run, adapter, teardown, stage_hashes, teardown_hashes):
                 stopping = True
         finally:
             signal.setitimer(signal.ITIMER_REAL, 0)
-            check_held_slot(run.lock_fds)
-            teardown(run)
+            try:
+                check_held_slot(run.lock_fds)
+            finally:
+                # A lost lock bars further stages and signing, not cleanup of the exact owned guest.
+                teardown(run)
             teardown_hashes[run.stage] = read_evidence(run, "teardown", CHECKS["teardown"])
             if cleanup_interrupted:
                 raise InterruptedError("smoke interrupted during teardown")
@@ -368,7 +371,8 @@ def run_grouped_smoke(*, batch, binding, not_after, locks, slot_directory, guest
     independent reconciliation under all four locks. Do not pass controlling descriptors to guest or
     Lima processes. Adapters must stop and reap their owned commands in
     `finally` if interrupted. They write `stage.json` after checking native
-    evidence. Teardown adapters write `teardown.json` only after independent
+    evidence. Teardown adapters must clean only the exact owned resources,
+    even after lost locks. They write `teardown.json` only after independent
     owned cleanup and absence checks. Both files use the exact run
     identity and include hashes of the underlying `<record>-<check>.json` files.
     `replays` revalidates the retained native bytes with the original approved

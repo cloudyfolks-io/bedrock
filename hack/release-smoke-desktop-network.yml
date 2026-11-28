@@ -1,0 +1,77 @@
+---
+- name: Stage the private network policy for the protected Bedrock smoke service
+  hosts: desktop
+  gather_facts: false
+  become: true
+  tasks:
+    - name: Require the independently provisioned launcher unit
+      ansible.builtin.assert:
+        that:
+          - bedrock_smoke_launcher_unit is defined
+          - bedrock_smoke_launcher_unit | default('') is match('^[a-zA-Z0-9_.-]+[.]service$')
+
+    - name: Check the existing launcher account and current state
+      ansible.builtin.command:
+        argv:
+          - systemctl
+          - show
+          - --property=LoadState,ActiveState,User,Slice
+          - "{{ bedrock_smoke_launcher_unit }}"
+      register: smoke_launcher
+      check_mode: false
+      changed_when: false
+
+    - name: Refuse an active, missing or default-root launcher
+      ansible.builtin.assert:
+        that:
+          - "'LoadState=loaded' in smoke_launcher.stdout_lines"
+          - "'ActiveState=inactive' in smoke_launcher.stdout_lines"
+          - "'Slice=system.slice' in smoke_launcher.stdout_lines"
+          - smoke_launcher.stdout_lines | select('match', '^User=.+$') | list | length == 1
+
+    - name: Resolve the protected service account UID
+      ansible.builtin.command:
+        argv:
+          - id
+          - -u
+          - --
+          - "{{ smoke_launcher.stdout_lines | select('match', '^User=.+$') | first | regex_replace('^User=', '') }}"
+      register: smoke_uid
+      check_mode: false
+      changed_when: false
+
+    - name: Refuse any account with root UID
+      ansible.builtin.assert:
+        that: smoke_uid.stdout is match('^[1-9][0-9]*$')
+
+    - name: Create the launcher policy directory
+      ansible.builtin.file:
+        path: "/etc/systemd/system/{{ bedrock_smoke_launcher_unit }}.d"
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Stage the fixture network and privilege restrictions without starting the service
+      ansible.builtin.copy:
+        dest: "/etc/systemd/system/{{ bedrock_smoke_launcher_unit }}.d/40-bedrock-smoke-isolation.conf"
+        owner: root
+        group: root
+        mode: "0644"
+        content: |
+          [Service]
+          PrivateNetwork=yes
+          RestrictNamespaces=~net
+          Delegate=yes
+          ProtectControlGroups=no
+          KillMode=control-group
+          NoNewPrivileges=yes
+          CapabilityBoundingSet=
+          AmbientCapabilities=
+          UMask=0077
+      notify: Reload systemd unit policy
+
+  handlers:
+    - name: Reload systemd unit policy
+      ansible.builtin.systemd_service:
+        daemon_reload: true

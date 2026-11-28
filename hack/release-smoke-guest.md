@@ -11,27 +11,24 @@ stage evidence. A runner owns a single guest and at most one blank OSD.
    `fresh_install_sqlite` and `databases`. It returns `GuestIdentity(name,
    lima_home)` without creating the home. Convert each identity to the
    coordinator's `StageGuest(name, lima_home)` and pass the stage-name
-   mapping as `guests`. Bind that mapping into admission. Under the approved
-   locks, use the authorized `run.guest`:
+   mapping as `guests`. Bind that mapping into admission. The protected
+   launcher admits the independently pinned executable before taking locks.
+   It gives each stage adapter `(run, inputs, start_guest)`. After checking
+   the stage's exact private input tree, use the launcher's factory:
 
    ```python
-   runner = GuestRunner(
-       identity=run.guest,
-       evidence=run.directory,
+   runner = start_guest(
        inputs=verified_guest_inputs,
        input_files=approved_relative_file_names,
        base=approved_base_image,
        base_sha256=approved_base_sha256,
-       fixture=FixturePin(approved_contract, approved_contract_sha256, approved_executable),
-       not_after=run.not_after,
-       osd=False,
    )
    ```
 
-2. Call `runner.start()`. It exclusively creates `/var/tmp/brup.<token>` and
-   starts `br-<token>` through the pinned fixture. `osd=True` adds one
-   unformatted 60 GiB raw disk named `osd-<token>`, with a 175 GiB root disk.
-   The forward profile uses 24 CPUs, 32 GiB RAM, and a 160 GiB root disk.
+2. The factory creates `/var/tmp/brup.<token>` and starts the authorized guest
+   through the pinned fixture. For SQLite and databases it attaches one
+   unformatted 60 GiB raw OSD and uses a 175 GiB root disk. The forward
+   profile uses 24 CPUs, 32 GiB RAM, and a 160 GiB root disk.
    For OSD stages, keep `run.directory` on the batch filesystem. The runner
    checks it and `/var/tmp` before allocation and once per second during
    commands. Below 25 GiB free on either filesystem, it stops the active
@@ -42,15 +39,10 @@ stage evidence. A runner owns a single guest and at most one blank OSD.
    `runner.shell(relative_script, args, seconds=deadline, label=unique_label)`,
    which returns `work-<label>.log`. Verify native results before writing stage
    evidence. Command completion alone is not a passing smoke result.
-4. Keep the runner available to the teardown path, including after a failed
-   or interrupted `start()`. Call `runner.cleanup()` in that path regardless
-   of the stage result. For a forward start attempt, call
-   `runner.forward_teardown(nonce=run.nonce, binding_sha256=run.binding_sha256)`
-   instead. It also publishes `forward-native-teardown.json` and returns the
-   existing coordinator's typed observations. Split-stage launchers must keep
-   the coordinator's cleanup callbacks and signals armed for this work.
-   Cleanup returns `None` when no start was attempted; that is not a passing
-   teardown proof. A cleanup exception requires reconciliation before reuse.
+4. The launcher retains the runner through teardown, including after failed
+   or interrupted startup. It derives teardown evidence from the owned
+   cleanup, including `forward-native-teardown.json` for forward. An absent
+   runner or failed cleanup cannot produce a passing receipt.
 
 The forward launcher prepares the exact files in [the approved forward
 contract](e2e-upgrade-exact.md). Reuse the authenticated published v0.5.0 and
@@ -69,11 +61,16 @@ directories. The input tree contains exactly the reviewed file list, with
 and hard-linked input files are rejected. The only guest mount is this input
 tree at the same absolute path, read-only. The runner mounts no evidence path.
 
-## Required reviewed fixture
+## Pinned direct QEMU fixture
 
-There is no approved live fixture in this tree. Stock Lima QEMU supplies a
-default network backend; empty `networks` or a private socket on an additional
-NIC do not remove it. The runner never falls back to stock Lima.
+The fixture uses direct QEMU with `-nodefaults` and `-no-user-config`, one
+explicit restricted user-mode NIC, and one owner-only Unix socket for SSH.
+It starts inside the approved launcher's delegated cgroup and loopback-only
+network namespace. The namespace must differ from the pinned desktop host
+namespace. Never use the normal desktop namespace, a TCP listener, stock
+Lima defaults, or an extra NIC. The guest's DHCP default route terminates
+inside the restricted backend, so the unchanged install harness can find its
+interface.
 
 The launcher supplies the **independently approved** SHA-256 of this exact
 contract file, along with the contract and executable paths. The executable
@@ -83,10 +80,10 @@ hashing arbitrary local files is not independent approval.
 
 ```json
 {
-  "schema": "bedrock-offline-single-lima-guest/v2",
+  "schema": "bedrock-offline-single-qemu-guest/v3",
   "host": "linux-amd64",
   "guest_limit": 1,
-  "network": "isolated-control-only",
+  "network": "private-loopback-restricted-user",
   "host_mounts": "one-read-only-input",
   "process_scope": "same-uid-private-home-token",
   "image_policy": "pinned-format-no-backing-or-external-data",
@@ -96,7 +93,7 @@ hashing arbitrary local files is not independent approval.
 }
 ```
 
-Review the fixture, exact Lima/QEMU build and supporting files as a unit.
+Review the fixture, exact QEMU build and supporting files as a unit.
 Before any start, the fixture must enforce the described topology from the
 first VM instruction: no uplink, outbound connection, extra NIC, default
 slirp, automatic forward, host agent credentials, host QEMU or SSH config, or
@@ -108,6 +105,40 @@ Reject any backing layer or external data file, including references that
 would resolve locally. Image inspection must not open those dependencies.
 Verify the effective guest config and sole read-only mount before starting
 QEMU. A check after a potentially connected guest starts is too late.
+
+Build the fixture from the independently reviewed signed source:
+
+```sh
+python3 -B hack/release_smoke_qemu_build.py \
+  --tool-pins "$approved_desktop_profile" \
+  --image-format qcow2 \
+  --output "$empty_private_output"
+```
+
+The profile has exactly `tools`, `runtime`, `launcher_unit`, and
+`host_netns_inode`. `tools` maps `qemu`, `qemu-img`, `ssh`, `ssh-keygen`, `nc`,
+`xorriso`, `firmware-code`, `firmware-vars`, and `libslirp` to independently
+approved `{ "path": "...", "sha256": "..." }` entries. Use canonical paths
+under root-owned parents. `runtime` lists the other approved loader and
+package dependencies in the same entry shape. Pin the active desktop
+network namespace inode measured outside the service. `launcher_unit`
+names the actual approved non-root systemd service. Approve the emitted
+contract digest independently of the checkout and installer. Pass the
+contract and executable as `FixturePin` to `launch_grouped_smoke`.
+
+`preflight` runs the verified executable bytes before any slot lock. It
+checks the private network, delegated cgroup, and root-controlled tool
+and runtime hashes. Its only success response is
+`{"profile":"bedrock-offline-single-qemu-guest/v3","network":"private-loopback-restricted-user"}`.
+
+`hack/release-smoke-desktop-network.yml` stages policy for that existing
+inactive service. It requires a root-authorized desktop provisioning step
+and does not start the service. Supply a protected read-only base image
+and a protected read-only input mount for each guest. Guest input mount
+paths are reproduced inside the guest with a single 9p export. The NoCloud
+seed authorizes one per-run SSH key after proving this mount. It installs
+no packages. The approved base and fixture must supply the signed offline
+guest prerequisites, including compatible `crictl` for the forward proof.
 
 The runner copies the pinned executable into `.runner` in the exclusive
 `LIMA_HOME`. The fixture is called there with private HOME, XDG and temporary
@@ -126,8 +157,8 @@ defaults. The backend accepts only:
   `guest-config.json` is a fixture request, with no stock Lima fallback.
 - `disk-create <name> 60GiB`: create the single requested raw OSD in
   `$LIMA_HOME/_disks/<name>` with no format or mount.
-- `list` and `disk-list`: independently query Lima's current instance and
-  disk inventories in this home. Print one JSON array of names on stdout;
+- `list` and `disk-list`: query the owned QEMU cgroup and disk inventory.
+  Print one JSON array of names on stdout;
   diagnostics go to stderr.
 - `shell <guest> -- <argv...>`: execute the exact guest argv from `/`, with
   no TTY, agent forwarding or implicit host environment. The argv starts
@@ -136,16 +167,16 @@ defaults. The backend accepts only:
   of the exact owned item. An independently confirmed already-absent item
   may return success. Leave other resources alone.
 
-Put the Lima instance at `$LIMA_HOME/<guest>` and keep metadata within
+The runner retains `LIMA_HOME` as the variable for its private run directory.
+Put the QEMU instance at `$LIMA_HOME/<guest>` and keep metadata within
 `.runner`, `_config`, and `_disks`. All host helpers run unprivileged under
 the runner UID. Any durable helper must carry the unique home token in its
 observable argv until it exits. Durable helpers may outlive the start command
 as separate, tracked processes; only the reviewed lifecycle may create them.
-Durable helpers must close the command's stdout and stderr and enforce the
-64 MiB aggregate on-disk diagnostic limit across fixture-owned logs, including
-guest serial output. Transient commands must remain in the owned process
-group. No detached mount namespace, privileged helper, unbounded diagnostics
-or external state may escape these inventories.
+QEMU daemonizes inside its owned cgroup. The fixture has no outer guest
+serial, monitor, or graphical console output. Transient commands stay in the
+runner's owned process group. Cleanup drains the exact scoped cgroup before
+it removes the instance or OSD; missing or mismatched ownership fails closed.
 
 ## Cleanup evidence
 
