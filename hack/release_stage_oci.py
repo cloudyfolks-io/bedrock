@@ -28,6 +28,12 @@ def exact_keys(value, *keys):
         raise ValueError("noncanonical OCI metadata field name")
 
 
+def check_descriptor_keys(descriptor):
+    exact_keys(descriptor, "digest", "size", "mediaType", "urls", "data", "platform", "annotations", "artifactType")
+    if "data" in descriptor:
+        raise ValueError("inline OCI descriptor data is not supported")
+
+
 def verify_layout(layout, build_metadata):
     def directory(path):
         if not stat.S_ISDIR(path.lstat().st_mode):
@@ -51,7 +57,7 @@ def verify_layout(layout, build_metadata):
     checked = {}
 
     def blob(descriptor, media_type):
-        exact_keys(descriptor, "digest", "size", "mediaType", "urls", "data", "platform", "annotations", "artifactType")
+        check_descriptor_keys(descriptor)
         digest = descriptor["digest"]
         size = descriptor["size"]
         if (
@@ -78,6 +84,8 @@ def verify_layout(layout, build_metadata):
                    "annotations", "artifactType")
         if raw["schemaVersion"] != 2 or raw["mediaType"] != media_type:
             raise ValueError(f"unexpected OCI document type: {media_type}")
+        if raw.get("subject") is not None:
+            check_descriptor_keys(raw["subject"])
         return raw
 
     if read_json(layout / "oci-layout") != {"imageLayoutVersion": "1.0.0"}:
@@ -92,6 +100,7 @@ def verify_layout(layout, build_metadata):
         or any(outer["manifests"][0][key] != descriptor[key] for key in ("digest", "size", "mediaType"))
     ):
         raise ValueError("OCI layout index differs from the Buildx output descriptor")
+    check_descriptor_keys(outer["manifests"][0])
     index = document(read_json(blob(descriptor, OCI_INDEX)), OCI_INDEX)
 
     def architecture(platform):

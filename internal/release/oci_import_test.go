@@ -448,6 +448,25 @@ func TestImportVerifiedOCIRejectsAmbiguousOrUnsafeLocalMetadata(t *testing.T) {
 	}
 }
 
+func TestImportVerifiedOCIRejectsInlineDescriptorDataByPresence(t *testing.T) {
+	for _, value := range []string{`""`, `null`, `"eA=="`} {
+		t.Run(value, func(t *testing.T) {
+			source, target, _ := importFixture(t, func(raw []byte) []byte {
+				config := []byte(`"config":{`)
+				if !bytes.Contains(raw, config) {
+					t.Fatal("fixture manifest has no config descriptor")
+				}
+				return bytes.Replace(raw, config, []byte(`"config":{"data":`+value+`,`), 1)
+			})
+			wire := newImportFixtureWire(t)
+			err := ImportVerifiedOCI(t.Context(), string(source), target, wire)
+			if err == nil || !strings.Contains(err.Error(), "inline OCI descriptor data is not supported") || wire.requests != 0 {
+				t.Fatalf("inline descriptor data: requests %d, error %v", wire.requests, err)
+			}
+		})
+	}
+}
+
 func TestImportVerifiedOCIBindsUploadSessionWithoutHEAD(t *testing.T) {
 	source, target, _ := importFixture(t, nil)
 	wire := newImportFixtureWire(t)

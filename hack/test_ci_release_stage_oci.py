@@ -111,6 +111,22 @@ class OfflineStageTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "noncanonical OCI metadata field name"):
             verify_layout(self.oci, self.metadata)
 
+    def test_rejects_inline_descriptor_data_by_presence(self):
+        wrapper = self.oci / "index.json"
+        for path, descriptor in (
+            (wrapper, lambda doc: doc["manifests"][0]),
+            (self.metadata, lambda doc: doc["containerimage.descriptor"]),
+        ):
+            original = path.read_text()
+            for value in ("", None, "eA=="):
+                with self.subTest(path=path.name, value=value):
+                    doc = json.loads(original)
+                    descriptor(doc)["data"] = value
+                    path.write_text(json.dumps(doc))
+                    with self.assertRaisesRegex(ValueError, "inline OCI descriptor data is not supported"):
+                        verify_layout(self.oci, self.metadata)
+            path.write_text(original)
+
     def test_rejects_duplicate_platform(self):
         self.children.append(self.children[0])
         self.write_index()

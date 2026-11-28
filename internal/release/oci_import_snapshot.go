@@ -2,6 +2,7 @@ package release
 
 import (
 	"bytes"
+	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"fmt"
 	"io"
@@ -137,7 +138,23 @@ func snapshotImportObjects(root *os.Root, spool io.Writer, expected v1.Hash) ([]
 
 func importDescriptor(desc v1.Descriptor, media types.MediaType, cap int64) bool {
 	return desc.Digest.Algorithm == "sha256" && validImageDigest(desc.Digest.Hex) &&
-		desc.MediaType == media && desc.Size > 0 && desc.Size <= cap && len(desc.URLs) == 0 && len(desc.Data) == 0
+		desc.MediaType == media && desc.Size > 0 && desc.Size <= cap && len(desc.URLs) == 0
+}
+
+func decodeImportDescriptor(raw []byte, desc *v1.Descriptor) error {
+	var wire struct {
+		v1.Descriptor
+		// Raw JSON preserves explicit null separately from an omitted member.
+		Data jsontext.Value `json:"data"`
+	}
+	if err := json.Unmarshal(raw, &wire, json.RejectUnknownMembers(true)); err != nil {
+		return err
+	}
+	if wire.Data != nil {
+		return fmt.Errorf("inline OCI descriptor data is not supported")
+	}
+	*desc = wire.Descriptor
+	return nil
 }
 
 func openImportFile(root *os.Root, path string, cap int64) (*os.File, error) {
@@ -179,7 +196,8 @@ func importJSON(root *os.Root, path string, desc *v1.Descriptor, out any) ([]byt
 	}
 	// json/v2 matches struct keys case-sensitively and rejects duplicate names.
 	// Reject unknown members so aliases such as "Layers" cannot reach a registry.
-	if err := json.Unmarshal(raw, out, json.RejectUnknownMembers(true)); err != nil {
+	if err := json.Unmarshal(raw, out, json.RejectUnknownMembers(true),
+		json.WithUnmarshalers(json.UnmarshalFunc(decodeImportDescriptor))); err != nil {
 		return nil, fmt.Errorf("invalid exact OCI metadata in %s: %w", path, err)
 	}
 	return raw, nil
