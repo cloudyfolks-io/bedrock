@@ -124,7 +124,9 @@ approved `{ "path": "...", "sha256": "..." }` entries. Use canonical paths
 under root-owned parents. `runtime` lists the other approved loader and
 package dependencies in the same entry shape. The pinned loader checks
 that the actual resolved libraries are in that closure before QEMU runs.
-Provision these files in the service's immutable runtime snapshot. Keep
+Include the real Python interpreter, `/bin/sh` target and loader cache
+(when present) in the approved runtime list. Provision these files in
+the service's immutable runtime snapshot, including `/` and `/etc`. Keep
 that snapshot and its bytes fixed through teardown, with no writable alias.
 The fixture refuses writable runtime views and verifies the closure again
 before SSH commands. Pin the active desktop

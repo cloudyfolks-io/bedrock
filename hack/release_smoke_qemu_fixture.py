@@ -137,11 +137,26 @@ def resolved_libraries(loader, program):
     return dependencies
 
 
+def required_runtime_files():
+    if not all(os.statvfs(path).f_flag & os.ST_RDONLY for path in ("/", "/etc")):
+        raise ValueError("fixture requires the same immutable runtime root for tools and loader configuration")
+    if os.path.lexists("/etc/ld.so.preload"):
+        raise ValueError("fixture does not allow system loader preloads")
+    paths = {Path(sys.executable).resolve(strict=True), Path("/bin/sh").resolve(strict=True)}
+    cache = Path("/etc/ld.so.cache")
+    if os.path.lexists(cache):
+        paths.add(cache.resolve(strict=True))
+    return paths
+
+
 def check_runtime(profile):
+    required = required_runtime_files()
     if not isinstance(profile["runtime"], list) or not profile["runtime"]:
         raise ValueError("independently pinned fixture runtime dependencies are required")
     tools = {name: pinned_tool(profile["tools"], name) for name in TOOLS}
     approved = {pinned_file(pin, executable=False) for pin in profile["runtime"]} | set(tools.values())
+    if not required <= approved:
+        raise ValueError("fixture interpreter, shell or loader cache is outside the approved runtime closure")
     for name in PROGRAMS:
         resolved = resolved_libraries(tools["loader"], tools[name])
         if not resolved <= approved or tools["loader"] not in resolved:
@@ -393,7 +408,7 @@ class Fixture:
         self.require_owned_qemu(tools["qemu"])
         self.check_endpoint()
         ssh, nc = tools["ssh"], tools["nc"]
-        os.execv(ssh, ssh_args(ssh, nc, self.control, self.endpoint, argv))
+        os.execve(ssh, ssh_args(ssh, nc, self.control, self.endpoint, argv), dict(os.environ, SHELL="/bin/sh"))
 
     def delete(self):
         if self.scope.exists():
