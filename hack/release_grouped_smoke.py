@@ -224,15 +224,17 @@ def run_stage(run, adapter, teardown, stage_hashes, teardown_hashes):
             signal.signal(item, handler)
 
 
-def run_grouped_smoke(*, batch, binding, not_after, locks, authorize, check_idle, stages, teardown):
+def run_grouped_smoke(*, batch, binding, not_after, locks, quarantine, authorize, check_idle, stages, teardown):
     """Run trusted adapters in order; this module never accepts a caller-supplied command.
 
     The launcher must verify and retain the immutable inputs, authorize this
     batch and these four lock inodes, and bind the adapters to those inputs.
-    `check_idle` must prove the previous terminal receipt and current absence
-    while locked. Stage adapters can pass the existing descriptors to
-    children without reopening or unlocking them; children may only close
-    inherited copies. Adapters must stop and reap their owned commands in
+    `check_idle` must prove the previous terminal receipt, current absence,
+    and that lock-only legacy entry points cannot start while this launcher
+    is in use. Keep the shared quarantine across attempts. Failed runs leave
+    a marker that may only be cleared after an independent reconciliation
+    under all four locks. Do not pass controlling descriptors to guest or
+    Lima processes. Adapters must stop and reap their owned commands in
     `finally` if interrupted. They write `stage.json` after checking native
     evidence. Teardown adapters write `teardown.json` only after independent
     owned cleanup and absence checks. Both files use the exact run
@@ -243,9 +245,14 @@ def run_grouped_smoke(*, batch, binding, not_after, locks, authorize, check_idle
     _require_fields(stages, STAGES[:-1], "approved smoke adapters")
     stages = dict(stages)
     locks = tuple(locks)
-    if batch.resolve(strict=True) != batch or not_after.utcoffset() is None:
+    if (batch.resolve(strict=True) != batch or quarantine.resolve(strict=True) != quarantine
+            or not_after.utcoffset() is None):
         raise ValueError("a canonical private batch and an absolute expiry are required")
     private_scratch(batch)
+    private_scratch(quarantine)
+    if batch.is_relative_to(quarantine) or quarantine.is_relative_to(batch):
+        raise ValueError("the shared slot quarantine must be separate from the batch")
+    pending = quarantine / "active.json"
     if any(batch.iterdir()):
         raise ValueError("grouped smoke batch directory must be fresh")
     digest = hashlib.sha256(json.dumps(binding, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
@@ -262,11 +269,14 @@ def run_grouped_smoke(*, batch, binding, not_after, locks, authorize, check_idle
     try:
         with hold_slot(locks) as held:
             fresh()
+            if os.path.lexists(pending):
+                raise ValueError("desktop slot is quarantined pending reconciliation")
             if authorize(batch, dict(binding)) is not True or check_idle() is not True:
                 raise ValueError("the exact batch and idle desktop slot are not authorized")
             if any(batch.iterdir()):
                 raise ValueError("grouped smoke batch directory must be fresh")
             # Persist the attempt before allowing an adapter to create resources.
+            pending_digest = write_record(pending, {"nonce": nonce, "binding_sha256": digest, "batch": str(batch)})
             run_root = batch / "run"
             run_root.mkdir(mode=0o700)
             write_record(batch / "started.json", {"nonce": nonce, "binding": binding})
@@ -289,7 +299,14 @@ def run_grouped_smoke(*, batch, binding, not_after, locks, authorize, check_idle
 
         # A leaked child descriptor can keep a lock held after our close.
         with hold_slot(locks):
-            pass
+            directory = os.open(quarantine, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            try:
+                if hashlib.sha256(evidence_bytes(pending.name, directory)).hexdigest() != pending_digest:
+                    raise ValueError("shared slot quarantine changed")
+                os.unlink(pending.name, dir_fd=directory)
+                os.fsync(directory)
+            finally:
+                os.close(directory)
         # Never publish a passing receipt while holding the slot.
         teardown_digest = write_record(batch / "teardown.json", {
             "nonce": nonce, "binding_sha256": digest, "stages": teardown_hashes, "locks_released": True,
