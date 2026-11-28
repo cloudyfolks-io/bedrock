@@ -244,14 +244,19 @@ def verify_detached_signature(data, signature, *, keyring, allowed_signers):
 
 
 def verify_smoke_tag(repo, *, ref, tag_oid, source_sha, keyring, allowed_signers):
-    """Return (exact JSON bytes, SHA-256, primary signer) from a GPG-signed Git tag.
+    """Return (exact JSON bytes, SHA-256, primary signer) from a GPG-signed Git tag."""
+    _, message, digest, signer = verify_smoke_tag_object(
+        repo, ref=ref, tag_oid=tag_oid, source_sha=source_sha, keyring=keyring, allowed_signers=allowed_signers,
+    )
+    return message, digest, signer
 
-    The caller supplies the direct tag object ID from a trusted lookup of `ref`,
-    the admitted source commit, and a trusted GnuPG public keyring file and
-    primary fingerprints. Keep the keyring current for revocation checks.
-    The local SHA-1 object store must already have the objects. No refs are
-    resolved or updated here. Artifact, image and release approval checks are
-    separate.
+
+def verify_smoke_tag_object(repo, *, ref, tag_oid, source_sha, keyring, allowed_signers):
+    """Return the exact authenticated tag object along with its receipt and signer.
+
+    The caller binds the direct object ID to the intended ref and independently
+    admits the source commit. The local SHA-1 store must have both objects.
+    No refs are resolved or updated. Use current trusted signer keys.
     """
     tag = ref.removeprefix("refs/tags/")
     if tag == ref or not _matches(TAG, tag):
@@ -294,7 +299,7 @@ def verify_smoke_tag(repo, *, ref, tag_oid, source_sha, keyring, allowed_signers
     binding = parse_receipt(message)["binding"]
     if binding["tag"] != tag or binding["source_sha"] != source_sha:
         raise ValueError("signed receipt does not match its tag and commit")
-    return message, hashlib.sha256(message).hexdigest(), signer
+    return raw, message, hashlib.sha256(message).hexdigest(), signer
 
 
 def _match_github(value, fields, label):
