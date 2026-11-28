@@ -77,7 +77,7 @@ class GroupedSmokeTest(unittest.TestCase):
             "result": "pass", "checks": hashes, **override,
         })
 
-    def observed_stage(self, run):
+    def observed_stage(self, run, *, stale_sqlite_payload=False):
         self.assert_locks(True)
         self.assertEqual({pin for pin, _ in run.lock_fds}, set(self.locks))
         self.assertTrue((self.batch / "started.json").is_file())
@@ -85,17 +85,27 @@ class GroupedSmokeTest(unittest.TestCase):
         observed = {check: {"fixture": check} for check in run.checks}
         if run.stage == "fresh_install_sqlite":
             identity = {"schema": "bedrock-grouped-sqlite/v1", "stage": run.stage, "nonce": run.nonce,
-                        "binding_sha256": run.binding_sha256, "guest": run.guest.name, "guest_uid": "cluster"}
+                        "binding_sha256": run.binding_sha256, "guest": run.guest.name,
+                        "lima_home": str(run.guest.lima_home), "guest_uid": "cluster"}
             phases = set().union(*grouped.SQLITE_NATIVE.values())
             hashes = {phase: grouped.write_record(run.directory / f"sqlite-{phase}.json", {
-                **identity, "phase": phase, "evidence": {"fixture": phase},
+                **identity, "phase": phase, "evidence": {"fixture": "stale" if stale_sqlite_payload else phase},
             }) for phase in phases}
             for check, required in grouped.SQLITE_NATIVE.items():
                 observed[check] = {
-                    "guest": identity["guest"], "guest_uid": identity["guest_uid"],
+                    "guest": identity["guest"], "lima_home": identity["lima_home"], "guest_uid": identity["guest_uid"],
                     **{f"{phase}_sha256": hashes[phase] for phase in required},
                 }
+            self.sqlite_observed = {check: observed[check] for check in grouped.SQLITE_NATIVE}
         return observed
+
+    def replay_sqlite(self, _run, records):
+        self.assert_locks(True)
+        for phase in grouped.SQLITE_PHASES:
+            native = json.loads(records[f"sqlite-{phase}.json"])
+            if native["evidence"]["fixture"] != phase:
+                raise ValueError("stale native payload fixture")
+        return self.sqlite_observed
 
     def stage(self, run):
         self.proof(run, "stage", run.checks, observations=self.observed_stage(run))
@@ -125,7 +135,7 @@ class GroupedSmokeTest(unittest.TestCase):
                     guests=self.guests,
                     not_after=datetime.now(timezone.utc) + timedelta(minutes=1),
                     authorize=lambda _batch, _binding, _guest: True, check_idle=lambda: True,
-                    stages=self.stages, teardown=self.teardown)
+                    stages=self.stages, teardown=self.teardown, sqlite_replay=self.replay_sqlite)
         return grouped.run_grouped_smoke(**(args | override)).path
 
     def test_pass_receipt_requires_every_stage_and_released_locks(self):
@@ -162,7 +172,7 @@ class GroupedSmokeTest(unittest.TestCase):
         kwargs = dict(prepared=prepared, handoff_root=handoff, batch=self.batch, not_after=expiry,
                       locks=self.locks, slot_directory=self.slot_pin, guests=self.guests,
                       authorize=lambda *_: True, check_idle=lambda: True,
-                      stages=dict.fromkeys(STAGES[:-1], stage), teardown=self.teardown)
+                      stages=dict.fromkeys(STAGES[:-1], stage), teardown=self.teardown, sqlite_replay=self.replay_sqlite)
         with patch.object(grouped, "check_smoke_inputs", side_effect=ValueError("artifact changed")):
             with self.assertRaisesRegex(ValueError, "artifact changed"):
                 grouped.run_prepared_grouped_smoke(**kwargs)
@@ -208,7 +218,7 @@ class GroupedSmokeTest(unittest.TestCase):
             not_after=expiry, locks=self.locks, slot_directory=self.slot_pin, guests=self.guests,
             authorize=lambda *_: True, check_idle=lambda: True, establish_handoff=lambda *_: None,
             prove_isolation=lambda *_: True, teardown_handoff=lambda _: True, teardown=self.teardown,
-            stages=dict.fromkeys(STAGES[:-1], stage),
+            stages=dict.fromkeys(STAGES[:-1], stage), sqlite_replay=self.replay_sqlite,
         )
         with (patch.object(host.sys, "platform", "linux"),
               patch.object(host, "prepare_smoke_inputs", prepare),
@@ -407,7 +417,7 @@ class GroupedSmokeTest(unittest.TestCase):
                 self.assertFalse((self.batch / "smoke-receipt.json").exists())
 
     def test_sqlite_native_evidence_is_required_and_unchanged_at_final_read(self):
-        for problem in ("missing", "modified", "wrong-guest"):
+        for problem in ("missing", "modified", "wrong-home", "stale-payload"):
             with self.subTest(problem=problem):
                 self.batch = self.root / f"sqlite-{problem}"
                 self.batch.mkdir(mode=0o700)
@@ -415,9 +425,10 @@ class GroupedSmokeTest(unittest.TestCase):
                 native = self.batch / "run/fresh_install_sqlite/sqlite-frozen.json"
 
                 def stage(run):
-                    if problem == "wrong-guest" and run.stage == "fresh_install_sqlite":
-                        run = replace(run, guest=self.guests["forward"])
-                    self.stage(run)
+                    if problem == "wrong-home" and run.stage == "fresh_install_sqlite":
+                        run = replace(run, guest=replace(run.guest, lima_home=self.root / "other"))
+                    observations = self.observed_stage(run, stale_sqlite_payload=problem == "stale-payload")
+                    self.proof(run, "stage", run.checks, observations=observations)
                     if problem == "missing" and run.stage == "fresh_install_sqlite":
                         native.unlink()
                     elif problem == "modified" and run.stage == "databases":
