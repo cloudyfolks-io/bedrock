@@ -5,6 +5,7 @@ import stat
 import tempfile
 import unittest
 import zipfile
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import patch
@@ -104,10 +105,10 @@ class SmokeInputsTest(unittest.TestCase):
         self.stage_evidence = json.dumps(self.evidence).encode()
         self.approval["stage_evidence_digest"] = f"sha256:{sha256(self.stage_evidence)}"
 
-    def prepare(self):
+    def prepare(self, **kwargs):
         return inputs.prepare_smoke_inputs(
             self.zip, out_parent=self.scratch, approval=self.approval,
-            stage_evidence=self.stage_evidence, trusted_root=self.trusted_root,
+            stage_evidence=self.stage_evidence, trusted_root=self.trusted_root, **kwargs,
         )
 
     def test_returns_exact_private_bytes_after_staging_verification(self):
@@ -253,7 +254,7 @@ class SmokeInputsTest(unittest.TestCase):
         self.verify_blob.assert_not_called()
         self.assertEqual(list(self.scratch.iterdir()), [])
 
-    def test_termination_signals_clean_partial_and_handed_off_inputs(self):
+    def test_termination_signals_clean_partial_and_unmarked_inputs(self):
         self.create_artifact()
         for signum in (signal.SIGHUP, signal.SIGTERM):
             previous = signal.getsignal(signum)
@@ -267,3 +268,42 @@ class SmokeInputsTest(unittest.TestCase):
                     signal.raise_signal(signum)
                 self.assertEqual(list(self.scratch.iterdir()), [])
                 self.assertIs(signal.getsignal(signum), previous)
+
+    def test_interrupted_handoff_retains_source_without_confirmed_teardown(self):
+        self.create_artifact()
+        for confirmation in (None, False, RuntimeError("failed teardown"), True):
+            with self.subTest(confirmation=confirmation):
+                calls = []
+
+                def teardown(source):
+                    calls.append(source)
+                    self.assertTrue(source.is_dir())
+                    signal.raise_signal(signal.SIGHUP)
+                    if isinstance(confirmation, Exception):
+                        raise confirmation
+                    return confirmation
+
+                callback = None if confirmation is None else teardown
+                error = InterruptedError if confirmation is True else RuntimeError
+                message = "SIGTERM" if confirmation is True else "teardown unconfirmed; retained source"
+                with self.assertRaisesRegex(error, message), self.prepare(teardown_handoff=callback) as prepared:
+                    prepared.mark_handoff()
+                    signal.raise_signal(signal.SIGTERM)
+                self.assertEqual(calls, [] if callback is None else [prepared.directory])
+                self.assertEqual(prepared.directory.is_dir(), confirmation is not True)
+
+    def test_refuses_worker_and_main_with_worker_before_signal_ownership(self):
+        self.create_artifact()
+
+        def enter():
+            with self.prepare():
+                self.fail("accepted threaded launcher")
+
+        with ThreadPoolExecutor(max_workers=1) as workers, patch.object(inputs.signal, "pthread_sigmask") as mask:
+            with self.assertRaisesRegex(ValueError, "single-threaded main launcher"):
+                workers.submit(enter).result()
+            with self.assertRaisesRegex(ValueError, "single-threaded main launcher"):
+                enter()
+            mask.assert_not_called()
+        self.verify_blob.assert_not_called()
+        self.assertEqual(list(self.scratch.iterdir()), [])

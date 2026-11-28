@@ -4,13 +4,15 @@ import os
 import shutil
 import signal
 import stat
+import sys
 import tempfile
+import threading
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from types import MappingProxyType
-from typing import Mapping
+from typing import Callable, Mapping
 
 from release_bundle_contents import json_mapping
 from release_offline_staging import verify_offline_staging
@@ -36,6 +38,7 @@ class PreparedSmokeInputs:
     _paths: Mapping
     _digests: Mapping
     _state: Mapping
+    mark_handoff: Callable[[], None]
 
 
 def _require_unexpired(expires_at):
@@ -57,10 +60,20 @@ def _verified_expiry(stage_evidence, digest, binding):
 
 
 @contextmanager
-def _owned_directory(parent):
+def _owned_directory(parent, teardown_handoff):
+    if (threading.current_thread() is not threading.main_thread() or threading.active_count() != 1
+            or (sys.platform == "linux" and len(os.listdir("/proc/self/task")) != 1)):
+        raise ValueError("smoke inputs require a single-threaded main launcher")
     directory = None
     stopping = False
+    handoff_started = False
     handlers = {}
+
+    def mark_handoff():
+        nonlocal handoff_started
+        if stopping:
+            raise RuntimeError("smoke input preparation is closing")
+        handoff_started = True
 
     def stop(signum, _frame):
         nonlocal stopping
@@ -76,11 +89,19 @@ def _owned_directory(parent):
             directory = Path(tempfile.mkdtemp(prefix="bedrock-smoke.", dir=parent))
         finally:
             signal.pthread_sigmask(signal.SIG_SETMASK, previous_mask)
-        yield directory
+        yield directory, mark_handoff
     finally:
         stopping = True
         try:
             if directory is not None:
+                if handoff_started:
+                    unconfirmed = f"smoke handoff teardown unconfirmed; retained source at {directory}"
+                    try:
+                        confirmed = teardown_handoff is not None and teardown_handoff(directory) is True
+                    except Exception as exc:
+                        raise RuntimeError(unconfirmed) from exc
+                    if not confirmed:
+                        raise RuntimeError(unconfirmed)
                 shutil.rmtree(directory)
         finally:
             for signum, handler in handlers.items():
@@ -148,14 +169,18 @@ def _snapshot(root, digests, *, executables=(), expected=None):
 
 
 @contextmanager
-def prepare_smoke_inputs(zip_path, *, out_parent, approval, stage_evidence, trusted_root):
-    """Own prepared inputs from main-thread context entry through handoff teardown.
+def prepare_smoke_inputs(zip_path, *, out_parent, approval, stage_evidence, trusted_root, teardown_handoff=None):
+    """Own prepared inputs in a launcher that stays single-threaded.
 
     Supply approval and the Sigstore root from independent protected configuration.
     `stage_evidence` is authenticated GitHub GET evidence serialized as a JSON
     endpoint map (paginated jobs are slurped). Its digest is pinned by the approval.
     Expiry comes from the exact artifact accepted by the stage provenance verifier.
-    Tear down the read-only handoff before leaving this context.
+    Call `prepared.mark_handoff()` before any action that can establish a
+    handoff. The independently configured `teardown_handoff(source)` runs on
+    context exit, including after interruption. It must stop and reap any
+    handoff operations and return exactly True only after proving every handoff
+    is absent. Otherwise the source is retained and context exit fails.
     """
     _require_fields(approval, ("binding", "stage_evidence_digest", *BUNDLE_PINS), "smoke approval")
     _check_binding(approval["binding"])
@@ -170,7 +195,7 @@ def prepare_smoke_inputs(zip_path, *, out_parent, approval, stage_evidence, trus
     expires_at = _verified_expiry(stage_evidence, approval["stage_evidence_digest"], binding)
     _require_unexpired(expires_at)
 
-    with _owned_directory(private_scratch(out_parent)) as directory:
+    with _owned_directory(private_scratch(out_parent), teardown_handoff) as (directory, mark_handoff):
         verified = verify_offline_staging(
             zip_path, out_parent=directory, binding=binding, approved=approved, trusted_root=trusted_root, retain_oci=True,
         )
@@ -195,7 +220,7 @@ def prepare_smoke_inputs(zip_path, *, out_parent, approval, stage_evidence, trus
         _require_unexpired(expires_at)
         yield PreparedSmokeInputs(
             directory, MappingProxyType(binding), expires_at, MappingProxyType(relative),
-            MappingProxyType(digests), MappingProxyType(state),
+            MappingProxyType(digests), MappingProxyType(state), mark_handoff,
         )
 
 
