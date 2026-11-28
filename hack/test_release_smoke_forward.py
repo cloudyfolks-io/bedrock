@@ -137,6 +137,53 @@ class ForwardContractTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             forward.private_path(self.base)
 
+    def test_sums_parse_the_authenticated_bytes_after_path_replacement(self):
+        original_read = forward.private_bytes
+        for directory in (self.source, self.target):
+            path = directory / forward.SUMS
+            digest = put(path, f"{'1' * 64}  archive\n".encode())
+
+            def replace_after_read(*args, **kwargs):
+                authenticated = original_read(*args, **kwargs)
+                put(path, f"{'2' * 64}  archive\n".encode())
+                return authenticated
+
+            with self.subTest(directory=directory), patch.object(forward, "private_bytes", replace_after_read):
+                self.assertEqual(forward.checked_sums(path, digest, ["archive"]), {"archive": "1" * 64})
+
+    def test_sums_reject_replacement_during_safe_open_and_read(self):
+        path = self.source / forward.SUMS
+        raw = f"{'1' * 64}  archive\n".encode()
+        digest = put(path, raw)
+        other = self.source / "other"
+        put(other, raw)
+        real_open = os.open
+
+        def install_symlink(name, flags):
+            path.unlink()
+            path.symlink_to(other)
+            return real_open(name, flags)
+
+        with patch.object(forward.os, "open", install_symlink):
+            with self.assertRaises(OSError):
+                forward.checked_sums(path, digest, ["archive"])
+        path.unlink()
+        put(path, raw)
+        original_lstat = Path.lstat
+        checks = 0
+
+        def replace_at_final_stat(name):
+            nonlocal checks
+            if name == path:
+                checks += 1
+                if checks == 2:
+                    other.replace(path)
+            return original_lstat(name)
+
+        with patch.object(Path, "lstat", replace_at_final_stat):
+            with self.assertRaisesRegex(ValueError, "file changed during verification"):
+                forward.checked_sums(path, digest, ["archive"])
+
     def test_guest_runtime_checks_owned_ready_pod_and_containerd_target(self):
         def content(value):
             raw = json.dumps(value).encode()
@@ -149,6 +196,8 @@ class ForwardContractTest(unittest.TestCase):
         index = content({"manifests": [{"digest": manifest, "platform": {"os": "linux", "architecture": "amd64"}}]})
         roles = {}
         aliases = []
+        tasks = []
+        container_infos = {}
         for role, repository, deployment, container in (
             ("bedrock", BEDROCK, "bedrock-operator", "operator"),
             ("fabric", FABRIC, "fabric-controller", "fabric-controller"),
@@ -156,6 +205,8 @@ class ForwardContractTest(unittest.TestCase):
             tagged = f"{repository}:v1.0.0"
             ref = f"{tagged}@{index}"
             roles[role] = {"ref": ref, "digest": index}
+            container_id = str(4 + len(tasks)) * 64
+            tasks.append(f"{container_id} 1234 RUNNING")
             for name in (tagged, f"{repository}@{index}"):
                 aliases.append(f"{name} type {index} 123 B")
             workload = {"containers": [{"name": container, "image": ref}]}
@@ -166,7 +217,7 @@ class ForwardContractTest(unittest.TestCase):
                 "spec": {**workload, "nodeName": "node"},
                 "status": {"phase": "Running", "containerStatuses": [
                     {"name": container, "ready": True, "state": {"running": {}}, "imageID": config,
-                     "containerID": f"containerd://{'4' * 64}"},
+                     "containerID": f"containerd://{container_id}"},
                 ]},
             }
             objects = {"items": [
@@ -178,15 +229,21 @@ class ForwardContractTest(unittest.TestCase):
                 pod,
             ]}
             put(self.root / f"{role}.json", json.dumps(objects).encode())
+            container_infos[role] = {"ID": container_id, "Image": f"{repository}@{index}", "Spec": {"annotations": {
+                "io.kubernetes.cri.sandbox-uid": f"{role}-pod", "io.kubernetes.cri.container-name": container,
+            }}}
+            put(self.root / container_id, json.dumps(container_infos[role]).encode())
         put(self.root / "frame.json", json.dumps({"target": roles}).encode())
         put(self.root / "aliases", "\n".join(aliases).encode())
+        put(self.root / "tasks", "\n".join(tasks).encode())
         script = r"""
 source "$1"
 EXACT_WORK=$2 EXACT_FRAME=$2/frame.json
 ctr() {
     case "$*" in
         "images ls") cat "$EXACT_WORK/aliases" ;;
-        "content get "*) cat "$EXACT_WORK/$3" ;;
+        "content get "*|"containers info "*) cat "$EXACT_WORK/$3" ;;
+        "tasks ls") cat "$EXACT_WORK/tasks" ;;
         *) return 99 ;;
     esac
 }
@@ -209,10 +266,119 @@ exact_runtime target
         self.assertEqual([item["role"] for item in observations], ["bedrock", "fabric"])
         self.assertEqual({item["cluster_uid"] for item in observations}, {"same-cluster"})
         self.assertEqual({item["pod"]["image_id"] for item in observations}, {config})
+        self.assertTrue(all(item["task"]["container_id"] == item["pod"]["container_id"]
+                            and item["task"]["pid"] == 1234 for item in observations))
 
+        fabric = self.root / "fabric.json"
+        original_pod = fabric.read_bytes()
         objects["items"][-1]["status"]["containerStatuses"][0]["imageID"] = FABRIC_INDEX
-        put(self.root / "fabric.json", json.dumps(objects).encode())
+        put(fabric, json.dumps(objects).encode())
         self.assertNotEqual(subprocess.run(command, capture_output=True).returncode, 0)
+        put(fabric, original_pod)
+
+        info = container_infos["fabric"]
+        for name, changed in (("wrong image", {**info, "Image": f"{FABRIC}:candidate"}),
+                              ("wrong ID", {**info, "ID": "6" * 64}),
+                              ("wrong owner", {**info, "Spec": {"annotations": {}}})):
+            with self.subTest(name=name):
+                put(self.root / info["ID"], json.dumps(changed).encode())
+                self.assertNotEqual(subprocess.run(command, capture_output=True).returncode, 0)
+        put(self.root / info["ID"], json.dumps(info).encode())
+        for name, rows in (("missing", tasks[:1]), ("stopped", [tasks[0], tasks[1].replace("RUNNING", "STOPPED")])):
+            with self.subTest(task=name):
+                put(self.root / "tasks", "\n".join(rows).encode())
+                self.assertNotEqual(subprocess.run(command, capture_output=True).returncode, 0)
+
+    def test_journal_requires_same_boot_and_both_controller_invocations(self):
+        boot, source, restored = "a" * 32, "b" * 32, "c" * 32
+        for phase, invocation, active in (("source", source, 10), ("restore", restored, 20)):
+            put(self.root / f"{phase}-controller.json", json.dumps({
+                "boot_id": boot, "invocation_id": invocation, "active_at": "timestamp", "active_monotonic_us": active,
+            }).encode())
+        start, end = 5, 30
+
+        def entry(invocation, monotonic, **extra):
+            return {
+                "_BOOT_ID": boot, "_SYSTEMD_UNIT": "k0scontroller.service", "_SYSTEMD_INVOCATION_ID": invocation,
+                "__MONOTONIC_TIMESTAMP": str(monotonic),
+                "MESSAGE": "kubelet started", **extra,
+            }
+
+        script = r"""
+source "$1"
+EXACT_WORK=$2 EXACT_BOOT_ID=$3
+journalctl() {
+    [[ " $* " == *" --boot=$EXACT_BOOT_ID "* &&
+       " $* " == *" --unit=k0scontroller.service "* ]] || return 9
+    cat "$EXACT_WORK/journal"
+}
+journal_receipt "$4" "$5"
+"""
+        command = ("bash", "-c", script, "fixture", str(Path(__file__).with_name("e2e-upgrade-exact-guest.sh")),
+                   str(self.root), boot, str(start), str(end))
+        journal = self.root / "journal"
+        encode = lambda *entries: ("\n".join(json.dumps(item) for item in entries) + "\n").encode()
+        a, b = entry(source, 11), entry(restored, 21)
+        put(journal, encode(a, b))
+        result = subprocess.run(command, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        receipt = json.loads(result.stdout)
+        self.assertEqual((receipt["boot_id"], receipt["source_entries"], receipt["restore_entries"]), (boot, 1, 1))
+        self.assertEqual(receipt["restored_controller"]["invocation_id"], restored)
+        for name, raw in (
+            ("empty", b""), ("sentinel", b"-- No entries --\n"), ("missing restore", encode(a)),
+            ("wrong boot", encode(a, {**b, "_BOOT_ID": "d" * 32})),
+            ("stale restore", encode(a, entry(restored, 19))),
+            ("unrelated invocation", encode(a, entry("d" * 32, 21))),
+            ("outside this replay", encode(a, entry(restored, end + 1))),
+            ("pull failure during upgrade", encode(a, entry("d" * 32, 15, MESSAGE="failed to pull and unpack image"), b)),
+        ):
+            with self.subTest(name=name):
+                put(journal, raw)
+                self.assertNotEqual(subprocess.run(command, capture_output=True).returncode, 0)
+
+    def test_signed_restore_timestamp_hook_captures_once_in_child_bash(self):
+        fixture = self.root / "controller.json"
+        identity = {"boot_id": "a" * 32, "invocation_id": "c" * 32, "active_at": "restored",
+                    "active_monotonic_us": 20}
+        put(fixture, json.dumps(identity).encode())
+        fallback = self.root / "systemctl"
+        put(fallback, b"#!/bin/sh\nexit 99\n")
+        fallback.chmod(0o700)
+        script = """
+source "$1"
+export EXACT_WORK=$2
+export PATH="$EXACT_WORK:$PATH"
+controller_identity() { cat "$EXACT_WORK/controller.json"; }
+export -f controller_identity systemctl
+bash -c 'systemctl show k0scontroller -p ActiveEnterTimestamp --value'
+! bash -c 'systemctl show k0scontroller -p ActiveEnterTimestamp --value'
+"""
+        result = subprocess.run(
+            ("bash", "-c", script, "fixture", str(Path(__file__).with_name("e2e-upgrade-exact-guest.sh")), str(self.root)),
+            capture_output=True, text=True,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "restored\n")
+        self.assertEqual(json.loads((self.root / "restore-controller.json").read_bytes()), identity)
+
+    def test_native_teardown_bytes_bind_all_typed_coordinator_checks(self):
+        identity = {"nonce": "a" * 32, "binding_sha256": "b" * 64, "guest": "bedrock-fixture",
+                    "lima_home": "/var/tmp/brup.fixture"}
+        native = {
+            **identity, "schema": "bedrock-forward-native-teardown/v1", "delete_exit": 0, "list_exit": 0,
+            "guest_absent": True, "lima_home_absent": True, "owned_disks": [], "owned_mounts": [], "owned_processes": [],
+        }
+        raw = json.dumps(native).encode()
+        self.assertEqual(forward.FORWARD_NATIVE_TEARDOWN, "forward-native-teardown.json")
+        checks = forward.native_teardown_proof(raw, **identity)
+        self.assertEqual(set(checks), {"guest_absent", "disks_absent", "private_home_absent", "processes_absent"})
+        self.assertTrue(all(item["native_teardown_sha256"] == sha(raw) for item in checks.values()))
+        self.assertNotEqual(checks, forward.native_teardown_proof(raw + b"\n", **identity))
+        for name, invalid in (("stale", {"nonce": "c" * 32}), ("disk", {"owned_disks": ["leftover"]}),
+                              ("wrong bool type", {"guest_absent": 1}), ("wrong exit type", {"list_exit": False})):
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                forward.native_teardown_proof(json.dumps({**native, **invalid}).encode(), **identity)
 
     @unittest.skipUnless(sys.platform == "linux", "Linux /proc fdinfo")
     def test_inherited_flock_is_observed_without_reacquiring_or_unlocking(self):
