@@ -7,7 +7,6 @@ import os
 import signal
 import stat
 import sys
-import tempfile
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -34,6 +33,7 @@ CHECKS = {
 }
 RECORD_LIMIT = 64 * 1024
 STOP_SIGNALS = (signal.SIGHUP, signal.SIGTERM)
+SLOT_MARKER = ".bedrock-grouped-smoke-active.json"
 
 
 @dataclass(frozen=True)
@@ -55,31 +55,41 @@ class StageRun:
     not_after: datetime
 
 
-def write_record(path, value, *, before_link=None):
+def write_record_at(directory, name, value, *, before_link=None):
     raw = json.dumps(value, sort_keys=True, separators=(",", ":")).encode() + b"\n"
-    output = tempfile.NamedTemporaryFile(dir=path.parent, delete=False)
-    temp = Path(output.name)
+    temp = f".bedrock-smoke-record-{uuid4().hex}"
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
+    fd = os.open(temp, flags, 0o600, dir_fd=directory)
+    linked = False
     try:
-        with output:
+        with os.fdopen(fd, "wb") as output:
             output.write(raw)
             output.flush()
             os.fsync(output.fileno())
         if before_link is not None:
             before_link()
-        os.link(temp, path, follow_symlinks=False)
-        try:
-            temp.unlink()
-            directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
-            try:
-                os.fsync(directory)
-            finally:
-                os.close(directory)
-        except BaseException:
-            path.unlink()
-            raise
+        os.link(temp, name, src_dir_fd=directory, dst_dir_fd=directory, follow_symlinks=False)
+        linked = True
+        os.unlink(temp, dir_fd=directory)
+        os.fsync(directory)
+    except BaseException:
+        if linked:
+            os.unlink(name, dir_fd=directory)
+        raise
     finally:
-        temp.unlink(missing_ok=True)
+        try:
+            os.unlink(temp, dir_fd=directory)
+        except FileNotFoundError:
+            pass
     return hashlib.sha256(raw).hexdigest()
+
+
+def write_record(path, value, *, before_link=None):
+    directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        return write_record_at(directory, path.name, value, before_link=before_link)
+    finally:
+        os.close(directory)
 
 
 def evidence_bytes(name, directory):
@@ -224,7 +234,7 @@ def run_stage(run, adapter, teardown, stage_hashes, teardown_hashes):
             signal.signal(item, handler)
 
 
-def run_grouped_smoke(*, batch, binding, not_after, locks, quarantine, authorize, check_idle, stages, teardown):
+def run_grouped_smoke(*, batch, binding, not_after, locks, authorize, check_idle, stages, teardown):
     """Run trusted adapters in order; this module never accepts a caller-supplied command.
 
     The launcher must verify and retain the immutable inputs, authorize this
@@ -245,14 +255,15 @@ def run_grouped_smoke(*, batch, binding, not_after, locks, quarantine, authorize
     _require_fields(stages, STAGES[:-1], "approved smoke adapters")
     stages = dict(stages)
     locks = tuple(locks)
-    if (batch.resolve(strict=True) != batch or quarantine.resolve(strict=True) != quarantine
-            or not_after.utcoffset() is None):
+    if batch.resolve(strict=True) != batch or not_after.utcoffset() is None:
         raise ValueError("a canonical private batch and an absolute expiry are required")
     private_scratch(batch)
-    private_scratch(quarantine)
-    if batch.is_relative_to(quarantine) or quarantine.is_relative_to(batch):
-        raise ValueError("the shared slot quarantine must be separate from the batch")
-    pending = quarantine / "active.json"
+    forward_locks = [pin for pin in locks if pin.path.name == ".bedrock-exact-upgrade.lock"]
+    if len(forward_locks) != 1:
+        raise ValueError("the approved forward lock must identify the shared quarantine")
+    quarantine = forward_locks[0].path.parent
+    if private_scratch(quarantine) != quarantine or batch == quarantine or quarantine.is_relative_to(batch):
+        raise ValueError("the forward lock directory must be canonical and separate from the batch")
     if any(batch.iterdir()):
         raise ValueError("grouped smoke batch directory must be fresh")
     digest = hashlib.sha256(json.dumps(binding, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
@@ -266,17 +277,28 @@ def run_grouped_smoke(*, batch, binding, not_after, locks, quarantine, authorize
     teardown_hashes = {}
     runs = []
     started = False
+    receipt_path = batch / "smoke-receipt.json"
+    receipt_written = False
+    slot = os.open(quarantine, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
         with hold_slot(locks) as held:
             fresh()
-            if os.path.lexists(pending):
+            if not os.path.samestat(os.fstat(slot), quarantine.lstat()):
+                raise ValueError("shared slot quarantine directory changed")
+            try:
+                os.stat(SLOT_MARKER, dir_fd=slot, follow_symlinks=False)
+            except FileNotFoundError:
+                pass
+            else:
                 raise ValueError("desktop slot is quarantined pending reconciliation")
             if authorize(batch, dict(binding)) is not True or check_idle() is not True:
                 raise ValueError("the exact batch and idle desktop slot are not authorized")
             if any(batch.iterdir()):
                 raise ValueError("grouped smoke batch directory must be fresh")
             # Persist the attempt before allowing an adapter to create resources.
-            pending_digest = write_record(pending, {"nonce": nonce, "binding_sha256": digest, "batch": str(batch)})
+            pending_digest = write_record_at(slot, SLOT_MARKER, {
+                "nonce": nonce, "binding_sha256": digest, "batch": str(batch),
+            })
             run_root = batch / "run"
             run_root.mkdir(mode=0o700)
             write_record(batch / "started.json", {"nonce": nonce, "binding": binding})
@@ -284,6 +306,8 @@ def run_grouped_smoke(*, batch, binding, not_after, locks, quarantine, authorize
             for stage in STAGES[:-1]:
                 fresh()
                 check_held_slot(held)
+                if not os.path.samestat(os.fstat(slot), quarantine.lstat()):
+                    raise ValueError("shared slot quarantine directory changed")
                 directory = run_root / stage
                 directory.mkdir(mode=0o700)
                 info = directory.lstat()
@@ -299,14 +323,7 @@ def run_grouped_smoke(*, batch, binding, not_after, locks, quarantine, authorize
 
         # A leaked child descriptor can keep a lock held after our close.
         with hold_slot(locks):
-            directory = os.open(quarantine, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-            try:
-                if hashlib.sha256(evidence_bytes(pending.name, directory)).hexdigest() != pending_digest:
-                    raise ValueError("shared slot quarantine changed")
-                os.unlink(pending.name, dir_fd=directory)
-                os.fsync(directory)
-            finally:
-                os.close(directory)
+            pass
         # Never publish a passing receipt while holding the slot.
         teardown_digest = write_record(batch / "teardown.json", {
             "nonce": nonce, "binding_sha256": digest, "stages": teardown_hashes, "locks_released": True,
@@ -320,14 +337,26 @@ def run_grouped_smoke(*, batch, binding, not_after, locks, quarantine, authorize
         parse_receipt(json.dumps(receipt).encode())
         # The signer must require successful launcher completion, as well as
         # the receipt. A file may be visible before directory fsync completes.
-        write_record(batch / "smoke-receipt.json", receipt, before_link=fresh)
-        return batch / "smoke-receipt.json"
+        write_record(receipt_path, receipt, before_link=fresh)
+        receipt_written = True
+        # Keep quarantine in place until the passing receipt is durable.
+        with hold_slot(locks):
+            if (not os.path.samestat(os.fstat(slot), quarantine.lstat())
+                    or hashlib.sha256(evidence_bytes(SLOT_MARKER, slot)).hexdigest() != pending_digest):
+                raise ValueError("shared slot quarantine changed")
+            os.unlink(SLOT_MARKER, dir_fd=slot)
+            os.fsync(slot)
+        return receipt_path
     except BaseException:
+        if receipt_written:
+            receipt_path.unlink()
         if started:
             write_record(batch / "result.json", {
                 "nonce": nonce, "status": "failed", "stages": stage_hashes, "teardown": teardown_hashes,
             })
         raise
+    finally:
+        os.close(slot)
 
 
 if __name__ == "__main__":

@@ -27,16 +27,22 @@ class GroupedSmokeTest(unittest.TestCase):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         self.batch = self.root / "batch"
         self.batch.mkdir(mode=0o700)
-        self.quarantine = self.root / "quarantine"
-        self.quarantine.mkdir(mode=0o700)
+        self.set_slot("slot")
+        self.calls = []
+        self.stages = dict.fromkeys(STAGES[:-1], self.stage)
+
+    def set_slot(self, name):
+        self.slot = self.root / name
+        self.slot.mkdir(mode=0o700)
         self.locks = []
-        for index in range(4):
-            path = self.root / f"slot-{index}.lock"
+        for name in (".bedrock-exact-upgrade.lock", "storage.lock", "pack.lock", "build.lock"):
+            path = self.slot / name
             path.touch(mode=0o600)
             info = path.stat()
             self.locks.append(grouped.LockPin(path, info.st_dev, info.st_ino))
-        self.calls = []
-        self.stages = dict.fromkeys(STAGES[:-1], self.stage)
+
+    def marker(self):
+        return self.slot / grouped.SLOT_MARKER
 
     def assert_locks(self, held):
         for lock in self.locks:
@@ -71,7 +77,7 @@ class GroupedSmokeTest(unittest.TestCase):
         self.proof(run, "teardown", grouped.CHECKS["teardown"])
 
     def launch(self, **override):
-        args = dict(batch=self.batch, binding=BINDING, locks=self.locks, quarantine=self.quarantine,
+        args = dict(batch=self.batch, binding=BINDING, locks=self.locks,
                     not_after=datetime.now(timezone.utc) + timedelta(minutes=1),
                     authorize=lambda _batch, _binding: True, check_idle=lambda: True,
                     stages=self.stages, teardown=self.teardown)
@@ -83,6 +89,7 @@ class GroupedSmokeTest(unittest.TestCase):
         def check_order(path, value, **kwargs):
             if path.name == "smoke-receipt.json":
                 self.assert_locks(False)
+                self.assertTrue(self.marker().exists())
             return write(path, value, **kwargs)
 
         with patch.object(grouped, "write_record", side_effect=check_order):
@@ -91,7 +98,7 @@ class GroupedSmokeTest(unittest.TestCase):
         self.assertEqual(self.calls, ["forward", "forward/teardown", "fresh_install_sqlite",
                                      "fresh_install_sqlite/teardown", "databases", "databases/teardown"])
         self.assertTrue(json.loads((self.batch / "teardown.json").read_bytes())["locks_released"])
-        self.assertFalse((self.quarantine / "active.json").exists())
+        self.assertFalse(self.marker().exists())
         with self.assertRaisesRegex(ValueError, "must be fresh"):
             self.launch()
 
@@ -170,8 +177,7 @@ class GroupedSmokeTest(unittest.TestCase):
             with self.subTest(problem=problem):
                 self.batch = self.root / problem
                 self.batch.mkdir(mode=0o700)
-                self.quarantine = self.root / f"{problem}-quarantine"
-                self.quarantine.mkdir(mode=0o700)
+                self.set_slot(f"{problem}-slot")
                 self.calls.clear()
 
                 def wait_or_stop(run):
@@ -199,13 +205,13 @@ class GroupedSmokeTest(unittest.TestCase):
             self.launch()
         self.assertEqual(self.calls, ["forward"])
         self.assertFalse((self.batch / "smoke-receipt.json").exists())
-        pending = (self.quarantine / "active.json").read_bytes()
+        pending = self.marker().read_bytes()
         self.batch = self.root / "another-batch"
         self.batch.mkdir(mode=0o700)
         with self.assertRaisesRegex(ValueError, "quarantined pending reconciliation"):
             self.launch()
         self.assertFalse(any(self.batch.iterdir()))
-        self.assertEqual((self.quarantine / "active.json").read_bytes(), pending)
+        self.assertEqual(self.marker().read_bytes(), pending)
 
     def test_second_stop_does_not_interrupt_owned_reaping(self):
         def interrupted(run):
@@ -238,6 +244,7 @@ class GroupedSmokeTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "expired"):
                 self.launch(not_after=limit)
         self.assertFalse((self.batch / "smoke-receipt.json").exists())
+        self.assertTrue(self.marker().exists())
 
     def test_final_fsync_error_never_leaves_a_passing_receipt(self):
         fsync = os.fsync
@@ -268,8 +275,7 @@ class GroupedSmokeTest(unittest.TestCase):
             self.launch()
         self.batch = self.root / "changed-after-stage"
         self.batch.mkdir(mode=0o700)
-        self.quarantine = self.root / "changed-quarantine"
-        self.quarantine.mkdir(mode=0o700)
+        self.set_slot("changed-slot")
         self.stages["forward"] = self.stage
 
         def replace_after_check(run):
@@ -287,8 +293,7 @@ class GroupedSmokeTest(unittest.TestCase):
             with self.subTest(problem=problem):
                 self.batch = self.root / problem
                 self.batch.mkdir(mode=0o700)
-                self.quarantine = self.root / f"{problem}-quarantine"
-                self.quarantine.mkdir(mode=0o700)
+                self.set_slot(f"{problem}-slot")
 
                 def bad(run):
                     if problem == "stale":
