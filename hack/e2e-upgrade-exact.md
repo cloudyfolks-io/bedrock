@@ -1,9 +1,9 @@
 # Exact forward smoke contract
 
-`release_smoke_forward.py --check` observes inputs. It cannot launch or
-reserve a guest. The grouped coordinator owns authorization, host lifecycle,
-and evidence signing. `e2e-upgrade-exact-guest.sh` runs only inside the
-authorized disposable guest.
+`release_smoke_forward.py` handles offline input and result checks. It cannot
+launch or reserve a guest. The grouped coordinator owns authorization, host
+lifecycle, and evidence signing. `e2e-upgrade-exact-guest.sh` runs only inside
+the authorized disposable guest.
 
 ## Prepare read-only inputs
 
@@ -15,6 +15,9 @@ authorized disposable guest.
   binary. The forward and fresh install stages must consume that same bundle.
   Each `SHA256SUMS` is parsed from the bytes hashed through a single private,
   no-follow file descriptor. The checker rejects a changed file or path.
+  The input frame includes the exact Bedrock and Fabric Linux/amd64 manifest
+  and config digests for each phase, read from the authenticated bundle OCI
+  graphs through the archive descriptors the checker hashed.
 - Prepare private copies of the authenticated published v0.5.0 bundle, amd64
   binary, `SHA256SUMS`, and `SHA256SUMS.sigstore.json`. The adapter verifies
   the exact historically authenticated checksum and signature bytes and the
@@ -83,15 +86,11 @@ Geneve modules, and the prepared utilities including a compatible `crictl`.
 It uses only k0s's Unix CRI socket. It does not provision missing packages.
 Do not use package or registry network fallback.
 
-With a clean host environment and the coordinator still holding its locks:
-
-```bash
-export LIMA_HOME="$forward_lima_home"
-timeout --kill-after=30s 12m limactl start --name "$guest" --tty=false "$guest_config"
-timeout --kill-after=45s 210m limactl shell --workdir / "$guest" \
-  sudo /usr/bin/env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
-  /bin/bash "$inputs/e2e-upgrade-exact-guest.sh" "$inputs" "$(date -u +%s)" >"$evidence/upgrade.log" 2>&1
-```
+Under the coordinator's locks, use the approved [native guest runner](release-smoke-guest.md)
+with `osd=False`. `runner.start()` starts the approved guest. `runner.forward()`
+invokes `e2e-upgrade-exact-guest.sh` with the mounted input path and host UTC
+epoch. The runner caps merged stdout and stderr at 16 MiB and fails on
+overflow. Use bounded capture for every invocation.
 
 The adapter runs the unmodified signed harness with `VERSION_A_ARCHIVES=0`,
 `ASSERT_AUTHN=1`, `ARCH=amd64`, and k0s `v1.36.3+k0s.0` → `v1.36.3+k0s.1`.
@@ -127,14 +126,33 @@ the signed harness's restore timestamp check and verifies it stays active
 through runtime observation. An empty journal, `-- No entries --`, a stale
 invocation, a missing epoch, or an image pull failure fails the forward check.
 
-Match all four runtime observations to `forward-inputs.json`; save and hash
-the JSON separately from `upgrade.log`. Require the signed harness's authn,
-DNS, pin and restore assertions, plus the adapter's scoped journal and API
-event checks for pull failures.
+Keep the runner's complete merged `upgrade.log` and atomic `upgrade-exit.json`
+in the private `StageRun.directory`. Sync and close the log before collecting
+stage evidence. The runner's raw exit file must report integer `exit: 0`,
+`interrupted: false`, `group_empty: true`, and a positive integer `process_group`.
+An output truncation field blocks proof. The verifier also applies its own
+hard limits of 64 MiB for the log and 64 KiB for the exit record.
 
-Always run teardown after any start attempt, even after timeout or signal.
-Bound `limactl delete --force` with `timeout --kill-after=15s 90s`. Require
-exit 0, a successful `limactl list --json` with the private instance absent,
+Pass the checked frame and the exact two native records to
+`replay_forward_evidence(run, frame, records)`. The file-backed
+`forward_stage_observations(run, frame)` reads them from the pinned stage directory.
+Pass the six typed results to `write_stage_observations`. The signed harness's
+terminal pass covers authn, DNS, pins, and the sealed snapshot restore. The
+final runtime record covers the guest adapter's scoped journal and API event
+checks for pull failures.
+
+Each observation includes the SHA-256 of the complete `upgrade.log`, the
+terminal JSON line including its newline, and the sorted JSON
+`forward-inputs.json` bytes emitted by `--check`. Keep that exact frame with
+the native runner records. The release identity observation also retains the
+frame and the four checked runtime observations. The upgrade observation
+retains the scoped journal, guest exit status, and `guest_exit_sha256` from
+the exact `upgrade-exit.json` bytes.
+
+Always call `runner.forward_teardown(nonce=run.nonce, binding_sha256=run.binding_sha256)`
+after any start attempt, even after timeout or signal. The runner bounds
+deletion and inventory commands to 90 seconds each. Require deletion exit 0,
+a successful inventory with the private instance absent,
 and no live owned QEMU, Lima host agent, SSH, or mount helper processes using
 the unique Lima path or guest identifier. Record pre/post process and disk
 inventory; use the exact command line and PID start time to disambiguate
