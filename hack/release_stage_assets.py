@@ -22,6 +22,7 @@ from release_smoke_receipt import INDEX, RELEASE_WORKFLOW, REPOSITORY, TAG, _che
 
 CHUNK_SIZE = 1024 * 1024
 MAX_PART_SIZE = 1900 * CHUNK_SIZE
+DISK_RESERVE = 1024 * CHUNK_SIZE
 SUMS = "SHA256SUMS"
 SIGNATURE = SUMS + ".sigstore.json"
 
@@ -92,6 +93,8 @@ def verify_assets(zip_path, *, out_parent, version, source_sha, artifact_digest,
         stream.seek(0)
         with zipfile.ZipFile(stream) as archive:
             binaries, bundle, parts = _assets(archive, version)
+            if shutil.disk_usage(out_parent).free < DISK_RESERVE + sum(entry.file_size for entry in archive.infolist()):
+                raise ValueError("insufficient disk space to extract the staged ZIP")
             directory = Path(tempfile.mkdtemp(prefix="bedrock-assets.", dir=out_parent))
             try:
                 for entry in archive.infolist():

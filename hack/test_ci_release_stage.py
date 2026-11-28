@@ -1,4 +1,6 @@
+import json
 import os
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -12,7 +14,7 @@ BUILD, PUBLISH = WORKFLOW.split("  release:\n", 1)[1].split("  publish:\n", 1)
 SUMMARY = BUILD.split("      - name: Record staged artifact identity\n", 1)[1]
 
 
-def run_step(step, output_var, env):
+def run_step(step, output_var, env, *, cwd=None):
     script = dedent(step.split("        run: |\n", 1)[1])
     with tempfile.TemporaryDirectory() as temp:
         output = Path(temp) / "output"
@@ -20,7 +22,7 @@ def run_step(step, output_var, env):
         result = subprocess.run(
             ["bash", "--noprofile", "--norc", "-e", "-o", "pipefail", "-c", script],
             env={"PATH": os.defpath, output_var: str(output), **env},
-            capture_output=True, text=True, timeout=5,
+            cwd=cwd, capture_output=True, text=True, timeout=5,
         )
         return result, output.read_text()
 
@@ -73,28 +75,44 @@ class ReleaseStageTest(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(output, "")
 
-    def test_legacy_push_still_uses_only_a_non_deleted_tag(self):
+    def test_promotion_requires_creation_of_a_protected_version_tag(self):
         push = dict(
             self.dispatch, GITHUB_EVENT_NAME="push", GITHUB_REF="refs/tags/v0.5.0",
-            GITHUB_REF_NAME="v0.5.0", GITHUB_REF_PROTECTED="false", TAG_DELETED="false",
+            GITHUB_REF_NAME="v0.5.0", TAG_CREATED="true", TAG_DELETED="false",
         )
         result, output = run_step(PREPARE, "GITHUB_OUTPUT", push)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(output, "version=v0.5.0\n")
-        for values in ({"TAG_DELETED": "true"}, {"GITHUB_REF": "refs/heads/main"}, {"GITHUB_EVENT_NAME": "schedule"}):
+        for values in (
+            {"GITHUB_REF_PROTECTED": "false"}, {"TAG_CREATED": "false"}, {"TAG_DELETED": "true"},
+            {"GITHUB_REF": "refs/heads/main"}, {"GITHUB_EVENT_NAME": "schedule"},
+            {"GITHUB_REPOSITORY": "fork/bedrock"}, {"GITHUB_REF": "refs/tags/vbad", "GITHUB_REF_NAME": "vbad"},
+        ):
             with self.subTest(values=values):
                 result, output = run_step(PREPARE, "GITHUB_OUTPUT", dict(push, **values))
                 self.assertNotEqual(result.returncode, 0)
                 self.assertEqual(output, "")
 
     def test_qualification_and_publish_gates(self):
-        self.assertIn("  qualification:\n    needs: prepare\n    uses: ./.github/workflows/ci.yml", WORKFLOW)
+        self.assertIn(
+            "  qualification:\n    if: github.event_name == 'workflow_dispatch'\n"
+            "    needs: prepare\n    uses: ./.github/workflows/ci.yml", WORKFLOW,
+        )
+        self.assertTrue(BUILD.startswith("    if: github.event_name == 'workflow_dispatch'\n"))
         self.assertNotIn("GITHUB_REF_NAME", BUILD)
         self.assertNotIn("github.ref_name", BUILD)
         self.assertIn("RELEASE_VERSION: ${{ needs.prepare.outputs.version }}", BUILD)
         self.assertIn("push=true,push-by-digest=true,name-canonical=true", BUILD)
         self.assertNotIn("contents: write", BUILD)
-        self.assertTrue(PUBLISH.startswith("    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')\n"))
+        self.assertTrue(PUBLISH.startswith(
+            "    if: github.event_name == 'push' && github.ref_protected && startsWith(github.ref, 'refs/tags/v')\n",
+        ))
+        self.assertIn("    needs: prepare\n", PUBLISH)
+        self.assertNotIn("download-artifact", PUBLISH)
+        verify = PUBLISH.index("run: /usr/bin/python3 hack/release_promotion.py")
+        for write in ("cosign sign-blob", "cosign sign --yes", "uses: softprops/action-gh-release",
+                      "--request PUT", "--method PATCH"):
+            self.assertGreater(PUBLISH.index(write), verify)
 
     def test_summary_binds_artifact_to_exact_attempt(self):
         env = {
@@ -121,6 +139,41 @@ class ReleaseStageTest(unittest.TestCase):
                 result, output = run_step(SUMMARY, "GITHUB_STEP_SUMMARY", dict(env, **values))
                 self.assertNotEqual(result.returncode, 0)
                 self.assertEqual(output, "")
+
+    def test_retry_verifies_existing_tag_sidecar_without_resigning(self):
+        step = PUBLISH.split("      - name: Sign or reuse the tag checksum sidecar\n", 1)[1].split("\n      - name:", 1)[0]
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            assets = root / "assets"
+            assets.mkdir()
+            signature = "SHA256SUMS.sigstore.json"
+            (assets / signature).write_text("stage signature")
+            (assets / "SHA256SUMS").write_text("verified checksums")
+            (root / "bedrock-existing-assets.json").write_text(json.dumps([
+                {"name": signature, "state": "uploaded", "size": 13, "id": 99},
+            ]))
+            tools = {
+                "gh": '[[ $4 == repos/cloudyfolks-io/bedrock/releases/assets/99 ]] && printf "tag signature"',
+                "cosign": (
+                    '[[ $1 == verify-blob && $3 == "https://github.com/$GITHUB_WORKFLOW_REF"'
+                    ' && $7 == "$GITHUB_WORKFLOW_SHA" && $(<"$9") == "tag signature" && $(<"${10}") == "verified checksums" ]]'
+                ),
+            }
+            for name, command in tools.items():
+                tool = root / name
+                tool.write_text(f"#!/usr/bin/env bash\n{command}\n")
+                tool.chmod(0o700)
+            jq_dir = Path(shutil.which("jq")).parent
+            env = {
+                "PATH": f"{root}:{jq_dir}:{os.defpath}", "RUNNER_TEMP": temp, "ALREADY_PUBLISHED": "false",
+                "GITHUB_REPOSITORY": "cloudyfolks-io/bedrock", "GITHUB_WORKFLOW_SHA": "a" * 40,
+                "GITHUB_WORKFLOW_REF": "cloudyfolks-io/bedrock/.github/workflows/release.yml@refs/tags/v1.0.0",
+            }
+            result, _ = run_step(step, "GITHUB_OUTPUT", env, cwd=assets)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual((assets / signature).read_text(), "tag signature")
+            self.assertEqual((assets / "SHA256SUMS").read_text(), "verified checksums")
+            self.assertEqual((root / "SHA256SUMS.stage.sigstore.json").read_text(), "stage signature")
 
 
 if __name__ == "__main__":

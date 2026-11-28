@@ -42,6 +42,7 @@ class StageAssetsTests(unittest.TestCase):
         with zipfile.ZipFile(self.path, "w") as archive:
             for name, payload in entries:
                 archive.writestr(name, payload)
+        self.path.chmod(0o600)
 
     def verify(self, **overrides):
         arguments = {
