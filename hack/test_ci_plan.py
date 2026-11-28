@@ -1,4 +1,7 @@
 import json
+import os
+import subprocess
+import textwrap
 import unittest
 from pathlib import Path
 
@@ -58,11 +61,47 @@ class PlanTest(unittest.TestCase):
         self.assertIn("ENVTEST_SHARD: ${{ matrix.shard }}", envtest)
         self.assertIn("schedule:", workflow)
         self.assertIn("workflow_dispatch:", workflow)
-        self.assertIn("needs: [fast-checks, envtest]", workflow)
-        self.assertIn('test "$FAST" = success && test "$ENVTEST" = success', workflow)
+        self.assertIn(
+            "needs: [plan, fast-checks, envtest, e2e-kind, e2e-authn, e2e-tenant, upgrade-build, e2e-upgrade]",
+            workflow,
+        )
         release = (Path(__file__).resolve().parents[1] / ".github/workflows/release.yml").read_text()
         self.assertIn("uses: ./.github/workflows/ci.yml", release)
         self.assertIn("needs: [prepare, qualification]", release)
         self.assertEqual(workflow.count("hack/e2e-upgrade-build.sh"), 1)
         self.assertIn("needs: [upgrade-build]", workflow)
         self.assertIn('test "$(cat dist/upgrade-source)" = "$(git rev-parse HEAD)"', workflow)
+
+    def test_aggregate_requires_exact_selected_jobs(self):
+        workflow = (Path(__file__).resolve().parents[1] / ".github/workflows/ci.yml").read_text()
+        aggregate = workflow.split("  test:\n", 1)[1].split("  e2e-kind:\n", 1)[0]
+        script = textwrap.dedent(aggregate.split("        run: |\n", 1)[1])
+        self.assertIn("if: always()", aggregate)
+        self.assertIn("JOB_RESULTS: ${{ toJSON(needs) }}", aggregate)
+
+        for tier in ([], ["kind"], sorted(ALL)):
+            with self.subTest(tier=tier):
+                jobs = {name: {"result": "success"} for name in ("plan", "fast-checks", "envtest")}
+                jobs["plan"]["outputs"] = {"jobs": json.dumps(tier)}
+                jobs.update({
+                    name: {"result": "success" if key in tier else "skipped"}
+                    for name, key in (
+                        ("e2e-kind", "kind"), ("e2e-authn", "authn"), ("e2e-tenant", "tenant"),
+                        ("upgrade-build", "upgrade"), ("e2e-upgrade", "upgrade"),
+                    )
+                })
+
+                def run(payload):
+                    return subprocess.run(
+                        ["bash", "-e", "-c", script], env={**os.environ, "JOB_RESULTS": json.dumps(payload)},
+                        capture_output=True, text=True,
+                    )
+
+                result = run(jobs)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                for name, state in jobs.items():
+                    unexpected = "skipped" if state["result"] == "success" else "success"
+                    self.assertNotEqual(run(jobs | {name: state | {"result": unexpected}}).returncode, 0)
+                if tier:
+                    self.assertNotEqual(run(jobs | {"e2e-kind": {"result": "failure"}}).returncode, 0)
+                self.assertNotEqual(run(jobs | {"plan": {"result": "success", "outputs": {}}}).returncode, 0)
