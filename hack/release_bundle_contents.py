@@ -69,6 +69,19 @@ def small_member(archive, member):
         return payload.read()
 
 
+def layer_diff_ids(config, descriptors, label):
+    if not isinstance(descriptors, list):
+        raise ValueError(f"missing OCI image layers for {label}")
+    rootfs = config.get("rootfs")
+    diff_ids = rootfs.get("diff_ids") if isinstance(rootfs, dict) else None
+    if (
+        not isinstance(diff_ids, list) or rootfs.get("type") != "layers" or len(diff_ids) != len(descriptors)
+        or any(not isinstance(item, str) or not re.fullmatch(INDEX, item) for item in diff_ids)
+    ):
+        raise ValueError(f"invalid OCI image root filesystem metadata for {label}")
+    return diff_ids
+
+
 def verify_oci_layout(stream, ref):
     repository = ref.split(":", 1)[0]
     tagged, _, index_digest = ref.partition("@")

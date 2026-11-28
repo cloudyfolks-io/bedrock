@@ -19,6 +19,10 @@ def publish_step(name):
     return PUBLISH.split(f"      - name: {name}\n", 1)[1].split("\n      - name:", 1)[0]
 
 
+def stage_step(name):
+    return BUILD.split(f"      - name: {name}\n", 1)[1].split("\n      - ", 1)[0]
+
+
 def stub_tool(root, name, script):
     tool = root / name
     tool.write_text(f"#!/usr/bin/env bash\nset -euo pipefail\n{script}\n")
@@ -115,12 +119,14 @@ class ReleaseStageTest(unittest.TestCase):
         self.assertNotIn("GITHUB_REF_NAME", BUILD)
         self.assertNotIn("github.ref_name", BUILD)
         self.assertIn("RELEASE_VERSION: ${{ needs.prepare.outputs.version }}", BUILD)
-        self.assertIn("push=true,push-by-digest=true,name-canonical=true", BUILD)
-        self.assertNotIn("contents: write", BUILD)
-        self.assertNotIn("packages: write", BUILD)
-        self.assertTrue(PUBLISH.startswith(
-            "    if: github.event_name == 'push' && github.ref_protected && startsWith(github.ref, 'refs/tags/v')\n",
-        ))
+        self.assertIn("type=oci,tar=false", BUILD)
+        self.assertIn('--bedrock-layout "$RUNNER_TEMP/bedrock-oci"', BUILD)
+        self.assertIn("persist-credentials: false", BUILD)
+        for write in ("contents: write", "packages:", "GITHUB_TOKEN", "docker/login-action",
+                      "docker pull", "push=true", "push-by-digest", "cosign sign --", "git tag"):
+            self.assertNotIn(write, BUILD)
+        self.assertIn("    if: ${{ false && github.event_name == 'push' && github.ref_protected"
+                      " && startsWith(github.ref, 'refs/tags/v') }}\n", PUBLISH)
         self.assertIn("    needs: prepare\n", PUBLISH)
         self.assertNotIn("download-artifact", PUBLISH)
         verify = PUBLISH.index("run: /usr/bin/python3 hack/release_promotion.py")
@@ -142,6 +148,7 @@ class ReleaseStageTest(unittest.TestCase):
             "GITHUB_RUN_ATTEMPT": "2",
             "RELEASE_VERSION": "v1.0.0-rc.5",
             "RELEASE_DIGEST": "sha256:" + "a" * 64,
+            "OCI_ARCHIVE": "bedrock-oci-" + "a" * 64 + ".tar",
             "ARTIFACT_ID": "6793428410",
             "ARTIFACT_DIGEST": "b" * 64,
             "STAGING_RETENTION_DAYS": "14",
@@ -154,7 +161,8 @@ class ReleaseStageTest(unittest.TestCase):
         self.assertIn("run_id=30152953733\nrun_attempt=2\nartifact_id=6793428410\n", output)
         self.assertIn("artifact_digest=sha256:" + "b" * 64 + "\n", output)
         self.assertIn("requested_retention_days=14\n", output)
-        for values in ({"ARTIFACT_ID": ""}, {"ARTIFACT_DIGEST": ""}, {"RELEASE_DIGEST": "latest"}):
+        self.assertIn(f"oci_archive={env['OCI_ARCHIVE']}\nstaging_attestation=staging-attestation.json\n", output)
+        for values in ({"ARTIFACT_ID": ""}, {"ARTIFACT_DIGEST": ""}, {"RELEASE_DIGEST": "latest"}, {"OCI_ARCHIVE": ""}):
             with self.subTest(values=values):
                 result, output = run_step(SUMMARY, "GITHUB_STEP_SUMMARY", dict(env, **values))
                 self.assertNotEqual(result.returncode, 0)
