@@ -8,10 +8,15 @@ import sys
 import tarfile
 import tempfile
 import unittest
+from copy import deepcopy
+from dataclasses import replace
+from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import patch
 
 import release_smoke_forward as forward
+from release_grouped_smoke import CHECKS, ForwardGuest, StageRun
+from release_smoke_host import write_stage_observations
 
 
 def sha(data):
@@ -26,34 +31,75 @@ def put(path, data):
 
 BEDROCK = "ghcr.io/cloudyfolks-io/bedrock"
 FABRIC = "ghcr.io/cloudyfolks-io/fabric"
-INDEX = f"sha256:{'1' * 64}"
 FABRIC_INDEX = f"sha256:{'2' * 64}"
 TARGET_VERSION = "v1.0.0"
+
+
+def tar_bytes(files):
+    raw = io.BytesIO()
+    with tarfile.open(fileobj=raw, mode="w") as tar:
+        for entry, body in files.items():
+            member = tarfile.TarInfo(entry)
+            member.size = len(body)
+            tar.addfile(member, io.BytesIO(body))
+    return raw.getvalue()
+
+
+def image_layout(tagged, *, indexed=True, pinned=True, architecture="amd64"):
+    files = {"oci-layout": b'{"imageLayoutVersion":"1.0.0"}'}
+
+    def blob(media_type, value):
+        raw = json.dumps(value).encode()
+        digest = sha(raw)
+        files[f"blobs/sha256/{digest}"] = raw
+        return {"mediaType": media_type, "digest": f"sha256:{digest}", "size": len(raw)}
+
+    platform = {"os": "linux", "architecture": "amd64"}
+    config = blob("application/vnd.oci.image.config.v1+json", {**platform, "architecture": architecture, "tag": tagged})
+    manifest = blob("application/vnd.oci.image.manifest.v1+json", {"schemaVersion": 2, "config": config})
+    root = manifest
+    if indexed:
+        root = blob("application/vnd.oci.image.index.v1+json", {
+            "schemaVersion": 2, "manifests": [{**manifest, "platform": platform}],
+        })
+    names = [tagged]
+    if pinned:
+        names.append(f"{tagged.rsplit(':', 1)[0]}@{root['digest']}")
+    aliases = [{**root, "annotations": {forward.IMAGE_REF: name, forward.IMAGE_NAME: name}} for name in names]
+    files["index.json"] = json.dumps({"schemaVersion": 2, "manifests": aliases}).encode()
+    ref = f"{tagged}@{root['digest']}" if pinned else tagged
+    return {"ref": ref, "digest": root["digest"], "manifest": manifest["digest"], "config": config["digest"]}, tar_bytes(files)
 
 
 def make_bundle(directory, version, k0s, *, target):
     archive, binaries = forward.names(version)
     binary_sha = put(directory / binaries[0], version.encode())
-    image = f"{BEDROCK}:{version}"
-    fabric = f"{FABRIC}:v1.2.7@{FABRIC_INDEX}"
-    if target:
-        image += f"@{INDEX}"
-    bundle = dict(version=version, k0sVersion=k0s, image=image, arch="amd64", imageDigest=INDEX, images=[
-        {"ref": image, "digest": INDEX}, {"ref": fabric, "digest": FABRIC_INDEX},
-    ])
-    release = dict(version=version, k0sVersion=k0s, image=image, images=[fabric],
+    bedrock, bedrock_tar = image_layout(f"{BEDROCK}:{version}", indexed=target, pinned=target)
+    fabric, fabric_tar = image_layout(f"{FABRIC}:v1.2.7")
+    image = bedrock["ref"]
+    files = {forward.image_file(product["ref"]): data for product, data in ((bedrock, bedrock_tar), (fabric, fabric_tar))}
+    bundle = dict(version=version, k0sVersion=k0s, image=image, arch="amd64", imageDigest=bedrock["digest"],
+                  images=[dict(ref=p["ref"], digest=p["digest"], file=forward.image_file(p["ref"]))
+                          for p in (bedrock, fabric)])
+    release = dict(version=version, k0sVersion=k0s, image=image, images=[fabric["ref"]],
                    upgradeFrom=[forward.SOURCE_VERSION], bedrockChecksums={"amd64": f"sha256:{binary_sha}"})
-    raw = io.BytesIO()
-    with tarfile.open(fileobj=raw, mode="w") as tar:
-        for entry, value in (("bundle.yaml", bundle), ("release/release.yaml", release)):
-            body = json.dumps(value).encode()
-            member = tarfile.TarInfo(entry)
-            member.size = len(body)
-            tar.addfile(member, io.BytesIO(body))
-    result = subprocess.run(("zstd", "-zc"), input=raw.getvalue(), check=True, capture_output=True)
+    raw = tar_bytes({
+        "bundle.yaml": json.dumps(bundle).encode(),
+        **{f"images/{name}": data for name, data in files.items()},
+        "release/release.yaml": json.dumps(release).encode(),
+    })
+    result = subprocess.run(("zstd", "-zc"), input=raw, check=True, capture_output=True)
     archive_sha = put(directory / archive, result.stdout)
     sums = (f"{archive_sha}  {archive}\n{binary_sha}  {binaries[0]}\n{'7' * 64}  {binaries[1]}\n").encode()
-    return archive, binary_sha, archive_sha, put(directory / forward.SUMS, sums)
+    return archive, binary_sha, archive_sha, put(directory / forward.SUMS, sums), {"bedrock": bedrock, "fabric": fabric}
+
+
+def binding_for(products, bundle_hash, sums_hash):
+    return dict(
+        repository=forward.REPOSITORY, tag=TARGET_VERSION, source_sha="8" * 40,
+        bedrock_index=products["bedrock"]["digest"], fabric_ref=products["fabric"]["ref"], bundle_sha256=bundle_hash,
+        sha256sums_sha256=sums_hash, artifact_digest=f"sha256:{'9' * 64}", run_id=1, run_attempt=1, artifact_id=2,
+    )
 
 
 class ForwardContractTest(unittest.TestCase):
@@ -72,18 +118,14 @@ class ForwardContractTest(unittest.TestCase):
         forward.verify_git(Path(__file__).resolve().parents[1])
 
     def test_checked_pair_uses_exact_bytes(self):
-        source, source_binary, source_hash, source_sums = make_bundle(
+        source, source_binary, source_hash, source_sums, source_products = make_bundle(
             self.source, forward.SOURCE_VERSION, forward.SOURCE_K0S, target=False,
         )
         signature = put(self.source / forward.SIGNATURE, b"signature fixture")
-        target, _, target_hash, target_sums = make_bundle(
+        target, _, target_hash, target_sums, target_products = make_bundle(
             self.target, TARGET_VERSION, forward.TARGET_K0S, target=True,
         )
-        binding = dict(
-            repository=forward.REPOSITORY, tag=TARGET_VERSION, source_sha="8" * 40,
-            bedrock_index=INDEX, fabric_ref=f"{FABRIC}:v1.2.7@{FABRIC_INDEX}", bundle_sha256=target_hash,
-            sha256sums_sha256=target_sums, artifact_digest=f"sha256:{'9' * 64}", run_id=1, run_attempt=1, artifact_id=2,
-        )
+        binding = binding_for(target_products, target_hash, target_sums)
         with patch.multiple(
             forward, SOURCE_ARCHIVE_SIZE=(self.source / source).stat().st_size,
             SOURCE_BINARY=source_binary, SOURCE_BINARY_SIZE=len(forward.SOURCE_VERSION),
@@ -96,7 +138,8 @@ class ForwardContractTest(unittest.TestCase):
             receipt = check()
             self.assertEqual(receipt["source"]["archive_sha256"], source_hash)
             self.assertEqual(receipt["target"]["archive_sha256"], target_hash)
-            self.assertEqual(receipt["target"]["bedrock"], {"ref": f"{BEDROCK}:{TARGET_VERSION}@{INDEX}", "digest": INDEX})
+            for phase, products in (("source", source_products), ("target", target_products)):
+                self.assertEqual({role: receipt[phase][role] for role in products}, products)
             self.assertEqual(receipt["binding"], binding)
 
             put(self.target / target, b"candidate fallback bytes")
@@ -107,11 +150,11 @@ class ForwardContractTest(unittest.TestCase):
                 check()
 
     def test_metadata_rejects_tag_only_target_wrong_k0s_and_unlisted_source(self):
-        name, binary, _, _ = make_bundle(self.target, TARGET_VERSION, forward.TARGET_K0S, target=True)
+        name, binary, digest, _, products = make_bundle(self.target, TARGET_VERSION, forward.TARGET_K0S, target=True)
         # JSON is a subset of YAML; keep the identity cases independent of yq.
         with patch.object(forward, "yaml_mapping", forward.json_mapping):
-            bundle, release = forward.bundle_metadata(self.target / name)
-        binding = {"bedrock_index": INDEX, "fabric_ref": f"{FABRIC}:v1.2.7@{FABRIC_INDEX}"}
+            (bundle, release), _ = forward.bundle_metadata(self.target / name, digest)
+        binding = binding_for(products, digest, "8" * 64)
         for document, changes in (
             (release, {"upgradeFrom": []}), (bundle, {"k0sVersion": forward.SOURCE_K0S}),
             (release, {"image": f"{BEDROCK}:{TARGET_VERSION}"}), (bundle, {"imageDigest": FABRIC_INDEX}),
@@ -122,6 +165,11 @@ class ForwardContractTest(unittest.TestCase):
                     (modified if document is bundle else bundle, modified if document is release else release),
                     TARGET_VERSION, forward.TARGET_K0S, binary, target=binding,
                 )
+
+    def test_packed_platform_identity_rejects_substituted_config_architecture(self):
+        product, raw = image_layout(f"{BEDROCK}:{TARGET_VERSION}", architecture="arm64")
+        with self.assertRaisesRegex(ValueError, "invalid Linux/amd64 config"):
+            forward.platform_identity(io.BytesIO(raw), product)
 
     def test_input_files_reject_nonprivate_symlink_and_hardlink(self):
         link = self.root / "link"
@@ -455,6 +503,172 @@ cd "$EXACT_WORK"
             replacement.replace(lock)
             with self.assertRaisesRegex(ValueError, "descriptor and path differ"):
                 forward.require_forward_lock(lock, held.fileno())
+
+
+class ForwardRuntimeTest(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name).resolve()
+        source = {
+            "bedrock": image_layout(f"{BEDROCK}:{forward.SOURCE_VERSION}", pinned=False)[0],
+            "fabric": image_layout(f"{FABRIC}:v1.2.6")[0],
+        }
+        target = {"bedrock": image_layout(f"{BEDROCK}:{TARGET_VERSION}")[0], "fabric": image_layout(f"{FABRIC}:v1.2.7")[0]}
+        binding = binding_for(target, "7" * 64, "8" * 64)
+        self.frame = {
+            "schema": "bedrock-forward-inputs/v1", "harness": forward.HARNESS, "source_tag": forward.SOURCE_TAG,
+            "source_commit": forward.SOURCE_COMMIT, "binding": binding, "base_sha256": "6" * 64,
+            "source": {**source, "version": forward.SOURCE_VERSION, "k0s": forward.SOURCE_K0S,
+                       "archive_sha256": "4" * 64, "binary_sha256": forward.SOURCE_BINARY},
+            "target": {**target, "version": TARGET_VERSION, "k0s": forward.TARGET_K0S,
+                       "archive_sha256": "7" * 64, "binary_sha256": "5" * 64},
+        }
+        binding_hash = sha(json.dumps(binding, sort_keys=True, separators=(",", ":")).encode())
+        info = self.root.stat()
+        self.run = StageRun(
+            "a" * 32, binding_hash, "forward", self.root, (info.st_dev, info.st_ino), CHECKS["forward"], (),
+            datetime(2099, 1, 1, tzinfo=timezone.utc), ForwardGuest("forward-fixture", self.root / "lima"),
+        )
+        boot = "b" * 32
+        journal = {
+            "boot_id": boot, "entries": 7, "source_entries": 1, "upgraded_entries": 2, "restore_entries": 3,
+            "replay_started_monotonic_us": 5, "observed_until_monotonic_us": 40,
+        }
+        for epoch, invocation, active in (
+            ("source", "c", 10), ("upgraded", "d", 20), ("restored", "e", 30),
+        ):
+            journal[f"{epoch}_controller"] = {
+                "boot_id": boot, "invocation_id": invocation * 32, "active_monotonic_us": active,
+                "active_at": f"Tue 2026-11-24 19:{active}:00 UTC",
+            }
+        journal["upgraded_controller"]["restore_boundary_monotonic_us"] = 25
+        self.runtime = {"schema": forward.RUNTIME_SCHEMA, "observations": [], "journal": journal}
+        for phase in ("source", "target"):
+            for role in ("bedrock", "fabric"):
+                item = self.frame[phase][role]
+                number = len(self.runtime["observations"]) + 1
+                container_id = f"containerd://{str(number) * 64}"
+                pod = {
+                    "deployment_uid": f"11111111-1111-1111-1111-11111111111{number}",
+                    "pod_uid": f"22222222-2222-2222-2222-22222222222{number}",
+                    "node": "forward-fixture", "container_id": container_id,
+                    "image_id": item["config"] if phase == "target" else f"{forward.PRODUCTS[role]}@{item['digest']}",
+                }
+                task = None if phase == "source" else {
+                    "container_id": container_id, "state": "RUNNING", "pid": 100 + number,
+                    "image_config_digest": item["config"], "cri_digest_field": "imageId" if role == "bedrock" else "imageRef",
+                }
+                self.runtime["observations"].append({
+                    "phase": phase, "role": role, "cluster_uid": "33333333-3333-3333-3333-333333333333",
+                    "ref": item["ref"], "index": item["digest"], "manifest": item["manifest"], "config": item["config"],
+                    "pod": pod, "task": task,
+                })
+
+    def raw(self, runtime=None):
+        return b"e2e-upgrade passed\ndeployment ready\n" + json.dumps(runtime or self.runtime).encode() + b"\n"
+
+    def proof(self, raw=None, **changes):
+        args = {"run": self.run, "frame": self.frame, "exit_code": 0} | changes
+        return forward.forward_runtime_proof(self.raw() if raw is None else raw, **args)
+
+    def test_durable_log_produces_all_typed_host_observations(self):
+        raw = self.raw()
+        put(self.root / forward.FORWARD_LOG, raw)
+        result = forward.forward_stage_observations(self.run, self.frame, 0)
+        self.assertEqual(tuple(result), self.run.checks)
+        frame_raw = json.dumps(self.frame, sort_keys=True).encode() + b"\n"
+        for observed in result.values():
+            self.assertEqual(observed["upgrade_log_sha256"], sha(raw))
+            self.assertEqual(observed["input_frame_sha256"], sha(frame_raw))
+            self.assertEqual(observed["runtime_sha256"], sha(raw.splitlines(keepends=True)[-1]))
+            self.assertEqual(observed["harness"], forward.HARNESS)
+        self.assertEqual(result["release_identity"]["input_frame"], self.frame)
+        self.assertEqual(result["release_identity"]["observations"], self.runtime["observations"])
+        self.assertEqual(result["forward_upgrade"]["journal"], self.runtime["journal"])
+        self.assertIs(result["authn"]["assert_authn"], True)
+        self.assertIs(result["dns"]["cluster_dns"], True)
+        self.assertIs(result["encrypted_etcd_restore"]["sealed_snapshot_restore"], True)
+        write_stage_observations(self.run, result)
+        for check in self.run.checks:
+            record = json.loads((self.root / f"stage-{check}.json").read_bytes())
+            self.assertEqual(record["observed"], result[check])
+
+    def test_rejects_wrong_run_changed_frame_and_unsafe_log(self):
+        path = self.root / forward.FORWARD_LOG
+        put(path, self.raw())
+        moved = replace(self.run, directory_identity=(0, 0))
+        with self.assertRaisesRegex(ValueError, "directory changed"):
+            forward.forward_stage_observations(moved, self.frame, 0)
+        stale = replace(self.run, binding_sha256="1" * 64)
+        with self.assertRaisesRegex(ValueError, "does not match this run"):
+            self.proof(run=stale)
+        with patch.object(forward, "FORWARD_LOG_LIMIT", 32), self.assertRaisesRegex(ValueError, "unsafe smoke evidence"):
+            forward.forward_stage_observations(self.run, self.frame, 0)
+        backup = path.rename(self.root / "old.log")
+        path.symlink_to(backup)
+        with self.assertRaises(OSError):
+            forward.forward_stage_observations(self.run, self.frame, 0)
+        frame = deepcopy(self.frame)
+        frame["target"]["bedrock"]["config"] = FABRIC_INDEX
+        with self.assertRaisesRegex(ValueError, "does not match the checked OCI graph"):
+            self.proof(frame=frame)
+
+    def test_rejects_failed_exit_duplicate_nonterminal_and_truncated_log(self):
+        raw = self.raw()
+        record = raw.splitlines(keepends=True)[-1]
+        for code in (1, 124, -15, 0.0, False):
+            with self.subTest(code=code), self.assertRaisesRegex(ValueError, "did not exit successfully"):
+                self.proof(exit_code=code)
+        for name, log in (
+            ("partial marker", b"prefix " + raw), ("duplicate marker", b"e2e-upgrade passed\n" + raw),
+            ("duplicate runtime", record + raw), ("nonterminal runtime", raw + b"trailing line\n"),
+            ("unterminated runtime", raw[:-1]), ("duplicate JSON field", raw.replace(b'"schema":', b'"schema": null, "schema":')),
+        ):
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                self.proof(log)
+
+    def test_rejects_mismatched_both_phase_indexes_pod_and_live_task_identities(self):
+        for index, key, value in (
+            (0, "ref", f"{BEDROCK}:latest"), (0, "index", FABRIC_INDEX), (1, "manifest", FABRIC_INDEX),
+            (2, "index", FABRIC_INDEX), (2, "config", FABRIC_INDEX), (3, "role", "bedrock"),
+            (3, "cluster_uid", "44444444-4444-4444-4444-444444444444"), (0, "task", {}),
+        ):
+            modified = deepcopy(self.runtime)
+            modified["observations"][index][key] = value
+            with self.subTest(index=index, key=key), self.assertRaises(ValueError):
+                self.proof(self.raw(modified))
+        for part, key, value in (
+            ("pod", "pod_uid", ""), ("pod", "image_id", FABRIC_INDEX),
+            ("task", "container_id", "containerd://" + "e" * 64),
+            ("task", "image_config_digest", FABRIC_INDEX), ("task", "cri_digest_field", "image"),
+            ("task", "state", "EXITED"), ("task", "pid", 0), ("task", "pid", True),
+        ):
+            modified = deepcopy(self.runtime)
+            modified["observations"][-1][part][key] = value
+            with self.subTest(part=part, key=key, value=value), self.assertRaises(ValueError):
+                self.proof(self.raw(modified))
+        modified = deepcopy(self.runtime)
+        task = modified["observations"][-1]
+        task["config"] = task["task"]["image_config_digest"] = task["pod"]["image_id"] = FABRIC_INDEX
+        with self.assertRaisesRegex(ValueError, "does not match the checked OCI graph"):
+            self.proof(self.raw(modified))
+
+    def test_rejects_journal_from_wrong_boot_repeated_or_out_of_window_epochs(self):
+        for field, value in (("entries", 4), ("source_entries", False), ("upgraded_entries", 0),
+                             ("restore_entries", 0), ("replay_started_monotonic_us", 11), ("observed_until_monotonic_us", 29)):
+            modified = deepcopy(self.runtime)
+            modified["journal"][field] = value
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                self.proof(self.raw(modified))
+        for epoch, field, value in (
+            ("source", "boot_id", "1" * 32), ("restored", "invocation_id", "c" * 32),
+            ("upgraded", "active_monotonic_us", 10), ("upgraded", "restore_boundary_monotonic_us", 31),
+        ):
+            modified = deepcopy(self.runtime)
+            modified["journal"][f"{epoch}_controller"][field] = value
+            with self.subTest(epoch=epoch, field=field), self.assertRaises(ValueError):
+                self.proof(self.raw(modified))
 
 
 if __name__ == "__main__":

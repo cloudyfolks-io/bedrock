@@ -1,9 +1,9 @@
 # Exact forward smoke contract
 
-`release_smoke_forward.py --check` observes inputs. It cannot launch or
-reserve a guest. The grouped coordinator owns authorization, host lifecycle,
-and evidence signing. `e2e-upgrade-exact-guest.sh` runs only inside the
-authorized disposable guest.
+`release_smoke_forward.py` handles offline input and result checks. It cannot
+launch or reserve a guest. The grouped coordinator owns authorization, host
+lifecycle, and evidence signing. `e2e-upgrade-exact-guest.sh` runs only inside
+the authorized disposable guest.
 
 ## Prepare read-only inputs
 
@@ -15,6 +15,9 @@ authorized disposable guest.
   binary. The forward and fresh install stages must consume that same bundle.
   Each `SHA256SUMS` is parsed from the bytes hashed through a single private,
   no-follow file descriptor. The checker rejects a changed file or path.
+  The input frame includes the exact Bedrock and Fabric Linux/amd64 manifest
+  and config digests for each phase, read from the authenticated bundle OCI
+  graphs through the archive descriptors the checker hashed.
 - Prepare private copies of the authenticated published v0.5.0 bundle, amd64
   binary, `SHA256SUMS`, and `SHA256SUMS.sigstore.json`. The adapter verifies
   the exact historically authenticated checksum and signature bytes and the
@@ -127,10 +130,22 @@ the signed harness's restore timestamp check and verifies it stays active
 through runtime observation. An empty journal, `-- No entries --`, a stale
 invocation, a missing epoch, or an image pull failure fails the forward check.
 
-Match all four runtime observations to `forward-inputs.json`; save and hash
-the JSON separately from `upgrade.log`. Require the signed harness's authn,
-DNS, pin and restore assertions, plus the adapter's scoped journal and API
-event checks for pull failures.
+Capture stdout and stderr in a new private `upgrade.log` in `StageRun.directory`.
+Bound capture to 64 MiB. Wait for the invocation to exit, then flush, sync
+and close the log before passing its exit status and the checked frame to
+`forward_stage_observations(run, frame, exit_code)`. The adapter reads only
+from the pinned stage directory. Pass its six typed results to
+`write_stage_observations`. The signed harness's terminal pass covers authn,
+DNS, pins, and the sealed snapshot restore. The final runtime record covers
+the guest adapter's scoped journal and API event checks for pull failures.
+
+Each observation includes the SHA-256 of the complete `upgrade.log`, the
+terminal JSON line including its newline, and the sorted JSON
+`forward-inputs.json` bytes emitted by `--check`. Keep that exact frame with
+the log. The release identity observation also retains the frame and the four
+checked runtime observations. The upgrade observation retains the scoped
+journal and exit status. `forward_runtime_proof(raw, *, run, frame, exit_code)`
+can revalidate the same observations against the exact log bytes.
 
 Always run teardown after any start attempt, even after timeout or signal.
 Bound `limactl delete --force` with `timeout --kill-after=15s 90s`. Require
