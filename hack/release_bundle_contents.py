@@ -37,6 +37,11 @@ MANIFESTS_LIMIT = 64 * CHUNK_SIZE
 VERIFIER_LIMIT = 256 * CHUNK_SIZE
 BUNDLE_TAR_LIMIT = 16 * 1024**3
 TAR_MEMBER_LIMIT = 16384
+# Bound the cumulative metadata retained in TarInfo objects and path checks.
+TAR_METADATA_BUDGET = 16 * METADATA_LIMIT
+PAX_TIMES = {b"atime", b"ctime", b"mtime"}
+PAX_NUMBERS = PAX_TIMES | {b"size", b"uid", b"gid"}
+PAX_STRINGS = {b"path", b"linkpath", b"uname", b"gname"}
 
 
 def json_mapping(raw):
@@ -59,18 +64,100 @@ def image_file(ref):
     return re.sub(r"[^A-Za-z0-9._-]", "_", ref)[:200] + ".tar"
 
 
+def pax_integer(value):
+    if not re.fullmatch(rb"[+-]?[0-9]{1,19}", value):
+        raise ValueError("invalid PAX number")
+    number = int(value)
+    if not -(2**63) <= number < 2**63:
+        raise ValueError("invalid PAX number")
+    return number
+
+
+def pax_overrides(data):
+    # Parse only local PAX records. tarfile's PAX parser can consume an in-band sparse map.
+    fields = {}
+    offset = 0
+    while offset < len(data):
+        # A record cannot exceed the seven decimal digits in METADATA_LIMIT.
+        separator = data.find(b" ", offset, offset + 8)
+        if separator < 0 or not (length := data[offset:separator]).isdigit():
+            raise ValueError("invalid PAX record length")
+        end = offset + int(length)
+        if end < separator + 4 or end > len(data) or data[end - 1] != 10:
+            raise ValueError("invalid PAX record framing")
+        key, equals, value = data[separator + 1:end - 1].partition(b"=")
+        if not equals or not key or b"\0" in key or (key in PAX_STRINGS and b"\0" in value):
+            raise ValueError("invalid PAX record")
+        if key.startswith(b"GNU.sparse."):
+            raise ValueError("GNU sparse PAX metadata is unsupported")
+        if key == b"path" or key in PAX_NUMBERS:
+            fields[key] = value
+        offset = end
+
+    size = None
+    for key in PAX_NUMBERS & fields.keys():
+        if not (value := fields[key]):
+            continue  # Go keeps the base header value for an empty override.
+        if key in PAX_TIMES:
+            value, _, fraction = value.partition(b".")
+            if fraction and not fraction.isdigit():
+                raise ValueError("invalid PAX time")
+        number = pax_integer(value)
+        if key == b"size":
+            if number < 0:
+                raise ValueError("invalid PAX size")
+            size = number
+    return fields.get(b"path", b""), size
+
+
 class BundleTarMember(tarfile.TarInfo):
     def _proc_member(self, archive):
-        if self.type in (tarfile.XHDTYPE, tarfile.XGLTYPE, tarfile.GNUTYPE_LONGNAME):
-            if not 0 < self.size <= METADATA_LIMIT or getattr(archive, "_reading_metadata", False):
-                raise ValueError("invalid tar metadata header size or nesting")
-            archive._reading_metadata = True
-            try:
-                return super()._proc_member(archive)
-            finally:
-                archive._reading_metadata = False
+        if self.type in (tarfile.XHDTYPE, tarfile.GNUTYPE_LONGNAME):
+            return self._proc_extended(archive)
+        return self._proc_plain(archive)
+
+    def _proc_extended(self, archive):
+        # Go caps a PAX or GNU long-name payload at 1 MiB.
+        if not 0 <= self.size <= METADATA_LIMIT:
+            raise ValueError("invalid tar metadata header size")
+        padded = self._block(self.size)
+        budget = getattr(archive, "_metadata_bytes", 0) + padded
+        if budget > TAR_METADATA_BUDGET:
+            raise ValueError("tar metadata exceeds the archive budget")
+        archive._metadata_bytes = budget
+        payload = archive.fileobj.read(padded)
+        if len(payload) != padded:
+            raise ValueError("truncated tar metadata")
+        if self.type == tarfile.XHDTYPE:
+            name, size = pax_overrides(payload[:self.size])
+        else:
+            name, size = payload[:self.size].split(b"\0", 1)[0], None
+
+        raw = archive.fileobj.read(tarfile.BLOCKSIZE)
+        try:
+            member = self.frombuf(raw, archive.encoding, archive.errors)
+        except tarfile.HeaderError as exc:
+            raise ValueError("missing or invalid entry after tar metadata") from exc
+        member.offset = self.offset
+        if raw[156:157] in (tarfile.REGTYPE, tarfile.AREGTYPE) and not 0 <= member.size < 2**63:
+            raise ValueError("invalid tar entry size")
+        if name:
+            member.name = name.decode("utf-8", archive.errors)
+            # Go interprets the legacy regular type after applying the effective name.
+            if raw[156:157] == tarfile.AREGTYPE:
+                member.type = tarfile.DIRTYPE if name.endswith(b"/") else tarfile.REGTYPE
+        if size is not None:
+            member.size = size
+        return member._proc_plain(archive)
+
+    def _proc_plain(self, archive):
+        # Go exposes global PAX headers to extractAll, which rejects them.
+        if self.type == tarfile.XGLTYPE:
+            raise ValueError("global PAX metadata is unsupported")
         if self.type not in (tarfile.REGTYPE, tarfile.AREGTYPE, tarfile.DIRTYPE):
             raise ValueError("invalid archive entry type")
+        if self.isreg() and not 0 <= self.size < 2**63:
+            raise ValueError("invalid tar entry size")
         return super()._proc_member(archive)
 
 
