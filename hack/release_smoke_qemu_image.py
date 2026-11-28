@@ -5,6 +5,7 @@ import os
 import re
 import stat
 import struct
+import sys
 from contextlib import ExitStack
 from pathlib import Path
 
@@ -97,7 +98,7 @@ def _check_qcow_header(prefix: bytes, file_size: int) -> None:
 
 
 def _file_state(info: os.stat_result) -> tuple:
-    return (info.st_dev, info.st_ino, info.st_mode, info.st_nlink, info.st_size,
+    return (info.st_dev, info.st_ino, info.st_mode, info.st_uid, info.st_nlink, info.st_size,
             info.st_mtime_ns, info.st_ctime_ns)
 
 
@@ -108,6 +109,8 @@ def check_image(path: Path, image_format: str, expected_sha256: str) -> dict:
     any later open. This check neither launches a helper nor grants a durable
     guarantee about a path after it returns.
     """
+    if sys.platform != "linux" or not hasattr(os, "O_PATH"):
+        raise ValueError("base image inspection requires Linux O_PATH and procfs")
     if image_format not in ("raw", "qcow2"):
         raise ValueError("unsupported base image format")
     if not isinstance(expected_sha256, str) or not re.fullmatch(r"[0-9a-f]{64}", expected_sha256):
@@ -126,15 +129,23 @@ def check_image(path: Path, image_format: str, expected_sha256: str) -> dict:
             directories.append((parent, part, child))
             parent = child
 
-        info = os.stat(path.name, dir_fd=parent, follow_symlinks=False)
-        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or not 0 < info.st_size <= MAX_IMAGE_BYTES:
-            raise ValueError("base image must be a bounded regular file with one link")
+        named = os.stat(path.name, dir_fd=parent, follow_symlinks=False)
+        # O_PATH pins the entry without opening a substituted device for I/O.
+        path_fd = os.open(path.name, os.O_PATH | os.O_NOFOLLOW, dir_fd=parent)
+        opened.callback(os.close, path_fd)
+        info = os.fstat(path_fd)
         original = _file_state(info)
-        fd = os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
+        if original != _file_state(named):
+            raise ValueError("base image changed before inspection")
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+                or info.st_nlink != 1 or not 0 < info.st_size <= MAX_IMAGE_BYTES):
+            raise ValueError("base image must be an owned, bounded regular file with one link")
+
+        fd = os.open(f"/proc/self/fd/{path_fd}", os.O_RDONLY)
         opened.callback(os.close, fd)
-        stream = opened.enter_context(os.fdopen(fd, "rb", closefd=False))
         if _file_state(os.fstat(fd)) != original:
             raise ValueError("base image changed before inspection")
+        stream = opened.enter_context(os.fdopen(fd, "rb", closefd=False))
 
         # Inspect bytes from the same bounded stream that supplies the digest.
         prefix_limit = 1 << MAX_CLUSTER_BITS if image_format == "qcow2" else len(QCOW_MAGIC)

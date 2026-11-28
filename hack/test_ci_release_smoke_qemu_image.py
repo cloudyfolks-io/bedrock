@@ -1,6 +1,7 @@
 import hashlib
 import os
 import struct
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -23,6 +24,55 @@ def qcow2(version=3, header_length=112):
     return data
 
 
+class QCowHeaderTest(unittest.TestCase):
+    def test_standalone_headers(self):
+        for data in (qcow2(2), qcow2(), qcow2(header_length=104)):
+            with self.subTest(header=bytes(data[:112])):
+                image._check_qcow_header(data, len(data))
+
+    def test_non_linux_fails_before_open(self):
+        with patch.object(image.sys, "platform", "darwin"), patch.object(image.os, "open") as open_mock:
+            with self.assertRaisesRegex(ValueError, "requires Linux O_PATH"):
+                image.check_image(Path("/base"), "raw", "0" * 64)
+            open_mock.assert_not_called()
+
+    def test_reject_qcow2_dependencies(self):
+        end = 112 + 8 + 48
+        for offset, encoding, value in (
+            (8, ">Q", 400), (16, ">I", 4), (72, ">Q", 1 << 2), (88, ">Q", 1 << 1),
+            (end, ">II4s", (0x44415441, 4, b"data")),
+            (end, ">II3s", (0xE2792ACA, 3, b"raw")),
+        ):
+            with self.subTest(offset=offset, value=value):
+                data = qcow2()
+                values = value if isinstance(value, tuple) else (value,)
+                struct.pack_into(encoding, data, offset, *values)
+                with self.assertRaises(ValueError):
+                    image._check_qcow_header(data, len(data))
+
+    def test_reject_unsupported_or_malformed_qcow2(self):
+        for offset, encoding, value in (
+            (4, ">I", 4), (20, ">I", 22), (24, ">Q", 0), (24, ">Q", 513),
+            (24, ">Q", image.MAX_VIRTUAL_BYTES + 512), (32, ">I", 2),
+            (36, ">I", 0), (40, ">Q", 513), (48, ">Q", 1536), (56, ">I", 10),
+            (60, ">I", 1), (72, ">Q", 1), (72, ">Q", 2), (72, ">Q", 1 << 3),
+            (72, ">Q", 1 << 4), (72, ">Q", 1 << 63),
+            (80, ">Q", 2), (96, ">I", 7), (100, ">I", 103), (100, ">I", 512),
+            (104, ">Q", 1), (112, ">I", 0xDEADBEEF), (116, ">I", 47),
+            (116, ">I", 0xFFFFFFFF), (120, ">B", 3), (121, ">B", 64),
+            (168, ">I", 0x6803F857), (172, ">I", 1), (176, ">I", 0x44415441),
+        ):
+            with self.subTest(offset=offset, value=value):
+                data = qcow2()
+                struct.pack_into(encoding, data, offset, value)
+                with self.assertRaises(ValueError):
+                    image._check_qcow_header(data, len(data))
+        for length in (71, 103, 511):
+            with self.subTest(length=length), self.assertRaisesRegex(ValueError, "truncated"):
+                image._check_qcow_header(qcow2()[:length], length)
+
+
+@unittest.skipUnless(sys.platform == "linux" and hasattr(os, "O_PATH"), "requires Linux O_PATH and procfs")
 class CheckImageTest(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
@@ -41,9 +91,8 @@ class CheckImageTest(unittest.TestCase):
         return image.check_image(self.path, image_format, hashlib.sha256(data).hexdigest())
 
     def test_exact_v2_result_for_raw_and_standalone_qcow2(self):
-        for image_format, data in (("raw", b"raw disk"), ("qcow2", qcow2(2)),
-                                   ("qcow2", qcow2()), ("qcow2", qcow2(header_length=104))):
-            with self.subTest(image_format=image_format, header=bytes(data[:8])):
+        for image_format, data in (("raw", b"raw disk"), ("qcow2", qcow2())):
+            with self.subTest(image_format=image_format):
                 self.assertEqual(self.check_bytes(data, image_format), {
                     "format": image_format, "sha256": hashlib.sha256(data).hexdigest(),
                     "backing": None, "external_data": None,
@@ -59,40 +108,11 @@ class CheckImageTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "truncated QCOW2 header"):
             self.check_bytes(b"raw disk")
 
-    def test_reject_qcow2_dependencies_with_matching_pins(self):
-        end = 112 + 8 + 48
-        for offset, encoding, value in (
-            (8, ">Q", 400), (16, ">I", 4), (72, ">Q", 1 << 2), (88, ">Q", 1 << 1),
-            (end, ">II4s", (0x44415441, 4, b"data")),
-            (end, ">II3s", (0xE2792ACA, 3, b"raw")),
-        ):
-            with self.subTest(offset=offset, value=value):
-                data = qcow2()
-                values = value if isinstance(value, tuple) else (value,)
-                struct.pack_into(encoding, data, offset, *values)
-                with self.assertRaises(ValueError):
-                    self.check_bytes(data)
-
-    def test_reject_unsupported_or_malformed_qcow2_with_matching_pins(self):
-        for offset, encoding, value in (
-            (4, ">I", 4), (20, ">I", 22), (24, ">Q", 0), (24, ">Q", 513),
-            (24, ">Q", image.MAX_VIRTUAL_BYTES + 512), (32, ">I", 2),
-            (36, ">I", 0), (40, ">Q", 513), (48, ">Q", 1536), (56, ">I", 10),
-            (60, ">I", 1), (72, ">Q", 1), (72, ">Q", 2), (72, ">Q", 1 << 3),
-            (72, ">Q", 1 << 4), (72, ">Q", 1 << 63),
-            (80, ">Q", 2), (96, ">I", 7), (100, ">I", 103), (100, ">I", 512),
-            (104, ">Q", 1), (112, ">I", 0xDEADBEEF), (116, ">I", 47),
-            (116, ">I", 0xFFFFFFFF), (120, ">B", 3), (121, ">B", 64),
-            (168, ">I", 0x6803F857), (172, ">I", 1), (176, ">I", 0x44415441),
-        ):
-            with self.subTest(offset=offset, value=value):
-                data = qcow2()
-                struct.pack_into(encoding, data, offset, value)
-                with self.assertRaises(ValueError):
-                    self.check_bytes(data)
-        for length in (71, 103, 511):
-            with self.subTest(length=length), self.assertRaisesRegex(ValueError, "truncated"):
-                self.check_bytes(qcow2()[:length])
+    def test_reject_qcow2_backing_even_with_matching_pin(self):
+        data = qcow2()
+        struct.pack_into(">Q", data, 8, 400)
+        with self.assertRaisesRegex(ValueError, "backing files are forbidden"):
+            self.check_bytes(data)
 
     def test_reject_symlinks_hard_links_and_special_files(self):
         data = b"raw disk"
@@ -127,6 +147,42 @@ class CheckImageTest(unittest.TestCase):
         with patch.object(image.os, "open", side_effect=replace_before_open):
             with self.assertRaisesRegex(ValueError, "changed before inspection"):
                 image.check_image(self.path, "raw", digest)
+
+    def test_symlink_or_fifo_swap_never_opens_for_read(self):
+        data = b"raw disk"
+        digest = hashlib.sha256(data).hexdigest()
+        real_open = os.open
+        target = self.root / "target"
+        target.write_bytes(data)
+
+        def swap_on_pin(name, flags, *args, **kwargs):
+            if name == self.path.name:
+                self.assertEqual(flags, os.O_PATH | os.O_NOFOLLOW)
+                replacement.replace(self.path)
+            self.assertFalse(name.startswith("/proc/self/fd/"), "opened a rejected image for reading")
+            return real_open(name, flags, *args, **kwargs)
+
+        for kind in ("symlink", "fifo"):
+            with self.subTest(kind=kind):
+                self.path.write_bytes(data)
+                replacement = self.root / kind
+                if kind == "symlink":
+                    replacement.symlink_to(target)
+                else:
+                    os.mkfifo(replacement)
+                with patch.object(image.os, "open", side_effect=swap_on_pin):
+                    with self.assertRaisesRegex(ValueError, "changed before inspection"):
+                        image.check_image(self.path, "raw", digest)
+                self.path.unlink()
+
+    def test_ownership_checked_before_read_open(self):
+        data = b"raw disk"
+        self.path.write_bytes(data)
+        with patch.object(image.os, "getuid", return_value=os.getuid() + 1):
+            with patch.object(image.os, "open", wraps=os.open) as open_mock:
+                with self.assertRaisesRegex(ValueError, "must be an owned"):
+                    image.check_image(self.path, "raw", hashlib.sha256(data).hexdigest())
+                self.assertFalse(any(call.args[0].startswith("/proc/self/fd/") for call in open_mock.call_args_list))
 
     def test_reject_namespace_or_file_changes_during_inspection(self):
         data = qcow2()
