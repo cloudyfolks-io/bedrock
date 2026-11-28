@@ -144,19 +144,25 @@ func (r importRegistry) readBack(ctx context.Context, object importObject) (bool
 	if digest := resp.Header.Get("Docker-Content-Digest"); digest != "" && digest != object.desc.Digest.String() {
 		return false, fmt.Errorf("OCI read-back digest header mismatch")
 	}
-	body := io.LimitReader(resp.Body, object.desc.Size+1)
 	if object.raw != nil {
-		raw, err := io.ReadAll(body)
+		raw, err := io.ReadAll(io.LimitReader(resp.Body, object.desc.Size+1))
 		if err != nil || resp.Header.Get("Content-Type") != media || !bytes.Equal(raw, object.raw) {
 			return false, fmt.Errorf("OCI manifest read-back media type or bytes mismatch")
 		}
 	} else {
-		digest, size, err := v1.SHA256(body)
-		if err != nil || size != object.desc.Size || digest != object.desc.Digest {
-			return false, fmt.Errorf("OCI blob read-back size or digest mismatch")
+		if err := checkImportBlob(resp.Body, object.desc); err != nil {
+			return false, err
 		}
 	}
 	return true, nil
+}
+
+func checkImportBlob(body io.Reader, expected v1.Descriptor) error {
+	digest, size, err := v1.SHA256(io.LimitReader(body, expected.Size+1))
+	if err != nil || size != expected.Size || digest != expected.Digest {
+		return fmt.Errorf("OCI blob read-back size or digest mismatch")
+	}
+	return nil
 }
 
 func (r importRegistry) upload(ctx context.Context, object importObject, snapshot io.ReaderAt) error {

@@ -13,12 +13,12 @@ import (
 )
 
 const (
-	ghcrFixtureBlob = "https://ghcr.io/v2/cloudyfolks-io/bedrock/blobs/sha256:" +
-		"1111111111111111111111111111111111111111111111111111111111111111"
+	ghcrFixtureDigest    = "1111111111111111111111111111111111111111111111111111111111111111"
+	ghcrFixtureBlob      = "https://ghcr.io/v2/cloudyfolks-io/bedrock/blobs/sha256:" + ghcrFixtureDigest
 	ghcrFixtureChallenge = `Bearer realm="https://ghcr.io/token",service="ghcr.io",scope="repository:cloudyfolks-io/bedrock:pull"`
 	ghcrFixtureOpaque    = "fixture-opaque-value"
-	// The public probe supplied a host, not a confirmed path grammar.
-	ghcrFixtureLocation = "https://pkg-containers.githubusercontent.com/test-fixture?opaque=" + ghcrFixtureOpaque
+	ghcrFixtureLocation  = "https://pkg-containers.githubusercontent.com/ghcrblobs08/blobs/sha256:" +
+		ghcrFixtureDigest + "?opaque=" + ghcrFixtureOpaque
 )
 
 type unreadGHCROpaqueBody struct{ t *testing.T }
@@ -52,7 +52,10 @@ func TestInspectBedrockGHCRResponsesWithoutFollowingThem(t *testing.T) {
 			strings.Replace(ghcrFixtureChallenge, `:pull"`, `:pull,push"`, 1),
 		}}, nil},
 		{"multiple challenges", 401, http.Header{"Www-Authenticate": {ghcrFixtureChallenge, ghcrFixtureChallenge}}, nil},
-		{"observed blob CDN host", 307, http.Header{"Location": {ghcrFixtureLocation}}, errGHCRBlobCDNObserved},
+		{"observed digest-bound CDN shape", 307, http.Header{"Location": {ghcrFixtureLocation}}, errGHCRBlobCDNObserved},
+		{"guessed CDN path", 307, http.Header{"Location": {
+			"https://pkg-containers.githubusercontent.com/test-fixture?opaque=" + ghcrFixtureOpaque,
+		}}, nil},
 		{"wrong redirect status", 302, http.Header{"Location": {ghcrFixtureLocation}}, nil},
 		{"CDN host suffix", 307, http.Header{"Location": {
 			strings.Replace(ghcrFixtureLocation, ".com/", ".com.invalid/", 1),
