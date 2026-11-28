@@ -79,13 +79,31 @@ jobs:
           ENVTEST_SHARD: ${{ matrix.shard }}
   test:
     runs-on: ubuntu-latest
-    needs: [fast-checks, envtest]
+    needs: [plan, fast-checks, envtest, e2e-kind, e2e-authn, e2e-tenant, upgrade-build, e2e-upgrade]
     if: always()
     steps:
       - env:
-          FAST: ${{ needs.fast-checks.result }}
-          ENVTEST: ${{ needs.envtest.result }}
-        run: test "$FAST" = success && test "$ENVTEST" = success
+          JOB_RESULTS: ${{ toJSON(needs) }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+
+          jobs = json.loads(os.environ["JOB_RESULTS"])
+          for name in ("plan", "fast-checks", "envtest"):
+              if jobs[name]["result"] != "success":
+                  raise SystemExit(f"{name} did not succeed")
+
+          selected = json.loads(jobs["plan"]["outputs"]["jobs"])
+          if selected not in ([], ["kind"], ["authn", "kind", "tenant", "upgrade"]):
+              raise SystemExit("Unexpected qualification plan")
+          for name in ("e2e-kind", "e2e-authn", "e2e-tenant", "upgrade-build", "e2e-upgrade"):
+              tier = "upgrade" if name == "upgrade-build" else name.removeprefix("e2e-")
+              expected = "success" if tier in selected else "skipped"
+              result = jobs[name]["result"]
+              if result != expected:
+                  raise SystemExit(f"{name}: expected {expected}, got {result}")
+          PY
   e2e-kind:
     runs-on: ubuntu-latest
     needs: [fast-checks, plan]
