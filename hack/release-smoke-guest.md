@@ -30,6 +30,10 @@ stage evidence. A runner owns a single guest and at most one blank OSD.
    starts `br-<token>` through the pinned fixture. `osd=True` adds one
    unformatted 60 GiB raw disk named `osd-<token>`, with a 175 GiB root disk.
    The forward profile uses 24 CPUs, 32 GiB RAM, and a 160 GiB root disk.
+   For OSD stages, keep `run.directory` on the batch filesystem. The runner
+   checks it and `/var/tmp` before allocation and once per second during
+   commands. Below 25 GiB free on either filesystem, it stops the active
+   command and fails the stage. The floor does not block teardown.
 3. Run `runner.forward()` for the exact forward stage. It invokes the approved
    guest script with the mounted input path and the host UTC epoch. It returns
    `upgrade.log`. Other adapters use
@@ -77,12 +81,15 @@ hashing arbitrary local files is not independent approval.
 
 ```json
 {
-  "schema": "bedrock-offline-single-lima-guest/v1",
+  "schema": "bedrock-offline-single-lima-guest/v2",
   "host": "linux-amd64",
   "guest_limit": 1,
   "network": "isolated-control-only",
   "host_mounts": "one-read-only-input",
   "process_scope": "same-uid-private-home-token",
+  "image_policy": "pinned-format-no-backing-or-external-data",
+  "image_format": "qcow2",
+  "fixture_log_limit_bytes": 67108864,
   "executable_sha256": "<reviewed executable SHA-256>"
 }
 ```
@@ -93,9 +100,12 @@ first VM instruction: no uplink, outbound connection, extra NIC, default
 slirp, automatic forward, host agent credentials, host QEMU or SSH config, or
 download fallback. Only the independently reviewed isolated control transport
 may be active; its exact interface and runtime checks belong to that review.
-The fixture must use the exact local image and digest in the request, configure
-only the requested read-only mount, and verify the effective guest config.
-A check performed only after a potentially connected guest starts is too late.
+The independently approved `image_format` is `raw` or `qcow2`. The fixture
+must use the exact local image, digest and explicit format in the request.
+Reject any backing layer or external data file, including references that
+would resolve locally. Image inspection must not open those dependencies.
+Verify the effective guest config and sole read-only mount before starting
+QEMU. A check after a potentially connected guest starts is too late.
 
 The runner copies the pinned executable into `.runner` in the exclusive
 `LIMA_HOME`. The fixture is called there with private HOME, XDG and temporary
@@ -103,7 +113,13 @@ directories, a fixed system PATH, closed inherited descriptors and null
 stdin. Do not look up credentials or contexts through system user or SSH
 defaults. The backend accepts only:
 
-- `start <request.json>`: validate the recorded request, build the reviewed
+- `check-image <request.json>`: inspect the exact pinned local file and report
+  one JSON object `{"format":"qcow2","sha256":"<digest>","backing":null,"external_data":null}`
+  on stdout. Use the checked format in the object. Exit nonzero if safety
+  cannot be verified. This command cannot open external dependencies or
+  create a disk or guest; it runs before either allocation.
+- `start <request.json>`: recheck the image and dependency policy against
+  the exact file used for boot, validate the recorded request, build the reviewed
   isolated configuration and start exactly its guest noninteractively.
   `guest-config.json` is a fixture request, with no stock Lima fallback.
 - `disk-create <name> 60GiB`: create the single requested raw OSD in
@@ -123,19 +139,28 @@ Put the Lima instance at `$LIMA_HOME/<guest>` and keep metadata within
 the runner UID. Any durable helper must carry the unique home token in its
 observable argv until it exits. Durable helpers may outlive the start command
 as separate, tracked processes; only the reviewed lifecycle may create them.
-Transient commands must remain in the owned process group. No detached mount
-namespace, privileged helper or external state may escape these inventories.
+Durable helpers must close the command's stdout and stderr and enforce the
+64 MiB aggregate on-disk diagnostic limit across fixture-owned logs, including
+guest serial output. Transient commands must remain in the owned process
+group. No detached mount namespace, privileged helper, unbounded diagnostics
+or external state may escape these inventories.
 
 ## Cleanup evidence
 
 Commands get monotonic deadlines, capped by approval expiry except for
 cleanup. Start is bounded to 12 minutes, forward to 210 minutes, and each
-cleanup command to 90 seconds. The runner stops the owned process group and
-reaps the command leader before advancing, with bounded TERM and KILL waits.
-It retains the private home if reaping cannot be confirmed.
+cleanup command to 90 seconds. The runner stops the owned process group,
+reaps the command leader, and checks that the whole group is empty before
+advancing. TERM and KILL waits are bounded. A missing process-group proof
+blocks cleanup evidence and retains the private home.
 
-The runner records command output and exit status, pre/post deletion process
-and disk inventories, and matching mounts from `/proc`. It verifies the
+The runner captures pipes in memory before writing evidence. The limit is
+16 MiB for regular commands and 64 KiB per stream for structured collection.
+Excess output fails those commands. Cleanup deletion discards diagnostics
+beyond 64 KiB and keeps deleting. Deletion and its follow-up inventory run
+even if evidence writes fail; proof still requires successful evidence writes.
+The runner records output and exit status, pre/post deletion process and disk
+inventories, and matching mounts from `/proc`. It verifies the
 instance and OSD paths independently of the fixture's lists. Only after the
 deletion commands, lists and host checks pass does it remove the proven-owned
 home and check absence again. `guest-cleanup.json` is written atomically

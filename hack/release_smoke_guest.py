@@ -5,6 +5,7 @@ import json
 import os
 import platform
 import re
+import select
 import shutil
 import signal
 import stat
@@ -29,9 +30,14 @@ from release_stage_assets import _file_state
 LIMA_ROOT = Path("/var/tmp")
 SIGNALS = {signal.SIGHUP, signal.SIGINT, signal.SIGTERM, signal.SIGALRM}
 RECORD_LIMIT = 64 * 1024
+OUTPUT_LIMIT = 16 * 1024**2
+FIXTURE_LOG_LIMIT = 64 * 1024**2
+DISK_STOP_BYTES = 25 * 1024**3
+DISK_POLL_SECONDS = 1
 PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 COMMAND_PATH = "/usr/bin:/bin"
-FIXTURE_SCOPE = "bedrock-offline-single-lima-guest/v1"
+FIXTURE_SCOPE = "bedrock-offline-single-lima-guest/v2"
+IMAGE_POLICY = "pinned-format-no-backing-or-external-data"
 START_SECONDS = 12 * 60
 FORWARD_SECONDS = 210 * 60
 CLEANUP_SECONDS = 90
@@ -72,15 +78,19 @@ def fixture_bytes(pin):
         "network": "isolated-control-only",
         "host_mounts": "one-read-only-input",
         "process_scope": "same-uid-private-home-token",
+        "image_policy": IMAGE_POLICY,
+        "image_format": record.get("image_format"),
+        "fixture_log_limit_bytes": FIXTURE_LOG_LIMIT,
         "executable_sha256": record.get("executable_sha256"),
     }
     if (record != expected or type(record["guest_limit"]) is not int
+            or type(record["fixture_log_limit_bytes"]) is not int or record["image_format"] not in ("raw", "qcow2")
             or not isinstance(expected["executable_sha256"], str)):
         raise ValueError("unsupported offline guest fixture contract")
     executable = private_bytes(pin.executable, 16 * 1024**2)
     if hashlib.sha256(executable).hexdigest() != expected["executable_sha256"]:
         raise ValueError("offline guest fixture executable differs from its approval pin")
-    return executable
+    return executable, record["image_format"]
 
 
 def absent(path):
@@ -174,7 +184,66 @@ def send_group(process, signum):
     try:
         os.killpg(process.pid, signum)
     except ProcessLookupError:
-        pass
+        return False
+    return True
+
+
+def stop_command(process, completed):
+    # Keep the leader waitable until after killpg so its PID cannot be reused.
+    try:
+        if not completed:
+            send_group(process, signal.SIGTERM)
+            grace = time.monotonic() + STOP_GRACE
+            while not exited(process) and time.monotonic() < grace:
+                time.sleep(0.05)
+    finally:
+        send_group(process, signal.SIGKILL)
+    deadline = time.monotonic() + REAP_SECONDS
+    process.wait(timeout=REAP_SECONDS)
+    # Probe the entire group, including unmarked children, without sending a signal.
+    while send_group(process, 0):
+        if time.monotonic() >= deadline:
+            raise ValueError("transient fixture process group did not empty")
+        time.sleep(0.05)
+
+
+class CommandOutput:
+    """Drain fixture pipes without allowing the child to write to evidence storage."""
+
+    def __init__(self, stdout, stderr, limit, discard_excess):
+        self.poller = select.poll()
+        self.pending = {}
+        self.streams = {".log": bytearray()}
+        self.limit = limit
+        self.discard_excess = discard_excess
+        self.truncated = False
+        if stderr is not None:
+            self.streams[".stderr"] = bytearray()
+        for stream, buffer in zip((stdout, stderr), self.streams.values()):
+            fd = stream.fileno()
+            os.set_blocking(fd, False)
+            self.poller.register(fd, select.POLLIN)
+            self.pending[fd] = buffer
+
+    def drain(self, timeout):
+        # selectors catches InterruptedError, including the coordinator's cancellation.
+        ready = self.poller.poll(int(timeout * 1000)) if self.pending else []
+        if not self.pending:
+            time.sleep(timeout)
+        for fd, _ in ready:
+            chunk = os.read(fd, RECORD_LIMIT)
+            if not chunk:
+                self.poller.unregister(fd)
+                del self.pending[fd]
+                continue
+            buffer = self.pending[fd]
+            room = self.limit - len(buffer)
+            buffer.extend(chunk[:room])
+            if len(chunk) > room:
+                self.truncated = True
+                if not self.discard_excess:
+                    raise ValueError("fixture command output exceeded its limit")
+        return bool(ready)
 
 
 class GuestRunner:
@@ -213,7 +282,7 @@ class GuestRunner:
         self.cleanup_attempted = False
 
         # Verify the reviewed contract before creating private state or running any command.
-        self.executable = fixture_bytes(fixture)
+        self.executable, self.image_format = fixture_bytes(fixture)
         for path in (self.home, evidence, inputs, base, fixture.contract, fixture.executable):
             safe_path(path)
         if not self.input_files or any(
@@ -235,86 +304,123 @@ class GuestRunner:
                 or input_tree(self.inputs, self.input_files) != self.input_info):
             raise ValueError("the checked guest inputs changed")
 
-    def check_paths(self):
+    def check_evidence(self):
         if not os.path.samestat(self.evidence_info, private_path(self.evidence, directory=True)):
             raise ValueError("guest evidence directory changed")
+
+    def check_home(self):
         if self.home_info is not None and not os.path.samestat(
             self.home_info, private_path(self.home, directory=True)
         ):
             raise ValueError("private Lima home changed")
 
     def record(self, name, value):
-        self.check_paths()
+        self.check_evidence()
         return write_record(self.evidence / name, value)
 
-    def command(self, argv, seconds, label, *, cleanup=False, separate_stderr=False):
-        self.check_paths()
+    def check_stop_floor(self):
+        if self.disk is not None:
+            for path in (self.evidence, LIMA_ROOT):
+                free = shutil.disk_usage(path).free
+                if free < DISK_STOP_BYTES:
+                    raise ValueError(f"OSD stage disk space fell below 25 GiB: {path}")
+
+    def save_command(self, label, output, process, completed, group_empty):
+        self.check_evidence()
+        for suffix, raw in output.streams.items():
+            fd = os.open(self.evidence / f"{label}{suffix}",
+                         os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+            with os.fdopen(fd, "wb") as stream:
+                stream.write(raw)
+        result = {"exit": process.returncode, "interrupted": not completed,
+                  "process_group": process.pid, "group_empty": group_empty}
+        if output.truncated:
+            result["output_truncated"] = True
+        self.record(f"{label}-exit.json", result)
+
+    def command(self, argv, seconds, label, *, cleanup_errors=None, collect=False):
+        self.check_home()
         if self.home_info is None or self.program_info != _file_state(private_path(self.program)):
             raise ValueError("private fixture executable is missing or changed")
         deadline = time.monotonic() + seconds
-        if not cleanup:
+        if cleanup_errors is None:
+            self.check_evidence()
+            self.check_stop_floor()
             expiry = (self.not_after - datetime.now(timezone.utc)).total_seconds()
             if expiry <= 0:
                 raise ValueError("guest approval expired")
             deadline = min(deadline, time.monotonic() + expiry)
         process = None
-        terminated = False
-        output = self.evidence / f"{label}.log"
-        stderr = self.evidence / f"{label}.stderr" if separate_stderr else None
+        completed = False
+        next_disk_check = time.monotonic() + DISK_POLL_SECONDS
         env = {
             "PATH": COMMAND_PATH, "LC_ALL": "C", "LIMA_HOME": str(self.home),
             "HOME": str(self.control), "TMPDIR": str(self.control),
             "XDG_RUNTIME_DIR": str(self.control),
             **{f"XDG_{name}_HOME": str(self.control) for name in ("CONFIG", "CACHE", "DATA", "STATE")},
         }
+        output = None
         try:
             with defer_signals() as mask:
-                fd = os.open(output, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-                with os.fdopen(fd, "wb") as stdout:
-                    err = (os.open(stderr, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-                           if stderr else subprocess.STDOUT)
-                    try:
-                        process = subprocess.Popen(
-                            (str(self.program), *argv), cwd=self.control, env=env, umask=0o077,
-                            stdin=subprocess.DEVNULL, stdout=stdout, stderr=err, close_fds=True,
-                            start_new_session=True, preexec_fn=lambda: signal.pthread_sigmask(signal.SIG_SETMASK, mask),
-                        )
-                    finally:
-                        if stderr:
-                            os.close(err)
+                process = subprocess.Popen(
+                    (str(self.program), *argv), cwd=self.control, env=env, umask=0o077,
+                    stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, close_fds=True,
+                    stderr=subprocess.PIPE if collect else subprocess.STDOUT,
+                    start_new_session=True, preexec_fn=lambda: signal.pthread_sigmask(signal.SIG_SETMASK, mask),
+                )
+                output = CommandOutput(
+                    process.stdout, process.stderr, RECORD_LIMIT if collect or cleanup_errors is not None else OUTPUT_LIMIT,
+                    discard_excess=cleanup_errors is not None and not collect,
+                )
             while not exited(process):
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
+                now = time.monotonic()
+                if now >= deadline:
                     raise subprocess.TimeoutExpired(argv, seconds)
-                time.sleep(min(remaining, 0.05))
+                if cleanup_errors is None and now >= next_disk_check:
+                    self.check_stop_floor()
+                    next_disk_check = now + DISK_POLL_SECONDS
+                output.drain(min(deadline - now, 0.05))
             if time.monotonic() >= deadline:
                 raise subprocess.TimeoutExpired(argv, seconds)
-            terminated = True
+            if cleanup_errors is None:
+                self.check_stop_floor()
+            completed = True
         finally:
             if process is not None:
                 with defer_signals():
-                    # Keep the leader waitable until after killpg, so its PID cannot be reused.
-                    try:
-                        if not terminated:
-                            send_group(process, signal.SIGTERM)
-                            grace = time.monotonic() + STOP_GRACE
-                            while not exited(process) and time.monotonic() < grace:
-                                time.sleep(0.05)
-                    finally:
-                        send_group(process, signal.SIGKILL)
-                        try:
-                            process.wait(timeout=REAP_SECONDS)
-                        except subprocess.TimeoutExpired:
-                            self.reap_unconfirmed = True
-                            raise
-                    self.record(f"{label}-exit.json", {"exit": process.returncode, "interrupted": not terminated})
-        return process.returncode
+                    self.finish_command(process, output, label, completed, cleanup_errors)
+        return process.returncode, output.streams[".log"]
 
-    def inventory(self, operation, label, *, cleanup=False):
-        status = self.command((operation,), CLEANUP_SECONDS, label, cleanup=cleanup, separate_stderr=True)
+    def finish_command(self, process, output, label, completed, cleanup_errors):
+        group_empty = False
+        try:
+            try:
+                stop_command(process, completed)
+            except (OSError, ValueError, subprocess.SubprocessError):
+                self.reap_unconfirmed = True
+                raise
+            group_empty = True
+            if output is not None and completed:
+                while output.pending and not output.truncated:
+                    if not output.drain(0):
+                        raise ValueError("fixture left command output open")
+        finally:
+            process.stdout.close()
+            if process.stderr is not None:
+                process.stderr.close()
+            if output is not None:
+                try:
+                    self.save_command(label, output, process, completed, group_empty)
+                except (OSError, ValueError) as error:
+                    if cleanup_errors is None:
+                        raise
+                    cleanup_errors.append(str(error))
+
+    def inventory(self, operation, label, *, cleanup_errors=None):
+        status, raw = self.command((operation,), CLEANUP_SECONDS, label, cleanup_errors=cleanup_errors, collect=True)
         if status != 0:
             raise subprocess.CalledProcessError(status, operation)
-        entries = json.loads(private_bytes(self.evidence / f"{label}.log", RECORD_LIMIT))
+        entries = json.loads(raw)
         expected = self.identity.name if operation == "list" else self.disk
         if entries != [] and (expected is None or entries != [expected]):
             raise ValueError(f"unexpected {operation} inventory in the private Lima home")
@@ -333,12 +439,15 @@ class GuestRunner:
             "schema": FIXTURE_SCOPE,
             "guest": self.identity.name,
             "vmType": "qemu", "arch": "x86_64",
-            "images": [{"location": str(self.base), "arch": "x86_64", "digest": f"sha256:{self.base_sha256}"}],
+            "images": [{"location": str(self.base), "arch": "x86_64", "digest": f"sha256:{self.base_sha256}",
+                        "format": self.image_format}],
             "cpus": 24, "memory": "32GiB", "disk": "175GiB" if self.disk else "160GiB",
             "mounts": [{"location": str(self.inputs), "mountPoint": str(self.inputs), "writable": False}],
             "containerd": {"system": False, "user": False},
             "additionalDisks": [{"name": self.disk, "format": False}] if self.disk else [],
             "isolation": "isolated-control-only",
+            "image_policy": IMAGE_POLICY,
+            "fixture_log_limit_bytes": FIXTURE_LOG_LIMIT,
             "fixture_contract_sha256": self.fixture.contract_sha256,
         }
         self.record("guest-config.json", config)
@@ -350,22 +459,30 @@ class GuestRunner:
             raise ValueError("guest runner is single-use")
         if datetime.now(timezone.utc) >= self.not_after:
             raise ValueError("guest approval expired")
-        self.check_paths()
+        self.check_evidence()
         self.check_inputs()
+        self.check_stop_floor()
         initial = host_inventory(self.token)
         self.record("host-before.json", initial)
         if any(initial.values()):
             raise ValueError("generated guest identity already has host resources")
         self.setup()
+        checked_file(self.config, self.config_sha256, RECORD_LIMIT)
+        status, raw = self.command(("check-image", str(self.config)), CLEANUP_SECONDS, "base-image-check", collect=True)
+        if status != 0:
+            raise subprocess.CalledProcessError(status, "check-image")
+        if json_mapping(bytes(raw)) != {"format": self.image_format, "sha256": self.base_sha256,
+                                        "backing": None, "external_data": None}:
+            raise ValueError("fixture did not verify the pinned standalone base image")
         if self.disk is not None:
             self.disk_attempted = True
-            status = self.command(("disk-create", self.disk, "60GiB"), 300, "disk-create")
+            status, _ = self.command(("disk-create", self.disk, "60GiB"), 300, "disk-create")
             if status != 0:
                 raise subprocess.CalledProcessError(status, "disk-create")
         self.check_inputs()
         checked_file(self.config, self.config_sha256, RECORD_LIMIT)
         self.start_attempted = True
-        status = self.command(("start", str(self.config)), START_SECONDS, "guest-start")
+        status, _ = self.command(("start", str(self.config)), START_SECONDS, "guest-start")
         if status != 0:
             raise subprocess.CalledProcessError(status, "start")
         self.check_inputs()
@@ -392,7 +509,7 @@ class GuestRunner:
         self.check_inputs()
         argv = ("shell", self.identity.name, "--", "sudo", "/usr/bin/env", "-i", f"PATH={PATH}",
                 "/bin/bash", str(self.inputs / script), *args)
-        status = self.command(argv, seconds, label)
+        status, _ = self.command(argv, seconds, label)
         if status != 0:
             raise subprocess.CalledProcessError(status, "guest shell")
         self.check_inputs()
@@ -409,7 +526,7 @@ class GuestRunner:
         if self.cleanup_attempted:
             raise ValueError("guest cleanup already attempted")
         self.cleanup_attempted = True
-        self.check_paths()
+        self.check_home()
         if self.home_info is None:
             if not absent(self.home):
                 raise ValueError("will not delete a Lima home the runner did not create")
@@ -434,16 +551,20 @@ class GuestRunner:
                 **before, "guest_path_present": not absent(guest_path), "disk_entries": disks_before,
             })
         if self.start_attempted and guest_before is not None:
-            delete = attempt(self.command, ("delete", self.identity.name), CLEANUP_SECONDS, "guest-delete",
-                             cleanup=True)
+            result = attempt(self.command, ("delete", self.identity.name), CLEANUP_SECONDS, "guest-delete",
+                             cleanup_errors=failures)
+            if result is not None:
+                delete, _ = result
         if self.start_attempted or self.disk_attempted:
-            guests = attempt(self.inventory, "list", "guests-deleted", cleanup=True)
+            guests = attempt(self.inventory, "list", "guests-deleted", cleanup_errors=failures)
             if self.disk_attempted and guests == [] and absent(guest_path):
                 if (attempt(private_entries, disks_path) is not None
                         and attempt(private_entries, disks_path / self.disk) is not None):
-                    disk_delete = attempt(self.command, ("disk-delete", self.disk), CLEANUP_SECONDS, "disk-delete",
-                                          cleanup=True)
-            disks = attempt(self.inventory, "disk-list", "disks-deleted", cleanup=True)
+                    result = attempt(self.command, ("disk-delete", self.disk), CLEANUP_SECONDS, "disk-delete",
+                                     cleanup_errors=failures)
+                    if result is not None:
+                        disk_delete, _ = result
+            disks = attempt(self.inventory, "disk-list", "disks-deleted", cleanup_errors=failures)
         else:
             guests = disks = []
         guest_absent = guests == [] and absent(guest_path)
@@ -461,7 +582,7 @@ class GuestRunner:
             raise ValueError("disposable guest cleanup unconfirmed; retained private Lima home")
         if not shutil.rmtree.avoids_symlink_attacks:
             raise ValueError("safe private Lima home removal is unavailable")
-        self.check_paths()
+        self.check_home()
         shutil.rmtree(self.home)
         self.home_info = None
         final = host_inventory(self.token)

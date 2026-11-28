@@ -1,3 +1,4 @@
+import errno
 import fcntl
 import hashlib
 import json
@@ -10,6 +11,7 @@ import time
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import release_smoke_guest as guest
@@ -27,7 +29,17 @@ from pathlib import Path
 op, *args = sys.argv[1:]
 home = Path(os.environ["LIMA_HOME"])
 disks = home / "_disks"
-if op == "start":
+if op == "check-image":
+    image = json.loads(Path(args[0]).read_bytes())["images"][0]
+    print(json.dumps({
+        "format": "raw" if MODE == "wrong-image-format" else image["format"],
+        "sha256": image["digest"].split(":", 1)[1],
+        "backing": "/unknown" if MODE == "backing-image" else None,
+        "external_data": "/unknown" if MODE == "external-image-data" else None,
+    }))
+    if MODE == "collect-overflow":
+        sys.stdout.write(" " * 200000)
+elif op == "start":
     config = json.loads(Path(args[0]).read_bytes())
     (home / config["guest"]).mkdir()
     if MODE == "start-failure":
@@ -53,13 +65,19 @@ elif op == "delete":
         (home / args[0]).rmdir()
     if MODE == "delete-failure":
         sys.exit(8)
+    if MODE == "delete-diagnostics":
+        sys.stdout.write("x" * 200000)
 elif op == "shell":
     if MODE == "command-timeout":
-        marker = "mock-" + home.name
-        subprocess.Popen([marker, "60"], executable="/usr/bin/sleep")
+        subprocess.Popen(["/usr/bin/sleep", "60"])
         signal.signal(signal.SIGTERM, signal.SIG_IGN)
         print(os.getpid(), flush=True)
         time.sleep(60)
+    elif MODE == "unmarked-child":
+        print(subprocess.Popen(["/usr/bin/sleep", "60"], stdin=subprocess.DEVNULL,
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).pid, flush=True)
+    elif MODE == "output-overflow":
+        sys.stdout.write("x" * 200000)
     else:
         print(json.dumps({"args": args, "env": dict(os.environ),
                           "fd_closed": not Path(f"/proc/self/fd/{args[-1]}").exists()}))
@@ -93,6 +111,7 @@ class GuestRunnerTest(unittest.TestCase):
         self.addCleanup(patch.stopall)
         patch.object(guest, "LIMA_ROOT", self.pool).start()
         patch.object(guest, "STOP_GRACE", 0.15).start()
+        patch.object(guest.shutil, "disk_usage", return_value=SimpleNamespace(free=guest.DISK_STOP_BYTES)).start()
         self.identity = guest.new_guest_identity()
         self.approve_backend()
 
@@ -106,6 +125,8 @@ class GuestRunnerTest(unittest.TestCase):
             "schema": guest.FIXTURE_SCOPE, "host": "linux-amd64", "guest_limit": 1,
             "network": "isolated-control-only", "host_mounts": "one-read-only-input",
             "process_scope": "same-uid-private-home-token",
+            "image_policy": guest.IMAGE_POLICY, "image_format": "qcow2",
+            "fixture_log_limit_bytes": guest.FIXTURE_LOG_LIMIT,
             "executable_sha256": hashlib.sha256(self.backend.read_bytes()).hexdigest(),
         }))
         self.contract.chmod(0o400)
@@ -153,7 +174,7 @@ class GuestRunnerTest(unittest.TestCase):
                 log = runner.shell(self.script.name, ("two words", str(inherited)), seconds=10, label="test")
             config = json.loads((self.evidence / "guest-config.json").read_bytes())
             self.assertEqual(config["images"], [
-                {"location": str(self.base), "arch": "x86_64", "digest": f"sha256:{self.digest}"},
+                {"location": str(self.base), "arch": "x86_64", "digest": f"sha256:{self.digest}", "format": "qcow2"},
             ])
             self.assertEqual(config["additionalDisks"], [{"name": runner.disk, "format": False}])
             self.assertEqual(config["mounts"], [
@@ -197,6 +218,112 @@ class GuestRunnerTest(unittest.TestCase):
         runner.not_after = datetime.now(timezone.utc) - timedelta(seconds=1)
         self.assertTrue(runner.cleanup()["lima_home_absent"])
         self.assertFalse(self.identity.lima_home.exists())
+
+    def test_unsafe_image_is_rejected_before_guest_or_osd_start(self):
+        for mode in ("wrong-image-format", "backing-image", "external-image-data", "collect-overflow"):
+            with self.subTest(mode=mode):
+                self.approve_backend(mode)
+                self.evidence = self.root / f"evidence-{mode}"
+                self.evidence.mkdir(mode=0o700)
+                runner = self.runner(osd=True)
+                with self.assertRaisesRegex(ValueError, "pinned standalone base image|output exceeded"):
+                    runner.start()
+                self.assertIsNone(runner.cleanup())
+                self.assertFalse(runner.start_attempted)
+                self.assertFalse(runner.disk_attempted)
+                self.assertFalse(self.identity.lima_home.exists())
+                self.assertLessEqual((self.evidence / "base-image-check.log").stat().st_size, guest.RECORD_LIMIT)
+
+    def test_output_cap_aborts_guest_command_and_preserves_cleanup(self):
+        self.approve_backend("output-overflow")
+        runner = self.runner()
+        try:
+            runner.start()
+            with patch.object(guest, "OUTPUT_LIMIT", 4096):
+                with self.assertRaisesRegex(ValueError, "output exceeded"):
+                    runner.shell(self.script.name, (), seconds=10, label="overflow")
+            self.assertEqual((self.evidence / "work-overflow.log").stat().st_size, 4096)
+            result = json.loads((self.evidence / "work-overflow-exit.json").read_bytes())
+            self.assertTrue(result["output_truncated"])
+        finally:
+            runner.cleanup()
+
+    def test_delete_caps_diagnostics_without_stopping_successful_cleanup(self):
+        self.approve_backend("delete-diagnostics")
+        runner = self.runner(osd=True)
+        runner.start()
+        self.assertTrue(runner.cleanup()["lima_home_absent"])
+        self.assertEqual((self.evidence / "guest-delete.log").stat().st_size, guest.RECORD_LIMIT)
+        result = json.loads((self.evidence / "guest-delete-exit.json").read_bytes())
+        self.assertGreater(result.pop("process_group"), 0)
+        self.assertEqual(result, {"exit": 0, "interrupted": False, "output_truncated": True, "group_empty": True})
+
+    def test_delete_and_inventory_run_even_when_evidence_storage_is_full(self):
+        runner = self.runner(osd=True)
+        runner.start()
+        with patch.object(runner, "save_command", side_effect=OSError(errno.ENOSPC, "disk full")) as save:
+            with self.assertRaisesRegex(ValueError, "cleanup unconfirmed"):
+                runner.cleanup()
+        self.assertEqual([call.args[0] for call in save.call_args_list],
+                         ["guest-delete", "guests-deleted", "disk-delete", "disks-deleted"])
+        self.assertFalse((runner.home / self.identity.name).exists())
+        self.assertFalse((runner.home / "_disks" / runner.disk).exists())
+        self.assertFalse((self.evidence / "guest-cleanup.json").exists())
+
+    def test_osd_start_checks_stop_floor_on_both_filesystems(self):
+        for low in (self.evidence, self.pool):
+            with self.subTest(path=low):
+                def usage(path):
+                    return SimpleNamespace(free=guest.DISK_STOP_BYTES - (path == low))
+
+                runner = self.runner(osd=True)
+                with patch.object(guest.shutil, "disk_usage", side_effect=usage):
+                    with self.assertRaisesRegex(ValueError, "below 25 GiB"):
+                        runner.start()
+                self.assertFalse(self.identity.lima_home.exists())
+
+    def test_osd_running_command_stops_at_disk_floor_and_cleanup_ignores_it(self):
+        self.approve_backend("command-timeout")
+        runner = self.runner(osd=True)
+        runner.start()
+        deadline = time.monotonic() + 0.25
+
+        def usage(path):
+            return SimpleNamespace(free=guest.DISK_STOP_BYTES - (path == self.pool and time.monotonic() >= deadline))
+
+        with patch.object(guest.shutil, "disk_usage", side_effect=usage), \
+                patch.object(guest, "DISK_POLL_SECONDS", 0.05):
+            with self.assertRaisesRegex(ValueError, "below 25 GiB"):
+                runner.shell(self.script.name, (), seconds=10, label="floor")
+            self.assertTrue(runner.cleanup()["lima_home_absent"])
+        pid = int((self.evidence / "work-floor.log").read_text())
+        with self.assertRaises(ChildProcessError):
+            os.waitpid(pid, os.WNOHANG)
+
+    def test_successful_command_waits_for_unmarked_transient_child(self):
+        self.approve_backend("unmarked-child")
+        runner = self.runner()
+        try:
+            runner.start()
+            log = runner.shell(self.script.name, (), seconds=10, label="unmarked-child")
+            self.assertFalse(Path(f"/proc/{int(log.read_text())}").exists())
+        finally:
+            runner.cleanup()
+
+    def test_unconfirmed_group_blocks_command_and_cleanup_receipts(self):
+        runner = self.runner()
+        runner.start()
+        send = guest.send_group
+        with patch.object(guest, "send_group", side_effect=lambda process, sig: sig == 0 or send(process, sig)), \
+                patch.object(guest, "REAP_SECONDS", 0.1):
+            with self.assertRaisesRegex(ValueError, "process group did not empty"):
+                runner.shell(self.script.name, (), seconds=10, label="process-remains")
+        result = json.loads((self.evidence / "work-process-remains-exit.json").read_bytes())
+        self.assertFalse(result["group_empty"])
+        with self.assertRaisesRegex(ValueError, "cleanup unconfirmed"):
+            runner.cleanup()
+        self.assertFalse((self.evidence / "guest-cleanup.json").exists())
+        self.assertTrue(self.identity.lima_home.exists())
 
     def test_cleanup_retains_home_without_independent_disk_absence(self):
         self.approve_backend("disk-residue")
@@ -270,7 +397,8 @@ class GuestRunnerTest(unittest.TestCase):
             with self.assertRaises(ChildProcessError):
                 os.waitpid(pid, os.WNOHANG)
             result = json.loads((self.evidence / "work-timeout-exit.json").read_bytes())
-            self.assertEqual(result, {"exit": -signal.SIGKILL, "interrupted": True})
+            self.assertEqual(result, {"exit": -signal.SIGKILL, "interrupted": True,
+                                      "process_group": pid, "group_empty": True})
         finally:
             runner.cleanup()
         self.assertFalse(self.identity.lima_home.exists())
