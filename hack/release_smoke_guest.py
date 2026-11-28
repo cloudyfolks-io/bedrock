@@ -20,7 +20,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from release_bundle_contents import json_mapping
-from release_grouped_smoke import write_record
+from release_grouped_smoke import STOP_SIGNALS, write_record
 from release_smoke_forward import (
     FORWARD_NATIVE_TEARDOWN, MAX_ARCHIVE_SIZE, checked_file, native_teardown_proof,
     private_bytes, private_path,
@@ -270,10 +270,34 @@ def check_host_runtime():
         raise ValueError("guest runner requires single-threaded unprivileged Linux amd64 desktop")
 
 
+@contextmanager
+def preflight_cancellation():
+    previous = {signum: signal.getsignal(signum) for signum in STOP_SIGNALS}
+    interrupted = False
+
+    def stop(_signum, _frame):
+        nonlocal interrupted
+        interrupted = True
+
+    def check():
+        if interrupted:
+            raise InterruptedError("fixture preflight interrupted")
+
+    try:
+        for signum in previous:
+            signal.signal(signum, stop)
+        yield check
+        check()
+    finally:
+        for signum, handler in previous.items():
+            signal.signal(signum, handler)
+
+
 def fixture_preflight(executable):
     """Check the local backend prerequisites using the already approved bytes."""
     check_host_runtime()
-    with tempfile.TemporaryDirectory(prefix="bedrock-fixture-preflight.", dir=LIMA_ROOT) as temp:
+    with (preflight_cancellation() as check_cancelled,
+          tempfile.TemporaryDirectory(prefix="bedrock-fixture-preflight.", dir=LIMA_ROOT) as temp):
         program = Path(temp) / "fixture"
         fd = os.open(program, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o500)
         with os.fdopen(fd, "wb") as stream:
@@ -285,6 +309,7 @@ def fixture_preflight(executable):
         deadline = time.monotonic() + PREFLIGHT_SECONDS
         try:
             with defer_signals() as mask:
+                check_cancelled()
                 process = subprocess.Popen(
                     argv, cwd=temp, env=env, umask=0o077, stdin=subprocess.DEVNULL,
                     stdout=subprocess.PIPE, stderr=subprocess.PIPE, close_fds=True, start_new_session=True,
@@ -292,10 +317,12 @@ def fixture_preflight(executable):
                 )
                 output = CommandOutput(process.stdout, process.stderr, RECORD_LIMIT, discard_excess=None)
             while not exited(process):
+                check_cancelled()
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     raise subprocess.TimeoutExpired(argv, PREFLIGHT_SECONDS)
                 output.drain(min(remaining, 0.05))
+            check_cancelled()
             if time.monotonic() >= deadline:
                 raise subprocess.TimeoutExpired(argv, PREFLIGHT_SECONDS)
             completed = True
@@ -305,6 +332,7 @@ def fixture_preflight(executable):
                     stop_command(process, completed)
                     if completed:
                         output.drain_remaining()
+        check_cancelled()
         if process.returncode != 0:
             raise subprocess.CalledProcessError(
                 process.returncode, "fixture preflight", stderr=bytes(output.streams[".stderr"]),
@@ -344,6 +372,7 @@ class GuestRunner:
         self.ready = False
         self.reap_unconfirmed = False
         self.cleanup_attempted = False
+        self.forward_digests = None
 
         # Verify the reviewed contract before creating private state or running any command.
         self.executable, self.image_format = fixture_bytes(fixture)
@@ -400,7 +429,9 @@ class GuestRunner:
                   "process_group": process.pid, "group_empty": group_empty}
         if output.truncated:
             result["output_truncated"] = True
-        self.record(f"{label}-exit.json", result)
+        exit_digest = self.record(f"{label}-exit.json", result)
+        if label == "upgrade" and completed and group_empty and process.returncode == 0 and not output.truncated:
+            self.forward_digests = (hashlib.sha256(output.streams[".log"]).hexdigest(), exit_digest)
 
     def command(self, argv, seconds, label, *, cleanup_errors=None, collect=False):
         self.check_home()
@@ -581,10 +612,15 @@ class GuestRunner:
         return self.evidence / f"{label}.log"
 
     def forward(self):
+        self.forward_digests = None
         if self.disk is not None:
             raise ValueError("exact forward smoke must not attach an OSD")
-        return self._shell("e2e-upgrade-exact-guest.sh", (str(self.inputs), str(int(time.time()))),
-                           seconds=FORWARD_SECONDS, label="upgrade")
+        try:
+            return self._shell("e2e-upgrade-exact-guest.sh", (str(self.inputs), str(int(time.time()))),
+                               seconds=FORWARD_SECONDS, label="upgrade")
+        except BaseException:
+            self.forward_digests = None
+            raise
 
     def cleanup(self):
         """Attempt deletion and attest absence. A failed cleanup is never reusable."""

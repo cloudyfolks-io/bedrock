@@ -9,8 +9,9 @@ import shutil
 import socket
 import stat
 import sys
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from contextlib import ExitStack, contextmanager
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -28,6 +29,12 @@ LOCK_NAMES = {".bedrock-exact-upgrade.lock", ".bedrock-storage-batch.lock", "pac
 GIB = 1024**3
 DIRECTORY = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 KVM_GET_API_VERSION = 0xAE00
+
+
+@dataclass(frozen=True)
+class GuestWorkload:
+    forward: Callable[[], Path]
+    shell: Callable[..., Path]
 
 
 def readonly_mount(root, mountinfo):
@@ -105,7 +112,7 @@ def record_exists(directory, name):
     return True
 
 
-def write_observations(run, record, required, observations):
+def write_observations(run, record, required, observations, *, forward_digests=None):
     """Write evidence only when every required check has observations."""
     if not isinstance(observations, Mapping):
         raise ValueError(f"completed {record} observations must be a mapping")
@@ -113,6 +120,11 @@ def write_observations(run, record, required, observations):
     _require_fields(observations, required, f"completed {record} observations")
     if any(not isinstance(value, dict) or not value for value in observations.values()):
         raise ValueError(f"completed {record} observations must be nonempty objects")
+    if forward_digests is not None:
+        log_digest, exit_digest = forward_digests
+        if (any(value.get("upgrade_log_sha256") != log_digest for value in observations.values())
+                or observations["forward_upgrade"].get("guest_exit_sha256") != exit_digest):
+            raise ValueError("forward observations differ from the owned guest command")
 
     fd = os.open(run.directory, DIRECTORY)
     try:
@@ -193,9 +205,11 @@ def launch_grouped_smoke(*, archive, scratch, approval, stage_evidence, trusted_
 
     Stage adapters take (run, inputs, start_guest). They supply the pinned guest
     input directory, relative file list, base image and digest to start_guest,
-    then return validated observations for every required check. The launcher
-    owns the guest lifecycle and stage and teardown evidence. Forward and SQLite
-    replays use retained bytes and host-owned input pins.
+    which exposes only forward and shell. The forward stage must run forward
+    successfully. Adapters return validated observations for every required
+    check. The launcher owns the guest lifecycle and stage and teardown
+    evidence. Forward and SQLite replays use retained bytes and host-owned
+    input pins.
 
     The service mounts the handoff read-only in a private namespace. It must
     prevent other writers and hide the writable source, inherited descriptors,
@@ -265,7 +279,14 @@ def launch_grouped_smoke(*, archive, scratch, approval, stage_evidence, trusted_
             runners[run.stage] = runner
             runner.start()
             started = True
-            return runner
+
+            def forward():
+                return runner.forward()
+
+            def shell(script, args, *, seconds, label):
+                return runner.shell(script, args, seconds=seconds, label=label)
+
+            return GuestWorkload(forward, shell)
 
         try:
             observations = stages[run.stage](run, inputs, start_guest)
@@ -274,7 +295,12 @@ def launch_grouped_smoke(*, archive, scratch, approval, stage_evidence, trusted_
         runner = runners.get(run.stage)
         if not started or not runner.ready or runner.cleanup_attempted:
             raise ValueError("stage has no ready launcher-owned guest")
-        write_observations(run, "stage", run.checks, observations)
+        forward_digests = None
+        if run.stage == "forward":
+            forward_digests = runner.forward_digests
+            if forward_digests is None:
+                raise ValueError("forward stage did not complete the owned guest workload")
+        write_observations(run, "stage", run.checks, observations, forward_digests=forward_digests)
 
     def teardown(run):
         runner = runners.pop(run.stage, None)

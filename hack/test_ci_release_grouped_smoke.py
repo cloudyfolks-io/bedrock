@@ -59,10 +59,10 @@ class GroupedSmokeTest(unittest.TestCase):
     def marker(self):
         return self.slot / grouped.SLOT_MARKER
 
-    def assert_locks(self, held):
+    def assert_locks(self, held, *, unlocked=None):
         for lock in self.locks:
             with lock.path.open("rb") as file:
-                if held:
+                if held and lock != unlocked:
                     with self.assertRaises(BlockingIOError):
                         fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 else:
@@ -80,23 +80,31 @@ class GroupedSmokeTest(unittest.TestCase):
             "result": "pass", "checks": hashes, **override,
         })
 
-    def observed_stage(self, run, *, stale_sqlite_payload=False):
+    def record_forward_command(self, directory):
+        log = b"forward fixture\n"
+        fd = os.open(directory / "upgrade.log", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(log)
+        exit_hash = grouped.write_record(directory / "upgrade-exit.json", {
+            "exit": 0, "interrupted": False, "process_group": 42, "group_empty": True,
+        })
+        return hashlib.sha256(log).hexdigest(), exit_hash
+
+    def observed_stage(self, run, *, stale_sqlite_payload=False, record_forward=True):
         self.assert_locks(True)
         self.assertEqual({pin for pin, _ in run.lock_fds}, set(self.locks))
         self.assertTrue((self.batch / "started.json").is_file())
         self.calls.append(run.stage)
         observed = {check: {"fixture": check} for check in run.checks}
         if run.stage == "forward":
-            log = b"forward fixture\n"
-            fd = os.open(run.directory / "upgrade.log", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-            with os.fdopen(fd, "wb") as stream:
-                stream.write(log)
-            exit_hash = grouped.write_record(run.directory / "upgrade-exit.json", {
-                "exit": 0, "interrupted": False, "process_group": 42, "group_empty": True,
-            })
+            if record_forward:
+                self.record_forward_command(run.directory)
+            log_hash = hashlib.sha256((run.directory / "upgrade.log").read_bytes()).hexdigest()
             for value in observed.values():
-                value["upgrade_log_sha256"] = hashlib.sha256(log).hexdigest()
-            observed["forward_upgrade"]["guest_exit_sha256"] = exit_hash
+                value["upgrade_log_sha256"] = log_hash
+            observed["forward_upgrade"]["guest_exit_sha256"] = hashlib.sha256(
+                (run.directory / "upgrade-exit.json").read_bytes(),
+            ).hexdigest()
         if run.stage == "fresh_install_sqlite":
             identity = {"schema": "bedrock-grouped-sqlite/v1", "stage": run.stage, "nonce": run.nonce,
                         "binding_sha256": run.binding_sha256, "guest": run.guest.name,
@@ -234,7 +242,7 @@ class GroupedSmokeTest(unittest.TestCase):
         }
 
     def launch_host(self, mount_checks=None, interfaces=((1, "lo"),), start_error=None, cleanup_error=None,
-                    preflight_error=None, **override):
+                    preflight_error=None, lost_lock=None, **override):
         handoff = self.root / "read-only-handoff"
         handoff.mkdir(mode=0o700, exist_ok=True)
         scratch = self.root / "scratch"
@@ -255,8 +263,10 @@ class GroupedSmokeTest(unittest.TestCase):
                     raise RuntimeError("handoff teardown unconfirmed")
 
         def stage(run, _inputs, start_guest):
-            self.assertIsNotNone(start_guest(**self.guest_inputs(run.stage)))
-            return MappingProxyType(self.observed_stage(run))
+            workload = start_guest(**self.guest_inputs(run.stage))
+            if run.stage == "forward":
+                workload.forward()
+            return MappingProxyType(self.observed_stage(run, record_forward=False))
 
         def make_runner(**kwargs):
             self.assert_locks(True)
@@ -271,7 +281,7 @@ class GroupedSmokeTest(unittest.TestCase):
                 "osd": stage in ("fresh_install_sqlite", "databases"),
             })
             self.assertIs(kwargs["fixture"], fixture)
-            runner = SimpleNamespace(start_attempted=False, cleanup_attempted=False, ready=False)
+            runner = SimpleNamespace(start_attempted=False, cleanup_attempted=False, ready=False, forward_digests=None)
 
             def start():
                 self.assert_locks(True)
@@ -281,8 +291,19 @@ class GroupedSmokeTest(unittest.TestCase):
                     raise start_error
                 runner.ready = True
 
-            def cleanup():
+            def forward():
                 self.assert_locks(True)
+                self.runner_calls.append(("forward", stage))
+                runner.forward_digests = self.record_forward_command(directory)
+                return directory / "upgrade.log"
+
+            def shell(script, args, *, seconds, label):
+                self.assert_locks(True)
+                self.runner_calls.append(("shell", (script, args, seconds, label)))
+                return directory / f"work-{label}.log"
+
+            def cleanup():
+                self.assert_locks(True, unlocked=lost_lock)
                 self.runner_calls.append(("cleanup", stage))
                 self.calls.append(f"{stage}/teardown")
                 runner.cleanup_attempted = True
@@ -304,6 +325,7 @@ class GroupedSmokeTest(unittest.TestCase):
                 return self.forward_cleanup(SimpleNamespace(directory=directory, guest=identity, **binding))
 
             runner.start, runner.cleanup, runner.forward_teardown = start, cleanup, forward_teardown
+            runner.forward, runner.shell = forward, shell
             return runner
 
         def capacity(_batch, _slot, _stage):
@@ -349,7 +371,8 @@ class GroupedSmokeTest(unittest.TestCase):
 
         raw = self.launch_host(teardown_handoff=unmount)
         self.assertEqual(parse_receipt(raw)["binding"], BINDING)
-        self.assertEqual([name for name, _ in self.runner_calls], ["construct", "start", "cleanup"] * 3)
+        self.assertEqual([name for name, _ in self.runner_calls],
+                         ["construct", "start", "forward", "cleanup"] + ["construct", "start", "cleanup"] * 2)
         for stage in STAGES[1:-1]:
             root = self.batch / "run" / stage
             leaf = json.loads((root / "teardown-private_home_absent.json").read_bytes())
@@ -401,13 +424,27 @@ class GroupedSmokeTest(unittest.TestCase):
             kwargs = self.guest_inputs(run.stage)
             with self.assertRaisesRegex(TypeError, "fixture"):
                 start_guest(**kwargs, fixture=None)
-            start_guest(**kwargs)
+            workload = start_guest(**kwargs)
             with self.assertRaisesRegex(ValueError, "single-use"):
                 start_guest(**kwargs)
-            return self.observed_stage(run)
+            self.assertEqual(set(vars(workload)), {"forward", "shell"})
+            for method in (workload.forward, workload.shell):
+                self.assertFalse(hasattr(method, "__self__"))
+            if run.stage == "forward":
+                self.assertEqual(workload.forward(), run.directory / "upgrade.log")
+            elif run.stage == "databases":
+                self.assertEqual(
+                    workload.shell("guest.sh", ("test",), seconds=2, label="databases"),
+                    run.directory / "work-databases.log",
+                )
+            return self.observed_stage(run, record_forward=False)
 
         self.launch_host(stages=dict.fromkeys(STAGES[:-1], stage))
-        self.assertEqual([name for name, _ in self.runner_calls], ["construct", "start", "cleanup"] * 3)
+        self.assertEqual([name for name, _ in self.runner_calls], [
+            "construct", "start", "forward", "cleanup", "construct", "start", "cleanup",
+            "construct", "start", "shell", "cleanup",
+        ])
+        self.assertIn(("shell", ("guest.sh", ("test",), 2, "databases")), self.runner_calls)
 
     def test_host_rejects_stage_observations_without_a_started_guest(self):
         def stage(run, _inputs, _start_guest):
@@ -418,6 +455,38 @@ class GroupedSmokeTest(unittest.TestCase):
         self.assertFalse((self.batch / "run/forward/stage.json").exists())
         self.assertFalse((self.batch / "smoke-receipt.json").exists())
         self.assertEqual(self.runner_calls, [])
+
+    def test_host_rejects_prewritten_forward_evidence_without_owned_workload(self):
+        def stage(run, _inputs, start_guest):
+            start_guest(**self.guest_inputs(run.stage))
+            return self.observed_stage(run)
+
+        with self.assertRaisesRegex(ValueError, "did not complete the owned guest workload"):
+            self.launch_host(stages=dict.fromkeys(STAGES[:-1], stage))
+        self.assertEqual([name for name, _ in self.runner_calls], ["construct", "start", "cleanup"])
+        self.assertFalse((self.batch / "run/forward/stage.json").exists())
+        self.assertFalse((self.batch / "smoke-receipt.json").exists())
+
+    def test_host_rejects_forward_observations_matching_replaced_native_bytes(self):
+        for filename in ("upgrade.log", "upgrade-exit.json"):
+            with self.subTest(filename=filename):
+                self.batch = self.root / f"changed-{filename}"
+                self.batch.mkdir(mode=0o700)
+                self.set_slot(f"changed-{filename}-slot")
+                self.preparations = 0
+                self.runner_calls.clear()
+
+                def stage(run, _inputs, start_guest):
+                    start_guest(**self.guest_inputs(run.stage)).forward()
+                    path = run.directory / filename
+                    path.write_bytes(path.read_bytes() + b"\n")
+                    return self.observed_stage(run, record_forward=False)
+
+                with self.assertRaisesRegex(ValueError, "observations differ from the owned guest command"):
+                    self.launch_host(stages=dict.fromkeys(STAGES[:-1], stage))
+                self.assertEqual([name for name, _ in self.runner_calls], ["construct", "start", "forward", "cleanup"])
+                self.assertFalse((self.batch / "run/forward/stage.json").exists())
+                self.assertFalse((self.batch / "smoke-receipt.json").exists())
 
     def test_host_cleans_partial_start_even_if_adapter_suppresses_the_error(self):
         def stage(run, _inputs, start_guest):
@@ -439,7 +508,7 @@ class GroupedSmokeTest(unittest.TestCase):
     def test_host_rejects_unconfirmed_guest_cleanup_after_successful_stage(self):
         with self.assertRaisesRegex(ValueError, "guest cleanup unconfirmed"):
             self.launch_host(cleanup_error=ValueError("guest cleanup unconfirmed"))
-        self.assertEqual([name for name, _ in self.runner_calls], ["construct", "start", "cleanup"])
+        self.assertEqual([name for name, _ in self.runner_calls], ["construct", "start", "forward", "cleanup"])
         self.assertTrue((self.batch / "run/forward/stage.json").is_file())
         self.assertFalse((self.batch / "run/forward/teardown.json").exists())
         self.assertFalse((self.batch / "smoke-receipt.json").exists())
@@ -452,8 +521,10 @@ class GroupedSmokeTest(unittest.TestCase):
 
     def test_host_never_publishes_a_partial_adapter_result(self):
         def partial(run, _inputs, start_guest):
-            start_guest(**self.guest_inputs(run.stage))
-            observed = self.observed_stage(run)
+            workload = start_guest(**self.guest_inputs(run.stage))
+            if run.stage == "forward":
+                workload.forward()
+            observed = self.observed_stage(run, record_forward=False)
             if run.stage == "fresh_install_sqlite":
                 del observed["managed_etcd"]
             return observed
@@ -751,15 +822,24 @@ class GroupedSmokeTest(unittest.TestCase):
         self.assertFalse((self.batch / "smoke-receipt.json").exists())
 
     def test_unlocked_inherited_descriptor_stops_before_next_stage(self):
-        def unlock(run):
-            self.stage(run)
-            fcntl.flock(run.lock_fds[0][1], fcntl.LOCK_UN)
+        check_locks = grouped.check_held_slot
+        lost = self.locks[0]
 
-        self.stages["forward"] = unlock
-        with self.assertRaisesRegex(ValueError, "lost a desktop slot lock"):
-            self.launch()
-        self.assertEqual(self.calls, ["forward"])
+        def unlock_before_cleanup(held):
+            if self.calls == ["forward"]:
+                fcntl.flock(dict(held)[lost], fcntl.LOCK_UN)
+            return check_locks(held)
+
+        with (patch.object(grouped, "check_held_slot", side_effect=unlock_before_cleanup),
+              self.assertRaisesRegex(ValueError, "lost a desktop slot lock")):
+            self.launch_host(lost_lock=lost)
+        self.assertEqual(self.calls, ["forward", "forward/teardown"])
+        self.assertEqual([name for name, _ in self.runner_calls], ["construct", "start", "forward", "cleanup"])
+        cleanup = json.loads((self.batch / "run/forward" / grouped.FORWARD_NATIVE_TEARDOWN).read_bytes())
+        self.assertEqual(cleanup["guest"], self.guests["forward"].name)
+        self.assertEqual(cleanup["lima_home"], str(self.guests["forward"].lima_home))
         self.assertFalse((self.batch / "smoke-receipt.json").exists())
+        self.assertFalse((self.slot / grouped.SLOT_COMPLETION).exists())
         pending = self.marker().read_bytes()
         self.batch = self.root / "another-batch"
         self.batch.mkdir(mode=0o700)

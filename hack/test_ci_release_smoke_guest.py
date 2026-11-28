@@ -37,6 +37,10 @@ if op == "preflight":
         sys.exit(5)
     if MODE == "preflight-timeout":
         time.sleep(60)
+    if MODE == "preflight-interrupted":
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        os.kill(os.getppid(), signal.SIGTERM)
+        time.sleep(60)
     if MODE == "preflight-overflow":
         sys.stderr.write("x" * 200000)
     print(json.dumps({
@@ -208,6 +212,41 @@ class GuestRunnerTest(unittest.TestCase):
                     guest.fixture_preflight(executable)
                 self.assertEqual(list(self.pool.iterdir()), [])
 
+    def test_sigterm_during_preflight_stops_and_reaps_the_fixture_group(self):
+        self.approve_backend("preflight-interrupted")
+        executable, _ = guest.fixture_bytes(self.fixture)
+        popen = subprocess.Popen
+        original = signal.getsignal(signal.SIGTERM)
+        processes = []
+
+        def unexpected_term(_signum, _frame):
+            self.fail("preflight did not handle SIGTERM")
+
+        def spawn(*args, **kwargs):
+            self.assertIsNot(signal.getsignal(signal.SIGTERM), unexpected_term)
+            self.assertTrue(kwargs["start_new_session"])
+            process = popen(*args, **kwargs)
+            processes.append(process)
+            return process
+
+        signal.signal(signal.SIGTERM, unexpected_term)
+        try:
+            with (patch.object(guest.subprocess, "Popen", side_effect=spawn),
+                  patch.object(guest, "PREFLIGHT_SECONDS", 2),
+                  self.assertRaisesRegex(InterruptedError, "fixture preflight interrupted")):
+                guest.fixture_preflight(executable)
+            self.assertIs(signal.getsignal(signal.SIGTERM), unexpected_term)
+        finally:
+            signal.signal(signal.SIGTERM, original)
+        self.assertEqual(len(processes), 1)
+        process = processes[0]
+        self.assertEqual(process.returncode, -signal.SIGKILL)
+        with self.assertRaises(ChildProcessError):
+            os.waitpid(process.pid, os.WNOHANG)
+        with self.assertRaises(ProcessLookupError):
+            os.killpg(process.pid, 0)
+        self.assertEqual(list(self.pool.iterdir()), [])
+
     def test_exact_config_guest_command_and_no_host_context(self):
         runner = self.runner(osd=True)
         fd = os.open(self.base, os.O_RDONLY)
@@ -254,11 +293,28 @@ class GuestRunnerTest(unittest.TestCase):
             self.assertEqual(log.name, "upgrade.log")
             self.assertEqual(frame["args"][-2], str(self.inputs))
             self.assertLessEqual(abs(int(frame["args"][-1]) - time.time()), 2)
+            exit_record = self.evidence / "upgrade-exit.json"
+            captured = tuple(hashlib.sha256(path.read_bytes()).hexdigest() for path in (log, exit_record))
+            log.write_bytes(b"rewritten log")
+            exit_record.write_bytes(b"rewritten exit record")
+            self.assertEqual(runner.forward_digests, captured)
         finally:
             proof = runner.forward_teardown(nonce="1" * 32, binding_sha256="2" * 64)
         self.assertEqual(set(proof), {"guest_absent", "disks_absent", "private_home_absent", "processes_absent"})
         self.assertTrue((self.evidence / guest.FORWARD_NATIVE_TEARDOWN).exists())
         self.assertFalse(self.identity.lima_home.exists())
+
+    def test_forward_discards_captured_digests_when_its_post_command_check_fails(self):
+        runner = self.runner()
+        try:
+            runner.start()
+            with (patch.object(runner, "check_inputs", side_effect=[None, ValueError("inputs changed")]),
+                  self.assertRaisesRegex(ValueError, "inputs changed")):
+                runner.forward()
+            self.assertTrue((self.evidence / "upgrade-exit.json").is_file())
+            self.assertIsNone(runner.forward_digests)
+        finally:
+            runner.cleanup()
 
     def test_failed_start_cleans_up_and_never_uses_expired_approval_for_commands(self):
         self.approve_backend("start-failure")
@@ -291,10 +347,11 @@ class GuestRunnerTest(unittest.TestCase):
             runner.start()
             with patch.object(guest, "OUTPUT_LIMIT", 4096):
                 with self.assertRaisesRegex(ValueError, "output exceeded"):
-                    runner.shell(self.script.name, (), seconds=10, label="overflow")
-            self.assertEqual((self.evidence / "work-overflow.log").stat().st_size, 4096)
-            result = json.loads((self.evidence / "work-overflow-exit.json").read_bytes())
+                    runner.forward()
+            self.assertEqual((self.evidence / "upgrade.log").stat().st_size, 4096)
+            result = json.loads((self.evidence / "upgrade-exit.json").read_bytes())
             self.assertTrue(result["output_truncated"])
+            self.assertIsNone(runner.forward_digests)
         finally:
             runner.cleanup()
 
@@ -391,9 +448,10 @@ class GuestRunnerTest(unittest.TestCase):
         with patch.object(guest, "send_group", side_effect=lambda process, sig: sig == 0 or send(process, sig)), \
                 patch.object(guest, "REAP_SECONDS", 0.1):
             with self.assertRaisesRegex(ValueError, "process group did not empty"):
-                runner.shell(self.script.name, (), seconds=10, label="process-remains")
-        result = json.loads((self.evidence / "work-process-remains-exit.json").read_bytes())
+                runner.forward()
+        result = json.loads((self.evidence / "upgrade-exit.json").read_bytes())
         self.assertFalse(result["group_empty"])
+        self.assertIsNone(runner.forward_digests)
         with self.assertRaisesRegex(ValueError, "cleanup unconfirmed"):
             runner.cleanup()
         self.assertFalse((self.evidence / "guest-cleanup.json").exists())
