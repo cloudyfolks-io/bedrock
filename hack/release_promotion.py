@@ -126,7 +126,11 @@ def verify_source_approval(envelope, *, source, keyring, fingerprints):
 
 def verify_ci_receipt(approved, source_job, step):
     path = f"{API}/actions/jobs/{source_job['id']}/logs"
-    logs = _bounded_output((*GH, path), limit=512 * 1024, env=os.environ)
+    # GitHub job logs can contain ANSI escapes. Consume them only in the bounded parser.
+    try:
+        logs = _bounded_output((*GH, "--allow-escape-sequences", path), limit=512 * 1024, env=os.environ)
+    except ValueError as exc:
+        raise ValueError("CI job log unavailable; requires gh api --allow-escape-sequences and a bounded log") from exc
     receipts = CI_RECEIPT_LINE.findall(logs)
     if len(receipts) != 1:
         raise ValueError("exactly one GitHub CI merge checkout receipt is required")
@@ -178,14 +182,18 @@ def verify_pr_ci(approved, pr):
         "path": CI_WORKFLOW, "workflow_id": workflow, "head_sha": head,
     }, "qualified PR attempt")
     _match_github(attempt["repository"], {"full_name": REPOSITORY}, "qualified workflow repository")
-    associated = [entry for entry in attempt["pull_requests"] if entry["number"] == number]
-    if len(associated) != 1:
-        raise ValueError("qualified workflow attempt is not associated with the approved PR")
-    _match_github(associated[0]["head"], {"sha": head}, "qualified PR head")
-    _match_github(associated[0]["base"], {"ref": "main", "sha": base}, "qualified PR base")
     repository_id = pr["base"]["repo"]["id"]
-    _match_github(associated[0]["base"]["repo"], {"id": repository_id}, "qualified PR base repository")
     _match_github(attempt["repository"], {"id": repository_id}, "qualified workflow repository ID")
+    associated = attempt.get("pull_requests")
+    if not isinstance(associated, list) or len(associated) > 1:
+        raise ValueError("invalid PR association list in qualified workflow attempt")
+    # GitHub may clear this list after merge. The exact PR receipt is mandatory either way.
+    if associated:
+        entry, = associated
+        _match_github(entry, {"number": number}, "qualified PR association")
+        _match_github(entry["head"], {"sha": head}, "qualified PR head")
+        _match_github(entry["base"], {"ref": "main", "sha": base}, "qualified PR base")
+        _match_github(entry["base"]["repo"], {"id": repository_id}, "qualified PR base repository")
 
     check = github(f"{API}/check-runs/{check_id}")
     _match_github(check, {**success, "id": check_id, "name": "test", "head_sha": head}, "required PR check")

@@ -587,37 +587,43 @@ class PromotionTest(unittest.TestCase):
                 promotion.verify_source_approval(envelope, **keys)
 
     def test_pr_required_test_binds_app_path_and_exact_head_attempt(self):
-        head = "a" * 40
-        ci_base = "e" * 40
-        checkout = "f" * 40
-        tree = "c" * 40
+        # PR #5's observed post-merge API identifiers; the new job and receipt are synthetic.
+        source = "5cc316b33be6267313b1d161edf1392ed32bedfa"
+        head = "e6dd59f8f813a8496e5a21b8516b548f270602ec"
+        ci_base = "3dc39ba6fcebb32a34116fc86a8cd0ad4cf854c3"
+        checkout = "68677b499065fda0b611027ff1fb9eda08dc313b"
+        tree = "4f78c9176d41dce32bdbd3cf0659886bdd52ccb2"
+        run_id = 46137911817
+        check_id = 140966194323
+        suite_id = 124813334291
+        source_job_id = 140966194324
         ci = b"trusted CI"
         ci_digest = f"sha256:{hashlib.sha256(ci).hexdigest()}"
         receipt = json.dumps({
-            "schema": 1, "repository": promotion.REPOSITORY, "ref": "refs/pull/42/merge", "run_id": 55, "attempt": 2,
+            "schema": 1, "repository": promotion.REPOSITORY, "ref": "refs/pull/5/merge", "run_id": run_id, "attempt": 1,
             "checkout_sha": checkout, "tree_sha": tree, "base_sha": ci_base, "head_sha": head, "workflow_digest": ci_digest,
         }).encode()
-        approved = {"source_sha": SOURCE, "pr_head_sha": head, "pull_request": 42, "ci_run_id": 55, "ci_attempt": 2,
-                    "ci_workflow_id": 77, "ci_check_run_id": 81, "ci_source_job_id": 83, "ci_base_sha": ci_base,
+        approved = {"source_sha": source, "pr_head_sha": head, "pull_request": 5, "ci_run_id": run_id, "ci_attempt": 1,
+                    "ci_workflow_id": 77, "ci_check_run_id": check_id, "ci_source_job_id": source_job_id, "ci_base_sha": ci_base,
                     "ci_checkout_sha": checkout, "ci_tree_sha": tree, "ci_workflow_digest": ci_digest,
                     "ci_receipt_digest": f"sha256:{hashlib.sha256(receipt).hexdigest()}"}
         pr = {"base": {"repo": {"id": 19}}, "merged_at": "2026-11-28T08:01:00Z"}
         repo = {"id": 19, "full_name": promotion.REPOSITORY}
         success = {"status": "completed", "conclusion": "success"}
         base = {"ref": "main", "sha": ci_base, "repo": {"id": 19}}
+        association = {"number": 5, "base": base, "head": {"sha": head}}
         workflow = {"id": 77, "path": promotion.CI_WORKFLOW}
         blob = {"path": promotion.CI_WORKFLOW, "type": "file", "sha": "b" * 40}
-        check = {**success, "id": 81, "name": "test", "head_sha": head, "app": {"id": 15368},
-                 "check_suite": {"id": 7}, "completed_at": "2026-11-28T07:50:00Z"}
-        run = {**success, "id": 55, "run_attempt": 2, "event": "pull_request", "path": promotion.CI_WORKFLOW,
-               "workflow_id": 77, "head_sha": head, "repository": repo, "check_suite_id": 7,
-               "pull_requests": [{"number": 42, "base": base, "head": {"sha": head}}],
-               "run_started_at": "2026-11-28T07:00:00Z"}
-        job = {**success, "name": "test", "run_id": 55, "run_attempt": 2, "head_sha": head,
-               "check_run_url": f"https://api.github.com/{promotion.API}/check-runs/81",
+        check = {**success, "id": check_id, "name": "test", "head_sha": head, "app": {"id": 15368},
+                 "check_suite": {"id": suite_id}, "completed_at": "2026-11-28T07:50:00Z"}
+        run = {**success, "id": run_id, "run_attempt": 1, "event": "pull_request", "path": promotion.CI_WORKFLOW,
+               "workflow_id": 77, "head_sha": head, "repository": repo, "check_suite_id": suite_id,
+               "pull_requests": [], "run_started_at": "2026-11-28T07:00:00Z"}
+        job = {**success, "name": "test", "run_id": run_id, "run_attempt": 1, "head_sha": head,
+               "check_run_url": f"https://api.github.com/{promotion.API}/check-runs/{check_id}",
                "started_at": "2026-11-28T07:45:00Z", "completed_at": check["completed_at"]}
         evidence = {
-            **job, "id": 83, "name": "source-tree", "started_at": "2026-11-28T07:04:00Z",
+            **job, "id": source_job_id, "name": "source-tree", "started_at": "2026-11-28T07:04:00Z",
             "completed_at": "2026-11-28T07:11:00Z",
             "steps": [{
                 **success, "name": "Record the qualified merge tree", "started_at": "2026-11-28T07:06:00Z",
@@ -625,46 +631,93 @@ class PromotionTest(unittest.TestCase):
             }],
         }
         merge = {"sha": checkout, "tree": {"sha": tree}, "parents": [{"sha": ci_base}, {"sha": head}]}
-        attempt = f"{promotion.API}/actions/runs/55/attempts/2"
+        attempt = f"{promotion.API}/actions/runs/{run_id}/attempts/1"
+        jobs_page = {"jobs": [job, evidence]}
         remote = {f"{promotion.API}/actions/workflows/77": workflow, attempt: run,
                   f"{promotion.API}/contents/{promotion.CI_WORKFLOW}?ref={head}": blob,
                   f"{promotion.API}/contents/{promotion.CI_WORKFLOW}?ref={checkout}": blob,
                   f"{promotion.API}/git/commits/{checkout}": merge,
-                  f"{promotion.API}/check-runs/81": check, f"{attempt}/jobs?per_page=100": [{"jobs": [job, evidence]}]}
+                  f"{promotion.API}/check-runs/{check_id}": check, f"{attempt}/jobs?per_page=100": [jobs_page]}
         log_line = b"2026-11-28T07:07:00.1234567Z BEDROCK_CI_SOURCE_TREE_V1 " + receipt + b"\r\n"
+        checkout_log = b"2026-11-28T07:05:00.1234567Z \x1b[36;1mGetting Git version info\x1b[0m\r\n" * 250
+        log_path = self.root / "job.log"
+        log_path.write_bytes(checkout_log + log_line)
+        logs_endpoint = f"{promotion.API}/actions/jobs/{source_job_id}/logs"
+        log_provider = (
+            sys.executable, "-c",
+            "import pathlib, sys; assert sys.argv[3:] == ['--allow-escape-sequences', sys.argv[2]];"
+            "sys.stdout.buffer.write(pathlib.Path(sys.argv[1]).read_bytes())",
+            str(log_path), logs_endpoint,
+        )
         with (
             patch.object(promotion, "github", side_effect=lambda endpoint, *args: remote[endpoint]),
             patch.object(promotion, "git", side_effect=lambda cmd, *args: ("b" * 40).encode() if cmd == "rev-parse" else ci),
-            patch.object(promotion, "_bounded_output", return_value=log_line) as logs,
+            patch.object(promotion, "GH", log_provider),
         ):
-            promotion.verify_pr_ci(approved, pr)
-            self.assertEqual(logs.call_args.args[0][-1], f"{promotion.API}/actions/jobs/83/logs")
+            with patch.object(promotion, "_bounded_output", wraps=promotion._bounded_output) as logs:
+                promotion.verify_pr_ci(approved, pr)
+                logs.assert_called_once_with((*log_provider, "--allow-escape-sequences", logs_endpoint),
+                                             limit=512 * 1024, env=os.environ)
+            with patch.dict(run, pull_requests=[association]):
+                promotion.verify_pr_ci(approved, pr)
+            for invalid in (
+                None, {}, "", [{}], [dict(association, number=6)], [dict(association, head={"sha": source})],
+                [dict(association, base=dict(base, sha=source))], [dict(association, base=dict(base, ref="dev"))],
+                [dict(association, base=dict(base, repo={"id": 20}))],
+                [association, association], [association, dict(association, number=6)],
+            ):
+                with self.subTest(association=invalid), patch.dict(run, pull_requests=invalid):
+                    with self.assertRaises(ValueError):
+                        promotion.verify_pr_ci(approved, pr)
+            with patch.dict(run):
+                del run["pull_requests"]
+                with self.assertRaisesRegex(ValueError, "invalid PR association"):
+                    promotion.verify_pr_ci(approved, pr)
+
+            # The historical job list cannot qualify even with the real head, check and suite.
+            with patch.dict(jobs_page, jobs=[job]):
+                with self.assertRaisesRegex(ValueError, "one test and one source-tree job"):
+                    promotion.verify_pr_ci(approved, pr)
             for obj, field, value in (
                 (workflow, "path", promotion.RELEASE_WORKFLOW), (run, "event", "workflow_dispatch"),
                 (blob, "sha", "c" * 40),
-                (run, "head_sha", SOURCE), (run, "run_attempt", 1),
-                (check, "app", {"id": 123}), (check, "head_sha", SOURCE), (check, "check_suite", {"id": 8}),
-                (job, "name", "qualification / test"), (job, "run_attempt", 1),
+                (run, "head_sha", source), (run, "run_attempt", 2),
+                (check, "app", {"id": 123}), (check, "head_sha", source), (check, "check_suite", {"id": suite_id + 1}),
+                (job, "name", "qualification / test"), (job, "run_attempt", 2),
                 (check, "completed_at", "2026-11-28T09:00:00Z"),
                 (merge, "parents", [{"sha": head}, {"sha": ci_base}]), (merge, "tree", {"sha": "0" * 40}),
-                (base, "sha", SOURCE), (evidence, "run_attempt", 1), (evidence, "steps", []),
+                (evidence, "run_attempt", 2), (evidence, "steps", []),
             ):
                 with self.subTest(field=field, value=value), patch.dict(obj, {field: value}):
                     with self.assertRaises(ValueError):
                         promotion.verify_pr_ci(approved, pr)
             for wrong_log in (
                 log_line * 2, log_line.replace(tree.encode(), b"1" * 40),
-                log_line.replace(b"T07:07:", b"T07:03:"), b"missing",
+                log_line.replace(b"T07:07:", b"T07:03:"), checkout_log,
             ):
-                with self.subTest(wrong_log=wrong_log):
-                    logs.return_value = wrong_log
-                    with self.assertRaisesRegex(ValueError, "CI merge checkout receipt"):
-                        promotion.verify_pr_ci(approved, pr)
-            logs.return_value = log_line
+                log_path.write_bytes(wrong_log)
+                with self.assertRaisesRegex(ValueError, "CI merge checkout receipt"):
+                    promotion.verify_pr_ci(approved, pr)
+            wrong_ref = receipt.replace(b"refs/pull/5/merge", b"refs/pull/6/merge")
+            log_path.write_bytes(log_line.replace(receipt, wrong_ref))
+            with (
+                patch.dict(approved, ci_receipt_digest=f"sha256:{hashlib.sha256(wrong_ref).hexdigest()}"),
+                self.assertRaisesRegex(ValueError, "CI merge checkout receipt.ref mismatch"),
+            ):
+                promotion.verify_pr_ci(approved, pr)
+            log_path.write_bytes(log_line)
             with (
                 patch.dict(approved, ci_receipt_digest=f"sha256:{hashlib.sha256(receipt + b' ').hexdigest()}"),
                 self.assertRaisesRegex(ValueError, "receipt digest"),
             ):
+                promotion.verify_pr_ci(approved, pr)
+            with (
+                patch.object(promotion, "GH", (sys.executable, "-c", "raise SystemExit(1)")),
+                self.assertRaisesRegex(ValueError, "requires gh api --allow-escape-sequences"),
+            ):
+                promotion.verify_pr_ci(approved, pr)
+            log_path.write_bytes(log_line + b"\x1b[0m" * (512 * 1024 // 4))
+            with self.assertRaisesRegex(ValueError, "bounded log"):
                 promotion.verify_pr_ci(approved, pr)
 
     def test_tag_recheck_rejects_a_different_object(self):
