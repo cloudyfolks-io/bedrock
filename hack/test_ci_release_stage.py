@@ -94,6 +94,8 @@ class ReleaseStageTest(unittest.TestCase):
                 self.assertEqual(output, "")
 
     def test_qualification_and_publish_gates(self):
+        self.assertNotIn("  push:\n", WORKFLOW.split("concurrency:\n", 1)[0])
+        self.assertIn("    if: ${{ false &&", PREPARE)
         self.assertIn(
             "  qualification:\n    if: github.event_name == 'workflow_dispatch'\n"
             "    needs: prepare\n    uses: ./.github/workflows/ci.yml", WORKFLOW,
@@ -104,6 +106,7 @@ class ReleaseStageTest(unittest.TestCase):
         self.assertIn("RELEASE_VERSION: ${{ needs.prepare.outputs.version }}", BUILD)
         self.assertIn("push=true,push-by-digest=true,name-canonical=true", BUILD)
         self.assertNotIn("contents: write", BUILD)
+        self.assertNotIn("packages: write", BUILD)
         self.assertTrue(PUBLISH.startswith(
             "    if: github.event_name == 'push' && github.ref_protected && startsWith(github.ref, 'refs/tags/v')\n",
         ))
@@ -113,6 +116,12 @@ class ReleaseStageTest(unittest.TestCase):
         for write in ("cosign sign-blob", "cosign sign --yes", "uses: softprops/action-gh-release",
                       "--request PUT", "--method PATCH"):
             self.assertGreater(PUBLISH.index(write), verify)
+        for signing in ("cosign sign-blob --yes", "cosign sign --yes"):
+            self.assertIn("--recheck-tag", PUBLISH[:PUBLISH.index(signing)].rstrip().splitlines()[-1])
+        self.assertIn(
+            'bash hack/release_verify_uploaded_assets.sh "$RELEASE_ID"\n          gh api --method PATCH',
+            PUBLISH,
+        )
 
     def test_summary_binds_artifact_to_exact_attempt(self):
         env = {
@@ -174,6 +183,23 @@ class ReleaseStageTest(unittest.TestCase):
             self.assertEqual((assets / signature).read_text(), "tag signature")
             self.assertEqual((assets / "SHA256SUMS").read_text(), "verified checksums")
             self.assertEqual((root / "SHA256SUMS.stage.sigstore.json").read_text(), "stage signature")
+
+    def test_final_asset_comparison_refuses_changed_digest(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            tool = root / "gh"
+            tool.write_text('#!/usr/bin/env bash\nprintf "%s\\n" "$ASSETS_RESPONSE"\n')
+            tool.chmod(0o700)
+            asset = {"name": "SHA256SUMS", "size": 17, "digest": "sha256:" + "a" * 64}
+            (root / "bedrock-release-assets.json").write_text(json.dumps([asset]))
+            jq_dir = Path(shutil.which("jq")).parent
+            env = {"PATH": f"{root}:{jq_dir}:{os.defpath}", "RUNNER_TEMP": temp, "GITHUB_REPOSITORY": "cloudyfolks-io/bedrock"}
+            checker = Path(__file__).with_name("release_verify_uploaded_assets.sh")
+            for digest, status in ((asset["digest"], 0), ("sha256:" + "b" * 64, 1)):
+                with self.subTest(digest=digest):
+                    response = json.dumps([dict(asset, state="uploaded", digest=digest)])
+                    result = subprocess.run(("bash", str(checker), "42"), env=dict(env, ASSETS_RESPONSE=response), timeout=5)
+                    self.assertEqual(result.returncode, status)
 
 
 if __name__ == "__main__":

@@ -1,7 +1,5 @@
 name: release
 on:
-  push:
-    tags: ["v*"]
   # Roll out with verified promotion and repository protections.
   workflow_dispatch:
     inputs:
@@ -16,6 +14,8 @@ env:
   BEDROCK_IMAGE_REPOSITORY: ghcr.io/cloudyfolks-io/bedrock
 jobs:
   prepare:
+    # Keep staging and publication disabled until reviewed writer isolation exists.
+    if: ${{ false && github.repository == 'cloudyfolks-io/bedrock' }}
     runs-on: ubuntu-latest
     permissions: {}
     outputs:
@@ -63,7 +63,6 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      packages: write
       id-token: write
     env:
       RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
@@ -190,6 +189,7 @@ jobs:
         shell: bash
     env:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      BEDROCK_RELEASE_SOURCE_APPROVAL: ${{ vars.BEDROCK_RELEASE_SOURCE_APPROVAL }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
@@ -198,8 +198,10 @@ jobs:
       - name: Require reviewed promotion trust files
         run: |
           if ! git cat-file -e HEAD:release/trust/promotion.gpg ||
-             ! git cat-file -e HEAD:release/trust/promotion-fingerprints.txt; then
-            printf '%s\n' 'Reviewed promotion keyring and primary fingerprints are required in release/trust/.' >&2
+             ! git cat-file -e HEAD:release/trust/promotion-fingerprints.txt ||
+             ! git cat-file -e HEAD:release/trust/source-approval.gpg ||
+             ! git cat-file -e HEAD:release/trust/source-approval-fingerprints.txt; then
+            printf '%s\n' 'Reviewed promotion and source approval keyrings and primary fingerprints are required in release/trust/.' >&2
             exit 1
           fi
       - uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
@@ -271,6 +273,7 @@ jobs:
         working-directory: ${{ steps.verified.outputs.asset-dir }}
         env:
           ALREADY_PUBLISHED: ${{ steps.existing.outputs.published }}
+          VERIFIED_TAG_OID: ${{ steps.verified.outputs.tag-oid }}
         run: |
           signature=SHA256SUMS.sigstore.json
           site="$RUNNER_TEMP/bedrock-existing-assets.json"
@@ -286,6 +289,7 @@ jobs:
               ;;
             ''|starter)
               [[ $ALREADY_PUBLISHED == false ]]
+              (cd "$GITHUB_WORKSPACE" && /usr/bin/python3 hack/release_promotion.py --recheck-tag)
               cosign sign-blob --yes --bundle "$signature" SHA256SUMS
               ;;
             *) exit 1 ;;
@@ -324,6 +328,7 @@ jobs:
         env:
           ALREADY_PUBLISHED: ${{ steps.existing.outputs.published }}
           RELEASE_DIGEST: ${{ steps.verified.outputs.digest }}
+          VERIFIED_TAG_OID: ${{ steps.verified.outputs.tag-oid }}
         run: |
           image="$BEDROCK_IMAGE_REPOSITORY@$RELEASE_DIGEST"
           verify() {
@@ -337,6 +342,7 @@ jobs:
             export DOCKER_CONFIG
             trap 'rm -rf -- "$DOCKER_CONFIG"' EXIT
             docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin <<<"$GH_TOKEN"
+            /usr/bin/python3 hack/release_promotion.py --recheck-tag
             cosign sign --yes "$image"
             verify
           fi
@@ -365,11 +371,7 @@ jobs:
             jq -ser --arg tag "$GITHUB_REF_NAME" --argjson published "$ALREADY_PUBLISHED" '
               [.[][] | select(.tag_name == $tag)] | select(length == 1) | .[0] |
               select(.draft == ($published | not)) | .id | select(type == "number")')
-          gh api --paginate "repos/$GITHUB_REPOSITORY/releases/$release_id/assets?per_page=100" |
-            jq -se --slurpfile expected "$RUNNER_TEMP/bedrock-release-assets.json" '
-              [.[][] | {name,size,digest,state}] | sort_by(.name) as $assets |
-              all($assets[]; .state == "uploaded" and .size > 0) and
-              ($assets | map({name,size,digest})) == $expected[0]' >/dev/null
+          bash hack/release_verify_uploaded_assets.sh "$release_id"
           printf 'release_id=%s\n' "$release_id" >> "$GITHUB_OUTPUT"
       - name: Promote the signed image digest
         env:
@@ -425,8 +427,11 @@ jobs:
         if: steps.existing.outputs.published != 'true'
         env:
           RELEASE_ID: ${{ steps.assets.outputs.release_id }}
+          VERIFIED_TAG_OID: ${{ steps.verified.outputs.tag-oid }}
         run: |
+          /usr/bin/python3 hack/release_promotion.py --recheck-tag
           endpoint="repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID"
           gh api "$endpoint" | jq -e --arg tag "$GITHUB_REF_NAME" '.tag_name == $tag and .draft == true' >/dev/null
+          bash hack/release_verify_uploaded_assets.sh "$RELEASE_ID"
           gh api --method PATCH "$endpoint" --field draft=false |
             jq -e --arg tag "$GITHUB_REF_NAME" '.tag_name == $tag and .draft == false' >/dev/null

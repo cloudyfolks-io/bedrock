@@ -55,6 +55,13 @@ def responses():
                 },
             ],
             **head, **outcome,
+        }, {
+            "id": 132430824639,
+            "name": "qualification / test",
+            "run_id": 30152953733,
+            "started_at": "2026-11-28T10:40:00Z",
+            "completed_at": "2026-11-28T10:42:00Z",
+            **head, **outcome,
         }],
         "artifact": {
             "id": 6793428410,
@@ -137,6 +144,8 @@ class StageProvenanceTest(unittest.TestCase):
             (("jobs", 0, "steps"), []),
             (("jobs", 0, "steps", 0, "conclusion"), "failure"),
             (("jobs", 0, "steps", 1, "conclusion"), "skipped"),
+            (("jobs", 1, "conclusion"), "skipped"),
+            (("jobs", 1, "completed_at"), "2026-11-28T10:42:01Z"),
             (("attempt",), None),
         ):
             with self.subTest(path=path, value=value), self.assertRaises(ValueError):

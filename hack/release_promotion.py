@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Read-only gate for the Bedrock tag job. Only verified assets leave scratch."""
 
+import argparse
+import base64
 import json
 import os
 import re
@@ -9,23 +11,28 @@ import subprocess
 import tarfile
 import tempfile
 import zipfile
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 
+from release_bundle_contents import verify_bundle, yaml_mapping
 from release_smoke_receipt import (
     FABRIC_REF, FINGERPRINT, RELEASE_WORKFLOW, REPOSITORY, STRING_FIELDS, TAG,
-    _bounded_output, _check_tag, _match_github, _unique, parse_receipt, validate_receipt,
-    verify_smoke_tag, verify_stage_provenance,
+    _bounded_output, _check_tag, _github_time, _load_json, _match_github, _require_fields,
+    _unique, parse_receipt, validate_receipt, verify_detached_signature, verify_smoke_tag,
+    verify_stage_provenance,
 )
-from release_stage_assets import CHUNK_SIZE, DISK_RESERVE, SUMS, _sums, verify_assets
+from release_stage_assets import CHUNK_SIZE, DISK_RESERVE, verify_assets
 
 TRUST = "release/trust"
 KEYRING = f"{TRUST}/promotion.gpg"
 FINGERPRINTS = f"{TRUST}/promotion-fingerprints.txt"
+SOURCE_KEYRING = f"{TRUST}/source-approval.gpg"
+SOURCE_FINGERPRINTS = f"{TRUST}/source-approval-fingerprints.txt"
+CI_WORKFLOW = ".github/workflows/ci.yml"
 REVIEWED_GATE = (
-    RELEASE_WORKFLOW, "hack/release_promotion.py", "hack/release_smoke_receipt.py",
-    "hack/release_stage_assets.py", KEYRING, FINGERPRINTS,
+    RELEASE_WORKFLOW, CI_WORKFLOW, "hack/release_promotion.py", "hack/release_smoke_receipt.py",
+    "hack/release_stage_assets.py", "hack/release_bundle_contents.py", "hack/release_verify_uploaded_assets.sh",
+    KEYRING, FINGERPRINTS, SOURCE_KEYRING, SOURCE_FINGERPRINTS,
 )
-FABRIC = "ghcr.io/cloudyfolks-io/fabric"
 GH = ("gh", "api", "--hostname", "github.com", "--method", "GET")
 API = f"repos/{REPOSITORY}"
 METADATA_LIMIT = CHUNK_SIZE
@@ -48,6 +55,52 @@ def github(endpoint, *args):
     return json.loads(raw, object_pairs_hook=_unique)
 
 
+def trusted_keys(source, scratch, keyring_path, fingerprints_path):
+    try:
+        keyring_bytes = git("show", f"{source}:{keyring_path}")
+        fingerprints = git("show", f"{source}:{fingerprints_path}").decode("ascii").splitlines()
+    except ValueError as exc:
+        raise ValueError(f"reviewed keyring and fingerprints are required: {keyring_path}, {fingerprints_path}") from exc
+    if not keyring_bytes or not fingerprints or any(not re.fullmatch(FINGERPRINT, key) for key in fingerprints):
+        raise ValueError(f"invalid keyring or primary fingerprints: {keyring_path}, {fingerprints_path}")
+    keyring = scratch / Path(keyring_path).name
+    keyring.write_bytes(keyring_bytes)
+    return keyring, fingerprints
+
+
+def verify_source_approval(envelope, *, source, keyring, fingerprints):
+    if not 0 < len(envelope) <= 32 * 1024:
+        raise ValueError("independently signed exact-source approval is required")
+    envelope = json.loads(envelope, object_pairs_hook=_unique)
+    _require_fields(envelope, ("document", "signature"), "source approval envelope")
+    document = base64.b64decode(envelope["document"], validate=True)
+    signature = base64.b64decode(envelope["signature"], validate=True)
+    approved = _load_json(document)
+    ids = ("pull_request", "review_id", "reviewer_id")
+    _require_fields(approved, ("schema", "repository", "source_sha", "pr_head_sha", *ids), "source approval")
+    _match_github(approved, {"schema": 1, "repository": REPOSITORY, "source_sha": source}, "signed approval")
+    head = commit_id(approved["pr_head_sha"])
+    if any(type(approved[key]) is not int or not 0 < approved[key] < 2**63 for key in ids):
+        raise ValueError("invalid source approval PR or review IDs")
+    verify_detached_signature(document, signature, keyring=keyring, allowed_signers=fingerprints)
+
+    commit = github(f"{API}/git/commits/{source}")
+    _match_github(commit, {"sha": source}, "signed source")
+    _match_github(commit["verification"], {"verified": True, "reason": "valid"}, "source signature")
+    number = approved["pull_request"]
+    pr = github(f"{API}/pulls/{number}")
+    _match_github(pr, {"number": number, "state": "closed", "merged": True, "merge_commit_sha": source}, "merged PR")
+    _match_github(pr["base"], {"ref": "main"}, "PR base")
+    _match_github(pr["base"]["repo"], {"full_name": REPOSITORY}, "PR base repository")
+    _match_github(pr["head"], {"sha": head}, "reviewed PR head")
+    review_id = approved["review_id"]
+    review = github(f"{API}/pulls/{number}/reviews/{review_id}")
+    _match_github(review, {"id": review_id, "state": "APPROVED", "commit_id": head}, "PR review")
+    _match_github(review["user"], {"id": approved["reviewer_id"]}, "PR reviewer")
+    if pr["user"]["id"] == review["user"]["id"] or _github_time(review, "submitted_at") > _github_time(pr, "merged_at"):
+        raise ValueError("PR approval must precede merge and come from an independent reviewer")
+
+
 def admission(env, scratch):
     ref = env["GITHUB_REF"]
     tag = env["GITHUB_REF_NAME"]
@@ -63,15 +116,10 @@ def admission(env, scratch):
     if git("rev-parse", "HEAD").strip().decode("ascii") != source:
         raise ValueError("promotion checkout differs from the workflow commit")
 
-    try:
-        keyring_bytes = git("show", f"{source}:{KEYRING}")
-        fingerprints = git("show", f"{source}:{FINGERPRINTS}").decode("ascii").splitlines()
-    except ValueError as exc:
-        raise ValueError(f"reviewed promotion keyring and fingerprint files are required in {TRUST}/") from exc
-    if not keyring_bytes or not fingerprints or any(not re.fullmatch(FINGERPRINT, key) for key in fingerprints):
-        raise ValueError("reviewed promotion keyring or primary fingerprints are invalid")
-    keyring = scratch / "promotion.gpg"
-    keyring.write_bytes(keyring_bytes)
+    keyring, fingerprints = trusted_keys(source, scratch, KEYRING, FINGERPRINTS)
+    source_keyring, source_signers = trusted_keys(source, scratch, SOURCE_KEYRING, SOURCE_FINGERPRINTS)
+    if set(fingerprints) & set(source_signers):
+        raise ValueError("source approval and smoke receipt require separate authorities")
 
     main = github(f"{API}/branches/main")
     _match_github(main, {"name": "main", "protected": True}, "branch")
@@ -84,6 +132,9 @@ def admission(env, scratch):
         reviewed = github(f"{API}/contents/{path}?ref={tip}")
         blob = git("rev-parse", f"{source}:{path}").strip().decode("ascii")
         _match_github(reviewed, {"type": "file", "path": path, "sha": blob}, f"current main {path}")
+    verify_source_approval(
+        env.get("BEDROCK_RELEASE_SOURCE_APPROVAL", ""), source=source, keyring=source_keyring, fingerprints=source_signers,
+    )
 
     tag_ref = github(f"{API}/git/ref/tags/{tag}")
     _match_github(tag_ref, {"ref": ref}, "tag ref")
@@ -96,7 +147,7 @@ def admission(env, scratch):
     receipt, digest, signer = verify_smoke_tag(
         Path.cwd(), ref=ref, tag_oid=tag_oid, source_sha=source, keyring=keyring, allowed_signers=fingerprints,
     )
-    return main, receipt, digest, signer, fingerprints
+    return tag_oid, main, receipt, digest, signer, fingerprints
 
 
 def download_artifact(endpoint, path, size):
@@ -120,17 +171,6 @@ def download_artifact(endpoint, path, size):
                 download.kill()
 
 
-def yaml_mapping(raw):
-    with tempfile.NamedTemporaryFile() as source:
-        source.write(raw)
-        source.flush()
-        data = _bounded_output(("yq", "-o=json", ".", source.name), limit=METADATA_LIMIT, env=os.environ)
-    value = json.loads(data, object_pairs_hook=_unique)
-    if not isinstance(value, dict):
-        raise ValueError("expected a release metadata mapping")
-    return value
-
-
 def approved_fabric(source):
     values = yaml_mapping(git("show", f"{source}:release/values/fabric.yaml"))["global"]
     image = values["images"]["fabric"]
@@ -140,68 +180,8 @@ def approved_fabric(source):
     return ref
 
 
-def bundle_metadata(stream):
-    fields = {"bundle.yaml", "release/release.yaml", "release/images.txt"}
-    metadata = {}
-    with tarfile.open(fileobj=stream, mode="r|", bufsize=CHUNK_SIZE) as archive:
-        for member in archive:
-            name = PurePosixPath(member.name)
-            if str(name) != member.name or name.is_absolute() or ".." in name.parts:
-                raise ValueError("invalid bundle entry path")
-            if not (member.isfile() or member.isdir()):
-                raise ValueError("invalid bundle entry type")
-            if member.name not in fields:
-                continue
-            if member.name in metadata or not member.isfile() or not 0 < member.size <= METADATA_LIMIT:
-                raise ValueError(f"duplicate or invalid embedded {member.name}")
-            with archive.extractfile(member) as payload:
-                metadata[member.name] = payload.read()
-    if metadata.keys() != fields:
-        raise ValueError("bundle metadata is missing")
-    return metadata
-
-
-def verify_bundle(directory, binding, fabric):
-    version = binding["tag"]
-    index = binding["bedrock_index"]
-    bedrock = f"ghcr.io/{REPOSITORY}:{version}@{index}"
-    prefix = f"bedrock-{version}"
-    bundle = f"{prefix}-bundle-amd64.tar.zst"
-    parts = sorted(directory.glob(f"{bundle}.part[0-9][0-9]"))
-    with subprocess.Popen(("cat", *parts), stdout=subprocess.PIPE) as joined:
-        with subprocess.Popen(("zstd", "-dc"), stdin=joined.stdout, stdout=subprocess.PIPE) as decoded:
-            joined.stdout.close()
-            metadata = bundle_metadata(decoded.stdout)
-            while decoded.stdout.read(CHUNK_SIZE):
-                pass
-        if decoded.returncode != 0 or joined.wait() != 0:
-            raise ValueError("could not decode the staged bundle")
-
-    offline = yaml_mapping(metadata["bundle.yaml"])
-    release = yaml_mapping(metadata["release/release.yaml"])
-    _match_github(offline, {"version": version, "arch": "amd64", "image": bedrock, "imageDigest": index}, "bundle metadata")
-    _match_github(release, {"version": version, "image": bedrock}, "embedded release metadata")
-    packed = offline["images"]
-    for ref in (bedrock, fabric):
-        repository, digest = ref.split(":", 1)[0], ref.split("@")[1]
-        images = [entry for entry in packed if re.split(r"[:@]", entry["ref"], maxsplit=1)[0] == repository]
-        if len(images) != 1 or images[0]["ref"] != ref or images[0]["digest"] != digest:
-            raise ValueError(f"bundle image metadata does not match {repository}")
-    for inventory in (release["images"], metadata["release/images.txt"].decode("ascii").splitlines()):
-        if [ref for ref in inventory if re.split(r"[:@]", ref, maxsplit=1)[0] == FABRIC] != [fabric]:
-            raise ValueError("embedded release inventory does not match the committed Fabric image")
-    fabric_version = FABRIC_REF.fullmatch(fabric)[1].removeprefix("v")
-    components = [component["version"] for component in release["components"] if component["name"] == "fabric"]
-    if components != [fabric_version]:
-        raise ValueError("embedded Fabric component version differs from the committed image tag")
-    binaries = {arch: f"{prefix}-linux-{arch}" for arch in ("amd64", "arm64")}
-    sums = _sums(directory / SUMS, [*binaries.values(), bundle])
-    if release["bedrockChecksums"] != {arch: sums[name] for arch, name in binaries.items()}:
-        raise ValueError("embedded Bedrock binary checksums differ from staged assets")
-
-
 def verify_promotion(env, scratch):
-    main, receipt, digest, signer, fingerprints = admission(env, scratch)
+    tag_oid, main, receipt, digest, signer, fingerprints = admission(env, scratch)
     claimed = parse_receipt(receipt)["binding"]
     version = claimed["tag"]
     fabric = approved_fabric(claimed["source_sha"])
@@ -233,15 +213,28 @@ def verify_promotion(env, scratch):
         receipt, expected={"tag": version, "fabric_ref": fabric, **provenance, **assets["binding"]},
         verified_receipt_sha256=digest, verified_signer=signer, allowed_signers=fingerprints,
     )
-    return directory, claimed["bedrock_index"]
+    return tag_oid, directory, claimed["bedrock_index"]
+
+
+def recheck_tag(env, scratch, expected_oid):
+    tag_oid, *_ = admission(env, scratch)
+    if tag_oid != commit_id(expected_oid):
+        raise ValueError("live tag object differs from the originally verified tag")
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument("--recheck-tag", action="store_true", help="recheck the originally verified ref and policy")
+    args = parser.parse_args()
     scratch = Path(tempfile.mkdtemp(prefix="bedrock-promotion.", dir=os.environ["RUNNER_TEMP"]))
     try:
-        directory, index = verify_promotion(os.environ, scratch)
-        with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
-            print(f"asset-dir={directory}\ndigest={index}", file=output)
+        if args.recheck_tag:
+            recheck_tag(os.environ, scratch, os.environ["VERIFIED_TAG_OID"])
+            shutil.rmtree(scratch)
+        else:
+            tag_oid, directory, index = verify_promotion(os.environ, scratch)
+            with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+                print(f"tag-oid={tag_oid}\nasset-dir={directory}\ndigest={index}", file=output)
     except (
         OSError, KeyError, TypeError, ValueError, tarfile.TarError,
         zipfile.BadZipFile, subprocess.CalledProcessError,

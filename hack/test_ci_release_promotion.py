@@ -1,3 +1,4 @@
+import base64
 import hashlib
 import io
 import json
@@ -11,12 +12,56 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 import release_promotion as promotion
+from release_bundle_contents import IMAGE_NAME, IMAGE_REF, image_file
 from release_stage_assets import SIGNATURE, SUMS
 from test_ci_smoke_receipt import fixture
 from test_ci_stage_provenance import NOW, SOURCE, responses
 
 
+def tar_bytes(files):
+    stream = io.BytesIO()
+    with tarfile.open(fileobj=stream, mode="w") as archive:
+        for name, data in files.items():
+            member = tarfile.TarInfo(name)
+            member.size = len(data)
+            archive.addfile(member, io.BytesIO(data))
+    return stream.getvalue()
+
+
+def image_layout(tagged, *, corrupt=None):
+    manifest_type = "application/vnd.oci.image.manifest.v1+json"
+    index_type = "application/vnd.oci.image.index.v1+json"
+    files = {"oci-layout": b'{"imageLayoutVersion":"1.0.0"}'}
+
+    def blob(media, raw):
+        digest = hashlib.sha256(raw).hexdigest()
+        files[f"blobs/sha256/{digest}"] = raw
+        return {"mediaType": media, "digest": f"sha256:{digest}", "size": len(raw)}
+
+    architecture = "arm64" if corrupt == "platform" else "amd64"
+    config = blob("application/vnd.oci.image.config.v1+json", json.dumps({"os": "linux", "architecture": architecture}).encode())
+    layer = blob("application/vnd.oci.image.layer.v1.tar+gzip", b"test layer")
+    child = blob(manifest_type, json.dumps({"schemaVersion": 2, "config": config, "layers": [layer]}).encode())
+    child["platform"] = {"os": "linux", "architecture": "amd64"}
+    arm64 = dict(child, platform={"os": "linux", "architecture": "arm64"})
+    root = blob(index_type, json.dumps({"schemaVersion": 2, "mediaType": index_type, "manifests": [child, arm64]}).encode())
+    ref = f"{tagged}@{root['digest']}"
+    names = (tagged, f"{tagged.split(':', 1)[0]}@{root['digest']}")
+    files["index.json"] = json.dumps({
+        "schemaVersion": 2,
+        "manifests": [dict(root, annotations={IMAGE_REF: name, IMAGE_NAME: name}) for name in names],
+    }).encode()
+    if corrupt == "missing-child":
+        del files[f"blobs/sha256/{child['digest'].removeprefix('sha256:')}"]
+    if corrupt in ("layer", "child", "index"):
+        target = {"layer": layer, "child": child, "index": root}[corrupt]["digest"].removeprefix("sha256:")
+        files[f"blobs/sha256/{target}"] += b"corrupt"
+    return ref, tar_bytes(files)
+
+
 class PromotionTest(unittest.TestCase):
+    oid = "a" * 40
+
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
@@ -32,36 +77,38 @@ class PromotionTest(unittest.TestCase):
         self.attempt = f"{promotion.API}/actions/runs/{self.binding['run_id']}/attempts/{self.binding['run_attempt']}"
         self.cosign = Mock()
 
-    def create_artifact(self, *, version=None):
+    def create_artifact(self, *, version=None, corrupt=None):
         tag = self.binding["tag"]
         prefix = f"bedrock-{tag}"
-        index = self.binding["bedrock_index"]
-        fabric = self.binding["fabric_ref"]
-        bedrock = f"ghcr.io/{promotion.REPOSITORY}:{tag}@{index}"
+        bedrock, bedrock_tar = image_layout(f"ghcr.io/{promotion.REPOSITORY}:{tag}")
+        fabric, fabric_tar = image_layout("ghcr.io/cloudyfolks-io/fabric:v1.2.7", corrupt=corrupt if corrupt != "binary" else None)
+        index = bedrock.split("@")[1]
+        self.binding.update(bedrock_index=index, fabric_ref=fabric)
         binary = {"amd64": b"amd64 fixture", "arm64": b"arm64 fixture"}
-        bin_sums = {arch: hashlib.sha256(data).hexdigest() for arch, data in binary.items()}
-        metadata = {
+        bin_sums = {arch: f"sha256:{hashlib.sha256(data).hexdigest()}" for arch, data in binary.items()}
+        k0s = b"k0s fixture"
+        bundle_files = {
             "bundle.yaml": json.dumps({
                 "version": version or tag, "arch": "amd64", "image": bedrock, "imageDigest": index,
-                "images": [{"ref": ref, "digest": ref.split("@")[1]} for ref in (bedrock, fabric)],
+                "k0sVersion": "v1.36.3+k0s.1",
+                "images": [{"ref": ref, "digest": ref.split("@")[1], "file": image_file(ref)}
+                           for ref in (bedrock, fabric)],
             }).encode(),
             "release/release.yaml": json.dumps({
                 "version": tag, "image": bedrock, "images": [bedrock, fabric],
                 "components": [{"name": "fabric", "version": "1.2.7"}], "bedrockChecksums": bin_sums,
+                "k0sVersion": "v1.36.3+k0s.1", "k0sChecksums": {"amd64": f"sha256:{hashlib.sha256(k0s).hexdigest()}"},
             }).encode(),
             "release/images.txt": (bedrock + "\n" + fabric + "\n").encode(),
+            "release/manifests/00-crds/a.yaml": b"manifest\n",
+            "bedrock/bedrock": binary["amd64"] if corrupt != "binary" else b"wrong binary",
+            "k0s/k0s": k0s,
+            "images/k0s-airgap.tar": b"airgap fixture",
+            f"images/{image_file(bedrock)}": bedrock_tar,
+            f"images/{image_file(fabric)}": fabric_tar,
         }
-        stream = io.BytesIO()
-        with tarfile.open(fileobj=stream, mode="w") as archive:
-            directory = tarfile.TarInfo("release/")
-            directory.type = tarfile.DIRTYPE
-            archive.addfile(directory)
-            for name, data in metadata.items():
-                member = tarfile.TarInfo(name)
-                member.size = len(data)
-                archive.addfile(member, io.BytesIO(data))
         # Use the real decoder's format in the fixture.
-        bundle = subprocess.check_output(("zstd", "-qc"), input=stream.getvalue())
+        bundle = subprocess.check_output(("zstd", "-qc"), input=tar_bytes(bundle_files))
         bundle_name = f"{prefix}-bundle-amd64.tar.zst"
         files = {f"{prefix}-linux-{arch}": data for arch, data in binary.items()}
         sums = "".join(f"{hashlib.sha256(data).hexdigest()}  {name}\n"
@@ -100,7 +147,7 @@ class PromotionTest(unittest.TestCase):
         )
         verify = promotion.verify_stage_provenance
         with (
-            patch.object(promotion, "admission", return_value=(self.evidence["main"], data, digest, signer, [signer])),
+            patch.object(promotion, "admission", return_value=(self.oid, self.evidence["main"], data, digest, signer, [signer])),
             patch.object(promotion, "approved_fabric", return_value=self.binding["fabric_ref"]),
             patch.object(promotion, "github", side_effect=lambda endpoint, *args: evidence[endpoint]),
             patch.object(promotion, "verify_stage_provenance", side_effect=lambda *a, **kw: verify(*a, **kw, now=NOW)),
@@ -112,9 +159,10 @@ class PromotionTest(unittest.TestCase):
     def test_one_pinned_zip_yields_exact_payload_and_is_removed(self):
         files = self.create_artifact()
         with patch.object(promotion, "download_artifact", wraps=promotion.download_artifact) as download:
-            directory, digest = self.gate()
+            oid, directory, digest = self.gate()
         download.assert_called_once_with(f"{self.endpoint}/zip", self.scratch / "actions.zip", self.zip.stat().st_size)
         self.assertFalse((self.scratch / "actions.zip").exists())
+        self.assertEqual(oid, self.oid)
         self.assertEqual(digest, self.binding["bedrock_index"])
         self.assertEqual({path.name: path.read_bytes() for path in directory.iterdir()}, files)
         self.assertEqual(self.cosign.call_count, 2)
@@ -130,6 +178,17 @@ class PromotionTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "bundle metadata.version mismatch"):
             self.gate()
 
+    def test_checks_actual_embedded_files_even_with_matching_outer_checksums(self):
+        for corrupt, error in (
+            ("layer", "OCI blob hash mismatch"), ("child", "OCI blob hash mismatch"),
+            ("index", "OCI blob hash mismatch"), ("missing-child", "missing or invalid OCI descriptor"),
+            ("platform", "config does not match Linux/amd64"), ("binary", "embedded binary bytes differ"),
+        ):
+            with self.subTest(corrupt=corrupt):
+                self.create_artifact(corrupt=corrupt)
+                with self.assertRaisesRegex(ValueError, error):
+                    self.gate()
+
     def test_missing_reviewed_keys_gate_before_github_lookup(self):
         tag = self.binding["tag"]
         env = {
@@ -141,7 +200,7 @@ class PromotionTest(unittest.TestCase):
             patch.object(promotion, "git", side_effect=[(SOURCE + "\n").encode(), ValueError("missing")]),
             patch.object(promotion, "github") as github,
         ):
-            with self.assertRaisesRegex(ValueError, "reviewed promotion keyring and fingerprint files are required"):
+            with self.assertRaisesRegex(ValueError, "reviewed keyring and fingerprints are required"):
                 promotion.admission(env, self.scratch)
         github.assert_not_called()
 
@@ -160,13 +219,65 @@ class PromotionTest(unittest.TestCase):
             f"{promotion.API}/compare/{SOURCE}...{tip}?per_page=1": {
                 "status": "ahead", "base_commit": {"sha": SOURCE}, "merge_base_commit": {"sha": SOURCE},
             },
-            f"{promotion.API}/contents/{workflow}?ref={tip}": {"type": "file", "path": workflow, "sha": "C" * 40},
+            f"{promotion.API}/contents/{workflow}?ref={tip}": {"type": "file", "path": workflow, "sha": "D" * 40},
+            f"{promotion.API}/contents/{promotion.CI_WORKFLOW}?ref={tip}": {
+                "type": "file", "path": promotion.CI_WORKFLOW, "sha": "C" * 40,
+            },
         }
         with (
-            patch.object(promotion, "git", side_effect=[SOURCE.encode(), b"keyring", b"B" * 40, b"D" * 40]),
+            patch.object(promotion, "git", side_effect=[
+                SOURCE.encode(), b"keyring", b"B" * 40, b"approval keyring", b"C" * 40, b"D" * 40, b"D" * 40,
+            ]),
             patch.object(promotion, "github", side_effect=remote.__getitem__),
             patch.object(promotion, "verify_smoke_tag") as verify_tag,
         ):
-            with self.assertRaisesRegex(ValueError, "current main .*sha mismatch"):
+            with self.assertRaisesRegex(ValueError, r"current main \.github/workflows/ci\.yml\.sha mismatch"):
                 promotion.admission(env, self.scratch)
         verify_tag.assert_not_called()
+
+    def test_source_approval_binds_source_pr_and_review(self):
+        head = "a" * 40
+        approved = {
+            "schema": 1, "repository": promotion.REPOSITORY, "source_sha": SOURCE,
+            "pr_head_sha": head, "pull_request": 42, "review_id": 35, "reviewer_id": 78,
+        }
+        endpoint = f"{promotion.API}/pulls/42"
+        pr = {
+            "number": 42, "state": "closed", "merged": True, "merge_commit_sha": SOURCE,
+            "base": {"ref": "main", "repo": {"full_name": promotion.REPOSITORY}}, "head": {"sha": head},
+            "user": {"id": 79}, "merged_at": "2026-11-28T08:01:00Z",
+        }
+        review = {"id": 35, "state": "APPROVED", "commit_id": head, "user": {"id": 78},
+                  "submitted_at": "2026-11-28T08:00:00Z"}
+        remote = {
+            endpoint: pr, f"{endpoint}/reviews/35": review,
+            f"{promotion.API}/git/commits/{SOURCE}": {"sha": SOURCE, "verification": {"verified": True, "reason": "valid"}},
+        }
+        data = json.dumps(approved).encode()
+        envelope = json.dumps({
+            "document": base64.b64encode(data).decode(), "signature": base64.b64encode(b"fixture-derived").decode(),
+        })
+        keys = {"source": SOURCE, "keyring": self.root / "ring", "fingerprints": ["C" * 40]}
+        with (
+            patch.object(promotion, "github", side_effect=remote.__getitem__),
+            patch.object(promotion, "verify_detached_signature") as signature,
+        ):
+            promotion.verify_source_approval(envelope, **keys)
+            signature.assert_called_once_with(data, b"fixture-derived", keyring=keys["keyring"], allowed_signers=keys["fingerprints"])
+            with self.assertRaisesRegex(ValueError, "independently signed"):
+                promotion.verify_source_approval("", **keys)
+            with self.assertRaisesRegex(ValueError, "signed approval.source_sha"):
+                promotion.verify_source_approval(envelope, **dict(keys, source=head))
+            pr["merge_commit_sha"] = head
+            with self.assertRaisesRegex(ValueError, "merged PR.merge_commit_sha"):
+                promotion.verify_source_approval(envelope, **keys)
+            pr["merge_commit_sha"] = SOURCE
+            review["commit_id"] = SOURCE
+            with self.assertRaisesRegex(ValueError, "PR review.commit_id"):
+                promotion.verify_source_approval(envelope, **keys)
+
+    def test_tag_recheck_rejects_a_different_object(self):
+        with patch.object(promotion, "admission", return_value=(self.oid,)):
+            promotion.recheck_tag({}, self.scratch, self.oid)
+            with self.assertRaisesRegex(ValueError, "originally verified tag"):
+                promotion.recheck_tag({}, self.scratch, "c" * 40)

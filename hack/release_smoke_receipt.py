@@ -216,6 +216,33 @@ def _primary_signer(status):
     return valid[9]
 
 
+def verify_detached_signature(data, signature, *, keyring, allowed_signers):
+    if (
+        len(signature) > MAX_TAG_BYTES or not signature.startswith(PGP_BEGIN)
+        or not signature.endswith(PGP_END)
+        or not _one_signature_packet(signature[len(PGP_BEGIN):-len(PGP_END)])
+    ):
+        raise ValueError("expected one detached GPG signature")
+    with tempfile.TemporaryDirectory() as temp:
+        scratch = Path(temp)
+        signed = scratch / "signed"
+        signed.write_bytes(data)
+        sig = scratch / "signature"
+        sig.write_bytes(signature)
+        ring = scratch / "trusted.gpg"
+        shutil.copyfile(keyring, ring)
+        status = _bounded_output(
+            ["gpg", "--no-options", "--homedir", temp, "--batch", "--no-tty", "--no-autostart", "--disable-dirmngr",
+             "--no-default-keyring",
+             "--keyring", str(ring), "--no-auto-key-retrieve", "--no-auto-key-import", "--auto-key-locate", "local",
+             "--weak-digest", "SHA1", "--status-fd", "1", "--verify", str(sig), str(signed)],
+            limit=16 * 1024, env={**os.environ, "LC_ALL": "C"},
+        )
+    signer = _primary_signer(status)
+    _check_signer(signer, allowed_signers)
+    return signer
+
+
 def verify_smoke_tag(repo, *, ref, tag_oid, source_sha, keyring, allowed_signers):
     """Return (exact JSON bytes, SHA-256, primary signer) from a GPG-signed Git tag.
 
@@ -263,21 +290,7 @@ def verify_smoke_tag(repo, *, ref, tag_oid, source_sha, keyring, allowed_signers
         )
         if actual_oid != tag_oid.encode("ascii") + b"\n":
             raise ValueError("local Git tag object does not match the requested object ID")
-        signed = scratch / "signed"
-        signed.write_bytes(raw[:-len(signature)])
-        sig = scratch / "signature"
-        sig.write_bytes(signature)
-        ring = scratch / "trusted.gpg"
-        shutil.copyfile(keyring, ring)
-        status = _bounded_output(
-            ["gpg", "--no-options", "--homedir", temp, "--batch", "--no-tty", "--no-autostart", "--disable-dirmngr",
-             "--no-default-keyring",
-             "--keyring", str(ring), "--no-auto-key-retrieve", "--no-auto-key-import", "--auto-key-locate", "local",
-             "--weak-digest", "SHA1", "--status-fd", "1", "--verify", str(sig), str(signed)],
-            limit=16 * 1024, env={**os.environ, "LC_ALL": "C"},
-        )
-    signer = _primary_signer(status)
-    _check_signer(signer, allowed_signers)
+    signer = verify_detached_signature(raw[:-len(signature)], signature, keyring=keyring, allowed_signers=allowed_signers)
     binding = parse_receipt(message)["binding"]
     if binding["tag"] != tag or binding["source_sha"] != source_sha:
         raise ValueError("signed receipt does not match its tag and commit")
@@ -317,9 +330,10 @@ def verify_stage_provenance(binding, *, repository, main, attempt, jobs, artifac
     not the dispatch's full ref, inputs, or historical rules. The caller must
     admit the source commit on protected main with the reviewed prepare gate,
     which checks the full ref and protection at staging. Artifact metadata
-    links to a run; the reviewed workflow's single attempt-specific upload and
-    the matching upload step window correlate it to the release job. GitHub
-    timestamps allow equal seconds. Keep tag/signer, image and checksum
+    links to a run; the successful reusable CI aggregate must precede its
+    release job. The single attempt-specific upload and matching upload step
+    window correlate the artifact to that job. GitHub timestamps allow equal
+    seconds. Keep tag/signer, image and checksum
     signatures, and downloaded byte verification separate.
     """
     _check_binding(binding)
@@ -340,11 +354,14 @@ def verify_stage_provenance(binding, *, repository, main, attempt, jobs, artifac
 
     if not isinstance(jobs, list):
         raise ValueError("missing GitHub attempt jobs array")
-    release_jobs = [job for job in jobs if isinstance(job, dict) and job.get("name") == "release"]
-    if len(release_jobs) != 1:
-        raise ValueError("expected one GitHub release job in the exact attempt")
-    release_job = release_jobs[0]
-    _match_github(release_job, {"run_id": binding["run_id"], **head, **exact_attempt}, "release job")
+    qualified_jobs = []
+    for name in ("qualification / test", "release"):
+        matches = [job for job in jobs if isinstance(job, dict) and job.get("name") == name]
+        if len(matches) != 1:
+            raise ValueError(f"expected one GitHub {name} job in the exact attempt")
+        _match_github(matches[0], {"run_id": binding["run_id"], **head, **exact_attempt}, f"{name} job")
+        qualified_jobs.append(matches[0])
+    qualification, release_job = qualified_jobs
     steps = release_job.get("steps")
     if not isinstance(steps, list):
         raise ValueError("missing GitHub release job steps array")
@@ -370,7 +387,8 @@ def verify_stage_provenance(binding, *, repository, main, attempt, jobs, artifac
     now = datetime.now(timezone.utc) if now is None else now
     created = _github_time(artifact, "created_at")
     if not (
-        _github_time(attempt, "run_started_at") <= _github_time(release_job, "started_at")
+        _github_time(attempt, "run_started_at") <= _github_time(qualification, "started_at")
+        <= _github_time(qualification, "completed_at") <= _github_time(release_job, "started_at")
         <= _github_time(upload, "started_at") <= created <= _github_time(upload, "completed_at")
         <= _github_time(record, "started_at") <= _github_time(record, "completed_at")
         <= _github_time(release_job, "completed_at") <= _github_time(attempt, "updated_at") <= now
