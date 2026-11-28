@@ -34,6 +34,7 @@ class GroupedSmokeTest(unittest.TestCase):
         self.set_slot("slot")
         self.forward_guest = grouped.ForwardGuest("forward-fixture", self.root / "private-lima-home")
         self.calls = []
+        self.preparations = 0
         self.stages = dict.fromkeys(STAGES[:-1], self.stage)
 
     def set_slot(self, name):
@@ -105,7 +106,7 @@ class GroupedSmokeTest(unittest.TestCase):
                     not_after=datetime.now(timezone.utc) + timedelta(minutes=1),
                     authorize=lambda _batch, _binding, _guest: True, check_idle=lambda: True,
                     stages=self.stages, teardown=self.teardown)
-        return grouped.run_grouped_smoke(**(args | override))
+        return grouped.run_grouped_smoke(**(args | override)).path
 
     def test_pass_receipt_requires_every_stage_and_released_locks(self):
         write = grouped.write_record
@@ -149,7 +150,7 @@ class GroupedSmokeTest(unittest.TestCase):
         checked = {"binding": BINDING, "expires_at": expiry, "bundle": handoff / "exact-bundle",
                    "oci_layout": handoff / "verified-oci", "linux_binaries": {"amd64": handoff / "bedrock"}}
         with patch.object(grouped, "check_smoke_inputs", return_value=checked) as check:
-            receipt = parse_receipt(grouped.run_prepared_grouped_smoke(**kwargs).read_bytes())
+            receipt = parse_receipt(grouped.run_prepared_grouped_smoke(**kwargs).path.read_bytes())
         check.assert_called_once_with(prepared, handoff_root=handoff)
         self.assertEqual(len(observed), 3)
         self.assertTrue(all(inputs is observed[0] for inputs in observed))
@@ -168,6 +169,8 @@ class GroupedSmokeTest(unittest.TestCase):
         @contextmanager
         def prepare(_archive, *, teardown_handoff, **_kwargs):
             try:
+                self.preparations += 1
+                self.assert_locks(True)
                 yield prepared
             finally:
                 if teardown_handoff(prepared.directory) is not True:
@@ -176,11 +179,11 @@ class GroupedSmokeTest(unittest.TestCase):
         def stage(run, _inputs):
             self.stage(run)
 
-        def capacity(_slot, _memory):
+        def capacity(_batch, _slot, _stage):
             self.assert_locks(True)
 
         args = dict(
-            archive=self.root / "stage.zip", scratch=scratch, approval={}, stage_evidence=b"",
+            archive=self.root / "stage.zip", scratch=scratch, approval={"binding": BINDING}, stage_evidence=b"",
             trusted_root=self.root / "sigstore-root", batch=self.batch, handoff_root=handoff,
             not_after=expiry, locks=self.locks, slot_directory=self.slot_pin, forward_guest=self.forward_guest,
             authorize=lambda *_: True, check_idle=lambda: True, establish_handoff=lambda *_: None,
@@ -194,7 +197,8 @@ class GroupedSmokeTest(unittest.TestCase):
               patch.object(grouped, "check_smoke_inputs", return_value=checked)):
             raw = host.launch_grouped_smoke(**(args | override))
         self.assertEqual(check.call_count, 4)
-        self.assertEqual([call.args[1] for call in resources.call_args_list], [36, 36, 40, 40])
+        self.assertEqual([call.args[-1] for call in resources.call_args_list],
+                         ["forward", "forward", "forward", "fresh_install_sqlite", "databases"])
         return raw
 
     def test_host_returns_receipt_only_after_inputs_are_torn_down(self):
@@ -230,6 +234,37 @@ class GroupedSmokeTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "evidence digest mismatch"):
             self.launch_host(teardown_handoff=unmount)
         self.assertTrue(self.marker().exists())
+
+    def test_host_refuses_rewritten_receipt_and_matching_completion(self):
+        def unmount(_source):
+            path = self.batch / "smoke-receipt.json"
+            revised = path.read_bytes() + b"\n"
+            path.write_bytes(revised)
+            path = self.slot / grouped.SLOT_COMPLETION
+            record = json.loads(path.read_bytes())
+            record["receipt_sha256"] = hashlib.sha256(revised).hexdigest()
+            path.write_text(json.dumps(record))
+            return True
+
+        with self.assertRaisesRegex(ValueError, "does not match the completed slot attempt"):
+            self.launch_host(teardown_handoff=unmount)
+
+    def test_host_cannot_follow_symlink_to_relocated_stage_evidence(self):
+        def unmount(_source):
+            staging = self.batch / "run"
+            evidence = self.root / "relocated"
+            staging.rename(evidence)
+            staging.symlink_to(evidence, target_is_directory=True)
+            return True
+
+        with self.assertRaises(OSError):
+            self.launch_host(teardown_handoff=unmount)
+
+    def test_host_rejects_unauthorized_attempt_before_input_preparation(self):
+        with self.assertRaisesRegex(ValueError, "not authorized"):
+            self.launch_host(authorize=lambda *_: False)
+        self.assertEqual(self.preparations, 0)
+        self.assertFalse(self.marker().exists())
 
     def test_readonly_handoff_requires_exact_private_mount_without_submounts(self):
         root = Path("/private/smoke input")

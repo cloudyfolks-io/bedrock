@@ -58,7 +58,7 @@ def _verified_expiry(stage_evidence, digest, binding):
     return _github_time(artifact, "expires_at")
 
 
-def _remove_owned_directory(directory, teardown_handoff):
+def _remove_owned_directory(directory, owner_fd, teardown_handoff):
     if teardown_handoff is not None:
         unconfirmed = f"smoke handoff teardown unconfirmed; retained source at {directory}"
         try:
@@ -67,6 +67,8 @@ def _remove_owned_directory(directory, teardown_handoff):
             raise RuntimeError(unconfirmed) from exc
         if not confirmed:
             raise RuntimeError(unconfirmed)
+    if not os.path.samestat(os.fstat(owner_fd), directory.lstat()):
+        raise RuntimeError(f"smoke source directory changed; refused cleanup at {directory}")
     shutil.rmtree(directory)
 
 
@@ -80,6 +82,7 @@ def _owned_directory(parent, teardown_handoff):
             or (sys.platform == "linux" and len(os.listdir("/proc/self/task")) != 1)):
         raise ValueError("smoke inputs require a single-threaded main launcher")
     directory = None
+    owner_fd = None
     armed = False
     cleaning = False
     first_signal = None
@@ -108,6 +111,7 @@ def _owned_directory(parent, teardown_handoff):
                 for signum in STOP_SIGNALS:
                     handlers[signum] = signal.signal(signum, stop)
                 directory = Path(tempfile.mkdtemp(prefix="bedrock-smoke.", dir=parent))
+                owner_fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
             finally:
                 signal.pthread_sigmask(signal.SIG_SETMASK, previous_mask)
             yield directory, arm_handoff
@@ -118,8 +122,11 @@ def _owned_directory(parent, teardown_handoff):
         raise
     finally:
         try:
-            if directory is not None:
-                _remove_owned_directory(directory, teardown_handoff if armed else None)
+            if owner_fd is not None:
+                try:
+                    _remove_owned_directory(directory, owner_fd, teardown_handoff if armed else None)
+                finally:
+                    os.close(owner_fd)
         except Exception as exc:
             if failure is None or failure is interruption:
                 failure = exc

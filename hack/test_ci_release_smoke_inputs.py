@@ -12,6 +12,7 @@ from unittest.mock import patch
 
 import release_offline_staging as staging
 import release_smoke_inputs as inputs
+from release_smoke_forward import checked_sums
 from release_stage_assets import SIGNATURE, SUMS
 from test_ci_release_promotion import image_layout
 from test_ci_smoke_receipt import fixture
@@ -124,6 +125,9 @@ class SmokeInputsTest(unittest.TestCase):
             index = self.binding["bedrock_index"].removeprefix("sha256:")
             self.assertEqual(sha256((result["oci_layout"] / "blobs/sha256" / index).read_bytes()), index)
             self.assertEqual(result["bundle"].read_bytes(), self.bundle)
+            sums = checked_sums(result["asset_directory"] / SUMS, self.binding["sha256sums_sha256"],
+                                [self.bundle_name, *self.binaries])
+            self.assertEqual(sums[self.bundle_name], sha256(self.bundle))
             self.assertEqual(set(result["linux_binaries"]), {"amd64", "arm64"})
             for binary in result["linux_binaries"].values():
                 self.assertEqual(binary.read_bytes(), self.binaries[binary.name])
@@ -133,6 +137,22 @@ class SmokeInputsTest(unittest.TestCase):
         self.assertEqual(list(self.scratch.iterdir()), [])
         self.assertEqual(self.verify_blob.call_count, 2)
         self.verify_bundle.assert_called_once_with(result["asset_directory"], self.binding, inputs.FABRIC_REF, self.pins)
+
+    def test_cleanup_never_deletes_a_replacement_source_directory(self):
+        self.create_artifact()
+        moved = self.scratch / "moved"
+
+        def teardown(directory):
+            directory.rename(moved)
+            directory.mkdir(mode=0o700)
+            (directory / "replacement").touch()
+            return True
+
+        with self.assertRaisesRegex(RuntimeError, "source directory changed"):
+            with self.prepare(teardown_handoff=teardown) as prepared:
+                original = prepared.directory
+        self.assertTrue((original / "replacement").is_file())
+        self.assertTrue(moved.is_dir())
 
     def test_rejects_unapproved_fabric_identity_or_missing_verifier_pins_before_reading_zip(self):
         self.create_artifact()

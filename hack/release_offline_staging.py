@@ -254,7 +254,7 @@ def verify_offline_staging(zip_path, *, out_parent, binding, approved, trusted_r
                     result["oci_layout"] = retained
                     result["raw_oci"] = (staging / raw_oci).rename(directory / raw_oci)
                     result["file_digests"] = {
-                        **{directory / name: hashes[name].removeprefix("sha256:") for name in (*binary, raw_oci)},
+                         **{directory / name: hashes[name].removeprefix("sha256:") for name in (*binary, SUMS, raw_oci)},
                         **{retained / name: digest for name, digest in digests.items()},
                     }
         return result

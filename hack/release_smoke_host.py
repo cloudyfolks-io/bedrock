@@ -1,17 +1,20 @@
 """Host-side grouped smoke entry point for a protected desktop service."""
 
+import fcntl
 import hashlib
 import json
 import os
 import re
 import shutil
+import stat
 import sys
+from contextlib import ExitStack, contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
 from release_grouped_smoke import (
     CHECKS, SLOT_COMPLETION, SLOT_MARKER, StageRun, evidence_bytes, hold_slot,
-    read_evidence, run_prepared_grouped_smoke,
+    checked_evidence, run_prepared_grouped_smoke,
 )
 from release_smoke_inputs import prepare_smoke_inputs
 from release_smoke_receipt import STAGES, _matches, _require_fields, _unique, parse_receipt
@@ -20,6 +23,8 @@ from release_stage_assets import private_scratch
 
 LOCK_NAMES = {".bedrock-exact-upgrade.lock", ".bedrock-storage-batch.lock", "pack.lock", "build.lock"}
 GIB = 1024**3
+DIRECTORY = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+KVM_GET_API_VERSION = 0xAE00
 
 
 def readonly_mount(root, mountinfo):
@@ -55,72 +60,94 @@ def check_readonly_handoff(source, root, prove_isolation):
     return mount_id, info.st_dev, info.st_ino
 
 
-def check_host_capacity(slot, memory_gib):
+def check_host_capacity(batch, slot, stage):
     available = next(
         (line.split() for line in Path("/proc/meminfo").read_text().splitlines()
          if line.startswith("MemAvailable:")),
         [],
     )
+    disk_floors = ((slot, 110), ("/var/tmp", 190)) if stage == "forward" else ((batch, 40), ("/var/tmp", 40))
     if (len(os.sched_getaffinity(0)) < 28 or available[2:] != ["kB"]
-            or int(available[1]) * 1024 < memory_gib * GIB
-            or not os.access("/dev/kvm", os.R_OK | os.W_OK)
-            or shutil.disk_usage(slot).free < 110 * GIB
-            or shutil.disk_usage("/var/tmp").free < 190 * GIB):
-        raise ValueError("desktop CPU, RAM, KVM or disk is below the grouped smoke floor")
+            or int(available[1]) * 1024 < 36 * GIB
+            or any(shutil.disk_usage(path).free < floor * GIB for path, floor in disk_floors)):
+        raise ValueError("desktop CPU, RAM or disk is below the grouped smoke floor")
+    kvm = os.open("/dev/kvm", os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        if not stat.S_ISCHR(os.fstat(kvm).st_mode) or fcntl.ioctl(kvm, KVM_GET_API_VERSION) != 12:
+            raise ValueError("desktop KVM does not support the required API")
+    finally:
+        os.close(kvm)
 
 
-def _completed_receipt(batch, binding, locks, slot_directory, not_after, forward_guest):
+@contextmanager
+def pinned_slot(pin):
+    fd = os.open(pin.path, DIRECTORY)
+    try:
+        info = os.fstat(fd)
+        if ((info.st_dev, info.st_ino) != (pin.device, pin.inode)
+                or not os.path.samestat(info, pin.path.lstat())):
+            raise ValueError("shared slot quarantine directory changed")
+        yield fd
+        if not os.path.samestat(info, pin.path.lstat()):
+            raise ValueError("shared slot quarantine directory changed")
+    finally:
+        os.close(fd)
+
+
+def record_exists(directory, name):
+    try:
+        os.stat(name, dir_fd=directory, follow_symlinks=False)
+    except FileNotFoundError:
+        return False
+    return True
+
+
+def _completed_receipt(batch, binding, locks, slot_directory, not_after, forward_guest, completed):
     """Read exact successful bytes while proving the controlling locks were released."""
-    with hold_slot(locks):
-        flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
-        slot = os.open(slot_directory.path, flags)
-        try:
-            info = os.fstat(slot)
-            if ((info.st_dev, info.st_ino) != (slot_directory.device, slot_directory.inode)
-                    or not os.path.samestat(info, slot_directory.path.lstat())):
-                raise ValueError("shared slot quarantine directory changed")
-            marker = json.loads(evidence_bytes(SLOT_MARKER, slot), object_pairs_hook=_unique)
-            completion = json.loads(evidence_bytes(SLOT_COMPLETION, slot), object_pairs_hook=_unique)
-        finally:
-            os.close(slot)
+    with hold_slot(locks), pinned_slot(slot_directory) as slot, ExitStack() as fds:
+        directory = os.open(batch, DIRECTORY)
+        fds.callback(os.close, directory)
+        if any(record_exists(directory, name) for name in ("reconciliation.json", "result.json")):
+            raise ValueError("smoke batch recorded a failure")
+        marker = json.loads(evidence_bytes(SLOT_MARKER, slot), object_pairs_hook=_unique)
+        completion = json.loads(evidence_bytes(SLOT_COMPLETION, slot), object_pairs_hook=_unique)
+        raw = evidence_bytes("smoke-receipt.json", directory)
+        receipt = parse_receipt(raw)
+        started = json.loads(evidence_bytes("started.json", directory), object_pairs_hook=_unique)
+        _require_fields(started, ("nonce", "binding"), "started smoke")
+        nonce = completed.nonce
+        binding_hash = hashlib.sha256(json.dumps(binding, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+        if (completed.path != batch / "smoke-receipt.json"
+                or not _matches(r"[0-9a-f]{32}", nonce) or started["nonce"] != nonce
+                or hashlib.sha256(raw).hexdigest() != completed.receipt_sha256
+                or marker != {"nonce": nonce, "batch": str(batch), "binding_sha256": binding_hash}
+                or completion != {"nonce": nonce, "receipt_sha256": completed.receipt_sha256}
+                or started["binding"] != binding or receipt["binding"] != binding):
+            raise ValueError("smoke receipt does not match the completed slot attempt")
 
-        directory = os.open(batch, flags)
-        try:
-            if os.path.lexists(batch / "reconciliation.json") or os.path.lexists(batch / "result.json"):
-                raise ValueError("smoke batch recorded a failure")
-            raw = evidence_bytes("smoke-receipt.json", directory)
-            receipt = parse_receipt(raw)
-            started = json.loads(evidence_bytes("started.json", directory), object_pairs_hook=_unique)
-            _require_fields(started, ("nonce", "binding"), "started smoke")
-            nonce = started["nonce"]
-            binding_hash = hashlib.sha256(json.dumps(binding, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
-            if (not _matches(r"[0-9a-f]{32}", nonce)
-                    or marker != {"nonce": nonce, "batch": str(batch), "binding_sha256": binding_hash}
-                    or completion != {"nonce": nonce, "receipt_sha256": hashlib.sha256(raw).hexdigest()}
-                    or started["binding"] != binding or receipt["binding"] != binding):
-                raise ValueError("smoke receipt does not match the completed slot attempt")
-
-            teardown_raw = evidence_bytes("teardown.json", directory)
-            if hashlib.sha256(teardown_raw).hexdigest() != receipt["stages"]["teardown"]["evidence_sha256"]:
-                raise ValueError("smoke batch teardown differs from completed receipt")
-            teardown = json.loads(teardown_raw, object_pairs_hook=_unique)
-            observed = {}
-            for stage in STAGES[:-1]:
-                stage_dir = batch / "run" / stage
-                info = stage_dir.lstat()
-                run = StageRun(nonce, binding_hash, stage, stage_dir, (info.st_dev, info.st_ino), CHECKS[stage],
-                               (), not_after, forward_guest if stage == "forward" else None)
-                if read_evidence(run, "stage", run.checks) != receipt["stages"][stage]["evidence_sha256"]:
-                    raise ValueError(f"smoke stage differs from completed receipt: {stage}")
-                observed[stage] = read_evidence(run, "teardown", CHECKS["teardown"])
-            expected = {"nonce": nonce, "binding_sha256": binding_hash, "stages": observed, "locks_released": True}
-            if (teardown != expected or teardown["locks_released"] is not True
-                    or not os.path.samestat(os.fstat(directory), batch.lstat())):
-                raise ValueError("smoke batch teardown does not match the retained stage evidence")
-            if datetime.now(timezone.utc) >= not_after:
-                raise ValueError("smoke approval or staging artifact expired before completion")
-        finally:
-            os.close(directory)
+        teardown_raw = evidence_bytes("teardown.json", directory)
+        if hashlib.sha256(teardown_raw).hexdigest() != receipt["stages"]["teardown"]["evidence_sha256"]:
+            raise ValueError("smoke batch teardown differs from completed receipt")
+        teardown = json.loads(teardown_raw, object_pairs_hook=_unique)
+        observed = {}
+        run_root = os.open("run", DIRECTORY, dir_fd=directory)
+        fds.callback(os.close, run_root)
+        for stage in STAGES[:-1]:
+            stage_fd = os.open(stage, DIRECTORY, dir_fd=run_root)
+            fds.callback(os.close, stage_fd)
+            stage_dir = batch / "run" / stage
+            info = os.fstat(stage_fd)
+            run = StageRun(nonce, binding_hash, stage, stage_dir, (info.st_dev, info.st_ino), CHECKS[stage],
+                           (), not_after, forward_guest if stage == "forward" else None)
+            if checked_evidence(run, "stage", run.checks, stage_fd) != receipt["stages"][stage]["evidence_sha256"]:
+                raise ValueError(f"smoke stage differs from completed receipt: {stage}")
+            observed[stage] = checked_evidence(run, "teardown", CHECKS["teardown"], stage_fd)
+        expected = {"nonce": nonce, "binding_sha256": binding_hash, "stages": observed, "locks_released": True}
+        if (teardown != expected or teardown["locks_released"] is not True
+                or not os.path.samestat(os.fstat(directory), batch.lstat())):
+            raise ValueError("smoke batch teardown does not match the retained stage evidence")
+        if datetime.now(timezone.utc) >= not_after:
+            raise ValueError("smoke approval or staging artifact expired before completion")
     return raw
 
 
@@ -150,6 +177,8 @@ def launch_grouped_smoke(*, archive, scratch, approval, stage_evidence, trusted_
     locks = tuple(locks)
     if len(locks) != 4 or {pin.path.name for pin in locks} != LOCK_NAMES:
         raise ValueError("the four approved desktop lock names are required")
+    if not any(pin.path == slot_directory.path / ".bedrock-exact-upgrade.lock" for pin in locks):
+        raise ValueError("the slot directory must contain the approved forward lock")
     if not_after.utcoffset() is None or datetime.now(timezone.utc) >= not_after:
         raise ValueError("a current absolute slot approval expiry is required")
     for directory in (scratch, batch, handoff_root):
@@ -168,30 +197,38 @@ def launch_grouped_smoke(*, archive, scratch, approval, stage_evidence, trusted_
         return os.path.samestat(handoff_target, handoff_root.lstat())
 
     def idle():
-        check_host_capacity(slot_directory.path, 36)
+        check_host_capacity(batch, slot_directory.path, "forward")
         return check_idle()
 
     def stage(run, inputs):
-        check_host_capacity(slot_directory.path, 36 if run.stage == "forward" else 40)
+        check_host_capacity(batch, slot_directory.path, run.stage)
         if check_readonly_handoff(prepared.directory, handoff_root, prove_isolation) != handoff_identity:
             raise ValueError("smoke handoff mount changed")
         stages[run.stage](run, inputs)
 
-    with prepare_smoke_inputs(
-        archive, out_parent=scratch, approval=approval, stage_evidence=stage_evidence,
-        trusted_root=trusted_root, teardown_handoff=remove_handoff,
-    ) as prepared:
+    with ExitStack() as source:
+        with hold_slot(locks), pinned_slot(slot_directory) as slot:
+            if any(record_exists(slot, name) for name in (SLOT_MARKER, SLOT_COMPLETION)):
+                raise ValueError("desktop slot is quarantined pending reconciliation")
+            if any(batch.iterdir()):
+                raise ValueError("grouped smoke batch directory must be fresh")
+            if authorize(batch, dict(approval["binding"]), forward_guest) is not True or idle() is not True:
+                raise ValueError("the exact batch and idle desktop slot are not authorized")
+            prepared = source.enter_context(prepare_smoke_inputs(
+                archive, out_parent=scratch, approval=approval, stage_evidence=stage_evidence,
+                trusted_root=trusted_root, teardown_handoff=remove_handoff,
+            ))
         binding = dict(prepared.binding)
         deadline = min(not_after, prepared.expires_at)
         establish_handoff(prepared.directory, handoff_root)
         handoff_identity = check_readonly_handoff(prepared.directory, handoff_root, prove_isolation)
-        run_prepared_grouped_smoke(
+        completed = run_prepared_grouped_smoke(
             prepared=prepared, handoff_root=handoff_root, batch=batch, not_after=deadline,
             locks=locks, slot_directory=slot_directory, forward_guest=forward_guest,
             authorize=authorize, check_idle=idle, stages=dict.fromkeys(stages, stage), teardown=teardown,
         )
 
-    return _completed_receipt(batch, binding, locks, slot_directory, deadline, forward_guest)
+    return _completed_receipt(batch, binding, locks, slot_directory, deadline, forward_guest, completed)
 
 
 if __name__ == "__main__":

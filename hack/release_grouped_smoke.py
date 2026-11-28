@@ -73,6 +73,13 @@ class StageRun:
     forward_guest: ForwardGuest | None
 
 
+@dataclass(frozen=True)
+class CompletedSmoke:
+    path: Path
+    nonce: str
+    receipt_sha256: str
+
+
 def write_record_at(directory, name, value, *, before_link=None):
     raw = json.dumps(value, sort_keys=True, separators=(",", ":")).encode() + b"\n"
     temp = f".bedrock-smoke-record-{uuid4().hex}"
@@ -386,7 +393,7 @@ def run_grouped_smoke(*, batch, binding, not_after, locks, slot_directory, forwa
                     or hashlib.sha256(evidence_bytes(SLOT_MARKER, slot)).hexdigest() != pending_digest):
                 raise ValueError("shared slot quarantine changed")
             write_record_at(slot, SLOT_COMPLETION, {"nonce": nonce, "receipt_sha256": receipt_digest})
-        return receipt_path
+        return CompletedSmoke(receipt_path, nonce, receipt_digest)
     except BaseException:
         if receipt_digest is not None:
             # Completion is durable and the guest is absent. Keep the evidence
