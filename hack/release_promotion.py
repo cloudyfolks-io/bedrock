@@ -12,8 +12,10 @@ import subprocess
 import tarfile
 import tempfile
 import zipfile
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
+from typing import Callable
 
 from release_bundle_contents import yaml_mapping
 from release_offline_staging import MAX_ZIP_SIZE, TRUSTED_ROOT, verify_offline_staging
@@ -53,9 +55,10 @@ def commit_id(value):
     return value
 
 
-def git(*args):
+def git(*args, repo=None):
     env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
-    return _bounded_output(("git", "--no-replace-objects", "--no-lazy-fetch", *args),
+    directory = ("-C", os.fspath(repo)) if repo is not None else ()
+    return _bounded_output(("git", "--no-replace-objects", "--no-lazy-fetch", *directory, *args),
                            limit=METADATA_LIMIT, env=env)
 
 
@@ -64,10 +67,23 @@ def github(endpoint, *args):
     return json.loads(raw, object_pairs_hook=_unique)
 
 
-def trusted_keys(source, scratch, keyring_path, fingerprints_path):
+@dataclass(frozen=True)
+class SourceReads:
+    git: Callable[..., bytes]
+    api: Callable[..., object]
+    job_log: Callable[[int], bytes]
+
+
+def hosted_source_reads():
+    return SourceReads(git, github, read_ci_log)
+
+
+def trusted_keys(source, scratch, keyring_path, fingerprints_path, *, read_git=None):
+    if read_git is None:
+        read_git = git
     try:
-        keyring_bytes = git("show", f"{source}:{keyring_path}")
-        fingerprints = git("show", f"{source}:{fingerprints_path}").decode("ascii").splitlines()
+        keyring_bytes = read_git("show", f"{source}:{keyring_path}")
+        fingerprints = read_git("show", f"{source}:{fingerprints_path}").decode("ascii").splitlines()
     except ValueError as exc:
         raise ValueError(f"reviewed keyring and fingerprints are required: {keyring_path}, {fingerprints_path}") from exc
     if not keyring_bytes or not fingerprints or any(not re.fullmatch(FINGERPRINT, key) for key in fingerprints):
@@ -77,7 +93,9 @@ def trusted_keys(source, scratch, keyring_path, fingerprints_path):
     return keyring, fingerprints
 
 
-def verify_source_approval(envelope, *, source, keyring, fingerprints):
+def verify_source_approval(envelope, *, source, keyring, fingerprints, reads=None):
+    if reads is None:
+        reads = hosted_source_reads()
     if not 0 < len(envelope) <= 32 * 1024:
         raise ValueError("independently signed exact-source approval is required")
     envelope = json.loads(envelope, object_pairs_hook=_unique)
@@ -100,37 +118,43 @@ def verify_source_approval(envelope, *, source, keyring, fingerprints):
     if any(not isinstance(approved[key], str) or not re.fullmatch(INDEX, approved[key]) for key in pins):
         raise ValueError("approved CI evidence, Fabric verifier and k0s airgap digests are required")
     verify_detached_signature(document, signature, keyring=keyring, allowed_signers=fingerprints)
-    config = yaml_mapping(git("show", f"{source}:release/components.yaml"))
+    config = yaml_mapping(reads.git("show", f"{source}:release/components.yaml"))
     if not isinstance(approved["k0s_version"], str) or not approved["k0s_version"] or config["k0sVersion"] != approved["k0s_version"]:
         raise ValueError("approved k0s airgap version differs from committed release configuration")
 
-    commit = github(f"{API}/git/commits/{source}")
+    commit = reads.api(f"{API}/git/commits/{source}")
     _match_github(commit, {"sha": source}, "signed source")
     _match_github(commit["verification"], {"verified": True, "reason": "valid"}, "source signature")
     _match_github(commit["tree"], {"sha": approved["ci_tree_sha"]}, "signed source tree")
     number = approved["pull_request"]
-    pr = github(f"{API}/pulls/{number}")
+    pr = reads.api(f"{API}/pulls/{number}")
     _match_github(pr, {"number": number, "state": "closed", "merged": True, "merge_commit_sha": source}, "merged PR")
     _match_github(pr["base"], {"ref": "main"}, "PR base")
     _match_github(pr["base"]["repo"], {"full_name": REPOSITORY}, "PR base repository")
     _match_github(pr["head"], {"sha": head}, "reviewed PR head")
     review_id = approved["review_id"]
-    review = github(f"{API}/pulls/{number}/reviews/{review_id}")
+    review = reads.api(f"{API}/pulls/{number}/reviews/{review_id}")
     _match_github(review, {"id": review_id, "state": "APPROVED", "commit_id": head}, "PR review")
     _match_github(review["user"], {"id": approved["reviewer_id"]}, "PR reviewer")
     if pr["user"]["id"] == review["user"]["id"] or _github_time(review, "submitted_at") > _github_time(pr, "merged_at"):
         raise ValueError("PR approval must precede merge and come from an independent reviewer")
-    verify_pr_ci(approved, pr)
+    verify_pr_ci(approved, pr, reads=reads)
     return approved
 
 
-def verify_ci_receipt(approved, source_job, step):
-    path = f"{API}/actions/jobs/{source_job['id']}/logs"
+def read_ci_log(job_id):
+    path = f"{API}/actions/jobs/{job_id}/logs"
     # GitHub job logs can contain ANSI escapes. Consume them only in the bounded parser.
     try:
-        logs = _bounded_output((*GH, "--allow-escape-sequences", path), limit=512 * 1024, env=os.environ)
+        return _bounded_output((*GH, "--allow-escape-sequences", path), limit=512 * 1024, env=os.environ)
     except ValueError as exc:
         raise ValueError("CI job log unavailable; requires gh api --allow-escape-sequences and a bounded log") from exc
+
+
+def verify_ci_receipt(approved, source_job, step, *, read_job_log):
+    logs = read_job_log(source_job["id"])
+    if type(logs) is not bytes or len(logs) > 512 * 1024:
+        raise ValueError("CI job log exceeds the receipt parser limit")
     receipts = CI_RECEIPT_LINE.findall(logs)
     if len(receipts) != 1:
         raise ValueError("exactly one GitHub CI merge checkout receipt is required")
@@ -152,7 +176,9 @@ def verify_ci_receipt(approved, source_job, step):
     _match_github(receipt, expected, "CI merge checkout receipt")
 
 
-def verify_pr_ci(approved, pr):
+def verify_pr_ci(approved, pr, *, reads=None):
+    if reads is None:
+        reads = hosted_source_reads()
     workflow = approved["ci_workflow_id"]
     run_id = approved["ci_run_id"]
     number = approved["pull_request"]
@@ -161,21 +187,21 @@ def verify_pr_ci(approved, pr):
     checkout = approved["ci_checkout_sha"]
     check_id = approved["ci_check_run_id"]
     attempt_path = f"{API}/actions/runs/{run_id}/attempts/{approved['ci_attempt']}"
-    workflow_info = github(f"{API}/actions/workflows/{workflow}")
+    workflow_info = reads.api(f"{API}/actions/workflows/{workflow}")
     _match_github(workflow_info, {"id": workflow, "path": CI_WORKFLOW}, "qualified workflow")
-    reviewed_blob = git("rev-parse", f"{approved['source_sha']}:{CI_WORKFLOW}").strip().decode("ascii")
-    reviewed_bytes = git("show", f"{approved['source_sha']}:{CI_WORKFLOW}")
+    reviewed_blob = reads.git("rev-parse", f"{approved['source_sha']}:{CI_WORKFLOW}").strip().decode("ascii")
+    reviewed_bytes = reads.git("show", f"{approved['source_sha']}:{CI_WORKFLOW}")
     if f"sha256:{hashlib.sha256(reviewed_bytes).hexdigest()}" != approved["ci_workflow_digest"]:
         raise ValueError("CI workflow digest differs from the independent approval")
     for ref in (head, checkout):
-        qualified = github(f"{API}/contents/{CI_WORKFLOW}?ref={ref}")
+        qualified = reads.api(f"{API}/contents/{CI_WORKFLOW}?ref={ref}")
         _match_github(qualified, {"path": CI_WORKFLOW, "type": "file", "sha": reviewed_blob}, "qualified PR workflow blob")
-    merge = github(f"{API}/git/commits/{checkout}")
+    merge = reads.api(f"{API}/git/commits/{checkout}")
     _match_github(merge, {"sha": checkout}, "qualified merge checkout")
     _match_github(merge["tree"], {"sha": approved["ci_tree_sha"]}, "qualified merge tree")
     if [parent["sha"] for parent in merge["parents"]] != [base, head]:
         raise ValueError("qualified merge checkout does not have the approved base/head parents")
-    attempt = github(attempt_path)
+    attempt = reads.api(attempt_path)
     success = {"status": "completed", "conclusion": "success"}
     _match_github(attempt, {
         **success, "id": run_id, "run_attempt": approved["ci_attempt"], "event": "pull_request",
@@ -195,14 +221,14 @@ def verify_pr_ci(approved, pr):
         _match_github(entry["base"], {"ref": "main", "sha": base}, "qualified PR base")
         _match_github(entry["base"]["repo"], {"id": repository_id}, "qualified PR base repository")
 
-    check = github(f"{API}/check-runs/{check_id}")
+    check = reads.api(f"{API}/check-runs/{check_id}")
     _match_github(check, {**success, "id": check_id, "name": "test", "head_sha": head}, "required PR check")
     _match_github(check["app"], {"id": CI_APP_ID}, "required PR check App")
     suite = attempt["check_suite_id"]
     if type(suite) is not int or suite <= 0:
         raise ValueError("missing check suite for qualified PR attempt")
     _match_github(check["check_suite"], {"id": suite}, "required PR check suite")
-    pages = github(f"{attempt_path}/jobs?per_page=100", "--paginate", "--slurp")
+    pages = reads.api(f"{attempt_path}/jobs?per_page=100", "--paginate", "--slurp")
     jobs = [job for page in pages for job in page["jobs"]]
     aggregate = [job for job in jobs if job["name"] == "test"]
     evidence_jobs = [job for job in jobs if job["name"] == "source-tree"]
@@ -232,7 +258,22 @@ def verify_pr_ci(approved, pr):
         and _github_time(job, "started_at") <= _github_time(check, "completed_at") <= merged_at
     ):
         raise ValueError("the required PR check must have passed in the approved attempt before merge")
-    verify_ci_receipt(approved, evidence, step)
+    verify_ci_receipt(approved, evidence, step, read_job_log=reads.job_log)
+
+
+def verify_protected_source(source, *, reads):
+    main = reads.api(f"{API}/branches/main")
+    _match_github(main, {"name": "main", "protected": True}, "branch")
+    tip = commit_id(main["commit"]["sha"])
+    compare = reads.api(f"{API}/compare/{source}...{tip}?per_page=1")
+    if (compare["status"] not in ("ahead", "identical")
+            or compare["base_commit"]["sha"] != source or compare["merge_base_commit"]["sha"] != source):
+        raise ValueError("promotion source is not an ancestor of protected main")
+    for path in REVIEWED_GATE:
+        reviewed = reads.api(f"{API}/contents/{path}?ref={tip}")
+        blob = reads.git("rev-parse", f"{source}:{path}").strip().decode("ascii")
+        _match_github(reviewed, {"type": "file", "path": path, "sha": blob}, f"current main {path}")
+    return main
 
 
 def admission(env, scratch):
@@ -255,19 +296,11 @@ def admission(env, scratch):
     if set(fingerprints) & set(source_signers):
         raise ValueError("source approval and smoke receipt require separate authorities")
 
-    main = github(f"{API}/branches/main")
-    _match_github(main, {"name": "main", "protected": True}, "branch")
-    tip = commit_id(main["commit"]["sha"])
-    compare = github(f"{API}/compare/{source}...{tip}?per_page=1")
-    if (compare["status"] not in ("ahead", "identical")
-            or compare["base_commit"]["sha"] != source or compare["merge_base_commit"]["sha"] != source):
-        raise ValueError("promotion source is not an ancestor of protected main")
-    for path in REVIEWED_GATE:
-        reviewed = github(f"{API}/contents/{path}?ref={tip}")
-        blob = git("rev-parse", f"{source}:{path}").strip().decode("ascii")
-        _match_github(reviewed, {"type": "file", "path": path, "sha": blob}, f"current main {path}")
+    reads = hosted_source_reads()
+    main = verify_protected_source(source, reads=reads)
     approved = verify_source_approval(
         env.get("BEDROCK_RELEASE_SOURCE_APPROVAL", ""), source=source, keyring=source_keyring, fingerprints=source_signers,
+        reads=reads,
     )
 
     tag_ref = github(f"{API}/git/ref/tags/{tag}")
@@ -305,8 +338,10 @@ def download_artifact(endpoint, path, size):
                 download.kill()
 
 
-def approved_fabric(source):
-    values = yaml_mapping(git("show", f"{source}:release/values/fabric.yaml"))["global"]
+def approved_fabric(source, *, read_git=None):
+    if read_git is None:
+        read_git = git
+    values = yaml_mapping(read_git("show", f"{source}:release/values/fabric.yaml"))["global"]
     image = values["images"]["fabric"]
     ref = f'{values["registry"]["address"]}/{image["repository"]}:{image["tag"]}'
     if not FABRIC_REF.fullmatch(ref):
@@ -314,14 +349,16 @@ def approved_fabric(source):
     return ref
 
 
-def staged_attempt(claimed, main):
+def staged_attempt(claimed, main, *, read_api=None):
+    if read_api is None:
+        read_api = github
     attempt = f"{API}/actions/runs/{claimed['run_id']}/attempts/{claimed['run_attempt']}"
     artifact = f"{API}/actions/artifacts/{claimed['artifact_id']}"
     try:
-        metadata = github(artifact)
-        pages = github(f"{attempt}/jobs?per_page=100", "--paginate", "--slurp")
+        metadata = read_api(artifact)
+        pages = read_api(f"{attempt}/jobs?per_page=100", "--paginate", "--slurp")
         provenance = verify_stage_provenance(
-            claimed, repository=github(API), main=main, attempt=github(attempt),
+            claimed, repository=read_api(API), main=main, attempt=read_api(attempt),
             jobs=[job for page in pages for job in page["jobs"]], artifact=metadata,
         )
     except (KeyError, TypeError, ValueError) as exc:
@@ -329,24 +366,36 @@ def staged_attempt(claimed, main):
     return artifact, metadata, provenance
 
 
-def verify_promotion(env, scratch):
-    tag_oid, main, receipt, digest, signer, fingerprints, approved = admission(env, scratch)
+def admitted_binding(receipt, *, read_git=None):
     claimed = parse_receipt(receipt)["binding"]
-    version = claimed["tag"]
-    fabric = approved_fabric(claimed["source_sha"])
+    fabric = approved_fabric(claimed["source_sha"], read_git=read_git)
     if fabric != claimed["fabric_ref"]:
         raise ValueError("signed receipt Fabric image differs from committed values")
+    return claimed
 
+
+def verify_staged_payload(archive, scratch, *, claimed, approved, provenance, trusted_root,
+                          receipt, digest, signer, fingerprints):
+    assets = verify_offline_staging(
+        archive, out_parent=scratch, binding=claimed, approved=approved, trusted_root=trusted_root,
+    )
+    validate_receipt(
+        receipt, expected={"tag": claimed["tag"], "fabric_ref": claimed["fabric_ref"], **provenance, **assets["binding"]},
+        verified_receipt_sha256=digest, verified_signer=signer, allowed_signers=fingerprints,
+    )
+    return assets
+
+
+def verify_promotion(env, scratch):
+    tag_oid, main, receipt, digest, signer, fingerprints, approved = admission(env, scratch)
+    claimed = admitted_binding(receipt)
     artifact, metadata, provenance = staged_attempt(claimed, main)
     archive = scratch / "actions.zip"
     download_artifact(f"{artifact}/zip", archive, metadata["size_in_bytes"])
     try:
-        assets = verify_offline_staging(
-            archive, out_parent=scratch, binding=claimed, approved=approved, trusted_root=TRUSTED_ROOT,
-        )
-        validate_receipt(
-            receipt, expected={"tag": version, "fabric_ref": fabric, **provenance, **assets["binding"]},
-            verified_receipt_sha256=digest, verified_signer=signer, allowed_signers=fingerprints,
+        assets = verify_staged_payload(
+            archive, scratch, claimed=claimed, approved=approved, provenance=provenance, trusted_root=TRUSTED_ROOT,
+            receipt=receipt, digest=digest, signer=signer, fingerprints=fingerprints,
         )
         return tag_oid, assets["asset_directory"], assets["binding"]["bedrock_index"]
     finally:
