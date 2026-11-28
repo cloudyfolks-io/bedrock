@@ -22,7 +22,9 @@ from cryptography.hazmat.primitives.asymmetric import ec
 
 import release_offline_staging as staging
 import release_promotion as promotion
-from release_bundle_contents import IMAGE_NAME, IMAGE_REF, image_file, verify_airgap_graph
+from release_bundle_contents import (
+    IMAGE_NAME, IMAGE_REF, METADATA_LIMIT, BundleTarMember, image_file, tar_entries, verify_airgap_graph,
+)
 from release_stage_assets import SIGNATURE, SUMS
 from test_ci_smoke_receipt import fixture
 from test_ci_stage_provenance import NOW, SOURCE, responses
@@ -126,6 +128,97 @@ def staging_signature(binding, **override):
         "verificationMaterial": {"certificate": {"rawBytes": base64.b64encode(raw).decode()}},
         "messageSignature": {},
     }).encode()
+
+
+class BundleTarTest(unittest.TestCase):
+    @staticmethod
+    def pax_header(fields):
+        member = tarfile.TarInfo("fixture")
+        member.pax_headers = fields
+        return member.tobuf(format=tarfile.PAX_FORMAT)[:-tarfile.BLOCKSIZE]
+
+    def read_tar(self, stream):
+        with tarfile.open(fileobj=stream, mode="r|", tarinfo=BundleTarMember, bufsize=tarfile.BLOCKSIZE) as archive:
+            return [(member.name, archive.extractfile(member).read() if member.isfile() else None)
+                    for member in tar_entries(archive)]
+
+    def test_reject_global_oversized_and_old_sparse_headers_before_reading_body(self):
+        for kind, size, error in (
+            (tarfile.XGLTYPE, 16, "global PAX"),
+            (tarfile.XHDTYPE, METADATA_LIMIT + 1, "metadata header size"),
+            (tarfile.GNUTYPE_LONGNAME, METADATA_LIMIT + 1, "metadata header size"),
+            (tarfile.GNUTYPE_SPARSE, 0, "archive entry type"),
+        ):
+            member = tarfile.TarInfo("fixture")
+            member.type, member.size = kind, size
+            stream = Mock(wraps=io.BytesIO(member.tobuf(format=tarfile.GNU_FORMAT)))
+            with self.subTest(kind=kind), self.assertRaisesRegex(ValueError, error):
+                self.read_tar(stream)
+            stream.read.assert_called_once_with(tarfile.BLOCKSIZE)
+
+    def test_reject_sparse_pax_before_reading_following_header_or_map(self):
+        for fields in (
+            {"GNU.sparse.size": "1", "GNU.sparse.offset": "0", "GNU.sparse.numbytes": "1"},
+            {"GNU.sparse.map": "0,1"},
+            {"GNU.sparse.major": "1", "GNU.sparse.minor": "0"},
+        ):
+            header = self.pax_header(fields)
+            stream = Mock(wraps=io.BytesIO(header + tar_bytes({"fixture": b"1\n0\n1\n"})))
+            with self.subTest(fields=fields), self.assertRaisesRegex(ValueError, "GNU sparse PAX"):
+                self.read_tar(stream)
+            self.assertEqual(stream.read.call_count * tarfile.BLOCKSIZE, len(header))
+
+    def test_reject_bad_pax_framing_size_nesting_and_budget(self):
+        def pax(payload):
+            member = tarfile.TarInfo("PaxHeader")
+            member.type, member.size = tarfile.XHDTYPE, len(payload)
+            return member.tobuf() + payload.ljust(tarfile.BLOCKSIZE, b"\0")
+
+        entry = tar_bytes({"fixture": b"release contents"})
+        valid = pax(b"12 mtime=42\n")
+        for payload, error in (
+            (pax(b"999 path=a\n") + entry, "PAX record framing"),
+            (pax(b"10 size=x\n") + entry, "PAX number"),
+            (pax(b"11 size=-1\n") + entry, "PAX size"),
+            (pax(b"12 path=a\0b\n") + entry, "PAX record"),
+            (valid + valid + entry, "archive entry type"),
+            (valid + bytes(2 * tarfile.BLOCKSIZE), "entry after tar metadata"),
+        ):
+            with self.subTest(error=error), self.assertRaisesRegex(ValueError, error):
+                self.read_tar(io.BytesIO(payload))
+
+        # Two individually valid headers must still fit the aggregate budget.
+        with patch("release_bundle_contents.TAR_METADATA_BUDGET", tarfile.BLOCKSIZE):
+            stream = io.BytesIO(valid + entry[:2 * tarfile.BLOCKSIZE] + valid + entry)
+            with self.assertRaisesRegex(ValueError, "archive budget"):
+                self.read_tar(stream)
+            self.assertEqual(stream.tell(), 5 * tarfile.BLOCKSIZE)
+
+    def test_support_plain_ustar_local_pax_and_gnu_longname(self):
+        for format, name in (
+            (tarfile.USTAR_FORMAT, "a" * 80 + "/" + "b" * 70),
+            (tarfile.PAX_FORMAT, "a" * 120 + "/é"),
+            (tarfile.GNU_FORMAT, "a" * 120 + "/fixture"),
+        ):
+            stream = io.BytesIO()
+            with tarfile.open(fileobj=stream, mode="w", format=format) as archive:
+                directory = tarfile.TarInfo("directory")
+                directory.type = tarfile.DIRTYPE
+                archive.addfile(directory)
+                member = tarfile.TarInfo(name)
+                member.size = 5
+                if format == tarfile.PAX_FORMAT:
+                    member.pax_headers = {"mtime": "-0.123456789", "SCHILY.xattr.user.fixture": "value"}
+                archive.addfile(member, io.BytesIO(b"bytes"))
+            stream.seek(0)
+            with self.subTest(format=format):
+                self.assertEqual(self.read_tar(stream), [("directory", None), (name, b"bytes")])
+
+        # The local size determines the data offset; an empty path keeps the base name.
+        header = self.pax_header({"path": "", "size": "5"})
+        member = tarfile.TarInfo("fixture")
+        body = b"bytes".ljust(3 * tarfile.BLOCKSIZE, b"\0")
+        self.assertEqual(self.read_tar(io.BytesIO(header + member.tobuf() + body)), [("fixture", b"bytes")])
 
 
 class PromotionTest(unittest.TestCase):
