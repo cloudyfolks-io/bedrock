@@ -2,6 +2,7 @@
 """Check the pinned inputs for the grouped smoke's forward upgrade. Never starts Lima."""
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -10,13 +11,14 @@ import stat
 import subprocess
 import tarfile
 import tempfile
+from contextlib import contextmanager
 from pathlib import Path
 
 from release_bundle_contents import (
     BoundedBundleReader, BundleTarMember, json_mapping, small_member, tar_entries, yaml_mapping,
 )
 from release_smoke_receipt import INDEX, REPOSITORY, SHA256, _check_binding
-from release_stage_assets import SIGNATURE, SUMS, _digest, _file_state, _sums
+from release_stage_assets import SIGNATURE, SUMS, _digest, _file_state
 
 HARNESS = "4d349149b6b1e25238f2ac8851ec4b4cf40cdb5a"
 SIGNER = "C96BE1E772AAB912C6181D46C4185415A62D23FD"
@@ -33,6 +35,7 @@ SOURCE_BINARY_SIZE = 90312611
 SOURCE_ARCHIVE_SIZE = 11564797349
 MAX_ARCHIVE_SIZE = 16 * 1024**3
 METADATA = {"bundle.yaml", "release/release.yaml"}
+FORWARD_NATIVE_TEARDOWN = "forward-native-teardown.json"
 
 
 def names(version):
@@ -53,19 +56,73 @@ def private_path(path, *, directory=False):
     return info
 
 
-def checked_file(path, expected, maximum, *, size=None):
+@contextmanager
+def stable_file(path, maximum, *, size=None):
     info = private_path(path)
-    if not re.fullmatch(SHA256, expected) or not 0 < info.st_size <= maximum or (
-        size is not None and info.st_size != size
-    ):
-        raise ValueError(f"invalid size or digest pin: {path}")
+    if not 0 < info.st_size <= maximum or (size is not None and info.st_size != size):
+        raise ValueError(f"invalid file size: {path}")
     flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
     with os.fdopen(os.open(path, flags), "rb") as stream:
         original = _file_state(info)
-        if original != _file_state(os.fstat(stream.fileno())) or _digest(stream) != expected:
-            raise ValueError(f"digest mismatch: {path}")
+        if original != _file_state(os.fstat(stream.fileno())):
+            raise ValueError(f"file changed before verification: {path}")
+        yield stream, info.st_size
         if original != _file_state(os.fstat(stream.fileno())) or original != _file_state(path.lstat()):
             raise ValueError(f"file changed during verification: {path}")
+
+
+def checked_file(path, expected, maximum, *, size=None):
+    with stable_file(path, maximum, size=size) as (stream, _):
+        if not re.fullmatch(SHA256, expected) or _digest(stream) != expected:
+            raise ValueError(f"digest mismatch: {path}")
+
+
+def private_bytes(path, maximum, *, size=None):
+    with stable_file(path, maximum, size=size) as (stream, original_size):
+        raw = stream.read(maximum + 1)
+        if len(raw) != original_size:
+            raise ValueError(f"file changed during read: {path}")
+    return raw
+
+
+def checked_sums(path, expected, names, *, maximum=64 * 1024, size=None):
+    raw = private_bytes(path, maximum, size=size)
+    if hashlib.sha256(raw).hexdigest() != expected:
+        raise ValueError(f"digest mismatch: {path}")
+    checksums = {}
+    for line in raw.decode("ascii").splitlines():
+        match = re.fullmatch(r"([0-9a-f]{64})  ([A-Za-z0-9_.-]+)", line)
+        if not match or match[2] in checksums:
+            raise ValueError("invalid or duplicate SHA256SUMS entry")
+        checksums[match[2]] = match[1]
+    if checksums.keys() != set(names):
+        raise ValueError("unexpected or missing SHA256SUMS entry")
+    return checksums
+
+
+def native_teardown_proof(raw, *, nonce, binding_sha256, guest, lima_home):
+    """Return typed coordinator teardown observations bound to the native bytes."""
+    if (type(raw) is not bytes or not 0 < len(raw) <= 64 * 1024
+            or not re.fullmatch(r"[0-9a-f]{32}", nonce) or not re.fullmatch(SHA256, binding_sha256)):
+        raise ValueError("invalid forward native teardown binding")
+    expected = {
+        "schema": "bedrock-forward-native-teardown/v1", "nonce": nonce, "binding_sha256": binding_sha256,
+        "guest": guest, "lima_home": str(lima_home), "delete_exit": 0, "list_exit": 0,
+        "guest_absent": True, "lima_home_absent": True, "owned_disks": [], "owned_mounts": [], "owned_processes": [],
+    }
+    record = json_mapping(raw)
+    if record != expected or any(type(record[key]) is not type(value) for key, value in expected.items()):
+        raise ValueError("forward native teardown is incomplete or differs from this run")
+    binding = {
+        "schema": "bedrock-forward-native-teardown-proof/v1", "native_teardown_sha256": hashlib.sha256(raw).hexdigest(),
+        "guest": guest, "lima_home": str(lima_home),
+    }
+    return {
+        "guest_absent": {**binding, "guest_absent": True, "delete_exit": 0, "list_exit": 0},
+        "disks_absent": {**binding, "owned_disks": []},
+        "private_home_absent": {**binding, "lima_home_absent": True, "owned_mounts": []},
+        "processes_absent": {**binding, "owned_processes": []},
+    }
 
 
 def verify_git(repo):
@@ -185,16 +242,14 @@ def check_inputs(repo, published, staged, base, base_sha, binding):
 
     source, source_binaries = names(SOURCE_VERSION)
     target, target_binaries = names(version)
-    checked_file(published / SUMS, SOURCE_SUMS, 288, size=288)
+    source_sums = checked_sums(published / SUMS, SOURCE_SUMS, [source, *source_binaries], maximum=288, size=288)
     checked_file(published / SIGNATURE, SOURCE_SIGNATURE, SOURCE_SIGNATURE_SIZE, size=SOURCE_SIGNATURE_SIZE)
-    source_sums = _sums(published / SUMS, [source, *source_binaries])
     if source_sums[source_binaries[0]] != SOURCE_BINARY:
         raise ValueError("published binary pin differs from signed v0.5.0 checksums")
     checked_file(published / source_binaries[0], SOURCE_BINARY, SOURCE_BINARY_SIZE, size=SOURCE_BINARY_SIZE)
     checked_file(published / source, source_sums[source], SOURCE_ARCHIVE_SIZE, size=SOURCE_ARCHIVE_SIZE)
 
-    checked_file(staged / SUMS, binding["sha256sums_sha256"], 64 * 1024)
-    target_sums = _sums(staged / SUMS, [target, *target_binaries])
+    target_sums = checked_sums(staged / SUMS, binding["sha256sums_sha256"], [target, *target_binaries])
     if target_sums[target] != binding["bundle_sha256"]:
         raise ValueError("staged checksum file does not name the approved bundle")
     checked_file(staged / target_binaries[0], target_sums[target_binaries[0]], MAX_ARCHIVE_SIZE)
@@ -228,10 +283,8 @@ def main():
             raise ValueError("supply both the forward lock path and its inherited descriptor")
         if args.forward_lock is not None:
             require_forward_lock(args.forward_lock, args.forward_lock_fd)
-        if private_path(args.binding).st_size > 4096:
-            raise ValueError("release binding exceeds its byte limit")
         frame = check_inputs(args.repo, args.published, args.staged, args.base_image, args.base_sha256,
-                             json_mapping(args.binding.read_bytes()))
+                             json_mapping(private_bytes(args.binding, 4096)))
         if args.forward_lock is not None:
             require_forward_lock(args.forward_lock, args.forward_lock_fd)
         print(json.dumps(frame, sort_keys=True))

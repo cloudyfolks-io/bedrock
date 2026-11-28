@@ -3,7 +3,7 @@ set -Eeuo pipefail
 umask 077
 
 exact_runtime() {
-  local phase=$1 role ns deploy container ref index alias listing manifest config pod cluster
+  local phase=$1 role ns deploy container ref index alias listing manifest config pod cluster task
   cluster=$(kubectl --request-timeout=15s get namespace kube-system -o jsonpath='{.metadata.uid}')
   test -n "$cluster"
   for role in bedrock fabric; do
@@ -54,10 +54,32 @@ exact_runtime() {
         | select(.containerID | test("^containerd://[0-9a-f]{64}$"))
         | {deployment_uid:$d.metadata.uid, pod_uid:$pod.uid, node:$node, image_id:.imageID, container_id:.containerID}]
       | select(length==1) | .[0]')
+    task=null
+    if [[ $phase == target ]]; then
+      task=$(live_task "$pod" "$container" "$ref" "$index" "$config")
+    fi
     jq -cn --arg phase "$phase" --arg role "$role" --arg uid "$cluster" --arg ref "$ref" \
-      --arg index "$index" --arg manifest "$manifest" --arg config "$config" --argjson pod "$pod" \
-      '{phase:$phase,role:$role,cluster_uid:$uid,ref:$ref,index:$index,manifest:$manifest,config:$config,pod:$pod}'
+      --arg index "$index" --arg manifest "$manifest" --arg config "$config" --argjson pod "$pod" --argjson task "$task" \
+      '{phase:$phase,role:$role,cluster_uid:$uid,ref:$ref,index:$index,manifest:$manifest,config:$config,pod:$pod,task:$task}'
   done
+}
+
+live_task() {
+  local pod=$1 name=$2 ref=$3 index=$4 config=$5 uid id alias repository image pid
+  uid=$(jq -er '.pod_uid | select(length>0)' <<<"$pod") || return
+  id=$(jq -er '.container_id | sub("^containerd://"; "")' <<<"$pod") || return
+  alias=${ref%@*}
+  repository=${alias%:*}
+  image=$(ctr containers info "$id" | jq -er --arg id "$id" --arg uid "$uid" --arg name "$name" \
+    --arg ref "$ref" --arg alias "$alias" --arg canonical "$repository@$index" --arg config "$config" '
+    select(.ID==$id and .Spec.annotations["io.kubernetes.cri.sandbox-uid"]==$uid
+      and .Spec.annotations["io.kubernetes.cri.container-name"]==$name)
+    | .Image | select(.==$ref or .==$alias or .==$canonical or .==$config)') || return
+  pid=$(ctr tasks ls | awk -v id="$id" '$1 == id {
+    count++; if (NF == 3 && $2 ~ /^[1-9][0-9]*$/ && $3 == "RUNNING") pid=$2
+  } END { if (count != 1 || !pid) exit 1; print pid }') || return
+  jq -cn --arg id "$id" --arg image "$image" --argjson pid "$pid" \
+    '{container_id:("containerd://"+$id),image:$image,pid:$pid,state:"RUNNING"}'
 }
 
 ctr() {
@@ -72,6 +94,74 @@ read_content() {
   test "sha256:${actual%% *}" = "$digest"
 }
 
+boot_identity() {
+  tr -d '\n-' </proc/sys/kernel/random/boot_id
+}
+
+monotonic_us() {
+  python3 -c 'import time; print(time.monotonic_ns() // 1000)'
+}
+
+controller_identity() {
+  local boot
+  boot=$(boot_identity) || return
+  [[ $boot == "$EXACT_BOOT_ID" ]] || return 1
+  command systemctl show k0scontroller.service \
+    -p ActiveState -p InvocationID -p ActiveEnterTimestamp -p ActiveEnterTimestampMonotonic |
+    jq -nRce --arg boot "$boot" '
+      [inputs | capture("^(?<key>[^=]+)=(?<value>.*)$")] | from_entries
+      | select(.ActiveState=="active" and (.InvocationID | test("^[0-9a-f]{32}$"))
+        and (.ActiveEnterTimestamp | length)>0 and (.ActiveEnterTimestampMonotonic | test("^[1-9][0-9]*$")))
+      | {boot_id:$boot,invocation_id:.InvocationID,active_at:.ActiveEnterTimestamp,
+         active_monotonic_us:(.ActiveEnterTimestampMonotonic | tonumber)}'
+}
+
+systemctl() {
+  if [[ $# == 5 && $* == 'show k0scontroller -p ActiveEnterTimestamp --value' ]]; then
+    # This exact signed harness call samples the restored controller start time.
+    local restored
+    restored=$(controller_identity) || return
+    (set -C; printf '%s\n' "$restored" >"$EXACT_WORK/restore-controller.json") || return
+    jq -er '.active_at' <<<"$restored"
+  else
+    command systemctl "$@"
+  fi
+}
+
+journal_receipt() {
+  local started=$1 finished=$2
+  (( started < finished )) || return 1
+  journalctl --quiet --no-pager --boot="$EXACT_BOOT_ID" --unit=k0scontroller.service \
+    --output=json --all --output-fields=MESSAGE,_SYSTEMD_UNIT,_SYSTEMD_INVOCATION_ID |
+    jq -nce --arg boot "$EXACT_BOOT_ID" --argjson start "$started" --argjson end "$finished" \
+      --slurpfile source "$EXACT_WORK/source-controller.json" --slurpfile restored "$EXACT_WORK/restore-controller.json" '
+    $source[0] as $a | $restored[0] as $b
+    | select($a.boot_id==$boot and $b.boot_id==$boot and $a.invocation_id!=$b.invocation_id
+      and $a.active_monotonic_us>=$start and $a.active_monotonic_us<$b.active_monotonic_us
+      and $b.active_monotonic_us<=$end)
+    | reduce inputs as $entry ({source_entries:0,restore_entries:0,entries:0};
+      ($entry.__MONOTONIC_TIMESTAMP | tonumber) as $time
+      | if $entry._BOOT_ID!=$boot then
+        error("invalid k0s journal entry")
+      elif $time<$start or $time>$end then .
+      elif ($entry.MESSAGE|type)!="string" then error("invalid k0s journal message")
+      elif ($entry.MESSAGE | test("^-- No entries --$|ImagePullBackOff|ErrImagePull|failed to pull (and unpack )?image"; "i"))
+        then error("k0s journal contains an image pull failure or no-entry marker")
+      else
+        .entries += 1
+        | if ($entry._SYSTEMD_UNIT=="k0scontroller.service" and ($entry.MESSAGE | test("\\S"))) then
+            if ($entry._SYSTEMD_INVOCATION_ID==$a.invocation_id and $time>=$a.active_monotonic_us)
+                then .source_entries += 1
+              elif ($entry._SYSTEMD_INVOCATION_ID==$b.invocation_id and $time>=$b.active_monotonic_us)
+                then .restore_entries += 1
+              else . end
+          else . end
+      end)
+    | select(.source_entries>0 and .restore_entries>0)
+    | . + {boot_id:$boot,replay_started_monotonic_us:$start,observed_until_monotonic_us:$end,
+           source_controller:$a,restored_controller:$b}'
+}
+
 if [[ ${BASH_SOURCE[0]} != "$0" ]]; then
   return
 fi
@@ -81,6 +171,7 @@ if [[ $# == 1 && $1 == --source-init ]]; then
   export BUNDLE="$PWD/$BUNDLE" BIN="$PWD/$BIN" RELEASE_DIR="$PWD/$RELEASE_DIR"
   (cd "$EXACT_INPUT/source-harness" && /bin/bash hack/e2e-init.sh)
   exact_runtime source >"$EXACT_WORK/source-runtime.jsonl"
+  controller_identity >"$EXACT_WORK/source-controller.json"
   exit
 fi
 
@@ -91,7 +182,10 @@ done
 EXACT_INPUT=$1
 EXACT_FRAME=$EXACT_INPUT/forward-inputs.json
 EXACT_WORK=$(mktemp -d)
-export EXACT_INPUT EXACT_FRAME EXACT_WORK
+EXACT_BOOT_ID=$(boot_identity)
+[[ $EXACT_BOOT_ID =~ ^[0-9a-f]{32}$ ]]
+export EXACT_INPUT EXACT_FRAME EXACT_WORK EXACT_BOOT_ID
+export -f boot_identity controller_identity systemctl
 export KUBECONFIG=/var/lib/k0s/pki/admin.conf
 trap 'rm -rf -- "$EXACT_WORK"' EXIT
 
@@ -137,16 +231,15 @@ done
 mkdir "dist/release-$VERSION_A"
 tar --zstd -xOf "dist/bedrock-$VERSION_A-bundle-amd64.tar.zst" release/release.yaml >"dist/release-$VERSION_A/release.yaml"
 
+replay_started=$(monotonic_us)
 /bin/bash hack/e2e-upgrade.sh
+[[ $(controller_identity) == "$(<"$EXACT_WORK/restore-controller.json")" ]]
 exact_runtime target >"$EXACT_WORK/target-runtime.jsonl"
 runtime=("$EXACT_WORK/source-runtime.jsonl" "$EXACT_WORK/target-runtime.jsonl")
 jq -es 'length==4 and ([.[].cluster_uid] | unique | length)==1' "${runtime[@]}" >/dev/null
 kubectl --request-timeout=15s get events -A -o json >"$EXACT_WORK/events.json"
 jq -e 'all(.items[]; ((.reason + " " + .message) | test("ImagePullBackOff|ErrImagePull|failed to pull image"; "i") | not))' \
   "$EXACT_WORK/events.json" >/dev/null
-journalctl --boot --unit k0scontroller --output=cat --no-pager >"$EXACT_WORK/k0s.log"
-test -s "$EXACT_WORK/k0s.log"
-if grep -qiE 'ImagePullBackOff|ErrImagePull|failed to pull (and unpack )?image' "$EXACT_WORK/k0s.log"; then
-  exit 1
-fi
-jq -cs '{schema:"bedrock-forward-runtime/v1", observations:.}' "${runtime[@]}"
+journal=$(journal_receipt "$replay_started" "$(monotonic_us)")
+[[ $(controller_identity) == "$(<"$EXACT_WORK/restore-controller.json")" ]]
+jq -cs --argjson journal "$journal" '{schema:"bedrock-forward-runtime/v1", observations:., journal:$journal}' "${runtime[@]}"

@@ -13,6 +13,8 @@ authorized disposable guest.
   parts as `bedrock-$version-bundle-amd64.tar.zst`. The checked staged directory
   contains that file, its published-format `SHA256SUMS`, and the staged amd64
   binary. The forward and fresh install stages must consume that same bundle.
+  Each `SHA256SUMS` is parsed from the bytes hashed through a single private,
+  no-follow file descriptor. The checker rejects a changed file or path.
 - Prepare private copies of the authenticated published v0.5.0 bundle, amd64
   binary, `SHA256SUMS`, and `SHA256SUMS.sigstore.json`. The adapter verifies
   the exact historically authenticated checksum and signature bytes and the
@@ -104,11 +106,23 @@ one final JSON line `bedrock-forward-runtime/v1`. The record identifies the
 same cluster UID at source initialization and after the target's encrypted
 etcd restore. For Bedrock and Fabric it records the deployed reference, the
 actual containerd index, its Linux amd64 manifest and config, and the owned
-ready Pod UID, node, image ID and container ID. Match those four observations
-to the two product identities in `forward-inputs.json`; save the JSON and hash
-it separately from `upgrade.log`. Require the signed harness's authn, DNS,
-pin and restore assertions, and the adapter's API-event and k0s-log checks
-for pull failures.
+ready Pod UID, node, image ID and container ID. Each target observation also
+requires the exact container ID and Pod UID in containerd, an image matching
+the admitted OCI graph, and a `RUNNING` task with a nonzero PID. Source
+observations carry `task: null`.
+
+The runtime record's `journal` is scoped to the monotonic replay window and
+one kernel boot ID. It names the source invocation after published init and the restored
+invocation sampled at the signed harness's restore timestamp check. Both must
+have nonempty service entries at or after their respective activation, and the
+restored invocation must stay active through runtime observation. An empty
+journal, `-- No entries --`, a stale invocation, or an image pull failure
+fails the forward check.
+
+Match all four runtime observations to `forward-inputs.json`; save and hash
+the JSON separately from `upgrade.log`. Require the signed harness's authn,
+DNS, pin and restore assertions, plus the adapter's scoped journal and API
+event checks for pull failures.
 
 Always run teardown after any start attempt, even after timeout or signal.
 Bound `limactl delete --force` with `timeout --kill-after=15s 90s`. Require
@@ -123,12 +137,25 @@ of the upgrade exit file. Missing, inconsistent or failed cleanup blocks
 the next guest. Retain a failed home and its evidence. Never retry on
 disconnect without establishing the original process and teardown outcome.
 
-A passing `teardown.json` has `schema: "bedrock-forward-teardown/v1"`, the
-exact `guest` and `lima_home`, `delete_exit: 0`, `list_exit: 0`,
-`guest_absent: true`, `owned_processes: []`, `owned_mounts: []`, and
-`lima_home_absent: true`. Record disk absence in the post-delete inventory
-before removing the home. The receipt supplements the inventory and command
-logs; it cannot substitute for them.
+Write the forward-native receipt atomically as `forward-native-teardown.json`
+in the forward stage directory. A pass has
+`schema: "bedrock-forward-native-teardown/v1"`, the coordinator `nonce` and
+`binding_sha256`, the exact `guest` and `lima_home`, integer `delete_exit: 0`
+and `list_exit: 0`, booleans `guest_absent: true` and `lima_home_absent: true`,
+and empty `owned_disks`, `owned_mounts`, and `owned_processes` arrays. Record
+disk absence in the post-delete inventory before removing the home. The
+receipt supplements the inventory and command logs.
+
+The coordinator owns both stage-level and batch-level `teardown.json`.
+Read `FORWARD_NATIVE_TEARDOWN` with the coordinator's safe evidence reader
+and pass the exact bytes to
+`native_teardown_proof(raw, *, nonce, binding_sha256, guest, lima_home)`.
+Use the returned typed values as `observed` for the forward stage's
+`guest_absent`, `disks_absent`, `private_home_absent`, and `processes_absent`
+leaves. Each has schema `bedrock-forward-native-teardown-proof/v1` and the
+exact native `native_teardown_sha256`. Recompute and compare those values
+when the coordinator checks the forward teardown, including its final
+evidence reread. A generic passing leaf cannot replace the native receipt.
 
 Save the verified binding, base digest, input receipt, launch config, logs,
 exit codes, runtime observations and teardown receipt in the private evidence
