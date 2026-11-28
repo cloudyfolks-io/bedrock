@@ -56,7 +56,7 @@ exact_runtime() {
       | select(length==1) | .[0]')
     task=null
     if [[ $phase == target ]]; then
-      task=$(live_task "$pod" "$container" "$ref" "$index" "$config")
+      task=$(live_task "$pod" "$container" "$config")
     fi
     jq -cn --arg phase "$phase" --arg role "$role" --arg uid "$cluster" --arg ref "$ref" \
       --arg index "$index" --arg manifest "$manifest" --arg config "$config" --argjson pod "$pod" --argjson task "$task" \
@@ -65,21 +65,25 @@ exact_runtime() {
 }
 
 live_task() {
-  local pod=$1 name=$2 ref=$3 index=$4 config=$5 uid id alias repository image pid
+  local pod=$1 name=$2 config=$3 uid id cri pid
   uid=$(jq -er '.pod_uid | select(length>0)' <<<"$pod") || return
   id=$(jq -er '.container_id | sub("^containerd://"; "")' <<<"$pod") || return
-  alias=${ref%@*}
-  repository=${alias%:*}
-  image=$(ctr containers info "$id" | jq -er --arg id "$id" --arg uid "$uid" --arg name "$name" \
-    --arg ref "$ref" --arg alias "$alias" --arg canonical "$repository@$index" --arg config "$config" '
-    select(.ID==$id and .Spec.annotations["io.kubernetes.cri.sandbox-uid"]==$uid
-      and .Spec.annotations["io.kubernetes.cri.container-name"]==$name)
-    | .Image | select(.==$ref or .==$alias or .==$canonical or .==$config)') || return
+  jq -e --arg digest "$config" '.image_id | sub("^containerd://"; "") == $digest' <<<"$pod" >/dev/null || return
+  cri=$(inspect_cri "$id" | jq -ce --arg id "$id" --arg uid "$uid" --arg name "$name" --arg config "$config" '
+    .status | select(.id==$id and .state=="CONTAINER_RUNNING" and .metadata.name==$name
+      and .labels["io.kubernetes.pod.uid"]==$uid)
+    | (if has("imageId") and .imageId!="" then "imageId" else "imageRef" end) as $field
+    | select(.[$field]==$config) | {image_config_digest:.[$field],cri_digest_field:$field}') || return
   pid=$(ctr tasks ls | awk -v id="$id" '$1 == id {
     count++; if (NF == 3 && $2 ~ /^[1-9][0-9]*$/ && $3 == "RUNNING") pid=$2
   } END { if (count != 1 || !pid) exit 1; print pid }') || return
-  jq -cn --arg id "$id" --arg image "$image" --argjson pid "$pid" \
-    '{container_id:("containerd://"+$id),image:$image,pid:$pid,state:"RUNNING"}'
+  jq -cn --arg id "$id" --argjson cri "$cri" --argjson pid "$pid" \
+    '$cri + {container_id:("containerd://"+$id),pid:$pid,state:"RUNNING"}'
+}
+
+inspect_cri() {
+  local endpoint=unix:///run/k0s/containerd.sock
+  timeout --kill-after=5s 30s crictl --runtime-endpoint "$endpoint" --image-endpoint "$endpoint" inspect --output json "$1"
 }
 
 ctr() {
@@ -116,6 +120,18 @@ controller_identity() {
          active_monotonic_us:(.ActiveEnterTimestampMonotonic | tonumber)}'
 }
 
+bash() {
+  if [[ ${BASH_SOURCE[1]-} == hack/e2e-upgrade.sh && $# == 2 && $1 == -x && $2 == /*/restore-etcd-snapshot.sh ]]; then
+    # The signed harness invokes the restore script only after target verification.
+    local upgraded boundary
+    upgraded=$(controller_identity) || return
+    boundary=$(monotonic_us) || return
+    (set -C; jq -ce --argjson boundary "$boundary" '. + {restore_boundary_monotonic_us:$boundary}' \
+      <<<"$upgraded" >"$EXACT_WORK/upgraded-controller.json") || return
+  fi
+  command bash "$@"
+}
+
 systemctl() {
   if [[ $# == 5 && $* == 'show k0scontroller -p ActiveEnterTimestamp --value' ]]; then
     # This exact signed harness call samples the restored controller start time.
@@ -134,12 +150,14 @@ journal_receipt() {
   journalctl --quiet --no-pager --boot="$EXACT_BOOT_ID" --unit=k0scontroller.service \
     --output=json --all --output-fields=MESSAGE,_SYSTEMD_UNIT,_SYSTEMD_INVOCATION_ID |
     jq -nce --arg boot "$EXACT_BOOT_ID" --argjson start "$started" --argjson end "$finished" \
-      --slurpfile source "$EXACT_WORK/source-controller.json" --slurpfile restored "$EXACT_WORK/restore-controller.json" '
-    $source[0] as $a | $restored[0] as $b
-    | select($a.boot_id==$boot and $b.boot_id==$boot and $a.invocation_id!=$b.invocation_id
+      --slurpfile source "$EXACT_WORK/source-controller.json" --slurpfile upgraded "$EXACT_WORK/upgraded-controller.json" \
+      --slurpfile restored "$EXACT_WORK/restore-controller.json" '
+    $source[0] as $a | $upgraded[0] as $b | $restored[0] as $c
+    | select(all($a,$b,$c; .boot_id==$boot) and ([$a,$b,$c] | map(.invocation_id) | unique | length)==3
       and $a.active_monotonic_us>=$start and $a.active_monotonic_us<$b.active_monotonic_us
-      and $b.active_monotonic_us<=$end)
-    | reduce inputs as $entry ({source_entries:0,restore_entries:0,entries:0};
+      and $b.active_monotonic_us<=$b.restore_boundary_monotonic_us
+      and $b.restore_boundary_monotonic_us<$c.active_monotonic_us and $c.active_monotonic_us<=$end)
+    | reduce inputs as $entry ({source_entries:0,upgraded_entries:0,restore_entries:0,entries:0};
       ($entry.__MONOTONIC_TIMESTAMP | tonumber) as $time
       | if $entry._BOOT_ID!=$boot then
         error("invalid k0s journal entry")
@@ -150,16 +168,20 @@ journal_receipt() {
       else
         .entries += 1
         | if ($entry._SYSTEMD_UNIT=="k0scontroller.service" and ($entry.MESSAGE | test("\\S"))) then
-            if ($entry._SYSTEMD_INVOCATION_ID==$a.invocation_id and $time>=$a.active_monotonic_us)
+            if ($entry._SYSTEMD_INVOCATION_ID==$a.invocation_id and $time>=$a.active_monotonic_us
+                and $time<$b.active_monotonic_us)
                 then .source_entries += 1
-              elif ($entry._SYSTEMD_INVOCATION_ID==$b.invocation_id and $time>=$b.active_monotonic_us)
+              elif ($entry._SYSTEMD_INVOCATION_ID==$b.invocation_id and $time>=$b.active_monotonic_us
+                and $time<=$b.restore_boundary_monotonic_us)
+                then .upgraded_entries += 1
+              elif ($entry._SYSTEMD_INVOCATION_ID==$c.invocation_id and $time>=$c.active_monotonic_us)
                 then .restore_entries += 1
               else . end
           else . end
       end)
-    | select(.source_entries>0 and .restore_entries>0)
+    | select(.source_entries>0 and .upgraded_entries>0 and .restore_entries>0)
     | . + {boot_id:$boot,replay_started_monotonic_us:$start,observed_until_monotonic_us:$end,
-           source_controller:$a,restored_controller:$b}'
+           source_controller:$a,upgraded_controller:$b,restored_controller:$c}'
 }
 
 if [[ ${BASH_SOURCE[0]} != "$0" ]]; then
@@ -185,11 +207,11 @@ EXACT_WORK=$(mktemp -d)
 EXACT_BOOT_ID=$(boot_identity)
 [[ $EXACT_BOOT_ID =~ ^[0-9a-f]{32}$ ]]
 export EXACT_INPUT EXACT_FRAME EXACT_WORK EXACT_BOOT_ID
-export -f boot_identity controller_identity systemctl
+export -f bash boot_identity controller_identity monotonic_us systemctl
 export KUBECONFIG=/var/lib/k0s/pki/admin.conf
 trap 'rm -rf -- "$EXACT_WORK"' EXIT
 
-for tool in jq python3 curl envsubst ip modinfo modprobe sysctl sha256sum zstd timeout journalctl findmnt; do
+for tool in jq python3 curl envsubst ip modinfo modprobe sysctl sha256sum zstd timeout journalctl findmnt crictl; do
   command -v "$tool" >/dev/null
 done
 [[ ,$(findmnt -n -o OPTIONS --mountpoint "$EXACT_INPUT"), == *,ro,* ]]

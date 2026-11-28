@@ -197,7 +197,7 @@ class ForwardContractTest(unittest.TestCase):
         roles = {}
         aliases = []
         tasks = []
-        container_infos = {}
+        statuses = {}
         for role, repository, deployment, container in (
             ("bedrock", BEDROCK, "bedrock-operator", "operator"),
             ("fabric", FABRIC, "fabric-controller", "fabric-controller"),
@@ -229,20 +229,29 @@ class ForwardContractTest(unittest.TestCase):
                 pod,
             ]}
             put(self.root / f"{role}.json", json.dumps(objects).encode())
-            container_infos[role] = {"ID": container_id, "Image": f"{repository}@{index}", "Spec": {"annotations": {
-                "io.kubernetes.cri.sandbox-uid": f"{role}-pod", "io.kubernetes.cri.container-name": container,
-            }}}
-            put(self.root / container_id, json.dumps(container_infos[role]).encode())
+            statuses[role] = {"id": container_id, "imageId": config, "imageRef": f"{repository}@{index}",
+                              "state": "CONTAINER_RUNNING", "metadata": {"name": container},
+                              "labels": {"io.kubernetes.pod.uid": f"{role}-pod"}}
+            put(self.root / container_id, json.dumps({"status": statuses[role]}).encode())
         put(self.root / "frame.json", json.dumps({"target": roles}).encode())
         put(self.root / "aliases", "\n".join(aliases).encode())
         put(self.root / "tasks", "\n".join(tasks).encode())
+        crictl = self.root / "crictl"
+        put(crictl, b"""#!/bin/sh
+set -eu
+test "$#" -eq 8
+endpoint=unix:///run/k0s/containerd.sock
+test "$1 $2 $3 $4 $5 $6 $7" = "--runtime-endpoint $endpoint --image-endpoint $endpoint inspect --output json"
+cat "$EXACT_WORK/$8"
+""")
+        crictl.chmod(0o700)
         script = r"""
 source "$1"
-EXACT_WORK=$2 EXACT_FRAME=$2/frame.json
+export EXACT_WORK=$2 EXACT_FRAME=$2/frame.json PATH="$2:$PATH"
 ctr() {
     case "$*" in
         "images ls") cat "$EXACT_WORK/aliases" ;;
-        "content get "*|"containers info "*) cat "$EXACT_WORK/$3" ;;
+        "content get "*) cat "$EXACT_WORK/$3" ;;
         "tasks ls") cat "$EXACT_WORK/tasks" ;;
         *) return 99 ;;
     esac
@@ -267,7 +276,8 @@ exact_runtime target
         self.assertEqual({item["cluster_uid"] for item in observations}, {"same-cluster"})
         self.assertEqual({item["pod"]["image_id"] for item in observations}, {config})
         self.assertTrue(all(item["task"]["container_id"] == item["pod"]["container_id"]
-                            and item["task"]["pid"] == 1234 for item in observations))
+                            and item["task"]["pid"] == 1234 and item["task"]["image_config_digest"] == config
+                            and item["task"]["cri_digest_field"] == "imageId" for item in observations))
 
         fabric = self.root / "fabric.json"
         original_pod = fabric.read_bytes()
@@ -276,26 +286,45 @@ exact_runtime target
         self.assertNotEqual(subprocess.run(command, capture_output=True).returncode, 0)
         put(fabric, original_pod)
 
-        info = container_infos["fabric"]
-        for name, changed in (("wrong image", {**info, "Image": f"{FABRIC}:candidate"}),
-                              ("wrong ID", {**info, "ID": "6" * 64}),
-                              ("wrong owner", {**info, "Spec": {"annotations": {}}})):
+        status = statuses["fabric"]
+        inspect = self.root / status["id"]
+        legacy = {key: value for key, value in status.items() if key != "imageId"}
+        put(inspect, json.dumps({"status": {**legacy, "imageRef": config}}).encode())
+        result = subprocess.run(command, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout.splitlines()[-1])["task"]["cri_digest_field"], "imageRef")
+        for name, changed in (
+            ("wrong digest despite admitted index", {**status, "imageId": FABRIC_INDEX}),
+            ("wrong imageId cannot fall back", {**status, "imageId": FABRIC_INDEX, "imageRef": config}),
+            ("mutable tag", {**legacy, "imageRef": f"{FABRIC}:v1.0.0"}),
+            ("only current repository digest", legacy),
+            ("missing digest semantics", {key: value for key, value in legacy.items() if key != "imageRef"}),
+            ("wrong ID", {**status, "id": "6" * 64}), ("wrong owner", {**status, "labels": {}}),
+            ("CRI container stopped", {**status, "state": "CONTAINER_EXITED"}),
+        ):
             with self.subTest(name=name):
-                put(self.root / info["ID"], json.dumps(changed).encode())
+                put(inspect, json.dumps({"status": changed}).encode())
                 self.assertNotEqual(subprocess.run(command, capture_output=True).returncode, 0)
-        put(self.root / info["ID"], json.dumps(info).encode())
+        put(inspect, json.dumps({"status": status}).encode())
         for name, rows in (("missing", tasks[:1]), ("stopped", [tasks[0], tasks[1].replace("RUNNING", "STOPPED")])):
             with self.subTest(task=name):
                 put(self.root / "tasks", "\n".join(rows).encode())
                 self.assertNotEqual(subprocess.run(command, capture_output=True).returncode, 0)
+        put(self.root / "tasks", "\n".join(tasks).encode())
+        with crictl.open("ab") as mock:
+            mock.write(b"exit 98\n")
+        self.assertNotEqual(subprocess.run(command, capture_output=True).returncode, 0)
 
-    def test_journal_requires_same_boot_and_both_controller_invocations(self):
-        boot, source, restored = "a" * 32, "b" * 32, "c" * 32
-        for phase, invocation, active in (("source", source, 10), ("restore", restored, 20)):
-            put(self.root / f"{phase}-controller.json", json.dumps({
+    def test_journal_requires_same_boot_and_all_three_controller_invocations(self):
+        boot, source, upgraded, restored = "a" * 32, "b" * 32, "c" * 32, "d" * 32
+        for phase, invocation, active in (("source", source, 10), ("upgraded", upgraded, 20), ("restore", restored, 30)):
+            receipt = {
                 "boot_id": boot, "invocation_id": invocation, "active_at": "timestamp", "active_monotonic_us": active,
-            }).encode())
-        start, end = 5, 30
+            }
+            if phase == "upgraded":
+                receipt["restore_boundary_monotonic_us"] = 25
+            put(self.root / f"{phase}-controller.json", json.dumps(receipt).encode())
+        start, end = 5, 40
 
         def entry(invocation, monotonic, **extra):
             return {
@@ -318,30 +347,49 @@ journal_receipt "$4" "$5"
                    str(self.root), boot, str(start), str(end))
         journal = self.root / "journal"
         encode = lambda *entries: ("\n".join(json.dumps(item) for item in entries) + "\n").encode()
-        a, b = entry(source, 11), entry(restored, 21)
-        put(journal, encode(a, b))
+        a, b, c = entry(source, 11), entry(upgraded, 21), entry(restored, 31)
+        put(journal, encode(a, b, c))
         result = subprocess.run(command, capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
         receipt = json.loads(result.stdout)
-        self.assertEqual((receipt["boot_id"], receipt["source_entries"], receipt["restore_entries"]), (boot, 1, 1))
+        self.assertEqual((receipt["boot_id"], receipt["source_entries"], receipt["upgraded_entries"],
+                          receipt["restore_entries"]), (boot, 1, 1, 1))
+        self.assertEqual(receipt["upgraded_controller"]["restore_boundary_monotonic_us"], 25)
         self.assertEqual(receipt["restored_controller"]["invocation_id"], restored)
         for name, raw in (
-            ("empty", b""), ("sentinel", b"-- No entries --\n"), ("missing restore", encode(a)),
-            ("wrong boot", encode(a, {**b, "_BOOT_ID": "d" * 32})),
-            ("stale restore", encode(a, entry(restored, 19))),
-            ("unrelated invocation", encode(a, entry("d" * 32, 21))),
-            ("outside this replay", encode(a, entry(restored, end + 1))),
-            ("pull failure during upgrade", encode(a, entry("d" * 32, 15, MESSAGE="failed to pull and unpack image"), b)),
+            ("empty", b""), ("sentinel", b"-- No entries --\n"), ("missing restore", encode(a, b)),
+            ("missing upgraded", encode(a, c)), ("missing source", encode(b, c)),
+            ("wrong boot", encode(a, b, {**c, "_BOOT_ID": "e" * 32})),
+            ("stale restore", encode(a, b, entry(restored, 29))),
+            ("upgraded entries past restore boundary", encode(a, entry(upgraded, 26), c)),
+            ("unrelated invocation", encode(a, entry("e" * 32, 21), c)),
+            ("outside this replay", encode(a, b, entry(restored, end + 1))),
+            ("pull failure during upgrade", encode(a, b, entry(upgraded, 22, MESSAGE="failed to pull and unpack image"), c)),
         ):
             with self.subTest(name=name):
                 put(journal, raw)
                 self.assertNotEqual(subprocess.run(command, capture_output=True).returncode, 0)
 
-    def test_signed_restore_timestamp_hook_captures_once_in_child_bash(self):
-        fixture = self.root / "controller.json"
-        identity = {"boot_id": "a" * 32, "invocation_id": "c" * 32, "active_at": "restored",
-                    "active_monotonic_us": 20}
-        put(fixture, json.dumps(identity).encode())
+    def test_signed_restore_boundary_captures_upgraded_before_start_and_restored_after(self):
+        base = {"boot_id": "a" * 32, "invocation_id": "b" * 32, "active_at": "upgraded", "active_monotonic_us": 20}
+        restored = {**base, "invocation_id": "c" * 32, "active_at": "restored", "active_monotonic_us": 30}
+        put(self.root / "controller.json", json.dumps(base).encode())
+        put(self.root / "restored.json", json.dumps(restored).encode())
+        put(self.root / "restore-etcd-snapshot.sh", b"""set -eu
+test -s "$EXACT_WORK/upgraded-controller.json"
+cp "$EXACT_WORK/restored.json" "$EXACT_WORK/controller.json"
+""")
+        harness = self.root / "hack"
+        harness.mkdir()
+        pinned = subprocess.run(
+            ("git", "cat-file", "blob", f"{forward.HARNESS}:hack/e2e-upgrade.sh"),
+            cwd=Path(__file__).resolve().parents[1], capture_output=True, text=True, check=True,
+        ).stdout.splitlines()
+        boundary = pinned.index('bash -x "$restore_script"')
+        excerpt = "\n".join(pinned[boundary:boundary + 2])
+        put(harness / "e2e-upgrade.sh", (
+            'restore_script="$EXACT_WORK/restore-etcd-snapshot.sh"\n' + excerpt + '\nprintf "%s\\n" "$k0s_started"\n'
+        ).encode())
         fallback = self.root / "systemctl"
         put(fallback, b"#!/bin/sh\nexit 99\n")
         fallback.chmod(0o700)
@@ -350,17 +398,22 @@ source "$1"
 export EXACT_WORK=$2
 export PATH="$EXACT_WORK:$PATH"
 controller_identity() { cat "$EXACT_WORK/controller.json"; }
-export -f controller_identity systemctl
-bash -c 'systemctl show k0scontroller -p ActiveEnterTimestamp --value'
-! bash -c 'systemctl show k0scontroller -p ActiveEnterTimestamp --value'
+monotonic_us() { printf '25\\n'; }
+date() { test "$*" = '-u -d restored +%s' && printf '1234\\n'; }
+export -f bash controller_identity monotonic_us systemctl date
+cd "$EXACT_WORK"
+/bin/bash -e hack/e2e-upgrade.sh
+! /bin/bash -e hack/e2e-upgrade.sh
 """
         result = subprocess.run(
             ("bash", "-c", script, "fixture", str(Path(__file__).with_name("e2e-upgrade-exact-guest.sh")), str(self.root)),
             capture_output=True, text=True,
         )
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stdout, "restored\n")
-        self.assertEqual(json.loads((self.root / "restore-controller.json").read_bytes()), identity)
+        self.assertEqual(result.stdout, "1234\n")
+        self.assertEqual(json.loads((self.root / "upgraded-controller.json").read_bytes()),
+                         {**base, "restore_boundary_monotonic_us": 25})
+        self.assertEqual(json.loads((self.root / "restore-controller.json").read_bytes()), restored)
 
     def test_native_teardown_bytes_bind_all_typed_coordinator_checks(self):
         identity = {"nonce": "a" * 32, "binding_sha256": "b" * 64, "guest": "bedrock-fixture",
