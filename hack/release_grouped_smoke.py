@@ -152,8 +152,11 @@ def checked_evidence(run, name, checks, directory):
                 (run.nonce, run.binding_sha256, run.stage, check, "pass")
                 or not isinstance(leaf["observed"], dict) or not leaf["observed"]):
             raise ValueError(f"smoke check is stale or did not pass: {check}")
-        if forward_teardown is not None and leaf["observed"] != forward_teardown[check]:
-            raise ValueError(f"forward teardown differs from native evidence: {check}")
+        if forward_teardown is not None:
+            expected = forward_teardown[check]
+            if (leaf["observed"] != expected
+                    or any(type(leaf["observed"][key]) is not type(value) for key, value in expected.items())):
+                raise ValueError(f"forward teardown differs from native evidence: {check}")
     return hashlib.sha256(raw).hexdigest()
 
 
@@ -266,7 +269,8 @@ def run_grouped_smoke(*, batch, binding, not_after, locks, slot_directory, forwa
     """Run trusted adapters in order; this module never accepts a caller-supplied command.
 
     The launcher must verify and retain the immutable inputs, authorize this
-    batch and these four lock inodes, and bind the adapters to those inputs.
+    batch, its exact forward guest and four lock inodes, and bind adapters
+    to those inputs.
     `check_idle` must prove the previous terminal receipt, current absence,
     and that lock-only legacy entry points cannot start while this launcher
     is in use. Keep the shared quarantine across attempts. A successful run
@@ -285,6 +289,8 @@ def run_grouped_smoke(*, batch, binding, not_after, locks, slot_directory, forwa
     locks = tuple(locks)
     if batch.resolve(strict=True) != batch or not_after.utcoffset() is None:
         raise ValueError("a canonical private batch and an absolute expiry are required")
+    if any(os.environ.get(key) for key in ("LIMA_HOME", "LIMA_INSTANCE", "KUBECONFIG")):
+        raise ValueError("grouped smoke requires a clean host lab environment")
     if not forward_guest.name or not forward_guest.lima_home.is_absolute():
         raise ValueError("an independently approved forward guest identity is required")
     private_scratch(batch)
@@ -324,7 +330,7 @@ def run_grouped_smoke(*, batch, binding, not_after, locks, slot_directory, forwa
                 except FileNotFoundError:
                     continue
                 raise ValueError("desktop slot is quarantined pending reconciliation")
-            if authorize(batch, dict(binding)) is not True or check_idle() is not True:
+            if authorize(batch, dict(binding), forward_guest) is not True or check_idle() is not True:
                 raise ValueError("the exact batch and idle desktop slot are not authorized")
             if any(batch.iterdir()):
                 raise ValueError("grouped smoke batch directory must be fresh")

@@ -1,4 +1,5 @@
 import fcntl
+import hashlib
 import json
 import os
 import signal
@@ -99,7 +100,7 @@ class GroupedSmokeTest(unittest.TestCase):
         args = dict(batch=self.batch, binding=BINDING, locks=self.locks, slot_directory=self.slot_pin,
                     forward_guest=self.forward_guest,
                     not_after=datetime.now(timezone.utc) + timedelta(minutes=1),
-                    authorize=lambda _batch, _binding: True, check_idle=lambda: True,
+                    authorize=lambda _batch, _binding, _guest: True, check_idle=lambda: True,
                     stages=self.stages, teardown=self.teardown)
         return grouped.run_grouped_smoke(**(args | override))
 
@@ -167,6 +168,17 @@ class GroupedSmokeTest(unittest.TestCase):
         self.assertFalse(any(self.batch.iterdir()))
         self.assertEqual(self.calls, [])
 
+    def test_wrong_forward_guest_or_inherited_kubeconfig_cannot_start(self):
+        def authorize(batch, binding, guest):
+            return batch == self.batch and binding == BINDING and guest == self.forward_guest
+
+        with self.assertRaisesRegex(ValueError, "not authorized"):
+            self.launch(authorize=authorize, forward_guest=grouped.ForwardGuest("other-forward", self.root / "other"))
+        with patch.dict(os.environ, {"KUBECONFIG": "/unexpected/cluster"}):
+            with self.assertRaisesRegex(ValueError, "clean host lab environment"):
+                self.launch(authorize=authorize)
+        self.assertFalse(any(self.batch.iterdir()))
+
     def test_replacement_lock_cannot_reserve_slot(self):
         pin = self.locks[0]
         pin.path.rename(self.root / "previous.lock")
@@ -222,6 +234,29 @@ class GroupedSmokeTest(unittest.TestCase):
 
                 with self.assertRaises(FileNotFoundError):
                     self.launch(teardown=teardown)
+                self.assertFalse((self.batch / "smoke-receipt.json").exists())
+
+    def test_forward_native_observations_reject_equal_values_of_the_wrong_type(self):
+        for key, substitute in (("guest_absent", 1), ("delete_exit", False)):
+            with self.subTest(key=key):
+                self.batch = self.root / key
+                self.batch.mkdir(mode=0o700)
+                self.set_slot(f"{key}-slot")
+
+                def substitute_type(run):
+                    self.teardown(run)
+                    path = run.directory / "teardown-guest_absent.json"
+                    leaf = json.loads(path.read_bytes())
+                    leaf["observed"][key] = substitute
+                    raw = json.dumps(leaf).encode()
+                    path.write_bytes(raw)
+                    summary_path = run.directory / "teardown.json"
+                    summary = json.loads(summary_path.read_bytes())
+                    summary["checks"]["guest_absent"] = hashlib.sha256(raw).hexdigest()
+                    summary_path.write_text(json.dumps(summary))
+
+                with self.assertRaisesRegex(ValueError, "differs from native evidence"):
+                    self.launch(teardown=substitute_type)
                 self.assertFalse((self.batch / "smoke-receipt.json").exists())
 
     def test_leaked_child_descriptor_blocks_passing_receipt(self):
