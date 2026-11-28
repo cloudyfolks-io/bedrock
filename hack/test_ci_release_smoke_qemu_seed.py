@@ -1,4 +1,4 @@
-"""Offline tests. OpenSSH is required; xorriso and cloud-init checks are optional."""
+"""Offline tests. Set BEDROCK_REQUIRE_REAL_ISO=1 for qualification with xorriso."""
 
 import fcntl
 import json
@@ -18,6 +18,7 @@ import release_smoke_qemu_seed as seed
 SSH_KEYGEN = shutil.which("ssh-keygen")
 XORRISO = shutil.which("xorriso")
 CLOUD_INIT = shutil.which("cloud-init")
+REQUIRE_REAL_ISO = os.environ.get("BEDROCK_REQUIRE_REAL_ISO") == "1"
 ISO_STUB = """
 import json
 import os
@@ -43,9 +44,12 @@ Path(sys.argv[-2]).write_text(json.dumps(files))
 """
 
 
-@unittest.skipUnless(SSH_KEYGEN, "requires OpenSSH ssh-keygen")
 class QemuSeedTest(unittest.TestCase):
     def setUp(self):
+        if not SSH_KEYGEN:
+            if REQUIRE_REAL_ISO:
+                self.fail("qualification requires OpenSSH ssh-keygen")
+            self.skipTest("requires OpenSSH ssh-keygen")
         temporary = tempfile.TemporaryDirectory(prefix="bedrock-qemu-seed.")
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name).resolve()
@@ -119,11 +123,15 @@ class QemuSeedTest(unittest.TestCase):
         key_dir = self.root / "guest-keys"
         key_dir.mkdir()
         (key_dir / "client.pub").touch()
-        command[2] = command[2].replace(seed.KEY_DIRECTORY, str(key_dir))
+        fdinfo = self.root / "fdinfo"
+        mountinfo = self.root / "mountinfo"
+        command[2] = (command[2].replace(seed.KEY_DIRECTORY, str(key_dir))
+                      .replace("/proc/self/fdinfo/3", str(fdinfo))
+                      .replace("/proc/self/mountinfo", str(mountinfo)))
 
         expected_args = {
+            "realpath": f"-m -- {self.inputs}",
             "mount": f"-t 9p -o trans=virtio,version=9p2000.L,ro,nodev,nosuid brinputs {self.inputs}",
-            "findmnt": f"-knr -M {self.inputs} -S brinputs -t 9p -o VFS-OPTIONS",
             "systemctl": "restart ssh.service",
         }
         for tool, args in expected_args.items():
@@ -131,26 +139,48 @@ class QemuSeedTest(unittest.TestCase):
             stub.write_text(f"""#!/bin/sh
 test "$*" = '{args}' || exit 99
 test "$FAIL_TOOL" != {tool} || exit 1
-if [ {tool} = findmnt ]; then printf '%s\\n' "$MOUNT_OPTIONS"; fi
+if [ {tool} = realpath ]; then printf '%s\\n' "$GUEST_PATH"; fi
 """)
             stub.chmod(0o700)
-        good_options = "ro,nosuid,nodev,relatime"
-        cases = [
-            ("mount", good_options), ("findmnt", good_options), ("systemctl", good_options),
-            ("", "rw,nosuid,nodev"), ("", "ro,nosuid"), ("", "ro,nodev"), ("", good_options),
-        ]
-        for failure, options in cases:
-            with self.subTest(failure=failure, options=options):
-                ready = not failure and options == good_options
+
+        def row(mount_id=20, *, target=self.inputs, source="brinputs", kind="9p", options="ro,nosuid,nodev"):
+            return f"{mount_id} 10 0:7 / {target} {options} shared:3 - {kind} {source} ro\n"
+
+        cases = {
+            "absent": ("", 20, "", self.inputs, False),
+            "mount failed": ("mount", 20, row(), self.inputs, False),
+            "sshd failed": ("systemctl", 20, row(), self.inputs, False),
+            "guest alias": ("", 20, row(), "/run/bedrock-smoke", False),
+            "wrong target": ("", 20, row(target=self.root), self.inputs, False),
+            "wrong source": ("", 20, row(source="other"), self.inputs, False),
+            "wrong type": ("", 20, row(kind="tmpfs"), self.inputs, False),
+            "writable": ("", 20, row(options="rw,nosuid,nodev"), self.inputs, False),
+            "missing nodev": ("", 20, row(options="ro,nosuid"), self.inputs, False),
+            "missing nosuid": ("", 20, row(options="ro,nodev"), self.inputs, False),
+            "multiple records": ("", 20, row() + row(), self.inputs, False),
+            "hidden 9p mount": ("", 21, row() + row(21, source="other"), self.inputs, False),
+            "visible 9p mount": ("", 21, row(source="other") + row(21), self.inputs, True),
+        }
+        for label, (failure, visible_id, records, guest_path, ready) in cases.items():
+            with self.subTest(label=label):
+                fdinfo.write_text(f"pos:\t0\nmnt_id:\t{visible_id}\n")
+                mountinfo.write_text(records)
                 result = subprocess.run(command, env={
-                    "PATH": f"{self.root}:/usr/bin:/bin", "FAIL_TOOL": failure, "MOUNT_OPTIONS": options,
+                    "PATH": f"{self.root}:/usr/bin:/bin", "FAIL_TOOL": failure, "GUEST_PATH": guest_path,
                 }, timeout=5)
                 self.assertEqual(result.returncode, 0 if ready else 1)
                 self.assertEqual((key_dir / "authorized_keys").exists(), ready)
 
     def test_refuses_conflicting_outputs_and_cleans_failed_build(self):
+        with patch.object(seed, "_run") as run:
+            with self.assertRaisesRegex(ValueError, "absolute executable path for xorriso"):
+                self.build(iso_tool=self.root / "missing-tool")
+            run.assert_not_called()
+        failed_iso = self.root / "failed-iso"
+        failed_iso.write_text("#!/bin/sh\nexit 1\n")
+        failed_iso.chmod(0o700)
         with self.assertRaisesRegex(RuntimeError, "^QEMU seed ISO creation failed$"):
-            self.build(iso_tool=self.root / "missing-tool")
+            self.build(iso_tool=failed_iso)
         self.assertEqual(list(self.control.iterdir()), [])
         (self.control / "seed.iso").symlink_to(self.root / "absent")
         with self.assertRaises(FileExistsError):
@@ -160,6 +190,14 @@ if [ {tool} = findmnt ]; then printf '%s\\n' "$MOUNT_OPTIONS"; fi
             nested = self.inputs / "control"
             nested.mkdir(mode=0o700)
             self.build(control=nested)
+
+    def test_rejects_guest_control_tree_and_its_ancestors(self):
+        for path in ("/run", "/run/bedrock-smoke", "/run/bedrock-smoke/nested", "/var/run/bedrock-smoke",
+                     "/etc/ssh", "/home", "/home/bedrock-smoke", "/var/lib/cloud", "/var/lib", "/proc"):
+            with self.subTest(path=path):
+                with self.assertRaisesRegex(ValueError, "overlap a guest system or control directory"):
+                    seed.make_seed(self.control, Path(path), "br-0123456789abcdef",
+                                   ssh_keygen=Path(SSH_KEYGEN), iso_tool=self.iso_tool)
 
     @unittest.skipUnless(CLOUD_INIT, "requires cloud-init for schema validation")
     def test_cloud_init_schema(self):
@@ -174,8 +212,11 @@ if [ {tool} = findmnt ]; then printf '%s\\n' "$MOUNT_OPTIONS"; fi
             )
             self.assertEqual(result.returncode, 0, f"{schema} schema validation failed")
 
-    @unittest.skipUnless(XORRISO, "requires xorriso for a real CIDATA build")
     def test_real_iso(self):
+        if not XORRISO:
+            if REQUIRE_REAL_ISO:
+                self.fail("qualification requires xorriso for a real CIDATA build")
+            self.skipTest("requires xorriso for a real CIDATA build")
         self.build(iso_tool=Path(XORRISO))
         iso = self.control / "seed.iso"
         pvd = subprocess.check_output([XORRISO, "-no_rc", "-indev", iso, "-pvd_info"],

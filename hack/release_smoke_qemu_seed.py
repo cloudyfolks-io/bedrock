@@ -7,10 +7,11 @@ IPv4 DHCP and loopback-only SSH forwarding. It exports just the inputs
 directory, read-only, with virtio-9p tag brinputs.
 
 Use a pristine Ubuntu cloud image with NoCloud, netplan, virtio-9p support,
-util-linux mount/findmnt, sudo, and OpenSSH's ssh.service with its standard
-sshd_config.d include. The image must have no existing credentials or
-competing SSH configuration. SSH uses user and host alias bedrock-smoke.
-The caller must verify the current mount before running guest work.
+Linux procfs mountinfo, mount, realpath, awk, sudo, and OpenSSH's ssh.service
+with its standard sshd_config.d include. The image must have no existing
+credentials or competing SSH configuration. SSH uses user and host alias
+bedrock-smoke. The caller must verify the current mount before running guest
+work.
 """
 
 import json
@@ -25,6 +26,10 @@ MAC = "52:54:00:12:34:56"
 LOGIN = "bedrock-smoke"
 KEY_DIRECTORY = "/run/bedrock-smoke"
 TOOL_TIMEOUT = 30
+GUEST_SYSTEM_DIRS = tuple(Path(path) for path in (
+    "/bin", "/boot", "/dev", "/etc", f"/home/{LOGIN}", "/lib", "/lib64",
+    "/proc", "/root", "/run", "/sbin", "/sys", "/usr", "/var/lib/cloud", "/var/lock", "/var/run",
+))
 
 SSHD_CONFIG = f"""\
 AllowUsers {LOGIN}
@@ -41,15 +46,21 @@ DisableForwarding yes
 """
 
 ENABLE_LOGIN = f"""\
+[ "$(realpath -m -- "$1")" = "$1" ]
 mkdir -p -- "$1"
 mount -t 9p -o trans=virtio,version=9p2000.L,ro,nodev,nosuid brinputs "$1"
-options=$(findmnt -knr -M "$1" -S brinputs -t 9p -o VFS-OPTIONS)
-for option in ro nodev nosuid; do
-    case ",$options," in
-        *,"$option",*) ;;
-        *) exit 1 ;;
-    esac
-done
+# An open descriptor identifies the visible mount even when mounts overlap.
+awk -v target="$1" '
+    FILENAME == ARGV[1] && $1 == "mnt_id:" {{ id = $2 }}
+    FILENAME == ARGV[2] && $1 == id {{
+        seen++
+        for (separator = 7; separator <= NF && $separator != "-"; separator++) {{}}
+        options = "," $6 ","
+        if ($4 == "/" && $5 == target && $(separator + 1) == "9p" && $(separator + 2) == "brinputs" &&
+            options ~ /,ro,/ && options ~ /,nodev,/ && options ~ /,nosuid,/) matched++
+    }}
+    END {{ exit !(seen == 1 && matched == 1) }}
+' /proc/self/fdinfo/3 /proc/self/mountinfo 3<"$1"
 systemctl restart ssh.service
 mv -- {KEY_DIRECTORY}/client.pub {KEY_DIRECTORY}/authorized_keys
 """
@@ -98,6 +109,8 @@ def _cloud_config(inputs, client_pub, host_private, host_pub):
 
 def make_seed(control: Path, inputs: Path, guest: str, *, ssh_keygen: Path, iso_tool: Path) -> None:
     """Publish client, known-hosts and seed.iso under the caller's private control."""
+    if any(inputs == path or path in inputs.parents or inputs in path.parents for path in GUEST_SYSTEM_DIRS):
+        raise ValueError("QEMU seed inputs overlap a guest system or control directory")
     for path in (control, inputs):
         if (not re.fullmatch(r"/[A-Za-z0-9_./-]+", str(path))
                 or path.resolve(strict=True) != path or not path.is_dir()):
@@ -109,8 +122,9 @@ def make_seed(control: Path, inputs: Path, guest: str, *, ssh_keygen: Path, iso_
         raise ValueError("QEMU seed control directory must be outside the inputs export")
     if not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", guest):
         raise ValueError("QEMU seed requires a valid guest name")
-    if not ssh_keygen.is_absolute() or not iso_tool.is_absolute():
-        raise ValueError("QEMU seed tool paths must be absolute")
+    for tool, name in ((ssh_keygen, "ssh-keygen"), (iso_tool, "xorriso")):
+        if not tool.is_absolute() or not tool.is_file() or not os.access(tool, os.X_OK):
+            raise ValueError(f"QEMU seed requires an absolute executable path for {name}")
     outputs = ("client", "known-hosts", "seed.iso")
     if any(os.path.lexists(control / name) for name in outputs):
         raise FileExistsError("QEMU seed output already exists")
