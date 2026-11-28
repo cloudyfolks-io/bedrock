@@ -7,11 +7,14 @@ import stat
 import tempfile
 import time
 import unittest
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import release_grouped_smoke as grouped
+import release_smoke_host as host
 from release_smoke_receipt import STAGES, parse_receipt
 
 
@@ -39,7 +42,7 @@ class GroupedSmokeTest(unittest.TestCase):
         info = self.slot.stat()
         self.slot_pin = grouped.SlotDirectoryPin(self.slot, info.st_dev, info.st_ino)
         self.locks = []
-        for name in (".bedrock-exact-upgrade.lock", "storage.lock", "pack.lock", "build.lock"):
+        for name in (".bedrock-exact-upgrade.lock", ".bedrock-storage-batch.lock", "pack.lock", "build.lock"):
             path = self.slot / name
             path.touch(mode=0o600)
             info = path.stat()
@@ -153,6 +156,93 @@ class GroupedSmokeTest(unittest.TestCase):
         self.assertEqual(observed[0]["bundle"], handoff / "exact-bundle")
         self.assertEqual(receipt["binding"], BINDING)
 
+    def launch_host(self, mount_checks=None, **override):
+        handoff = self.root / "read-only-handoff"
+        handoff.mkdir(mode=0o700)
+        scratch = self.root / "scratch"
+        scratch.mkdir(mode=0o700)
+        expiry = datetime.now(timezone.utc) + timedelta(minutes=1)
+        prepared = SimpleNamespace(directory=scratch / "owned", binding=BINDING, expires_at=expiry)
+        checked = {"binding": BINDING, "expires_at": expiry, "linux_binaries": {}}
+
+        @contextmanager
+        def prepare(_archive, *, teardown_handoff, **_kwargs):
+            try:
+                yield prepared
+            finally:
+                if teardown_handoff(prepared.directory) is not True:
+                    raise RuntimeError("handoff teardown unconfirmed")
+
+        def stage(run, _inputs):
+            self.stage(run)
+
+        def capacity(_slot, _memory):
+            self.assert_locks(True)
+
+        args = dict(
+            archive=self.root / "stage.zip", scratch=scratch, approval={}, stage_evidence=b"",
+            trusted_root=self.root / "sigstore-root", batch=self.batch, handoff_root=handoff,
+            not_after=expiry, locks=self.locks, slot_directory=self.slot_pin, forward_guest=self.forward_guest,
+            authorize=lambda *_: True, check_idle=lambda: True, establish_handoff=lambda *_: None,
+            prove_isolation=lambda *_: True, teardown_handoff=lambda _: True, teardown=self.teardown,
+            stages=dict.fromkeys(STAGES[:-1], stage),
+        )
+        with (patch.object(host.sys, "platform", "linux"),
+              patch.object(host, "prepare_smoke_inputs", prepare),
+              patch.object(host, "check_host_capacity", side_effect=capacity) as resources,
+              patch.object(host, "check_readonly_handoff", side_effect=mount_checks) as check,
+              patch.object(grouped, "check_smoke_inputs", return_value=checked)):
+            raw = host.launch_grouped_smoke(**(args | override))
+        self.assertEqual(check.call_count, 4)
+        self.assertEqual([call.args[1] for call in resources.call_args_list], [36, 36, 40, 40])
+        return raw
+
+    def test_host_returns_receipt_only_after_inputs_are_torn_down(self):
+        def unmount(_source):
+            self.assert_locks(False)
+            self.assertTrue((self.slot / grouped.SLOT_COMPLETION).is_file())
+            self.calls.append("handoff/teardown")
+            return True
+
+        raw = self.launch_host(teardown_handoff=unmount)
+        self.assertEqual(parse_receipt(raw)["binding"], BINDING)
+        self.assertEqual(self.calls[-1], "handoff/teardown")
+        self.assert_locks(False)
+
+    def test_host_refuses_unconfirmed_handoff_even_with_durable_smoke_receipt(self):
+        with self.assertRaisesRegex(RuntimeError, "handoff teardown unconfirmed"):
+            self.launch_host(teardown_handoff=lambda _: 1)
+        self.assertTrue((self.batch / "smoke-receipt.json").is_file())
+        self.assertTrue(self.marker().exists())
+
+    def test_host_stops_before_next_stage_if_readonly_mount_is_replaced(self):
+        with self.assertRaisesRegex(ValueError, "handoff mount changed"):
+            self.launch_host(mount_checks=[(1, 2, 3), (1, 2, 3), (4, 2, 3)])
+        self.assertEqual(self.calls, ["forward", "forward/teardown", "fresh_install_sqlite/teardown"])
+        self.assertFalse((self.batch / "smoke-receipt.json").exists())
+
+    def test_host_refuses_evidence_changed_during_handoff_teardown(self):
+        def unmount(_source):
+            leaf = self.batch / "run" / "databases" / "stage-postgres_endpoint.json"
+            leaf.write_text("{}")
+            return True
+
+        with self.assertRaisesRegex(ValueError, "evidence digest mismatch"):
+            self.launch_host(teardown_handoff=unmount)
+        self.assertTrue(self.marker().exists())
+
+    def test_readonly_handoff_requires_exact_private_mount_without_submounts(self):
+        root = Path("/private/smoke input")
+        read_only = b"20 1 0:1 /bytes /private/smoke\\040input ro,nodev - tmpfs tmpfs rw\n"
+        host.readonly_mount(root, read_only)
+        for mountinfo in (
+            b"", read_only.replace(b"ro,nodev", b"rw,nodev"),
+            read_only.replace(b" - ", b" shared:1 - "), read_only * 2,
+            read_only + read_only.replace(b"\\040input ", b"\\040input/nested "),
+        ):
+            with self.subTest(mountinfo=mountinfo), self.assertRaises(ValueError):
+                host.readonly_mount(root, mountinfo)
+
     def test_busy_slot_unauthorized_and_expired_inputs_leave_no_run(self):
         with self.locks[-1].path.open("rb") as held:
             fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -207,6 +297,7 @@ class GroupedSmokeTest(unittest.TestCase):
             self.launch()
         self.assertEqual(self.calls, ["forward", "forward/teardown"])
         self.assertFalse((self.batch / "smoke-receipt.json").exists())
+
         self.assertEqual(json.loads((self.batch / "result.json").read_bytes())["status"], "failed")
         self.assert_locks(False)
 
