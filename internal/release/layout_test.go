@@ -218,6 +218,36 @@ func TestPackLocalIndexRequiresArchitectureInCopiedConfig(t *testing.T) {
 	}
 }
 
+func TestLocalImageConfigRejectsTrailingData(t *testing.T) {
+	config := `{"os":"linux","architecture":"amd64"}`
+	for _, tail := range []string{"garbage", "{}"} {
+		if err := checkLocalPlatform(strings.NewReader(config+tail), linuxAMD64); err == nil {
+			t.Fatal("accepted trailing config data")
+		}
+	}
+	if err := checkLocalPlatform(strings.NewReader(config+"\n"), linuxAMD64); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestTarDirectoryKeepsPreviousArchiveOnWriteFailure(t *testing.T) {
+	source := t.TempDir()
+	dest := filepath.Join(t.TempDir(), "previous.tar")
+	if err := os.WriteFile(dest, []byte("previous bytes"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("missing-target", filepath.Join(source, "broken")); err != nil {
+		t.Fatal(err)
+	}
+	if err := tarDirectory(source, dest); err == nil {
+		t.Fatal("expected an archive write failure")
+	}
+	got, err := os.ReadFile(dest)
+	if err != nil || string(got) != "previous bytes" {
+		t.Fatalf("previous archive changed: %q, %v", got, err)
+	}
+}
+
 func TestPackLocalIndexPreservesReleaseReferenceAndRejectsCorruption(t *testing.T) {
 	amd := imageFor(t, linuxAMD64)
 	arm := imageFor(t, linuxARM64)

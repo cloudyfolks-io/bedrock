@@ -187,9 +187,17 @@ func checkLocalBlobs(source string, image v1.Image, platform v1.Platform, descri
 		return err
 	}
 	defer copiedConfig.Close()
-	config, err := v1.ParseConfigFile(copiedConfig)
-	if err != nil {
+	return checkLocalPlatform(copiedConfig, platform)
+}
+
+func checkLocalPlatform(copiedConfig io.Reader, platform v1.Platform) error {
+	var config v1.ConfigFile
+	decoder := json.NewDecoder(copiedConfig)
+	if err := decoder.Decode(&config); err != nil {
 		return err
+	}
+	if err := decoder.Decode(new(any)); err != io.EOF {
+		return fmt.Errorf("unexpected trailing data in local image config")
 	}
 	have := v1.Platform{OS: config.OS, Architecture: config.Architecture, Variant: config.Variant}
 	if !platformMatches(have, platform) {
@@ -280,8 +288,13 @@ func containerdName(ref string) (string, error) {
 }
 
 func tarDirectory(dir, dest string) error {
-	part := dest + ".part"
-	file, err := os.OpenFile(part, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
+	scratch, err := os.MkdirTemp(filepath.Dir(dest), ".layout-tar-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(scratch)
+	part := filepath.Join(scratch, "image.tar")
+	file, err := os.OpenFile(part, os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0o644)
 	if err != nil {
 		return err
 	}
@@ -289,7 +302,6 @@ func tarDirectory(dir, dest string) error {
 	writeErr := writeTarEntries(tw, dir)
 	closeErr := firstError(writeErr, tw.Close(), file.Close())
 	if closeErr != nil {
-		os.Remove(part)
 		return closeErr
 	}
 	return os.Rename(part, dest)
