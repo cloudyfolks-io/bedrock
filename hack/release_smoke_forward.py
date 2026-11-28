@@ -40,7 +40,9 @@ MAX_ARCHIVE_SIZE = 16 * 1024**3
 METADATA = {"bundle.yaml", "release/release.yaml"}
 PRODUCTS = {"bedrock": f"ghcr.io/{REPOSITORY}", "fabric": "ghcr.io/cloudyfolks-io/fabric"}
 FORWARD_LOG = "upgrade.log"
+FORWARD_EXIT = "upgrade-exit.json"
 FORWARD_LOG_LIMIT = 64 * 1024**2
+FORWARD_EXIT_LIMIT = 64 * 1024
 RUNTIME_LIMIT = 64 * 1024
 RUNTIME_SCHEMA = "bedrock-forward-runtime/v1"
 HARNESS_MARKER = "e2e-upgrade passed"
@@ -353,7 +355,7 @@ def _frame_bytes(frame, run):
     _check_binding(binding)
     binding_hash = hashlib.sha256(json.dumps(binding, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
     if (
-        run.stage != "forward" or run.forward_guest is None or not _matches(ID128, run.nonce)
+        run.stage != "forward" or not _matches(ID128, run.nonce)
         or run.binding_sha256 != binding_hash or not _matches(SHA256, frame["base_sha256"])
         or (frame["schema"], frame["harness"], frame["source_tag"], frame["source_commit"])
         != ("bedrock-forward-inputs/v1", HARNESS, SOURCE_TAG, SOURCE_COMMIT)
@@ -468,10 +470,25 @@ def forward_runtime_proof(raw, *, run, frame, exit_code):
     if type(raw) is not bytes or not 0 < len(raw) <= FORWARD_LOG_LIMIT or not raw.endswith(b"\n"):
         raise ValueError("invalid or incomplete forward log")
     frame_raw = _frame_bytes(frame, run)
-    transcript, _, runtime_raw = raw[:-1].rpartition(b"\n")
-    marker = HARNESS_MARKER.encode()
-    markers = sum(line.rstrip(b"\n") == marker for line in io.BytesIO(transcript))
-    if markers != 1 or RUNTIME_SCHEMA.encode() in transcript or not 0 < len(runtime_raw) <= RUNTIME_LIMIT:
+    runtime_start = raw.rfind(b"\n", 0, len(raw) - 1) + 1
+    if not 1 < len(raw) - runtime_start <= RUNTIME_LIMIT + 1:
+        raise ValueError("invalid terminal forward runtime size")
+    runtime_raw = raw[runtime_start:]
+    log = io.BytesIO(raw)
+    marker = HARNESS_MARKER.encode() + b"\n"
+    markers = 0
+    while log.tell() < runtime_start:
+        line = log.readline()
+        if line == marker:
+            markers += 1
+        elif line.lstrip(b" \t\r").startswith(b"{"):
+            try:
+                candidate = json_mapping(line.decode("utf-8"))
+            except (ValueError, RecursionError):
+                continue
+            if candidate.get("schema") == RUNTIME_SCHEMA:
+                raise ValueError("forward log contains a nonterminal runtime record")
+    if markers != 1:
         raise ValueError("forward log requires one signed harness pass and one terminal runtime record")
     try:
         runtime = json_mapping(runtime_raw.decode("utf-8"))
@@ -487,7 +504,7 @@ def forward_runtime_proof(raw, *, run, frame, exit_code):
         "schema": "bedrock-forward-runtime-proof/v1", "harness": HARNESS,
         "upgrade_log_sha256": hashlib.sha256(raw).hexdigest(),
         "input_frame_sha256": hashlib.sha256(frame_raw).hexdigest(),
-        "runtime_sha256": hashlib.sha256(runtime_raw + b"\n").hexdigest(),
+        "runtime_sha256": hashlib.sha256(runtime_raw).hexdigest(),
     }
     return {
         "base_identity": {**common, "base_sha256": frame["base_sha256"], "boot_id": journal["boot_id"]},
@@ -501,8 +518,31 @@ def forward_runtime_proof(raw, *, run, frame, exit_code):
     }
 
 
-def forward_stage_observations(run, frame, exit_code):
-    """Read the closed, durable upgrade.log from the pinned forward stage directory."""
+def verify_forward_log(run, frame, exit_code, raw):
+    """Validate already-read log bytes with a caller-verified exit status."""
+    return forward_runtime_proof(raw, run=run, frame=frame, exit_code=exit_code)
+
+
+def replay_forward_evidence(run, frame, records):
+    """Rebuild observations from the exact native runner log and exit record."""
+    _require_fields(records, (FORWARD_LOG, FORWARD_EXIT), "forward runner evidence")
+    exit_raw = records[FORWARD_EXIT]
+    if type(exit_raw) is not bytes or not 0 < len(exit_raw) <= FORWARD_EXIT_LIMIT:
+        raise ValueError("invalid forward guest exit record size or type")
+    try:
+        status = json_mapping(exit_raw.decode("utf-8"))
+    except (ValueError, RecursionError) as exc:
+        raise ValueError("invalid forward guest exit JSON") from exc
+    _require_fields(status, ("exit", "interrupted", "process_group", "group_empty"), "forward guest exit")
+    if status["interrupted"] is not False or status["group_empty"] is not True or not _positive_int(status["process_group"]):
+        raise ValueError("forward guest exit does not prove clean command completion")
+    observations = forward_runtime_proof(records[FORWARD_LOG], run=run, frame=frame, exit_code=status["exit"])
+    observations["forward_upgrade"]["guest_exit_sha256"] = hashlib.sha256(exit_raw).hexdigest()
+    return observations
+
+
+def forward_stage_observations(run, frame):
+    """Read the closed, durable native runner evidence from the pinned stage directory."""
     from release_grouped_smoke import evidence_bytes
 
     directory = os.open(run.directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
@@ -510,10 +550,13 @@ def forward_stage_observations(run, frame, exit_code):
         info = os.fstat(directory)
         if (info.st_dev, info.st_ino) != run.directory_identity:
             raise ValueError("forward evidence directory changed")
-        raw = evidence_bytes(FORWARD_LOG, directory, limit=FORWARD_LOG_LIMIT)
+        records = {
+            FORWARD_LOG: evidence_bytes(FORWARD_LOG, directory, limit=FORWARD_LOG_LIMIT),
+            FORWARD_EXIT: evidence_bytes(FORWARD_EXIT, directory, limit=FORWARD_EXIT_LIMIT),
+        }
         if not os.path.samestat(info, run.directory.lstat()):
             raise ValueError("forward evidence directory changed")
-        return forward_runtime_proof(raw, run=run, frame=frame, exit_code=exit_code)
+        return replay_forward_evidence(run, frame, records)
     finally:
         os.close(directory)
 

@@ -9,13 +9,12 @@ import tarfile
 import tempfile
 import unittest
 from copy import deepcopy
-from dataclasses import replace
-from datetime import datetime, timezone
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import release_smoke_forward as forward
-from release_grouped_smoke import CHECKS, ForwardGuest, StageRun
+from release_grouped_smoke import CHECKS
 from release_smoke_host import write_stage_observations
 
 
@@ -526,10 +525,11 @@ class ForwardRuntimeTest(unittest.TestCase):
         }
         binding_hash = sha(json.dumps(binding, sort_keys=True, separators=(",", ":")).encode())
         info = self.root.stat()
-        self.run = StageRun(
-            "a" * 32, binding_hash, "forward", self.root, (info.st_dev, info.st_ino), CHECKS["forward"], (),
-            datetime(2099, 1, 1, tzinfo=timezone.utc), ForwardGuest("forward-fixture", self.root / "lima"),
+        self.run = SimpleNamespace(
+            nonce="a" * 32, binding_sha256=binding_hash, stage="forward", directory=self.root,
+            directory_identity=(info.st_dev, info.st_ino), checks=CHECKS["forward"],
         )
+        self.guest_exit = {"exit": 0, "process_group": 1234, "interrupted": False, "group_empty": True}
         boot = "b" * 32
         journal = {
             "boot_id": boot, "entries": 7, "source_entries": 1, "upgraded_entries": 2, "restore_entries": 3,
@@ -570,12 +570,17 @@ class ForwardRuntimeTest(unittest.TestCase):
 
     def proof(self, raw=None, **changes):
         args = {"run": self.run, "frame": self.frame, "exit_code": 0} | changes
-        return forward.forward_runtime_proof(self.raw() if raw is None else raw, **args)
+        return forward.verify_forward_log(raw=self.raw() if raw is None else raw, **args)
 
     def test_durable_log_produces_all_typed_host_observations(self):
         raw = self.raw()
+        exit_raw = json.dumps(self.guest_exit).encode() + b"\n"
         put(self.root / forward.FORWARD_LOG, raw)
-        result = forward.forward_stage_observations(self.run, self.frame, 0)
+        put(self.root / forward.FORWARD_EXIT, exit_raw)
+        result = forward.forward_stage_observations(self.run, self.frame)
+        records = {forward.FORWARD_LOG: raw, forward.FORWARD_EXIT: exit_raw}
+        self.assertEqual(result, forward.replay_forward_evidence(self.run, self.frame, records))
+        self.assertEqual(result["forward_upgrade"]["guest_exit_sha256"], sha(exit_raw))
         self.assertEqual(tuple(result), self.run.checks)
         frame_raw = json.dumps(self.frame, sort_keys=True).encode() + b"\n"
         for observed in result.values():
@@ -597,18 +602,18 @@ class ForwardRuntimeTest(unittest.TestCase):
     def test_rejects_wrong_run_changed_frame_and_unsafe_log(self):
         path = self.root / forward.FORWARD_LOG
         put(path, self.raw())
-        moved = replace(self.run, directory_identity=(0, 0))
+        moved = SimpleNamespace(**(vars(self.run) | {"directory_identity": (0, 0)}))
         with self.assertRaisesRegex(ValueError, "directory changed"):
-            forward.forward_stage_observations(moved, self.frame, 0)
-        stale = replace(self.run, binding_sha256="1" * 64)
+            forward.forward_stage_observations(moved, self.frame)
+        stale = SimpleNamespace(**(vars(self.run) | {"binding_sha256": "1" * 64}))
         with self.assertRaisesRegex(ValueError, "does not match this run"):
             self.proof(run=stale)
         with patch.object(forward, "FORWARD_LOG_LIMIT", 32), self.assertRaisesRegex(ValueError, "unsafe smoke evidence"):
-            forward.forward_stage_observations(self.run, self.frame, 0)
+            forward.forward_stage_observations(self.run, self.frame)
         backup = path.rename(self.root / "old.log")
         path.symlink_to(backup)
         with self.assertRaises(OSError):
-            forward.forward_stage_observations(self.run, self.frame, 0)
+            forward.forward_stage_observations(self.run, self.frame)
         frame = deepcopy(self.frame)
         frame["target"]["bedrock"]["config"] = FABRIC_INDEX
         with self.assertRaisesRegex(ValueError, "does not match the checked OCI graph"):
@@ -623,10 +628,37 @@ class ForwardRuntimeTest(unittest.TestCase):
         for name, log in (
             ("partial marker", b"prefix " + raw), ("duplicate marker", b"e2e-upgrade passed\n" + raw),
             ("duplicate runtime", record + raw), ("nonterminal runtime", raw + b"trailing line\n"),
+            ("escaped duplicate runtime", br'  {"\u0073chema":"bedrock\u002dforward-runtime\/v1"}' + b"\n" + raw),
             ("unterminated runtime", raw[:-1]), ("duplicate JSON field", raw.replace(b'"schema":', b'"schema": null, "schema":')),
         ):
             with self.subTest(name=name), self.assertRaises(ValueError):
                 self.proof(log)
+
+    def test_schema_in_diagnostics_is_not_a_runtime_record(self):
+        diagnostics = (
+            b"diagnostic: expected bedrock-forward-runtime/v1\n"
+            b"{unparsed diagnostic: bedrock-forward-runtime/v1}\n"
+            b'{"schema":"different","message":"saw bedrock-forward-runtime/v1"}\n'
+        )
+        raw = diagnostics + self.raw()
+        self.assertEqual(self.proof(raw)["forward_upgrade"]["upgrade_log_sha256"], sha(raw))
+
+    def test_replay_rejects_unclean_or_malformed_native_exit(self):
+        records = {forward.FORWARD_LOG: self.raw()}
+        with self.assertRaisesRegex(ValueError, "unexpected fields in forward runner evidence"):
+            forward.replay_forward_evidence(self.run, self.frame, records)
+        for changes in (
+            {"exit": False}, {"exit": 1}, {"exit": 0.0}, {"interrupted": True}, {"interrupted": 0},
+            {"group_empty": False}, {"group_empty": 1}, {"process_group": 0}, {"process_group": True},
+            {"output_truncated": True}, {"output_truncated": False},
+        ):
+            records[forward.FORWARD_EXIT] = json.dumps(self.guest_exit | changes).encode()
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                forward.replay_forward_evidence(self.run, self.frame, records)
+        for exit_raw in (b"", b"{", b'{"exit":1,"exit":0}', b" " * (forward.FORWARD_EXIT_LIMIT + 1)):
+            records[forward.FORWARD_EXIT] = exit_raw
+            with self.subTest(size=len(exit_raw)), self.assertRaises(ValueError):
+                forward.replay_forward_evidence(self.run, self.frame, records)
 
     def test_rejects_mismatched_both_phase_indexes_pod_and_live_task_identities(self):
         for index, key, value in (
