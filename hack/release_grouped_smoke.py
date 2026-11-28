@@ -36,6 +36,7 @@ CHECKS = {
 RECORD_LIMIT = 64 * 1024
 STOP_SIGNALS = (signal.SIGHUP, signal.SIGTERM)
 SLOT_MARKER = ".bedrock-grouped-smoke-active.json"
+SLOT_COMPLETION = ".bedrock-grouped-smoke-completion.json"
 
 
 @dataclass(frozen=True)
@@ -250,9 +251,9 @@ def run_grouped_smoke(*, batch, binding, not_after, locks, slot_directory, autho
     batch and these four lock inodes, and bind the adapters to those inputs.
     `check_idle` must prove the previous terminal receipt, current absence,
     and that lock-only legacy entry points cannot start while this launcher
-    is in use. Keep the shared quarantine across attempts. Failed runs leave
-    a marker that may only be cleared after an independent reconciliation
-    under all four locks. Do not pass controlling descriptors to guest or
+    is in use. Keep the shared quarantine across attempts. A successful run
+    adds a completion record but never removes the fence. Reuse requires
+    independent reconciliation under all four locks. Do not pass controlling descriptors to guest or
     Lima processes. Adapters must stop and reap their owned commands in
     `finally` if interrupted. They write `stage.json` after checking native
     evidence. Teardown adapters write `teardown.json` only after independent
@@ -297,11 +298,11 @@ def run_grouped_smoke(*, batch, binding, not_after, locks, slot_directory, autho
             if ((slot_info.st_dev, slot_info.st_ino) != (slot_directory.device, slot_directory.inode)
                     or not os.path.samestat(slot_info, quarantine.lstat())):
                 raise ValueError("shared slot quarantine directory changed")
-            try:
-                os.stat(SLOT_MARKER, dir_fd=slot, follow_symlinks=False)
-            except FileNotFoundError:
-                pass
-            else:
+            for name in (SLOT_MARKER, SLOT_COMPLETION):
+                try:
+                    os.stat(name, dir_fd=slot, follow_symlinks=False)
+                except FileNotFoundError:
+                    continue
                 raise ValueError("desktop slot is quarantined pending reconciliation")
             if authorize(batch, dict(binding)) is not True or check_idle() is not True:
                 raise ValueError("the exact batch and idle desktop slot are not authorized")
@@ -350,20 +351,19 @@ def run_grouped_smoke(*, batch, binding, not_after, locks, slot_directory, autho
         # The signer must require successful launcher completion, as well as
         # the receipt. A file may be visible before directory fsync completes.
         receipt_digest = write_record(receipt_path, receipt, before_link=fresh)
-        # Keep quarantine in place until the passing receipt is durable.
+        # Preserve the fence even if the completion write or its fsync fails.
         with hold_slot(locks):
             if (not os.path.samestat(os.fstat(slot), quarantine.lstat())
                     or hashlib.sha256(evidence_bytes(SLOT_MARKER, slot)).hexdigest() != pending_digest):
                 raise ValueError("shared slot quarantine changed")
-            os.unlink(SLOT_MARKER, dir_fd=slot)
-            os.fsync(slot)
+            write_record_at(slot, SLOT_COMPLETION, {"nonce": nonce, "receipt_sha256": receipt_digest})
         return receipt_path
     except BaseException:
         if receipt_digest is not None:
             # Completion is durable and the guest is absent. Keep the evidence
-            # if only clearing quarantine failed; the signer still must stop.
+            # if the shared completion write failed; the signer still must stop.
             write_record(batch / "reconciliation.json", {
-                "nonce": nonce, "receipt_sha256": receipt_digest, "status": "slot-release-unconfirmed",
+                "nonce": nonce, "receipt_sha256": receipt_digest, "status": "slot-completion-unconfirmed",
             })
         elif started:
             write_record(batch / "result.json", {

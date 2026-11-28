@@ -100,7 +100,8 @@ class GroupedSmokeTest(unittest.TestCase):
         self.assertEqual(self.calls, ["forward", "forward/teardown", "fresh_install_sqlite",
                                      "fresh_install_sqlite/teardown", "databases", "databases/teardown"])
         self.assertTrue(json.loads((self.batch / "teardown.json").read_bytes())["locks_released"])
-        self.assertFalse(self.marker().exists())
+        self.assertTrue(self.marker().exists())
+        self.assertTrue((self.slot / grouped.SLOT_COMPLETION).exists())
         with self.assertRaisesRegex(ValueError, "must be fresh"):
             self.launch()
 
@@ -299,21 +300,29 @@ class GroupedSmokeTest(unittest.TestCase):
                 self.launch()
         self.assertFalse((self.batch / "smoke-receipt.json").exists())
 
-    def test_failed_quarantine_clear_preserves_durable_completion_without_signing(self):
+    def test_failed_slot_completion_keeps_fence_and_durable_receipt_without_signing(self):
         fsync = os.fsync
         receipt = self.batch / "smoke-receipt.json"
-        def fail_after_clear(fd):
-            if os.fstat(fd).st_ino == self.slot_pin.inode and not self.marker().exists() and receipt.exists():
+        completion = self.slot / grouped.SLOT_COMPLETION
+
+        def fail_completion(fd):
+            if os.fstat(fd).st_ino == self.slot_pin.inode and completion.exists():
                 raise OSError("simulated slot fsync failure")
             return fsync(fd)
 
-        with patch.object(grouped.os, "fsync", side_effect=fail_after_clear):
+        with patch.object(grouped.os, "fsync", side_effect=fail_completion):
             with self.assertRaisesRegex(OSError, "simulated slot"):
                 self.launch()
         self.assertEqual(parse_receipt(receipt.read_bytes())["binding"], BINDING)
+        self.assertTrue(self.marker().exists())
+        self.assertFalse(completion.exists())
         self.assertFalse((self.batch / "result.json").exists())
         pending = json.loads((self.batch / "reconciliation.json").read_bytes())
-        self.assertEqual(pending["status"], "slot-release-unconfirmed")
+        self.assertEqual(pending["status"], "slot-completion-unconfirmed")
+        self.batch = self.root / "after-slot-failure"
+        self.batch.mkdir(mode=0o700)
+        with self.assertRaisesRegex(ValueError, "quarantined pending reconciliation"):
+            self.launch()
 
     def test_another_started_run_cannot_be_overwritten(self):
         def competing_start():
