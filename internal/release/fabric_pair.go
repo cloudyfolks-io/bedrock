@@ -94,7 +94,7 @@ func VerifyFabricPair(bundle Bundle, expectedImage string) error {
 	if colon := strings.LastIndexByte(tagged, ':'); colon > strings.LastIndexByte(tagged, '/') {
 		repository = tagged[:colon]
 	}
-	for _, images := range [][]string{bundle.Images, bundle.Spec.Images, ImagesOf(bundle.Groups)} {
+	for _, images := range [][]string{bundle.Images, bundle.Spec.Images, ImagesOf(bundle.Groups), ImagesOf(addonGroups(bundle.Addons))} {
 		for _, image := range images {
 			if image != expectedImage && (isFabricRepository(image, repository) || isFabricRepository(image, "ghcr.io/cloudyfolks-io/fabric")) {
 				return fmt.Errorf("Fabric image %q does not match the expected release pin %q", image, expectedImage)
