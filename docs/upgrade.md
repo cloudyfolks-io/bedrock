@@ -3,6 +3,9 @@
 This page describes how the agent keeps images on a host, what an upgrade changes in cluster DNS, and what `bedrock upgrade abort` leaves behind.
 The steps of an upgrade to this release are in the section "Cluster DNS" of `docs/network.md`.
 
+`bedrock bundle pull` and automatic upgrade downloads require Cosign v3.0.0 or newer to verify the release signature.
+For an offline upgrade, verify the downloaded bundle on a connected host, then pass the verified file with `--bundle`.
+
 ## Image archive
 
 A bundle holds one tarball for each image and one tarball of the k0s images (airgap).
