@@ -1,4 +1,4 @@
-"""Concurrent exact-endpoint probes and kernel-timestamped wire observation."""
+"""Concurrent endpoint diagnostics and passive kernel-timestamped wire observation."""
 
 from contextlib import contextmanager
 import re
@@ -144,7 +144,7 @@ record_http() { printf '%s=%s\n' "$1" "$(http "$1")"; }
 record_http healthz &
 record_http readyz &
 (if tcp "$1" "$2"; then echo gate_tcp=connected; else echo gate_tcp=failed; fi) &
-(if config "$3"; then echo backend_config=matched; else echo backend_config=mismatch; fi) &
+(if config "$3"; then echo projected_config=matched; else echo projected_config=mismatch; fi) &
 wait
 
 : >"$control/done" || exit 125
@@ -159,7 +159,7 @@ while [ ! -f "$control/ack" ]; do
 done
 """
 
-PASS_FRAME = {"healthz=200", "readyz=200", "gate_tcp=connected", "backend_config=matched"}
+DIAGNOSTIC_FRAME = {"healthz=200", "readyz=200", "gate_tcp=connected", "projected_config=matched"}
 
 
 def probe_command(vip, port, database_uid):
@@ -187,7 +187,7 @@ def observe(command, project, pod, vip, port, database_uid):
             return "remote-exit"
         return "exec-error"
     lines = result.stdout.splitlines()
-    return "healthy" if len(lines) == 4 and set(lines) == PASS_FRAME else "unhealthy-or-incomplete"
+    return "diagnostic-frame" if len(lines) == 4 and set(lines) == DIAGNOSTIC_FRAME else "unhealthy-or-incomplete"
 
 
 ETH_P_IP = 0x0800
@@ -196,6 +196,7 @@ KERNEL_TIME = struct.Struct("=qq")
 
 
 def syn_timestamp(sock, source, vip, port, opened, closed):
+    """Find passive wire activity. A destination match cannot identify the active probe."""
     elapsed = closed[1] - opened[1]
     if not 0 < elapsed <= WINDOW_NS or abs(closed[0] - opened[0] - elapsed) > CLOCK_TOLERANCE_NS:
         return None

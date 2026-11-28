@@ -1,8 +1,11 @@
-"""Collect endpoint evidence from the approved, already seeded smoke guest."""
+"""Collect endpoint diagnostics from the approved, already seeded smoke guest."""
 
+import base64
 from contextlib import contextmanager
 from contextvars import ContextVar
 from datetime import datetime
+import fcntl
+import hashlib
 from ipaddress import IPv4Address, IPv4Interface, ip_address
 import json
 import os
@@ -17,13 +20,17 @@ from uuid import UUID as UUIDValue
 
 from release_smoke_database_endpoint_probe import observe, syn_timestamp, wire_capture
 from release_smoke_database_endpoints import (
-    CONTAINER, ENGINES, IDENTITIES, NS, PLATFORM, PROJECT, SERVICES_CIDR, UUID, VIPS, WIRE_IFACE,
-    database_name, epoch_ns, validate_engine_proof, validate_request,
+    BLOCKED, CONTAINER, DIAGNOSTIC_EXIT, ENGINES, IDENTITIES, NS, PLATFORM, PROJECT,
+    RUNTIME_ROLES, SERVICES_CIDR, UUID, VIPS, WIRE_IFACE, database_name, epoch_ns,
+    release_refs, validate_engine_diagnostic, validate_request,
 )
-from release_smoke_receipt import _matches, _unique
+from release_smoke_receipt import INDEX, _matches, _unique
 
 
 ADMIN = Path("/var/lib/k0s/pki/admin.conf")
+API_CA = Path("/var/lib/k0s/pki/ca.crt")
+KUBECTL_VIEW = ("config", "view", "--minify", "--raw", "-o", "json")
+CONTAINERD = "unix:///run/k0s/containerd.sock"
 API = "bedrock.cloudyfolks.io/v1alpha1"
 FABRIC = ".fabric.cloudyfolks.io"
 SNAT_CIDRS = ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")
@@ -36,6 +43,7 @@ SETTINGS = {
 driver = runpy.run_path(str(Path(__file__).resolve().parent / "e2e/tenant/database-backup-egress-run.py"))
 require = driver["require"]
 BUDGET = ContextVar("budget", default=(float("inf"), lambda: None))
+ADMIN_SESSION = ContextVar("admin_session", default=(None, False))
 
 
 class Deadline(Exception):
@@ -43,6 +51,10 @@ class Deadline(Exception):
 
 
 class IdentityChanged(Exception):
+    pass
+
+
+class RuntimeChanged(IdentityChanged):
     pass
 
 
@@ -69,11 +81,18 @@ def remaining(limit):
     return seconds
 
 
-def command(*args, body=None, timeout=20):
+def command(*args, body=None, timeout=20, text=True):
     payload = json.dumps(body) if body is not None else None
+    pass_fds = ()
+    if args[0] == "kubectl":
+        fd, approved = ADMIN_SESSION.get()
+        require(fd is not None and (approved or args[1:] == KUBECTL_VIEW))
+        args = ("kubectl", "--kubeconfig", f"/proc/self/fd/{fd}", *args[1:])
+        pass_fds = (fd,)
     deadline = time.monotonic() + remaining(timeout)
     with subprocess.Popen(args, stdin=subprocess.DEVNULL if payload is None else subprocess.PIPE,
-                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, errors="replace") as child:
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, pass_fds=pass_fds,
+                          text=text, errors="replace" if text else None) as child:
         try:
             while True:
                 wait = deadline - time.monotonic()
@@ -119,18 +138,32 @@ def get(kind, name, namespace=None, *, optional=False):
     return json.loads(raw) if raw else None
 
 
-def guard(request):
-    """Refuse a remote API endpoint before making any API call."""
-    require(os.geteuid() == 0 and os.environ.get("KUBECONFIG") == str(ADMIN)
-            and invoke("hostname", "-s") == request["guest"] and ADMIN.resolve(strict=True) == ADMIN)
-    info = ADMIN.lstat()
-    require(stat.S_ISREG(info.st_mode) and info.st_uid == 0 and stat.S_IMODE(info.st_mode) in (0o400, 0o600))
-    view = json.loads(kube("config", "view", "--minify", "-o", "json"))
+def root_file(path, *, private=False):
+    require(path.resolve(strict=True) == path)
+    flags = os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW
+    with os.fdopen(os.open(path, flags), "rb") as stream:
+        before = os.fstat(stream.fileno())
+        require(stat.S_ISREG(before.st_mode) and before.st_uid == 0 and not before.st_mode & 0o022
+                and (not private or stat.S_IMODE(before.st_mode) in (0o400, 0o600))
+                and 0 < before.st_size <= 1024 * 1024)
+        data = stream.read(before.st_size + 1)
+        after = os.fstat(stream.fileno())
+        require(os.path.samestat(before, path.lstat()) and len(data) == before.st_size
+                and (before.st_size, before.st_ctime_ns) == (after.st_size, after.st_ctime_ns))
+        return data
+
+
+def local_api(view):
     cluster, = view["clusters"]
     user, = view["users"]
     options, auth = cluster["cluster"], user["user"]
-    require(set(options) == {"server", "certificate-authority-data"} and options["certificate-authority-data"]
+    require(set(options) == {"server", "certificate-authority-data"}
             and set(auth) == {"client-certificate-data", "client-key-data"} and all(auth.values()))
+    try:
+        configured_ca = base64.b64decode(options["certificate-authority-data"], validate=True)
+    except (TypeError, ValueError):
+        raise IdentityChanged() from None
+    require(configured_ca and configured_ca == root_file(API_CA))
     links = json.loads(invoke("ip", "-j", "-4", "addr", "show"))
     local = {IPv4Address(addr["local"]) for link in links for addr in link.get("addr_info", ())}
     server = options["server"]
@@ -139,17 +172,121 @@ def guard(request):
         require(addresses and all(address.is_loopback for address in addresses))
     else:
         require(server in {f"https://{address}:6443" for address in local})
+    return local
+
+
+@contextmanager
+def admin_session(request):
+    """Use one sealed kubeconfig and pin the local CA before authenticated access."""
+    require(os.geteuid() == 0 and invoke("hostname", "-s") == request["guest"])
+    with os.fdopen(os.memfd_create("bedrock-smoke-admin", os.MFD_CLOEXEC | os.MFD_ALLOW_SEALING), "w+b") as file:
+        file.write(root_file(ADMIN, private=True))
+        file.flush()
+        fcntl.fcntl(file.fileno(), fcntl.F_ADD_SEALS,
+                    fcntl.F_SEAL_WRITE | fcntl.F_SEAL_GROW | fcntl.F_SEAL_SHRINK | fcntl.F_SEAL_SEAL)
+        token = ADMIN_SESSION.set((file.fileno(), False))
+        try:
+            with bounded(45):
+                local = local_api(json.loads(invoke("kubectl", *KUBECTL_VIEW)))
+            approved = ADMIN_SESSION.set((file.fileno(), True))
+            try:
+                yield local
+            finally:
+                ADMIN_SESSION.reset(approved)
+        finally:
+            ADMIN_SESSION.reset(token)
+
+
+def cluster_guard(request, local):
+    """Cleanup depends on local cluster continuity, independent of image drift."""
+    require(invoke("hostname", "-s") == request["guest"])
     node, = json.loads(kube("get", "nodes", "-o", "json"))["items"]
     node_ip, = [IPv4Address(addr["address"]) for addr in node["status"]["addresses"] if addr["type"] == "InternalIP"]
     name = node["metadata"]["name"]
     require(node_ip in local and not node_ip.is_loopback and (name == request["guest"] or (
         name.startswith(request["guest"] + ".") and name == invoke("hostname", "-f"))))
     require(get("namespace", "kube-system")["metadata"]["uid"] == request["cluster_uid"]
-            and get("setting", "platform.host")["spec"]["value"] == "e2e.bedrock.test"
-            and get("cluster", "cluster")["status"]["version"] == request["version"])
-    image = f"ghcr.io/cloudyfolks-io/bedrock:{request['version']}@{request['bedrock_index']}"
-    require(get("release", request["version"])["spec"]["image"] == image)
-    return node_ip
+            and get("setting", "platform.host")["spec"]["value"] == "e2e.bedrock.test")
+    return name, node_ip
+
+
+def ctr(*args):
+    return ("/usr/local/bin/k0s", "ctr", "--namespace", "k8s.io", *args)
+
+
+def local_oci(digest):
+    require(_matches(INDEX, digest))
+    result = command(*ctr("content", "get", digest), text=False)
+    raw = result.stdout
+    require(result.returncode == 0 and 0 < len(raw) <= 1024 * 1024
+            and "sha256:" + hashlib.sha256(raw).hexdigest() == digest)
+    return json.loads(raw, object_pairs_hook=_unique)
+
+
+def image_pins(request):
+    pins = {}
+    for role, ref in release_refs(request).items():
+        index = ref.rsplit("@", 1)[1]
+        root = local_oci(index)
+        require(root["schemaVersion"] == 2)
+        manifest, = [entry["digest"] for entry in root["manifests"] if (
+            entry["platform"].get("os"), entry["platform"].get("architecture"), entry["platform"].get("variant", "")
+        ) == ("linux", "amd64", "")]
+        config = local_oci(manifest)["config"]["digest"]
+        platform = local_oci(config)
+        require((platform["os"], platform["architecture"], platform.get("variant", "")) == ("linux", "amd64", ""))
+        pins[role] = {"reference": ref, "manifest_digest": manifest, "config_digest": config}
+    return pins
+
+
+def live_runtime(request, local, pins):
+    """Read CRI's running image config and match a live containerd task."""
+    node, _ = cluster_guard(request, local)
+    require(get("cluster", "cluster")["status"]["version"] == request["version"]
+            and get("release", request["version"])["spec"]["image"] == pins["bedrock"]["reference"])
+    tasks = [line.split() for line in invoke(*ctr("tasks", "ls")).splitlines()[1:]]
+    listing = {
+        ns: json.loads(kube("-n", ns, "get", "deployments,daemonsets,replicasets,pods", "-o", "json"))["items"]
+        for ns in ("bedrock-system", "kube-system")
+    }
+    snapshot = {}
+    for role, (product, ns, kind, name, container) in RUNTIME_ROLES.items():
+        pin = pins[product]
+        ref, config = pin["reference"], pin["config_digest"]
+        workload, = [obj for obj in listing[ns] if obj["kind"] == kind and obj["metadata"]["name"] == name]
+        workload_uid = workload["metadata"]["uid"]
+        require(_matches(UUID, workload_uid) and not workload["metadata"].get("deletionTimestamp"))
+        require(any(c["name"] == container and c["image"] == ref
+                    for c in workload["spec"]["template"]["spec"]["containers"]))
+
+        def owned(obj, names):
+            controllers = [entry for entry in obj["metadata"].get("ownerReferences", []) if entry.get("controller") is True]
+            return len(controllers) == 1 and (
+                controllers[0]["apiVersion"], controllers[0]["kind"], controllers[0]["name"], controllers[0]["uid"]
+            ) in names and not obj["metadata"].get("deletionTimestamp")
+
+        owners = {("apps/v1", kind, name, workload_uid)}
+        if kind == "Deployment":
+            owners = {("apps/v1", "ReplicaSet", obj["metadata"]["name"], obj["metadata"]["uid"])
+                      for obj in listing[ns] if obj["kind"] == "ReplicaSet" and owned(obj, owners)}
+        pod, = [obj for obj in listing[ns] if obj["kind"] == "Pod" and obj["status"]["phase"] == "Running"
+                and owned(obj, owners)]
+        uid = pod["metadata"]["uid"]
+        require(_matches(UUID, uid) and pod["spec"]["nodeName"] == node and driver["conditions"](pod, "Ready")
+                and any(c["name"] == container and c["image"] == ref for c in pod["spec"]["containers"]))
+        state, = [item for item in pod["status"]["containerStatuses"] if item["name"] == container]
+        cid = state["containerID"]
+        require(_matches(CONTAINER, cid) and state["imageID"].removeprefix("containerd://") == config
+                and state["ready"] is True and isinstance(state["state"].get("running"), dict))
+        task = cid.removeprefix("containerd://")
+        cri = json.loads(invoke("crictl", "--runtime-endpoint", CONTAINERD, "--image-endpoint", CONTAINERD,
+                                "inspect", "--output", "json", task))["status"]
+        require((cri["id"], cri["metadata"]["name"], cri["state"], cri["labels"]["io.kubernetes.pod.uid"],
+                 cri.get("imageId") or cri["imageRef"]) == (task, container, "CONTAINER_RUNNING", uid, config))
+        (_, pid, status), = [row for row in tasks if row and row[0] == task]
+        require(status == "RUNNING" and pid.isascii() and pid.isdigit() and 0 < int(pid) < 2**31)
+        snapshot[role] = {**pin, "pod_uid": uid, "container_id": cid, "pid": int(pid)}
+    return snapshot
 
 
 def services_identity():
@@ -266,32 +403,39 @@ def endpoint_stamp(request, name, uid, port):
     return (identity, pod_md["name"], rs_uid, deploy_uid, md["uid"], vip, services_identity())
 
 
-def sample(request, name, uid, port):
+def sample(request, name, uid, port, read_runtime):
     before = endpoint_stamp(request, name, uid, port)
     identity, pod, *_, vip, snat = before
-    with wire_capture() as wire:
-        opened = time.time_ns(), time.monotonic_ns()
-        status = observe(command, PROJECT, pod, vip, port, uid)
-        closed = time.time_ns(), time.monotonic_ns()
-        if status != "healthy":
-            return None, status
-        timestamp = syn_timestamp(wire, snat, vip, port, opened, closed)
+    runtime_before = read_runtime()
+    try:
+        with wire_capture() as wire:
+            opened = time.time_ns(), time.monotonic_ns()
+            status = observe(command, PROJECT, pod, vip, port, uid)
+            closed = time.time_ns(), time.monotonic_ns()
+            if status != "diagnostic-frame":
+                return None, status
+            timestamp = syn_timestamp(wire, snat, vip, port, opened, closed)
+    finally:
+        runtime_after = read_runtime()
+        if runtime_before != runtime_after:
+            raise RuntimeChanged()
     if timestamp is None:
-        return None, "translated-syn-missing"
+        return None, "passive-syn-missing"
     after = endpoint_stamp(request, name, uid, port)
     if before != after:
         raise IdentityChanged()
     return {
         "before": identity, "after": after[0], "opened_ns": opened[0], "closed_ns": closed[0],
         "elapsed_ns": closed[1] - opened[1], "healthz": 200, "readyz": 200, "gate_tcp": "active-connected",
-        "backend": "readyz-and-verified-mtls-config",
+        "backend": "readyz-and-projected-config", "blocked": BLOCKED,
+        "runtime_before": runtime_before, "runtime_after": runtime_after,
         "syn": {"interface": WIRE_IFACE, "source": str(snat), "destination": str(vip), "port": port,
-                "basis": "kernel-so-timestampns", "timestamp_ns": timestamp},
-    }, "healthy"
+                "basis": "kernel-timestamp-passive-only", "timestamp_ns": timestamp},
+    }, "diagnostic-only"
 
 
-def cleanup_owned(request, lifecycle, ref):
-    guard(request)
+def cleanup_owned(request, local, lifecycle, ref):
+    cluster_guard(request, local)
     lifecycle.delete(ref)
 
     def absent():
@@ -301,12 +445,12 @@ def cleanup_owned(request, lifecycle, ref):
                                         "-o", "json"))["items"])
     require(_matches(UUID, ref.uid))
     poll(60, absent)
-    guard(request)
+    cluster_guard(request, local)
     return {"database_uid": ref.uid, "database_absent": True, "endpoint_absent": True,
             "gate_absent": True, "confirmed_ns": time.time_ns()}
 
 
-def qualify(request, emit):
+def qualify(request, local, emit):
     lifecycle = driver["Run"]()
     lifecycle.marker = str(UUIDValue(hex=request["nonce"]))
     cancelled = False
@@ -319,11 +463,19 @@ def qualify(request, emit):
         if cancelled or not request["opened_ns"] <= time.time_ns() < request["deadline_ns"]:
             raise Deadline()
 
+    def read_runtime():
+        try:
+            return live_runtime(request, local, pins)
+        except driver["OP_ERRORS"]:
+            raise RuntimeChanged() from None
+
     handlers = {sig: signal.signal(sig, cancel) for sig in (signal.SIGHUP, signal.SIGINT, signal.SIGTERM)}
     try:
         with bounded(120, check):
-            fixture(guard(request))
-        all_passed = True
+            pins = image_pins(request)
+            read_runtime()
+            fixture(cluster_guard(request, local)[1])
+        all_diagnosed = True
         safe_to_continue = True
         for engine, (_, port, version) in ENGINES.items():
             name = database_name(request, engine)
@@ -358,15 +510,15 @@ def qualify(request, emit):
             def attempt():
                 nonlocal measurement
                 try:
-                    result, measurement = sample(request, name, ref.uid, port)
+                    result, measurement = sample(request, name, ref.uid, port, read_runtime)
                 except driver["OP_ERRORS"]:
                     measurement = "endpoint-read-or-capture-error"
                     return None
                 if result and ready():
-                    guard(request)
+                    cluster_guard(request, local)
                     remaining(1)
-                    result["accepted_ns"] = time.time_ns()
-                    if not result["closed_ns"] <= result["accepted_ns"] < request["deadline_ns"]:
+                    result["checked_ns"] = time.time_ns()
+                    if not result["closed_ns"] <= result["checked_ns"] < request["deadline_ns"]:
                         raise Deadline()
                     return result
                 return None
@@ -375,7 +527,7 @@ def qualify(request, emit):
             phase = "admission"
             try:
                 with bounded(120, check):
-                    guard(request)
+                    read_runtime()
                     if ref.get() is not None:
                         raise IdentityChanged()
                     phase = "provision"
@@ -387,6 +539,9 @@ def qualify(request, emit):
                 phase = "measurement"
                 with bounded(600, check):
                     result = poll(600, attempt)
+            except RuntimeChanged:
+                phase = "running-release-identity"
+                safe_to_continue = False
             except IdentityChanged:
                 phase = "ownership"
                 safe_to_continue = False
@@ -399,24 +554,24 @@ def qualify(request, emit):
                     try:
                         # Cleanup remains owed after a signal or an expired approval.
                         with bounded(480):
-                            cleanup = cleanup_owned(request, lifecycle, ref)
+                            cleanup = cleanup_owned(request, local, lifecycle, ref)
                     except Exception:
                         safe_to_continue = False
             if result and cleanup and not cancelled:
-                proof = {**terminal, "outcome": "pass", "sample": result, "cleanup": cleanup}
+                diagnostic = {**terminal, "outcome": "diagnostic-only", "sample": result, "cleanup": cleanup}
                 try:
-                    validate_engine_proof(proof, request, engine)
+                    validate_engine_diagnostic(diagnostic, request, engine)
                 except ValueError:
                     phase = "terminal"
                     safe_to_continue = False
                 else:
-                    emit(proof)
+                    emit(diagnostic)
                     continue
-            all_passed = False
+            all_diagnosed = False
             safe_to_continue &= not cancelled
             emit({**terminal, "outcome": "fail", "phase": phase, "measurement": measurement,
                   "cleanup": "confirmed-absent" if cleanup else "unconfirmed"})
-        return 0 if all_passed and not cancelled else 1
+        return DIAGNOSTIC_EXIT if all_diagnosed and not cancelled else 1
     finally:
         for sig, handler in handlers.items():
             signal.signal(sig, handler)
@@ -430,10 +585,11 @@ def main():
         validate_request(request)
         os.environ.clear()
         os.environ.update(PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
-                          LC_ALL="C", HOME="/root", KUBECONFIG=str(ADMIN))
+                          LC_ALL="C", HOME="/root")
         os.umask(0o077)
         driver["kube"].__globals__.update(invoke=invoke, poll=poll)
-        return qualify(request, lambda record: print(json.dumps(record, separators=(",", ":")), flush=True))
+        with admin_session(request) as local:
+            return qualify(request, local, lambda record: print(json.dumps(record, separators=(",", ":")), flush=True))
     except Exception:
         # API errors and command payloads can contain sensitive values.
         print("Database endpoint collector failed.", file=sys.stderr)
