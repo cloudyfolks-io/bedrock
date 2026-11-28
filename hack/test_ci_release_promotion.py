@@ -253,6 +253,7 @@ class PromotionTest(unittest.TestCase):
         with zipfile.ZipFile(self.zip, "w") as archive:
             for name, data in entries.items():
                 archive.writestr(name, data)
+        self.zip.chmod(0o600)
         self.binding.update(
             artifact_digest=f"sha256:{hashlib.sha256(self.zip.read_bytes()).hexdigest()}",
             bundle_sha256=hashlib.sha256(bundle).hexdigest(), sha256sums_sha256=hashlib.sha256(sums).hexdigest(),
@@ -328,6 +329,31 @@ class PromotionTest(unittest.TestCase):
              "--certificate-oidc-issuer", "https://token.actions.githubusercontent.com", "--bundle", signature, name)
             for name, signature in ((staging.ATTESTATION, staging.ATTESTATION_SIGNATURE), (SUMS, SIGNATURE))
         ])
+
+    def test_retain_oci_only_after_packed_assets_verify(self):
+        if not self.verifier.exists():
+            self.skipTest("requires the offline Go Fabric verifier")
+        self.create_artifact(corrupt="packed-index")
+        arguments = {
+            "out_parent": self.scratch, "binding": self.binding, "approved": self.approved,
+            "trusted_root": self.trusted_root, "retain_oci": True,
+        }
+        with (
+            patch("release_offline_staging.subprocess", Mock(run=self.cosign, DEVNULL=subprocess.DEVNULL)),
+            patch("release_bundle_contents.FABRIC_VERIFIER", self.verifier),
+        ):
+            with self.assertRaisesRegex(ValueError, "invalid pinned index alias"):
+                staging.verify_offline_staging(self.zip, **arguments)
+            self.assertEqual(list(self.scratch.iterdir()), [])
+            self.create_artifact()
+            result = staging.verify_offline_staging(self.zip, **arguments)
+        layout = result["oci_layout"]
+        self.assertEqual(layout.stat().st_mode & 0o777, 0o700)
+        self.assertEqual(set(self.scratch.iterdir()), {layout, result["asset_directory"]})
+        index = self.binding["bedrock_index"].removeprefix("sha256:")
+        raw_index = (layout / "blobs/sha256" / index).read_bytes()
+        self.assertEqual(hashlib.sha256(raw_index).hexdigest(), index)
+        self.assertNotEqual(raw_index, (layout / "index.json").read_bytes())
 
     def test_offline_attestation_rejects_other_certificate_claims(self):
         run = "https://github.com/cloudyfolks-io/bedrock/actions/runs"

@@ -9,6 +9,7 @@ import subprocess
 import tarfile
 import tempfile
 import zipfile
+from contextlib import contextmanager
 from pathlib import Path
 
 from release_bundle_contents import METADATA_LIMIT, json_mapping, tar_entries, verify_bundle
@@ -147,7 +148,8 @@ def extract_entry(archive, entry, target):
     return f"sha256:{digest.hexdigest()}"
 
 
-def verify_raw_oci(path, build_metadata):
+@contextmanager
+def verified_raw_oci(path, build_metadata):
     if shutil.disk_usage(path.parent).free < DISK_RESERVE + path.stat().st_size:
         raise ValueError("insufficient disk space to verify the raw OCI layout")
     with tempfile.TemporaryDirectory(prefix="raw-layout.", dir=path.parent) as temp:
@@ -169,10 +171,10 @@ def verify_raw_oci(path, build_metadata):
                     shutil.copyfileobj(source, output, CHUNK_SIZE)
         if dirs:
             raise ValueError("raw OCI archive is missing blob store directories")
-        return verify_layout(layout, build_metadata)
+        yield layout, verify_layout(layout, build_metadata)
 
 
-def verify_offline_staging(zip_path, *, out_parent, binding, approved, trusted_root):
+def verify_offline_staging(zip_path, *, out_parent, binding, approved, trusted_root, retain_oci=False):
     """Consume locally available bytes bound to a pre-authenticated release receipt."""
     _check_binding(binding)
     scratch = private_scratch(out_parent)
@@ -182,6 +184,7 @@ def verify_offline_staging(zip_path, *, out_parent, binding, approved, trusted_r
              raw_oci: MAX_OCI_TAR_SIZE, BUILD_METADATA: METADATA_LIMIT}
 
     directory = Path(tempfile.mkdtemp(prefix="bedrock-assets.", dir=scratch))
+    retained = None
     try:
         with (
             tempfile.TemporaryDirectory(prefix="bedrock-staging.", dir=scratch) as staging,
@@ -213,10 +216,17 @@ def verify_offline_staging(zip_path, *, out_parent, binding, approved, trusted_r
             verify_blob(directory, SUMS, SIGNATURE, binding, trusted_root)
             checksums = verify_checksums(directory, binary, bundle, parts)
             _match_github(binding, checksums, "staged checksums")
-            if verify_raw_oci(staging / raw_oci, staging / BUILD_METADATA) != expected_oci:
-                raise ValueError("raw OCI graph differs from attested index or platform digests")
-            verify_bundle(directory, binding, binding["fabric_ref"], approved)
-        return {"asset_directory": directory, "binding": {"bedrock_index": expected_oci["index"], **checksums}}
+            result = {"asset_directory": directory, "binding": {"bedrock_index": expected_oci["index"], **checksums}}
+            with verified_raw_oci(staging / raw_oci, staging / BUILD_METADATA) as (layout, observed):
+                if observed != expected_oci:
+                    raise ValueError("raw OCI graph differs from attested index or platform digests")
+                verify_bundle(directory, binding, binding["fabric_ref"], approved)
+                if retain_oci:
+                    retained = layout.rename(scratch / f"{directory.name}.oci")
+                    result["oci_layout"] = retained
+        return result
     except BaseException:
         shutil.rmtree(directory)
+        if retained is not None:
+            shutil.rmtree(retained)
         raise
