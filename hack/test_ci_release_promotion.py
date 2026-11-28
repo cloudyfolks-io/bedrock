@@ -12,6 +12,7 @@ import tarfile
 import tempfile
 import unittest
 import zipfile
+from contextlib import chdir, contextmanager
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -860,34 +861,45 @@ class PromotionTest(unittest.TestCase):
 
     def test_pre_tag_rejects_unpinned_evidence_before_any_repository_read(self):
         trust = pre_tag.PreTagTrust(
-            source_sha=SOURCE, source_approval="", evidence_digest="sha256:" + "a" * 64,
+            source_sha=SOURCE, policy_objects=self.root, source_approval="", evidence_digest="sha256:" + "a" * 64,
             evidence_expires_at=NOW, smoke_keyring_digest="", smoke_signers=(),
             source_keyring_digest="", source_signers=(), sigstore_root_digest="",
         )
         with (
-            patch.object(pre_tag, "git") as git,
+            patch.object(pre_tag, "policy_reader") as read,
             self.assertRaisesRegex(ValueError, "GitHub evidence does not match independently pinned bytes"),
         ):
             pre_tag.verify_pre_tag(
-                self.root, ref="refs/tags/v1.0.0", tag_oid=self.oid, archive=self.zip,
+                ref="refs/tags/v1.0.0", tag_oid=self.oid, tag_bytes=b"fixture", archive=self.zip,
                 scratch_parent=self.scratch, evidence=b"{}", sigstore_root=b"{}", trust=trust,
             )
-        git.assert_not_called()
+        read.assert_not_called()
+        self.assertEqual(list(self.scratch.iterdir()), [])
+
+    def test_pre_tag_policy_store_rejects_alternates(self):
+        objects = (self.root / "policy-objects").resolve()
+        (objects / "info").mkdir(parents=True)
+        objects.chmod(0o755)
+        (objects / "info/alternates").write_text(str(self.root / "candidate-objects") + "\n")
+        with self.assertRaisesRegex(ValueError, "policy object store must not use alternates"):
+            pre_tag.policy_reader(objects, self.scratch)
         self.assertEqual(list(self.scratch.iterdir()), [])
 
     def test_pre_tag_returns_the_exact_local_tag_after_full_offline_checks(self):
         if not self.verifier.exists():
             self.skipTest("requires the offline Go Fabric verifier")
         self.create_artifact()
-        repo = self.root / "tag-repo"
+        repo = self.root / "policy-repo"
         repo.mkdir()
+        candidate = self.root / "candidate"
+        candidate.mkdir()
         home = self.root / "test-signers"
         home.mkdir(mode=0o700)
         self.addCleanup(run, ["gpgconf", "--homedir", str(home), "--kill", "all"])
 
-        def git(*args, data=None):
+        def git(*args, data=None, worktree=repo):
             return run([
-                "git", "-C", str(repo), "-c", "user.name=Release fixture", "-c",
+                "git", "-C", str(worktree), "-c", "user.name=Release fixture", "-c",
                 "user.email=fixture@example.test", "-c", "commit.gpgsign=false", *args,
             ], data, {key: value for key, value in os.environ.items() if not key.startswith("GIT_")})
 
@@ -939,7 +951,12 @@ class PromotionTest(unittest.TestCase):
         raw_tag = f"object {source}\ntype commit\ntag {tag_name}\ntagger Test <smoke@example.test> 1795859000 +0000\n\n".encode()
         raw_tag += json.dumps(self.receipt).encode() + b"\n"
         raw_tag += sign(raw_tag, smoke)
-        oid = git("mktag", data=raw_tag).strip().decode()
+        git("init", "--quiet", "--object-format=sha1", worktree=candidate)
+        oid = git("hash-object", "--literally", "-w", "-t", "tag", "--stdin",
+                  worktree=candidate, data=raw_tag).strip().decode()
+        candidate_tag = git("cat-file", "tag", oid, worktree=candidate)
+        policy_objects = (repo / ".git/objects").resolve()
+        policy_objects.chmod(0o755)
 
         head, base, checkout = "a" * 40, "b" * 40, "c" * 40
         ci = promotion.CI_WORKFLOW
@@ -1020,11 +1037,16 @@ class PromotionTest(unittest.TestCase):
         }).encode()
         root = self.trusted_root.read_bytes()
         trust = pre_tag.PreTagTrust(
-            source, approval, digest(evidence), NOW + timedelta(minutes=10),
+            source, policy_objects, approval, digest(evidence), NOW + timedelta(minutes=10),
             digest(smoke_ring), (smoke,), digest(source_ring), (approver,), digest(root),
         )
-        params = {"ref": ref, "tag_oid": oid, "archive": self.zip, "scratch_parent": self.scratch,
+        params = {"ref": ref, "tag_oid": oid, "tag_bytes": candidate_tag, "archive": self.zip, "scratch_parent": self.scratch,
                   "evidence": evidence, "sigstore_root": root, "trust": trust}
+        empty_tree = git("mktree", data=b"").strip().decode()
+        replacement = git("commit-tree", empty_tree, data=b"untrusted replacement\n").strip().decode()
+        git("update-ref", f"refs/replace/{source}", replacement)
+        bad_config = candidate / "gitconfig"
+        bad_config.write_text("[invalid\n")
         stage = promotion.verify_stage_provenance
         with (
             patch.object(pre_tag, "datetime") as clock,
@@ -1036,27 +1058,71 @@ class PromotionTest(unittest.TestCase):
             patch("release_bundle_contents.FABRIC_VERIFIER", self.verifier),
         ):
             clock.now.return_value = NOW
-            frame = pre_tag.verify_pre_tag(repo, **params)
+            with (
+                chdir(candidate),
+                patch.dict(os.environ, {
+                    "GIT_DIR": str(candidate / ".git"),
+                    "GIT_OBJECT_DIRECTORY": str(candidate / ".git/objects"),
+                    "GIT_ALTERNATE_OBJECT_DIRECTORIES": str(policy_objects),
+                    "GIT_CONFIG_GLOBAL": str(bad_config),
+                    "GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "core.repositoryformatversion",
+                    "GIT_CONFIG_VALUE_0": "99",
+                }),
+            ):
+                frame = pre_tag.verify_pre_tag(**params)
             self.assertEqual(frame, f"bedrock-tag-approval/v1\n{ref}\n{source}\n{oid}\n".encode() + raw_tag)
-            self.assertEqual(git("for-each-ref"), b"")
+            self.assertEqual(git("for-each-ref", "refs/tags"), b"")
+            self.assertEqual(git("for-each-ref", worktree=candidate), b"")
+            with self.assertRaisesRegex(ValueError, "Git tag object does not match the requested object ID"):
+                tampered = candidate_tag.replace(b"tagger Test ", b"tagger Fake ")
+                pre_tag.verify_pre_tag(**dict(params, tag_bytes=tampered))
+            unrelated_objects = (candidate / ".git/objects").resolve()
+            unrelated_objects.chmod(0o755)
+            with (
+                patch.dict(os.environ, {"GIT_OBJECT_DIRECTORY": str(policy_objects)}),
+                self.assertRaisesRegex(ValueError, "git verification failed"),
+            ):
+                pre_tag.verify_pre_tag(**dict(params, trust=replace(trust, policy_objects=unrelated_objects)))
+            with (
+                patch.object(pre_tag, "verify_source_approval", return_value=dict(approved, ci_tree_sha=empty_tree)),
+                self.assertRaisesRegex(ValueError, "policy tree does not match the admitted source tree"),
+            ):
+                pre_tag.verify_pre_tag(**params)
             with self.assertRaisesRegex(ValueError, "tag headers"):
-                pre_tag.verify_pre_tag(repo, **dict(params, ref="refs/tags/v9.9.9"))
+                pre_tag.verify_pre_tag(**dict(params, ref="refs/tags/v9.9.9"))
             with self.assertRaisesRegex(ValueError, "does not match independently pinned bytes"):
                 pin = replace(trust, source_keyring_digest="sha256:" + "1" * 64)
-                pre_tag.verify_pre_tag(repo, **dict(params, trust=pin))
+                pre_tag.verify_pre_tag(**dict(params, trust=pin))
             expired_stage = json.loads(evidence)
             expired_stage["api"][self.endpoint]["expired"] = True
             expired_bytes = json.dumps(expired_stage).encode()
             with self.assertRaisesRegex(ValueError, "staging input rejected: GitHub artifact.expired mismatch"):
                 pre_tag.verify_pre_tag(
-                    repo, **dict(params, evidence=expired_bytes, trust=replace(trust, evidence_digest=digest(expired_bytes))),
+                    **dict(params, evidence=expired_bytes, trust=replace(trust, evidence_digest=digest(expired_bytes))),
                 )
             payload = self.zip.read_bytes()
             self.zip.write_bytes(payload[:-1] + bytes((payload[-1] ^ 1,)))
             with self.assertRaisesRegex(ValueError, "staged ZIP differs from verified Actions artifact digest"):
-                pre_tag.verify_pre_tag(repo, **params)
+                pre_tag.verify_pre_tag(**params)
             self.zip.write_bytes(payload)
-            clock.now.side_effect = [NOW, trust.evidence_expires_at]
-            with self.assertRaisesRegex(ValueError, "expired during verification"):
-                pre_tag.verify_pre_tag(repo, **params)
+            artifact_expiry = datetime.fromisoformat(self.evidence["artifact"]["expires_at"])
+            for label, current_trust, expired_at in (
+                ("evidence", trust, trust.evidence_expires_at),
+                ("artifact", replace(trust, evidence_expires_at=artifact_expiry + timedelta(minutes=1)), artifact_expiry),
+            ):
+                with self.subTest(expiring=label):
+                    clock.now.return_value = NOW
+
+                    @contextmanager
+                    def cleanup_delayed(*args, **kwargs):
+                        with tempfile.TemporaryDirectory(*args, **kwargs) as temp:
+                            yield temp
+                        self.assertFalse(Path(temp).exists())
+                        clock.now.return_value = expired_at
+
+                    with (
+                        patch.object(pre_tag, "tempfile", Mock(TemporaryDirectory=cleanup_delayed)),
+                        self.assertRaisesRegex(ValueError, "expired before approval return"),
+                    ):
+                        pre_tag.verify_pre_tag(**dict(params, trust=current_trust))
         self.assertEqual(list(self.scratch.iterdir()), [])

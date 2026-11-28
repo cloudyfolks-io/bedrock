@@ -258,12 +258,7 @@ def verify_smoke_tag_object(repo, *, ref, tag_oid, source_sha, keyring, allowed_
     admits the source commit. The local SHA-1 store must have both objects.
     No refs are resolved or updated. Use current trusted signer keys.
     """
-    tag = ref.removeprefix("refs/tags/")
-    if tag == ref or not _matches(TAG, tag):
-        raise ValueError("expected a Bedrock version tag ref")
-    _check_tag(tag)
-    if not _matches(STRING_FIELDS["source_sha"], tag_oid) or not _matches(STRING_FIELDS["source_sha"], source_sha):
-        raise ValueError("expected full Git tag and commit object IDs")
+    _check_tag_object_binding(ref, tag_oid, source_sha)
     git = ["git", "--no-replace-objects", "--no-lazy-fetch", "-C", os.fspath(repo)]
     git_env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
     if _bounded_output([*git, "rev-parse", "--show-object-format"], limit=32, env=git_env) != b"sha1\n":
@@ -271,7 +266,29 @@ def verify_smoke_tag_object(repo, *, ref, tag_oid, source_sha, keyring, allowed_
     raw = _bounded_output([*git, "cat-file", "tag", tag_oid], limit=MAX_TAG_BYTES, env=git_env)
     if _bounded_output([*git, "cat-file", "-t", source_sha], limit=32, env=git_env) != b"commit\n":
         raise ValueError("expected a direct Git commit target")
+    return verify_smoke_tag_bytes(
+        raw, ref=ref, tag_oid=tag_oid, source_sha=source_sha, keyring=keyring, allowed_signers=allowed_signers,
+        hash_tag=lambda path: _bounded_output(
+            [*git, "hash-object", "-t", "tag", "--no-filters", "--", str(path)], limit=64, env=git_env,
+        ),
+    )
 
+
+def _check_tag_object_binding(ref, tag_oid, source_sha):
+    tag = ref.removeprefix("refs/tags/")
+    if tag == ref or not _matches(TAG, tag):
+        raise ValueError("expected a Bedrock version tag ref")
+    _check_tag(tag)
+    if not _matches(STRING_FIELDS["source_sha"], tag_oid) or not _matches(STRING_FIELDS["source_sha"], source_sha):
+        raise ValueError("expected full Git tag and commit object IDs")
+    return tag
+
+
+def verify_smoke_tag_bytes(raw, *, ref, tag_oid, source_sha, keyring, allowed_signers, hash_tag):
+    """Authenticate exact tag bytes against an independently admitted commit and Git hasher."""
+    tag = _check_tag_object_binding(ref, tag_oid, source_sha)
+    if type(raw) is not bytes or not 0 < len(raw) <= MAX_TAG_BYTES:
+        raise ValueError("invalid annotated tag object size")
     headers, sep, body = raw.partition(b"\n\n")
     lines = headers.split(b"\n")
     expected_headers = [f"object {source_sha}".encode("ascii"), b"type commit", f"tag {tag}".encode("ascii")]
@@ -290,10 +307,7 @@ def verify_smoke_tag_object(repo, *, ref, tag_oid, source_sha, keyring, allowed_
         scratch = Path(temp)
         tag_object = scratch / "tag-object"
         tag_object.write_bytes(raw)
-        actual_oid = _bounded_output(
-            [*git, "hash-object", "-t", "tag", "--no-filters", "--", str(tag_object)], limit=64, env=git_env,
-        )
-        if actual_oid != tag_oid.encode("ascii") + b"\n":
+        if hash_tag(tag_object) != tag_oid.encode("ascii") + b"\n":
             raise ValueError("local Git tag object does not match the requested object ID")
     signer = verify_detached_signature(raw[:-len(signature)], signature, keyring=keyring, allowed_signers=allowed_signers)
     binding = parse_receipt(message)["binding"]

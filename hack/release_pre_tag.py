@@ -3,6 +3,8 @@
 import base64
 import hashlib
 import json
+import os
+import stat
 import tempfile
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -11,10 +13,10 @@ from pathlib import Path
 from release_offline_staging import MAX_ZIP_SIZE
 from release_promotion import (
     FINGERPRINTS, KEYRING, SOURCE_FINGERPRINTS, SOURCE_KEYRING, SourceReads,
-    admitted_binding, commit_id, git, staged_attempt, trusted_keys, verify_protected_source,
+    admitted_binding, commit_id, staged_attempt, trusted_keys, verify_protected_source,
     verify_source_approval, verify_staged_payload,
 )
-from release_smoke_receipt import _github_time, _require_fields, _unique, verify_smoke_tag_object
+from release_smoke_receipt import _bounded_output, _github_time, _require_fields, _unique, verify_smoke_tag_bytes
 from release_stage_assets import private_scratch
 
 EVIDENCE_LIMIT = 16 * 1024**2
@@ -26,6 +28,7 @@ class PreTagTrust:
     """Pins supplied by the independent verifier's protected configuration."""
 
     source_sha: str
+    policy_objects: Path
     source_approval: str
     evidence_digest: str
     evidence_expires_at: datetime
@@ -43,15 +46,53 @@ def check_pinned_bytes(raw, expected, limit, label):
         raise ValueError(f"{label} does not match independently pinned bytes")
 
 
-def verify_pre_tag(repo, *, ref, tag_oid, archive, scratch_parent, evidence, sigstore_root, trust):
+def policy_reader(objects, scratch):
+    """Read a verifier-owned SHA-1 object database through a private config-free view."""
+    if not objects.is_absolute() or objects.resolve(strict=True) != objects:
+        raise ValueError("policy object store must be a canonical absolute path")
+    info = objects.stat()
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid not in (0, os.geteuid()) or info.st_mode & 0o022:
+        raise ValueError("policy object store must be verifier-controlled")
+    if any(os.path.lexists(objects / "info" / filename) for filename in ("alternates", "http-alternates")):
+        raise ValueError("policy object store must not use alternates")
+
+    # Ignore the candidate cwd and every repository, user and system config.
+    view = scratch / "policy.git"
+    (view / "refs").mkdir(parents=True)
+    (view / "objects").mkdir()
+    (view / "HEAD").write_text("ref: refs/heads/unused\n", encoding="ascii")
+    (view / "config").write_text("[core]\n\tbare = true\n\trepositoryformatversion = 0\n", encoding="ascii")
+    env = {
+        "PATH": os.defpath, "LC_ALL": "C", "HOME": str(scratch), "XDG_CONFIG_HOME": str(scratch),
+        "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull,
+        "GIT_OBJECT_DIRECTORY": str(objects), "GIT_TERMINAL_PROMPT": "0",
+    }
+
+    def read_git(*args):
+        return _bounded_output(
+            ("git", "--no-replace-objects", "--no-lazy-fetch", f"--git-dir={view}", *args), limit=ROOT_LIMIT, env=env,
+        )
+
+    return read_git
+
+
+def verify_pre_tag(*, ref, tag_oid, tag_bytes, archive, scratch_parent, evidence, sigstore_root, trust):
     """Return one exact broker frame after verifying a local tag and stage ZIP.
 
     A trusted launcher supplies `trust`, including the digest and expiry of
     evidence collected by its independent GitHub reader. Never derive these
-    pins from the tag request or an unauthenticated evidence file. Run this
-    code and its tools from a pinned installation with network denied. There
-    is no caller-facing CLI, socket or write credential here. Verify anew for
-    each handoff; the frame is not a reusable approval token.
+    pins from the tag request or an unauthenticated evidence file. Deploy the
+    tools and policy object store outside the candidate checkout, with network
+    denied. The verifier must control the store's objects and parent paths.
+    Only raw tag bytes enter from the candidate. There is no caller-facing CLI,
+    socket or write credential here.
+
+    The missing in-process launcher interface must return `(frame, not_after)`
+    from the same verification, with `not_after` the earlier authenticated
+    evidence or artifact expiry. The launcher must check its trusted clock
+    immediately before handing those exact bytes to the broker and discard an
+    expired frame. A frame alone carries no deadline and must not be cached or
+    replayed. The wire format is unchanged.
 
     Evidence is exact UTF-8 JSON: schema=1, observed_at, api (relative GitHub
     endpoints mapped to complete responses, including slurped job pages), and
@@ -85,14 +126,19 @@ def verify_pre_tag(repo, *, ref, tag_oid, archive, scratch_parent, evidence, sig
             raise ValueError("missing pinned log for the approved CI job")
         return base64.b64decode(ci["log"], validate=True)
 
-    def read_git(*args):
-        return git(*args, repo=repo)
-
-    reads = SourceReads(read_git, read_api, read_log)
     if set(trust.smoke_signers) & set(trust.source_signers):
         raise ValueError("source approval and smoke receipt require separate authorities")
     with tempfile.TemporaryDirectory(prefix="bedrock-pre-tag.", dir=private_scratch(scratch_parent)) as temp:
         scratch = Path(temp)
+        read_git = policy_reader(trust.policy_objects, scratch)
+        reads = SourceReads(read_git, read_api, read_log)
+        if read_git("cat-file", "-t", source) != b"commit\n":
+            raise ValueError("policy source must be a direct commit")
+        commit = scratch / "policy-commit"
+        commit.write_bytes(read_git("cat-file", "commit", source))
+        if read_git("hash-object", "-t", "commit", "--no-filters", "--", str(commit)) != source.encode("ascii") + b"\n":
+            raise ValueError("policy commit bytes do not match the pinned source")
+        policy_tree = commit_id(read_git("rev-parse", f"{source}^{{tree}}").strip().decode("ascii"))
         for ring, names, expected_digest, expected_signers in (
             (KEYRING, FINGERPRINTS, trust.smoke_keyring_digest, trust.smoke_signers),
             (SOURCE_KEYRING, SOURCE_FINGERPRINTS, trust.source_keyring_digest, trust.source_signers),
@@ -107,9 +153,12 @@ def verify_pre_tag(repo, *, ref, tag_oid, archive, scratch_parent, evidence, sig
             trust.source_approval, source=source, keyring=scratch / Path(SOURCE_KEYRING).name,
             fingerprints=trust.source_signers, reads=reads,
         )
-        tag, receipt, digest, signer = verify_smoke_tag_object(
-            repo, ref=ref, tag_oid=tag_oid, source_sha=source,
+        if policy_tree != approved["ci_tree_sha"]:
+            raise ValueError("policy tree does not match the admitted source tree")
+        tag, receipt, digest, signer = verify_smoke_tag_bytes(
+            tag_bytes, ref=ref, tag_oid=tag_oid, source_sha=source,
             keyring=scratch / Path(KEYRING).name, allowed_signers=trust.smoke_signers,
+            hash_tag=lambda path: read_git("hash-object", "-t", "tag", "--no-filters", "--", str(path)),
         )
         claimed = admitted_binding(receipt, read_git=read_git)
         _, artifact, provenance = staged_attempt(claimed, main, read_api=read_api)
@@ -123,7 +172,9 @@ def verify_pre_tag(repo, *, ref, tag_oid, archive, scratch_parent, evidence, sig
             archive, scratch, claimed=claimed, approved=approved, provenance=provenance, trusted_root=root,
             receipt=receipt, digest=digest, signer=signer, fingerprints=trust.smoke_signers,
         )
-        if datetime.now(timezone.utc) >= min(deadline, _github_time(artifact, "expires_at")):
-            raise ValueError("pre-tag evidence or staged artifact expired during verification")
+        expires_at = min(deadline, _github_time(artifact, "expires_at"))
         header = f"bedrock-tag-approval/v1\n{ref}\n{source}\n{tag_oid}\n".encode("ascii")
-        return header + tag
+        frame = header + tag
+    if datetime.now(timezone.utc) >= expires_at:
+        raise ValueError("pre-tag evidence or staged artifact expired before approval return")
+    return frame
