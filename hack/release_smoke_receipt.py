@@ -10,15 +10,31 @@ The stage evidence lives outside the staged build artifact.
 """
 
 import argparse
+import base64
 import hashlib
 import json
 import os
 import re
+import selectors
+import shutil
 import stat
+import subprocess
 import sys
+import tempfile
+import time
 from datetime import datetime, timezone
+from pathlib import Path
 
 MAX_JSON_BYTES = 4096
+MAX_TAG_BYTES = 16 * 1024
+COMMAND_TIMEOUT_SECONDS = 15
+PGP_BEGIN = b"-----BEGIN PGP SIGNATURE-----\n"
+PGP_END = b"-----END PGP SIGNATURE-----\n"
+PGP_ARMOR = re.compile(
+    rb"(?:[A-Za-z0-9-]+: [^\x00\r\n]*\n)*\n"
+    rb"((?:[A-Za-z0-9+/]{1,76}\n)*[A-Za-z0-9+/]{1,76}={0,2}\n)"
+    rb"(?:=[A-Za-z0-9+/]{4}\n)?"
+)
 REPOSITORY = "cloudyfolks-io/bedrock"
 RELEASE_WORKFLOW = ".github/workflows/release.yml"
 TAG = r"v[0-9][0-9A-Za-z_.-]{0,126}"
@@ -98,6 +114,14 @@ def parse_receipt(data):
     return receipt
 
 
+def _check_signer(verified_signer, allowed_signers):
+    allowed_signers = tuple(allowed_signers)
+    if not allowed_signers or not all(_matches(FINGERPRINT, key) for key in allowed_signers):
+        raise ValueError("invalid signer allowlist")
+    if verified_signer not in allowed_signers:
+        raise ValueError("receipt signer is not allowed")
+
+
 def validate_receipt(data, *, expected, verified_receipt_sha256, verified_signer, allowed_signers):
     """Match the authenticated receipt to the caller's independently verified binding."""
     if type(data) is not bytes:
@@ -107,17 +131,157 @@ def validate_receipt(data, *, expected, verified_receipt_sha256, verified_signer
         or hashlib.sha256(data).hexdigest() != verified_receipt_sha256
     ):
         raise ValueError("receipt differs from authenticated bytes")
-    allowed_signers = tuple(allowed_signers)
-    if not allowed_signers or not all(_matches(FINGERPRINT, key) for key in allowed_signers):
-        raise ValueError("invalid signer allowlist")
-    if verified_signer not in allowed_signers:
-        raise ValueError("receipt signer is not allowed")
+    _check_signer(verified_signer, allowed_signers)
     receipt = parse_receipt(data)
     _check_binding(expected)
     for field in expected:
         if receipt["binding"][field] != expected[field]:
             raise ValueError(f"receipt binding mismatch: {field}")
     return receipt
+
+
+def _bounded_output(command, *, limit, env):
+    deadline = time.monotonic() + COMMAND_TIMEOUT_SECONDS
+    output = bytearray()
+    with subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                          stderr=subprocess.DEVNULL, env=env) as process:
+        try:
+            with selectors.DefaultSelector() as selector:
+                selector.register(process.stdout, selectors.EVENT_READ)
+                while selector.select(max(0, deadline - time.monotonic())):
+                    chunk = os.read(process.stdout.fileno(), limit + 1 - len(output))
+                    if not chunk:
+                        break
+                    output.extend(chunk)
+                    if len(output) > limit or time.monotonic() >= deadline:
+                        raise ValueError(f"{command[0]} verification exceeded its limits")
+                else:
+                    raise ValueError(f"{command[0]} verification timed out")
+            if process.wait(timeout=max(0, deadline - time.monotonic())) != 0:
+                raise ValueError(f"{command[0]} verification failed")
+        except subprocess.TimeoutExpired as exc:
+            raise ValueError(f"{command[0]} verification timed out") from exc
+        finally:
+            if process.poll() is None:
+                process.kill()
+    return bytes(output)
+
+
+def _one_signature_packet(armor):
+    match = PGP_ARMOR.fullmatch(armor)
+    if not match:
+        return False
+    encoded = match[1].replace(b"\n", b"")
+    try:
+        packet = base64.b64decode(encoded, validate=True)
+    except ValueError:
+        return False
+    if len(packet) < 2 or base64.b64encode(packet) != encoded:
+        return False
+
+    # GPG can ignore extra OpenPGP packets. Accept one definite-length signature
+    # packet (tag 2), in either the legacy or current packet header format.
+    header, first_length = packet[:2]
+    if header in (0x88, 0x89, 0x8A):
+        end = 1 + (1, 2, 4)[header & 3]
+        length = int.from_bytes(packet[1:end], "big")
+    elif header == 0xC2 and first_length < 192:
+        end, length = 2, first_length
+    elif header == 0xC2 and first_length < 224 and len(packet) >= 3:
+        end, length = 3, ((first_length - 192) << 8) + packet[2] + 192
+    elif header == 0xC2 and first_length == 255:
+        end, length = 6, int.from_bytes(packet[2:6], "big")
+    else:
+        return False
+    return length > 0 and len(packet) == end + length
+
+
+def _primary_signer(status):
+    accepted = {b"NEWSIG", b"KEY_CONSIDERED", b"SIG_ID", b"GOODSIG", b"VALIDSIG",
+                b"TRUST_UNDEFINED", b"TRUST_MARGINAL", b"TRUST_FULLY", b"TRUST_ULTIMATE"}
+    records = {}
+    for line in status.split(b"\n"):
+        if not line:
+            continue
+        prefix, _, body = line.partition(b" ")
+        kind, _, fields = body.partition(b" ")
+        if prefix != b"[GNUPG:]" or kind not in accepted:
+            raise ValueError("GPG reported an invalid or unusable signature")
+        records.setdefault(kind, []).append(fields)
+    if any(len(records.get(kind, ())) != 1 for kind in (b"NEWSIG", b"GOODSIG", b"VALIDSIG")):
+        raise ValueError("expected exactly one valid GPG signature")
+    valid = records[b"VALIDSIG"][0].decode("ascii").split()
+    if len(valid) != 10 or valid[8] != "00" or not _matches(FINGERPRINT, valid[9]):
+        raise ValueError("expected a binary GPG signature and a primary fingerprint")
+    return valid[9]
+
+
+def verify_smoke_tag(repo, *, ref, tag_oid, source_sha, keyring, allowed_signers):
+    """Return (exact JSON bytes, SHA-256, primary signer) from a GPG-signed Git tag.
+
+    The caller supplies the direct tag object ID from a trusted lookup of `ref`,
+    the admitted source commit, and a trusted GnuPG public keyring file and
+    primary fingerprints. Keep the keyring current for revocation checks.
+    The local SHA-1 object store must already have the objects. No refs are
+    resolved or updated here. Artifact, image and release approval checks are
+    separate.
+    """
+    tag = ref.removeprefix("refs/tags/")
+    if tag == ref or not _matches(TAG, tag):
+        raise ValueError("expected a Bedrock version tag ref")
+    _check_tag(tag)
+    if not _matches(STRING_FIELDS["source_sha"], tag_oid) or not _matches(STRING_FIELDS["source_sha"], source_sha):
+        raise ValueError("expected full Git tag and commit object IDs")
+    git = ["git", "--no-replace-objects", "--no-lazy-fetch", "-C", os.fspath(repo)]
+    git_env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+    if _bounded_output([*git, "rev-parse", "--show-object-format"], limit=32, env=git_env) != b"sha1\n":
+        raise ValueError("expected a SHA-1 Git object store")
+    raw = _bounded_output([*git, "cat-file", "tag", tag_oid], limit=MAX_TAG_BYTES, env=git_env)
+    if _bounded_output([*git, "cat-file", "-t", source_sha], limit=32, env=git_env) != b"commit\n":
+        raise ValueError("expected a direct Git commit target")
+
+    headers, sep, body = raw.partition(b"\n\n")
+    lines = headers.split(b"\n")
+    expected_headers = [f"object {source_sha}".encode("ascii"), b"type commit", f"tag {tag}".encode("ascii")]
+    if not sep or len(lines) != 4 or lines[:3] != expected_headers or not lines[3].startswith(b"tagger "):
+        raise ValueError("tag headers do not match the expected commit and ref")
+    message, marker, signature_tail = body.partition(PGP_BEGIN)
+    if (
+        not marker or not message.endswith(b"\n") or len(message) > MAX_JSON_BYTES
+        or not signature_tail.endswith(PGP_END)
+        or not _one_signature_packet(signature_tail[:-len(PGP_END)])
+    ):
+        raise ValueError("expected one terminal GPG signature after the bounded JSON message")
+    signature = marker + signature_tail
+
+    with tempfile.TemporaryDirectory() as temp:
+        scratch = Path(temp)
+        tag_object = scratch / "tag-object"
+        tag_object.write_bytes(raw)
+        actual_oid = _bounded_output(
+            [*git, "hash-object", "-t", "tag", "--no-filters", "--", str(tag_object)], limit=64, env=git_env,
+        )
+        if actual_oid != tag_oid.encode("ascii") + b"\n":
+            raise ValueError("local Git tag object does not match the requested object ID")
+        signed = scratch / "signed"
+        signed.write_bytes(raw[:-len(signature)])
+        sig = scratch / "signature"
+        sig.write_bytes(signature)
+        ring = scratch / "trusted.gpg"
+        shutil.copyfile(keyring, ring)
+        status = _bounded_output(
+            ["gpg", "--no-options", "--homedir", temp, "--batch", "--no-tty", "--no-autostart", "--disable-dirmngr",
+             "--no-default-keyring",
+             "--keyring", str(ring), "--no-auto-key-retrieve", "--no-auto-key-import", "--auto-key-locate", "local",
+             "--weak-digest", "SHA1", "--status-fd", "1", "--verify", str(sig), str(signed)],
+            limit=16 * 1024, env={**os.environ, "LC_ALL": "C"},
+        )
+    signer = _primary_signer(status)
+    _check_signer(signer, allowed_signers)
+    binding = parse_receipt(message)["binding"]
+    if binding["tag"] != tag or binding["source_sha"] != source_sha:
+        raise ValueError("signed receipt does not match its tag and commit")
+    return message, hashlib.sha256(message).hexdigest(), signer
 
 
 def _match_github(value, fields, label):
