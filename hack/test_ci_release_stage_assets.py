@@ -1,4 +1,6 @@
 import hashlib
+import os
+import shutil
 import stat
 import subprocess
 import tempfile
@@ -79,6 +81,28 @@ class StageAssetsTests(unittest.TestCase):
             self.verify(artifact_digest="sha256:" + "1" * 64)
         self.cosign.assert_not_called()
         self.assert_no_assets()
+
+    def test_zip_changed_in_place_before_extraction_finishes(self):
+        self.write_zip(self.files.items())
+        copy = shutil.copyfileobj
+
+        def change_and_copy(*args):
+            os.utime(self.path, ns=(0, 0))
+            return copy(*args)
+
+        with patch("release_stage_assets.shutil.copyfileobj", side_effect=change_and_copy):
+            with self.assertRaisesRegex(ValueError, "ZIP changed"):
+                self.verify()
+        self.cosign.assert_not_called()
+        self.assert_no_assets()
+
+    def test_zip_symlink_is_refused(self):
+        self.write_zip(self.files.items())
+        real_path = self.path.rename(self.root / "real.zip")
+        self.path.symlink_to(real_path)
+        with self.assertRaises(OSError):
+            self.verify()
+        self.cosign.assert_not_called()
 
     def test_zip_rejects_duplicate_traversal_and_nonconsecutive_parts(self):
         files = list(self.files.items())

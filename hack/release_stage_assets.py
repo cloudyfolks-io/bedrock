@@ -9,6 +9,7 @@ the caller must still admit the source, Fabric pin, and smoke evidence.
 import argparse
 import hashlib
 import json
+import os
 import re
 import shutil
 import stat
@@ -27,6 +28,10 @@ SIGNATURE = SUMS + ".sigstore.json"
 
 def _digest(stream):
     return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def _file_state(info):
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
 
 
 def _assets(archive, version):
@@ -74,7 +79,14 @@ def verify_assets(zip_path, *, out_parent, version, source_sha, artifact_digest,
     if not all(re.fullmatch(INDEX, digest) for digest in (artifact_digest, bedrock_index)):
         raise ValueError("invalid OCI index or artifact digest")
 
-    with zip_path.open("rb") as stream:
+    out_parent = out_parent.resolve(strict=True)
+    scratch = out_parent.stat()
+    if not stat.S_ISDIR(scratch.st_mode) or scratch.st_uid != os.getuid() or stat.S_IMODE(scratch.st_mode) != 0o700:
+        raise ValueError("asset output requires an owner-only scratch directory")
+    with os.fdopen(os.open(zip_path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:
+        original = os.fstat(stream.fileno())
+        if not stat.S_ISREG(original.st_mode) or original.st_uid != os.getuid() or original.st_mode & 0o022:
+            raise ValueError("staged ZIP must be an owner-controlled regular file")
         if f"sha256:{_digest(stream)}" != artifact_digest:
             raise ValueError("staged ZIP differs from verified Actions artifact digest")
         stream.seek(0)
@@ -85,6 +97,8 @@ def verify_assets(zip_path, *, out_parent, version, source_sha, artifact_digest,
                 for entry in archive.infolist():
                     with archive.open(entry) as src, (directory / entry.filename).open("xb") as dst:
                         shutil.copyfileobj(src, dst, CHUNK_SIZE)
+                if _file_state(original) != _file_state(os.fstat(stream.fileno())):
+                    raise ValueError("staged ZIP changed during verification")
                 identity = (
                     "--certificate-identity", f"https://github.com/{REPOSITORY}/{RELEASE_WORKFLOW}@refs/heads/main",
                     "--certificate-oidc-issuer", "https://token.actions.githubusercontent.com",
@@ -139,7 +153,11 @@ def main():
         )
     except (OSError, ValueError, zipfile.BadZipFile, subprocess.CalledProcessError) as exc:
         parser.exit(1, f"staged release assets rejected: {exc}\n")
-    print(json.dumps(result, sort_keys=True))
+    try:
+        print(json.dumps(result, sort_keys=True), flush=True)
+    except OSError as exc:
+        shutil.rmtree(result["asset_directory"])
+        parser.exit(1, f"staged release assets rejected: could not write verification result: {exc}\n")
 
 
 if __name__ == "__main__":
