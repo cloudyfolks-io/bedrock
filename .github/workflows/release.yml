@@ -2,30 +2,74 @@ name: release
 on:
   push:
     tags: ["v*"]
+  # Roll out with verified promotion and repository protections.
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Final Bedrock version to stage without publishing
+        required: true
+        type: string
 concurrency:
   group: release-${{ github.ref }}
   cancel-in-progress: false
 env:
   BEDROCK_IMAGE_REPOSITORY: ghcr.io/cloudyfolks-io/bedrock
 jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    permissions: {}
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - name: Validate the release request
+        id: version
+        shell: bash
+        env:
+          REQUESTED_VERSION: ${{ inputs.version }}
+          TAG_DELETED: ${{ github.event.deleted }}
+        run: |
+          case "$GITHUB_EVENT_NAME" in
+            workflow_dispatch)
+              if [[ $GITHUB_REPOSITORY != cloudyfolks-io/bedrock || $GITHUB_REF != refs/heads/main || ${GITHUB_REF_PROTECTED:-} != true ]]; then
+                printf '%s\n' 'Staging requires protected main in cloudyfolks-io/bedrock.' >&2
+                exit 1
+              fi
+              version=${REQUESTED_VERSION:-}
+              if [[ ! $version =~ ^v[0-9][0-9A-Za-z_.-]{0,126}$ || $version == *..* || $version == *. || $version == *.lock ]]; then
+                printf '%s\n' 'Staging requires a valid Bedrock version, such as v1.0.0 or v1.0.0-rc.1.' >&2
+                exit 1
+              fi
+              ;;
+            push)
+              version=$GITHUB_REF_NAME
+              if [[ ${TAG_DELETED:-} != false || $GITHUB_REF != "refs/tags/$version" || ! $version =~ ^v[0-9A-Za-z_.-]{0,127}$ ]]; then
+                printf '%s\n' 'Publication requires a non-deleted release tag push.' >&2
+                exit 1
+              fi
+              ;;
+            *) exit 1 ;;
+          esac
+          printf 'version=%s\n' "$version" >> "$GITHUB_OUTPUT"
   qualification:
+    needs: prepare
     uses: ./.github/workflows/ci.yml
     permissions:
       contents: read
   release:
-    needs: qualification
+    needs: [prepare, qualification]
     runs-on: ubuntu-latest
     permissions:
       contents: read
       packages: write
       id-token: write
+    env:
+      RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+      STAGING_RETENTION_DAYS: '14'
     outputs:
       digest: ${{ steps.image.outputs.digest }}
       assets: ${{ steps.split.outputs.assets }}
     steps:
       - uses: actions/checkout@v5
-      - name: Check the release tag
-        run: '[[ $GITHUB_REF_NAME =~ ^v[0-9A-Za-z_.-]{0,127}$ ]]'
       - run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /usr/local/share/boost /usr/share/swift /usr/local/share/powershell /opt/hostedtoolcache/CodeQL && docker image prune -af && df -h /
       - uses: actions/setup-go@v6
         with:
@@ -47,7 +91,7 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - run: make release VERSION="$GITHUB_REF_NAME" PIN_DIGESTS=1
+      - run: make release VERSION="$RELEASE_VERSION" PIN_DIGESTS=1
       - name: Verify Fabric in the rendered release
         run: bin/bedrock release verify-fabric --release dist/release --values release/values/fabric.yaml
       - id: image
@@ -57,7 +101,7 @@ jobs:
           file: Containerfile
           platforms: linux/amd64,linux/arm64
           outputs: type=image,name=${{ env.BEDROCK_IMAGE_REPOSITORY }},push=true,push-by-digest=true,name-canonical=true
-          build-args: VERSION=${{ github.ref_name }}
+          build-args: VERSION=${{ env.RELEASE_VERSION }}
       - name: Verify Fabric in the pushed Bedrock images
         env:
           BEDROCK_RELEASE_IMAGE: ${{ env.BEDROCK_IMAGE_REPOSITORY }}@${{ steps.image.outputs.digest }}
@@ -80,36 +124,59 @@ jobs:
       - run: REQUIRE_PINNED_IMAGE=1 hack/check-release.sh dist/release
       - name: Build the offline bundle and verify its Fabric pin
         run: |
-          bundle="dist/bedrock-$GITHUB_REF_NAME-bundle-amd64.tar.zst"
+          bundle="dist/bedrock-$RELEASE_VERSION-bundle-amd64.tar.zst"
           bundle_dir=$(mktemp -d "$RUNNER_TEMP/bedrock-offline.XXXXXX")
           trap 'rm -rf "$bundle_dir"' EXIT
           bin/bedrock bundle build --release dist/release --arch amd64 --out "$bundle" \
-            --bedrock-binary "dist/bedrock-$GITHUB_REF_NAME-linux-amd64"
+            --bedrock-binary "dist/bedrock-$RELEASE_VERSION-linux-amd64"
           tar --zstd -xf "$bundle" -C "$bundle_dir" release
           bin/bedrock release verify-fabric --release "$bundle_dir/release" --values release/values/fabric.yaml
       - run: cosign sign --yes "$BEDROCK_IMAGE_REPOSITORY@$RELEASE_DIGEST"
         env:
           RELEASE_DIGEST: ${{ steps.image.outputs.digest }}
-      - run: cd dist && sha256sum "bedrock-$GITHUB_REF_NAME-linux-amd64" "bedrock-$GITHUB_REF_NAME-linux-arm64" "bedrock-$GITHUB_REF_NAME-bundle-amd64.tar.zst" > SHA256SUMS
+      - run: cd dist && sha256sum "bedrock-$RELEASE_VERSION-linux-amd64" "bedrock-$RELEASE_VERSION-linux-arm64" "bedrock-$RELEASE_VERSION-bundle-amd64.tar.zst" > SHA256SUMS
       - run: cosign sign-blob --yes --bundle dist/SHA256SUMS.sigstore.json dist/SHA256SUMS
       - id: split
         run: |
           cd dist
-          archive="bedrock-$GITHUB_REF_NAME-bundle-amd64.tar.zst"
+          archive="bedrock-$RELEASE_VERSION-bundle-amd64.tar.zst"
           split -b 1900M -d -a 2 "$archive" "$archive.part"
           rm "$archive"
           printf 'assets=assets-%s\n' "$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
-      - uses: actions/upload-artifact@v7
+      - id: upload
+        uses: actions/upload-artifact@v7
         with:
           name: ${{ steps.split.outputs.assets }}
           if-no-files-found: error
+          retention-days: ${{ github.event_name == 'workflow_dispatch' && env.STAGING_RETENTION_DAYS || 0 }}
           path: |
-            dist/bedrock-${{ github.ref_name }}-linux-amd64
-            dist/bedrock-${{ github.ref_name }}-linux-arm64
-            dist/bedrock-${{ github.ref_name }}-bundle-amd64.tar.zst.part[0-9][0-9]
+            dist/bedrock-${{ env.RELEASE_VERSION }}-linux-amd64
+            dist/bedrock-${{ env.RELEASE_VERSION }}-linux-arm64
+            dist/bedrock-${{ env.RELEASE_VERSION }}-bundle-amd64.tar.zst.part[0-9][0-9]
             dist/SHA256SUMS
             dist/SHA256SUMS.sigstore.json
+      - name: Record staged artifact identity
+        if: github.event_name == 'workflow_dispatch'
+        shell: bash
+        env:
+          ARTIFACT_ID: ${{ steps.upload.outputs.artifact-id }}
+          ARTIFACT_DIGEST: ${{ steps.upload.outputs.artifact-digest }}
+          RELEASE_DIGEST: ${{ steps.image.outputs.digest }}
+        run: |
+          artifact_sha=${ARTIFACT_DIGEST#sha256:}
+          if [[ ! $ARTIFACT_ID =~ ^[1-9][0-9]*$ || ! $artifact_sha =~ ^[0-9a-f]{64}$ || ! $RELEASE_DIGEST =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            printf '%s\n' 'Staged artifact ID, artifact digest, or image digest is missing or invalid.' >&2
+            exit 1
+          fi
+          {
+            printf '## Staged Bedrock release\n\n```text\n'
+            printf '%s\n' "repository=$GITHUB_REPOSITORY" "version=$RELEASE_VERSION" "source_sha=$GITHUB_SHA" \
+              "bedrock_index=$RELEASE_DIGEST" "run_id=$GITHUB_RUN_ID" "run_attempt=$GITHUB_RUN_ATTEMPT" \
+              "artifact_id=$ARTIFACT_ID" "artifact_digest=sha256:$artifact_sha" "requested_retention_days=$STAGING_RETENTION_DAYS"
+            printf '```\n'
+          } >> "$GITHUB_STEP_SUMMARY"
   publish:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     needs: release
     permissions:

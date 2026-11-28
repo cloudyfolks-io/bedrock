@@ -62,7 +62,7 @@ class PlanTest(unittest.TestCase):
         self.assertIn('test "$FAST" = success && test "$ENVTEST" = success', workflow)
         release = (Path(__file__).resolve().parents[1] / ".github/workflows/release.yml").read_text()
         self.assertIn("uses: ./.github/workflows/ci.yml", release)
-        self.assertIn("needs: qualification", release)
+        self.assertIn("needs: [prepare, qualification]", release)
         self.assertEqual(workflow.count("hack/e2e-upgrade-build.sh"), 1)
         self.assertIn("needs: [upgrade-build]", workflow)
         self.assertIn('test "$(cat dist/upgrade-source)" = "$(git rev-parse HEAD)"', workflow)
