@@ -8,6 +8,7 @@ import tempfile
 import time
 import unittest
 from contextlib import contextmanager
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import MappingProxyType, SimpleNamespace
@@ -32,7 +33,10 @@ class GroupedSmokeTest(unittest.TestCase):
         self.batch = self.root / "batch"
         self.batch.mkdir(mode=0o700)
         self.set_slot("slot")
-        self.forward_guest = grouped.ForwardGuest("forward-fixture", self.root / "private-lima-home")
+        self.guests = {
+            stage: grouped.StageGuest(name, self.root / f"{name}-home")
+            for stage, name in zip(STAGES[:-1], ("br-forward", "br-sqlite", "br-databases"), strict=True)
+        }
         self.calls = []
         self.preparations = 0
         self.stages = dict.fromkeys(STAGES[:-1], self.stage)
@@ -81,7 +85,7 @@ class GroupedSmokeTest(unittest.TestCase):
         observed = {check: {"fixture": check} for check in run.checks}
         if run.stage == "fresh_install_sqlite":
             identity = {"schema": "bedrock-grouped-sqlite/v1", "stage": run.stage, "nonce": run.nonce,
-                        "binding_sha256": run.binding_sha256, "guest": "br-sqlite", "guest_uid": "cluster"}
+                        "binding_sha256": run.binding_sha256, "guest": run.guest.name, "guest_uid": "cluster"}
             phases = set().union(*grouped.SQLITE_NATIVE.values())
             hashes = {phase: grouped.write_record(run.directory / f"sqlite-{phase}.json", {
                 **identity, "phase": phase, "evidence": {"fixture": phase},
@@ -101,7 +105,7 @@ class GroupedSmokeTest(unittest.TestCase):
         self.calls.append(f"{run.stage}/teardown")
         observations = None
         if run.stage == "forward":
-            guest = run.forward_guest
+            guest = run.guest
             mount = str(guest.lima_home)
             path = run.directory / grouped.FORWARD_NATIVE_TEARDOWN
             grouped.write_record(path, {
@@ -118,7 +122,7 @@ class GroupedSmokeTest(unittest.TestCase):
 
     def launch(self, **override):
         args = dict(batch=self.batch, binding=BINDING, locks=self.locks, slot_directory=self.slot_pin,
-                    forward_guest=self.forward_guest,
+                    guests=self.guests,
                     not_after=datetime.now(timezone.utc) + timedelta(minutes=1),
                     authorize=lambda _batch, _binding, _guest: True, check_idle=lambda: True,
                     stages=self.stages, teardown=self.teardown)
@@ -156,7 +160,7 @@ class GroupedSmokeTest(unittest.TestCase):
             self.stage(run)
 
         kwargs = dict(prepared=prepared, handoff_root=handoff, batch=self.batch, not_after=expiry,
-                      locks=self.locks, slot_directory=self.slot_pin, forward_guest=self.forward_guest,
+                      locks=self.locks, slot_directory=self.slot_pin, guests=self.guests,
                       authorize=lambda *_: True, check_idle=lambda: True,
                       stages=dict.fromkeys(STAGES[:-1], stage), teardown=self.teardown)
         with patch.object(grouped, "check_smoke_inputs", side_effect=ValueError("artifact changed")):
@@ -201,7 +205,7 @@ class GroupedSmokeTest(unittest.TestCase):
         args = dict(
             archive=self.root / "stage.zip", scratch=scratch, approval={"binding": BINDING}, stage_evidence=b"",
             trusted_root=self.root / "sigstore-root", batch=self.batch, handoff_root=handoff,
-            not_after=expiry, locks=self.locks, slot_directory=self.slot_pin, forward_guest=self.forward_guest,
+            not_after=expiry, locks=self.locks, slot_directory=self.slot_pin, guests=self.guests,
             authorize=lambda *_: True, check_idle=lambda: True, establish_handoff=lambda *_: None,
             prove_isolation=lambda *_: True, teardown_handoff=lambda _: True, teardown=self.teardown,
             stages=dict.fromkeys(STAGES[:-1], stage),
@@ -331,12 +335,14 @@ class GroupedSmokeTest(unittest.TestCase):
         self.assertFalse(any(self.batch.iterdir()))
         self.assertEqual(self.calls, [])
 
-    def test_wrong_forward_guest_or_inherited_kubeconfig_cannot_start(self):
-        def authorize(batch, binding, guest):
-            return batch == self.batch and binding == BINDING and guest == self.forward_guest
+    def test_wrong_stage_guest_or_inherited_kubeconfig_cannot_start(self):
+        def authorize(batch, binding, guests):
+            return batch == self.batch and binding == BINDING and guests == self.guests
 
-        with self.assertRaisesRegex(ValueError, "not authorized"):
-            self.launch(authorize=authorize, forward_guest=grouped.ForwardGuest("other-forward", self.root / "other"))
+        for stage in STAGES[:-1]:
+            with self.subTest(stage=stage), self.assertRaisesRegex(ValueError, "not authorized"):
+                guests = self.guests | {stage: grouped.StageGuest("br-other", self.root / "other")}
+                self.launch(authorize=authorize, guests=guests)
         with patch.dict(os.environ, {"KUBECONFIG": "/unexpected/cluster"}):
             with self.assertRaisesRegex(ValueError, "clean host lab environment"):
                 self.launch(authorize=authorize)
@@ -401,7 +407,7 @@ class GroupedSmokeTest(unittest.TestCase):
                 self.assertFalse((self.batch / "smoke-receipt.json").exists())
 
     def test_sqlite_native_evidence_is_required_and_unchanged_at_final_read(self):
-        for problem in ("missing", "modified"):
+        for problem in ("missing", "modified", "wrong-guest"):
             with self.subTest(problem=problem):
                 self.batch = self.root / f"sqlite-{problem}"
                 self.batch.mkdir(mode=0o700)
@@ -409,6 +415,8 @@ class GroupedSmokeTest(unittest.TestCase):
                 native = self.batch / "run/fresh_install_sqlite/sqlite-frozen.json"
 
                 def stage(run):
+                    if problem == "wrong-guest" and run.stage == "fresh_install_sqlite":
+                        run = replace(run, guest=self.guests["forward"])
                     self.stage(run)
                     if problem == "missing" and run.stage == "fresh_install_sqlite":
                         native.unlink()

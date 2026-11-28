@@ -62,7 +62,7 @@ class SlotDirectoryPin:
 
 
 @dataclass(frozen=True)
-class ForwardGuest:
+class StageGuest:
     name: str
     lima_home: Path
 
@@ -77,7 +77,7 @@ class StageRun:
     checks: tuple[str, ...]
     lock_fds: tuple[tuple[LockPin, int], ...]
     not_after: datetime
-    forward_guest: ForwardGuest | None
+    guest: StageGuest
 
 
 @dataclass(frozen=True)
@@ -85,6 +85,20 @@ class CompletedSmoke:
     path: Path
     nonce: str
     receipt_sha256: str
+
+
+def approved_guests(guests):
+    guests = dict(guests)
+    _require_fields(guests, STAGES[:-1], "approved stage guests")
+    for guest in guests.values():
+        if (not isinstance(guest, StageGuest) or not _matches(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", guest.name)
+                or not guest.lima_home.is_absolute() or guest.lima_home.resolve() != guest.lima_home):
+            raise ValueError("an independently approved stage guest identity is required")
+    names = {guest.name for guest in guests.values()}
+    homes = {guest.lima_home for guest in guests.values()}
+    if len(names) != len(guests) or len(homes) != len(guests):
+        raise ValueError("approved stage guests must have distinct names and homes")
+    return MappingProxyType(guests)
 
 
 def write_record_at(directory, name, value, *, before_link=None):
@@ -149,10 +163,11 @@ def check_sqlite_native(run, check, observed, directory):
         identity = {
             "schema": "bedrock-grouped-sqlite/v1", "stage": run.stage, "nonce": run.nonce,
             "binding_sha256": run.binding_sha256, "phase": phase,
-            "guest": observed.get("guest"), "guest_uid": observed.get("guest_uid"),
+            "guest": run.guest.name, "guest_uid": observed.get("guest_uid"),
         }
         _require_fields(native, (*identity, "evidence"), "SQLite native evidence")
-        if (any(type(value) is not str or not value or native[field] != value for field, value in identity.items())
+        if (observed.get("guest") != run.guest.name
+                or any(type(value) is not str or not value or native[field] != value for field, value in identity.items())
                 or not isinstance(native["evidence"], dict) or not native["evidence"]):
             raise ValueError(f"SQLite native evidence differs from this run: {phase}")
 
@@ -171,7 +186,7 @@ def checked_evidence(run, name, checks, directory):
         forward_teardown = native_teardown_proof(
             evidence_bytes(FORWARD_NATIVE_TEARDOWN, directory),
             nonce=run.nonce, binding_sha256=run.binding_sha256,
-            guest=run.forward_guest.name, lima_home=run.forward_guest.lima_home,
+            guest=run.guest.name, lima_home=run.guest.lima_home,
         )
     for check, digest in record["checks"].items():
         leaf_raw = evidence_bytes(f"{name}-{check}.json", directory)
@@ -297,12 +312,12 @@ def run_stage(run, adapter, teardown, stage_hashes, teardown_hashes):
             signal.signal(item, handler)
 
 
-def run_grouped_smoke(*, batch, binding, not_after, locks, slot_directory, forward_guest,
+def run_grouped_smoke(*, batch, binding, not_after, locks, slot_directory, guests,
                       authorize, check_idle, stages, teardown):
     """Run trusted adapters in order; this module never accepts a caller-supplied command.
 
     The launcher must verify and retain the immutable inputs, authorize this
-    batch, its exact forward guest and four lock inodes, and bind adapters
+    batch, its exact guests and four lock inodes, and bind adapters
     to those inputs.
     `check_idle` must prove the previous terminal receipt, current absence,
     and that lock-only legacy entry points cannot start while this launcher
@@ -319,13 +334,12 @@ def run_grouped_smoke(*, batch, binding, not_after, locks, slot_directory, forwa
     binding = dict(binding)
     _require_fields(stages, STAGES[:-1], "approved smoke adapters")
     stages = dict(stages)
+    guests = approved_guests(guests)
     locks = tuple(locks)
     if batch.resolve(strict=True) != batch or not_after.utcoffset() is None:
         raise ValueError("a canonical private batch and an absolute expiry are required")
     if any(os.environ.get(key) for key in ("LIMA_HOME", "LIMA_INSTANCE", "KUBECONFIG")):
         raise ValueError("grouped smoke requires a clean host lab environment")
-    if not forward_guest.name or not forward_guest.lima_home.is_absolute():
-        raise ValueError("an independently approved forward guest identity is required")
     private_scratch(batch)
     forward_locks = [pin for pin in locks if pin.path.name == ".bedrock-exact-upgrade.lock"]
     if len(forward_locks) != 1:
@@ -363,7 +377,7 @@ def run_grouped_smoke(*, batch, binding, not_after, locks, slot_directory, forwa
                 except FileNotFoundError:
                     continue
                 raise ValueError("desktop slot is quarantined pending reconciliation")
-            if authorize(batch, dict(binding), forward_guest) is not True or check_idle() is not True:
+            if authorize(batch, dict(binding), guests) is not True or check_idle() is not True:
                 raise ValueError("the exact batch and idle desktop slot are not authorized")
             if any(batch.iterdir()):
                 raise ValueError("grouped smoke batch directory must be fresh")
@@ -385,7 +399,7 @@ def run_grouped_smoke(*, batch, binding, not_after, locks, slot_directory, forwa
                 info = directory.lstat()
                 run = StageRun(
                     nonce, digest, stage, directory, (info.st_dev, info.st_ino), CHECKS[stage], held, not_after,
-                    forward_guest if stage == "forward" else None,
+                    guests[stage],
                 )
                 runs.append(run)
                 run_stage(run, stages[stage], teardown, stage_hashes, teardown_hashes)
@@ -436,7 +450,7 @@ def run_grouped_smoke(*, batch, binding, not_after, locks, slot_directory, forwa
         os.close(slot)
 
 
-def run_prepared_grouped_smoke(*, prepared, handoff_root, batch, not_after, locks, slot_directory, forward_guest,
+def run_prepared_grouped_smoke(*, prepared, handoff_root, batch, not_after, locks, slot_directory, guests,
                                authorize, check_idle, stages, teardown):
     """Bind every approved stage to the same verified read-only artifact handoff.
 
@@ -459,7 +473,7 @@ def run_prepared_grouped_smoke(*, prepared, handoff_root, batch, not_after, lock
 
     return run_grouped_smoke(
         batch=batch, binding=dict(inputs["binding"]), not_after=min(not_after, inputs["expires_at"]),
-        locks=locks, slot_directory=slot_directory, forward_guest=forward_guest,
+        locks=locks, slot_directory=slot_directory, guests=guests,
         authorize=authorize, check_idle=check_idle,
         stages=dict.fromkeys(STAGES[:-1], stage), teardown=teardown,
     )

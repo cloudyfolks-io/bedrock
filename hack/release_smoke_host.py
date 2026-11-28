@@ -14,7 +14,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from release_grouped_smoke import (
-    CHECKS, SLOT_COMPLETION, SLOT_MARKER, StageRun, evidence_bytes, hold_slot,
+    CHECKS, SLOT_COMPLETION, SLOT_MARKER, StageRun, approved_guests, evidence_bytes, hold_slot,
     checked_evidence, run_prepared_grouped_smoke, write_record_at,
 )
 from release_smoke_inputs import prepare_smoke_inputs
@@ -126,7 +126,7 @@ def write_stage_observations(run, observations):
         os.close(fd)
 
 
-def _completed_receipt(batch, binding, locks, slot_directory, not_after, forward_guest, completed):
+def _completed_receipt(batch, binding, locks, slot_directory, not_after, guests, completed):
     """Read exact successful bytes while proving the controlling locks were released."""
     with hold_slot(locks), pinned_slot(slot_directory) as slot, ExitStack() as fds:
         directory = os.open(batch, DIRECTORY)
@@ -162,7 +162,7 @@ def _completed_receipt(batch, binding, locks, slot_directory, not_after, forward
             stage_dir = batch / "run" / stage
             info = os.fstat(stage_fd)
             run = StageRun(nonce, binding_hash, stage, stage_dir, (info.st_dev, info.st_ino), CHECKS[stage],
-                           (), not_after, forward_guest if stage == "forward" else None)
+                           (), not_after, guests[stage])
             if checked_evidence(run, "stage", run.checks, stage_fd) != receipt["stages"][stage]["evidence_sha256"]:
                 raise ValueError(f"smoke stage differs from completed receipt: {stage}")
             observed[stage] = checked_evidence(run, "teardown", CHECKS["teardown"], stage_fd)
@@ -176,7 +176,7 @@ def _completed_receipt(batch, binding, locks, slot_directory, not_after, forward
 
 
 def launch_grouped_smoke(*, archive, scratch, approval, stage_evidence, trusted_root,
-                         batch, handoff_root, not_after, locks, slot_directory, forward_guest,
+                         batch, handoff_root, not_after, locks, slot_directory, guests,
                          authorize, check_idle, establish_handoff, prove_isolation, teardown_handoff,
                          stages, teardown):
     """Return unsigned receipt bytes only after the full host launch succeeds.
@@ -200,6 +200,7 @@ def launch_grouped_smoke(*, archive, scratch, approval, stage_evidence, trusted_
         raise ValueError("grouped smoke host launcher requires Linux")
     _require_fields(stages, STAGES[:-1], "approved smoke adapters")
     stages = dict(stages)
+    guests = approved_guests(guests)
     locks = tuple(locks)
     if len(locks) != 4 or {pin.path.name for pin in locks} != LOCK_NAMES:
         raise ValueError("the four approved desktop lock names are required")
@@ -239,7 +240,7 @@ def launch_grouped_smoke(*, archive, scratch, approval, stage_evidence, trusted_
             raise ValueError("desktop slot is quarantined pending reconciliation")
         if any(batch.iterdir()):
             raise ValueError("grouped smoke batch directory must be fresh")
-        if authorize(batch, dict(approval["binding"]), forward_guest) is not True or idle() is not True:
+        if authorize(batch, dict(approval["binding"]), guests) is not True or idle() is not True:
             raise ValueError("the exact batch and idle desktop slot are not authorized")
         if datetime.now(timezone.utc) >= not_after:
             raise ValueError("the slot approval expired before input preparation")
@@ -255,11 +256,11 @@ def launch_grouped_smoke(*, archive, scratch, approval, stage_evidence, trusted_
             handoff_identity = check_readonly_handoff(prepared.directory, handoff_root, prove_isolation)
             completed = run_prepared_grouped_smoke(
                 prepared=prepared, handoff_root=handoff_root, batch=batch, not_after=deadline,
-                locks=locks, slot_directory=slot_directory, forward_guest=forward_guest,
+                locks=locks, slot_directory=slot_directory, guests=guests,
                 authorize=authorize, check_idle=idle, stages=dict.fromkeys(stages, stage), teardown=teardown,
             )
 
-    return _completed_receipt(batch, binding, locks, slot_directory, deadline, forward_guest, completed)
+    return _completed_receipt(batch, binding, locks, slot_directory, deadline, guests, completed)
 
 
 if __name__ == "__main__":
