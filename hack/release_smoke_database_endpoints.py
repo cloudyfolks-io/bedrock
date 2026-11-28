@@ -21,6 +21,7 @@ RUNTIME_ROLES = {
     "fabric": ("fabric", "kube-system", "Deployment", "fabric-controller", "fabric-controller"),
     "fabric_cni": ("fabric", "kube-system", "DaemonSet", "fabric-cni", "cni-server"),
     "ovn_central": ("fabric", "kube-system", "Deployment", "ovn-central", "ovn-central"),
+    "openvswitch": ("fabric", "kube-system", "DaemonSet", "ovs-ovn", "openvswitch"),
 }
 PROJECT = "acme-web"
 PLATFORM = "bedrock-dbaas"

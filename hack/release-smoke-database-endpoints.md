@@ -15,13 +15,16 @@ The collector matches the admin kubeconfig CA to the local k0s CA before any
 authenticated API call. It uses the same sealed kubeconfig throughout. It
 hashes the admitted Bedrock and Fabric OCI indexes, platform manifests, and
 image configs from the guest's local containerd content store. Each sample
-checks the running Bedrock operator, Fabric controller, Fabric CNI server, and
-OVN central before and after the measurement. This requires `crictl` pointed at
-the local k0s socket, live CRI image config digests, and matching running
-containerd tasks. Missing or mismatched identity blocks measurement. Cleanup
-still checks the local cluster and uses the Database UID, ownership marker, and
-delete preconditions. It verifies that the owned Database, endpoint workload
-and Pods, and gate Service are absent.
+checks the running Bedrock operator, Fabric controller, Fabric CNI server,
+OVN central, and `ovs-ovn/openvswitch` before and after the measurement.
+This requires `crictl` pointed at the local k0s socket, live CRI image config
+digests, and matching running containerd tasks. Missing or mismatched identity
+blocks measurement. Cleanup
+still checks the local CA-bound cluster UID and uses the Database UID,
+ownership marker, and delete preconditions even if `platform.host` changes.
+Admission and measurement still require the fixture's `platform.host`.
+Cleanup verifies that the owned Database, endpoint workload and Pods, and gate
+Service are absent.
 
 Two live dependencies block qualification for **each** engine:
 

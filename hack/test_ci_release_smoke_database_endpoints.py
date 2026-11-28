@@ -359,21 +359,74 @@ class Admission(unittest.TestCase):
 
         release = {"spec": {"image": pins["bedrock"]["reference"]}}
         cluster = {"status": {"version": request["version"]}}
+        setting = {"spec": {"value": "e2e.bedrock.test"}}
         with patch.multiple(guest, cluster_guard=Mock(return_value=(node, None)),
-                            get=Mock(side_effect=lambda kind, _: cluster if kind == "cluster" else release),
+                            get=Mock(side_effect=lambda kind, _: {"cluster": cluster, "release": release,
+                                                                  "setting": setting}[kind]),
                             invoke=invoke, kube=lambda _, ns, *args: json.dumps({"items": listing[ns]})):
             self.assertEqual(guest.live_runtime(request, set(), pins), runtime)
-            cni = runtime["fabric_cni"]["container_id"].split("//")[1]
-            statuses[cni]["imageId"] = "sha256:" + "f" * 64
+            self.assertEqual(endpoints.RUNTIME_ROLES["openvswitch"],
+                             ("fabric", "kube-system", "DaemonSet", "ovs-ovn", "openvswitch"))
+            ovs = runtime["openvswitch"]["container_id"].split("//")[1]
+            statuses[ovs]["imageId"] = "sha256:" + "f" * 64
             with self.assertRaises(guest.driver["Failed"]):
                 guest.live_runtime(request, set(), pins)
-            del statuses[cni]["imageId"]
-            tasks[0] = tasks[0].replace("RUNNING", "STOPPED")
+            del statuses[ovs]["imageId"]
+            tasks[-1] = tasks[-1].replace("RUNNING", "STOPPED")
             with self.assertRaises(guest.driver["Failed"]):
                 guest.live_runtime(request, set(), pins)
 
 
 class GuestLifecycle(unittest.TestCase):
+    def test_host_drift_blocks_measurement_and_preserves_uid_conditioned_delete(self):
+        _, request = request_for_test()
+        node_ip = IPv4Address("10.0.0.10")
+        local = {node_ip}
+        ns = {"metadata": {"uid": request["cluster_uid"]}}
+        node_list = {"items": [{"metadata": {"name": request["guest"]}, "status": {
+            "addresses": [{"type": "InternalIP", "address": str(node_ip)}]}}]}
+        lifecycle = guest.driver["Run"]()
+        ref = guest.driver["root_ref"](endpoints.database_name(request, "postgresql"))
+        lifecycle.pending.append(ref)
+        ref.uid = DB[0]
+        obj = lifecycle.owned(ref.manifest({}))
+        obj["metadata"].update(uid=ref.uid, resourceVersion="13")
+
+        def get(kind, _name, *_args, optional=False):
+            if kind == "namespace":
+                return ns
+            if kind == "setting":
+                return {"spec": {"value": "drift.invalid"}}
+            self.assertTrue(optional)
+            return None
+
+        def kube(*args):
+            if args[:2] == ("get", "nodes"):
+                return json.dumps(node_list)
+            self.assertIn(endpoints.PROJECT, args)
+            self.assertIn(guest.endpoint_selector(ref.uid), args)
+            return '{"items":[]}'
+
+        delete = Mock()
+        with patch.multiple(guest, get=Mock(side_effect=get), invoke=Mock(return_value=request["guest"]), kube=kube), \
+                patch.object(ref, "get", side_effect=[obj, None, None]), \
+                patch.dict(lifecycle.delete.__globals__, {"kube": delete}):
+            with self.assertRaises(guest.driver["Failed"]):
+                guest.live_runtime(request, local, {})
+            guest.get.assert_any_call("setting", "platform.host")
+            guest.get.reset_mock()
+            ns["metadata"]["uid"] = POD[0]
+            with self.assertRaises(guest.driver["Failed"]):
+                guest.cleanup_owned(request, local, lifecycle, ref)
+            delete.assert_not_called()
+            ns["metadata"]["uid"] = request["cluster_uid"]
+            self.assertTrue(guest.cleanup_owned(request, local, lifecycle, ref)["database_absent"])
+            delete.assert_called_once_with("delete", "--raw", ref.path(), "-f", "-", body={
+                "apiVersion": "v1", "kind": "DeleteOptions",
+                "preconditions": {"uid": ref.uid, "resourceVersion": "13"},
+            })
+            self.assertTrue(all(call.args[0] != "setting" for call in guest.get.call_args_list))
+
     def test_sample_rejects_recreated_pod_or_container(self):
         _, request = request_for_test()
         expected = proof_for_test(request, 0)
@@ -398,7 +451,7 @@ class GuestLifecycle(unittest.TestCase):
         _, request = request_for_test()
         original = runtime_for_test(request)
         changed = copy.deepcopy(original)
-        changed["fabric_cni"]["pid"] += 1
+        changed["openvswitch"]["pid"] += 1
         runtime = Mock(side_effect=[original, changed])
         terminal = proof_for_test(request, 0)
         identity = terminal["sample"]["before"]
@@ -447,7 +500,8 @@ class GuestLifecycle(unittest.TestCase):
             mock_cleanup = Mock(wraps=mock_cleanup)
         with patch.dict(guest.driver, {"Run": lambda: lifecycle, "root_ref": root_ref}), \
                 patch.multiple(guest, fixture=Mock(), cluster_guard=Mock(return_value=("node", "127.0.0.1")),
-                               image_pins=Mock(), live_runtime=runtime, sample=mock_sample, cleanup_owned=mock_cleanup):
+                               image_pins=Mock(), live_runtime=runtime, sample=mock_sample, cleanup_owned=mock_cleanup,
+                               require_fixture_host=Mock()):
             status = guest.qualify(request, object(), terminals.append)
         if runtime_drift:
             mock_cleanup.assert_called_once()

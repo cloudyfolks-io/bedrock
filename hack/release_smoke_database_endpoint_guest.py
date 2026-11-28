@@ -205,9 +205,12 @@ def cluster_guard(request, local):
     name = node["metadata"]["name"]
     require(node_ip in local and not node_ip.is_loopback and (name == request["guest"] or (
         name.startswith(request["guest"] + ".") and name == invoke("hostname", "-f"))))
-    require(get("namespace", "kube-system")["metadata"]["uid"] == request["cluster_uid"]
-            and get("setting", "platform.host")["spec"]["value"] == "e2e.bedrock.test")
+    require(get("namespace", "kube-system")["metadata"]["uid"] == request["cluster_uid"])
     return name, node_ip
+
+
+def require_fixture_host():
+    require(get("setting", "platform.host")["spec"]["value"] == "e2e.bedrock.test")
 
 
 def ctr(*args):
@@ -242,6 +245,7 @@ def image_pins(request):
 def live_runtime(request, local, pins):
     """Read CRI's running image config and match a live containerd task."""
     node, _ = cluster_guard(request, local)
+    require_fixture_host()
     require(get("cluster", "cluster")["status"]["version"] == request["version"]
             and get("release", request["version"])["spec"]["image"] == pins["bedrock"]["reference"])
     tasks = [line.split() for line in invoke(*ctr("tasks", "ls")).splitlines()[1:]]
@@ -516,6 +520,7 @@ def qualify(request, local, emit):
                     return None
                 if result and ready():
                     cluster_guard(request, local)
+                    require_fixture_host()
                     remaining(1)
                     result["checked_ns"] = time.time_ns()
                     if not result["closed_ns"] <= result["checked_ns"] < request["deadline_ns"]:
