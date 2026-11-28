@@ -4,8 +4,10 @@ import fcntl
 import hashlib
 import json
 import os
+import signal
 import stat
 import sys
+import tempfile
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -31,6 +33,7 @@ CHECKS = {
     "teardown": ("guest_absent", "disks_absent", "private_home_absent", "processes_absent"),
 }
 RECORD_LIMIT = 64 * 1024
+STOP_SIGNALS = (signal.SIGHUP, signal.SIGTERM)
 
 
 @dataclass(frozen=True)
@@ -46,22 +49,34 @@ class StageRun:
     binding_sha256: str
     stage: str
     directory: Path
+    directory_identity: tuple[int, int]
     checks: tuple[str, ...]
     lock_fds: tuple[tuple[LockPin, int], ...]
+    not_after: datetime
 
 
 def write_record(path, value):
     raw = json.dumps(value, sort_keys=True, separators=(",", ":")).encode() + b"\n"
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-    with os.fdopen(fd, "wb") as output:
-        output.write(raw)
-        output.flush()
-        os.fsync(output.fileno())
-    directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+    output = tempfile.NamedTemporaryFile(dir=path.parent, delete=False)
+    temp = Path(output.name)
     try:
-        os.fsync(directory)
+        with output:
+            output.write(raw)
+            output.flush()
+            os.fsync(output.fileno())
+        os.link(temp, path, follow_symlinks=False)
+        try:
+            temp.unlink()
+            directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                os.fsync(directory)
+            finally:
+                os.close(directory)
+        except BaseException:
+            path.unlink()
+            raise
     finally:
-        os.close(directory)
+        temp.unlink(missing_ok=True)
     return hashlib.sha256(raw).hexdigest()
 
 
@@ -81,6 +96,9 @@ def evidence_bytes(path):
 
 
 def read_evidence(run, name, checks):
+    info = run.directory.lstat()
+    if not stat.S_ISDIR(info.st_mode) or (info.st_dev, info.st_ino) != run.directory_identity:
+        raise ValueError("smoke evidence directory changed")
     raw = evidence_bytes(run.directory / f"{name}.json")
     record = json.loads(raw, object_pairs_hook=_unique)
     _require_fields(record, ("nonce", "binding_sha256", "stage", "result", "checks"), "smoke evidence")
@@ -90,8 +108,15 @@ def read_evidence(run, name, checks):
             or not all(_matches(SHA256, digest) for digest in record["checks"].values())):
         raise ValueError("smoke evidence does not match this run or misses a passing check")
     for check, digest in record["checks"].items():
-        if hashlib.sha256(evidence_bytes(run.directory / f"{name}-{check}.json")).hexdigest() != digest:
+        leaf_raw = evidence_bytes(run.directory / f"{name}-{check}.json")
+        if hashlib.sha256(leaf_raw).hexdigest() != digest:
             raise ValueError(f"smoke check evidence digest mismatch: {check}")
+        leaf = json.loads(leaf_raw, object_pairs_hook=_unique)
+        _require_fields(leaf, ("nonce", "binding_sha256", "stage", "check", "result", "observed"), "smoke check")
+        if ((leaf["nonce"], leaf["binding_sha256"], leaf["stage"], leaf["check"], leaf["result"]) !=
+                (run.nonce, run.binding_sha256, run.stage, check, "pass")
+                or not isinstance(leaf["observed"], dict) or not leaf["observed"]):
+            raise ValueError(f"smoke check is stale or did not pass: {check}")
     return hashlib.sha256(raw).hexdigest()
 
 
@@ -119,6 +144,66 @@ def hold_slot(pins):
         yield tuple(held)
 
 
+def check_held_slot(held):
+    for pin, fd in held:
+        check_lock(pin, pin.path.lstat())
+        check_lock(pin, os.fstat(fd))
+        probe = os.open(pin.path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        try:
+            check_lock(pin, os.fstat(probe))
+            try:
+                fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                # A different owner's lock must not stand in for ours.
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                continue
+            raise ValueError("the grouped launcher lost a desktop slot lock")
+        finally:
+            os.close(probe)
+
+
+def run_stage(run, adapter, teardown, stage_hashes, teardown_hashes):
+    signals = (*STOP_SIGNALS, signal.SIGALRM)
+    previous = {item: signal.getsignal(item) for item in signals}
+    if any(signal.getitimer(signal.ITIMER_REAL)):
+        raise ValueError("grouped smoke needs an unused stage deadline timer")
+    interrupted = []
+
+    def stop_stage(signum, _frame):
+        if signum == signal.SIGALRM:
+            raise ValueError("smoke stage exceeded its deadline")
+        raise InterruptedError("smoke stage interrupted")
+
+    def defer_stop(signum, _frame):
+        interrupted.append(signum)
+
+    try:
+        for item in signals:
+            signal.signal(item, stop_stage)
+        try:
+            seconds = (run.not_after - datetime.now(timezone.utc)).total_seconds()
+            if seconds <= 0:
+                raise ValueError("smoke approval or staging artifact expired")
+            signal.setitimer(signal.ITIMER_REAL, seconds)
+            adapter(run)
+            stage_hashes[run.stage] = read_evidence(run, "stage", run.checks)
+        finally:
+            previous_mask = signal.pthread_sigmask(signal.SIG_BLOCK, signals)
+            try:
+                signal.setitimer(signal.ITIMER_REAL, 0)
+                for item in signals:
+                    signal.signal(item, defer_stop)
+            finally:
+                signal.pthread_sigmask(signal.SIG_SETMASK, previous_mask)
+            teardown(run)
+            teardown_hashes[run.stage] = read_evidence(run, "teardown", CHECKS["teardown"])
+            if interrupted:
+                raise InterruptedError("smoke interrupted during teardown")
+    finally:
+        for item, handler in previous.items():
+            signal.signal(item, handler)
+
+
 def run_grouped_smoke(*, batch, binding, not_after, locks, authorize, check_idle, stages, teardown):
     """Run trusted adapters in order; this module never accepts a caller-supplied command.
 
@@ -126,10 +211,11 @@ def run_grouped_smoke(*, batch, binding, not_after, locks, authorize, check_idle
     batch and these four lock inodes, and bind the adapters to those inputs.
     `check_idle` must prove the previous terminal receipt and current absence
     while locked. Stage adapters can pass the existing descriptors to
-    children without reopening the locks. They write `stage.json` after
-    checking native evidence. Teardown
-    adapters write `teardown.json` only after independent owned cleanup and
-    absence checks, even when a stage raises. Both files use the exact run
+    children without reopening or unlocking them; children may only close
+    inherited copies. Adapters must stop and reap their owned commands in
+    `finally` if interrupted. They write `stage.json` after checking native
+    evidence. Teardown adapters write `teardown.json` only after independent
+    owned cleanup and absence checks. Both files use the exact run
     identity and include hashes of the underlying `<record>-<check>.json` files.
     """
     _check_binding(binding)
@@ -151,30 +237,34 @@ def run_grouped_smoke(*, batch, binding, not_after, locks, authorize, check_idle
 
     stage_hashes = {}
     teardown_hashes = {}
+    runs = []
+    started = False
     try:
         with hold_slot(locks) as held:
             fresh()
             if authorize(batch, dict(binding)) is not True or check_idle() is not True:
                 raise ValueError("the exact batch and idle desktop slot are not authorized")
+            if any(batch.iterdir()):
+                raise ValueError("grouped smoke batch directory must be fresh")
             # Persist the attempt before allowing an adapter to create resources.
             run_root = batch / "run"
             run_root.mkdir(mode=0o700)
             write_record(batch / "started.json", {"nonce": nonce, "binding": binding})
+            started = True
             for stage in STAGES[:-1]:
                 fresh()
-                for pin in locks:
-                    check_lock(pin, pin.path.lstat())
+                check_held_slot(held)
                 directory = run_root / stage
                 directory.mkdir(mode=0o700)
-                run = StageRun(nonce, digest, stage, directory, CHECKS[stage], held)
-                try:
-                    stages[stage](run)
-                    stage_hashes[stage] = read_evidence(run, "stage", CHECKS[stage])
-                finally:
-                    teardown(run)
-                    teardown_hashes[stage] = read_evidence(run, "teardown", CHECKS["teardown"])
-            for pin in locks:
-                check_lock(pin, pin.path.lstat())
+                info = directory.lstat()
+                run = StageRun(nonce, digest, stage, directory, (info.st_dev, info.st_ino), CHECKS[stage], held, not_after)
+                runs.append(run)
+                run_stage(run, stages[stage], teardown, stage_hashes, teardown_hashes)
+            check_held_slot(held)
+            for run in runs:
+                if (read_evidence(run, "stage", run.checks) != stage_hashes[run.stage]
+                        or read_evidence(run, "teardown", CHECKS["teardown"]) != teardown_hashes[run.stage]):
+                    raise ValueError("retained smoke evidence differs from the checked stage")
             fresh()
 
         # A leaked child descriptor can keep a lock held after our close.
@@ -194,7 +284,7 @@ def run_grouped_smoke(*, batch, binding, not_after, locks, authorize, check_idle
         write_record(batch / "smoke-receipt.json", receipt)
         return batch / "smoke-receipt.json"
     except BaseException:
-        if (batch / "started.json").is_file():
+        if started:
             write_record(batch / "result.json", {
                 "nonce": nonce, "status": "failed", "stages": stage_hashes, "teardown": teardown_hashes,
             })

@@ -1,7 +1,10 @@
 import fcntl
 import json
 import os
+import signal
+import stat
 import tempfile
+import time
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -42,8 +45,11 @@ class GroupedSmokeTest(unittest.TestCase):
                 else:
                     fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
 
-    def proof(self, run, name, checks, **override):
-        hashes = {check: grouped.write_record(run.directory / f"{name}-{check}.json", {"fixture": check})
+    def proof(self, run, name, checks, leaf_override=None, **override):
+        hashes = {check: grouped.write_record(run.directory / f"{name}-{check}.json", {
+            "nonce": run.nonce, "binding_sha256": run.binding_sha256, "stage": run.stage,
+            "check": check, "result": "pass", "observed": {"fixture": check}, **(leaf_override or {}),
+        })
                   for check in checks}
         grouped.write_record(run.directory / f"{name}.json", {
             "nonce": run.nonce, "binding_sha256": run.binding_sha256, "stage": run.stage,
@@ -154,6 +160,80 @@ class GroupedSmokeTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "expired"):
                 self.launch(not_after=before + timedelta(seconds=1))
         self.assertEqual(self.calls, ["forward", "forward/teardown"])
+        self.assertFalse((self.batch / "smoke-receipt.json").exists())
+
+    def test_real_stage_timer_and_termination_return_to_teardown(self):
+        for problem in ("alarm", "SIGHUP", "SIGTERM"):
+            with self.subTest(problem=problem):
+                self.batch = self.root / problem
+                self.batch.mkdir(mode=0o700)
+                self.calls.clear()
+
+                def wait_or_stop(run):
+                    self.calls.append(run.stage)
+                    if problem == "alarm":
+                        time.sleep(3)
+                    else:
+                        os.kill(os.getpid(), getattr(signal, problem))
+                    self.fail("interrupted adapter continued")
+
+                self.stages["forward"] = wait_or_stop
+                limit = datetime.now(timezone.utc) + timedelta(seconds=0.25)
+                with self.assertRaisesRegex((ValueError, InterruptedError), "deadline|interrupted"):
+                    self.launch(not_after=limit)
+                self.assertEqual(self.calls, ["forward", "forward/teardown"])
+                self.assertFalse((self.batch / "smoke-receipt.json").exists())
+
+    def test_unlocked_inherited_descriptor_stops_before_next_stage(self):
+        def unlock(run):
+            self.stage(run)
+            fcntl.flock(run.lock_fds[0][1], fcntl.LOCK_UN)
+
+        self.stages["forward"] = unlock
+        with self.assertRaisesRegex(ValueError, "lost a desktop slot lock"):
+            self.launch(teardown=lambda run: self.proof(run, "teardown", grouped.CHECKS["teardown"]))
+        self.assertEqual(self.calls, ["forward"])
+        self.assertFalse((self.batch / "smoke-receipt.json").exists())
+
+    def test_final_fsync_error_never_leaves_a_passing_receipt(self):
+        fsync = os.fsync
+
+        def fail_after_link(fd):
+            if stat.S_ISDIR(os.fstat(fd).st_mode) and (self.batch / "smoke-receipt.json").exists():
+                raise OSError("simulated receipt fsync failure")
+            return fsync(fd)
+
+        with patch.object(grouped.os, "fsync", side_effect=fail_after_link):
+            with self.assertRaisesRegex(OSError, "simulated receipt"):
+                self.launch()
+        self.assertFalse((self.batch / "smoke-receipt.json").exists())
+
+    def test_another_started_run_cannot_be_overwritten(self):
+        def competing_start():
+            grouped.write_record(self.batch / "started.json", {"nonce": "another-run"})
+            return True
+
+        with self.assertRaisesRegex(ValueError, "must be fresh"):
+            self.launch(check_idle=competing_start)
+        self.assertFalse((self.batch / "result.json").exists())
+
+    def test_invalid_leaf_verdict_and_replaced_retained_evidence_block_receipt(self):
+        self.stages["forward"] = lambda run: self.proof(run, "stage", run.checks,
+                                                         leaf_override={"result": "fail"})
+        with self.assertRaisesRegex(ValueError, "did not pass"):
+            self.launch()
+        self.batch = self.root / "changed-after-stage"
+        self.batch.mkdir(mode=0o700)
+        self.stages["forward"] = self.stage
+
+        def replace_after_check(run):
+            self.teardown(run)
+            path = run.directory / "stage-authn.json"
+            if path.exists():
+                path.unlink()
+
+        with self.assertRaises(FileNotFoundError):
+            self.launch(teardown=replace_after_check)
         self.assertFalse((self.batch / "smoke-receipt.json").exists())
 
     def test_stale_receipt_and_changed_proof_cannot_pass(self):
