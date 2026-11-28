@@ -230,17 +230,19 @@ func TestLocalImageConfigRejectsTrailingData(t *testing.T) {
 	}
 }
 
-func TestTarDirectoryKeepsPreviousArchiveOnWriteFailure(t *testing.T) {
-	source := t.TempDir()
+func TestPackLayoutKeepsPreviousArchiveOnWriteFailure(t *testing.T) {
 	dest := filepath.Join(t.TempDir(), "previous.tar")
 	if err := os.WriteFile(dest, []byte("previous bytes"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink("missing-target", filepath.Join(source, "broken")); err != nil {
-		t.Fatal(err)
-	}
-	if err := tarDirectory(source, dest); err == nil {
-		t.Fatal("expected an archive write failure")
+	err := packLayout("quay.io/a/b:v1", dest, func(path layout.Path) (v1.Descriptor, error) {
+		if err := os.Symlink("missing-target", filepath.Join(string(path), "broken")); err != nil {
+			t.Fatal(err)
+		}
+		return describe(empty.Index)
+	})
+	if !os.IsNotExist(err) {
+		t.Fatalf("expected an archive write failure on missing target, got %v", err)
 	}
 	got, err := os.ReadFile(dest)
 	if err != nil || string(got) != "previous bytes" {

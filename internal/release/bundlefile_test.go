@@ -136,7 +136,7 @@ func TestBuildBundlePullsImagesConcurrentlyAndKeepsManifestOrder(t *testing.T) {
 }
 
 func TestBuildBundleUsesLocalBedrockWithoutRegistryFallback(t *testing.T) {
-	const other = "quay.io/a/b:1"
+	const other = "ghcr.io/cloudyfolks-io/bedrock:v0.1.1"
 	index := indexOf(platformEntry(imageFor(t, linuxAMD64), linuxAMD64))
 	digest, err := index.Digest()
 	if err != nil {
