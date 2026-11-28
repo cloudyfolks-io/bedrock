@@ -3,236 +3,222 @@ package release
 import (
 	"bytes"
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 
-	"github.com/google/go-containerregistry/pkg/authn"
 	"github.com/google/go-containerregistry/pkg/name"
 	v1 "github.com/google/go-containerregistry/pkg/v1"
-	"github.com/google/go-containerregistry/pkg/v1/layout"
-	"github.com/google/go-containerregistry/pkg/v1/remote"
-	"github.com/google/go-containerregistry/pkg/v1/remote/transport"
-	"github.com/google/go-containerregistry/pkg/v1/types"
 )
 
 type importObject struct {
-	desc     v1.Descriptor
-	manifest remote.Taggable
-	blob     v1.Layer
+	desc   v1.Descriptor
+	raw    []byte
+	offset int64
 }
 
-// ImportVerifiedOCI imports a privately retained, authenticated Buildx layout by
-// digest. This slice requires an explicit anonymous transport and has no CLI or
-// workflow caller. The verifier must admit the whole staged artifact first.
+// ImportVerifiedOCI imports an authenticated Buildx layout by digest. The caller
+// must admit the whole staged artifact first. This slice has no workflow or CLI
+// caller and accepts only an explicit anonymous transport.
 func ImportVerifiedOCI(ctx context.Context, source string, target name.Digest, wire http.RoundTripper) error {
 	expected, err := v1.NewHash(target.DigestStr())
 	if err != nil || expected.Algorithm != "sha256" || wire == nil {
 		return fmt.Errorf("OCI import requires a SHA-256 destination and an explicit transport")
 	}
-	objects, err := importObjects(source, expected)
+	objects, snapshot, err := snapshotImport(source, expected)
 	if err != nil {
 		return err
 	}
+	defer snapshot.Close()
+
 	repo := target.Context()
-	options := []remote.Option{
-		remote.WithAuth(authn.Anonymous),
-		remote.WithTransport(importTransport{repo, wire}),
-		remote.WithReferrersTagFallback(false),
-	}
-	pull, err := remote.NewPuller(options...)
-	if err != nil {
-		return err
+	registry := importRegistry{
+		origin: url.URL{Scheme: repo.Scheme(), Host: repo.RegistryStr()},
+		path:   "/v2/" + repo.RepositoryStr(),
+		wire:   wire,
 	}
 	var missing []importObject
 	for _, object := range objects {
-		ref := repo.Digest(object.desc.Digest.String())
-		found, err := object.readBack(ctx, pull, ref)
+		found, err := registry.readBack(ctx, object)
 		if err != nil {
-			return fmt.Errorf("check OCI destination %s: %w", ref, err)
+			return fmt.Errorf("check OCI destination %s: %w", object.desc.Digest, err)
 		}
 		if !found {
 			missing = append(missing, object)
 		}
 	}
-	push, err := remote.NewPusher(options...)
-	if err != nil {
-		return err
-	}
 	for _, object := range missing {
-		ref := repo.Digest(object.desc.Digest.String())
-		if object.blob != nil {
-			err = push.Upload(ctx, repo, object.blob)
-		} else {
-			// Put uses the exact RawManifest. Push/WriteIndex can skip the
-			// entire dependency graph when the index already exists.
-			err = push.Put(ctx, ref, object.manifest)
+		if err := registry.upload(ctx, object, snapshot); err != nil {
+			return fmt.Errorf("upload OCI object %s: %w", object.desc.Digest, err)
 		}
+		found, err := registry.readBack(ctx, object)
 		if err != nil {
-			return fmt.Errorf("upload OCI object %s: %w", ref, err)
-		}
-		found, err := object.readBack(ctx, pull, ref)
-		if err != nil {
-			return fmt.Errorf("verify uploaded OCI object %s: %w", ref, err)
+			return fmt.Errorf("verify uploaded OCI object %s: %w", object.desc.Digest, err)
 		}
 		if !found {
-			return fmt.Errorf("uploaded OCI object %s is missing", ref)
+			return fmt.Errorf("uploaded OCI object %s is missing", object.desc.Digest)
 		}
 	}
 	return nil
 }
 
-func importObjects(source string, expected v1.Hash) ([]importObject, error) {
-	if err := requireOCILayout(source); err != nil {
-		return nil, err
-	}
-	root, err := layout.ImageIndexFromPath(source)
-	if err != nil {
-		return nil, err
-	}
-	wrapper, err := root.IndexManifest()
-	if err != nil {
-		return nil, err
-	}
-	if len(wrapper.Manifests) != 1 || wrapper.Manifests[0].Digest != expected {
-		return nil, fmt.Errorf("Buildx layout does not reference the expected OCI index %s", expected)
-	}
-	index, err := root.ImageIndex(expected)
-	if err != nil {
-		return nil, err
-	}
-	top, err := describe(index)
-	if err != nil {
-		return nil, err
-	}
-	doc, err := index.IndexManifest()
-	if err != nil {
-		return nil, err
-	}
-	if top.Digest != expected || top.Size != wrapper.Manifests[0].Size || top.MediaType != types.OCIImageIndex ||
-		doc.MediaType != types.OCIImageIndex || doc.Subject != nil || len(doc.Manifests) != 2 {
-		return nil, fmt.Errorf("invalid canonical OCI index %s", expected)
-	}
-	var blobs, manifests []importObject
-	architectures := map[string]bool{"amd64": true, "arm64": true}
-	seen := map[v1.Hash]bool{}
-	for _, child := range doc.Manifests {
-		platform := child.Platform
-		if child.MediaType != types.OCIManifestSchema1 || platform == nil || platform.OS != "linux" ||
-			!architectures[platform.Architecture] || child.Digest.Algorithm != "sha256" {
-			return nil, fmt.Errorf("invalid staged OCI platform descriptor %s", child.Digest)
-		}
-		delete(architectures, platform.Architecture)
-		image, err := index.Image(child.Digest)
-		if err != nil {
-			return nil, err
-		}
-		if err := checkLocalBlobs(source, image, *platform, child); err != nil {
-			return nil, err
-		}
-		mf, err := image.Manifest()
-		if err != nil {
-			return nil, err
-		}
-		if mf.MediaType != types.OCIManifestSchema1 || mf.Subject != nil || len(mf.Layers) == 0 {
-			return nil, fmt.Errorf("invalid staged OCI image manifest %s", child.Digest)
-		}
-		for _, desc := range append([]v1.Descriptor{mf.Config}, mf.Layers...) {
-			if seen[desc.Digest] {
-				continue
-			}
-			layer, err := image.LayerByDigest(desc.Digest)
-			if err != nil {
-				return nil, err
-			}
-			seen[desc.Digest] = true
-			blobs = append(blobs, importObject{desc: desc, blob: layer})
-		}
-		manifests = append(manifests, importObject{desc: child, manifest: image})
-	}
-	return append(append(blobs, manifests...), importObject{desc: top, manifest: index}), nil
+type importRegistry struct {
+	origin url.URL
+	path   string
+	wire   http.RoundTripper
 }
 
-func (o importObject) readBack(ctx context.Context, pull *remote.Puller, ref name.Digest) (bool, error) {
-	err := o.compareRemote(ctx, pull, ref)
-	var failure *transport.Error
-	if errors.As(err, &failure) && failure.StatusCode == http.StatusNotFound {
+func (r importRegistry) endpoint(path string) url.URL {
+	target := r.origin
+	target.Path = path
+	return target
+}
+
+func (r importRegistry) request(ctx context.Context, method string, target url.URL, body io.Reader, size int64, media string) (*http.Response, error) {
+	req, err := http.NewRequestWithContext(ctx, method, target.String(), body)
+	if err != nil {
+		return nil, fmt.Errorf("could not construct registry request")
+	}
+	req.ContentLength = size
+	req.Header.Set("Accept-Encoding", "identity")
+	if method == http.MethodGet {
+		req.Header.Set("Accept", media)
+	} else if media != "" {
+		req.Header.Set("Content-Type", media)
+	}
+	// Call the transport directly: do not follow redirects or negotiate auth.
+	resp, err := r.wire.RoundTrip(req)
+	if err != nil {
+		if resp != nil && resp.Body != nil {
+			resp.Body.Close()
+		}
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		// Transport errors can include the upload URL's opaque query.
+		return nil, fmt.Errorf("registry transport request failed")
+	}
+	if resp == nil || resp.Body == nil {
+		return nil, fmt.Errorf("invalid registry response")
+	}
+	if encoding := resp.Header.Get("Content-Encoding"); encoding != "" && encoding != "identity" {
+		resp.Body.Close()
+		return nil, fmt.Errorf("unexpected registry content encoding")
+	}
+	return resp, nil
+}
+
+func registryStatus(resp *http.Response) error {
+	if resp.StatusCode == http.StatusUnauthorized {
+		return fmt.Errorf("registry requires an approved authenticated transport (HTTP 401)")
+	}
+	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
+		return fmt.Errorf("registry redirect refused (HTTP %d)", resp.StatusCode)
+	}
+	return fmt.Errorf("unsupported registry response (HTTP %d)", resp.StatusCode)
+}
+
+func (r importRegistry) readBack(ctx context.Context, object importObject) (bool, error) {
+	resource, media := "blobs", "application/octet-stream"
+	if object.raw != nil {
+		resource, media = "manifests", string(object.desc.MediaType)
+	}
+	target := r.endpoint(r.path + "/" + resource + "/" + object.desc.Digest.String())
+	resp, err := r.request(ctx, http.MethodGet, target, nil, 0, media)
+	if err != nil {
+		return false, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNotFound {
 		return false, nil
 	}
-	return err == nil, err
+	if resp.StatusCode != http.StatusOK {
+		return false, registryStatus(resp)
+	}
+	if digest := resp.Header.Get("Docker-Content-Digest"); digest != "" && digest != object.desc.Digest.String() {
+		return false, fmt.Errorf("OCI read-back digest header mismatch")
+	}
+	body := io.LimitReader(resp.Body, object.desc.Size+1)
+	if object.raw != nil {
+		raw, err := io.ReadAll(body)
+		if err != nil || resp.Header.Get("Content-Type") != media || !bytes.Equal(raw, object.raw) {
+			return false, fmt.Errorf("OCI manifest read-back media type or bytes mismatch")
+		}
+	} else {
+		digest, size, err := v1.SHA256(body)
+		if err != nil || size != object.desc.Size || digest != object.desc.Digest {
+			return false, fmt.Errorf("OCI blob read-back size or digest mismatch")
+		}
+	}
+	return true, nil
 }
 
-func (o importObject) compareRemote(ctx context.Context, pull *remote.Puller, ref name.Digest) error {
-	if o.manifest != nil {
-		got, err := pull.Get(ctx, ref)
+func (r importRegistry) upload(ctx context.Context, object importObject, snapshot io.ReaderAt) error {
+	digest := object.desc.Digest.String()
+	target := r.endpoint(r.path + "/manifests/" + digest)
+	var body io.Reader = bytes.NewReader(object.raw)
+	media := string(object.desc.MediaType)
+	if object.raw == nil {
+		var err error
+		target, err = r.startBlob(ctx, digest)
 		if err != nil {
 			return err
 		}
-		raw, err := o.manifest.RawManifest()
-		if err != nil {
-			return err
-		}
-		if got.MediaType != o.desc.MediaType || !bytes.Equal(got.Manifest, raw) {
-			return fmt.Errorf("OCI manifest read-back media type or bytes mismatch")
-		}
-		return nil
+		body = io.NewSectionReader(snapshot, object.offset, object.desc.Size)
+		media = "application/octet-stream"
 	}
-	layer, err := pull.Layer(ctx, ref)
+	resp, err := r.request(ctx, http.MethodPut, target, body, object.desc.Size, media)
 	if err != nil {
 		return err
 	}
-	body, err := layer.Compressed()
-	if err != nil {
-		return err
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusCreated {
+		return registryStatus(resp)
 	}
-	defer body.Close()
-	// The pinned reader checks the digest at EOF; read at most one excess byte.
-	size, err := io.Copy(io.Discard, io.LimitReader(body, o.desc.Size+1))
-	if err != nil {
-		return err
-	}
-	if size != o.desc.Size {
-		return fmt.Errorf("OCI blob read-back size mismatch")
+	if claimed := resp.Header.Get("Docker-Content-Digest"); claimed != "" && claimed != digest {
+		return fmt.Errorf("OCI upload digest header mismatch")
 	}
 	return nil
 }
 
-type importTransport struct {
-	repo name.Repository
-	wire http.RoundTripper
-}
-
-func (t importTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	route, ownRepo := strings.CutPrefix(req.URL.Path, "/v2/"+t.repo.RepositoryStr()+"/")
-	registryPing := req.Method == http.MethodGet && req.URL.Path == "/v2/"
-	if req.URL.Host != t.repo.RegistryStr() || req.URL.Scheme != t.repo.Scheme() ||
-		req.URL.User != nil || req.Header.Get("Authorization") != "" ||
-		(!registryPing && (!ownRepo || !importRoute(req.Method, route))) {
-		return nil, fmt.Errorf("request outside anonymous digest-only OCI import")
+func (r importRegistry) startBlob(ctx context.Context, digest string) (url.URL, error) {
+	prefix := r.path + "/blobs/uploads/"
+	resp, err := r.request(ctx, http.MethodPost, r.endpoint(prefix), nil, 0, "")
+	if err != nil {
+		return url.URL{}, err
 	}
-	return t.wire.RoundTrip(req)
-}
-
-func importRoute(method, route string) bool {
-	manifest, isManifest := strings.CutPrefix(route, "manifests/sha256:")
-	blob, isBlob := strings.CutPrefix(route, "blobs/sha256:")
-	upload, isUpload := strings.CutPrefix(route, "blobs/uploads/")
-	switch method {
-	case http.MethodGet:
-		return (isManifest && validImageDigest(manifest)) || (isBlob && validImageDigest(blob))
-	case http.MethodHead:
-		return isBlob && validImageDigest(blob)
-	case http.MethodPost:
-		return route == "blobs/uploads/"
-	case http.MethodPut:
-		if isManifest {
-			return validImageDigest(manifest)
-		}
-		fallthrough
-	case http.MethodPatch:
-		return isUpload && upload != "" && !strings.Contains(upload, "/")
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusAccepted {
+		return url.URL{}, registryStatus(resp)
 	}
-	return false
+	locations := resp.Header.Values("Location")
+	if len(locations) != 1 || len(locations[0]) > 4096 || strings.Contains(locations[0], "#") {
+		return url.URL{}, fmt.Errorf("invalid registry upload location")
+	}
+	location, err := url.Parse(locations[0])
+	if err != nil || location.User != nil || location.Opaque != "" || location.RawPath != "" ||
+		(location.Scheme == "" && location.Host != "") ||
+		(location.Scheme != "" && (location.Scheme != r.origin.Scheme || location.Host != r.origin.Host)) {
+		return url.URL{}, fmt.Errorf("invalid registry upload location")
+	}
+	session, ok := strings.CutPrefix(location.Path, prefix)
+	if !ok || session == "" || session == "." || session == ".." || strings.IndexFunc(session, func(c rune) bool {
+		return !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' ||
+			strings.ContainsRune("._~-", c))
+	}) >= 0 {
+		return url.URL{}, fmt.Errorf("invalid registry upload session")
+	}
+	query, err := url.ParseQuery(location.RawQuery)
+	if err != nil || (location.RawQuery != "" && (len(query) != 1 || len(query["_state"]) != 1 ||
+		query["_state"][0] == "" || !strings.HasPrefix(location.RawQuery, "_state=") || strings.Contains(location.RawQuery, "&"))) {
+		return url.URL{}, fmt.Errorf("invalid registry upload query")
+	}
+	target := r.endpoint(location.Path)
+	if location.RawQuery != "" {
+		target.RawQuery = location.RawQuery + "&"
+	}
+	target.RawQuery += "digest=" + url.QueryEscape(digest)
+	return target, nil
 }

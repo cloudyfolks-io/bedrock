@@ -3,13 +3,16 @@ package release
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"io"
 	"log"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/google/go-containerregistry/pkg/name"
@@ -25,7 +28,7 @@ import (
 const importFixtureHost = "fixture.invalid"
 const importFixtureRepository = "/v2/bedrock/"
 
-func importFixture(t *testing.T) (layout.Path, name.Digest, v1.IndexManifest) {
+func importFixture(t *testing.T, editChild func([]byte) []byte) (layout.Path, name.Digest, v1.IndexManifest) {
 	t.Helper()
 	layer, err := random.Layer(256, types.OCILayer)
 	if err != nil {
@@ -70,6 +73,9 @@ func importFixture(t *testing.T) (layout.Path, name.Digest, v1.IndexManifest) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		if i == 0 && editChild != nil {
+			raw = editChild(raw)
+		}
 		replaceImportFixtureBlob(t, container, child, raw)
 	}
 	canonical, err := json.Marshal(doc)
@@ -112,6 +118,7 @@ type importFixtureWire struct {
 	handler   http.Handler
 	writes    []string
 	edit      func(http.ResponseWriter, *http.Request) bool
+	fail      func(*http.Request) error
 	requests  int
 	mutations int
 }
@@ -140,6 +147,11 @@ func (w *importFixtureWire) RoundTrip(req *http.Request) (*http.Response, error)
 			w.writes = append(w.writes, req.URL.Path)
 		}
 	}
+	if w.fail != nil {
+		if err := w.fail(req); err != nil {
+			return nil, err
+		}
+	}
 	if w.edit == nil || !w.edit(rec, req) {
 		w.handler.ServeHTTP(rec, req)
 	}
@@ -154,7 +166,7 @@ func newImportFixtureWire(t *testing.T) *importFixtureWire {
 }
 
 func TestImportVerifiedOCIExactGraphAndRetry(t *testing.T) {
-	source, target, index := importFixture(t)
+	source, target, index := importFixture(t, nil)
 	ctx := t.Context()
 	wire := newImportFixtureWire(t)
 	if err := ImportVerifiedOCI(ctx, string(source), target, wire); err != nil {
@@ -222,7 +234,7 @@ func TestImportVerifiedOCIRejectsUnverifiedOrConflictingBytes(t *testing.T) {
 	for _, scenario := range []string{"local digest mismatch", "local child missing", "conflicting remote retry",
 		"unsupported digest-only upload", "foreign upload redirect"} {
 		t.Run(scenario, func(t *testing.T) {
-			source, target, index := importFixture(t)
+			source, target, index := importFixture(t, nil)
 			wire := newImportFixtureWire(t)
 			var want string
 			switch scenario {
@@ -236,7 +248,7 @@ func TestImportVerifiedOCIRejectsUnverifiedOrConflictingBytes(t *testing.T) {
 				if err := os.WriteFile(path, raw, 0o600); err != nil {
 					t.Fatal(err)
 				}
-				want = "invalid canonical OCI index"
+				want = "OCI manifest digest or size mismatch"
 			case "local child missing":
 				path := filepath.Join(string(source), "blobs", "sha256", index.Manifests[0].Digest.Hex)
 				if err := os.Remove(path); err != nil {
@@ -253,7 +265,7 @@ func TestImportVerifiedOCIRejectsUnverifiedOrConflictingBytes(t *testing.T) {
 					io.WriteString(w, `{}`)
 					return true
 				}
-				want = "does not match requested digest"
+				want = "OCI manifest read-back media type or bytes mismatch"
 			case "unsupported digest-only upload":
 				wire.edit = func(w http.ResponseWriter, req *http.Request) bool {
 					if req.Method != http.MethodPut || !strings.HasSuffix(req.URL.Path, target.DigestStr()) {
@@ -272,7 +284,7 @@ func TestImportVerifiedOCIRejectsUnverifiedOrConflictingBytes(t *testing.T) {
 					w.WriteHeader(http.StatusAccepted)
 					return true
 				}
-				want = "outside anonymous digest-only OCI import"
+				want = "invalid registry upload location"
 			}
 			err := ImportVerifiedOCI(t.Context(), string(source), target, wire)
 			if err == nil || !strings.Contains(err.Error(), want) {
@@ -287,6 +299,243 @@ func TestImportVerifiedOCIRejectsUnverifiedOrConflictingBytes(t *testing.T) {
 			if scenario == "unsupported digest-only upload" &&
 				(len(wire.writes) == 0 || wire.writes[len(wire.writes)-1] != importFixtureRepository+"manifests/"+target.DigestStr()) {
 				t.Fatalf("digest-only refusal attempted another reference: %v", wire.writes)
+			}
+		})
+	}
+}
+
+func TestImportVerifiedOCIUsesSnapshotAfterWorkspaceChanges(t *testing.T) {
+	source, target, index := importFixture(t, nil)
+	child := index.Manifests[0].Digest
+	rawChild, err := source.Bytes(child)
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifest, err := v1.ParseManifest(bytes.NewReader(rawChild))
+	if err != nil {
+		t.Fatal(err)
+	}
+	layer := manifest.Layers[0].Digest
+	rawLayer, err := source.Bytes(layer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wire := newImportFixtureWire(t)
+	wire.edit = func(_ http.ResponseWriter, req *http.Request) bool {
+		if req.Method != http.MethodGet {
+			t.Fatal("a mutating request preceded graph preflight")
+		}
+		// Overwrite the same inodes so holding a workspace fd alone cannot
+		// preserve these bytes; also replace the wrapper pathname.
+		for digest, raw := range map[v1.Hash][]byte{child: rawChild, layer: rawLayer} {
+			loc := filepath.Join(string(source), "blobs", "sha256", digest.Hex)
+			edited := bytes.Clone(raw)
+			edited[0] ^= 1
+			if err := os.WriteFile(loc, edited, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		wrapper := filepath.Join(string(source), "index.json")
+		if err := os.Rename(wrapper, wrapper+".old"); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(wrapper, []byte("{}"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		wire.edit = nil
+		return false
+	}
+	if err := ImportVerifiedOCI(t.Context(), string(source), target, wire); err != nil {
+		t.Fatal(err)
+	}
+	for path, expected := range map[string][]byte{
+		"manifests/" + child.String(): rawChild, "blobs/" + layer.String(): rawLayer,
+	} {
+		rec := httptest.NewRecorder()
+		wire.handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, importFixtureRepository+path, nil))
+		if rec.Code != http.StatusOK || !bytes.Equal(rec.Body.Bytes(), expected) {
+			t.Fatalf("stored %s differs from its verified snapshot", path)
+		}
+	}
+}
+
+type mutateDuringSnapshot struct {
+	once func()
+}
+
+func (w *mutateDuringSnapshot) Write(data []byte) (int, error) {
+	if w.once != nil {
+		w.once()
+		w.once = nil
+	}
+	return len(data), nil
+}
+
+func TestSnapshotBlobRejectsMutationDuringCopy(t *testing.T) {
+	source := t.TempDir()
+	raw := bytes.Repeat([]byte("snapshot input"), 1<<16)
+	hash, size, err := v1.SHA256(bytes.NewReader(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	blobs := filepath.Join(source, "blobs", "sha256")
+	if err := os.MkdirAll(blobs, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(blobs, hash.Hex)
+	if err := os.WriteFile(path, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	root, err := os.OpenRoot(source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	mutator := &mutateDuringSnapshot{once: func() {
+		file, err := os.OpenFile(path, os.O_WRONLY, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer file.Close()
+		if _, err := file.WriteAt([]byte("x"), size-1); err != nil {
+			t.Fatal(err)
+		}
+	}}
+	if err := snapshotBlob(root, mutator, v1.Descriptor{Digest: hash, Size: size}); err == nil {
+		t.Fatal("copy accepted bytes changed after opening the workspace file")
+	}
+}
+
+func TestImportVerifiedOCIRejectsAmbiguousOrUnsafeLocalMetadata(t *testing.T) {
+	for _, bad := range []string{"case alias", "duplicate key", "oversize index", "FIFO index", "symlink index"} {
+		t.Run(bad, func(t *testing.T) {
+			var edit func([]byte) []byte
+			if bad == "case alias" || bad == "duplicate key" {
+				key := "Layers"
+				if bad == "duplicate key" {
+					key = "layers"
+				}
+				edit = func(raw []byte) []byte {
+					raw = bytes.TrimSpace(raw)
+					return append(raw[:len(raw)-1], []byte(`,"`+key+`":[]}`)...)
+				}
+			}
+			source, target, _ := importFixture(t, edit)
+			path := filepath.Join(string(source), "index.json")
+			if edit == nil {
+				if err := os.Remove(path); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var err error
+			switch bad {
+			case "oversize index":
+				err = os.WriteFile(path, make([]byte, importMetadataLimit+1), 0o600)
+			case "FIFO index":
+				err = syscall.Mkfifo(path, 0o600)
+			case "symlink index":
+				err = os.Symlink("oci-layout", path)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			wire := newImportFixtureWire(t)
+			err = ImportVerifiedOCI(t.Context(), string(source), target, wire)
+			if err == nil || wire.requests != 0 {
+				t.Fatalf("unsafe layout reached the fixture: requests %d, error %v", wire.requests, err)
+			}
+		})
+	}
+}
+
+func TestImportVerifiedOCIBindsUploadSessionWithoutHEAD(t *testing.T) {
+	source, target, _ := importFixture(t, nil)
+	wire := newImportFixtureWire(t)
+	// Real registries may answer HEAD 200 while the exact GET is absent.
+	// Preserve the opaque session query and append only the blob's digest.
+	const state = "_state=opaque%2Bfixture%3D"
+	wire.edit = func(w http.ResponseWriter, req *http.Request) bool {
+		switch req.Method {
+		case http.MethodHead:
+			t.Error("a HEAD optimisation can skip a missing blob")
+			w.WriteHeader(http.StatusOK)
+			return true
+		case http.MethodPost:
+			destination := "https://" + importFixtureHost + importFixtureRepository + "blobs/uploads/test-session?" + state
+			w.Header().Set("Location", destination)
+			w.WriteHeader(http.StatusAccepted)
+			return true
+		case http.MethodPut:
+			if strings.Contains(req.URL.Path, "/blobs/uploads/") {
+				query := req.URL.Query()
+				digest := query.Get("digest")
+				if req.URL.Path != importFixtureRepository+"blobs/uploads/test-session" ||
+					req.URL.RawQuery != state+"&digest="+url.QueryEscape(digest) || len(query) != 2 ||
+					req.Header.Get("Content-Type") != "application/octet-stream" || req.ContentLength <= 0 {
+					t.Fatalf("blob commit did not use exactly the approved session and digest")
+				}
+			}
+		}
+		return false
+	}
+	if err := ImportVerifiedOCI(t.Context(), string(source), target, wire); err != nil || len(wire.writes) != 6 {
+		t.Fatalf("expected complete import despite an inconsistent HEAD, writes %v: %v", wire.writes, err)
+	}
+}
+
+func TestImportVerifiedOCIRefusesRedirectsQueriesAndAuthentication(t *testing.T) {
+	const opaque = "opaque-session-value"
+	upload := importFixtureRepository + "blobs/uploads/"
+	for _, scenario := range []struct {
+		name, method, location, want string
+		status                       int
+	}{
+		{"same-host POST redirect", http.MethodPost, upload + "redirect?_state=" + opaque, "registry redirect refused", 307},
+		{"same-host PUT redirect", http.MethodPut, upload + "redirect?_state=" + opaque, "registry redirect refused", 307},
+		{"tag-shaped upload location", http.MethodPost, importFixtureRepository + "manifests/v1?_state=" + opaque, "invalid registry upload session", 202},
+		{"encoded upload subpath", http.MethodPost, upload + "s%2Fescape?_state=" + opaque, "invalid registry upload location", 202},
+		{"untrusted query parameter", http.MethodPost, upload + "s?mount=" + opaque, "invalid registry upload query", 202},
+		{"server-supplied digest", http.MethodPost, upload + "s?_state=" + opaque + "&digest=sha256:bad", "invalid registry upload query", 202},
+		{"duplicate state", http.MethodPost, upload + "s?_state=" + opaque + "&_state=two", "invalid registry upload query", 202},
+		{"Bearer challenge", http.MethodGet, "", "requires an approved authenticated transport (HTTP 401)", 401},
+		{"transport error", http.MethodPut, "", "registry transport request failed", 0},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			source, target, _ := importFixture(t, nil)
+			wire := newImportFixtureWire(t)
+			attempts := 0
+			wire.edit = func(w http.ResponseWriter, req *http.Request) bool {
+				if scenario.status == 0 && req.Method == http.MethodPost {
+					w.Header().Set("Location", upload+"original?_state="+opaque)
+					w.WriteHeader(http.StatusAccepted)
+					return true
+				}
+				if req.Method != scenario.method {
+					return false
+				}
+				attempts++
+				w.Header().Set("Location", scenario.location)
+				w.Header().Set("WWW-Authenticate", `Bearer realm="https://fixture.invalid/token?state=`+opaque+`"`)
+				w.WriteHeader(scenario.status)
+				io.WriteString(w, opaque)
+				return true
+			}
+			if scenario.status == 0 {
+				wire.fail = func(req *http.Request) error {
+					if req.Method == http.MethodPut {
+						attempts++
+						return &url.Error{Op: "Put", URL: req.URL.String(), Err: errors.New("fixture transport failed")}
+					}
+					return nil
+				}
+			}
+			err := ImportVerifiedOCI(t.Context(), string(source), target, wire)
+			if attempts != 1 || err == nil || !strings.Contains(err.Error(), scenario.want) ||
+				strings.Contains(err.Error(), opaque) || strings.Contains(err.Error(), "fixture.invalid") {
+				t.Fatalf("unexpected retry, redirect or error disclosure: attempts %d: %v", attempts, err)
+			}
+			if scenario.method != http.MethodPut && len(wire.writes) != 0 {
+				t.Fatalf("rejected session or challenge reached a digest commit: %v", wire.writes)
 			}
 		})
 	}

@@ -22,6 +22,12 @@ ARCHITECTURES = {"amd64": {""}, "arm64": {"", "v8"}}
 MAX_UNCOMPRESSED_BYTES = 2 * 1024**3
 
 
+def exact_keys(value, *keys):
+    canonical = {key.casefold(): key for key in keys}
+    if any(canonical.get(key.casefold(), key) != key for key in value):
+        raise ValueError("noncanonical OCI metadata field name")
+
+
 def verify_layout(layout, build_metadata):
     def directory(path):
         if not stat.S_ISDIR(path.lstat().st_mode):
@@ -45,6 +51,7 @@ def verify_layout(layout, build_metadata):
     checked = {}
 
     def blob(descriptor, media_type):
+        exact_keys(descriptor, "digest", "size", "mediaType", "urls", "data", "platform", "annotations", "artifactType")
         digest = descriptor["digest"]
         size = descriptor["size"]
         if (
@@ -67,6 +74,8 @@ def verify_layout(layout, build_metadata):
         return path
 
     def document(raw, media_type):
+        exact_keys(raw, "schemaVersion", "mediaType", "manifests", "config", "layers", "subject",
+                   "annotations", "artifactType")
         if raw["schemaVersion"] != 2 or raw["mediaType"] != media_type:
             raise ValueError(f"unexpected OCI document type: {media_type}")
         return raw
@@ -86,6 +95,7 @@ def verify_layout(layout, build_metadata):
     index = document(read_json(blob(descriptor, OCI_INDEX)), OCI_INDEX)
 
     def architecture(platform):
+        exact_keys(platform, "architecture", "os", "variant", "rootfs")
         arch = platform["architecture"]
         if platform["os"] != "linux" or platform.get("variant", "") not in ARCHITECTURES.get(arch, ()):
             raise ValueError(f"unexpected OCI platform: {platform}")
@@ -120,6 +130,8 @@ def verify_layout(layout, build_metadata):
         layers = image.get("layers")
         if architecture(config) != arch:
             raise ValueError(f"OCI image config does not match Linux/{arch}")
+        if isinstance(config.get("rootfs"), dict):
+            exact_keys(config["rootfs"], "type", "diff_ids")
         diff_ids = layer_diff_ids(config, layers, f"linux/{arch}")
         if not layers:
             raise ValueError(f"empty OCI image layers: linux/{arch}")

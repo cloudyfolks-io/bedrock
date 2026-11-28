@@ -102,6 +102,15 @@ class OfflineStageTest(unittest.TestCase):
         with self.assertRaises(FileNotFoundError):
             verify_layout(self.oci, self.metadata)
 
+    def test_rejects_case_alias_in_digest_bound_image_manifest(self):
+        old = self.children[0]
+        image = json.loads((self.blobs / old["digest"].removeprefix("sha256:")).read_bytes())
+        image["Layers"] = []
+        self.children[0] = self.make_blob(OCI_IMAGE, image) | {"platform": old["platform"]}
+        self.write_index()
+        with self.assertRaisesRegex(ValueError, "noncanonical OCI metadata field name"):
+            verify_layout(self.oci, self.metadata)
+
     def test_rejects_duplicate_platform(self):
         self.children.append(self.children[0])
         self.write_index()
