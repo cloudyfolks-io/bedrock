@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from types import MappingProxyType
-from typing import Callable, Mapping
+from typing import Mapping
 
 from release_bundle_contents import json_mapping
 from release_offline_staging import verify_offline_staging
@@ -38,7 +38,6 @@ class PreparedSmokeInputs:
     _paths: Mapping
     _digests: Mapping
     _state: Mapping
-    mark_handoff: Callable[[], None]
 
 
 def _require_unexpired(expires_at):
@@ -59,53 +58,82 @@ def _verified_expiry(stage_evidence, digest, binding):
     return _github_time(artifact, "expires_at")
 
 
+def _remove_owned_directory(directory, teardown_handoff):
+    if teardown_handoff is not None:
+        unconfirmed = f"smoke handoff teardown unconfirmed; retained source at {directory}"
+        try:
+            confirmed = teardown_handoff(directory) is True
+        except Exception as exc:
+            raise RuntimeError(unconfirmed) from exc
+        if not confirmed:
+            raise RuntimeError(unconfirmed)
+    shutil.rmtree(directory)
+
+
+def _interruption(signum):
+    return InterruptedError(f"smoke inputs interrupted by {signal.Signals(signum).name}")
+
+
 @contextmanager
 def _owned_directory(parent, teardown_handoff):
     if (threading.current_thread() is not threading.main_thread() or threading.active_count() != 1
             or (sys.platform == "linux" and len(os.listdir("/proc/self/task")) != 1)):
         raise ValueError("smoke inputs require a single-threaded main launcher")
     directory = None
-    stopping = False
-    handoff_started = False
+    armed = False
+    cleaning = False
+    first_signal = None
+    interruption = None
+    failure = None
     handlers = {}
 
-    def mark_handoff():
-        nonlocal handoff_started
-        if stopping:
-            raise RuntimeError("smoke input preparation is closing")
-        handoff_started = True
+    def arm_handoff():
+        nonlocal armed
+        armed = True
 
     def stop(signum, _frame):
-        nonlocal stopping
-        if not stopping:
-            stopping = True
-            raise InterruptedError(f"smoke inputs interrupted by {signal.Signals(signum).name}")
+        nonlocal first_signal, interruption
+        if first_signal is None:
+            first_signal = signum
+            if not cleaning and sys.exception() is None:
+                interruption = _interruption(signum)
+                raise interruption
 
+    # Arm deferral inside the outer cleanup guard so an interruption at the
+    # body-to-cleanup transition still unwinds through owned teardown.
     try:
-        previous_mask = signal.pthread_sigmask(signal.SIG_BLOCK, STOP_SIGNALS)
         try:
-            for signum in STOP_SIGNALS:
-                handlers[signum] = signal.signal(signum, stop)
-            directory = Path(tempfile.mkdtemp(prefix="bedrock-smoke.", dir=parent))
+            previous_mask = signal.pthread_sigmask(signal.SIG_BLOCK, STOP_SIGNALS)
+            try:
+                for signum in STOP_SIGNALS:
+                    handlers[signum] = signal.signal(signum, stop)
+                directory = Path(tempfile.mkdtemp(prefix="bedrock-smoke.", dir=parent))
+            finally:
+                signal.pthread_sigmask(signal.SIG_SETMASK, previous_mask)
+            yield directory, arm_handoff
         finally:
-            signal.pthread_sigmask(signal.SIG_SETMASK, previous_mask)
-        yield directory, mark_handoff
+            cleaning = True
+    except BaseException as exc:
+        failure = exc
+        raise
     finally:
-        stopping = True
         try:
             if directory is not None:
-                if handoff_started:
-                    unconfirmed = f"smoke handoff teardown unconfirmed; retained source at {directory}"
-                    try:
-                        confirmed = teardown_handoff is not None and teardown_handoff(directory) is True
-                    except Exception as exc:
-                        raise RuntimeError(unconfirmed) from exc
-                    if not confirmed:
-                        raise RuntimeError(unconfirmed)
-                shutil.rmtree(directory)
+                _remove_owned_directory(directory, teardown_handoff if armed else None)
+        except Exception as exc:
+            if failure is None or failure is interruption:
+                failure = exc
+                raise
+            failure.add_note(f"Smoke input cleanup failed: {exc}")
         finally:
             for signum, handler in handlers.items():
                 signal.signal(signum, handler)
+            if first_signal is not None:
+                pending = _interruption(first_signal)
+                if failure is None:
+                    raise pending
+                if failure is not interruption:
+                    failure.add_note(str(pending))
 
 
 def _assemble_bundle(bundle, expected):
@@ -169,19 +197,21 @@ def _snapshot(root, digests, *, executables=(), expected=None):
 
 
 @contextmanager
-def prepare_smoke_inputs(zip_path, *, out_parent, approval, stage_evidence, trusted_root, teardown_handoff=None):
+def prepare_smoke_inputs(zip_path, *, out_parent, approval, stage_evidence, trusted_root, teardown_handoff):
     """Own prepared inputs in a launcher that stays single-threaded.
 
     Supply approval and the Sigstore root from independent protected configuration.
     `stage_evidence` is authenticated GitHub GET evidence serialized as a JSON
     endpoint map (paginated jobs are slurped). Its digest is pinned by the approval.
     Expiry comes from the exact artifact accepted by the stage provenance verifier.
-    Call `prepared.mark_handoff()` before any action that can establish a
-    handoff. The independently configured `teardown_handoff(source)` runs on
-    context exit, including after interruption. It must stop and reap any
-    handoff operations and return exactly True only after proving every handoff
-    is absent. Otherwise the source is retained and context exit fails.
+    The independently configured `teardown_handoff(source)` is armed before
+    yield and runs on every subsequent exit, even when no handoff was made.
+    It must stop and reap handoff operations and return exactly True only
+    after proving every handoff is absent. Otherwise the source is retained
+    and context exit fails.
     """
+    if not callable(teardown_handoff):
+        raise ValueError("smoke inputs require a trusted handoff teardown callback")
     _require_fields(approval, ("binding", "stage_evidence_digest", *BUNDLE_PINS), "smoke approval")
     _check_binding(approval["binding"])
     binding = approval["binding"].copy()
@@ -195,7 +225,7 @@ def prepare_smoke_inputs(zip_path, *, out_parent, approval, stage_evidence, trus
     expires_at = _verified_expiry(stage_evidence, approval["stage_evidence_digest"], binding)
     _require_unexpired(expires_at)
 
-    with _owned_directory(private_scratch(out_parent), teardown_handoff) as (directory, mark_handoff):
+    with _owned_directory(private_scratch(out_parent), teardown_handoff) as (directory, arm_handoff):
         verified = verify_offline_staging(
             zip_path, out_parent=directory, binding=binding, approved=approved, trusted_root=trusted_root, retain_oci=True,
         )
@@ -218,10 +248,12 @@ def prepare_smoke_inputs(zip_path, *, out_parent, approval, stage_evidence, trus
         relative = {name: path.relative_to(directory) for name, path in paths.items()}
         state = _snapshot(directory, digests, executables={relative[arch] for arch in binaries})
         _require_unexpired(expires_at)
-        yield PreparedSmokeInputs(
+        prepared = PreparedSmokeInputs(
             directory, MappingProxyType(binding), expires_at, MappingProxyType(relative),
-            MappingProxyType(digests), MappingProxyType(state), mark_handoff,
+            MappingProxyType(digests), MappingProxyType(state),
         )
+        arm_handoff()
+        yield prepared
 
 
 def check_smoke_inputs(prepared, *, handoff_root):

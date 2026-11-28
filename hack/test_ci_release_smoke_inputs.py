@@ -106,6 +106,7 @@ class SmokeInputsTest(unittest.TestCase):
         self.approval["stage_evidence_digest"] = f"sha256:{sha256(self.stage_evidence)}"
 
     def prepare(self, **kwargs):
+        kwargs.setdefault("teardown_handoff", lambda _source: True)
         return inputs.prepare_smoke_inputs(
             self.zip, out_parent=self.scratch, approval=self.approval,
             stage_evidence=self.stage_evidence, trusted_root=self.trusted_root, **kwargs,
@@ -254,7 +255,7 @@ class SmokeInputsTest(unittest.TestCase):
         self.verify_blob.assert_not_called()
         self.assertEqual(list(self.scratch.iterdir()), [])
 
-    def test_termination_signals_clean_partial_and_unmarked_inputs(self):
+    def test_termination_signals_clean_partial_and_confirmed_inputs(self):
         self.create_artifact()
         for signum in (signal.SIGHUP, signal.SIGTERM):
             previous = signal.getsignal(signum)
@@ -271,7 +272,7 @@ class SmokeInputsTest(unittest.TestCase):
 
     def test_interrupted_handoff_retains_source_without_confirmed_teardown(self):
         self.create_artifact()
-        for confirmation in (None, False, RuntimeError("failed teardown"), True):
+        for confirmation in (False, RuntimeError("failed teardown"), True):
             with self.subTest(confirmation=confirmation):
                 calls = []
 
@@ -283,14 +284,63 @@ class SmokeInputsTest(unittest.TestCase):
                         raise confirmation
                     return confirmation
 
-                callback = None if confirmation is None else teardown
                 error = InterruptedError if confirmation is True else RuntimeError
                 message = "SIGTERM" if confirmation is True else "teardown unconfirmed; retained source"
-                with self.assertRaisesRegex(error, message), self.prepare(teardown_handoff=callback) as prepared:
-                    prepared.mark_handoff()
+                with self.assertRaisesRegex(error, message), self.prepare(teardown_handoff=teardown) as prepared:
                     signal.raise_signal(signal.SIGTERM)
-                self.assertEqual(calls, [] if callback is None else [prepared.directory])
+                self.assertEqual(calls, [prepared.directory])
                 self.assertEqual(prepared.directory.is_dir(), confirmation is not True)
+
+    def test_normal_exit_requires_teardown_proof_even_without_handoff(self):
+        self.create_artifact()
+        with self.assertRaisesRegex(ValueError, "trusted handoff teardown callback"), self.prepare(teardown_handoff=None):
+            self.fail("released inputs without a teardown callback")
+
+        def teardown(_source):
+            signal.raise_signal(signal.SIGTERM)
+            return False
+
+        with self.assertRaisesRegex(RuntimeError, "teardown unconfirmed; retained source") as caught:
+            with self.prepare(teardown_handoff=teardown) as prepared:
+                pass
+        self.assertTrue(prepared.directory.is_dir())
+        self.assertIn("SIGTERM", caught.exception.__notes__[0])
+
+    def test_first_signal_during_normal_teardown_propagates_after_cleanup(self):
+        self.create_artifact()
+        for first, second in ((signal.SIGHUP, signal.SIGTERM), (signal.SIGTERM, signal.SIGHUP)):
+            with self.subTest(first=first):
+                completed = []
+
+                def teardown(source):
+                    signal.raise_signal(first)
+                    signal.raise_signal(second)
+                    completed.append(source)
+                    return True
+
+                with self.assertRaisesRegex(InterruptedError, first.name):
+                    with self.prepare(teardown_handoff=teardown) as prepared:
+                        pass
+                self.assertEqual(completed, [prepared.directory])
+                self.assertFalse(prepared.directory.exists())
+
+    def test_teardown_does_not_mask_earlier_material_error(self):
+        self.create_artifact()
+        for confirmed in (False, True):
+            with self.subTest(confirmed=confirmed):
+                material_error = ValueError("material stage error")
+
+                def teardown(_source):
+                    signal.raise_signal(signal.SIGTERM)
+                    return confirmed
+
+                with self.assertRaises(ValueError) as caught, self.prepare(teardown_handoff=teardown) as prepared:
+                    raise material_error
+                self.assertIs(caught.exception, material_error)
+                self.assertEqual(prepared.directory.is_dir(), not confirmed)
+                self.assertIn("SIGTERM", material_error.__notes__[-1])
+                if not confirmed:
+                    self.assertIn(str(prepared.directory), material_error.__notes__[0])
 
     def test_refuses_worker_and_main_with_worker_before_signal_ownership(self):
         self.create_artifact()
