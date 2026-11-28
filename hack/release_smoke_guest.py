@@ -1,0 +1,493 @@
+"""Run one disposable Linux guest for the trusted grouped smoke launcher."""
+
+import hashlib
+import json
+import os
+import platform
+import re
+import shutil
+import signal
+import stat
+import subprocess
+import threading
+import time
+from contextlib import contextmanager
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path
+from uuid import uuid4
+
+from release_bundle_contents import json_mapping
+from release_grouped_smoke import write_record
+from release_smoke_forward import (
+    FORWARD_NATIVE_TEARDOWN, MAX_ARCHIVE_SIZE, checked_file, native_teardown_proof,
+    private_bytes, private_path,
+)
+from release_smoke_receipt import SHA256
+from release_stage_assets import _file_state
+
+LIMA_ROOT = Path("/var/tmp")
+SIGNALS = {signal.SIGHUP, signal.SIGINT, signal.SIGTERM, signal.SIGALRM}
+RECORD_LIMIT = 64 * 1024
+PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+COMMAND_PATH = "/usr/bin:/bin"
+FIXTURE_SCOPE = "bedrock-offline-single-lima-guest/v1"
+START_SECONDS = 12 * 60
+FORWARD_SECONDS = 210 * 60
+CLEANUP_SECONDS = 90
+STOP_GRACE = 5
+REAP_SECONDS = 5
+
+
+@dataclass(frozen=True)
+class GuestIdentity:
+    name: str
+    lima_home: Path
+
+
+def new_guest_identity():
+    """Choose the identity for admission without creating any host state."""
+    suffix = uuid4().hex[:16]
+    return GuestIdentity(f"br-{suffix}", LIMA_ROOT / f"brup.{suffix}")
+
+
+@dataclass(frozen=True)
+class FixturePin:
+    contract: Path
+    contract_sha256: str
+    executable: Path
+
+
+def fixture_bytes(pin):
+    if not isinstance(pin, FixturePin):
+        raise ValueError("an independently reviewed offline guest fixture is required")
+    raw = private_bytes(pin.contract, RECORD_LIMIT)
+    if hashlib.sha256(raw).hexdigest() != pin.contract_sha256:
+        raise ValueError("offline guest fixture contract differs from its approval pin")
+    record = json_mapping(raw)
+    expected = {
+        "schema": FIXTURE_SCOPE,
+        "host": "linux-amd64",
+        "guest_limit": 1,
+        "network": "isolated-control-only",
+        "host_mounts": "one-read-only-input",
+        "process_scope": "same-uid-private-home-token",
+        "executable_sha256": record.get("executable_sha256"),
+    }
+    if (record != expected or type(record["guest_limit"]) is not int
+            or not isinstance(expected["executable_sha256"], str)):
+        raise ValueError("unsupported offline guest fixture contract")
+    executable = private_bytes(pin.executable, 16 * 1024**2)
+    if hashlib.sha256(executable).hexdigest() != expected["executable_sha256"]:
+        raise ValueError("offline guest fixture executable differs from its approval pin")
+    return executable
+
+
+def absent(path):
+    try:
+        path.lstat()
+    except FileNotFoundError:
+        return True
+    return False
+
+
+def private_entries(path):
+    if absent(path):
+        return []
+    private_path(path, directory=True)
+    return sorted(entry.name for entry in path.iterdir())
+
+
+def safe_path(path):
+    if not path.is_absolute() or not re.fullmatch(r"/[a-zA-Z0-9_./-]+", str(path)):
+        raise ValueError(f"unsupported guest runner path: {path}")
+
+
+def input_tree(root, expected):
+    private_path(root, directory=True)
+    files = {}
+    for directory, dirs, names in os.walk(root, followlinks=False, onerror=_raise):
+        for name in dirs:
+            path = Path(directory, name)
+            private_path(path, directory=True)
+            prefix = path.relative_to(root)
+            if not any(prefix in member.parents for member in expected):
+                raise ValueError(f"unexpected guest input directory: {prefix}")
+        for name in names:
+            path = Path(directory, name)
+            member = path.relative_to(root)
+            safe_path(path)
+            if member not in expected:
+                raise ValueError(f"unexpected guest input: {member}")
+            info = private_path(path)
+            if stat.S_IMODE(info.st_mode) not in (0o400, 0o500):
+                raise ValueError(f"guest input must be owner read-only: {member}")
+            files[member] = _file_state(info)
+    if files.keys() != expected:
+        raise ValueError("guest inputs differ from the reviewed file list")
+    return files
+
+
+def _raise(error):
+    raise error
+
+
+def host_inventory(token):
+    """Read Linux process and mount state without consulting the fixture."""
+    marker = re.compile(rb"(?<![a-zA-Z0-9])" + token.encode("ascii") + rb"(?![a-zA-Z0-9])")
+    processes = []
+    for path in sorted(Path("/proc").iterdir()):
+        if not path.name.isdecimal():
+            continue
+        try:
+            if path.stat().st_uid != os.getuid():
+                continue
+            before = (path / "stat").read_bytes().rsplit(b") ", 1)[1].split()
+            argv = (path / "cmdline").read_bytes()
+            after = (path / "stat").read_bytes().rsplit(b") ", 1)[1].split()
+        except (FileNotFoundError, ProcessLookupError):
+            continue
+        if before[19] == after[19] and marker.search(argv):
+            processes.append({"pid": int(path.name), "start_ticks": int(after[19]),
+                              "argv": os.fsdecode(argv.rstrip(b"\0")).split("\0")})
+    mounts = [
+        os.fsdecode(line) for line in Path("/proc/self/mountinfo").read_bytes().splitlines()
+        if marker.search(line)
+    ]
+    return {"owned_processes": processes, "owned_mounts": mounts}
+
+
+@contextmanager
+def defer_signals():
+    previous = signal.pthread_sigmask(signal.SIG_BLOCK, SIGNALS)
+    try:
+        yield previous
+    finally:
+        signal.pthread_sigmask(signal.SIG_SETMASK, previous)
+
+
+def exited(process):
+    return os.waitid(os.P_PID, process.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT) is not None
+
+
+def send_group(process, signum):
+    try:
+        os.killpg(process.pid, signum)
+    except ProcessLookupError:
+        pass
+
+
+class GuestRunner:
+    """One attempt. The launcher owns admission, stage proofs, and retry fencing."""
+
+    def __init__(self, *, identity, evidence, inputs, input_files, base, base_sha256, fixture, not_after, osd=False):
+        if (platform.system() != "Linux" or platform.machine() != "x86_64"
+                or os.getuid() == 0 or os.getuid() != os.geteuid()
+                or threading.current_thread() is not threading.main_thread() or threading.active_count() != 1):
+            raise ValueError("guest runner requires single-threaded unprivileged Linux amd64 desktop")
+        match = re.fullmatch(r"br-([0-9a-f]{16})", identity.name)
+        if not match or identity.lima_home != LIMA_ROOT / f"brup.{match[1]}":
+            raise ValueError("invalid generated guest identity")
+        if not_after.utcoffset() is None or type(osd) is not bool:
+            raise ValueError("guest runner requires an absolute expiry and explicit disk policy")
+        self.identity = identity
+        self.token = match[1]
+        self.home = identity.lima_home
+        self.control = self.home / ".runner"
+        self.program = self.control / "fixture"
+        self.config = self.control / "guest.json"
+        self.disk = f"osd-{self.token}" if osd else None
+        self.evidence = evidence
+        self.inputs = inputs
+        self.input_files = frozenset(Path(path) for path in input_files)
+        self.base = base
+        self.base_sha256 = base_sha256
+        self.fixture = fixture
+        self.not_after = not_after
+        self.home_info = None
+        self.program_info = None
+        self.start_attempted = False
+        self.disk_attempted = False
+        self.ready = False
+        self.reap_unconfirmed = False
+        self.cleanup_attempted = False
+
+        # Verify the reviewed contract before creating private state or running any command.
+        self.executable = fixture_bytes(fixture)
+        for path in (self.home, evidence, inputs, base, fixture.contract, fixture.executable):
+            safe_path(path)
+        if not self.input_files or any(
+            path == inputs or path.is_relative_to(inputs) or inputs.is_relative_to(path)
+            for path in (self.home, evidence, base, fixture.contract, fixture.executable)
+        ):
+            raise ValueError("the guest input mount must contain only separate approved assets")
+        self.evidence_info = private_path(evidence, directory=True)
+        self.input_info = input_tree(inputs, self.input_files)
+        private_path(base.parent, directory=True)
+        if stat.S_IMODE(private_path(base).st_mode) != 0o400:
+            raise ValueError("base image must be an owner read-only local file")
+        self.base_info = _file_state(base.lstat())
+        checked_file(base, base_sha256, MAX_ARCHIVE_SIZE)
+        self.check_inputs()
+
+    def check_inputs(self):
+        if (_file_state(self.base.lstat()) != self.base_info
+                or input_tree(self.inputs, self.input_files) != self.input_info):
+            raise ValueError("the checked guest inputs changed")
+
+    def check_paths(self):
+        if not os.path.samestat(self.evidence_info, private_path(self.evidence, directory=True)):
+            raise ValueError("guest evidence directory changed")
+        if self.home_info is not None and not os.path.samestat(
+            self.home_info, private_path(self.home, directory=True)
+        ):
+            raise ValueError("private Lima home changed")
+
+    def record(self, name, value):
+        self.check_paths()
+        return write_record(self.evidence / name, value)
+
+    def command(self, argv, seconds, label, *, cleanup=False, separate_stderr=False):
+        self.check_paths()
+        if self.home_info is None or self.program_info != _file_state(private_path(self.program)):
+            raise ValueError("private fixture executable is missing or changed")
+        deadline = time.monotonic() + seconds
+        if not cleanup:
+            expiry = (self.not_after - datetime.now(timezone.utc)).total_seconds()
+            if expiry <= 0:
+                raise ValueError("guest approval expired")
+            deadline = min(deadline, time.monotonic() + expiry)
+        process = None
+        terminated = False
+        output = self.evidence / f"{label}.log"
+        stderr = self.evidence / f"{label}.stderr" if separate_stderr else None
+        env = {
+            "PATH": COMMAND_PATH, "LC_ALL": "C", "LIMA_HOME": str(self.home),
+            "HOME": str(self.control), "TMPDIR": str(self.control),
+            "XDG_RUNTIME_DIR": str(self.control),
+            **{f"XDG_{name}_HOME": str(self.control) for name in ("CONFIG", "CACHE", "DATA", "STATE")},
+        }
+        try:
+            with defer_signals() as mask:
+                fd = os.open(output, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+                with os.fdopen(fd, "wb") as stdout:
+                    err = (os.open(stderr, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+                           if stderr else subprocess.STDOUT)
+                    try:
+                        process = subprocess.Popen(
+                            (str(self.program), *argv), cwd=self.control, env=env, umask=0o077,
+                            stdin=subprocess.DEVNULL, stdout=stdout, stderr=err, close_fds=True,
+                            start_new_session=True, preexec_fn=lambda: signal.pthread_sigmask(signal.SIG_SETMASK, mask),
+                        )
+                    finally:
+                        if stderr:
+                            os.close(err)
+            while not exited(process):
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise subprocess.TimeoutExpired(argv, seconds)
+                time.sleep(min(remaining, 0.05))
+            if time.monotonic() >= deadline:
+                raise subprocess.TimeoutExpired(argv, seconds)
+            terminated = True
+        finally:
+            if process is not None:
+                with defer_signals():
+                    # Keep the leader waitable until after killpg, so its PID cannot be reused.
+                    try:
+                        if not terminated:
+                            send_group(process, signal.SIGTERM)
+                            grace = time.monotonic() + STOP_GRACE
+                            while not exited(process) and time.monotonic() < grace:
+                                time.sleep(0.05)
+                    finally:
+                        send_group(process, signal.SIGKILL)
+                        try:
+                            process.wait(timeout=REAP_SECONDS)
+                        except subprocess.TimeoutExpired:
+                            self.reap_unconfirmed = True
+                            raise
+                    self.record(f"{label}-exit.json", {"exit": process.returncode, "interrupted": not terminated})
+        return process.returncode
+
+    def inventory(self, operation, label, *, cleanup=False):
+        status = self.command((operation,), CLEANUP_SECONDS, label, cleanup=cleanup, separate_stderr=True)
+        if status != 0:
+            raise subprocess.CalledProcessError(status, operation)
+        entries = json.loads(private_bytes(self.evidence / f"{label}.log", RECORD_LIMIT))
+        expected = self.identity.name if operation == "list" else self.disk
+        if entries != [] and (expected is None or entries != [expected]):
+            raise ValueError(f"unexpected {operation} inventory in the private Lima home")
+        return entries
+
+    def setup(self):
+        with defer_signals():
+            self.home.mkdir(mode=0o700)
+            self.home_info = self.home.lstat()
+        self.control.mkdir(mode=0o700)
+        fd = os.open(self.program, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o500)
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(self.executable)
+        self.program_info = _file_state(private_path(self.program))
+        config = {
+            "schema": FIXTURE_SCOPE,
+            "guest": self.identity.name,
+            "vmType": "qemu", "arch": "x86_64",
+            "images": [{"location": str(self.base), "arch": "x86_64", "digest": f"sha256:{self.base_sha256}"}],
+            "cpus": 24, "memory": "32GiB", "disk": "175GiB" if self.disk else "160GiB",
+            "mounts": [{"location": str(self.inputs), "mountPoint": str(self.inputs), "writable": False}],
+            "containerd": {"system": False, "user": False},
+            "additionalDisks": [{"name": self.disk, "format": False}] if self.disk else [],
+            "isolation": "isolated-control-only",
+            "fixture_contract_sha256": self.fixture.contract_sha256,
+        }
+        self.record("guest-config.json", config)
+        self.config_sha256 = write_record(self.config, config)
+        self.config.chmod(0o400)
+
+    def start(self):
+        if self.home_info is not None or self.cleanup_attempted:
+            raise ValueError("guest runner is single-use")
+        if datetime.now(timezone.utc) >= self.not_after:
+            raise ValueError("guest approval expired")
+        self.check_paths()
+        self.check_inputs()
+        initial = host_inventory(self.token)
+        self.record("host-before.json", initial)
+        if any(initial.values()):
+            raise ValueError("generated guest identity already has host resources")
+        self.setup()
+        if self.disk is not None:
+            self.disk_attempted = True
+            status = self.command(("disk-create", self.disk, "60GiB"), 300, "disk-create")
+            if status != 0:
+                raise subprocess.CalledProcessError(status, "disk-create")
+        self.check_inputs()
+        checked_file(self.config, self.config_sha256, RECORD_LIMIT)
+        self.start_attempted = True
+        status = self.command(("start", str(self.config)), START_SECONDS, "guest-start")
+        if status != 0:
+            raise subprocess.CalledProcessError(status, "start")
+        self.check_inputs()
+        if (self.inventory("list", "guests-started") != [self.identity.name]
+                or self.inventory("disk-list", "disks-started") != ([self.disk] if self.disk else [])
+                or not (self.home / self.identity.name).is_dir()
+                or (self.disk and not (self.home / "_disks" / self.disk).is_dir())):
+            raise ValueError("fixture did not start the exact single guest and disk")
+        self.ready = True
+
+    def shell(self, script, args, *, seconds, label):
+        if not re.fullmatch(r"[a-z][a-z0-9-]{0,47}", label):
+            raise ValueError("invalid guest script evidence label")
+        return self._shell(script, args, seconds=seconds, label=f"work-{label}")
+
+    def _shell(self, script, args, *, seconds, label):
+        if not self.ready or self.cleanup_attempted:
+            raise ValueError("disposable guest is not ready")
+        script = Path(script)
+        if (script not in self.input_files or not isinstance(args, (list, tuple))
+                or not all(isinstance(arg, str) and "\0" not in arg for arg in args)
+                or type(seconds) not in (int, float) or not 0 < seconds <= FORWARD_SECONDS):
+            raise ValueError("invalid guest script invocation")
+        self.check_inputs()
+        argv = ("shell", self.identity.name, "--", "sudo", "/usr/bin/env", "-i", f"PATH={PATH}",
+                "/bin/bash", str(self.inputs / script), *args)
+        status = self.command(argv, seconds, label)
+        if status != 0:
+            raise subprocess.CalledProcessError(status, "guest shell")
+        self.check_inputs()
+        return self.evidence / f"{label}.log"
+
+    def forward(self):
+        if self.disk is not None:
+            raise ValueError("exact forward smoke must not attach an OSD")
+        return self._shell("e2e-upgrade-exact-guest.sh", (str(self.inputs), str(int(time.time()))),
+                           seconds=FORWARD_SECONDS, label="upgrade")
+
+    def cleanup(self):
+        """Attempt deletion and attest absence. A failed cleanup is never reusable."""
+        if self.cleanup_attempted:
+            raise ValueError("guest cleanup already attempted")
+        self.cleanup_attempted = True
+        self.check_paths()
+        if self.home_info is None:
+            if not absent(self.home):
+                raise ValueError("will not delete a Lima home the runner did not create")
+            return None
+        failures = []
+
+        def attempt(action, *args, **kwargs):
+            try:
+                return action(*args, **kwargs)
+            except (OSError, ValueError, subprocess.SubprocessError) as error:
+                failures.append(str(error))
+                return None
+
+        delete = disk_delete = None
+        guest_path = self.home / self.identity.name
+        disks_path = self.home / "_disks"
+        before = attempt(host_inventory, self.token)
+        guest_before = attempt(private_entries, guest_path)
+        disks_before = attempt(private_entries, disks_path)
+        if before is not None:
+            attempt(self.record, "host-before-delete.json", {
+                **before, "guest_path_present": not absent(guest_path), "disk_entries": disks_before,
+            })
+        if self.start_attempted and guest_before is not None:
+            delete = attempt(self.command, ("delete", self.identity.name), CLEANUP_SECONDS, "guest-delete",
+                             cleanup=True)
+        if self.start_attempted or self.disk_attempted:
+            guests = attempt(self.inventory, "list", "guests-deleted", cleanup=True)
+            if self.disk_attempted and guests == [] and absent(guest_path):
+                if (attempt(private_entries, disks_path) is not None
+                        and attempt(private_entries, disks_path / self.disk) is not None):
+                    disk_delete = attempt(self.command, ("disk-delete", self.disk), CLEANUP_SECONDS, "disk-delete",
+                                          cleanup=True)
+            disks = attempt(self.inventory, "disk-list", "disks-deleted", cleanup=True)
+        else:
+            guests = disks = []
+        guest_absent = guests == [] and absent(guest_path)
+        disks_absent = disks == [] and attempt(private_entries, disks_path) == []
+        residue = sorted(set(entry.name for entry in self.home.iterdir()) - {".runner", "_config", "_disks"})
+        observation = attempt(host_inventory, self.token)
+        self.record("host-after-delete.json", {
+            "delete_exit": delete, "disk_delete_exit": disk_delete,
+            "guest_absent": guest_absent, "disks_absent": disks_absent, "host": observation,
+            "errors": failures, "reap_unconfirmed": self.reap_unconfirmed, "unexpected_home_entries": residue,
+        })
+        if (failures or residue or not guest_absent or not disks_absent or observation is None or any(observation.values())
+                or self.reap_unconfirmed or (self.start_attempted and delete != 0)
+                or (self.disk_attempted and disk_delete != 0)):
+            raise ValueError("disposable guest cleanup unconfirmed; retained private Lima home")
+        if not shutil.rmtree.avoids_symlink_attacks:
+            raise ValueError("safe private Lima home removal is unavailable")
+        self.check_paths()
+        shutil.rmtree(self.home)
+        self.home_info = None
+        final = host_inventory(self.token)
+        if not absent(self.home) or any(final.values()):
+            raise ValueError("disposable guest resources remain after private home removal")
+        self.record("host-after-removal.json", final)
+        result = {
+            "guest": self.identity.name, "lima_home": str(self.home), "guest_absent": True,
+            "owned_disks": [], "owned_mounts": [], "owned_processes": [], "lima_home_absent": True,
+        }
+        if self.start_attempted:
+            self.record("guest-cleanup.json", {"schema": "bedrock-guest-cleanup/v1", **result,
+                                               "delete_exit": delete, "disk_delete_exit": disk_delete, "list_exit": 0})
+            return result
+        return None
+
+    def forward_teardown(self, *, nonce, binding_sha256):
+        if self.disk is not None or not self.start_attempted:
+            raise ValueError("forward teardown requires an exact forward start attempt")
+        result = self.cleanup()
+        record = {
+            **result, "schema": "bedrock-forward-native-teardown/v1", "nonce": nonce,
+            "binding_sha256": binding_sha256, "delete_exit": 0, "list_exit": 0,
+        }
+        raw = (json.dumps(record, sort_keys=True, separators=(",", ":")) + "\n").encode()
+        proof = native_teardown_proof(raw, nonce=nonce, binding_sha256=binding_sha256,
+                                      guest=self.identity.name, lima_home=self.home)
+        self.record(FORWARD_NATIVE_TEARDOWN, record)
+        return proof
