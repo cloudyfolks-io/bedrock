@@ -14,6 +14,7 @@ from pathlib import Path
 from types import MappingProxyType
 from uuid import uuid4
 
+from release_smoke_forward import FORWARD_NATIVE_TEARDOWN, native_teardown_proof
 from release_smoke_inputs import check_smoke_inputs
 from release_smoke_receipt import SHA256, STAGES, _check_binding, _matches, _require_fields, _unique, parse_receipt
 from release_stage_assets import private_scratch
@@ -54,6 +55,12 @@ class SlotDirectoryPin:
 
 
 @dataclass(frozen=True)
+class ForwardGuest:
+    name: str
+    lima_home: Path
+
+
+@dataclass(frozen=True)
 class StageRun:
     nonce: str
     binding_sha256: str
@@ -63,6 +70,7 @@ class StageRun:
     checks: tuple[str, ...]
     lock_fds: tuple[tuple[LockPin, int], ...]
     not_after: datetime
+    forward_guest: ForwardGuest | None
 
 
 def write_record_at(directory, name, value, *, before_link=None):
@@ -127,6 +135,13 @@ def checked_evidence(run, name, checks, directory):
             (run.nonce, run.binding_sha256, run.stage, "pass")
             or not all(_matches(SHA256, digest) for digest in record["checks"].values())):
         raise ValueError("smoke evidence does not match this run or misses a passing check")
+    forward_teardown = None
+    if name == "teardown" and run.stage == "forward":
+        forward_teardown = native_teardown_proof(
+            evidence_bytes(FORWARD_NATIVE_TEARDOWN, directory),
+            nonce=run.nonce, binding_sha256=run.binding_sha256,
+            guest=run.forward_guest.name, lima_home=run.forward_guest.lima_home,
+        )
     for check, digest in record["checks"].items():
         leaf_raw = evidence_bytes(f"{name}-{check}.json", directory)
         if hashlib.sha256(leaf_raw).hexdigest() != digest:
@@ -137,6 +152,8 @@ def checked_evidence(run, name, checks, directory):
                 (run.nonce, run.binding_sha256, run.stage, check, "pass")
                 or not isinstance(leaf["observed"], dict) or not leaf["observed"]):
             raise ValueError(f"smoke check is stale or did not pass: {check}")
+        if forward_teardown is not None and leaf["observed"] != forward_teardown[check]:
+            raise ValueError(f"forward teardown differs from native evidence: {check}")
     return hashlib.sha256(raw).hexdigest()
 
 
@@ -244,7 +261,8 @@ def run_stage(run, adapter, teardown, stage_hashes, teardown_hashes):
             signal.signal(item, handler)
 
 
-def run_grouped_smoke(*, batch, binding, not_after, locks, slot_directory, authorize, check_idle, stages, teardown):
+def run_grouped_smoke(*, batch, binding, not_after, locks, slot_directory, forward_guest,
+                      authorize, check_idle, stages, teardown):
     """Run trusted adapters in order; this module never accepts a caller-supplied command.
 
     The launcher must verify and retain the immutable inputs, authorize this
@@ -267,6 +285,8 @@ def run_grouped_smoke(*, batch, binding, not_after, locks, slot_directory, autho
     locks = tuple(locks)
     if batch.resolve(strict=True) != batch or not_after.utcoffset() is None:
         raise ValueError("a canonical private batch and an absolute expiry are required")
+    if not forward_guest.name or not forward_guest.lima_home.is_absolute():
+        raise ValueError("an independently approved forward guest identity is required")
     private_scratch(batch)
     forward_locks = [pin for pin in locks if pin.path.name == ".bedrock-exact-upgrade.lock"]
     if len(forward_locks) != 1:
@@ -324,7 +344,10 @@ def run_grouped_smoke(*, batch, binding, not_after, locks, slot_directory, autho
                 directory = run_root / stage
                 directory.mkdir(mode=0o700)
                 info = directory.lstat()
-                run = StageRun(nonce, digest, stage, directory, (info.st_dev, info.st_ino), CHECKS[stage], held, not_after)
+                run = StageRun(
+                    nonce, digest, stage, directory, (info.st_dev, info.st_ino), CHECKS[stage], held, not_after,
+                    forward_guest if stage == "forward" else None,
+                )
                 runs.append(run)
                 run_stage(run, stages[stage], teardown, stage_hashes, teardown_hashes)
             check_held_slot(held)
@@ -374,7 +397,7 @@ def run_grouped_smoke(*, batch, binding, not_after, locks, slot_directory, autho
         os.close(slot)
 
 
-def run_prepared_grouped_smoke(*, prepared, handoff_root, batch, not_after, locks, slot_directory,
+def run_prepared_grouped_smoke(*, prepared, handoff_root, batch, not_after, locks, slot_directory, forward_guest,
                                authorize, check_idle, stages, teardown):
     """Bind every approved stage to the same verified read-only artifact handoff.
 
@@ -397,7 +420,8 @@ def run_prepared_grouped_smoke(*, prepared, handoff_root, batch, not_after, lock
 
     return run_grouped_smoke(
         batch=batch, binding=dict(inputs["binding"]), not_after=min(not_after, inputs["expires_at"]),
-        locks=locks, slot_directory=slot_directory, authorize=authorize, check_idle=check_idle,
+        locks=locks, slot_directory=slot_directory, forward_guest=forward_guest,
+        authorize=authorize, check_idle=check_idle,
         stages=dict.fromkeys(STAGES[:-1], stage), teardown=teardown,
     )
 

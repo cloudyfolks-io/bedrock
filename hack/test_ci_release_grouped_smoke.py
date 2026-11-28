@@ -28,6 +28,7 @@ class GroupedSmokeTest(unittest.TestCase):
         self.batch = self.root / "batch"
         self.batch.mkdir(mode=0o700)
         self.set_slot("slot")
+        self.forward_guest = grouped.ForwardGuest("forward-fixture", self.root / "private-lima-home")
         self.calls = []
         self.stages = dict.fromkeys(STAGES[:-1], self.stage)
 
@@ -55,10 +56,11 @@ class GroupedSmokeTest(unittest.TestCase):
                 else:
                     fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
 
-    def proof(self, run, name, checks, leaf_override=None, **override):
+    def proof(self, run, name, checks, leaf_override=None, observations=None, **override):
+        observations = observations or {check: {"fixture": check} for check in checks}
         hashes = {check: grouped.write_record(run.directory / f"{name}-{check}.json", {
             "nonce": run.nonce, "binding_sha256": run.binding_sha256, "stage": run.stage,
-            "check": check, "result": "pass", "observed": {"fixture": check}, **(leaf_override or {}),
+            "check": check, "result": "pass", "observed": observations[check], **(leaf_override or {}),
         })
                   for check in checks}
         grouped.write_record(run.directory / f"{name}.json", {
@@ -76,10 +78,26 @@ class GroupedSmokeTest(unittest.TestCase):
     def teardown(self, run):
         self.assert_locks(True)
         self.calls.append(f"{run.stage}/teardown")
-        self.proof(run, "teardown", grouped.CHECKS["teardown"])
+        observations = None
+        if run.stage == "forward":
+            guest = run.forward_guest
+            mount = str(guest.lima_home)
+            path = run.directory / grouped.FORWARD_NATIVE_TEARDOWN
+            grouped.write_record(path, {
+                "schema": "bedrock-forward-native-teardown/v1", "nonce": run.nonce,
+                "binding_sha256": run.binding_sha256, "guest": guest.name, "lima_home": mount,
+                "delete_exit": 0, "list_exit": 0, "guest_absent": True, "lima_home_absent": True,
+                "owned_disks": [], "owned_mounts": [], "owned_processes": [],
+            })
+            observations = grouped.native_teardown_proof(
+                path.read_bytes(), nonce=run.nonce, binding_sha256=run.binding_sha256,
+                guest=guest.name, lima_home=mount,
+            )
+        self.proof(run, "teardown", grouped.CHECKS["teardown"], observations=observations)
 
     def launch(self, **override):
         args = dict(batch=self.batch, binding=BINDING, locks=self.locks, slot_directory=self.slot_pin,
+                    forward_guest=self.forward_guest,
                     not_after=datetime.now(timezone.utc) + timedelta(minutes=1),
                     authorize=lambda _batch, _binding: True, check_idle=lambda: True,
                     stages=self.stages, teardown=self.teardown)
@@ -117,7 +135,8 @@ class GroupedSmokeTest(unittest.TestCase):
             self.stage(run)
 
         kwargs = dict(prepared=prepared, handoff_root=handoff, batch=self.batch, not_after=expiry,
-                      locks=self.locks, slot_directory=self.slot_pin, authorize=lambda *_: True, check_idle=lambda: True,
+                      locks=self.locks, slot_directory=self.slot_pin, forward_guest=self.forward_guest,
+                      authorize=lambda *_: True, check_idle=lambda: True,
                       stages=dict.fromkeys(STAGES[:-1], stage), teardown=self.teardown)
         with patch.object(grouped, "check_smoke_inputs", side_effect=ValueError("artifact changed")):
             with self.assertRaisesRegex(ValueError, "artifact changed"):
@@ -184,6 +203,26 @@ class GroupedSmokeTest(unittest.TestCase):
             self.launch(teardown=lambda _run: None)
         self.assertEqual(self.calls, ["forward"])
         self.assertFalse((self.batch / "smoke-receipt.json").exists())
+
+    def test_forward_teardown_requires_native_binding_at_first_and_final_reads(self):
+        for problem in ("missing", "changed"):
+            with self.subTest(problem=problem):
+                self.batch = self.root / f"forward-{problem}"
+                self.batch.mkdir(mode=0o700)
+                self.set_slot(f"forward-{problem}-slot")
+
+                def teardown(run):
+                    if problem == "missing":
+                        self.proof(run, "teardown", grouped.CHECKS["teardown"])
+                        return
+                    self.teardown(run)
+                    if run.stage == "databases":
+                        path = self.batch / "run/forward" / grouped.FORWARD_NATIVE_TEARDOWN
+                        path.unlink()
+
+                with self.assertRaises(FileNotFoundError):
+                    self.launch(teardown=teardown)
+                self.assertFalse((self.batch / "smoke-receipt.json").exists())
 
     def test_leaked_child_descriptor_blocks_passing_receipt(self):
         def stage(run):
