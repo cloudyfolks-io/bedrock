@@ -62,7 +62,7 @@ class PlanTest(unittest.TestCase):
         self.assertIn("schedule:", workflow)
         self.assertIn("workflow_dispatch:", workflow)
         self.assertIn(
-            "needs: [plan, fast-checks, envtest, e2e-kind, e2e-authn, e2e-tenant, upgrade-build, e2e-upgrade]",
+            "needs: [source-tree, plan, fast-checks, envtest, e2e-kind, e2e-authn, e2e-tenant, upgrade-build, e2e-upgrade]",
             workflow,
         )
         release = (Path(__file__).resolve().parents[1] / ".github/workflows/release.yml").read_text()
@@ -82,6 +82,8 @@ class PlanTest(unittest.TestCase):
         for tier in ([], ["kind"], sorted(ALL)):
             with self.subTest(tier=tier):
                 jobs = {name: {"result": "success"} for name in ("plan", "fast-checks", "envtest")}
+                event = "workflow_dispatch" if tier == sorted(ALL) else "pull_request"
+                jobs["source-tree"] = {"result": "success" if event == "pull_request" else "skipped"}
                 jobs["plan"]["outputs"] = {"jobs": json.dumps(tier)}
                 jobs.update({
                     name: {"result": "success" if key in tier else "skipped"}
@@ -93,8 +95,8 @@ class PlanTest(unittest.TestCase):
 
                 def run(payload):
                     return subprocess.run(
-                        ["bash", "-e", "-c", script], env={**os.environ, "JOB_RESULTS": json.dumps(payload)},
-                        capture_output=True, text=True,
+                        ["bash", "-e", "-c", script], capture_output=True, text=True,
+                        env={**os.environ, "GITHUB_EVENT_NAME": event, "JOB_RESULTS": json.dumps(payload)},
                     )
 
                 result = run(jobs)

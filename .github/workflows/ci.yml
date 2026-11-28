@@ -103,10 +103,11 @@ jobs:
       - run: git diff --exit-code && test -z "$(git status --porcelain)"
       - run: make lint
       - run: |
+          sudo apt-get install -y --no-install-recommends python3-cryptography
           verifier="$RUNNER_TEMP/offline-fabric-verifier"
           go build -trimpath -o "$verifier" ./hack/testdata/release-fabric-verifier
           chmod 755 "$verifier"
-          PROMOTION_TEST_FABRIC_VERIFIER="$verifier" python3 -m unittest discover -s hack -p 'test_ci_*.py'
+          PROMOTION_TEST_FABRIC_VERIFIER="$verifier" /usr/bin/python3 -m unittest discover -s hack -p 'test_ci_*.py'
       - run: make test-unit
       - run: make release VERSION=ci
       - run: hack/check-release.sh

@@ -35,6 +35,8 @@ IMAGE_NAME = "io.containerd.image.name"
 FABRIC_VERIFIER = Path("/opt/bedrock-release-tools/bedrock")
 MANIFESTS_LIMIT = 64 * CHUNK_SIZE
 VERIFIER_LIMIT = 256 * CHUNK_SIZE
+BUNDLE_TAR_LIMIT = 16 * 1024**3
+TAR_MEMBER_LIMIT = 16384
 
 
 def json_mapping(raw):
@@ -57,9 +59,39 @@ def image_file(ref):
     return re.sub(r"[^A-Za-z0-9._-]", "_", ref)[:200] + ".tar"
 
 
-def tar_entries(archive):
+class BundleTarMember(tarfile.TarInfo):
+    def _proc_member(self, archive):
+        if self.type in (tarfile.XHDTYPE, tarfile.XGLTYPE, tarfile.GNUTYPE_LONGNAME):
+            if not 0 < self.size <= METADATA_LIMIT or getattr(archive, "_reading_metadata", False):
+                raise ValueError("invalid tar metadata header size or nesting")
+            archive._reading_metadata = True
+            try:
+                return super()._proc_member(archive)
+            finally:
+                archive._reading_metadata = False
+        if self.type not in (tarfile.REGTYPE, tarfile.AREGTYPE, tarfile.DIRTYPE):
+            raise ValueError("invalid archive entry type")
+        return super()._proc_member(archive)
+
+
+class BoundedBundleReader:
+    def __init__(self, stream):
+        self.stream = stream
+        self.remaining = BUNDLE_TAR_LIMIT
+
+    def read(self, size):
+        data = self.stream.read(min(size, self.remaining + 1))
+        self.remaining -= len(data)
+        if self.remaining < 0:
+            raise ValueError("decoded bundle exceeds the archive byte limit")
+        return data
+
+
+def tar_entries(archive, *, limit=TAR_MEMBER_LIMIT):
     seen = set()
     for member in archive:
+        if len(seen) >= limit:
+            raise ValueError("tar archive has too many entries")
         name = PurePosixPath(member.name)
         if str(name) != member.name or name.is_absolute() or ".." in name.parts or member.name in seen:
             raise ValueError("duplicate or invalid archive entry path")
@@ -100,7 +132,7 @@ def read_oci_layout(stream, label, *, allow_docker_manifest=False):
     sizes = {}
     json_blobs = {}
     cached = 0
-    with tarfile.open(fileobj=stream, mode="r|", bufsize=CHUNK_SIZE) as archive:
+    with tarfile.open(fileobj=stream, mode="r|", tarinfo=BundleTarMember, bufsize=CHUNK_SIZE) as archive:
         for member in tar_entries(archive):
             if member.isdir() and member.name in ("blobs", "blobs/sha256"):
                 continue
@@ -309,7 +341,7 @@ def scan_bundle(stream, images, release_dir, airgap_digest):
     binary_paths = {"bedrock/bedrock", "k0s/k0s"}
     metadata, binaries, files = {}, {}, set()
     manifest_bytes = 0
-    with tarfile.open(fileobj=stream, mode="r|", bufsize=CHUNK_SIZE) as archive:
+    with tarfile.open(fileobj=stream, mode="r|", tarinfo=BundleTarMember, bufsize=CHUNK_SIZE) as archive:
         for member in tar_entries(archive):
             if member.name in small:
                 metadata[member.name] = small_member(archive, member)
@@ -353,9 +385,15 @@ def verify_bundle(directory, binding, fabric, approved):
         tempfile.TemporaryDirectory(prefix="release-manifests.", dir=directory.parent) as release_dir,
         subprocess.Popen(("cat", *parts), stdout=subprocess.PIPE) as joined,
     ):
-        with subprocess.Popen(("zstd", "-dc"), stdin=joined.stdout, stdout=subprocess.PIPE) as decoded:
+        with subprocess.Popen(("zstd", "-dc", "-M128MB"), stdin=joined.stdout, stdout=subprocess.PIPE) as decoded:
             joined.stdout.close()
-            metadata, binaries, files = scan_bundle(decoded.stdout, images, Path(release_dir), approved["k0s_airgap_digest"])
+            try:
+                metadata, binaries, files = scan_bundle(
+                    BoundedBundleReader(decoded.stdout), images, Path(release_dir), approved["k0s_airgap_digest"],
+                )
+            except BaseException:
+                decoded.kill()
+                raise
         if decoded.returncode != 0 or joined.wait() != 0:
             raise ValueError("could not decode the staged bundle")
         verify_bundle_metadata(directory, metadata, binaries, files, version, index, bedrock, fabric, approved)

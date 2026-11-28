@@ -15,14 +15,15 @@ import zipfile
 from datetime import datetime
 from pathlib import Path
 
-from release_bundle_contents import verify_bundle, yaml_mapping
+from release_bundle_contents import yaml_mapping
+from release_offline_staging import MAX_ZIP_SIZE, TRUSTED_ROOT, verify_offline_staging
 from release_smoke_receipt import (
     FABRIC_REF, FINGERPRINT, INDEX, RELEASE_WORKFLOW, REPOSITORY, STRING_FIELDS, TAG,
     _bounded_output, _check_tag, _github_time, _load_json, _match_github, _require_fields,
     _unique, parse_receipt, validate_receipt, verify_detached_signature, verify_smoke_tag,
     verify_stage_provenance,
 )
-from release_stage_assets import CHUNK_SIZE, DISK_RESERVE, verify_assets
+from release_stage_assets import CHUNK_SIZE, DISK_RESERVE
 
 TRUST = "release/trust"
 KEYRING = f"{TRUST}/promotion.gpg"
@@ -38,6 +39,7 @@ CI_RECEIPT_LINE = re.compile(
 REVIEWED_GATE = (
     RELEASE_WORKFLOW, CI_WORKFLOW, "hack/release_promotion.py", "hack/release_smoke_receipt.py",
     "hack/release_stage_assets.py", "hack/release_bundle_contents.py", "hack/release_verify_uploaded_assets.sh",
+    "hack/release_offline_staging.py", "hack/release_stage_oci.py",
     KEYRING, FINGERPRINTS, SOURCE_KEYRING, SOURCE_FINGERPRINTS,
 )
 GH = ("gh", "api", "--hostname", "github.com", "--method", "GET")
@@ -275,7 +277,7 @@ def admission(env, scratch):
 
 
 def download_artifact(endpoint, path, size):
-    if type(size) is not int or size <= 0:
+    if type(size) is not int or not 0 < size <= MAX_ZIP_SIZE:
         raise ValueError("staged artifact size is missing or invalid")
     if shutil.disk_usage(path.parent).free < size + DISK_RESERVE:
         raise ValueError("insufficient disk space to download the staged ZIP")
@@ -330,18 +332,17 @@ def verify_promotion(env, scratch):
     artifact, metadata, provenance = staged_attempt(claimed, main)
     archive = scratch / "actions.zip"
     download_artifact(f"{artifact}/zip", archive, metadata["size_in_bytes"])
-    assets = verify_assets(
-        archive, out_parent=scratch, version=version, source_sha=provenance["source_sha"],
-        artifact_digest=provenance["artifact_digest"], bedrock_index=claimed["bedrock_index"],
-    )
-    archive.unlink()
-    directory = Path(assets["asset_directory"])
-    verify_bundle(directory, claimed, fabric, approved)
-    validate_receipt(
-        receipt, expected={"tag": version, "fabric_ref": fabric, **provenance, **assets["binding"]},
-        verified_receipt_sha256=digest, verified_signer=signer, allowed_signers=fingerprints,
-    )
-    return tag_oid, directory, claimed["bedrock_index"]
+    try:
+        assets = verify_offline_staging(
+            archive, out_parent=scratch, binding=claimed, approved=approved, trusted_root=TRUSTED_ROOT,
+        )
+        validate_receipt(
+            receipt, expected={"tag": version, "fabric_ref": fabric, **provenance, **assets["binding"]},
+            verified_receipt_sha256=digest, verified_signer=signer, allowed_signers=fingerprints,
+        )
+        return tag_oid, assets["asset_directory"], assets["binding"]["bedrock_index"]
+    finally:
+        archive.unlink()
 
 
 def recheck_tag(env, scratch, expected_oid):

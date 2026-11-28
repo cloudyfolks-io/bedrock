@@ -12,9 +12,15 @@ import tarfile
 import tempfile
 import unittest
 import zipfile
+from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import Mock, patch
 
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec
+
+import release_offline_staging as staging
 import release_promotion as promotion
 from release_bundle_contents import IMAGE_NAME, IMAGE_REF, image_file, verify_airgap_graph
 from release_stage_assets import SIGNATURE, SUMS
@@ -27,12 +33,16 @@ def tar_bytes(files):
     with tarfile.open(fileobj=stream, mode="w") as archive:
         for name, data in files.items():
             member = tarfile.TarInfo(name)
+            if data is None:
+                member.type = tarfile.DIRTYPE
+                archive.addfile(member)
+                continue
             member.size = len(data)
             archive.addfile(member, io.BytesIO(data))
     return stream.getvalue()
 
 
-def image_layout(tagged, *, corrupt=None):
+def image_layout(tagged, *, corrupt=None, include_raw=False):
     manifest_type = "application/vnd.oci.image.manifest.v1+json"
     index_type = "application/vnd.oci.image.index.v1+json"
     files = {"oci-layout": b'{"imageLayoutVersion":"1.0.0"}'}
@@ -49,12 +59,31 @@ def image_layout(tagged, *, corrupt=None):
         "rootfs": {"type": "layers", "diff_ids": [f"sha256:{hashlib.sha256(layer_tar).hexdigest()}"]},
     }).encode())
     layer = blob("application/vnd.oci.image.layer.v1.tar+gzip", gzip.compress(layer_tar, mtime=0))
-    child = blob(manifest_type, json.dumps({"schemaVersion": 2, "config": config, "layers": [layer]}).encode())
+    child = blob(manifest_type, json.dumps({
+        "schemaVersion": 2, "mediaType": manifest_type, "config": config, "layers": [layer],
+    }).encode())
     child["platform"] = {"os": "linux", "architecture": "amd64"}
     arm64 = dict(child, platform={"os": "linux", "architecture": "arm64"})
+    if include_raw:
+        arm_config = blob("application/vnd.oci.image.config.v1+json", json.dumps({
+            "os": "linux", "architecture": "arm64",
+            "rootfs": {"type": "layers", "diff_ids": [f"sha256:{hashlib.sha256(layer_tar).hexdigest()}"]},
+        }).encode())
+        arm64 = blob(manifest_type, json.dumps({
+            "schemaVersion": 2, "mediaType": manifest_type, "config": arm_config, "layers": [layer],
+        }).encode()) | {"platform": {"os": "linux", "architecture": "arm64"}}
     root = blob(index_type, json.dumps({"schemaVersion": 2, "mediaType": index_type, "manifests": [child, arm64]}).encode())
     ref = f"{tagged}@{root['digest']}"
     names = (tagged, f"{tagged.split(':', 1)[0]}@{root['digest']}")
+    if include_raw:
+        raw = tar_bytes({
+            "blobs": None, "blobs/sha256": None, **files,
+            "index.json": json.dumps({"schemaVersion": 2, "mediaType": index_type, "manifests": [root]}).encode(),
+        })
+        build = json.dumps({"containerimage.digest": root["digest"], "containerimage.descriptor": root}).encode()
+        platforms = {f"linux/{item['platform']['architecture']}": item["digest"] for item in (child, arm64)}
+        for descriptor in (arm64, arm_config):
+            del files[f"blobs/sha256/{descriptor['digest'].removeprefix('sha256:')}"]
     files["index.json"] = json.dumps({
         "schemaVersion": 2,
         "manifests": [dict(root, annotations={IMAGE_REF: name, IMAGE_NAME: name}) for name in names],
@@ -66,7 +95,37 @@ def image_layout(tagged, *, corrupt=None):
     if corrupt in ("layer", "child", "index"):
         target = {"layer": layer, "child": child, "index": root}[corrupt]["digest"].removeprefix("sha256:")
         files[f"blobs/sha256/{target}"] += b"corrupt"
+    if include_raw:
+        return ref, tar_bytes(files), raw, build, platforms
     return ref, tar_bytes(files)
+
+
+def staging_signature(binding, **override):
+    # Cosign is stubbed for the ZIP fixture. Keep actual X.509 extension decoding.
+    key = ec.generate_private_key(ec.SECP256R1())
+    name = x509.Name([x509.NameAttribute(x509.NameOID.COMMON_NAME, "fixture")])
+    cert = (x509.CertificateBuilder().subject_name(name).issuer_name(name).public_key(key.public_key())
+            .serial_number(1).not_valid_before(datetime(2026, 11, 28, tzinfo=timezone.utc))
+            .not_valid_after(datetime(2026, 11, 29, tzinfo=timezone.utc)))
+    repo = "https://github.com/cloudyfolks-io/bedrock"
+    identity = f"{repo}/.github/workflows/release.yml@refs/heads/main"
+    values = {
+        "9": identity, "10": binding["source_sha"], "12": repo, "13": binding["source_sha"], "14": "refs/heads/main",
+        "18": identity, "19": binding["source_sha"], "20": "workflow_dispatch",
+        "21": f"{repo}/actions/runs/{binding['run_id']}/attempts/{binding['run_attempt']}",
+    } | override
+    for oid, value in values.items():
+        if value is None:
+            continue
+        oid = x509.ObjectIdentifier(f"1.3.6.1.4.1.57264.1.{oid}")
+        raw = value.encode() if isinstance(value, str) else value
+        cert = cert.add_extension(x509.UnrecognizedExtension(oid, bytes((0x0C, len(raw))) + raw), critical=False)
+    raw = cert.sign(key, hashes.SHA256()).public_bytes(serialization.Encoding.DER)
+    return json.dumps({
+        "mediaType": "application/vnd.dev.sigstore.bundle.v0.3+json",
+        "verificationMaterial": {"certificate": {"rawBytes": base64.b64encode(raw).decode()}},
+        "messageSignature": {},
+    }).encode()
 
 
 class PromotionTest(unittest.TestCase):
@@ -86,6 +145,8 @@ class PromotionTest(unittest.TestCase):
         self.endpoint = f"{promotion.API}/actions/artifacts/{self.binding['artifact_id']}"
         self.attempt = f"{promotion.API}/actions/runs/{self.binding['run_id']}/attempts/{self.binding['run_attempt']}"
         self.cosign = Mock()
+        self.trusted_root = self.root / "trusted-root.json"
+        self.trusted_root.write_text("{}")
         tool = os.environ.get("PROMOTION_TEST_FABRIC_VERIFIER")
         self.verifier = Path(tool).resolve() if tool else self.root / "unprovisioned"
         self.approved = {
@@ -95,11 +156,15 @@ class PromotionTest(unittest.TestCase):
             ),
         }
 
-    def create_artifact(self, *, version=None, corrupt=None):
+    def create_artifact(self, *, version=None, corrupt=None, offline_edit=None, archive_edit=None):
         tag = self.binding["tag"]
         prefix = f"bedrock-{tag}"
-        bedrock, bedrock_tar = image_layout(f"ghcr.io/{promotion.REPOSITORY}:{tag}")
+        bedrock, bedrock_tar, raw, build, platforms = image_layout(
+            f"ghcr.io/{promotion.REPOSITORY}:{tag}", include_raw=True,
+        )
         fabric, fabric_tar = image_layout("ghcr.io/cloudyfolks-io/fabric:v1.2.7", corrupt=corrupt if corrupt != "binary" else None)
+        if corrupt == "packed-index":
+            _, bedrock_tar = image_layout(f"ghcr.io/{promotion.REPOSITORY}:{tag}")
         index = bedrock.split("@")[1]
         self.binding.update(bedrock_index=index, fabric_ref=fabric)
         binary = {"amd64": b"amd64 fixture", "arm64": b"arm64 fixture"}
@@ -161,11 +226,32 @@ class PromotionTest(unittest.TestCase):
         sums = "".join(f"{hashlib.sha256(data).hexdigest()}  {name}\n"
                        for name, data in (files | {bundle_name: bundle}).items()).encode()
         files.update({
-            SUMS: sums, SIGNATURE: b"staging signature",
-            f"{bundle_name}.part00": bundle[:32], f"{bundle_name}.part01": bundle[32:],
+            SUMS: sums, SIGNATURE: staging_signature(self.binding),
+            f"{bundle_name}.part00": bundle,
         })
+        archive_name = f"bedrock-oci-{index.removeprefix('sha256:')}.tar"
+        evidence = {archive_name: raw, staging.BUILD_METADATA: build}
+        if offline_edit:
+            offline_edit(evidence)
+        payload = files | evidence
+        attestation = {
+            "schema": staging.SCHEMA, "repository": promotion.REPOSITORY, "version": tag,
+            "source_sha": SOURCE, "run_id": self.binding["run_id"], "run_attempt": self.binding["run_attempt"],
+            "artifact_name": "offline-assets-2", "bedrock_image": bedrock, "fabric_ref": fabric,
+            "bundle_digest": f"sha256:{hashlib.sha256(bundle).hexdigest()}",
+            "oci": {"archive": archive_name, "build_metadata": staging.BUILD_METADATA, "index": index,
+                    "platforms": platforms},
+            "files": [{"name": name, "size": len(data), "digest": f"sha256:{hashlib.sha256(data).hexdigest()}"}
+                      for name, data in sorted(payload.items())],
+        }
+        entries = payload | {
+            staging.ATTESTATION: json.dumps(attestation).encode(),
+            staging.ATTESTATION_SIGNATURE: staging_signature(self.binding),
+        }
+        if archive_edit:
+            archive_edit(entries, attestation)
         with zipfile.ZipFile(self.zip, "w") as archive:
-            for name, data in files.items():
+            for name, data in entries.items():
                 archive.writestr(name, data)
         self.binding.update(
             artifact_digest=f"sha256:{hashlib.sha256(self.zip.read_bytes()).hexdigest()}",
@@ -201,7 +287,8 @@ class PromotionTest(unittest.TestCase):
             patch.object(promotion, "github", side_effect=lambda endpoint, *args: evidence[endpoint]),
             patch.object(promotion, "verify_stage_provenance", side_effect=lambda *a, **kw: verify(*a, **kw, now=NOW)),
             patch.object(promotion, "GH", provider),
-            patch("release_stage_assets.subprocess", Mock(run=self.cosign, DEVNULL=subprocess.DEVNULL)),
+            patch.object(promotion, "TRUSTED_ROOT", self.trusted_root),
+            patch("release_offline_staging.subprocess", Mock(run=self.cosign, DEVNULL=subprocess.DEVNULL)),
             patch("release_bundle_contents.FABRIC_VERIFIER", self.verifier),
         ):
             return promotion.verify_promotion({}, self.scratch)
@@ -233,7 +320,112 @@ class PromotionTest(unittest.TestCase):
         self.assertEqual(oid, self.oid)
         self.assertEqual(digest, self.binding["bedrock_index"])
         self.assertEqual({path.name: path.read_bytes() for path in directory.iterdir()}, files)
-        self.assertEqual(self.cosign.call_count, 2)
+        self.assertEqual(list(self.scratch.iterdir()), [directory])
+        self.assertEqual([call.args[0] for call in self.cosign.call_args_list], [
+            ("cosign", "verify-blob", "--trusted-root", str(self.trusted_root),
+             "--certificate-identity",
+             "https://github.com/cloudyfolks-io/bedrock/.github/workflows/release.yml@refs/heads/main",
+             "--certificate-oidc-issuer", "https://token.actions.githubusercontent.com", "--bundle", signature, name)
+            for name, signature in ((staging.ATTESTATION, staging.ATTESTATION_SIGNATURE), (SUMS, SIGNATURE))
+        ])
+
+    def test_offline_attestation_rejects_other_certificate_claims(self):
+        run = "https://github.com/cloudyfolks-io/bedrock/actions/runs"
+        for oid, value, claim in (
+            ("10", "b" * 40, "build signer digest mismatch"),
+            ("13", "b" * 40, "source digest mismatch"),
+            ("20", "push", "build trigger mismatch"),
+            ("21", f"{run}/30152953734/attempts/2", "run invocation URI mismatch"),
+            ("21", f"{run}/30152953733/attempts/3", "run invocation URI mismatch"),
+            ("21", None, "missing Fulcio run invocation URI"),
+        ):
+            def wrong_certificate(entries, _):
+                entries[staging.ATTESTATION_SIGNATURE] = staging_signature(self.binding, **{oid: value})
+
+            with self.subTest(oid=oid, value=value), self.assertRaisesRegex(ValueError, claim):
+                self.create_artifact(archive_edit=wrong_certificate)
+                self.gate()
+            self.assertEqual(list(self.scratch.iterdir()), [])
+
+    def test_invalid_cosign_signature_cleans_up(self):
+        self.create_artifact()
+        for effects in ([subprocess.CalledProcessError(1, "cosign")], [None, subprocess.CalledProcessError(1, "cosign")]):
+            self.cosign.side_effect = effects
+            with self.assertRaises(subprocess.CalledProcessError):
+                self.gate()
+            self.assertEqual(list(self.scratch.iterdir()), [])
+
+    def test_attestation_rejects_wrong_binding_or_member_inventory(self):
+        for edit, error in (
+            (lambda doc: doc.update(run_attempt=3), "staging attestation.run_attempt mismatch"),
+            (lambda doc: doc.update(run_id=True), "staging attestation.run_id mismatch"),
+            (lambda doc: doc.update(schema="bedrock-offline-staging/v2"), "staging attestation.schema mismatch"),
+            (lambda doc: doc["files"].reverse(), "attested member.name mismatch"),
+            (lambda doc: doc["files"][0].update(size=1), "attested member.size mismatch"),
+            (lambda doc: doc["oci"]["platforms"].update({"linux/arm64": "sha256:" + "a" * 64}),
+             "raw OCI graph differs"),
+        ):
+            def wrong_attestation(entries, doc):
+                edit(doc)
+                entries[staging.ATTESTATION] = json.dumps(doc).encode()
+
+            with self.subTest(error=error), self.assertRaisesRegex(ValueError, error):
+                self.create_artifact(archive_edit=wrong_attestation)
+                self.gate()
+            self.assertEqual(list(self.scratch.iterdir()), [])
+
+    def test_offline_zip_member_name_compression_size_and_hash(self):
+        def tamper(entries, _):
+            original = entries[staging.BUILD_METADATA]
+            entries[staging.BUILD_METADATA] = b"!" + original[1:]
+
+        for edit, error in (
+            (lambda entries, _: entries.update({"../extra": b"bad"}), "archive entries"),
+            (lambda entries, _: entries.pop(staging.BUILD_METADATA), "archive entries|part count"),
+            (lambda entries, _: entries.update({staging.ATTESTATION: bytes(65537)}), "entry type or size"),
+            (tamper, "offline attestation digest mismatch"),
+        ):
+            with self.subTest(error=error), self.assertRaisesRegex(ValueError, error):
+                self.create_artifact(archive_edit=edit)
+                self.gate()
+            self.assertEqual(list(self.scratch.iterdir()), [])
+
+        def compressed(entries, _):
+            name = zipfile.ZipInfo(staging.BUILD_METADATA)
+            name.compress_type = zipfile.ZIP_DEFLATED
+            entries[name] = entries.pop(staging.BUILD_METADATA)
+
+        self.create_artifact(archive_edit=compressed)
+        with self.assertRaisesRegex(ValueError, "must store uncompressed"):
+            self.gate()
+
+    def test_raw_oci_must_match_buildx_and_have_plain_bounded_members(self):
+        def invalid_build(evidence):
+            build = json.loads(evidence[staging.BUILD_METADATA])
+            build["containerimage.descriptor"]["size"] += 1
+            evidence[staging.BUILD_METADATA] = json.dumps(build).encode()
+
+        for payload, error in (
+            (tar_bytes({"../escape": b"bad"}), "archive entry path"),
+            (tar_bytes({"a" * 120: b"bad"}), "invalid raw OCI archive entry type"),
+            (tar_bytes({"blobs": None, "blobs/sha256": None, "blob": b"bad"}), "invalid raw OCI archive entry"),
+            (tar_bytes({"blobs": None, "blobs/sha256": None})[:1024], "missing its end markers"),
+        ):
+            def wrong_tar(evidence):
+                archive_name = next(name for name in evidence if name.endswith(".tar"))
+                evidence[archive_name] = payload
+
+            with self.subTest(error=error), self.assertRaisesRegex(ValueError, error):
+                self.create_artifact(offline_edit=wrong_tar)
+                self.gate()
+        self.create_artifact(offline_edit=invalid_build)
+        with self.assertRaisesRegex(ValueError, "differs from the Buildx output"):
+            self.gate()
+        self.create_artifact()
+        with patch("release_offline_staging.MAX_OCI_MEMBERS", 2), self.assertRaisesRegex(ValueError, "too many entries"):
+            self.gate()
+        with patch("release_bundle_contents.BUNDLE_TAR_LIMIT", 512), self.assertRaisesRegex(ValueError, "archive byte limit"):
+            self.gate()
 
     def test_missing_stage_and_bad_bundle_cannot_pass(self):
         self.create_artifact(version="v9.9.9")
@@ -251,6 +443,7 @@ class PromotionTest(unittest.TestCase):
             ("layer", "OCI blob hash mismatch"), ("child", "OCI blob hash mismatch"),
             ("index", "OCI blob hash mismatch"), ("missing-child", "missing or invalid OCI descriptor"),
             ("platform", "config does not match Linux/amd64"), ("binary", "embedded binary bytes differ"),
+            ("packed-index", "invalid pinned index alias"),
             ("airgap-hash", "independently approved hash"), ("airgap-format", "invalid OCI layout"),
             ("airgap-blob", "OCI blob hash mismatch"), ("airgap-child", "missing or invalid OCI descriptor"),
             ("airgap-layer", "missing or invalid OCI descriptor"), ("airgap-platform", "config does not match Linux/amd64"),

@@ -333,8 +333,8 @@ def verify_stage_provenance(binding, *, repository, main, attempt, jobs, artifac
     links to a run; the successful reusable CI aggregate must precede its
     release job. The single attempt-specific upload and matching upload step
     window correlate the artifact to that job. GitHub timestamps allow equal
-    seconds. Keep tag/signer, image and checksum
-    signatures, and downloaded byte verification separate.
+    seconds. Keep tag/signer, attestation and checksum signatures, and
+    downloaded byte verification separate.
     """
     _check_binding(binding)
     _match_github(repository, {"full_name": binding["repository"], "default_branch": "main"}, "repository")
@@ -366,17 +366,18 @@ def verify_stage_provenance(binding, *, repository, main, attempt, jobs, artifac
     if not isinstance(steps, list):
         raise ValueError("missing GitHub release job steps array")
     staging_steps = []
-    for name in ("Run actions/upload-artifact@v7", "Record staged artifact identity"):
+    for name in ("Sign the offline staging attestation", "Run actions/upload-artifact@v7",
+                 "Record staged artifact identity"):
         matches = [step for step in steps if isinstance(step, dict) and step.get("name") == name]
         if len(matches) != 1:
             raise ValueError(f"expected one GitHub staging step: {name}")
         _match_github(matches[0], {"status": "completed", "conclusion": "success"}, name)
         staging_steps.append(matches[0])
-    upload, record = staging_steps
+    sign, upload, record = staging_steps
 
     _match_github(
         artifact, {
-            "id": binding["artifact_id"], "name": f"assets-{binding['run_attempt']}",
+            "id": binding["artifact_id"], "name": f"offline-assets-{binding['run_attempt']}",
             "digest": binding["artifact_digest"], "expired": False,
         }, "artifact",
     )
@@ -389,6 +390,7 @@ def verify_stage_provenance(binding, *, repository, main, attempt, jobs, artifac
     if not (
         _github_time(attempt, "run_started_at") <= _github_time(qualification, "started_at")
         <= _github_time(qualification, "completed_at") <= _github_time(release_job, "started_at")
+        <= _github_time(sign, "started_at") <= _github_time(sign, "completed_at")
         <= _github_time(upload, "started_at") <= created <= _github_time(upload, "completed_at")
         <= _github_time(record, "started_at") <= _github_time(record, "completed_at")
         <= _github_time(release_job, "completed_at") <= _github_time(attempt, "updated_at") <= now

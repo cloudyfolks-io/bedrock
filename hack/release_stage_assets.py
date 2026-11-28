@@ -35,20 +35,21 @@ def _file_state(info):
     return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
 
 
-def _assets(archive, version):
+def _assets(archive, version, extra_caps=None):
+    extra_caps = extra_caps or {}
     prefix = f"bedrock-{version}"
     binaries = [f"{prefix}-linux-{arch}" for arch in ("amd64", "arm64")]
     bundle = f"{prefix}-bundle-amd64.tar.zst"
     entries = archive.infolist()
     names = {entry.filename for entry in entries}
-    part_count = len(names) - len(binaries) - 2
+    part_count = len(names) - len(binaries) - 2 - len(extra_caps)
     if not 1 <= part_count <= 100:
         raise ValueError("invalid split bundle part count")
     parts = [f"{bundle}.part{i:02d}" for i in range(part_count)]
-    if len(entries) != len(names) or names != {SUMS, SIGNATURE, *binaries, *parts}:
+    if len(entries) != len(names) or names != {SUMS, SIGNATURE, *binaries, *parts, *extra_caps}:
         raise ValueError("unexpected, duplicated, or missing release archive entries")
     for entry in entries:
-        cap = 64 * 1024 if entry.filename in (SUMS, SIGNATURE) else MAX_PART_SIZE
+        cap = extra_caps.get(entry.filename, 64 * 1024 if entry.filename in (SUMS, SIGNATURE) else MAX_PART_SIZE)
         mode = entry.external_attr >> 16
         if (
             entry.orig_filename != entry.filename
@@ -71,6 +72,43 @@ def _sums(path, names):
     return checksums
 
 
+def private_scratch(out_parent):
+    out_parent = out_parent.resolve(strict=True)
+    scratch = out_parent.stat()
+    if not stat.S_ISDIR(scratch.st_mode) or scratch.st_uid != os.getuid() or stat.S_IMODE(scratch.st_mode) != 0o700:
+        raise ValueError("asset output requires an owner-only scratch directory")
+    return out_parent
+
+
+def verify_zip_digest(stream, artifact_digest):
+    original = os.fstat(stream.fileno())
+    if not stat.S_ISREG(original.st_mode) or original.st_uid != os.getuid() or original.st_mode & 0o022:
+        raise ValueError("staged ZIP must be an owner-controlled regular file")
+    if f"sha256:{_digest(stream)}" != artifact_digest:
+        raise ValueError("staged ZIP differs from verified Actions artifact digest")
+    stream.seek(0)
+    return original
+
+
+def verify_checksums(directory, binaries, bundle, parts):
+    checksums = _sums(directory / SUMS, [*binaries, bundle])
+    for binary in binaries:
+        with (directory / binary).open("rb") as payload:
+            if _digest(payload) != checksums[binary]:
+                raise ValueError(f"checksum mismatch for {binary}")
+    bundle_hash = hashlib.sha256()
+    for part in parts:
+        with (directory / part).open("rb") as payload:
+            while chunk := payload.read(CHUNK_SIZE):
+                bundle_hash.update(chunk)
+    if bundle_hash.hexdigest() != checksums[bundle]:
+        raise ValueError("reassembled bundle checksum mismatch")
+    return {
+        "bundle_sha256": checksums[bundle],
+        "sha256sums_sha256": hashlib.sha256((directory / SUMS).read_bytes()).hexdigest(),
+    }
+
+
 def verify_assets(zip_path, *, out_parent, version, source_sha, artifact_digest, bedrock_index):
     if not re.fullmatch(TAG, version):
         raise ValueError("invalid release version")
@@ -80,17 +118,9 @@ def verify_assets(zip_path, *, out_parent, version, source_sha, artifact_digest,
     if not all(re.fullmatch(INDEX, digest) for digest in (artifact_digest, bedrock_index)):
         raise ValueError("invalid OCI index or artifact digest")
 
-    out_parent = out_parent.resolve(strict=True)
-    scratch = out_parent.stat()
-    if not stat.S_ISDIR(scratch.st_mode) or scratch.st_uid != os.getuid() or stat.S_IMODE(scratch.st_mode) != 0o700:
-        raise ValueError("asset output requires an owner-only scratch directory")
+    out_parent = private_scratch(out_parent)
     with os.fdopen(os.open(zip_path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:
-        original = os.fstat(stream.fileno())
-        if not stat.S_ISREG(original.st_mode) or original.st_uid != os.getuid() or original.st_mode & 0o022:
-            raise ValueError("staged ZIP must be an owner-controlled regular file")
-        if f"sha256:{_digest(stream)}" != artifact_digest:
-            raise ValueError("staged ZIP differs from verified Actions artifact digest")
-        stream.seek(0)
+        original = verify_zip_digest(stream, artifact_digest)
         with zipfile.ZipFile(stream) as archive:
             binaries, bundle, parts = _assets(archive, version)
             if shutil.disk_usage(out_parent).free < DISK_RESERVE + sum(entry.file_size for entry in archive.infolist()):
@@ -111,29 +141,14 @@ def verify_assets(zip_path, *, out_parent, version, source_sha, artifact_digest,
                     ["cosign", "verify-blob", *identity, "--bundle", SIGNATURE, SUMS],
                     cwd=directory, check=True, stdout=subprocess.DEVNULL,
                 )
-                checksums = _sums(directory / SUMS, [*binaries, bundle])
-                for binary in binaries:
-                    with (directory / binary).open("rb") as payload:
-                        if _digest(payload) != checksums[binary]:
-                            raise ValueError(f"checksum mismatch for {binary}")
-                bundle_hash = hashlib.sha256()
-                for part in parts:
-                    with (directory / part).open("rb") as payload:
-                        while chunk := payload.read(CHUNK_SIZE):
-                            bundle_hash.update(chunk)
-                if bundle_hash.hexdigest() != checksums[bundle]:
-                    raise ValueError("reassembled bundle checksum mismatch")
+                checksums = verify_checksums(directory, binaries, bundle, parts)
                 subprocess.run(
                     ["cosign", "verify", *identity, f"ghcr.io/{REPOSITORY}@{bedrock_index}"],
                     cwd=directory, check=True, stdout=subprocess.DEVNULL,
                 )
                 return {
                     "asset_directory": str(directory.resolve()),
-                    "binding": {
-                        "bedrock_index": bedrock_index,
-                        "bundle_sha256": checksums[bundle],
-                        "sha256sums_sha256": hashlib.sha256((directory / SUMS).read_bytes()).hexdigest(),
-                    },
+                    "binding": {"bedrock_index": bedrock_index, **checksums},
                 }
             except BaseException:
                 shutil.rmtree(directory)

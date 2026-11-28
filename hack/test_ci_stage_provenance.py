@@ -46,6 +46,10 @@ def responses():
             "completed_at": "2026-11-28T10:59:50Z",
             "steps": [
                 {
+                    "name": "Sign the offline staging attestation", "status": "completed", "conclusion": "success",
+                    "started_at": "2026-11-28T10:53:00Z", "completed_at": "2026-11-28T10:54:00Z",
+                },
+                {
                     "name": "Run actions/upload-artifact@v7", "status": "completed", "conclusion": "success",
                     "started_at": "2026-11-28T10:54:00Z", "completed_at": "2026-11-28T10:59:00Z",
                 },
@@ -65,8 +69,8 @@ def responses():
         }],
         "artifact": {
             "id": 6793428410,
-            "name": "assets-2",
-            "size_in_bytes": 23048284422,
+            "name": "offline-assets-2",
+            "size_in_bytes": 2304828442,
             "digest": DIGEST,
             "expired": False,
             "created_at": "2026-11-28T10:59:00Z",
@@ -143,7 +147,9 @@ class StageProvenanceTest(unittest.TestCase):
             (("jobs", 0, "conclusion"), "skipped"),
             (("jobs", 0, "steps"), []),
             (("jobs", 0, "steps", 0, "conclusion"), "failure"),
+            (("jobs", 0, "steps", 0, "completed_at"), "2026-11-28T10:55:00Z"),
             (("jobs", 0, "steps", 1, "conclusion"), "skipped"),
+            (("jobs", 0, "steps", 2, "conclusion"), "skipped"),
             (("jobs", 1, "conclusion"), "skipped"),
             (("jobs", 1, "completed_at"), "2026-11-28T10:42:01Z"),
             (("attempt",), None),
@@ -154,7 +160,8 @@ class StageProvenanceTest(unittest.TestCase):
     def test_rejects_wrong_or_expired_artifact(self):
         for tail, value in (
             (("id",), 6793428411),
-            (("name",), "assets-1"),
+            (("name",), "offline-assets-1"),
+            (("name",), "assets-2"),
             (("digest",), None),
             (("digest",), "sha256:" + "1" * 64),
             (("workflow_run",), None),
