@@ -26,6 +26,10 @@ migrate=${BEDROCK_MIGRATE:?Set BEDROCK_MIGRATE to the verified Cluster API migra
 command -v timeout >/dev/null
 
 source "$(dirname "${BASH_SOURCE[0]}")/e2e/lib.sh"
+grouped=${E2E_GROUPED_SQLITE_REQUEST:-}
+if [[ -n $grouped ]]; then
+  source "$(dirname "${BASH_SOURCE[0]}")/e2e/grouped-sqlite-custody.sh"
+fi
 
 namespace=bedrock-e2e-sqlite-source
 source_cluster=sqlite-source
@@ -94,6 +98,10 @@ address=$(kubectl -n "$namespace" get service "$service" -o jsonpath='{.spec.clu
 endpoint=https://$address:6443
 service_uid=$(uid_of service "$service" -n "$namespace")
 test -n "$service_uid"
+if [[ -n $grouped ]]; then
+  sqlite_service_guard "$grouped" "$service_uid" "$old_node_uid" ||
+    { printf '%s\n' 'The enrolled SQLite Service or Lease owner was replaced.' >&2; exit 1; }
+fi
 
 jq -e --arg ns "$namespace" --arg cluster "$source_cluster" --arg set "$source_set" --arg service "$service" \
   --arg claim "$source_claim" --arg marker "$marker" --arg api "$endpoint" --arg tunnel "$address:8132" '
@@ -166,6 +174,18 @@ child_kubectl() {
     printf '%s\n' 'The SQLite client request through the private Service failed.' >&2
     return 1
   fi
+}
+
+grouped_lease() {
+  child_kubectl "$1" -n kube-node-lease get leases.v1.coordination.k8s.io "$worker" -o json |
+    sqlite_lease "$(jq -ce .lease <<<"$grouped")" "$worker"
+}
+
+grouped_pair() {
+  local source_handle=$1 worker_handle=$2 source_hash worker_hash
+  source_hash=$(sqlite_handle_hash "$source_handle") || return
+  worker_hash=$(sqlite_handle_hash "$worker_handle") || return
+  sqlite_handles "$source_hash" "$worker_hash"
 }
 
 check_child() {
@@ -312,12 +332,16 @@ snapshot_inventory() {
 }
 
 freeze() {
-  local signer_refs lease
+  local signer_refs lease source_handle worker_handle pair snapshot grouped_freeze='{}'
   [[ ! -e $freeze_receipt && ! -e $inventory && ! -e $old_config ]]
   check_service "$source_pod"
   control_plane >/dev/null
-  bound_volume "$source_claim" "$source_claim_uid" "$source_volume" "$source_volume_uid" Filesystem block >/dev/null
-  bound_volume "$worker_claim" "$worker_claim_uid" "$worker_volume" "$worker_volume_uid" Block block >/dev/null
+  source_handle=$(bound_volume "$source_claim" "$source_claim_uid" "$source_volume" "$source_volume_uid" Filesystem block)
+  worker_handle=$(bound_volume "$worker_claim" "$worker_claim_uid" "$worker_volume" "$worker_volume_uid" Block block)
+  if [[ -n $grouped ]]; then
+    pair=$(grouped_pair "$source_handle" "$worker_handle")
+    jq -e --argjson handles "$pair" '.handles==$handles' <<<"$grouped" >/dev/null
+  fi
   check_worker | jq -e '.spec.runStrategy=="Always"' >/dev/null
   expect_equal "$old_vmi_uid" "$(uid_of virtualmachineinstance.kubevirt.io "$worker" -n "$namespace")" 'existing worker VMI UID' >&2
   signer_refs=$(source_signer_refs)
@@ -327,11 +351,25 @@ freeze() {
   expect_equal "$endpoint" "$(kubectl --kubeconfig "$old_config" config view --minify -o jsonpath='{.clusters[0].cluster.server}')" 'original kubeconfig endpoint' >&2
   start_child_client "$source_pod"
   check_child "$source_pod"
+  if [[ -n $grouped ]]; then
+    check_service "$source_pod"
+    grouped_lease "$source_pod" >/dev/null
+  fi
   hold_workload
-  lease=$(child_kubectl "$source_pod" -n kube-node-lease get lease "$worker" -o jsonpath='{.spec.renewTime}')
+  if [[ -n $grouped ]]; then
+    snapshot=$(grouped_lease "$source_pod")
+    lease=$(jq -er .renew_time <<<"$snapshot")
+    grouped_freeze=$(jq -nc --argjson lease "$snapshot" --argjson handles "$pair" \
+      '{grouped:{lease:($lease | del(.renew_time)),handles:$handles}}')
+  else
+    lease=$(child_kubectl "$source_pod" -n kube-node-lease get lease "$worker" -o jsonpath='{.spec.renewTime}')
+  fi
   test -n "$lease"
   remove_child_client
 
+  if [[ -n $grouped ]]; then
+    check_service "$source_pod"
+  fi
   create_fences
   retry_until 90 source_fenced
   check_worker | jq -c '[{op:"test",path:"/metadata/uid",value:.metadata.uid},{op:"test",path:"/metadata/resourceVersion",value:.metadata.resourceVersion},
@@ -351,9 +389,10 @@ freeze() {
     .version==1 and .frozen_sqlite_control_planes==1 and .inventory_sha256==$digest' >/dev/null
   jq -n --arg guest "$guest_uid" --arg ns "$namespace_uid" --arg source "$source_uid" --arg service "$service_uid" \
     --arg ss "$source_sha" --arg ws "$worker_sha" --arg inventory "$(file_hash "$inventory")" --arg config "$(file_hash "$old_config")" \
-    --arg lease "$lease" --argjson refs "$signer_refs" '{version:1, guest_uid:$guest, namespace_uid:$ns, source_cluster_uid:$source,
+    --arg lease "$lease" --argjson refs "$signer_refs" --argjson grouped "$grouped_freeze" \
+    '{version:1, guest_uid:$guest, namespace_uid:$ns, source_cluster_uid:$source,
       service_uid:$service, source_receipt_sha256:$ss, worker_receipt_sha256:$ws, inventory_sha256:$inventory, kubeconfig_sha256:$config,
-      old_lease_renew_time:$lease, certificate_refs:$refs}' >"$freeze_receipt"
+      old_lease_renew_time:$lease, certificate_refs:$refs} + $grouped' >"$freeze_receipt"
   cat -- "$freeze_receipt"
 }
 
@@ -411,6 +450,23 @@ check_retained_copy() {
     .spec.resources.requests.storage=="10Gi" and
     .spec.dataSource=={apiGroup:"snapshot.storage.k8s.io",kind:"VolumeSnapshot",name:"sqlite-source-frozen"} and
     (.spec.dataSourceRef==null or .spec.dataSourceRef==.spec.dataSource)' >/dev/null
+}
+
+grouped_retained_handles() {
+  local source worker reference target expected actual
+  source=$(bound_volume "$source_claim" "$source_claim_uid" "$source_volume" "$source_volume_uid" Filesystem block) || return
+  worker=$(bound_volume "$worker_claim" "$worker_claim_uid" "$worker_volume" "$worker_volume_uid" Block block) || return
+  reference=$(bound_volume sqlite-source-reference "$(live_field .reference_claim_uid "$retained_receipt")" \
+    "$(live_field .reference_volume "$retained_receipt")" "$(live_field .reference_volume_uid "$retained_receipt")" \
+    Filesystem block-retain) || return
+  target=$(bound_volume "$target_claim" "$(live_field .target_claim_uid "$retained_receipt")" \
+    "$(live_field .target_volume "$retained_receipt")" "$(live_field .target_volume_uid "$retained_receipt")" \
+    Filesystem block-retain) || return
+  actual=$(sqlite_handles "$(sqlite_handle_hash "$source")" "$(sqlite_handle_hash "$worker")" \
+    "$(sqlite_handle_hash "$reference")" "$(sqlite_handle_hash "$target")") || return
+  expected=$(jq -ceS .retained_handles <<<"$grouped") || return
+  [[ $(jq -ceS . <<<"$actual") == "$expected" ]] || return 1
+  printf '%s\n' "$actual"
 }
 
 check_retained_data() {
@@ -499,12 +555,16 @@ resume_worker() {
 
 fresh_lease() {
   local lease
-  lease=$(child_kubectl "$target_pod" -n kube-node-lease get lease "$worker" -o jsonpath='{.spec.renewTime}') || return 1
+  if [[ -n $grouped ]]; then
+    lease=$(grouped_lease "$target_pod" | jq -er .renew_time) || return 1
+  else
+    lease=$(child_kubectl "$target_pod" -n kube-node-lease get lease "$worker" -o jsonpath='{.spec.renewTime}') || return 1
+  fi
   [[ $lease > $1 ]]
 }
 
 restore() {
-  local target_uid target_pod_uid vmi_uid lease copy_volume
+  local target_uid target_pod_uid vmi_uid lease copy_volume frozen_lease before_resume after_resume handles grouped_restore='{}'
   approved_freeze
   source_fenced
   source_stopped
@@ -523,6 +583,9 @@ restore() {
   check_retained_copy
   no_consumers "$target_claim" "$copy_volume"
 
+  if [[ -n $grouped ]]; then
+    grouped_retained_handles >/dev/null
+  fi
   restore_control_plane
   wait_not_empty 180 -n "$namespace" get pod "$target_pod" -o jsonpath='{.metadata.uid}'
   kubectl -n "$namespace" wait --for=condition=Ready "pod/$target_pod" --timeout=600s >&2
@@ -547,6 +610,13 @@ restore() {
   retry_until 120 target_only_endpoints "$target_pod_uid"
   retry_until 180 child_kubectl "$target_pod" get --raw=/readyz
   expect_equal "$marker_uid" "$(child_kubectl "$target_pod" -n default get configmap "$marker" -o jsonpath='{.metadata.uid}')" 'restored marker UID with the original kubeconfig' >&2
+  frozen_lease=$(live_field .old_lease_renew_time "$freeze_receipt")
+  before_resume=$frozen_lease
+  if [[ -n $grouped ]]; then
+    grouped_retained_handles >/dev/null
+    before_resume=$(grouped_lease "$target_pod" | jq -er .renew_time)
+    [[ $before_resume > $frozen_lease || $before_resume == "$frozen_lease" ]]
+  fi
   resume_worker
   wait_jsonpath 900 Running -n "$namespace" get virtualmachineinstance.kubevirt.io "$worker" -o jsonpath='{.status.phase}'
   vmi_uid=$(kubectl -n "$namespace" get virtualmachineinstance.kubevirt.io "$worker" -o json | jq -er --arg vm "$worker_vm_uid" \
@@ -557,7 +627,7 @@ restore() {
         [.spec.volumes[] | .persistentVolumeClaim.claimName? // empty]==[$claim] and
         all(.spec.volumes[]; (has("cloudInitNoCloud") or has("cloudInitConfigDrive"))|not)) | .metadata.uid | select(length>0)')
   [[ $vmi_uid != "$old_vmi_uid" ]]
-  retry_until 1200 fresh_lease "$(live_field .old_lease_renew_time "$freeze_receipt")"
+  retry_until 1200 fresh_lease "$before_resume"
   retry_until 180 child_kubectl "$target_pod" wait --for=condition=Ready "node/$worker" --timeout=10s
   retry_until 180 child_kubectl "$target_pod" -n default wait --for=condition=Ready "pod/$workload" --timeout=10s
   retry_until 180 child_kubectl "$target_pod" -n default exec "$workload" -- test -r /data/marker
@@ -568,11 +638,20 @@ restore() {
   target_only_endpoints "$target_pod_uid"
   check_retained_copy
   source_stopped
-  lease=$(child_kubectl "$target_pod" -n kube-node-lease get lease "$worker" -o jsonpath='{.spec.renewTime}')
+  if [[ -n $grouped ]]; then
+    after_resume=$(grouped_lease "$target_pod")
+    lease=$(jq -er .renew_time <<<"$after_resume")
+    handles=$(grouped_retained_handles)
+    grouped_restore=$(jq -nc --arg before "$before_resume" --argjson lease "$after_resume" --argjson handles "$handles" \
+      '{grouped:{lease:($lease | del(.renew_time)),handles:$handles,before_resume_renew_time:$before}}')
+  else
+    lease=$(child_kubectl "$target_pod" -n kube-node-lease get lease "$worker" -o jsonpath='{.spec.renewTime}')
+  fi
   jq -n --arg target "$target_uid" --arg service "$service_uid" --arg endpoint "$endpoint" --arg node "$old_node_uid" \
-    --arg lease "$lease" --arg vmi "$vmi_uid" --arg workload "$workload_uid" --arg digest "$workload_sha" --arg proof "$copy_digest" '
+    --arg lease "$lease" --arg vmi "$vmi_uid" --arg workload "$workload_uid" --arg digest "$workload_sha" \
+    --arg proof "$copy_digest" --argjson grouped "$grouped_restore" '
       {version:1,target_cluster_uid:$target,service_uid:$service,api_endpoint:$endpoint,node_uid:$node,lease_renew_time:$lease,
-       resumed_vmi_uid:$vmi,workload_pod_uid:$workload,workload_data_sha256:$digest,retained_copy_sha256:$proof}'
+       resumed_vmi_uid:$vmi,workload_pod_uid:$workload,workload_data_sha256:$digest,retained_copy_sha256:$proof} + $grouped'
 }
 
 temp_dir=$(mktemp -d "$proof_dir/.sqlite-proof.XXXXXX")

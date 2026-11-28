@@ -53,6 +53,8 @@ fi
 
 bound "$proof/source.json" .source_receipt_sha256
 bound "$proof/worker.json" .worker_receipt_sha256
+E2E_GROUPED_SQLITE_REQUEST=$(jq -ce . "$request")
+export E2E_GROUPED_SQLITE_REQUEST
 [[ ${BEDROCK_MIGRATE_SHA256:-} =~ ^[0-9a-f]{64}$ && ${BEDROCK_MIGRATE:-} == /* &&
   -f $BEDROCK_MIGRATE && ! -L $BEDROCK_MIGRATE && -x $BEDROCK_MIGRATE &&
   $(hash "$BEDROCK_MIGRATE") == "$BEDROCK_MIGRATE_SHA256" ]]

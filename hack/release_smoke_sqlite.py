@@ -1,10 +1,12 @@
 """Run the SQLite checks through an approved collector in the admitted install guest.
 
-The launcher supplies ``collect(phase, request) -> bytes`` over its private
-guest transport. See e2e-grouped-sqlite.md for the collector contract. This
-module has no cluster, Lima, or credential access of its own.
+The launcher supplies ``collect(phase, request, *, max_bytes, deadline)`` over
+its private guest transport. See e2e-grouped-sqlite.md for the collector
+contract. This module has no cluster, Lima, or credential access of its own.
 """
 
+from calendar import timegm
+from datetime import datetime, timezone
 import hashlib
 from ipaddress import IPv4Address
 import json
@@ -13,8 +15,6 @@ from pathlib import Path
 import re
 import subprocess
 import sys
-from datetime import datetime, timezone
-from calendar import timegm
 from tempfile import TemporaryDirectory
 from time import time_ns
 
@@ -32,6 +32,8 @@ TARGET_CLAIM = "kmc-sqlite-restored-kmc-sqlite-restored-0"
 UID = r"(?!00000000-0000-0000-0000-000000000000$)[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"
 NAME = r"[a-z0-9][a-z0-9.-]{0,252}"
 CONTAINER = r"containerd://[0-9a-f]{64}"
+CONSOLE_STAMP = re.compile(rb"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.(\d{1,9}))?"
+                           rb"(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)")
 MARKER = hashlib.sha256(b"sqlite-worker-data-before-handoff\n").hexdigest()
 LIMIT = 2 * 1024 * 1024
 OBSERVER = {
@@ -41,6 +43,10 @@ OBSERVER = {
 }
 ASSET_FIELDS = ("k0s_version", "k0s_sha256", "airgap_sha256", "busybox_tar_sha256", "busybox_digest", "ubuntu_digest")
 DISK = ("root_claim_uid", "root_volume", "root_volume_uid", "firmware_uuid")
+SOURCE_HANDLES = ("source", "worker")
+RETAINED_HANDLES = (*SOURCE_HANDLES, "reference", "target")
+SERIAL_FIELDS = ("source", "offset", "size_at_open", "watch_before_vmi", "before", "after")
+SQLITE_NATIVE_RECORDS = tuple(f"sqlite-{phase}.json" for phase in ("deployed", "enrolled", "frozen", "copied", "restored"))
 
 
 def require(passed, message):
@@ -71,7 +77,7 @@ def matches(doc, fields, pattern, where):
 
 
 def lease_time(value):
-    require(_matches(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,6})?Z", value), "invalid SQLite Lease time")
+    require(_matches(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{6}Z", value), "invalid SQLite Lease time")
     return datetime.fromisoformat(value.replace("Z", "+00:00"))
 
 
@@ -110,41 +116,78 @@ def check_observer(observer, raw):
     require(status == b"passed\n", "SQLite boot checkpoint did not pass")
 
 
-def capture_boot(observer_dir, console, runtime, *, nonce, binding_sha256):
+def check_serial(serial, *, captured):
+    fields = (*SERIAL_FIELDS, "bytes", "sha256", "kernel_start") if captured else SERIAL_FIELDS
+    _require_fields(serial, fields, "SQLite serial coverage")
+    facts(serial, {"source": "guest-console-log/cri-v1", "offset": 0, "size_at_open": 0,
+                   "watch_before_vmi": True}, "serial origin")
+    for side in ("before", "after"):
+        info = serial[side]
+        _require_fields(info, ("container_id", "device", "inode", "restart_count", "rotations"), "SQLite serial identity")
+        matches(info, ("container_id",), CONTAINER, "serial container")
+        facts(info, {"restart_count": 0, "rotations": 0}, "serial restart or rotation")
+        require(all(type(info[key]) is int and 0 < info[key] < 2**64 for key in ("device", "inode")),
+                "invalid SQLite serial file identity")
+    facts(serial["after"], serial["before"], "serial identity after collection")
+    if captured:
+        facts(serial, {"kernel_start": True}, "serial kernel start")
+        matches(serial, ("sha256",), SHA256, "serial digest")
+        require(type(serial["bytes"]) is int and 0 < serial["bytes"] < LIMIT, "invalid SQLite serial byte count")
+
+
+def console_point(wall):
+    stamp = CONSOLE_STAMP.fullmatch(wall)
+    require(stamp, "invalid SQLite CRI serial timestamp")
+    instant = datetime.fromisoformat(wall.decode().replace("Z", "+00:00"))
+    return timegm(instant.utctimetuple()) * 10**9 + int((stamp[1] or b"").ljust(9, b"0"))
+
+
+def capture_boot(observer_dir, console, runtime, *, nonce, binding_sha256, serial):
     """Reduce the full, bounded current launcher log inside the admitted guest."""
     require(type(console) is bytes and 0 < len(console) < LIMIT and console.endswith(b"\n"),
             "SQLite console is empty, truncated, or oversized")
+    check_serial(serial, captured=False)
     runtime_fields = ("vmi_uid", "domain_type", "launcher_pod_uid", "compute_container_id")
     _require_fields(runtime, runtime_fields, "SQLite inner runtime sample")
     matches(runtime, ("vmi_uid", "launcher_pod_uid"), UID, "runtime UIDs")
     matches(runtime, ("compute_container_id",), CONTAINER, "runtime container")
     facts(runtime, {"domain_type": "kvm"}, "inner runtime")
     observer = read_observer(observer_dir)
-    records = console.splitlines()
+    records = []
+    last_point = 0
+    for line in console[:-1].split(b"\n"):
+        fields = line.split(b" ", 3)
+        require(len(fields) == 4 and fields[1] in (b"stdout", b"stderr") and fields[2] == b"F",
+                "incomplete or malformed SQLite CRI serial record")
+        point = console_point(fields[0])
+        require(point >= last_point, "SQLite CRI serial timestamps regressed")
+        last_point = point
+        records.append(fields[0] + b" " + fields[3].removesuffix(b"\r"))
     binds = [(index, line) for index, line in enumerate(records)
              if b"SQLITE-COLDBOOT-BIND" in line]
     require(len(binds) == 1, "SQLite console does not have one boot binding")
     index, bind = binds[0]
+    starts = [i for i, line in enumerate(records)
+              if re.fullmatch(rb"\S+ \[\s*0\.000000\]\s+Linux version .+", line)]
+    require(len(starts) == 1 and starts[0] < index, "SQLite serial has no unique initial kernel banner")
     wall, _, marker = bind.partition(b" ")
-    stamp = re.fullmatch(rb"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.(\d{1,9}))?"
-                         rb"(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)", wall)
-    require(stamp, "invalid SQLite boot binding timestamp")
-    witness = datetime.fromisoformat(wall.decode().replace("Z", "+00:00"))
-    witness_ns = timegm(witness.utctimetuple()) * 10**9 + int((stamp[1] or b"").ljust(9, b"0"))
+    witness_ns = console_point(wall)
     match = re.fullmatch(rb"SQLITE-COLDBOOT-BIND ([0-9a-f]{32}) ([0-9a-f]{64}) ([0-9a-f-]{36})", marker)
     require(match is not None and match[1].decode() == nonce and match[2].decode() == binding_sha256
             and _matches(UID, match[3].decode()) and
             not any(b"SQLITE-COLDBOOT " in line or b"SQLITE-CHECK " in line for line in records[:index]),
             "SQLite console boot binding differs from this run")
     raw = run_observer(observer, "from coldboot_evidence import reduce_console, receipt; "
-                       "print(json.dumps(receipt(reduce_console(sys.stdin.buffer.read(), time.time_ns()))))", console)
+                       "print(json.dumps(receipt(reduce_console(sys.stdin.buffer.read(), time.time_ns()))))",
+                       b"\n".join(records) + b"\n")
     checkpoint = read_json(raw)
     require(checkpoint.get("status") == "passed" and checkpoint.get("native") == [] and not checkpoint.get("malformed"),
             "SQLite console does not show a healthy boot")
     first = checkpoint["records"][0][0]
     require(0 <= first - witness_ns <= 90 * 10**9, "SQLite boot binding does not precede the first checkpoint record")
     return {**runtime, "serial_nonce": nonce, "serial_binding_sha256": binding_sha256,
-            "boot_id": match[3].decode(), "checkpoint": raw.decode()}
+            "boot_id": match[3].decode(), "checkpoint": raw.decode(),
+            "serial": {**serial, "kernel_start": True, "sha256": digest(console), "bytes": len(console)}}
 
 
 def check_deployed(value, request):
@@ -159,21 +202,42 @@ def check_deployed(value, request):
         matches(image, ("container_id",), CONTAINER, f"{role} runtime container ID")
 
 
-def check_live(value, worker, source, *, cluster_uid, vmi_uid):
+def check_handles(handles, keys):
+    _require_fields(handles, keys, "SQLite CSI handles")
+    matches(handles, keys, SHA256, "CSI handle digests")
+    require(len(set(handles.values())) == len(keys), "SQLite CSI handles alias across disks")
+
+
+def check_lease(lease, node_uid):
+    _require_fields(lease, ("uid", "owner_uid", "holder_identity"), "SQLite Lease")
+    facts(lease, {"owner_uid": node_uid, "holder_identity": WORKER}, "Lease owner or holder")
+    matches(lease, ("uid",), UID, "Lease UID")
+
+
+def check_live(value, worker, source, *, cluster_uid, vmi_uid, service_uid, handle_keys):
     """Verify the collector's bracketed live API, agent and workload sample."""
     identity = {key: worker[key] for key in (*DISK, "vm_uid", "node_uid", "workload_pod_uid")}
     expected = {**identity, "cluster_uid": cluster_uid, "vmi_uid": vmi_uid, "marker_uid": source["marker_uid"],
-                "agent_endpoint": source["konnectivity_endpoint"], "lease_owner_uid": worker["node_uid"],
-                "system_uuid": worker["firmware_uuid"], "node_ready": True, "agent_ready": True,
-                "workload_ready": True, "logs_sha256": MARKER, "exec_sha256": MARKER, "disk_sha256": MARKER,
-                "workload_image_digest": worker["workload_image_digest"]}
+                 "service_uid": service_uid, "agent_endpoint": source["konnectivity_endpoint"],
+                 "system_uuid": worker["firmware_uuid"], "node_ready": True, "agent_ready": True,
+                 "workload_ready": True, "workload_image_digest": worker["workload_image_digest"]}
     extra = ("boot_id", "child_cluster_uid", "agent_pod_uid", "agent_daemonset_uid", "agent_container_id",
-             "workload_container_id", "lease_renew_time")
-    _require_fields(value, (*expected, *extra), "SQLite live evidence")
+              "workload_container_id", "lease", "handles")
+    checks = {"logs_sha256": MARKER, "exec_sha256": MARKER, "disk_sha256": MARKER}
+    _require_fields(value, (*expected, *extra, *checks, "lease_renew_time", "after"), "SQLite live evidence")
     facts(value, expected, "live Node, agent, and workload")
+    facts(value, checks, "live workload contents")
     matches(value, ("boot_id", "child_cluster_uid", "agent_pod_uid", "agent_daemonset_uid"), UID, "live UIDs")
     matches(value, ("agent_container_id", "workload_container_id"), CONTAINER, "live container IDs")
-    return lease_time(value["lease_renew_time"])
+    require(value["agent_container_id"] != value["workload_container_id"], "SQLite agent and workload container IDs alias")
+    check_lease(value["lease"], worker["node_uid"])
+    check_handles(value["handles"], handle_keys)
+    after = value["after"]
+    _require_fields(after, (*expected, *extra, "lease_renew_time"), "SQLite live bracket")
+    facts(after, {key: value[key] for key in (*expected, *extra)}, "live bracket")
+    valid_at = lease_time(after["lease_renew_time"])
+    require(valid_at >= lease_time(value["lease_renew_time"]), "SQLite Lease regressed across the live bracket")
+    return valid_at
 
 
 def check_enrolled(value, request, observer, from_ns, until_ns):
@@ -221,17 +285,21 @@ def check_enrolled(value, request, observer, from_ns, until_ns):
                 (("claim_uid", "root_claim_uid"), ("volume_uid", "root_volume_uid"), ("volume", "root_volume"))),
             "SQLite worker disk aliases the controller disk")
     live = value["live"]
-    live_lease = check_live(live, worker, source, cluster_uid=source["cluster_uid"], vmi_uid=worker["vmi_uid"])
-    require(live_lease >= lease_time(worker["lease_renew_time"]), "SQLite live enrollment Lease is stale")
+    check_live(live, worker, source, cluster_uid=source["cluster_uid"], vmi_uid=worker["vmi_uid"],
+               service_uid=value["service_uid"], handle_keys=SOURCE_HANDLES)
+    require(lease_time(live["lease_renew_time"]) >= lease_time(worker["lease_renew_time"]), "SQLite live enrollment Lease is stale")
 
     boot = value["boot"]
     expected_boot = {"vmi_uid": worker["vmi_uid"], "domain_type": "kvm", "boot_id": live["boot_id"],
                      "serial_nonce": request["nonce"], "serial_binding_sha256": request["binding_sha256"]}
-    _require_fields(boot, (*expected_boot, "launcher_pod_uid", "compute_container_id", "checkpoint"),
+    _require_fields(boot, (*expected_boot, "launcher_pod_uid", "compute_container_id", "checkpoint", "serial"),
                     "SQLite cold-boot evidence")
     facts(boot, expected_boot, "cold boot identity or runtime mode")
     matches(boot, ("launcher_pod_uid",), UID, "launcher pod")
     matches(boot, ("compute_container_id",), CONTAINER, "launcher container")
+    check_serial(boot["serial"], captured=True)
+    require(boot["serial"]["before"]["container_id"] != boot["compute_container_id"],
+            "SQLite serial evidence must identify the separate console sidecar")
     checkpoint, checkpoint_sha = receipt(boot["checkpoint"])
     capture = checkpoint.get("captureUtcNs")
     require(type(capture) is int and from_ns <= capture <= until_ns, "SQLite boot capture is outside the enrollment")
@@ -254,9 +322,11 @@ def check_frozen(doc, request, enrolled):
     expected = {"version": 1, "guest_uid": request["guest_uid"], "namespace_uid": source["namespace_uid"],
                 "source_cluster_uid": source["cluster_uid"], "source_receipt_sha256": source_sha,
                 "worker_receipt_sha256": worker_sha, "service_uid": request["service_uid"]}
-    _require_fields(doc, (*expected, "inventory_sha256", "kubeconfig_sha256", "old_lease_renew_time", "certificate_refs"),
+    _require_fields(doc, (*expected, "inventory_sha256", "kubeconfig_sha256", "old_lease_renew_time", "certificate_refs", "grouped"),
                     "SQLite frozen fixture")
     facts(doc, expected, "frozen fixture")
+    _require_fields(doc["grouped"], ("lease", "handles"), "SQLite frozen custody")
+    facts(doc["grouped"], {key: request[key] for key in ("lease", "handles")}, "frozen Lease and disk custody")
     matches(doc, ("inventory_sha256", "kubeconfig_sha256"), SHA256, "frozen fixture digests")
     refs = doc["certificate_refs"]
     require(isinstance(refs, list), "missing SQLite frozen signer references")
@@ -268,7 +338,7 @@ def check_frozen(doc, request, enrolled):
     return lease_time(doc["old_lease_renew_time"])
 
 
-def check_copy(doc, frozen_sha, source, worker):
+def check_copy(doc, frozen_sha, source, worker, handles):
     expected = {"version": 1, "scope": "synthetic-shared-snapshot", "frozen_receipt_sha256": frozen_sha,
                 "snapshot": "sqlite-source-frozen", "snapshot_class": "sqlite-source-retain",
                 "source_volume_uid": source["volume_uid"], "reference_claim": "sqlite-source-reference",
@@ -276,35 +346,48 @@ def check_copy(doc, frozen_sha, source, worker):
     identities = ("snapshot_uid", "snapshot_class_uid", "content_uid", "storage_class_uid", "ceph_fsid",
                   "reference_claim_uid", "reference_volume_uid", "target_claim_uid", "target_volume_uid")
     names = ("content", "reference_volume", "target_volume")
-    _require_fields(doc, (*expected, *identities, *names, "datastore_sha256", "pki_sha256"), "SQLite retained copy")
+    _require_fields(doc, (*expected, *identities, *names, "datastore_sha256", "pki_sha256", "grouped"), "SQLite retained copy")
     facts(doc, expected, "retained copy")
     matches(doc, identities, UID, "retained copy UIDs")
     matches(doc, names, NAME, "retained copy names")
     matches(doc, ("datastore_sha256", "pki_sha256"), SHA256, "retained-copy verification digests")
+    _require_fields(doc["grouped"], ("handles",), "SQLite retained copy custody")
+    retained = doc["grouped"]["handles"]
+    check_handles(retained, RETAINED_HANDLES)
+    facts(retained, handles, "retained source and worker handles")
     for key in ("claim_uid", "volume_uid", "volume"):
         values = (source[key], worker["root_" + key], doc["reference_" + key], doc["target_" + key])
         require(len(set(values)) == len(values), "SQLite copy aliases a source, worker or reference disk")
+    return retained
 
 
-def check_restored(doc, live, enrolled, before, frozen_lease, service_uid, copy_sha):
+def check_restored(doc, live, enrolled, before, frozen_lease, request):
     source, _, worker, _, _ = enrolled
-    expected = {"version": 1, "service_uid": service_uid, "api_endpoint": source["api_endpoint"],
+    expected = {"version": 1, "service_uid": request["service_uid"], "api_endpoint": source["api_endpoint"],
                 "node_uid": worker["node_uid"], "workload_pod_uid": worker["workload_pod_uid"],
-                "workload_data_sha256": MARKER, "retained_copy_sha256": copy_sha}
-    _require_fields(doc, (*expected, "target_cluster_uid", "lease_renew_time", "resumed_vmi_uid"),
+                "workload_data_sha256": MARKER, "retained_copy_sha256": request["retained_copy_sha256"]}
+    _require_fields(doc, (*expected, "target_cluster_uid", "lease_renew_time", "resumed_vmi_uid", "grouped"),
                     "SQLite restored fixture")
     facts(doc, expected, "restored fixture")
+    _require_fields(doc["grouped"], ("lease", "before_resume_renew_time", "handles"), "SQLite restored custody")
+    custody = {"lease": request["lease"], "handles": request["retained_handles"]}
+    facts(doc["grouped"], custody, "restored Lease and disk custody")
     matches(doc, ("target_cluster_uid", "resumed_vmi_uid"), UID, "restored UIDs")
     target, vmi = doc["target_cluster_uid"], doc["resumed_vmi_uid"]
     require(target != source["cluster_uid"] and vmi != worker["vmi_uid"], "SQLite restore did not start a distinct target and VMI")
-    after = check_live(live, worker, source, cluster_uid=target, vmi_uid=vmi)
-    facts(live, {"child_cluster_uid": before["child_cluster_uid"]}, "restored child cluster")
+    check_live(live, worker, source, cluster_uid=target, vmi_uid=vmi, service_uid=request["service_uid"],
+               handle_keys=RETAINED_HANDLES)
+    facts(live, {**custody, "child_cluster_uid": before["child_cluster_uid"]}, "restored child cluster, Lease and disks")
     require(live["boot_id"] != before["boot_id"], "SQLite resumed sample did not observe a fresh worker boot")
-    require(after >= lease_time(doc["lease_renew_time"]) > frozen_lease, "SQLite restored Lease did not renew after freeze")
+    containers = ("agent_container_id", "workload_container_id")
+    require({live[key] for key in containers}.isdisjoint(before[key] for key in containers),
+            "SQLite resumed sample reused an enrolled container")
+    before_resume = lease_time(doc["grouped"]["before_resume_renew_time"])
+    require(lease_time(live["lease_renew_time"]) >= lease_time(doc["lease_renew_time"]) > before_resume >= frozen_lease,
+            "SQLite restored Lease did not renew after resume")
 
 
-def run_sqlite(run, inputs, *, guest, guest_uid, images, assets, observer_dir, collect):
-    """Return four validated coordinator observations; the install adapter adds its other checks."""
+def sqlite_request(run, inputs, guest, guest_uid, images, assets):
     binding = dict(inputs["binding"])
     _check_binding(binding)
     require(run.stage == STAGE and _matches(r"[0-9a-f]{32}", run.nonce) and
@@ -321,67 +404,62 @@ def run_sqlite(run, inputs, *, guest, guest_uid, images, assets, observer_dir, c
     facts(assets, {"k0s_version": TARGET_K0S}, "approved k0s version")
     matches(assets, ("k0s_sha256", "airgap_sha256", "busybox_tar_sha256"), SHA256, "approved asset digests")
     matches(assets, ("busybox_digest", "ubuntu_digest"), INDEX, "approved image assets")
-    observer = read_observer(observer_dir)
+    return {"schema": "bedrock-grouped-sqlite/v1", "stage": STAGE, "nonce": run.nonce,
+            "binding_sha256": run.binding_sha256, "guest": guest, "guest_uid": guest_uid,
+            "binding": binding, "images": images, "assets": assets}
 
-    request = {"schema": "bedrock-grouped-sqlite/v1", "stage": STAGE, "nonce": run.nonce,
-               "binding_sha256": run.binding_sha256, "guest": guest, "guest_uid": guest_uid,
-               "binding": binding, "images": images, "assets": assets}
 
+def validate_phases(request, observer, not_after, load, save):
     def phase(name, fields):
-        before = time_ns()
-        require(datetime.now(timezone.utc) < run.not_after, "SQLite stage input expired")
-        native = read_json(collect(name, json_bytes(request)))
-        after = time_ns()
-        require(datetime.now(timezone.utc) < run.not_after, "SQLite stage input expired")
+        raw, bounds = load(name, json_bytes(request))
+        native = read_json(raw)
         expected = {key: request[key] for key in ("schema", "stage", "nonce", "binding_sha256", "guest", "guest_uid")}
         expected["phase"] = name
         _require_fields(native, (*expected, "evidence"), "SQLite phase")
         facts(native, expected, f"{name} collection")
         evidence = native["evidence"]
         _require_fields(evidence, fields, f"SQLite {name} evidence")
-        return native, evidence, before, after
+        return native, evidence, bounds
 
-    fd = os.open(run.directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-    try:
-        info = os.fstat(fd)
-        require((info.st_dev, info.st_ino) == run.directory_identity, "SQLite evidence directory changed")
-        native, identity, _, _ = phase("deployed", ("guest_uid", "bedrock", "fabric"))
-        check_deployed(identity, request)
-        deployed_sha = write_record_at(fd, "sqlite-deployed.json", native)
+    native, identity, _ = phase("deployed", ("guest_uid", "bedrock", "fabric"))
+    check_deployed(identity, request)
+    deployed_sha = save("sqlite-deployed.json", native)
 
-        native, evidence, before, after = phase("enrolled", ("source", "assets", "prejoin", "worker", "boot", "live", "service_uid"))
-        enrolled = check_enrolled(evidence, request, observer, before, after)
-        source, source_sha, worker, worker_sha, boot = enrolled
-        live = evidence["live"]
-        enrolled_sha = write_record_at(fd, "sqlite-enrolled.json", native)
-        request.update(service_uid=evidence["service_uid"], source_receipt_sha256=source_sha, worker_receipt_sha256=worker_sha)
+    native, evidence, bounds = phase("enrolled", ("source", "assets", "prejoin", "worker", "boot", "live", "service_uid"))
+    expiry = timegm(not_after.utctimetuple()) * 10**9 + not_after.microsecond * 1000
+    require(isinstance(bounds, (tuple, list)) and len(bounds) == 2 and all(type(n) is int for n in bounds)
+            and 0 < bounds[0] <= bounds[1] <= expiry, "invalid trusted SQLite enrollment sampling bounds")
+    enrolled = check_enrolled(evidence, request, observer, *bounds)
+    source, source_sha, worker, worker_sha, boot = enrolled
+    live = evidence["live"]
+    enrolled_sha = save("sqlite-enrolled.json", native)
+    request.update(service_uid=evidence["service_uid"], source_receipt_sha256=source_sha,
+                   worker_receipt_sha256=worker_sha, lease=live["lease"], handles=live["handles"])
 
-        native, evidence, _, _ = phase("frozen", ("receipt",))
-        frozen, frozen_sha = receipt(evidence["receipt"])
-        frozen_lease = check_frozen(frozen, request, enrolled)
-        require(frozen_lease >= lease_time(live["lease_renew_time"]), "SQLite freeze Lease predates live enrollment")
-        frozen_record_sha = write_record_at(fd, "sqlite-frozen.json", native)
-        request["frozen_receipt_sha256"] = frozen_sha
+    native, evidence, _ = phase("frozen", ("receipt",))
+    frozen, frozen_sha = receipt(evidence["receipt"])
+    frozen_lease = check_frozen(frozen, request, enrolled)
+    require(frozen_lease >= lease_time(live["after"]["lease_renew_time"]), "SQLite freeze Lease predates live enrollment")
+    frozen_record_sha = save("sqlite-frozen.json", native)
+    request["frozen_receipt_sha256"] = frozen_sha
 
-        native, evidence, _, _ = phase("copied", ("receipt",))
-        copied, copied_sha = receipt(evidence["receipt"])
-        check_copy(copied, frozen_sha, source, worker)
-        copy_record_sha = write_record_at(fd, "sqlite-copied.json", native)
-        request["retained_copy_sha256"] = copied_sha
+    native, evidence, _ = phase("copied", ("receipt",))
+    copied, copied_sha = receipt(evidence["receipt"])
+    request["retained_handles"] = check_copy(copied, frozen_sha, source, worker, live["handles"])
+    copy_record_sha = save("sqlite-copied.json", native)
+    request["retained_copy_sha256"] = copied_sha
 
-        native, evidence, _, _ = phase("restored", ("receipt", "live", "deployed"))
-        restored, _ = receipt(evidence["receipt"])
-        check_restored(restored, evidence["live"], enrolled, live, frozen_lease, request["service_uid"], copied_sha)
-        check_deployed(evidence["deployed"], request)
-        restored_sha = write_record_at(fd, "sqlite-restored.json", native)
-        require(os.path.samestat(info, run.directory.lstat()), "SQLite evidence directory changed")
-    finally:
-        os.close(fd)
+    native, evidence, _ = phase("restored", ("receipt", "live", "deployed"))
+    restored, _ = receipt(evidence["receipt"])
+    check_restored(restored, evidence["live"], enrolled, live, frozen_lease, request)
+    check_deployed(evidence["deployed"], request)
+    restored_sha = save("sqlite-restored.json", native)
 
-    common = {"schema": request["schema"], "guest": guest, "guest_uid": guest_uid, "source_cluster_uid": source["cluster_uid"]}
+    common = {"schema": request["schema"], "guest": request["guest"], "guest_uid": request["guest_uid"],
+              "source_cluster_uid": source["cluster_uid"]}
     return {
         "release_identity": {**common, "deployed_sha256": deployed_sha, "restored_sha256": restored_sha, **identity},
-        "cold_boot": {**common, "enrolled_sha256": enrolled_sha, **boot},
+        "cold_boot": {**common, "enrolled_sha256": enrolled_sha, "enrollment_bounds_utc_ns": list(bounds), **boot},
         "konnectivity": {**common, "enrolled_sha256": enrolled_sha, "restored_sha256": restored_sha,
                          "before": live, "after": evidence["live"]},
         "worker_continuity": {**common, "enrolled_sha256": enrolled_sha, "frozen_sha256": frozen_record_sha,
@@ -389,3 +467,50 @@ def run_sqlite(run, inputs, *, guest, guest_uid, images, assets, observer_dir, c
                               "node_uid": worker["node_uid"], "root_claim_uid": worker["root_claim_uid"],
                               "root_volume_uid": worker["root_volume_uid"], **restored},
     }
+
+
+def run_sqlite(run, inputs, *, guest, guest_uid, images, assets, observer_dir, collect):
+    """Run each guest phase after validating its predecessor."""
+    request = sqlite_request(run, inputs, guest, guest_uid, images, assets)
+    observer = read_observer(observer_dir)
+
+    def load(name, payload):
+        before = time_ns()
+        require(datetime.now(timezone.utc) < run.not_after, "SQLite stage input expired")
+        raw = collect(name, payload, max_bytes=LIMIT, deadline=run.not_after)
+        after = time_ns()
+        require(datetime.now(timezone.utc) < run.not_after, "SQLite stage input expired")
+        return raw, (before, after)
+
+    fd = os.open(run.directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        info = os.fstat(fd)
+        require((info.st_dev, info.st_ino) == run.directory_identity, "SQLite evidence directory changed")
+
+        def save(name, native):
+            require(len(json_bytes(native)) + 1 <= LIMIT, "SQLite retained record exceeds its byte cap")
+            return write_record_at(fd, name, native)
+
+        observations = validate_phases(request, observer, run.not_after, load, save)
+        require(os.path.samestat(info, run.directory.lstat()), "SQLite evidence directory changed")
+        return observations
+    finally:
+        os.close(fd)
+
+
+def validate_sqlite_evidence(run, inputs, *, guest, guest_uid, images, assets, observer_dir, records, enrollment_bounds):
+    """Replay the five original native file bytes against independently trusted pins and bounds."""
+    _require_fields(records, SQLITE_NATIVE_RECORDS, "retained SQLite records")
+    records = dict(records)
+    request = sqlite_request(run, inputs, guest, guest_uid, images, assets)
+    observer = read_observer(observer_dir)
+
+    def load(name, _payload):
+        return records[f"sqlite-{name}.json"], enrollment_bounds
+
+    def save(name, native):
+        raw = records[name]
+        require(raw == json_bytes(native) + b"\n", "SQLite retained record is not byte-exact")
+        return digest(raw)
+
+    return validate_phases(request, observer, run.not_after, load, save)

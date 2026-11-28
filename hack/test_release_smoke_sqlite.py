@@ -1,3 +1,4 @@
+from copy import deepcopy
 import json
 import os
 from datetime import datetime, timedelta, timezone
@@ -30,6 +31,17 @@ def lease(seconds):
 
 def container(digit):
     return "containerd://" + digit * 64
+
+
+def serial_proof():
+    info = {"container_id": container("d"), "device": 1, "inode": 42, "restart_count": 0, "rotations": 0}
+    return {"source": "guest-console-log/cri-v1", "offset": 0, "size_at_open": 0, "watch_before_vmi": True,
+            "before": dict(info), "after": dict(info)}
+
+
+def bracket(sample):
+    return {**sample, "after": deepcopy({key: val for key, val in sample.items()
+                                         if key not in ("logs_sha256", "exec_sha256", "disk_sha256", "after")})}
 
 
 class SQLiteAdapter(unittest.TestCase):
@@ -77,23 +89,27 @@ class SQLiteAdapter(unittest.TestCase):
         self.prejoin = {**vm, "version": 1, "scope": "synthetic-sqlite-worker-prejoin", "guest_uid": self.guest_uid,
                         "namespace_uid": uid(6), "source_cluster_uid": uid(7), "service_uid": self.service_uid,
                         "source_receipt_sha256": sha(self.source), "assets_receipt_sha256": sha(self.assets),
-                        "mac_address": self.worker["mac_address"], "join_token_request_uid": uid(19),
-                        "join_token_secret_uid": uid(20), "bootstrap_secret_uid": uid(21)}
-        self.live = {
+                         "mac_address": self.worker["mac_address"], "join_token_request_uid": uid(19),
+                         "join_token_secret_uid": uid(20), "bootstrap_secret_uid": uid(21)}
+        self.lease_identity = {"uid": uid(62), "owner_uid": uid(17), "holder_identity": sqlite.WORKER}
+        self.handles = {"source": "a" * 64, "worker": "b" * 64}
+        self.retained_handles = {**self.handles, "reference": "c" * 64, "target": "d" * 64}
+        self.live = bracket({
             **vm, "node_uid": uid(17), "workload_pod_uid": uid(18), "cluster_uid": uid(7), "marker_uid": uid(10),
-            "agent_endpoint": self.source["konnectivity_endpoint"], "lease_owner_uid": uid(17), "system_uuid": uid(13),
+            "agent_endpoint": self.source["konnectivity_endpoint"], "service_uid": self.service_uid, "system_uuid": uid(13),
             "node_ready": True, "agent_ready": True, "workload_ready": True, "logs_sha256": sqlite.MARKER,
             "exec_sha256": sqlite.MARKER, "disk_sha256": sqlite.MARKER, "boot_id": uid(22), "child_cluster_uid": uid(23),
             "agent_pod_uid": uid(24), "agent_daemonset_uid": uid(25), "agent_container_id": container("a"),
             "workload_container_id": container("b"), "workload_image_digest": self.assets["busybox_digest"],
-            "lease_renew_time": lease(2),
-        }
+            "lease_renew_time": lease(2), "lease": dict(self.lease_identity), "handles": dict(self.handles),
+        })
         self.runtime = dict(vmi_uid=uid(15), domain_type="kvm", launcher_pod_uid=uid(26), compute_container_id=container("6"))
         self.frozen = {"version": 1, "guest_uid": self.guest_uid, "namespace_uid": uid(6), "source_cluster_uid": uid(7),
                        "service_uid": self.service_uid, "source_receipt_sha256": sha(self.source),
                        "worker_receipt_sha256": sha(self.worker), "inventory_sha256": "2" * 64,
                        "kubeconfig_sha256": "3" * 64, "old_lease_renew_time": lease(3),
-                       "certificate_refs": [{"type": role, "name": f"sqlite-{role}"} for role in ("ca", "proxy", "sa")]}
+                       "certificate_refs": [{"type": role, "name": f"sqlite-{role}"} for role in ("ca", "proxy", "sa")],
+                       "grouped": {"lease": dict(self.lease_identity), "handles": dict(self.handles)}}
         self.copied = {
             "version": 1, "scope": "synthetic-shared-snapshot", "frozen_receipt_sha256": sha(self.frozen),
             "snapshot": "sqlite-source-frozen", "snapshot_uid": uid(27), "snapshot_class": "sqlite-source-retain",
@@ -102,17 +118,23 @@ class SQLiteAdapter(unittest.TestCase):
             "reference_claim_uid": uid(32), "reference_volume": "pvc-reference", "reference_volume_uid": uid(33),
             "target_claim": sqlite.TARGET_CLAIM, "target_claim_uid": uid(34), "target_volume": "pvc-target",
             "target_volume_uid": uid(35), "datastore_sha256": "5" * 64, "pki_sha256": "6" * 64,
+            "grouped": {"handles": dict(self.retained_handles)},
         }
         self.restored = {"version": 1, "target_cluster_uid": uid(36), "service_uid": self.service_uid,
                          "api_endpoint": self.source["api_endpoint"], "node_uid": uid(17), "lease_renew_time": lease(4),
                          "resumed_vmi_uid": uid(37), "workload_pod_uid": uid(18), "workload_data_sha256": sqlite.MARKER,
-                         "retained_copy_sha256": sha(self.copied)}
-        self.final_live = {**self.live, "cluster_uid": uid(36), "vmi_uid": uid(37), "boot_id": uid(38),
-                           "workload_container_id": container("c"), "lease_renew_time": lease(5)}
+                          "retained_copy_sha256": sha(self.copied),
+                          "grouped": {"lease": dict(self.lease_identity), "before_resume_renew_time": lease(3),
+                                      "handles": dict(self.retained_handles)}}
+        self.final_live = bracket({**self.live, "cluster_uid": uid(36), "vmi_uid": uid(37), "boot_id": uid(38),
+                                   "workload_container_id": container("c"), "agent_container_id": container("e"),
+                                   "lease_renew_time": lease(5), "handles": dict(self.retained_handles)})
         self.calls = []
         self.mutation = lambda name, result: None
 
-    def collect(self, phase, request):
+    def collect(self, phase, request, *, max_bytes, deadline):
+        self.assertEqual(max_bytes, sqlite.LIMIT)
+        self.assertEqual(deadline, self.run.not_after)
         self.calls.append(phase)
         request = sqlite.read_json(request)
         self.assertEqual(request["binding"], self.binding)
@@ -122,13 +144,17 @@ class SQLiteAdapter(unittest.TestCase):
             self.assertEqual(request["service_uid"], self.service_uid)
             self.assertEqual(request["source_receipt_sha256"], sha(self.source))
             self.assertEqual(request["worker_receipt_sha256"], sha(self.worker))
+            self.assertEqual(request["lease"], self.lease_identity)
+            self.assertEqual(request["handles"], self.handles)
         if phase in ("copied", "restored"):
             self.assertEqual(request["frozen_receipt_sha256"], sha(self.frozen))
         if phase == "restored":
             self.assertEqual(request["retained_copy_sha256"], sha(self.copied))
+            self.assertEqual(request["retained_handles"], self.retained_handles)
         boot = {**self.runtime, "boot_id": self.live["boot_id"], "serial_nonce": request["nonce"],
                 "serial_binding_sha256": request["binding_sha256"],
-                "checkpoint": raw({"captureUtcNs": time_ns(), "native": [], "malformed": False, "records": []})}
+                 "checkpoint": raw({"captureUtcNs": time_ns(), "native": [], "malformed": False, "records": []}),
+                 "serial": {**serial_proof(), "bytes": 42, "sha256": "e" * 64, "kernel_start": True}}
         all_evidence = {
             "deployed": self.identity,
             "enrolled": {"source": raw(self.source), "assets": raw(self.assets), "prejoin": raw(self.prejoin),
@@ -149,6 +175,14 @@ class SQLiteAdapter(unittest.TestCase):
             observer.assert_called_once()
             return got
 
+    def replay(self, records, bounds):
+        with patch.object(sqlite, "read_observer"), patch.object(sqlite, "check_observer"):
+            return sqlite.validate_sqlite_evidence(
+                self.run, {"binding": self.binding}, guest=self.guest, guest_uid=self.guest_uid,
+                images=self.images, assets=self.assets, observer_dir=self.directory, records=records,
+                enrollment_bounds=bounds,
+            )
+
     def test_runs_five_gates_and_retains_bound_observations(self):
         got = self.adapter()
         self.assertEqual(self.calls, ["deployed", "enrolled", "frozen", "copied", "restored"])
@@ -159,6 +193,24 @@ class SQLiteAdapter(unittest.TestCase):
             saved = (self.directory / f"sqlite-{record}.json").read_bytes()
             self.assertEqual(got[observed][field], sqlite.digest(saved))
             self.assertEqual(sqlite.read_json(saved)["binding_sha256"], self.run.binding_sha256)
+        records = {name: (self.directory / name).read_bytes() for name in sqlite.SQLITE_NATIVE_RECORDS}
+        bounds = got["cold_boot"]["enrollment_bounds_utc_ns"]
+        self.assertEqual(self.replay(records, bounds), got)
+        restored = sqlite.read_json(records["sqlite-restored.json"])
+        restored["evidence"]["live"]["lease"]["uid"] = uid(66)
+        restored["evidence"]["live"]["after"]["lease"]["uid"] = uid(66)
+        records["sqlite-restored.json"] = sqlite.json_bytes(restored) + b"\n"
+        with self.assertRaisesRegex(ValueError, "restored child cluster, Lease and disks"):
+            self.replay(records, bounds)
+        copied = sqlite.read_json(records["sqlite-copied.json"])
+        inner = json.loads(copied["evidence"]["receipt"])
+        inner["frozen_receipt_sha256"] = "5" * 64
+        copied["evidence"]["receipt"] = raw(inner)
+        records["sqlite-copied.json"] = sqlite.json_bytes(copied) + b"\n"
+        with self.assertRaisesRegex(ValueError, "retained copy differs"):
+            self.replay(records, bounds)
+        with self.assertRaisesRegex(ValueError, "boot capture is outside"):
+            self.replay(records, (bounds[1], bounds[1]))
 
     def test_wrong_runtime_pin_stops_before_fixture(self):
         self.identity["fabric"]["runtime_config"] = "sha256:" + "a" * 64
@@ -205,6 +257,45 @@ class SQLiteAdapter(unittest.TestCase):
             self.adapter()
         self.assertEqual(self.calls[-1], "copied")
 
+    def test_retained_copy_cannot_alias_worker_csi_handle(self):
+        self.copied["grouped"]["handles"]["target"] = self.handles["worker"]
+        with self.assertRaisesRegex(ValueError, "CSI handles alias"):
+            self.adapter()
+        self.assertEqual(self.calls[-1], "copied")
+
+    def test_frozen_service_must_use_enrolled_uid(self):
+        self.frozen["service_uid"] = uid(61)
+        with self.assertRaisesRegex(ValueError, "frozen fixture"):
+            self.adapter()
+        self.assertEqual(self.calls[-1], "frozen")
+
+    def test_lease_holder_and_uid_are_bracketed(self):
+        self.live["after"]["lease"]["holder_identity"] = "another-node"
+        with self.assertRaisesRegex(ValueError, "live bracket"):
+            self.adapter()
+        self.assertEqual(self.calls[-1], "enrolled")
+
+    def test_lease_uid_cannot_change_at_freeze(self):
+        self.frozen["grouped"]["lease"]["uid"] = uid(66)
+        with self.assertRaisesRegex(ValueError, "frozen Lease and disk custody"):
+            self.adapter()
+
+    def test_restored_target_csi_handle_cannot_drift(self):
+        self.restored["grouped"]["handles"]["target"] = "f" * 64
+        with self.assertRaisesRegex(ValueError, "restored Lease and disk custody"):
+            self.adapter()
+
+    def test_restored_agent_and_workload_containers_must_be_fresh(self):
+        self.final_live["agent_container_id"] = self.live["agent_container_id"]
+        self.final_live["after"]["agent_container_id"] = self.live["agent_container_id"]
+        with self.assertRaisesRegex(ValueError, "reused an enrolled container"):
+            self.adapter()
+
+    def test_logs_exec_and_checksum_must_use_one_running_container(self):
+        self.final_live["after"]["workload_container_id"] = container("f")
+        with self.assertRaisesRegex(ValueError, "live bracket"):
+            self.adapter()
+
     def test_restored_node_cannot_be_replaced(self):
         self.final_live["node_uid"] = uid(45)
         with self.assertRaisesRegex(ValueError, "live Node, agent, and workload"):
@@ -215,6 +306,49 @@ class SQLiteAdapter(unittest.TestCase):
         self.restored["lease_renew_time"] = self.frozen["old_lease_renew_time"]
         with self.assertRaisesRegex(ValueError, "Lease did not renew"):
             self.adapter()
+
+
+class GuestCustody(unittest.TestCase):
+    def helper(self, command, *args, doc=None):
+        script = Path(sqlite.__file__).with_name("e2e") / "grouped-sqlite-custody.sh"
+        return subprocess.run(["bash", "-ec", 'source "$1"; shift; ' + command, "bash", script, *args],
+                              input=raw(doc) if doc else "", text=True, capture_output=True, timeout=5)
+
+    def test_guard_rejects_service_replacement_before_dispatch(self):
+        node, service = uid(17), uid(16)
+        request = raw({"service_uid": service, "lease": {"owner_uid": node}})
+        command = 'sqlite_service_guard "$@" && printf dispatched'
+        self.assertEqual(self.helper(command, request, service, node).stdout, "dispatched")
+        replacement = self.helper(command, request, uid(98), node)
+        self.assertNotEqual(replacement.returncode, 0)
+        self.assertEqual(replacement.stdout, "")
+        recovery = Path(sqlite.__file__).with_name("e2e-managed-sqlite-recovery.sh").read_text()
+        self.assertLess(recovery.index('sqlite_service_guard "$grouped"'), recovery.index('"$stage"'))
+
+    def test_lease_uses_pinned_api_and_checks_uid_holder_and_owner(self):
+        expected = {"uid": uid(62), "owner_uid": uid(17), "holder_identity": sqlite.WORKER}
+        lease_obj = {
+            "apiVersion": "coordination.k8s.io/v1", "kind": "Lease",
+            "metadata": {"name": sqlite.WORKER, "namespace": "kube-node-lease", "uid": expected["uid"],
+                         "ownerReferences": [{"apiVersion": "v1", "kind": "Node", "name": sqlite.WORKER, "uid": uid(17)}]},
+            "spec": {"holderIdentity": sqlite.WORKER, "renewTime": lease(3)},
+        }
+        command = 'sqlite_lease "$@"'
+        result = self.helper(command, raw(expected), sqlite.WORKER, doc=lease_obj)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout), {**expected, "renew_time": lease(3)})
+        for key, field, wrong in (("metadata", "uid", uid(45)), ("spec", "holderIdentity", "other"),
+                                  ("metadata", "ownerReferences", [])):
+            with self.subTest(field=field):
+                forged = deepcopy(lease_obj)
+                forged[key][field] = wrong
+                self.assertNotEqual(self.helper(command, raw(expected), sqlite.WORKER, doc=forged).returncode, 0)
+
+    def test_copy_alias_rejected_by_guest_handle_guard(self):
+        source, worker, reference, target = (digit * 64 for digit in "abcd")
+        command = 'sqlite_handles "$@"'
+        self.assertEqual(self.helper(command, source, worker, reference, target).returncode, 0)
+        self.assertNotEqual(self.helper(command, source, worker, reference, worker).returncode, 0)
 
 
 @unittest.skipUnless(os.environ.get("RETAINED_SQLITE"), "requires the pinned retained observer and evidence")
@@ -247,21 +381,30 @@ text = "\\n\\n".join(f"Id={unit}\\nLoadState=loaded\\nActiveState={'active' if u
 rows = [["begin"], ["default", "graphical.target"], *c.unit_rows(text), ["jobs", True, 0, []],
         ["deviceJournal", True], *c.edge_rows(None), ["bootHistory", "unknown", 10, []],
         ["files", False, False, True, True], ["mounts", "vda1", "vda16", "vda15", True, True], ["end"]]
-print((wall + b" " + witness).decode())
+print(f"{wall.decode()} stdout F [    0.000000] Linux version 6.8.0-147")
+print((wall + b" stdout F " + witness).decode())
 for stamp, event in enumerate(("stage=bootcmd", "stage=final", "mount=clean", "asset=verified", "result=ok"), 1):
-    print(f"{wall.decode()} SQLITE-COLDBOOT {stamp} {event}")
+    print(f"{wall.decode()} stdout F SQLITE-COLDBOOT {stamp} {event}")
 for row in rows:
-    print(f"{wall.decode()} {c.PREFIX}{json.dumps([10, row])}")""",
+    print(f"{wall.decode()} stdout F {c.PREFIX}{json.dumps([10, row])}")""",
             wall.rstrip() + f"\nSQLITE-COLDBOOT-BIND {nonce} {binding} {uid(8)}\n".encode(),
         )
         runtime = dict(vmi_uid=uid(1), domain_type="kvm", launcher_pod_uid=uid(7), compute_container_id=container("6"))
-        boot = sqlite.capture_boot(folder, console, runtime, nonce=nonce, binding_sha256=binding)
+        options = dict(nonce=nonce, binding_sha256=binding, serial=serial_proof())
+        boot = sqlite.capture_boot(folder, console, runtime, **options)
         self.assertEqual(boot["boot_id"], uid(8))
         sqlite.check_observer(observer, boot["checkpoint"].encode())
         with self.assertRaisesRegex(ValueError, "boot binding"):
-            sqlite.capture_boot(folder, console + console, runtime, nonce=nonce, binding_sha256=binding)
+            sqlite.capture_boot(folder, console + console, runtime, **options)
         with self.assertRaisesRegex(ValueError, "truncated"):
-            sqlite.capture_boot(folder, console[:-1], runtime, nonce=nonce, binding_sha256=binding)
+            sqlite.capture_boot(folder, console[:-1], runtime, **options)
+        with self.assertRaisesRegex(ValueError, "initial kernel banner"):
+            sqlite.capture_boot(folder, console.split(b"\n", 1)[1], runtime, **options)
+        with self.assertRaisesRegex(ValueError, "malformed SQLite CRI"):
+            sqlite.capture_boot(folder, console.replace(b"stdout F", b"stdout P", 1), runtime, **options)
+        options["serial"]["after"]["rotations"] = 1
+        with self.assertRaisesRegex(ValueError, "restart or rotation"):
+            sqlite.capture_boot(folder, console, runtime, **options)
 
         seed = Path(sqlite.__file__).with_name("e2e") / "grouped-sqlite-boot.sh"
         cfg = subprocess.check_output(
