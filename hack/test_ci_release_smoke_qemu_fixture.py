@@ -7,6 +7,7 @@ import tempfile
 import unittest
 import zipfile
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import release_smoke_qemu_build as build
@@ -68,23 +69,33 @@ class IsolationProfile(unittest.TestCase):
         lib = Path("/approved/closure.so")
         exact = {tool_paths["loader"], tool_paths["libslirp"], lib}
         substituted = exact | {Path("/unapproved/libz.so")}
-        with (patch.object(fixture, "required_runtime_files", return_value={lib}),
+        with (patch.object(fixture, "required_runtime_files", return_value=({"python": lib, "shell": lib}, {lib})),
               patch.object(fixture, "pinned_tool", side_effect=lambda _pins, name: tool_paths[name]) as tool,
               patch.object(fixture, "pinned_file", return_value=lib),
               patch.object(fixture, "resolved_libraries", return_value=exact) as resolver):
             profile = {"tools": {}, "runtime": [{}]}
             self.assertEqual(fixture.check_runtime(profile), tool_paths)
             self.assertEqual([call.args[1] for call in tool.call_args_list], list(fixture.TOOLS))
+            self.assertEqual([call.args[1] for call in resolver.call_args_list][-2:], [lib, lib])
             resolver.return_value = substituted
             with self.assertRaisesRegex(ValueError, "outside the approved runtime closure"):
                 fixture.check_runtime(profile)
 
     def test_writable_runtime_root_prevents_verifying_tools(self):
-        with (patch.object(fixture.os, "statvfs", return_value=type("Flags", (), {"f_flag": 0})()),
+        with (patch.object(fixture.os, "statvfs", return_value=SimpleNamespace(f_flag=0)),
               patch.object(fixture, "pinned_tool") as tool):
             with self.assertRaisesRegex(ValueError, "immutable runtime root"):
                 fixture.check_runtime({})
         tool.assert_not_called()
+
+    def test_writable_submount_under_library_path_is_rejected(self):
+        mountinfo = (
+            "21 19 0:34 / / ro - squashfs /dev/loop1 ro\n"
+            "22 21 0:35 / /usr/lib/x86_64-linux-gnu/extra rw - tmpfs tmpfs rw\n"
+        )
+        with self.assertRaisesRegex(ValueError, "writable library or configuration submount"):
+            fixture.check_runtime_mounts(mountinfo)
+        fixture.check_runtime_mounts(mountinfo.replace("extra rw", "extra ro"))
 
     def test_pinned_runtime_rejects_a_writable_filesystem_view(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()

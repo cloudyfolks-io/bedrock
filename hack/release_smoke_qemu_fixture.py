@@ -28,6 +28,7 @@ MAC = "52:54:00:12:34:56"
 PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 LIMIT = 65536
 GIB = 1024**3
+RUNTIME_DIRS = tuple(Path(path) for path in ("/usr", "/etc", "/lib", "/lib64", "/bin", "/sbin"))
 
 
 def unique(items):
@@ -100,6 +101,8 @@ def pinned_file(pin, *, executable):
     path = canonical(Path(pin["path"]))
     if not os.statvfs(path).f_flag & os.ST_RDONLY:
         raise ValueError("fixture tools and libraries require the protected immutable runtime")
+    if not any(path.is_relative_to(root) for root in RUNTIME_DIRS):
+        raise ValueError("fixture tool is outside the immutable runtime directories")
     for parent in path.parents:
         info = parent.stat()
         if not stat.S_ISDIR(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
@@ -137,28 +140,39 @@ def resolved_libraries(loader, program):
     return dependencies
 
 
+def check_runtime_mounts(mountinfo):
+    for line in mountinfo.splitlines():
+        fields = line.split()
+        if (any(Path(fields[4]).is_relative_to(root) for root in RUNTIME_DIRS)
+                and "ro" not in fields[5].split(",")):
+            raise ValueError("fixture runtime has a writable library or configuration submount")
+
+
 def required_runtime_files():
     if not all(os.statvfs(path).f_flag & os.ST_RDONLY for path in ("/", "/etc")):
         raise ValueError("fixture requires the same immutable runtime root for tools and loader configuration")
+    check_runtime_mounts(Path("/proc/self/mountinfo").read_text())
     if os.path.lexists("/etc/ld.so.preload"):
         raise ValueError("fixture does not allow system loader preloads")
-    paths = {Path(sys.executable).resolve(strict=True), Path("/bin/sh").resolve(strict=True)}
+    interpreters = {"python": Path(sys.executable).resolve(strict=True), "shell": Path("/bin/sh").resolve(strict=True)}
+    required = set(interpreters.values())
     cache = Path("/etc/ld.so.cache")
     if os.path.lexists(cache):
-        paths.add(cache.resolve(strict=True))
-    return paths
+        required.add(cache.resolve(strict=True))
+    return interpreters, required
 
 
 def check_runtime(profile):
-    required = required_runtime_files()
+    interpreters, required = required_runtime_files()
     if not isinstance(profile["runtime"], list) or not profile["runtime"]:
         raise ValueError("independently pinned fixture runtime dependencies are required")
     tools = {name: pinned_tool(profile["tools"], name) for name in TOOLS}
     approved = {pinned_file(pin, executable=False) for pin in profile["runtime"]} | set(tools.values())
     if not required <= approved:
         raise ValueError("fixture interpreter, shell or loader cache is outside the approved runtime closure")
-    for name in PROGRAMS:
-        resolved = resolved_libraries(tools["loader"], tools[name])
+    programs = {name: tools[name] for name in PROGRAMS} | interpreters
+    for name, program in programs.items():
+        resolved = resolved_libraries(tools["loader"], program)
         if not resolved <= approved or tools["loader"] not in resolved:
             raise ValueError(f"fixture executable resolved outside the approved runtime closure: {name}")
         if name == "qemu" and tools["libslirp"] not in resolved:
