@@ -224,6 +224,7 @@ def verify_offline_staging(zip_path, *, out_parent, binding, approved, trusted_r
                 if retain_oci:
                     retained = layout.rename(scratch / f"{directory.name}.oci")
                     result["oci_layout"] = retained
+                    result["raw_oci"] = (staging / raw_oci).rename(directory / raw_oci)
         return result
     except BaseException:
         shutil.rmtree(directory)
