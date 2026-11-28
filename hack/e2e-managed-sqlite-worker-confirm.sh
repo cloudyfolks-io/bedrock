@@ -43,6 +43,7 @@ image = "docker.io/library/busybox:1.37.0"
 marker = b"sqlite-worker-data-before-handoff\n"
 marker_dir = "/var/lib/sqlite-continuity"
 failure = "The approved existing SQLite worker could not be verified."
+konnectivity_failure = "The SQLite worker Konnectivity agent did not become Ready."
 
 
 def require(condition, message=failure):
@@ -324,6 +325,54 @@ def workload_identity(source, expected_image):
     return info["uid"], state["containerID"]
 
 
+def agent_state(obj, address):
+    agent = "konnectivity-agent"
+    pods = [pod for pod in obj["items"] if pod["spec"].get("nodeName") == worker and
+            pod["spec"].get("serviceAccountName") == agent and not pod["metadata"].get("deletionTimestamp")]
+    if len(pods) != 1:
+        return "absent" if not pods else "ambiguous"
+    pod, = pods
+    containers = [item for item in pod["spec"]["containers"] if item["name"] == agent]
+    if len(containers) != 1:
+        return "wrong-container"
+    args = containers[0].get("args", [])
+    endpoint_args = sorted(arg for arg in args if arg.startswith(("--proxy-server-host=", "--proxy-server-port=")))
+    if endpoint_args != ["--proxy-server-host=" + address, "--proxy-server-port=8132"]:
+        return "wrong-endpoint"
+    statuses = [item for item in pod["status"].get("containerStatuses", []) if item["name"] == agent]
+    if len(statuses) != 1:
+        return "no-status"
+    state = statuses[0]
+    current = state.get("state", {})
+    if pod["status"].get("phase") == "Running" and state["ready"] is True and current.get("running") is not None:
+        return "ready"
+    reason = (current.get("waiting") or {}).get("reason")
+    if reason in ("ContainerCreating", "ErrImagePull", "ImagePullBackOff", "CrashLoopBackOff",
+                  "CreateContainerError", "CreateContainerConfigError"):
+        return reason
+    if current.get("terminated") is not None:
+        return "terminated"
+    return "not-ready"
+
+
+def wait_konnectivity(source):
+    state = "unavailable"
+    address = source["konnectivity_endpoint"].removesuffix(":8132")
+
+    def ready():
+        nonlocal state
+        state = "unavailable"
+        pods = record(child(source, "-n", "kube-system", "get", "pods", "-l", "k8s-app=konnectivity-agent",
+                            "--field-selector=spec.nodeName=" + worker, "-o", "json"))
+        state = agent_state(pods, address)
+        return state == "ready"
+
+    try:
+        wait_for(ready, 120, konnectivity_failure)
+    finally:
+        print(f"SQLite Konnectivity agent state: {state}", file=sys.stderr, flush=True)
+
+
 def main(guest, source_path, assets_path, prejoin_path, prejoin_sha):
     proof = approved(prejoin_path, prejoin_sha)
     source = approved(source_path, proof["source_receipt_sha256"])
@@ -360,6 +409,7 @@ def main(guest, source_path, assets_path, prejoin_path, prejoin_sha):
     workload_uid, container_id = wait_for(lambda: workload_identity(source, assets["busybox_digest"]), 900,
                                           "The exact SQLite worker workload did not become Ready.")
     require(container_id)
+    wait_konnectivity(source)
     require(child(source, "-n", "default", "logs", workload, "-c", "marker") == marker and
             child(source, "-n", "default", "exec", workload, "-c", "marker", "--", "cat", "/data/marker") == marker and
             child(source, "-n", "default", "exec", workload, "-c", "marker", "--", "sha256sum", "/data/marker").split()[0].decode() == digest(marker))
@@ -408,7 +458,7 @@ try:
     main(*sys.argv[1:])
 except ValueError as error:
     report_checkpoint(error)
-    allowed = {failure, "The existing SQLite worker Node did not become Ready.", "The original SQLite worker Lease did not appear.",
+    allowed = {failure, konnectivity_failure, "The existing SQLite worker Node did not become Ready.", "The original SQLite worker Lease did not appear.",
                "The exact SQLite worker workload did not become Ready.", "The original SQLite worker token was not revoked.",
                "The SQLite worker Lease disappeared.", "The existing SQLite worker Lease did not renew after token revocation."}
     sys.exit(str(error) if str(error) in allowed else failure)
