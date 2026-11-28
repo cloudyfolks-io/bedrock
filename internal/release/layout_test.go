@@ -202,6 +202,22 @@ func TestPullLayoutWritesTheIndexAndOnlyTheTargetPlatform(t *testing.T) {
 	}
 }
 
+func TestPackLocalIndexRequiresArchitectureInCopiedConfig(t *testing.T) {
+	index := indexOf(platformEntry(imageFor(t, v1.Platform{}), linuxAMD64))
+	digest, err := index.Digest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	if _, err := layout.Write(dir, indexOf(mutate.IndexAddendum{Add: index})); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := PackLocalIndex(dir, "ghcr.io/cloudyfolks-io/bedrock@"+digest.String(),
+		filepath.Join(t.TempDir(), "bad.tar"), "amd64"); err == nil || !strings.Contains(err.Error(), "local image config") {
+		t.Fatalf("expected platform mismatch, got %v", err)
+	}
+}
+
 func TestPackLocalIndexPreservesReleaseReferenceAndRejectsCorruption(t *testing.T) {
 	amd := imageFor(t, linuxAMD64)
 	arm := imageFor(t, linuxARM64)
@@ -240,6 +256,41 @@ func TestPackLocalIndexPreservesReleaseReferenceAndRejectsCorruption(t *testing.
 		if _, exists := files[blob]; exists {
 			t.Fatalf("unexpected arm64 blob %s", blob)
 		}
+	}
+	for _, relative := range []string{"oci-layout", "index.json"} {
+		t.Run(relative, func(t *testing.T) {
+			path := filepath.Join(source, relative)
+			original, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() {
+				if err := os.WriteFile(path, original, 0o644); err != nil {
+					t.Error(err)
+				}
+			})
+			broken := []byte(`{"imageLayoutVersion":"0.0.0"}`)
+			if relative == "index.json" {
+				var outer v1.IndexManifest
+				if err := json.Unmarshal(original, &outer); err != nil {
+					t.Fatal(err)
+				}
+				outer.Manifests[0].Size++
+				broken, err = json.Marshal(outer)
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := os.WriteFile(path, broken, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := PackLocalIndex(source, ref, dest, "amd64"); err == nil {
+				t.Fatal("invalid OCI layout metadata was accepted")
+			}
+			if indexManifestFromTar(t, dest).Manifests[0].Digest != digest {
+				t.Fatal("a rejected input replaced the existing artifact")
+			}
+		})
 	}
 	for _, test := range []struct{ name, path string }{
 		{"index", indexBlob},

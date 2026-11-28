@@ -125,12 +125,12 @@ func RunBundleBuild(ctx context.Context, o bundleBuildOptions, deps BundleDeps, 
 	defer cleanup()
 	step(stdout, "pulling %d images", len(bundle.Images)+1)
 	pull := func(ctx context.Context, ref, dest string) (string, error) {
-		if o.bedrockLayout != "" && ref == bundle.Spec.Image {
-			return release.PackLocalIndex(o.bedrockLayout, ref, dest, o.arch)
-		}
 		return deps.Pull(ctx, ref, dest, o.cacheDir, o.arch)
 	}
-	spec, err := release.BuildBundle(ctx, release.BundleInputs{ReleaseDir: o.releaseDir, Arch: o.arch, K0sBinary: k0sPath, BedrockBinary: o.bedrockBinary, K0sAirgap: airgap, Pull: pull}, workDir)
+	spec, err := release.BuildBundle(ctx, release.BundleInputs{
+		ReleaseDir: o.releaseDir, Arch: o.arch, K0sBinary: k0sPath, BedrockBinary: o.bedrockBinary,
+		BedrockLayout: o.bedrockLayout, K0sAirgap: airgap, Pull: pull,
+	}, workDir)
 	if err != nil {
 		return fail(stderr, err)
 	}

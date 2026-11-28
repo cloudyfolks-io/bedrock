@@ -3,6 +3,7 @@ package release
 import (
 	"archive/tar"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"io/fs"
@@ -58,9 +59,25 @@ func PackLocalIndex(source, ref, dest, arch string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	if err := requireOCILayout(source); err != nil {
+		return "", err
+	}
 	root, err := layout.ImageIndexFromPath(source)
 	if err != nil {
 		return "", err
+	}
+	outer, err := root.IndexManifest()
+	if err != nil {
+		return "", err
+	}
+	var declared v1.Descriptor
+	for _, descriptor := range outer.Manifests {
+		if descriptor.Digest == expected {
+			if declared.Size != 0 || !descriptor.MediaType.IsIndex() || descriptor.Size <= 0 {
+				return "", fmt.Errorf("invalid or duplicate local OCI index descriptor for %s", expected)
+			}
+			declared = descriptor
+		}
 	}
 	index, err := root.ImageIndex(expected)
 	if err != nil {
@@ -70,8 +87,8 @@ func PackLocalIndex(source, ref, dest, arch string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if top.Digest != expected {
-		return "", fmt.Errorf("local index hashes to %s, expected %s", top.Digest, expected)
+	if top.Digest != expected || top.Size != declared.Size {
+		return "", fmt.Errorf("local index differs from its pinned descriptor for %s", expected)
 	}
 	platform := v1.Platform{OS: "linux", Architecture: arch}
 	manifest, err := index.IndexManifest()
@@ -102,21 +119,45 @@ func PackLocalIndex(source, ref, dest, arch string) (string, error) {
 	if actual.Digest != child.Digest || actual.Size != child.Size {
 		return "", fmt.Errorf("local %s manifest differs from its index descriptor", platform)
 	}
-	if err := requireImagePlatform(image, platform); err != nil {
-		return "", err
-	}
 	if err := packLayout(ref, dest, func(path layout.Path) (v1.Descriptor, error) {
 		if err := writeIndexPlatform(path, index, platform); err != nil {
 			return v1.Descriptor{}, err
 		}
-		return top, checkLocalBlobs(string(path), image, top, child)
+		return top, checkLocalBlobs(string(path), image, platform, top, child)
 	}); err != nil {
 		return "", fmt.Errorf("pack local %s image: %w", platform, err)
 	}
 	return expected.String(), nil
 }
 
-func checkLocalBlobs(source string, image v1.Image, descriptors ...v1.Descriptor) error {
+func requireOCILayout(source string) error {
+	file := filepath.Join(source, "oci-layout")
+	info, err := os.Lstat(file)
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() || info.Size() > 1024 {
+		return fmt.Errorf("invalid OCI image layout marker")
+	}
+	marker, err := os.Open(file)
+	if err != nil {
+		return err
+	}
+	defer marker.Close()
+	raw, err := io.ReadAll(io.LimitReader(marker, 1025))
+	if err != nil {
+		return err
+	}
+	var version struct {
+		ImageLayoutVersion string `json:"imageLayoutVersion"`
+	}
+	if len(raw) > 1024 || json.Unmarshal(raw, &version) != nil || version.ImageLayoutVersion != "1.0.0" {
+		return fmt.Errorf("expected an OCI image layout version 1.0.0")
+	}
+	return nil
+}
+
+func checkLocalBlobs(source string, image v1.Image, platform v1.Platform, descriptors ...v1.Descriptor) error {
 	manifest, err := image.Manifest()
 	if err != nil {
 		return err
@@ -140,6 +181,19 @@ func checkLocalBlobs(source string, image v1.Image, descriptors ...v1.Descriptor
 		if digest != blob.Digest.String() {
 			return fmt.Errorf("local OCI blob checksum mismatch: %s", blob.Digest)
 		}
+	}
+	copiedConfig, err := os.Open(filepath.Join(source, "blobs", "sha256", manifest.Config.Digest.Hex))
+	if err != nil {
+		return err
+	}
+	defer copiedConfig.Close()
+	config, err := v1.ParseConfigFile(copiedConfig)
+	if err != nil {
+		return err
+	}
+	have := v1.Platform{OS: config.OS, Architecture: config.Architecture, Variant: config.Variant}
+	if !platformMatches(have, platform) {
+		return fmt.Errorf("the local image config is %s, the bundle is for %s", have, platform)
 	}
 	return nil
 }
@@ -167,11 +221,7 @@ func packLayout(ref, dest string, write func(layout.Path) (v1.Descriptor, error)
 			return err
 		}
 	}
-	if err := tarDirectory(dir, dest); err != nil {
-		os.Remove(dest)
-		return err
-	}
-	return nil
+	return tarDirectory(dir, dest)
 }
 
 func withRefName(desc v1.Descriptor, ref string) v1.Descriptor {
