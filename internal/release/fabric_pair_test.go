@@ -88,6 +88,10 @@ spec:
 		wantError       string
 	}{
 		{"paired release", schema, image, image, []string{image}, 20, ""},
+		{"paired release with separate FRR image", schema, image, image, []string{image, "quay.io/frrouting/frr:10.7.0"}, 20, ""},
+		{"mutable image in inventory", schema, image, image, []string{image, "localhost:5001/fabric:test"}, 20, "does not match the expected release pin"},
+		{"official image is not the selected mirror", schema, image, image, []string{image, oldImage}, 20, "does not match the expected release pin"},
+		{"mutable rendered init image", schema, image + "\n      initContainers:\n        - name: setup\n          image: localhost:5001/fabric:test", image, []string{image}, 20, "does not match the expected release pin"},
 		{"old Fabric binary", schema, oldImage, image, []string{image, oldImage}, 20, "does not use the expected image"},
 		{"old Fabric schema", strings.Replace(schema, "observedGeneration", "olderStatus", 1), image, image, []string{image}, 20, "lacks the v1 ACL generation receipt"},
 		{"unlisted image", schema, image, image, nil, 20, "inventories do not contain"},
