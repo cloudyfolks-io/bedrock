@@ -1,8 +1,11 @@
 import base64
+import fcntl
+import gzip
 import hashlib
 import io
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tarfile
@@ -13,7 +16,7 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 import release_promotion as promotion
-from release_bundle_contents import IMAGE_NAME, IMAGE_REF, image_file
+from release_bundle_contents import IMAGE_NAME, IMAGE_REF, image_file, verify_airgap_graph
 from release_stage_assets import SIGNATURE, SUMS
 from test_ci_smoke_receipt import fixture
 from test_ci_stage_provenance import NOW, SOURCE, responses
@@ -40,8 +43,12 @@ def image_layout(tagged, *, corrupt=None):
         return {"mediaType": media, "digest": f"sha256:{digest}", "size": len(raw)}
 
     architecture = "arm64" if corrupt == "platform" else "amd64"
-    config = blob("application/vnd.oci.image.config.v1+json", json.dumps({"os": "linux", "architecture": architecture}).encode())
-    layer = blob("application/vnd.oci.image.layer.v1.tar+gzip", b"test layer")
+    layer_tar = tar_bytes({"test": b"test layer"})
+    config = blob("application/vnd.oci.image.config.v1+json", json.dumps({
+        "os": "linux", "architecture": architecture,
+        "rootfs": {"type": "layers", "diff_ids": [f"sha256:{hashlib.sha256(layer_tar).hexdigest()}"]},
+    }).encode())
+    layer = blob("application/vnd.oci.image.layer.v1.tar+gzip", gzip.compress(layer_tar, mtime=0))
     child = blob(manifest_type, json.dumps({"schemaVersion": 2, "config": config, "layers": [layer]}).encode())
     child["platform"] = {"os": "linux", "architecture": "amd64"}
     arm64 = dict(child, platform={"os": "linux", "architecture": "arm64"})
@@ -54,6 +61,8 @@ def image_layout(tagged, *, corrupt=None):
     }).encode()
     if corrupt == "missing-child":
         del files[f"blobs/sha256/{child['digest'].removeprefix('sha256:')}"]
+    if corrupt == "missing-layer":
+        del files[f"blobs/sha256/{layer['digest'].removeprefix('sha256:')}"]
     if corrupt in ("layer", "child", "index"):
         target = {"layer": layer, "child": child, "index": root}[corrupt]["digest"].removeprefix("sha256:")
         files[f"blobs/sha256/{target}"] += b"corrupt"
@@ -96,7 +105,11 @@ class PromotionTest(unittest.TestCase):
         binary = {"amd64": b"amd64 fixture", "arm64": b"arm64 fixture"}
         bin_sums = {arch: f"sha256:{hashlib.sha256(data).hexdigest()}" for arch, data in binary.items()}
         k0s = b"k0s fixture"
-        _, airgap = image_layout("registry.k8s.io/pause:3.10", corrupt="layer" if corrupt == "airgap-blob" else None)
+        airgap_corruption = {
+            "airgap-blob": "layer", "airgap-child": "missing-child",
+            "airgap-layer": "missing-layer", "airgap-platform": "platform",
+        }.get(corrupt)
+        _, airgap = image_layout("registry.k8s.io/pause:3.10", corrupt=airgap_corruption)
         if corrupt == "airgap-format":
             airgap = tar_bytes({"unexpected": b"data"})
         self.approved["k0s_airgap_digest"] = f"sha256:{hashlib.sha256(airgap).hexdigest()}"
@@ -197,7 +210,23 @@ class PromotionTest(unittest.TestCase):
         if not self.verifier.exists():
             self.skipTest("requires the offline Go Fabric verifier")
         files = self.create_artifact()
-        with patch.object(promotion, "download_artifact", wraps=promotion.download_artifact) as download:
+        original = self.root / "mutable-original"
+        shutil.copyfile(self.verifier, original)
+        original.chmod(0o755)
+        self.verifier = original
+        real_run = subprocess.run
+
+        def run_sealed(cmd, **kwargs):
+            fd, = kwargs["pass_fds"]
+            required = fcntl.F_SEAL_WRITE | fcntl.F_SEAL_GROW | fcntl.F_SEAL_SHRINK | fcntl.F_SEAL_SEAL
+            self.assertEqual(fcntl.fcntl(fd, fcntl.F_GET_SEALS) & required, required)
+            original.write_bytes(b"changed after the verified copy")
+            return real_run(cmd, **kwargs)
+
+        with (
+            patch.object(promotion, "download_artifact", wraps=promotion.download_artifact) as download,
+            patch("release_bundle_contents.subprocess.run", side_effect=run_sealed),
+        ):
             oid, directory, digest = self.gate()
         download.assert_called_once_with(f"{self.endpoint}/zip", self.scratch / "actions.zip", self.zip.stat().st_size)
         self.assertFalse((self.scratch / "actions.zip").exists())
@@ -222,13 +251,27 @@ class PromotionTest(unittest.TestCase):
             ("layer", "OCI blob hash mismatch"), ("child", "OCI blob hash mismatch"),
             ("index", "OCI blob hash mismatch"), ("missing-child", "missing or invalid OCI descriptor"),
             ("platform", "config does not match Linux/amd64"), ("binary", "embedded binary bytes differ"),
-            ("airgap-hash", "independently approved hash"), ("airgap-format", "missing OCI layout"),
-            ("airgap-blob", "airgap blob hash mismatch"),
+            ("airgap-hash", "independently approved hash"), ("airgap-format", "invalid OCI layout"),
+            ("airgap-blob", "OCI blob hash mismatch"), ("airgap-child", "missing or invalid OCI descriptor"),
+            ("airgap-layer", "missing or invalid OCI descriptor"), ("airgap-platform", "config does not match Linux/amd64"),
         ):
             with self.subTest(corrupt=corrupt):
                 self.create_artifact(corrupt=corrupt)
                 with self.assertRaisesRegex(ValueError, error):
                     self.gate()
+
+    def test_airgap_graph_refuses_a_cycle_and_size_or_type_mismatch(self):
+        digest = "sha256:" + "a" * 64
+        index = "application/vnd.oci.image.index.v1+json"
+        # Synthetic graph map tests cycle handling independently of SHA-256 preimage resistance.
+        descriptor = {"mediaType": index, "digest": digest, "size": 1}
+        graph = {digest: json.dumps({"schemaVersion": 2, "manifests": [descriptor]}).encode()}
+        with self.assertRaisesRegex(ValueError, "cyclic"):
+            verify_airgap_graph([descriptor], {digest: 1}, graph)
+        with self.assertRaisesRegex(ValueError, "size mismatch"):
+            verify_airgap_graph([descriptor], {digest: 2}, graph)
+        with self.assertRaisesRegex(ValueError, "invalid OCI descriptor"):
+            verify_airgap_graph([dict(descriptor, mediaType="text/plain")], {digest: 1}, graph)
 
     def test_no_provisioned_verifier_means_no_verified_bundle(self):
         self.create_artifact()
@@ -298,9 +341,11 @@ class PromotionTest(unittest.TestCase):
     def test_source_approval_binds_source_pr_and_review(self):
         head = "a" * 40
         approved = {
-            "schema": 2, "repository": promotion.REPOSITORY, "source_sha": SOURCE,
+            "schema": 3, "repository": promotion.REPOSITORY, "source_sha": SOURCE,
             "pr_head_sha": head, "pull_request": 42, "review_id": 35, "reviewer_id": 78,
             "ci_run_id": 55, "ci_attempt": 2, "ci_workflow_id": 77, "ci_check_run_id": 81,
+            "ci_source_job_id": 84, "ci_base_sha": "b" * 40, "ci_checkout_sha": "c" * 40, "ci_tree_sha": "d" * 40,
+            "ci_workflow_digest": "sha256:" + "c" * 64, "ci_receipt_digest": "sha256:" + "d" * 64,
             "k0s_version": "v1.36.3+k0s.1", "fabric_verifier_digest": "sha256:" + "a" * 64,
             "k0s_airgap_digest": "sha256:" + "b" * 64,
         }
@@ -314,7 +359,10 @@ class PromotionTest(unittest.TestCase):
                   "submitted_at": "2026-11-28T08:00:00Z"}
         remote = {
             endpoint: pr, f"{endpoint}/reviews/35": review,
-            f"{promotion.API}/git/commits/{SOURCE}": {"sha": SOURCE, "verification": {"verified": True, "reason": "valid"}},
+            f"{promotion.API}/git/commits/{SOURCE}": {
+                "sha": SOURCE, "tree": {"sha": approved["ci_tree_sha"]},
+                "verification": {"verified": True, "reason": "valid"},
+            },
         }
         data = json.dumps(approved).encode()
         envelope = json.dumps({
@@ -338,18 +386,32 @@ class PromotionTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "merged PR.merge_commit_sha"):
                 promotion.verify_source_approval(envelope, **keys)
             pr["merge_commit_sha"] = SOURCE
+            commit = remote[f"{promotion.API}/git/commits/{SOURCE}"]
+            with patch.dict(commit, tree={"sha": "e" * 40}), self.assertRaisesRegex(ValueError, "signed source tree"):
+                promotion.verify_source_approval(envelope, **keys)
             review["commit_id"] = SOURCE
             with self.assertRaisesRegex(ValueError, "PR review.commit_id"):
                 promotion.verify_source_approval(envelope, **keys)
 
     def test_pr_required_test_binds_app_path_and_exact_head_attempt(self):
         head = "a" * 40
+        ci_base = "e" * 40
+        checkout = "f" * 40
+        tree = "c" * 40
+        ci = b"trusted CI"
+        ci_digest = f"sha256:{hashlib.sha256(ci).hexdigest()}"
+        receipt = json.dumps({
+            "schema": 1, "repository": promotion.REPOSITORY, "ref": "refs/pull/42/merge", "run_id": 55, "attempt": 2,
+            "checkout_sha": checkout, "tree_sha": tree, "base_sha": ci_base, "head_sha": head, "workflow_digest": ci_digest,
+        }).encode()
         approved = {"source_sha": SOURCE, "pr_head_sha": head, "pull_request": 42, "ci_run_id": 55, "ci_attempt": 2,
-                    "ci_workflow_id": 77, "ci_check_run_id": 81}
+                    "ci_workflow_id": 77, "ci_check_run_id": 81, "ci_source_job_id": 83, "ci_base_sha": ci_base,
+                    "ci_checkout_sha": checkout, "ci_tree_sha": tree, "ci_workflow_digest": ci_digest,
+                    "ci_receipt_digest": f"sha256:{hashlib.sha256(receipt).hexdigest()}"}
         pr = {"base": {"repo": {"id": 19}}, "merged_at": "2026-11-28T08:01:00Z"}
         repo = {"id": 19, "full_name": promotion.REPOSITORY}
         success = {"status": "completed", "conclusion": "success"}
-        base = {"ref": "main", "repo": {"id": 19}}
+        base = {"ref": "main", "sha": ci_base, "repo": {"id": 19}}
         workflow = {"id": 77, "path": promotion.CI_WORKFLOW}
         blob = {"path": promotion.CI_WORKFLOW, "type": "file", "sha": "b" * 40}
         check = {**success, "id": 81, "name": "test", "head_sha": head, "app": {"id": 15368},
@@ -361,15 +423,29 @@ class PromotionTest(unittest.TestCase):
         job = {**success, "name": "test", "run_id": 55, "run_attempt": 2, "head_sha": head,
                "check_run_url": f"https://api.github.com/{promotion.API}/check-runs/81",
                "started_at": "2026-11-28T07:45:00Z", "completed_at": check["completed_at"]}
+        evidence = {
+            **job, "id": 83, "name": "source-tree", "started_at": "2026-11-28T07:04:00Z",
+            "completed_at": "2026-11-28T07:11:00Z",
+            "steps": [{
+                **success, "name": "Record the qualified merge tree", "started_at": "2026-11-28T07:06:00Z",
+                "completed_at": "2026-11-28T07:10:00Z",
+            }],
+        }
+        merge = {"sha": checkout, "tree": {"sha": tree}, "parents": [{"sha": ci_base}, {"sha": head}]}
         attempt = f"{promotion.API}/actions/runs/55/attempts/2"
         remote = {f"{promotion.API}/actions/workflows/77": workflow, attempt: run,
                   f"{promotion.API}/contents/{promotion.CI_WORKFLOW}?ref={head}": blob,
-                  f"{promotion.API}/check-runs/81": check, f"{attempt}/jobs?per_page=100": [{"jobs": [job]}]}
+                  f"{promotion.API}/contents/{promotion.CI_WORKFLOW}?ref={checkout}": blob,
+                  f"{promotion.API}/git/commits/{checkout}": merge,
+                  f"{promotion.API}/check-runs/81": check, f"{attempt}/jobs?per_page=100": [{"jobs": [job, evidence]}]}
+        log_line = b"2026-11-28T07:07:00.1234567Z BEDROCK_CI_SOURCE_TREE_V1 " + receipt + b"\r\n"
         with (
             patch.object(promotion, "github", side_effect=lambda endpoint, *args: remote[endpoint]),
-            patch.object(promotion, "git", return_value=("b" * 40).encode()),
+            patch.object(promotion, "git", side_effect=lambda cmd, *args: ("b" * 40).encode() if cmd == "rev-parse" else ci),
+            patch.object(promotion, "_bounded_output", return_value=log_line) as logs,
         ):
             promotion.verify_pr_ci(approved, pr)
+            self.assertEqual(logs.call_args.args[0][-1], f"{promotion.API}/actions/jobs/83/logs")
             for obj, field, value in (
                 (workflow, "path", promotion.RELEASE_WORKFLOW), (run, "event", "workflow_dispatch"),
                 (blob, "sha", "c" * 40),
@@ -377,16 +453,32 @@ class PromotionTest(unittest.TestCase):
                 (check, "app", {"id": 123}), (check, "head_sha", SOURCE), (check, "check_suite", {"id": 8}),
                 (job, "name", "qualification / test"), (job, "run_attempt", 1),
                 (check, "completed_at", "2026-11-28T09:00:00Z"),
+                (merge, "parents", [{"sha": head}, {"sha": ci_base}]), (merge, "tree", {"sha": "0" * 40}),
+                (base, "sha", SOURCE), (evidence, "run_attempt", 1), (evidence, "steps", []),
             ):
                 with self.subTest(field=field, value=value), patch.dict(obj, {field: value}):
                     with self.assertRaises(ValueError):
                         promotion.verify_pr_ci(approved, pr)
+            for wrong_log in (
+                log_line * 2, log_line.replace(tree.encode(), b"1" * 40),
+                log_line.replace(b"T07:07:", b"T07:03:"), b"missing",
+            ):
+                with self.subTest(wrong_log=wrong_log):
+                    logs.return_value = wrong_log
+                    with self.assertRaisesRegex(ValueError, "CI merge checkout receipt"):
+                        promotion.verify_pr_ci(approved, pr)
+            logs.return_value = log_line
+            with (
+                patch.dict(approved, ci_receipt_digest=f"sha256:{hashlib.sha256(receipt + b' ').hexdigest()}"),
+                self.assertRaisesRegex(ValueError, "receipt digest"),
+            ):
+                promotion.verify_pr_ci(approved, pr)
 
     def test_tag_recheck_rejects_a_different_object(self):
         admission = self.oid, self.evidence["main"], json.dumps(self.receipt).encode()
         with (
             patch.object(promotion, "admission", return_value=admission),
-            patch.object(promotion, "staged_attempt") as stage,
+            patch.object(promotion, "staged_attempt", return_value=(self.endpoint, self.evidence["artifact"], {})) as stage,
         ):
             promotion.recheck_tag({}, self.scratch, self.oid)
             stage.assert_called_once_with(self.binding, self.evidence["main"])

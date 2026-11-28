@@ -451,10 +451,15 @@ jobs:
           }
           state=$(version_state)
           if [[ $state == absent ]]; then
-            python3 hack/release_promotion.py --recheck-tag
+            expires_at=$(python3 hack/release_promotion.py --recheck-tag) || exit 1
             bash hack/release_verify_uploaded_assets.sh "$RELEASE_ID"
             state=$(version_state)
             if [[ $state == absent ]]; then
+              now=$(date -u +%s)
+              if [[ ! $expires_at =~ ^[1-9][0-9]{0,11}$ ]] || (( now >= expires_at )); then
+                printf '%s\n' 'The original staging artifact expired before registry tag PUT.' >&2
+                exit 1
+              fi
               curl --fail --silent --show-error --connect-timeout 15 --max-time 60 --output /dev/null --request PUT --header "Authorization: Bearer $token" \
                 --header "Content-Type: $media_type" --data-binary "@$scratch/index.json" "$endpoint/$GITHUB_REF_NAME"
             fi
@@ -467,9 +472,14 @@ jobs:
           RELEASE_ID: ${{ steps.assets.outputs.release_id }}
           VERIFIED_TAG_OID: ${{ steps.verified.outputs.tag-oid }}
         run: |
-          python3 hack/release_promotion.py --recheck-tag
+          expires_at=$(python3 hack/release_promotion.py --recheck-tag) || exit 1
           endpoint="repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID"
           gh api "$endpoint" | jq -e --arg tag "$GITHUB_REF_NAME" '.tag_name == $tag and .draft == true' >/dev/null
           bash hack/release_verify_uploaded_assets.sh "$RELEASE_ID"
+          now=$(date -u +%s)
+          if [[ ! $expires_at =~ ^[1-9][0-9]{0,11}$ ]] || (( now >= expires_at )); then
+            printf '%s\n' 'The original staging artifact expired before undraft.' >&2
+            exit 1
+          fi
           gh api --method PATCH "$endpoint" --field draft=false |
             jq -e --arg tag "$GITHUB_REF_NAME" '.tag_name == $tag and .draft == false' >/dev/null

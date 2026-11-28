@@ -1,5 +1,6 @@
 """Verify the actual release bundle files and packed Bedrock/Fabric OCI graphs."""
 
+import fcntl
 import hashlib
 import json
 import os
@@ -17,11 +18,23 @@ from release_stage_assets import CHUNK_SIZE, SUMS, _digest, _sums
 METADATA_LIMIT = CHUNK_SIZE
 OCI_INDEX = {"application/vnd.oci.image.index.v1+json", "application/vnd.docker.distribution.manifest.list.v2+json"}
 OCI_IMAGE = {"application/vnd.oci.image.manifest.v1+json", "application/vnd.docker.distribution.manifest.v2+json"}
+OCI_CONFIG = {"application/vnd.oci.image.config.v1+json", "application/vnd.docker.container.image.v1+json"}
+OCI_LAYER = {
+    "application/vnd.oci.image.layer.v1.tar",
+    "application/vnd.oci.image.layer.v1.tar+gzip",
+    "application/vnd.oci.image.layer.v1.tar+zstd",
+    "application/vnd.oci.image.layer.nondistributable.v1.tar",
+    "application/vnd.oci.image.layer.nondistributable.v1.tar+gzip",
+    "application/vnd.oci.image.layer.nondistributable.v1.tar+zstd",
+    "application/vnd.docker.image.rootfs.diff.tar.gzip",
+    "application/vnd.docker.image.rootfs.foreign.diff.tar.gzip",
+}
 PLATFORM = {"os": "linux", "architecture": "amd64"}
 IMAGE_REF = "org.opencontainers.image.ref.name"
 IMAGE_NAME = "io.containerd.image.name"
 FABRIC_VERIFIER = Path("/opt/bedrock-release-tools/bedrock")
 MANIFESTS_LIMIT = 64 * CHUNK_SIZE
+VERIFIER_LIMIT = 256 * CHUNK_SIZE
 
 
 def json_mapping(raw):
@@ -69,9 +82,7 @@ def small_member(archive, member):
         return payload.read()
 
 
-def verify_oci_layout(stream, ref):
-    repository = ref.split(":", 1)[0]
-    tagged, _, index_digest = ref.partition("@")
+def read_oci_layout(stream, label, *, allow_docker_manifest=False):
     metadata = {}
     sizes = {}
     json_blobs = {}
@@ -83,9 +94,11 @@ def verify_oci_layout(stream, ref):
             if member.name in ("oci-layout", "index.json"):
                 metadata[member.name] = json_mapping(small_member(archive, member))
                 continue
+            if allow_docker_manifest and member.name == "manifest.json" and member.isfile():
+                continue
             match = re.fullmatch(r"blobs/sha256/([0-9a-f]{64})", member.name)
             if not member.isfile() or not match:
-                raise ValueError(f"invalid OCI layout entry for {repository}")
+                raise ValueError(f"invalid OCI layout entry for {label}")
             digest = f"sha256:{match[1]}"
             sizes[digest] = member.size
             with archive.extractfile(member) as payload:
@@ -100,15 +113,61 @@ def verify_oci_layout(stream, ref):
                 else:
                     actual = _digest(payload)
             if digest != f"sha256:{actual}":
-                raise ValueError(f"OCI blob hash mismatch for {repository}")
+                raise ValueError(f"OCI blob hash mismatch for {label}")
+    return metadata, sizes, json_blobs
 
-    def descriptor_digest(descriptor):
-        digest = descriptor["digest"]
-        if not re.fullmatch(INDEX, digest) or digest not in sizes or type(descriptor["size"]) is not int:
-            raise ValueError(f"missing or invalid OCI descriptor for {repository}")
-        if descriptor["size"] != sizes[digest]:
-            raise ValueError(f"OCI descriptor size mismatch for {repository}")
-        return digest
+
+def checked_descriptor(descriptor, sizes, media_types, label):
+    if not isinstance(descriptor, dict):
+        raise ValueError(f"invalid OCI descriptor for {label}")
+    digest = descriptor.get("digest")
+    size = descriptor.get("size")
+    if (
+        not isinstance(digest, str) or not re.fullmatch(INDEX, digest) or digest not in sizes
+        or type(size) is not int or size <= 0 or descriptor.get("mediaType") not in media_types
+    ):
+        raise ValueError(f"missing or invalid OCI descriptor for {label}")
+    if size != sizes[digest]:
+        raise ValueError(f"OCI descriptor size mismatch for {label}")
+    return digest
+
+
+def descriptor_json(digest, json_blobs, media_type, label):
+    if digest not in json_blobs:
+        raise ValueError(f"missing OCI JSON blob for {label}")
+    value = json_mapping(json_blobs[digest])
+    if type(value.get("schemaVersion")) is not int or value["schemaVersion"] != 2 or value.get("mediaType", media_type) != media_type:
+        raise ValueError(f"invalid OCI document type for {label}")
+    return value
+
+
+def amd64(platform):
+    return all(platform.get(key) == value for key, value in PLATFORM.items()) and platform.get("variant", "") == ""
+
+
+def image_contents(manifest, sizes, json_blobs, label):
+    config_digest = checked_descriptor(manifest["config"], sizes, OCI_CONFIG, label)
+    if config_digest not in json_blobs:
+        raise ValueError(f"missing OCI image config for {label}")
+    config = json_mapping(json_blobs[config_digest])
+    descriptors = manifest.get("layers")
+    if not isinstance(descriptors, list):
+        raise ValueError(f"missing OCI image layers for {label}")
+    rootfs = config.get("rootfs")
+    diff_ids = rootfs.get("diff_ids") if isinstance(rootfs, dict) else None
+    if (
+        not isinstance(diff_ids, list) or rootfs.get("type") != "layers" or len(diff_ids) != len(descriptors)
+        or any(not isinstance(item, str) or not re.fullmatch(INDEX, item) for item in diff_ids)
+    ):
+        raise ValueError(f"invalid OCI image root filesystem metadata for {label}")
+    layers = {checked_descriptor(layer, sizes, OCI_LAYER, label) for layer in descriptors}
+    return config, {config_digest, *layers}
+
+
+def verify_oci_layout(stream, ref):
+    repository = ref.split(":", 1)[0]
+    tagged, _, index_digest = ref.partition("@")
+    metadata, sizes, json_blobs = read_oci_layout(stream, repository)
 
     if metadata.get("oci-layout") != {"imageLayoutVersion": "1.0.0"}:
         raise ValueError(f"invalid OCI layout version for {repository}")
@@ -120,14 +179,14 @@ def verify_oci_layout(stream, ref):
     for alias in aliases:
         annotations = alias["annotations"]
         name = annotations[IMAGE_REF]
-        if annotations[IMAGE_NAME] != name or alias["mediaType"] not in OCI_INDEX or descriptor_digest(alias) != index_digest:
+        if annotations[IMAGE_NAME] != name or checked_descriptor(alias, sizes, OCI_INDEX, repository) != index_digest:
             raise ValueError(f"invalid pinned index alias for {repository}")
         names.add(name)
     if names != {tagged, f"{repository}@{index_digest}"}:
         raise ValueError(f"missing pinned OCI reference names for {repository}")
 
-    upstream = json_mapping(json_blobs[index_digest])
-    if upstream["schemaVersion"] != 2 or any(alias["mediaType"] != upstream["mediaType"] for alias in aliases):
+    upstream = descriptor_json(index_digest, json_blobs, aliases[0]["mediaType"], repository)
+    if any(alias["mediaType"] != upstream["mediaType"] for alias in aliases):
         raise ValueError(f"invalid upstream OCI index for {repository}")
     children = [child for child in upstream["manifests"]
                 if isinstance(child.get("platform"), dict)
@@ -135,17 +194,53 @@ def verify_oci_layout(stream, ref):
     if len(children) != 1 or children[0]["mediaType"] not in OCI_IMAGE or children[0]["platform"].get("variant", ""):
         raise ValueError(f"expected one Linux/amd64 OCI manifest for {repository}")
     child = children[0]
-    manifest_digest = descriptor_digest(child)
-    manifest = json_mapping(json_blobs[manifest_digest])
-    if manifest["schemaVersion"] != 2 or manifest.get("mediaType", child["mediaType"]) != child["mediaType"]:
-        raise ValueError(f"invalid Linux/amd64 image manifest for {repository}")
-    config_digest = descriptor_digest(manifest["config"])
-    config = json_mapping(json_blobs[config_digest])
-    if any(config.get(key) != value for key, value in PLATFORM.items()) or config.get("variant", ""):
+    manifest_digest = checked_descriptor(child, sizes, OCI_IMAGE, repository)
+    manifest = descriptor_json(manifest_digest, json_blobs, child["mediaType"], repository)
+    config, image_blobs = image_contents(manifest, sizes, json_blobs, repository)
+    if not amd64(config):
         raise ValueError(f"OCI image config does not match Linux/amd64 for {repository}")
-    layers = {descriptor_digest(layer) for layer in manifest["layers"]}
-    if set(sizes) != {index_digest, manifest_digest, config_digest, *layers}:
+    if set(sizes) != {index_digest, manifest_digest, *image_blobs}:
         raise ValueError(f"unexpected OCI layout blobs for {repository}")
+
+
+def verify_airgap_graph(descriptors, sizes, json_blobs):
+    label = "packed k0s airgap"
+    active = set()
+    checked = set()
+
+    def visit(descriptor):
+        if not isinstance(descriptor, dict):
+            raise ValueError("invalid k0s airgap OCI graph entry")
+        platform = descriptor.get("platform")
+        if platform is not None and not isinstance(platform, dict):
+            raise ValueError("invalid k0s airgap OCI platform")
+        if platform is not None and not amd64(platform):
+            return False
+        media_type = descriptor["mediaType"]
+        digest = checked_descriptor(descriptor, sizes, OCI_INDEX | OCI_IMAGE, label)
+        if digest in active or len(active) >= 32:
+            raise ValueError("cyclic or excessively nested k0s airgap OCI graph")
+        if (digest, media_type) in checked:
+            return True
+        active.add(digest)
+        value = descriptor_json(digest, json_blobs, media_type, label)
+        if media_type in OCI_INDEX:
+            children = value.get("manifests")
+            if not isinstance(children, list):
+                raise ValueError("invalid k0s airgap OCI index")
+            matches = [visit(child) for child in children]
+            if not any(matches):
+                raise ValueError("k0s airgap index has no complete Linux/amd64 image")
+        else:
+            config, _ = image_contents(value, sizes, json_blobs, label)
+            if not amd64(config):
+                raise ValueError("k0s airgap image config does not match Linux/amd64")
+        active.remove(digest)
+        checked.add((digest, media_type))
+        return True
+
+    if not isinstance(descriptors, list) or not descriptors or not all(visit(descriptor) for descriptor in descriptors):
+        raise ValueError("k0s airgap must contain complete Linux/amd64 index targets")
 
 
 def verify_airgap(stream, expected):
@@ -157,27 +252,14 @@ def verify_airgap(stream, expected):
             digest.update(data)
             return data
 
-    metadata, sizes = {}, {}
-    with tarfile.open(fileobj=HashingReader(), mode="r|", bufsize=CHUNK_SIZE) as archive:
-        for member in tar_entries(archive):
-            if member.name in ("index.json", "oci-layout"):
-                metadata[member.name] = json_mapping(small_member(archive, member))
-            elif member.isfile() and (match := re.fullmatch(r"blobs/sha256/([0-9a-f]{64})", member.name)):
-                with archive.extractfile(member) as payload:
-                    if _digest(payload) != match[1]:
-                        raise ValueError("packed k0s airgap blob hash mismatch")
-                sizes[f"sha256:{match[1]}"] = member.size
+    metadata, sizes, blobs = read_oci_layout(HashingReader(), "packed k0s airgap", allow_docker_manifest=True)
     if f"sha256:{digest.hexdigest()}" != expected:
         raise ValueError("packed k0s airgap bytes differ from the independently approved hash")
     index = metadata.get("index.json", {})
     descriptors = index.get("manifests")
     if metadata.get("oci-layout") != {"imageLayoutVersion": "1.0.0"} or index.get("schemaVersion") != 2:
         raise ValueError("packed k0s airgap is missing OCI layout metadata")
-    if not isinstance(descriptors, list) or not descriptors or any(
-        item["digest"] not in sizes or sizes[item["digest"]] != item["size"] or item["size"] <= 0
-        or item["mediaType"] not in OCI_INDEX | OCI_IMAGE for item in descriptors
-    ):
-        raise ValueError("packed k0s airgap is missing OCI index targets")
+    verify_airgap_graph(descriptors, sizes, blobs)
 
 
 def verify_packed_fabric(release_dir, fabric, expected_digest):
@@ -187,17 +269,34 @@ def verify_packed_fabric(release_dir, fabric, expected_digest):
         raise ValueError("independently provisioned Fabric verifier is required") from exc
     with os.fdopen(fd, "rb") as binary:
         before = os.fstat(fd)
-        if not stat.S_ISREG(before.st_mode) or before.st_mode & 0o022:
+        if not stat.S_ISREG(before.st_mode) or before.st_mode & 0o022 or not 0 < before.st_size <= VERIFIER_LIMIT:
             raise ValueError("Fabric verifier must be a protected regular file")
-        if f"sha256:{_digest(binary)}" != expected_digest:
-            raise ValueError("trusted Fabric verifier digest mismatch")
-        after = os.fstat(fd)
-        if (before.st_size, before.st_ctime_ns) != (after.st_size, after.st_ctime_ns):
-            raise ValueError("Fabric verifier changed during the hash check")
+        flags = os.MFD_ALLOW_SEALING | getattr(os, "MFD_EXEC", 0)
+        with os.fdopen(os.memfd_create("bedrock-fabric-verifier", flags), "w+b") as copy:
+            remaining = before.st_size
+            while remaining:
+                chunk = binary.read(min(remaining, CHUNK_SIZE))
+                if not chunk:
+                    raise ValueError("Fabric verifier changed during the copy")
+                copy.write(chunk)
+                remaining -= len(chunk)
+            if binary.read(1):
+                raise ValueError("Fabric verifier changed during the copy")
+            copy.flush()
+            os.fchmod(copy.fileno(), 0o500)
+            seals = fcntl.F_SEAL_WRITE | fcntl.F_SEAL_GROW | fcntl.F_SEAL_SHRINK | fcntl.F_SEAL_SEAL
+            fcntl.fcntl(copy.fileno(), fcntl.F_ADD_SEALS, seals)
+            copy.seek(0)
+            if f"sha256:{_digest(copy)}" != expected_digest:
+                raise ValueError("trusted Fabric verifier digest mismatch")
+            executable = os.open(f"/proc/self/fd/{copy.fileno()}", os.O_RDONLY)
+    try:
         subprocess.run(
-            (f"/proc/self/fd/{fd}", "release", "verify-fabric", "--release", str(release_dir), "--image", fabric),
-            pass_fds=(fd,), check=True, timeout=60, env={"PATH": os.defpath},
+            (f"/proc/self/fd/{executable}", "release", "verify-fabric", "--release", str(release_dir), "--image", fabric),
+            pass_fds=(executable,), check=True, timeout=60, env={"PATH": os.defpath},
         )
+    finally:
+        os.close(executable)
 
 
 def scan_bundle(stream, images, release_dir, airgap_digest):

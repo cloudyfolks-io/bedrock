@@ -10,6 +10,7 @@ from textwrap import dedent
 
 
 WORKFLOW = (Path(__file__).resolve().parents[1] / ".github/workflows/release.yml").read_text()
+CI = (Path(__file__).resolve().parents[1] / ".github/workflows/ci.yml").read_text()
 PREPARE = WORKFLOW.split("  prepare:\n", 1)[1].split("  qualification:\n", 1)[0]
 BUILD, PUBLISH = WORKFLOW.split("  release:\n", 1)[1].split("  publish:\n", 1)
 SUMMARY = BUILD.split("      - name: Record staged artifact identity\n", 1)[1]
@@ -129,10 +130,9 @@ class ReleaseStageTest(unittest.TestCase):
             self.assertGreater(PUBLISH.index(write), verify)
         for signing in ("cosign sign-blob --yes", "cosign sign --yes"):
             self.assertIn("--recheck-tag", PUBLISH[:PUBLISH.index(signing)].rstrip().splitlines()[-1])
-        self.assertIn(
-            'bash hack/release_verify_uploaded_assets.sh "$RELEASE_ID"\n          gh api --method PATCH',
-            PUBLISH,
-        )
+        undraft = publish_step("Publish the verified GitHub release")
+        self.assertLess(undraft.index("release_verify_uploaded_assets.sh"), undraft.index("date -u +%s"))
+        self.assertLess(undraft.index("date -u +%s"), undraft.index("gh api --method PATCH"))
 
     def test_summary_binds_artifact_to_exact_attempt(self):
         env = {
@@ -244,7 +244,12 @@ class ReleaseStageTest(unittest.TestCase):
             stub_tool(root, "python3", '''
               [[ $1 == hack/release_promotion.py && $2 == --recheck-tag ]]
               printf 'recheck\\n' >> "$RUNNER_TEMP/calls"
-              [[ $CASE != expired ]]
+              [[ $CASE != expired ]] || exit 1
+              printf '2000\\n'
+            ''')
+            stub_tool(root, "date", '''
+              [[ $1 == -u && $2 == +%s ]]
+              if [[ $CASE == late ]]; then printf '2000\\n'; else printf '1000\\n'; fi
             ''')
             stub_tool(root, "gh", '''
               [[ $1 == api && $2 == --paginate && $3 == */releases/42/assets\\?* ]]
@@ -291,7 +296,7 @@ class ReleaseStageTest(unittest.TestCase):
             }
             for case, code, calls in (
                 ("new", 0, "recheck\nput\n"), ("retry", 0, ""), ("expired", 1, "recheck\n"),
-                ("same", 0, "recheck\n"), ("conflict", 1, "recheck\n"),
+                ("late", 1, "recheck\n"), ("same", 0, "recheck\n"), ("conflict", 1, "recheck\n"),
             ):
                 with self.subTest(case=case):
                     (root / "calls").write_text("")
@@ -300,6 +305,93 @@ class ReleaseStageTest(unittest.TestCase):
                                          dict(env, CASE=case), cwd=Path(__file__).parents[1])
                     self.assertEqual(result.returncode, code, result.stderr)
                     self.assertEqual((root / "calls").read_text(), calls)
+                    if case == "late":
+                        self.assertIn("expired before registry tag PUT", result.stderr)
+
+    def test_undraft_checks_expiry_after_the_final_asset_read(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            asset = {"name": "SHA256SUMS", "size": 17, "digest": "sha256:" + "a" * 64}
+            (root / "bedrock-release-assets.json").write_text(json.dumps([asset]))
+            stub_tool(root, "python3", '[[ $2 == --recheck-tag ]]; printf "2000\\n"')
+            stub_tool(root, "date", '''
+              test -f "$RUNNER_TEMP/asset-read"
+              printf '%s\\n' "$FINAL_TIME"
+            ''')
+            stub_tool(root, "gh", '''
+              case "$2" in
+                --paginate)
+                  touch "$RUNNER_TEMP/asset-read"
+                  printf '%s\\n' "$ASSETS_RESPONSE" ;;
+                --method)
+                  [[ $3 == PATCH ]]
+                  touch "$RUNNER_TEMP/patch"
+                  printf '%s\\n' '{"tag_name":"v1.0.0","draft":false}' ;;
+                */releases/42)
+                  printf '%s\\n' '{"tag_name":"v1.0.0","draft":true}' ;;
+                *) exit 1 ;;
+              esac
+            ''')
+            env = {
+                "PATH": f"{root}:{Path(shutil.which('jq')).parent}:{os.defpath}", "RUNNER_TEMP": temp,
+                "GITHUB_REPOSITORY": "cloudyfolks-io/bedrock", "GITHUB_REF_NAME": "v1.0.0", "RELEASE_ID": "42",
+                "ASSETS_RESPONSE": json.dumps([dict(asset, state="uploaded")]),
+            }
+            for final_time, code in (("1999", 0), ("2000", 1)):
+                with self.subTest(final_time=final_time):
+                    (root / "asset-read").unlink(missing_ok=True)
+                    (root / "patch").unlink(missing_ok=True)
+                    result, _ = run_step(publish_step("Publish the verified GitHub release"), "GITHUB_OUTPUT",
+                                         dict(env, FINAL_TIME=final_time), cwd=Path(__file__).parents[1])
+                    self.assertEqual(result.returncode, code, result.stderr)
+                    self.assertEqual((root / "patch").exists(), code == 0)
+                    if code:
+                        self.assertIn("expired before undraft", result.stderr)
+
+    def test_actual_ci_evidence_step_binds_the_merge_checkout_and_workflow(self):
+        step = CI.split("      - name: Record the qualified merge tree\n", 1)[1].split("\n  plan:", 1)[0]
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            git_env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+            git_env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
+
+            def git(*args, data=None):
+                return subprocess.check_output(
+                    ("git", "-c", "user.name=Offline CI", "-c", "user.email=ci@example.test",
+                     "-c", "commit.gpgsign=false", *args),
+                    cwd=root, env=git_env, input=data, timeout=5,
+                ).decode().strip()
+
+            git("init", "-q", "--object-format=sha1")
+            ci_file = root / ".github/workflows/ci.yml"
+            ci_file.parent.mkdir(parents=True)
+            ci_file.write_bytes(CI.encode())
+            git("add", ".github/workflows/ci.yml")
+            tree = git("write-tree")
+            base = git("commit-tree", tree, data=b"base")
+            head = git("commit-tree", tree, data=b"head")
+            merge = git("commit-tree", tree, "-p", base, "-p", head, data=b"merge")
+            git("update-ref", "HEAD", merge)
+            env = {
+                "GITHUB_EVENT_NAME": "pull_request", "GITHUB_REPOSITORY": "cloudyfolks-io/bedrock",
+                "GITHUB_REF": "refs/pull/42/merge", "GITHUB_SHA": merge,
+                "GITHUB_WORKFLOW_REF": "cloudyfolks-io/bedrock/.github/workflows/ci.yml@refs/pull/42/merge",
+                "GITHUB_RUN_ID": "55", "GITHUB_RUN_ATTEMPT": "2", "GITHUB_WORKFLOW_SHA": merge,
+                "PR_NUMBER": "42", "PR_BASE": base, "PR_HEAD": head,
+            }
+            result, _ = run_step(step, "GITHUB_OUTPUT", env, cwd=root)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            prefix = "BEDROCK_CI_SOURCE_TREE_V1 "
+            self.assertTrue(result.stdout.startswith(prefix))
+            receipt = json.loads(result.stdout.removeprefix(prefix))
+            self.assertEqual((receipt["checkout_sha"], receipt["tree_sha"]), (merge, tree))
+            self.assertEqual((receipt["base_sha"], receipt["head_sha"]), (base, head))
+            self.assertEqual(receipt["workflow_digest"], f"sha256:{hashlib.sha256(CI.encode()).hexdigest()}")
+            for overrides in ({"PR_BASE": head}, {"GITHUB_WORKFLOW_SHA": head}, {"GITHUB_SHA": head}):
+                with self.subTest(overrides=overrides):
+                    result, _ = run_step(step, "GITHUB_OUTPUT", dict(env, **overrides), cwd=root)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertEqual(result.stdout, "")
 
 
 if __name__ == "__main__":

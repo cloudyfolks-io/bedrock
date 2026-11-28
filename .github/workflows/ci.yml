@@ -11,13 +11,62 @@ concurrency:
   group: ci-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
+  source-tree:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Record the qualified merge tree
+        shell: bash
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          /usr/bin/python3 - <<'PY'
+          import hashlib
+          import json
+          import os
+          import re
+          import subprocess
+
+          def git(*args):
+              return subprocess.check_output(("git", "--no-replace-objects", *args))
+
+          env = os.environ
+          workflow = ".github/workflows/ci.yml"
+          ref = f"refs/pull/{int(env['PR_NUMBER'])}/merge"
+          checkout = git("rev-parse", "HEAD").decode().strip()
+          tree = git("rev-parse", "HEAD^{tree}").decode().strip()
+          base, head = env["PR_BASE"], env["PR_HEAD"]
+          if (
+              env["GITHUB_EVENT_NAME"] != "pull_request" or env["GITHUB_REF"] != ref
+              or env["GITHUB_WORKFLOW_REF"] != f"{env['GITHUB_REPOSITORY']}/{workflow}@{ref}"
+              or checkout != env["GITHUB_SHA"] or checkout != env["GITHUB_WORKFLOW_SHA"]
+              or any(not re.fullmatch(r"[0-9a-f]{40}", oid) for oid in (checkout, tree, base, head))
+              or git("show", "-s", "--format=%P", "HEAD").decode().split() != [base, head]
+          ):
+              raise SystemExit("CI could not prove the exact PR merge checkout and workflow")
+          receipt = {
+              "schema": 1, "repository": env["GITHUB_REPOSITORY"], "ref": ref,
+              "run_id": int(env["GITHUB_RUN_ID"]), "attempt": int(env["GITHUB_RUN_ATTEMPT"]),
+              "checkout_sha": checkout, "tree_sha": tree, "base_sha": base, "head_sha": head,
+              "workflow_digest": "sha256:" + hashlib.sha256(git("show", f"{checkout}:{workflow}")).hexdigest(),
+          }
+          print("BEDROCK_CI_SOURCE_TREE_V1 " + json.dumps(receipt, sort_keys=True, separators=(",", ":")))
+          PY
   plan:
     runs-on: ubuntu-latest
     outputs:
       jobs: ${{ steps.plan.outputs.jobs }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
+          ref: ${{ github.sha }}
           fetch-depth: 0
       - id: plan
         env:
@@ -35,7 +84,9 @@ jobs:
   fast-checks:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          ref: ${{ github.sha }}
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
@@ -51,7 +102,11 @@ jobs:
       - run: make generate crds
       - run: git diff --exit-code && test -z "$(git status --porcelain)"
       - run: make lint
-      - run: python3 -m unittest discover -s hack -p 'test_ci_*.py'
+      - run: |
+          verifier="$RUNNER_TEMP/offline-fabric-verifier"
+          go build -trimpath -o "$verifier" ./hack/testdata/release-fabric-verifier
+          chmod 755 "$verifier"
+          PROMOTION_TEST_FABRIC_VERIFIER="$verifier" python3 -m unittest discover -s hack -p 'test_ci_*.py'
       - run: make test-unit
       - run: make release VERSION=ci
       - run: hack/check-release.sh
@@ -70,7 +125,9 @@ jobs:
       matrix:
         shard: [packages, operator]
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          ref: ${{ github.sha }}
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
@@ -79,7 +136,7 @@ jobs:
           ENVTEST_SHARD: ${{ matrix.shard }}
   test:
     runs-on: ubuntu-latest
-    needs: [plan, fast-checks, envtest, e2e-kind, e2e-authn, e2e-tenant, upgrade-build, e2e-upgrade]
+    needs: [source-tree, plan, fast-checks, envtest, e2e-kind, e2e-authn, e2e-tenant, upgrade-build, e2e-upgrade]
     if: always()
     steps:
       - env:
@@ -90,6 +147,9 @@ jobs:
           import os
 
           jobs = json.loads(os.environ["JOB_RESULTS"])
+          evidence = "success" if os.environ["GITHUB_EVENT_NAME"] == "pull_request" else "skipped"
+          if jobs["source-tree"]["result"] != evidence:
+              raise SystemExit(f"source-tree did not return {evidence}")
           for name in ("plan", "fast-checks", "envtest"):
               if jobs[name]["result"] != "success":
                   raise SystemExit(f"{name} did not succeed")
@@ -111,7 +171,9 @@ jobs:
     env:
       UI_PREBUILT: "1"
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          ref: ${{ github.sha }}
       - uses: actions/download-artifact@v4
         with:
           name: ui-${{ github.sha }}
@@ -139,7 +201,9 @@ jobs:
     env:
       UI_PREBUILT: "1"
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          ref: ${{ github.sha }}
       - uses: actions/download-artifact@v4
         with:
           name: ui-${{ github.sha }}
@@ -176,7 +240,9 @@ jobs:
     env:
       UI_PREBUILT: "1"
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          ref: ${{ github.sha }}
       - uses: actions/download-artifact@v4
         with:
           name: ui-${{ github.sha }}
@@ -218,7 +284,9 @@ jobs:
       K0S_A: v1.36.2+k0s.0
       K0S_B: v1.36.3+k0s.1
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          ref: ${{ github.sha }}
       - uses: actions/download-artifact@v4
         with:
           name: ui-${{ github.sha }}
@@ -264,7 +332,9 @@ jobs:
             abort: ControlPlane
     env: *upgrade-versions
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          ref: ${{ github.sha }}
       - run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /usr/local/share/boost /usr/share/swift /usr/local/share/powershell /opt/hostedtoolcache/* && docker image prune -af && df -h /
       - uses: actions/download-artifact@v4
         with:
