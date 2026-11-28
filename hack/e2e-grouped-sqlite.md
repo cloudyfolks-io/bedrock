@@ -1,11 +1,13 @@
 # Grouped SQLite smoke adapter
 
 The approved launcher calls
-`release_smoke_sqlite.run_sqlite(run, inputs, guest=..., guest_uid=..., images=..., assets=..., observer_dir=..., collect=...)`
+`release_smoke_sqlite.run_sqlite(run, inputs, guest=..., lima_home=..., guest_uid=..., images=..., assets=..., observer_dir=..., collect=...)`
 inside its `fresh_install_sqlite` stage. Use the fresh `e2e-init.sh` install
 with `E2E_OVN_TLS=true`, `E2E_OSD_DEVICE=blank`, and
-`E2E_PROVIDER_NETWORK=public`. Pass the launched install guest's name and
-the `kube-system` namespace UID measured through its private transport.
+`E2E_PROVIDER_NETWORK=public`. Pass the launched install guest's name,
+the canonical Lima home as a string, and the `kube-system` namespace UID
+measured through its private transport. The adapter requires exact equality
+to the coordinator's approved `run.guest.name` and `str(run.guest.lima_home)`.
 Pass the exact coordinator `inputs` object. The launcher still proves
 `panel_login`, `streaming`, `ceph_osd`, `managed_etcd`, and owned teardown.
 Merge the four returned check observations into its normal stage record.
@@ -41,9 +43,11 @@ command. An unconfirmed stop or reap fails closed and blocks the next
 phase and signing. Use signed adapter sources and isolated read-only
 fixture inputs. Every response is one
 UTF-8 JSON object with exactly `schema`, `stage`, `nonce`,
-`binding_sha256`, `guest`, `guest_uid`, `phase`, and `evidence`. Copy the
-identity fields from the request only after checking the admitted transport
-and active cluster. The evidence comes from current measurements or signed
+`binding_sha256`, `guest`, `lima_home`, `guest_uid`, `phase`, and `evidence`.
+Bind the transport to the exact `guest` and `lima_home` from the request
+before running a command. Return those exact strings only after checking
+the admitted transport and active cluster. A same-name guest in another
+Lima home does not qualify. The evidence comes from current measurements or signed
 fixture output. Keep logs, credentials, raw serial text and private guest
 files inside the guest. Do not share the host stage evidence directory
 writable with the guest.
@@ -102,7 +106,7 @@ raw handle. Do not rerun a partial phase in the same guest.
 ### Offline replay
 
 After collection and before signing, the coordinator can call
-`release_smoke_sqlite.validate_sqlite_evidence(run, inputs, guest=..., guest_uid=..., images=..., assets=..., observer_dir=..., records=..., enrollment_bounds=...)`.
+`release_smoke_sqlite.validate_sqlite_evidence(run, inputs, guest=..., lima_home=..., guest_uid=..., images=..., assets=..., observer_dir=..., records=..., enrollment_bounds=...)`.
 Pass the original independently trusted run, image and asset pins, and
 host-measured enrollment bounds in UTC nanoseconds. `run_sqlite` records
 these bounds as `cold_boot.enrollment_bounds_utc_ns`; the launcher retains
@@ -111,7 +115,8 @@ from the guest evidence being verified. `records` maps the exact five
 basenames in `SQLITE_NATIVE_RECORDS` to their retained file bytes. The
 coordinator owns stable private reads and the comparison of all four
 returned observations to its original stage leaves. Replay runs the same
-payload and interphase validation and hashes the exact retained bytes. It
+payload and interphase validation, including `lima_home` in every native
+wrapper and returned observation, and hashes the exact retained bytes. It
 invokes only the pinned offline parser, with no collector or guest
 commands. Record names, wrapper schema, and existing hash fields are the
 same as for collection.

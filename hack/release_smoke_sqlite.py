@@ -387,12 +387,17 @@ def check_restored(doc, live, enrolled, before, frozen_lease, request):
             "SQLite restored Lease did not renew after resume")
 
 
-def sqlite_request(run, inputs, guest, guest_uid, images, assets):
+def sqlite_request(run, inputs, guest, lima_home, guest_uid, images, assets):
     binding = dict(inputs["binding"])
     _check_binding(binding)
     require(run.stage == STAGE and _matches(r"[0-9a-f]{32}", run.nonce) and
             digest(json_bytes(binding)) == run.binding_sha256, "SQLite stage is not bound to the coordinator")
-    require(_matches(NAME, guest) and _matches(UID, guest_uid), "missing admitted SQLite guest identity")
+    approved = getattr(run, "guest", None)
+    require(approved is not None and _matches(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", guest)
+            and guest == approved.name and type(lima_home) is str and isinstance(approved.lima_home, Path)
+            and lima_home == str(approved.lima_home) and approved.lima_home.is_absolute()
+            and approved.lima_home.resolve() == approved.lima_home and _matches(UID, guest_uid),
+            "SQLite guest name or Lima home differs from the approved stage guest")
     refs = {"bedrock": f"ghcr.io/{REPOSITORY}:{binding['tag']}@{binding['bedrock_index']}",
             "fabric": binding["fabric_ref"]}
     _require_fields(images, refs, "approved SQLite image pins")
@@ -405,7 +410,7 @@ def sqlite_request(run, inputs, guest, guest_uid, images, assets):
     matches(assets, ("k0s_sha256", "airgap_sha256", "busybox_tar_sha256"), SHA256, "approved asset digests")
     matches(assets, ("busybox_digest", "ubuntu_digest"), INDEX, "approved image assets")
     return {"schema": "bedrock-grouped-sqlite/v1", "stage": STAGE, "nonce": run.nonce,
-            "binding_sha256": run.binding_sha256, "guest": guest, "guest_uid": guest_uid,
+            "binding_sha256": run.binding_sha256, "guest": guest, "lima_home": lima_home, "guest_uid": guest_uid,
             "binding": binding, "images": images, "assets": assets}
 
 
@@ -413,7 +418,8 @@ def validate_phases(request, observer, not_after, load, save):
     def phase(name, fields):
         raw, bounds = load(name, json_bytes(request))
         native = read_json(raw)
-        expected = {key: request[key] for key in ("schema", "stage", "nonce", "binding_sha256", "guest", "guest_uid")}
+        expected = {key: request[key] for key in
+                    ("schema", "stage", "nonce", "binding_sha256", "guest", "lima_home", "guest_uid")}
         expected["phase"] = name
         _require_fields(native, (*expected, "evidence"), "SQLite phase")
         facts(native, expected, f"{name} collection")
@@ -455,8 +461,8 @@ def validate_phases(request, observer, not_after, load, save):
     check_deployed(evidence["deployed"], request)
     restored_sha = save("sqlite-restored.json", native)
 
-    common = {"schema": request["schema"], "guest": request["guest"], "guest_uid": request["guest_uid"],
-              "source_cluster_uid": source["cluster_uid"]}
+    common = {key: request[key] for key in ("schema", "guest", "lima_home", "guest_uid")}
+    common["source_cluster_uid"] = source["cluster_uid"]
     return {
         "release_identity": {**common, "deployed_sha256": deployed_sha, "restored_sha256": restored_sha, **identity},
         "cold_boot": {**common, "enrolled_sha256": enrolled_sha, "enrollment_bounds_utc_ns": list(bounds), **boot},
@@ -469,9 +475,9 @@ def validate_phases(request, observer, not_after, load, save):
     }
 
 
-def run_sqlite(run, inputs, *, guest, guest_uid, images, assets, observer_dir, collect):
+def run_sqlite(run, inputs, *, guest, lima_home, guest_uid, images, assets, observer_dir, collect):
     """Run each guest phase after validating its predecessor."""
-    request = sqlite_request(run, inputs, guest, guest_uid, images, assets)
+    request = sqlite_request(run, inputs, guest, lima_home, guest_uid, images, assets)
     observer = read_observer(observer_dir)
 
     def load(name, payload):
@@ -498,11 +504,11 @@ def run_sqlite(run, inputs, *, guest, guest_uid, images, assets, observer_dir, c
         os.close(fd)
 
 
-def validate_sqlite_evidence(run, inputs, *, guest, guest_uid, images, assets, observer_dir, records, enrollment_bounds):
+def validate_sqlite_evidence(run, inputs, *, guest, lima_home, guest_uid, images, assets, observer_dir, records, enrollment_bounds):
     """Replay the five original native file bytes against independently trusted pins and bounds."""
     _require_fields(records, SQLITE_NATIVE_RECORDS, "retained SQLite records")
     records = dict(records)
-    request = sqlite_request(run, inputs, guest, guest_uid, images, assets)
+    request = sqlite_request(run, inputs, guest, lima_home, guest_uid, images, assets)
     observer = read_observer(observer_dir)
 
     def load(name, _payload):

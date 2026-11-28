@@ -6,10 +6,11 @@ from pathlib import Path
 import subprocess
 import tempfile
 from time import time_ns
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from release_grouped_smoke import CHECKS, StageRun
+from release_grouped_smoke import CHECKS
 import release_smoke_sqlite as sqlite
 
 
@@ -49,6 +50,7 @@ class SQLiteAdapter(unittest.TestCase):
         scratch = self.enterContext(tempfile.TemporaryDirectory())
         self.directory = Path(scratch).resolve()
         self.guest = "storage-guest"
+        self.lima_home = str(self.directory / "lima")
         self.guest_uid = uid(1)
         self.binding = {
             "repository": "cloudyfolks-io/bedrock", "tag": "v1.1.0", "source_sha": "a" * 40,
@@ -57,8 +59,12 @@ class SQLiteAdapter(unittest.TestCase):
             "artifact_digest": "sha256:" + "f" * 64, "run_id": 48, "run_attempt": 2, "artifact_id": 18,
         }
         info = self.directory.stat()
-        self.run = StageRun("1" * 32, sha(self.binding), sqlite.STAGE, self.directory, (info.st_dev, info.st_ino),
-                            CHECKS[sqlite.STAGE], (), datetime.now(timezone.utc) + timedelta(minutes=1), None)
+        self.run = SimpleNamespace(
+            nonce="1" * 32, binding_sha256=sha(self.binding), stage=sqlite.STAGE, directory=self.directory,
+            directory_identity=(info.st_dev, info.st_ino), checks=CHECKS[sqlite.STAGE], lock_fds=(),
+            not_after=datetime.now(timezone.utc) + timedelta(minutes=1),
+            guest=SimpleNamespace(name=self.guest, lima_home=Path(self.lima_home)),
+        )
         self.images = {
             "bedrock": {"ref": f"ghcr.io/cloudyfolks-io/bedrock:v1.1.0@{self.binding['bedrock_index']}",
                         "manifest": "sha256:" + "1" * 64, "config": "sha256:" + "2" * 64},
@@ -138,6 +144,8 @@ class SQLiteAdapter(unittest.TestCase):
         self.calls.append(phase)
         request = sqlite.read_json(request)
         self.assertEqual(request["binding"], self.binding)
+        self.assertEqual(request["guest"], self.guest)
+        self.assertEqual(request["lima_home"], self.lima_home)
         self.assertEqual(request["images"], self.images)
         self.assertEqual(request["assets"], self.assets)
         if phase in ("frozen", "copied", "restored"):
@@ -163,7 +171,7 @@ class SQLiteAdapter(unittest.TestCase):
             "copied": {"receipt": raw(self.copied)},
             "restored": {"receipt": raw(self.restored), "live": self.final_live, "deployed": self.identity},
         }
-        envelope = {key: request[key] for key in ("schema", "stage", "nonce", "binding_sha256", "guest", "guest_uid")}
+        envelope = {key: request[key] for key in ("schema", "stage", "nonce", "binding_sha256", "guest", "lima_home", "guest_uid")}
         envelope.update(phase=phase, evidence=all_evidence[phase])
         self.mutation(phase, envelope)
         return sqlite.json_bytes(envelope)
@@ -171,7 +179,8 @@ class SQLiteAdapter(unittest.TestCase):
     def adapter(self):
         with patch.object(sqlite, "read_observer"), patch.object(sqlite, "check_observer") as observer:
             got = sqlite.run_sqlite(self.run, {"binding": self.binding}, guest=self.guest, guest_uid=self.guest_uid,
-                                   images=self.images, assets=self.assets, observer_dir=self.directory, collect=self.collect)
+                                   lima_home=self.lima_home, images=self.images, assets=self.assets,
+                                   observer_dir=self.directory, collect=self.collect)
             observer.assert_called_once()
             return got
 
@@ -179,7 +188,7 @@ class SQLiteAdapter(unittest.TestCase):
         with patch.object(sqlite, "read_observer"), patch.object(sqlite, "check_observer"):
             return sqlite.validate_sqlite_evidence(
                 self.run, {"binding": self.binding}, guest=self.guest, guest_uid=self.guest_uid,
-                images=self.images, assets=self.assets, observer_dir=self.directory, records=records,
+                lima_home=self.lima_home, images=self.images, assets=self.assets, observer_dir=self.directory, records=records,
                 enrollment_bounds=bounds,
             )
 
@@ -187,6 +196,7 @@ class SQLiteAdapter(unittest.TestCase):
         got = self.adapter()
         self.assertEqual(self.calls, ["deployed", "enrolled", "frozen", "copied", "restored"])
         self.assertEqual(set(got), {"release_identity", "cold_boot", "konnectivity", "worker_continuity"})
+        self.assertTrue(all(observed["lima_home"] == self.lima_home for observed in got.values()))
         for observed, record, field in (("release_identity", "deployed", "deployed_sha256"),
                                         ("cold_boot", "enrolled", "enrolled_sha256"),
                                         ("worker_continuity", "copied", "copied_sha256")):
@@ -194,6 +204,7 @@ class SQLiteAdapter(unittest.TestCase):
             self.assertEqual(got[observed][field], sqlite.digest(saved))
             self.assertEqual(sqlite.read_json(saved)["binding_sha256"], self.run.binding_sha256)
         records = {name: (self.directory / name).read_bytes() for name in sqlite.SQLITE_NATIVE_RECORDS}
+        self.assertTrue(all(sqlite.read_json(saved)["lima_home"] == self.lima_home for saved in records.values()))
         bounds = got["cold_boot"]["enrollment_bounds_utc_ns"]
         self.assertEqual(self.replay(records, bounds), got)
         restored = sqlite.read_json(records["sqlite-restored.json"])
@@ -250,6 +261,38 @@ class SQLiteAdapter(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "deployed collection"):
             self.adapter()
         self.assertEqual(list(self.directory.iterdir()), [])
+
+    def test_wrong_guest_or_home_stops_before_collecting(self):
+        for field, value in (("guest", "other-guest"), ("lima_home", str(self.directory / "other-lima"))):
+            with self.subTest(field=field), patch.object(self, field, value):
+                with self.assertRaisesRegex(ValueError, "Lima home differs from the approved"):
+                    self.adapter()
+        self.assertEqual(self.calls, [])
+
+    def test_noncanonical_approved_home_is_rejected(self):
+        self.run.guest.lima_home = self.directory / "unused" / ".." / "lima"
+        self.lima_home = str(self.run.guest.lima_home)
+        with self.assertRaisesRegex(ValueError, "Lima home differs from the approved"):
+            self.adapter()
+        self.assertEqual(self.calls, [])
+
+    def test_same_guest_in_other_lima_home_does_not_pass(self):
+        def replace_home(phase, value):
+            if phase == "copied":
+                value["lima_home"] = str(self.directory / "other-lima")
+        self.mutation = replace_home
+        with self.assertRaisesRegex(ValueError, "copied collection"):
+            self.adapter()
+        self.assertEqual(self.calls[-1], "copied")
+
+    def test_replay_rejects_other_home_even_with_canonical_wrapper_bytes(self):
+        observed = self.adapter()
+        records = {name: (self.directory / name).read_bytes() for name in sqlite.SQLITE_NATIVE_RECORDS}
+        changed = sqlite.read_json(records["sqlite-restored.json"])
+        changed["lima_home"] = str(self.directory / "other-lima")
+        records["sqlite-restored.json"] = sqlite.json_bytes(changed) + b"\n"
+        with self.assertRaisesRegex(ValueError, "restored collection"):
+            self.replay(records, observed["cold_boot"]["enrollment_bounds_utc_ns"])
 
     def test_retained_copy_cannot_alias_worker_pvc(self):
         self.copied["target_claim_uid"] = self.worker["root_claim_uid"]

@@ -22,6 +22,8 @@ done
 jq -e '
   .schema == "bedrock-grouped-sqlite/v1" and .stage == "fresh_install_sqlite" and
   (.nonce | test("^[0-9a-f]{32}$")) and (.binding_sha256 | test("^[0-9a-f]{64}$")) and
+  (.guest | test("^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$")) and
+  (.lima_home | type == "string" and startswith("/")) and
   (.guest_uid | test("^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"))
 ' "$request" >/dev/null
 guest=$(jq -er .guest_uid "$request")
