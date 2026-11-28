@@ -23,6 +23,11 @@ type importObject struct {
 // must admit the whole staged artifact first. This slice has no workflow or CLI
 // caller and accepts only an explicit anonymous transport.
 func ImportVerifiedOCI(ctx context.Context, source string, target name.Digest, wire http.RoundTripper) error {
+	repo := target.Context()
+	host := (&url.URL{Host: repo.RegistryStr()}).Hostname()
+	if strings.EqualFold(strings.TrimSuffix(host, "."), bedrockGHCRHost) {
+		return errGHCRImportHeld
+	}
 	expected, err := v1.NewHash(target.DigestStr())
 	if err != nil || expected.Algorithm != "sha256" || wire == nil {
 		return fmt.Errorf("OCI import requires a SHA-256 destination and an explicit transport")
@@ -33,7 +38,6 @@ func ImportVerifiedOCI(ctx context.Context, source string, target name.Digest, w
 	}
 	defer snapshot.Close()
 
-	repo := target.Context()
 	registry := importRegistry{
 		origin: url.URL{Scheme: repo.Scheme(), Host: repo.RegistryStr()},
 		path:   "/v2/" + repo.RepositoryStr(),
