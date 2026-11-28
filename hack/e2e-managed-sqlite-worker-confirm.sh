@@ -325,18 +325,23 @@ def workload_identity(source, expected_image):
     return info["uid"], state["containerID"]
 
 
-def agent_state(obj, address):
+def agent_state(obj, address, daemonset_uid):
     agent = "konnectivity-agent"
     pods = [pod for pod in obj["items"] if pod["spec"].get("nodeName") == worker and
             pod["spec"].get("serviceAccountName") == agent and not pod["metadata"].get("deletionTimestamp")]
     if len(pods) != 1:
         return "absent" if not pods else "ambiguous"
     pod, = pods
+    owners = [ref for ref in pod["metadata"].get("ownerReferences", []) if ref.get("controller") is True]
+    if len(owners) != 1 or any(owners[0].get(key) != value for key, value in
+                               {"kind": "DaemonSet", "name": agent, "uid": daemonset_uid}.items()):
+        return "wrong-owner"
     containers = [item for item in pod["spec"]["containers"] if item["name"] == agent]
     if len(containers) != 1:
         return "wrong-container"
     args = containers[0].get("args", [])
-    endpoint_args = sorted(arg for arg in args if arg.startswith(("--proxy-server-host=", "--proxy-server-port=")))
+    endpoint_args = sorted(arg for arg in args if arg.lstrip("-").split("=", 1)[0] in
+                           ("proxy-server-host", "proxy-server-port"))
     if endpoint_args != ["--proxy-server-host=" + address, "--proxy-server-port=8132"]:
         return "wrong-endpoint"
     statuses = [item for item in pod["status"].get("containerStatuses", []) if item["name"] == agent]
@@ -362,9 +367,14 @@ def wait_konnectivity(source):
     def ready():
         nonlocal state
         state = "unavailable"
+        daemonset = record(child(source, "-n", "kube-system", "get", "daemonset", "konnectivity-agent", "-o", "json"))
+        info = daemonset["metadata"]
+        if not uid(info.get("uid")) or info.get("deletionTimestamp"):
+            state = "daemonset-unavailable"
+            return False
         pods = record(child(source, "-n", "kube-system", "get", "pods", "-l", "k8s-app=konnectivity-agent",
                             "--field-selector=spec.nodeName=" + worker, "-o", "json"))
-        state = agent_state(pods, address)
+        state = agent_state(pods, address, info["uid"])
         return state == "ready"
 
     try:

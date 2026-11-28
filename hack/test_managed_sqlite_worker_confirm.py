@@ -56,8 +56,11 @@ class KonnectivityTest(unittest.TestCase):
         load_functions({"agent_state"}, namespace)
         address = "192.0.2.1"
         name = "konnectivity-agent"
+        daemonset_uid = "094289e4-7508-47b7-bb07-98d3bfbd1c79"
         pod = {
-            "metadata": {},
+            "metadata": {"ownerReferences": [
+                {"controller": True, "kind": "DaemonSet", "name": name, "uid": daemonset_uid}
+            ]},
             "spec": {
                 "nodeName": namespace["worker"], "serviceAccountName": name,
                 "containers": [{"name": name, "args": ["--proxy-server-port=8132", "--proxy-server-host=" + address]}],
@@ -67,23 +70,29 @@ class KonnectivityTest(unittest.TestCase):
                 "containerStatuses": [{"name": name, "ready": True, "state": {"running": {}}}],
             },
         }
-        state = namespace["agent_state"]
-        self.assertEqual(state({"items": [pod]}, address), "ready")
-        self.assertEqual(state({"items": [pod]}, "192.0.2.2"), "wrong-endpoint")
-        self.assertEqual(state({"items": [pod, pod]}, address), "ambiguous")
+        def state(*pods, host=address):
+            return namespace["agent_state"]({"items": list(pods)}, host, daemonset_uid)
+
+        self.assertEqual(state(pod), "ready")
+        self.assertEqual(state(pod, host="192.0.2.2"), "wrong-endpoint")
+        self.assertEqual(state(pod, pod), "ambiguous")
+        standalone = copy.deepcopy(pod)
+        standalone["metadata"] = {}
+        self.assertEqual(state(standalone), "wrong-owner")
         other_node = copy.deepcopy(pod)
         other_node["spec"]["nodeName"] = "other-worker"
-        self.assertEqual(state({"items": [other_node]}, address), "absent")
-        pod["spec"]["containers"][0]["args"].append("--proxy-server-port=1234")
-        self.assertEqual(state({"items": [pod]}, address), "wrong-endpoint")
-        pod["spec"]["containers"][0]["args"].pop()
+        self.assertEqual(state(other_node), "absent")
+        for extra_args in (["--proxy-server-port=1234"], ["--proxy-server-port", "1234"]):
+            override = copy.deepcopy(pod)
+            override["spec"]["containers"][0]["args"].extend(extra_args)
+            self.assertEqual(state(override), "wrong-endpoint")
         status = pod["status"]["containerStatuses"][0]
         status["ready"] = False
-        self.assertEqual(state({"items": [pod]}, address), "not-ready")
+        self.assertEqual(state(pod), "not-ready")
         status["state"] = {"waiting": {"reason": "ImagePullBackOff", "message": "private detail"}}
-        self.assertEqual(state({"items": [pod]}, address), "ImagePullBackOff")
+        self.assertEqual(state(pod), "ImagePullBackOff")
         status["state"]["waiting"]["reason"] = "private detail"
-        self.assertEqual(state({"items": [pod]}, address), "not-ready")
+        self.assertEqual(state(pod), "not-ready")
 
 
 if __name__ == "__main__":
