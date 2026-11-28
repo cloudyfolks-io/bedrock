@@ -380,7 +380,8 @@ freeze() {
   fi
   kubectl -n "$namespace" patch virtualmachine.kubevirt.io "$worker" --type=json --patch-file "$temp_dir/halt" >&2
   if [[ -n $grouped ]]; then
-    sqlite_wait_enrolled_vmi_gone "$vmi_url" "$vmi_version" "$namespace" "$worker" "$old_vmi_uid" "$temp_dir/vmi-watch"
+    vmi_version=$(sqlite_wait_enrolled_vmi_gone "$vmi_url" "$vmi_version" "$namespace" "$worker" \
+      "$old_vmi_uid" "$temp_dir/vmi-watch")
   else
     wait_gone 360 -n "$namespace" virtualmachineinstance.kubevirt.io "$worker"
   fi
@@ -390,17 +391,17 @@ freeze() {
     [{op:"test",path:"/metadata/uid",value:.metadata.uid},{op:"test",path:"/metadata/resourceVersion",value:.metadata.resourceVersion},
      {op:"replace",path:"/spec/replicas",value:0}]' >"$temp_dir/stop"
   if [[ -n $grouped ]]; then
-    sqlite_vmi_absent "$vmi_url"
+    vmi_version=$(sqlite_confirm_vmi_absence "$vmi_url" "$vmi_version" "$namespace" "$worker" "$temp_dir/vmi-watch")
   fi
   kubectl -n "$namespace" patch statefulset "$source_set" --type=json --patch-file "$temp_dir/stop" >&2
   retry_until 360 source_stopped
   source_fenced
-  if [[ -n $grouped ]]; then
-    sqlite_vmi_absent "$vmi_url"
-  fi
   snapshot_inventory
   "$migrate" verify-frozen-legacy-storage "$inventory" "$source_uid" | jq -e --arg digest "$(file_hash "$inventory")" '
     .version==1 and .frozen_sqlite_control_planes==1 and .inventory_sha256==$digest' >/dev/null
+  if [[ -n $grouped ]]; then
+    sqlite_confirm_vmi_absence "$vmi_url" "$vmi_version" "$namespace" "$worker" "$temp_dir/vmi-watch" >/dev/null
+  fi
   jq -n --arg guest "$guest_uid" --arg ns "$namespace_uid" --arg source "$source_uid" --arg service "$service_uid" \
     --arg ss "$source_sha" --arg ws "$worker_sha" --arg inventory "$(file_hash "$inventory")" --arg config "$(file_hash "$old_config")" \
     --arg lease "$lease" --argjson refs "$signer_refs" --argjson grouped "$grouped_freeze" \

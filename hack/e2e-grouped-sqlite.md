@@ -80,9 +80,13 @@ writable with the guest.
     waits for detachment, and verifies the inventory. Immediately before
     the halt patch it lists the exact `kubevirt.io/v1` VMI and requires the
     enrolled running UID and owning VM. It watches from that list's
-    `resourceVersion` through deletion and rejects replacement events,
-    lost history, or excess output. It rechecks absence after deletion,
-    before stopping the source controller, and before collecting inventory.
+    `resourceVersion` through deletion, detachment, and final absence.
+    Each new watch window resumes from the last observed event, never
+    from an absence list. After detachment and again before the frozen
+    receipt, an empty list must be covered by a watch bookmark at or past
+    that list's revision. A replacement that appears and disappears
+    between lists still fails. Lost history, excess output, or missing
+    bookmark coverage also fail.
 4. `copied`: run phase `copied`. Return `{"receipt": "<exact
    retained-copy.json text>"}`. The signed fixture verifies the frozen
     evidence and retained snapshot. It compares four distinct CSI handles

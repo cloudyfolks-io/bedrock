@@ -442,11 +442,10 @@ class GuestCustody(unittest.TestCase):
     def test_vmi_watch_rejects_transient_replacement_and_lost_history(self):
         with tempfile.TemporaryDirectory() as temp:
             command = """set -o pipefail
-                events=$1; current=$2; shift 2
+                events=$1; shift
                 kubectl() {
                   case $4 in
-                    'url&watch=true&resourceVersion=100&timeoutSeconds=8') printf '%s\\n' "$events" ;;
-                    url) printf '%s\\n' "$current" ;;
+                    'url&watch=true&resourceVersion=100&timeoutSeconds=8&allowWatchBookmarks=true') printf '%s\\n' "$events" ;;
                     *) return 1 ;;
                   esac
                 }
@@ -456,14 +455,61 @@ class GuestCustody(unittest.TestCase):
             replacement = {"type": "ADDED", "object": self.vmi(99, "102")}
             replacement_gone = {"type": "DELETED", "object": self.vmi(99, "103")}
             lost = {"type": "ERROR", "object": {"kind": "Status", "code": 410}}
-            args = (raw(self.vmi_list()), "url", "100", sqlite.NAMESPACE, sqlite.WORKER, uid(15), str(Path(temp) / "watch"))
+            args = ("url", "100", sqlite.NAMESPACE, sqlite.WORKER, uid(15), str(Path(temp) / "watch"))
             result = self.helper(command, raw(gone), *args)
             self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout.strip(), "101")
             for events in ([gone, replacement, replacement_gone], [replacement_gone], [lost]):
                 with self.subTest(events=events):
                     result = self.helper(command, "\n".join(raw(item) for item in events), *args)
                     self.assertNotEqual(result.returncode, 0)
                     self.assertIn("watch lost identity or continuity", result.stderr)
+
+    def test_vmi_watch_covers_detachment_and_final_absence_from_original_cursor(self):
+        with tempfile.TemporaryDirectory() as temp:
+            command = """set -o pipefail
+                gone=$1; detached=$2; final=$3; after_detach=$4; after_final=$5; shift 5
+                url=$1; ns=$2; name=$3; uid=$4; file=$5
+                watch_url() { printf '%s&watch=true&resourceVersion=%s&timeoutSeconds=8&allowWatchBookmarks=true' "$url" "$1"; }
+                kubectl() {
+                  case "$stage:$4" in
+                    "halt:$(watch_url 100)") printf '%s\\n' "$gone" ;;
+                    "detach:$url") printf '%s\\n' "$detached" ;;
+                    "detach:$(watch_url 101)") printf '%s\\n' "$after_detach" ;;
+                    "detach:$(watch_url 104)") printf '%s\\n' '{"type":"BOOKMARK","object":{"metadata":{"resourceVersion":"105"}}}' ;;
+                    "final:$url") printf '%s\\n' "$final" ;;
+                    "final:$(watch_url 105)") printf '%s\\n' "$after_final" ;;
+                    *) return 1 ;;
+                  esac
+                }
+                stage=halt
+                cursor=$(sqlite_wait_enrolled_vmi_gone "$url" 100 "$ns" "$name" "$uid" "$file")
+                stage=detach
+                cursor=$(sqlite_confirm_vmi_absence "$url" "$cursor" "$ns" "$name" "$file")
+                stage=final
+                sqlite_confirm_vmi_absence "$url" "$cursor" "$ns" "$name" "$file"
+            """
+            gone = raw({"type": "DELETED", "object": self.vmi(15, "101")})
+            detached, final = ({**self.vmi_list(), "metadata": {"resourceVersion": version}} for version in ("105", "110"))
+            near, complete = (raw({"type": "BOOKMARK", "object": {"metadata": {"resourceVersion": version}}})
+                              for version in ("104", "110"))
+            args = ("url", sqlite.NAMESPACE, sqlite.WORKER, uid(15), str(Path(temp) / "watch"))
+            result = self.helper(command, gone, raw(detached), raw(final), near, complete, *args)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout.strip(), "110")
+            for window in ("detach", "final"):
+                with self.subTest(window=window):
+                    versions = ("102", "103") if window == "detach" else ("107", "108")
+                    transient = "\n".join(raw({"type": kind, "object": self.vmi(99, version)})
+                                          for kind, version in zip(("ADDED", "DELETED"), versions))
+                    samples = (transient, complete) if window == "detach" else (near, transient)
+                    result = self.helper(command, gone, raw(detached), raw(final), *samples, *args)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("watch lost identity or continuity", result.stderr)
+            lost = raw({"type": "ERROR", "object": {"kind": "Status", "code": 410}})
+            result = self.helper(command, gone, raw(detached), raw(final), near, lost, *args)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("watch lost identity or continuity", result.stderr)
 
 
 @unittest.skipUnless(os.environ.get("RETAINED_SQLITE"), "requires the pinned retained observer and evidence")

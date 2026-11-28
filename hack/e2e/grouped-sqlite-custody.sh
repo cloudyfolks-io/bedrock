@@ -58,7 +58,7 @@ sqlite_vmi_list() {
   local url=$1
   kubectl --request-timeout=10s get --raw "$url" |
     jq -ce 'select(.apiVersion=="kubevirt.io/v1" and .kind=="VirtualMachineInstanceList" and
-      (.items | type=="array") and (.metadata.resourceVersion | type=="string" and length>0 and length<=128 and .!="0"))'
+      (.items | type=="array") and (.metadata.resourceVersion | test("^[1-9][0-9]{0,19}$")))'
 }
 
 sqlite_vmi_halt_version() {
@@ -71,33 +71,56 @@ sqlite_vmi_halt_version() {
        [["kubevirt.io/v1","VirtualMachine",$name,$vm]]))) | .metadata.resourceVersion'
 }
 
-sqlite_vmi_absent() {
-  sqlite_vmi_list "$1" | jq -e '.items==[]' >/dev/null
+sqlite_vmi_watch_window() {
+  local url=$1 version=$2 ns=$3 name=$4 uid=$5 capture=$6 limit=$((2 * 1024 * 1024))
+  kubectl --request-timeout=15s get --raw \
+    "$url&watch=true&resourceVersion=$version&timeoutSeconds=8&allowWatchBookmarks=true" |
+    head -c "$limit" >"$capture" || return 1
+  [[ $(stat -c '%s' -- "$capture") -lt $limit ]] || return 1
+  jq -ces --arg ns "$ns" --arg name "$name" --arg uid "$uid" --arg from "$version" '
+    select(all(.[]; (.object.metadata.resourceVersion | test("^[1-9][0-9]{0,19}$")) and
+      (.type=="BOOKMARK" or ($uid!="" and (.type=="MODIFIED" or .type=="DELETED") and
+        (.object | .apiVersion=="kubevirt.io/v1" and .kind=="VirtualMachineInstance" and
+         .metadata.name==$name and .metadata.namespace==$ns and .metadata.uid==$uid))))) |
+    ([$from] + map(.object.metadata.resourceVersion)) as $versions |
+    select($versions==($versions | sort_by(length,.))) |
+    map(select(.type!="BOOKMARK")) as $changes |
+    select($changes[0:-1] | all(.[]; .type!="DELETED")) |
+    {deleted:($changes[-1].type=="DELETED"), next:$versions[-1],
+     bookmark:([.[] | select(.type=="BOOKMARK")][-1].object.metadata.resourceVersion)}' "$capture" ||
+    { printf '%s\n' 'The enrolled SQLite worker VMI watch lost identity or continuity.' >&2; return 1; }
 }
 
 sqlite_wait_enrolled_vmi_gone() {
   local url=$1 version=$2 ns=$3 name=$4 uid=$5 capture=$6
-  local deadline=$((SECONDS + 360)) limit=$((2 * 1024 * 1024)) event cursor
+  local deadline=$((SECONDS + 360)) event
   while ((SECONDS < deadline)); do
-    # Resume from the pre-halt LIST even if the enrolled VMI has already been deleted.
-    cursor=$(jq -nr --arg version "$version" '$version | @uri') || return 1
-    kubectl --request-timeout=15s get --raw "$url&watch=true&resourceVersion=$cursor&timeoutSeconds=8" |
-      head -c "$limit" >"$capture" || return 1
-    [[ $(stat -c '%s' -- "$capture") -lt $limit ]] || return 1
-    event=$(jq -ces --arg ns "$ns" --arg name "$name" --arg uid "$uid" --arg from "$version" '
-      select(all(.[]; (.type=="MODIFIED" or .type=="DELETED") and
-        (.object | .apiVersion=="kubevirt.io/v1" and .kind=="VirtualMachineInstance" and
-         .metadata.name==$name and .metadata.namespace==$ns and .metadata.uid==$uid and
-         (.metadata.resourceVersion | type=="string" and length>0 and length<=128 and .!="0")))) |
-      select((.[0:-1] | all(.[]; .type!="DELETED"))) |
-      {deleted:(.[-1].type=="DELETED"),next:(.[-1].object.metadata.resourceVersion // $from)}' "$capture") ||
-      { printf '%s\n' 'The enrolled SQLite worker VMI watch lost identity or continuity.' >&2; return 1; }
+    event=$(sqlite_vmi_watch_window "$url" "$version" "$ns" "$name" "$uid" "$capture") || return 1
+    version=$(jq -er .next <<<"$event") || return 1
     if jq -e .deleted <<<"$event" >/dev/null; then
-      sqlite_vmi_absent "$url"
+      printf '%s\n' "$version"
       return
     fi
-    version=$(jq -er .next <<<"$event") || return 1
   done
   printf '%s\n' 'Timed out waiting for deletion of the enrolled SQLite worker VMI.' >&2
+  return 1
+}
+
+sqlite_confirm_vmi_absence() {
+  local url=$1 version=$2 ns=$3 name=$4 capture=$5
+  local deadline=$((SECONDS + 30)) target event
+  target=$(sqlite_vmi_list "$url" | jq -er 'select(.items==[]) | .metadata.resourceVersion') || return 1
+  while ((SECONDS < deadline)); do
+    # The LIST supplies a barrier, never a new cursor that could skip events.
+    event=$(sqlite_vmi_watch_window "$url" "$version" "$ns" "$name" "" "$capture") || return 1
+    version=$(jq -er .next <<<"$event") || return 1
+    # The pinned apiserver encodes etcd revisions as decimal strings. Keep full precision.
+    if jq -e --arg target "$target" '.bookmark!=null and ((.bookmark | [length,.]) >= ($target | [length,.]))' \
+      <<<"$event" >/dev/null; then
+      printf '%s\n' "$version"
+      return
+    fi
+  done
+  printf '%s\n' 'The SQLite worker VMI watch did not reach the absence snapshot.' >&2
   return 1
 }
