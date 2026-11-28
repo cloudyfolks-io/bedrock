@@ -28,7 +28,7 @@ stage evidence. A runner owns a single guest and at most one blank OSD.
 2. The factory creates `/var/tmp/brup.<token>` and starts the authorized guest
    through the pinned fixture. For SQLite and databases it attaches one
    unformatted 60 GiB raw OSD and uses a 175 GiB root disk. The forward
-   profile uses 24 CPUs, 32 GiB RAM, and a 160 GiB root disk.
+profile uses 24 CPUs, 32 GiB RAM, and a 160 GiB root disk.
    For OSD stages, keep `run.directory` on the batch filesystem. The runner
    checks it and `/var/tmp` before allocation and once per second during
    commands. Below 25 GiB free on either filesystem, it stops the active
@@ -39,7 +39,9 @@ stage evidence. A runner owns a single guest and at most one blank OSD.
    `runner.shell(relative_script, args, seconds=deadline, label=unique_label)`,
    which returns `work-<label>.log`. Verify native results before writing stage
    evidence. Command completion alone is not a passing smoke result.
-4. The launcher retains the runner through teardown, including after failed
+4. Stages are trusted service code. The workload facade keeps lifecycle
+   calls out of their API; it does not isolate arbitrary Python code.
+   The launcher retains the runner through teardown, including after failed
    or interrupted startup. It derives teardown evidence from the owned
    cleanup, including `forward-native-teardown.json` for forward. An absent
    runner or failed cleanup cannot produce a passing receipt.
@@ -117,10 +119,15 @@ python3 -B hack/release_smoke_qemu_build.py \
 
 The profile has exactly `tools`, `runtime`, `launcher_unit`, and
 `host_netns_inode`. `tools` maps `qemu`, `qemu-img`, `ssh`, `ssh-keygen`, `nc`,
-`xorriso`, `firmware-code`, `firmware-vars`, and `libslirp` to independently
+`xorriso`, `loader`, `firmware-code`, `firmware-vars`, and `libslirp` to independently
 approved `{ "path": "...", "sha256": "..." }` entries. Use canonical paths
 under root-owned parents. `runtime` lists the other approved loader and
-package dependencies in the same entry shape. Pin the active desktop
+package dependencies in the same entry shape. The pinned loader checks
+that the actual resolved libraries are in that closure before QEMU runs.
+Provision these files in the service's immutable runtime snapshot. Keep
+that snapshot and its bytes fixed through teardown, with no writable alias.
+The fixture refuses writable runtime views and verifies the closure again
+before SSH commands. Pin the active desktop
 network namespace inode measured outside the service. `launcher_unit`
 names the actual approved non-root systemd service. Approve the emitted
 contract digest independently of the checkout and installer. Pass the
@@ -139,6 +146,10 @@ paths are reproduced inside the guest with a single 9p export. The NoCloud
 seed authorizes one per-run SSH key after proving this mount. It installs
 no packages. The approved base and fixture must supply the signed offline
 guest prerequisites, including compatible `crictl` for the forward proof.
+
+Run `bash hack/qualify-release-smoke-qemu.sh` on desktop before approving
+the executable. This offline qualification requires a real `xorriso`
+CIDATA build and extraction. Normal CI may skip the ISO case.
 
 The runner copies the pinned executable into `.runner` in the exclusive
 `LIMA_HOME`. The fixture is called there with private HOME, XDG and temporary

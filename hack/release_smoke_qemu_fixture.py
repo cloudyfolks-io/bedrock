@@ -21,7 +21,8 @@ from release_smoke_qemu_seed import make_seed
 
 SCHEMA = "bedrock-offline-single-qemu-guest/v3"
 IMAGE_POLICY = "pinned-format-no-backing-or-external-data"
-TOOLS = ("qemu", "qemu-img", "ssh", "ssh-keygen", "nc", "xorriso", "firmware-code", "firmware-vars", "libslirp")
+PROGRAMS = ("qemu", "qemu-img", "ssh", "ssh-keygen", "nc", "xorriso")
+TOOLS = (*PROGRAMS, "loader", "firmware-code", "firmware-vars", "libslirp")
 MACHINE = "pc-q35-10.2"
 MAC = "52:54:00:12:34:56"
 PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
@@ -97,15 +98,19 @@ def pinned_file(pin, *, executable):
     if type(pin) is not dict or pin.keys() != {"path", "sha256"}:
         raise ValueError("invalid fixture tool pin")
     path = canonical(Path(pin["path"]))
+    if not os.statvfs(path).f_flag & os.ST_RDONLY:
+        raise ValueError("fixture tools and libraries require the protected immutable runtime")
     for parent in path.parents:
         info = parent.stat()
         if not stat.S_ISDIR(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
             raise ValueError("fixture tool and runtime paths must have root-controlled parents")
+    expected = path.lstat()
+    if (not stat.S_ISREG(expected.st_mode) or expected.st_uid != 0 or expected.st_mode & 0o022
+            or (executable and not expected.st_mode & 0o111)):
+        raise ValueError("fixture tool or firmware must be root-controlled")
     with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:
-        info = os.fstat(stream.fileno())
-        if (not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022
-                or (executable and not info.st_mode & 0o111)):
-            raise ValueError("fixture tool or firmware must be root-controlled")
+        if not os.path.samestat(expected, os.fstat(stream.fileno())):
+            raise ValueError("fixture tool or runtime changed before verification")
         if hashlib.file_digest(stream, "sha256").hexdigest() != pin["sha256"]:
             raise ValueError(f"fixture tool or runtime digest mismatch: {path}")
     return path
@@ -115,11 +120,35 @@ def pinned_tool(pins, name):
     return pinned_file(pins[name], executable=name not in ("firmware-code", "firmware-vars", "libslirp"))
 
 
+def resolved_libraries(loader, program):
+    output = subprocess.check_output([str(loader), "--list", str(program)], stdin=subprocess.DEVNULL,
+                                     env={"PATH": "/usr/bin:/bin", "LC_ALL": "C"}, timeout=8)
+    if not 0 < len(output) <= LIMIT:
+        raise ValueError("fixture loader returned a missing or oversized dependency list")
+    dependencies = set()
+    for line in output.decode("ascii").splitlines():
+        line = line.strip()
+        if re.fullmatch(r"linux-vdso[.]so[.]1 \(0x[0-9a-f]+\)", line):
+            continue
+        match = re.fullmatch(r"(?:\S+ => )?(/\S+) \(0x[0-9a-f]+\)", line)
+        if match is None:
+            raise ValueError("fixture loader reported a missing or unsupported dependency")
+        dependencies.add(Path(match[1]).resolve(strict=True))
+    return dependencies
+
+
 def check_runtime(profile):
     if not isinstance(profile["runtime"], list) or not profile["runtime"]:
         raise ValueError("independently pinned fixture runtime dependencies are required")
-    for pin in profile["runtime"]:
-        pinned_file(pin, executable=False)
+    tools = {name: pinned_tool(profile["tools"], name) for name in TOOLS}
+    approved = {pinned_file(pin, executable=False) for pin in profile["runtime"]} | set(tools.values())
+    for name in PROGRAMS:
+        resolved = resolved_libraries(tools["loader"], tools[name])
+        if not resolved <= approved or tools["loader"] not in resolved:
+            raise ValueError(f"fixture executable resolved outside the approved runtime closure: {name}")
+        if name == "qemu" and tools["libslirp"] not in resolved:
+            raise ValueError("QEMU did not resolve the approved libslirp")
+    return tools
 
 
 def preflight(profile):
@@ -128,8 +157,6 @@ def preflight(profile):
     if not os.access(scope, os.W_OK | os.X_OK) or not os.access(scope / "cgroup.procs", os.W_OK):
         raise ValueError("fixture launcher needs an approved delegated cgroup")
     check_runtime(profile)
-    for name in TOOLS:
-        pinned_tool(profile["tools"], name)
     return {"profile": SCHEMA, "network": "private-loopback-restricted-user"}
 
 
@@ -302,8 +329,7 @@ class Fixture:
         if not all(os.statvfs(item).f_flag & os.ST_RDONLY for item in (inputs, base)):
             raise ValueError("QEMU base and input export require read-only host views")
         check_image(base, fmt, digest)
-        check_runtime(self.profile)
-        tools = {name: pinned_tool(self.tools, name) for name in TOOLS}
+        tools = check_runtime(self.profile)
         if osd is not None:
             private_dir(self.disk)
             info = (self.disk / "data.raw").lstat()
@@ -363,23 +389,21 @@ class Fixture:
         if (argv[:5] != ["sudo", "/usr/bin/env", "-i", f"PATH={PATH}", "/bin/bash"]
                 or len(argv) < 6 or not canonical(Path(argv[5])).is_relative_to(inputs)):
             raise ValueError("fixture shell requires an approved mounted script")
-        self.require_owned_qemu(pinned_tool(self.tools, "qemu"))
+        tools = check_runtime(self.profile)
+        self.require_owned_qemu(tools["qemu"])
         self.check_endpoint()
-        ssh = pinned_tool(self.tools, "ssh")
-        nc = pinned_tool(self.tools, "nc")
+        ssh, nc = tools["ssh"], tools["nc"]
         os.execv(ssh, ssh_args(ssh, nc, self.control, self.endpoint, argv))
 
     def delete(self):
         if self.scope.exists():
-            if (self.control / "cgroup.json").exists():
-                if self.scope_populated():
-                    (self.scope / "cgroup.kill").write_text("1")
-                deadline = time.monotonic() + 15
-                while self.scope_populated():
-                    if time.monotonic() >= deadline:
-                        raise ValueError("owned QEMU cgroup did not drain")
-                    time.sleep(0.1)
-            # Without the published identity, rmdir may remove only an empty cgroup.
+            if self.scope_populated():
+                (self.scope / "cgroup.kill").write_text("1")
+            deadline = time.monotonic() + 15
+            while self.scope_populated():
+                if time.monotonic() >= deadline:
+                    raise ValueError("owned QEMU cgroup did not drain")
+                time.sleep(0.1)
             self.scope.rmdir()
         if self.instance.exists():
             private_dir(self.instance)

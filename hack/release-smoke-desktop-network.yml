@@ -15,7 +15,8 @@
         argv:
           - systemctl
           - show
-          - --property=LoadState,ActiveState,User,Slice
+          - --all
+          - --property=LoadState,ActiveState,User,Slice,NetworkNamespacePath,JoinsNamespaceOf
           - "{{ bedrock_smoke_launcher_unit }}"
       register: smoke_launcher
       check_mode: false
@@ -27,6 +28,8 @@
           - "'LoadState=loaded' in smoke_launcher.stdout_lines"
           - "'ActiveState=inactive' in smoke_launcher.stdout_lines"
           - "'Slice=system.slice' in smoke_launcher.stdout_lines"
+          - "'NetworkNamespacePath=' in smoke_launcher.stdout_lines"
+          - "'JoinsNamespaceOf=' in smoke_launcher.stdout_lines"
           - smoke_launcher.stdout_lines | select('match', '^User=.+$') | list | length == 1
 
     - name: Resolve the protected service account UID
@@ -70,6 +73,33 @@
           AmbientCapabilities=
           UMask=0077
       notify: Reload systemd unit policy
+
+    - name: Read the effective launcher policy after reload
+      when: not ansible_check_mode
+      block:
+        - name: Apply pending systemd unit policy
+          ansible.builtin.meta: flush_handlers
+
+        - name: Read the effective namespace and cgroup settings
+          ansible.builtin.command:
+            argv:
+              - systemctl
+              - show
+              - --all
+              - --property=PrivateNetwork,NetworkNamespacePath,JoinsNamespaceOf,Delegate,KillMode,NoNewPrivileges
+              - "{{ bedrock_smoke_launcher_unit }}"
+          register: smoke_effective
+          changed_when: false
+
+        - name: Refuse overridden or shared isolation policy
+          ansible.builtin.assert:
+            that:
+              - "'PrivateNetwork=yes' in smoke_effective.stdout_lines"
+              - "'NetworkNamespacePath=' in smoke_effective.stdout_lines"
+              - "'JoinsNamespaceOf=' in smoke_effective.stdout_lines"
+              - "'Delegate=yes' in smoke_effective.stdout_lines"
+              - "'KillMode=control-group' in smoke_effective.stdout_lines"
+              - "'NoNewPrivileges=yes' in smoke_effective.stdout_lines"
 
   handlers:
     - name: Reload systemd unit policy

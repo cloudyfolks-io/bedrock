@@ -57,13 +57,34 @@ class IsolationProfile(unittest.TestCase):
         with (patch.object(fixture, "require_private_network"),
               patch.object(fixture, "protected_unit", return_value=Path("/sys/fs/cgroup/test.service")),
               patch.object(fixture.os, "access", return_value=True),
-              patch.object(fixture, "check_runtime") as runtime,
-              patch.object(fixture, "pinned_tool") as tool):
+              patch.object(fixture, "check_runtime") as runtime):
             self.assertEqual(fixture.preflight({"tools": {}}), {
                 "profile": fixture.SCHEMA, "network": "private-loopback-restricted-user",
             })
-        runtime.assert_called_once()
-        self.assertEqual([call.args[1] for call in tool.call_args_list], list(fixture.TOOLS))
+        runtime.assert_called_once_with({"tools": {}})
+
+    def test_unchanged_pins_do_not_admit_an_unpinned_resolved_library(self):
+        tool_paths = {name: Path(f"/approved/{name}") for name in fixture.TOOLS}
+        lib = Path("/approved/closure.so")
+        exact = {tool_paths["loader"], tool_paths["libslirp"], lib}
+        substituted = exact | {Path("/unapproved/libz.so")}
+        with (patch.object(fixture, "pinned_tool", side_effect=lambda _pins, name: tool_paths[name]) as tool,
+              patch.object(fixture, "pinned_file", return_value=lib),
+              patch.object(fixture, "resolved_libraries", return_value=exact) as resolver):
+            profile = {"tools": {}, "runtime": [{}]}
+            self.assertEqual(fixture.check_runtime(profile), tool_paths)
+            self.assertEqual([call.args[1] for call in tool.call_args_list], list(fixture.TOOLS))
+            resolver.return_value = substituted
+            with self.assertRaisesRegex(ValueError, "outside the approved runtime closure"):
+                fixture.check_runtime(profile)
+
+    def test_pinned_runtime_rejects_a_writable_filesystem_view(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        library = root / "library.so"
+        library.write_bytes(b"fixture")
+        pin = {"path": str(library), "sha256": hashlib.sha256(b"fixture").hexdigest()}
+        with self.assertRaisesRegex(ValueError, "immutable runtime"):
+            fixture.pinned_file(pin, executable=False)
 
     def test_ssh_ignores_host_config_and_quotes_guest_script_arguments(self):
         argv = fixture.ssh_args(Path("/usr/bin/ssh"), Path("/usr/bin/nc.openbsd"), Path("/private/control"),
@@ -148,11 +169,18 @@ class OwnedResources(unittest.TestCase):
     def test_scope_fences_osd_even_without_guest_directory(self):
         with patch.object(fixture, "GIB", 1):
             self.backend.disk_create()
-        self.backend.scope.mkdir()
+        self.backend.create_scope()
         with self.assertRaisesRegex(ValueError, "guest absence"):
             self.backend.disk_delete()
-        self.backend.delete()
+        with patch.object(self.backend, "scope_populated", return_value=False):
+            self.backend.delete()
         self.backend.disk_delete()
+
+    def test_cleanup_retains_an_unpinned_scope_even_if_empty(self):
+        self.backend.scope.mkdir()
+        with self.assertRaises(FileNotFoundError):
+            self.backend.delete()
+        self.assertTrue(self.backend.scope.is_dir())
 
     def test_scope_inode_replacement_is_never_killed(self):
         self.backend.create_scope()
