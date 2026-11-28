@@ -78,10 +78,10 @@ class GroupedSmokeTest(unittest.TestCase):
     def test_pass_receipt_requires_every_stage_and_released_locks(self):
         write = grouped.write_record
 
-        def check_order(path, value):
+        def check_order(path, value, **kwargs):
             if path.name == "smoke-receipt.json":
                 self.assert_locks(False)
-            return write(path, value)
+            return write(path, value, **kwargs)
 
         with patch.object(grouped, "write_record", side_effect=check_order):
             receipt = parse_receipt(self.launch().read_bytes())
@@ -191,8 +191,40 @@ class GroupedSmokeTest(unittest.TestCase):
 
         self.stages["forward"] = unlock
         with self.assertRaisesRegex(ValueError, "lost a desktop slot lock"):
-            self.launch(teardown=lambda run: self.proof(run, "teardown", grouped.CHECKS["teardown"]))
+            self.launch()
         self.assertEqual(self.calls, ["forward"])
+        self.assertFalse((self.batch / "smoke-receipt.json").exists())
+
+    def test_second_stop_does_not_interrupt_owned_reaping(self):
+        def interrupted(run):
+            self.calls.append(run.stage)
+            try:
+                os.kill(os.getpid(), signal.SIGTERM)
+            finally:
+                os.kill(os.getpid(), signal.SIGHUP)
+                self.calls.append("owned command reaped")
+
+        self.stages["forward"] = interrupted
+        with self.assertRaisesRegex(InterruptedError, "stage interrupted"):
+            self.launch()
+        self.assertEqual(self.calls, ["forward", "owned command reaped", "forward/teardown"])
+
+    def test_expiry_immediately_before_atomic_link_leaves_no_receipt(self):
+        before = datetime.now(timezone.utc)
+        limit = before + timedelta(seconds=10)
+        now = [before]
+        write = grouped.write_record
+
+        def delayed_write(path, value, **kwargs):
+            if path.name == "smoke-receipt.json":
+                now[0] = limit
+            return write(path, value, **kwargs)
+
+        with (patch.object(grouped, "write_record", side_effect=delayed_write),
+              patch.object(grouped, "datetime") as clock):
+            clock.now.side_effect = lambda _: now[0]
+            with self.assertRaisesRegex(ValueError, "expired"):
+                self.launch(not_after=limit)
         self.assertFalse((self.batch / "smoke-receipt.json").exists())
 
     def test_final_fsync_error_never_leaves_a_passing_receipt(self):

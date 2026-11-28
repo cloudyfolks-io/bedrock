@@ -55,7 +55,7 @@ class StageRun:
     not_after: datetime
 
 
-def write_record(path, value):
+def write_record(path, value, *, before_link=None):
     raw = json.dumps(value, sort_keys=True, separators=(",", ":")).encode() + b"\n"
     output = tempfile.NamedTemporaryFile(dir=path.parent, delete=False)
     temp = Path(output.name)
@@ -64,6 +64,8 @@ def write_record(path, value):
             output.write(raw)
             output.flush()
             os.fsync(output.fileno())
+        if before_link is not None:
+            before_link()
         os.link(temp, path, follow_symlinks=False)
         try:
             temp.unlink()
@@ -80,14 +82,15 @@ def write_record(path, value):
     return hashlib.sha256(raw).hexdigest()
 
 
-def evidence_bytes(path):
-    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:
+def evidence_bytes(name, directory):
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+    with os.fdopen(os.open(name, flags, dir_fd=directory), "rb") as stream:
         info = os.fstat(stream.fileno())
         if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_nlink != 1
                 or info.st_mode & 0o022 or not 0 < info.st_size <= RECORD_LIMIT):
             raise ValueError("unsafe smoke evidence file")
         raw = stream.read(RECORD_LIMIT + 1)
-    after = path.lstat()
+    after = os.stat(name, dir_fd=directory, follow_symlinks=False)
     if (len(raw) != info.st_size or not os.path.samestat(info, after)
             or (info.st_size, info.st_mtime_ns, info.st_ctime_ns) !=
             (after.st_size, after.st_mtime_ns, after.st_ctime_ns)):
@@ -95,11 +98,8 @@ def evidence_bytes(path):
     return raw
 
 
-def read_evidence(run, name, checks):
-    info = run.directory.lstat()
-    if not stat.S_ISDIR(info.st_mode) or (info.st_dev, info.st_ino) != run.directory_identity:
-        raise ValueError("smoke evidence directory changed")
-    raw = evidence_bytes(run.directory / f"{name}.json")
+def checked_evidence(run, name, checks, directory):
+    raw = evidence_bytes(f"{name}.json", directory)
     record = json.loads(raw, object_pairs_hook=_unique)
     _require_fields(record, ("nonce", "binding_sha256", "stage", "result", "checks"), "smoke evidence")
     _require_fields(record["checks"], checks, "smoke checks")
@@ -108,7 +108,7 @@ def read_evidence(run, name, checks):
             or not all(_matches(SHA256, digest) for digest in record["checks"].values())):
         raise ValueError("smoke evidence does not match this run or misses a passing check")
     for check, digest in record["checks"].items():
-        leaf_raw = evidence_bytes(run.directory / f"{name}-{check}.json")
+        leaf_raw = evidence_bytes(f"{name}-{check}.json", directory)
         if hashlib.sha256(leaf_raw).hexdigest() != digest:
             raise ValueError(f"smoke check evidence digest mismatch: {check}")
         leaf = json.loads(leaf_raw, object_pairs_hook=_unique)
@@ -118,6 +118,20 @@ def read_evidence(run, name, checks):
                 or not isinstance(leaf["observed"], dict) or not leaf["observed"]):
             raise ValueError(f"smoke check is stale or did not pass: {check}")
     return hashlib.sha256(raw).hexdigest()
+
+
+def read_evidence(run, name, checks):
+    directory = os.open(run.directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        info = os.fstat(directory)
+        if (info.st_dev, info.st_ino) != run.directory_identity:
+            raise ValueError("smoke evidence directory changed")
+        digest = checked_evidence(run, name, checks, directory)
+        if not os.path.samestat(info, run.directory.lstat()):
+            raise ValueError("smoke evidence directory changed")
+        return digest
+    finally:
+        os.close(directory)
 
 
 def check_lock(pin, info):
@@ -167,37 +181,43 @@ def run_stage(run, adapter, teardown, stage_hashes, teardown_hashes):
     previous = {item: signal.getsignal(item) for item in signals}
     if any(signal.getitimer(signal.ITIMER_REAL)):
         raise ValueError("grouped smoke needs an unused stage deadline timer")
-    interrupted = []
+    interrupted = False
+    cleanup_interrupted = False
+    stopping = False
 
     def stop_stage(signum, _frame):
+        nonlocal interrupted, cleanup_interrupted
+        if stopping:
+            cleanup_interrupted = cleanup_interrupted or signum != signal.SIGALRM
+            return
+        if interrupted:
+            return
+        interrupted = True
         if signum == signal.SIGALRM:
             raise ValueError("smoke stage exceeded its deadline")
         raise InterruptedError("smoke stage interrupted")
-
-    def defer_stop(signum, _frame):
-        interrupted.append(signum)
 
     try:
         for item in signals:
             signal.signal(item, stop_stage)
         try:
-            seconds = (run.not_after - datetime.now(timezone.utc)).total_seconds()
-            if seconds <= 0:
-                raise ValueError("smoke approval or staging artifact expired")
-            signal.setitimer(signal.ITIMER_REAL, seconds)
-            adapter(run)
-            stage_hashes[run.stage] = read_evidence(run, "stage", run.checks)
-        finally:
-            previous_mask = signal.pthread_sigmask(signal.SIG_BLOCK, signals)
             try:
-                signal.setitimer(signal.ITIMER_REAL, 0)
-                for item in signals:
-                    signal.signal(item, defer_stop)
+                seconds = (run.not_after - datetime.now(timezone.utc)).total_seconds()
+                if seconds <= 0:
+                    raise ValueError("smoke approval or staging artifact expired")
+                signal.setitimer(signal.ITIMER_REAL, seconds)
+                adapter(run)
+                if interrupted:
+                    raise InterruptedError("smoke adapter ignored cancellation")
+                stage_hashes[run.stage] = read_evidence(run, "stage", run.checks)
             finally:
-                signal.pthread_sigmask(signal.SIG_SETMASK, previous_mask)
+                stopping = True
+        finally:
+            signal.setitimer(signal.ITIMER_REAL, 0)
+            check_held_slot(run.lock_fds)
             teardown(run)
             teardown_hashes[run.stage] = read_evidence(run, "teardown", CHECKS["teardown"])
-            if interrupted:
+            if cleanup_interrupted:
                 raise InterruptedError("smoke interrupted during teardown")
     finally:
         for item, handler in previous.items():
@@ -281,7 +301,9 @@ def run_grouped_smoke(*, batch, binding, not_after, locks, authorize, check_idle
         }
         fresh()
         parse_receipt(json.dumps(receipt).encode())
-        write_record(batch / "smoke-receipt.json", receipt)
+        # The signer must require successful launcher completion, as well as
+        # the receipt. A file may be visible before directory fsync completes.
+        write_record(batch / "smoke-receipt.json", receipt, before_link=fresh)
         return batch / "smoke-receipt.json"
     except BaseException:
         if started:
