@@ -4,10 +4,12 @@ import hashlib
 import json
 import os
 import re
+import shutil
+import stat
 import subprocess
 import tarfile
 import tempfile
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 
 from release_smoke_receipt import FABRIC_REF, INDEX, REPOSITORY, _bounded_output, _match_github, _unique
 from release_stage_assets import CHUNK_SIZE, SUMS, _digest, _sums
@@ -18,6 +20,8 @@ OCI_IMAGE = {"application/vnd.oci.image.manifest.v1+json", "application/vnd.dock
 PLATFORM = {"os": "linux", "architecture": "amd64"}
 IMAGE_REF = "org.opencontainers.image.ref.name"
 IMAGE_NAME = "io.containerd.image.name"
+FABRIC_VERIFIER = Path("/opt/bedrock-release-tools/bedrock")
+MANIFESTS_LIMIT = 64 * CHUNK_SIZE
 
 
 def json_mapping(raw):
@@ -144,22 +148,88 @@ def verify_oci_layout(stream, ref):
         raise ValueError(f"unexpected OCI layout blobs for {repository}")
 
 
-def scan_bundle(stream, images):
+def verify_airgap(stream, expected):
+    digest = hashlib.sha256()
+
+    class HashingReader:
+        def read(self, size):
+            data = stream.read(size)
+            digest.update(data)
+            return data
+
+    metadata, sizes = {}, {}
+    with tarfile.open(fileobj=HashingReader(), mode="r|", bufsize=CHUNK_SIZE) as archive:
+        for member in tar_entries(archive):
+            if member.name in ("index.json", "oci-layout"):
+                metadata[member.name] = json_mapping(small_member(archive, member))
+            elif member.isfile() and (match := re.fullmatch(r"blobs/sha256/([0-9a-f]{64})", member.name)):
+                with archive.extractfile(member) as payload:
+                    if _digest(payload) != match[1]:
+                        raise ValueError("packed k0s airgap blob hash mismatch")
+                sizes[f"sha256:{match[1]}"] = member.size
+    if f"sha256:{digest.hexdigest()}" != expected:
+        raise ValueError("packed k0s airgap bytes differ from the independently approved hash")
+    index = metadata.get("index.json", {})
+    descriptors = index.get("manifests")
+    if metadata.get("oci-layout") != {"imageLayoutVersion": "1.0.0"} or index.get("schemaVersion") != 2:
+        raise ValueError("packed k0s airgap is missing OCI layout metadata")
+    if not isinstance(descriptors, list) or not descriptors or any(
+        item["digest"] not in sizes or sizes[item["digest"]] != item["size"] or item["size"] <= 0
+        or item["mediaType"] not in OCI_INDEX | OCI_IMAGE for item in descriptors
+    ):
+        raise ValueError("packed k0s airgap is missing OCI index targets")
+
+
+def verify_packed_fabric(release_dir, fabric, expected_digest):
+    try:
+        fd = os.open(FABRIC_VERIFIER, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError as exc:
+        raise ValueError("independently provisioned Fabric verifier is required") from exc
+    with os.fdopen(fd, "rb") as binary:
+        before = os.fstat(fd)
+        if not stat.S_ISREG(before.st_mode) or before.st_mode & 0o022:
+            raise ValueError("Fabric verifier must be a protected regular file")
+        if f"sha256:{_digest(binary)}" != expected_digest:
+            raise ValueError("trusted Fabric verifier digest mismatch")
+        after = os.fstat(fd)
+        if (before.st_size, before.st_ctime_ns) != (after.st_size, after.st_ctime_ns):
+            raise ValueError("Fabric verifier changed during the hash check")
+        subprocess.run(
+            (f"/proc/self/fd/{fd}", "release", "verify-fabric", "--release", str(release_dir), "--image", fabric),
+            pass_fds=(fd,), check=True, timeout=60, env={"PATH": os.defpath},
+        )
+
+
+def scan_bundle(stream, images, release_dir, airgap_digest):
     small = {"bundle.yaml", "release/release.yaml", "release/images.txt"}
     binary_paths = {"bedrock/bedrock", "k0s/k0s"}
     metadata, binaries, files = {}, {}, set()
+    manifest_bytes = 0
     with tarfile.open(fileobj=stream, mode="r|", bufsize=CHUNK_SIZE) as archive:
         for member in tar_entries(archive):
             if member.name in small:
                 metadata[member.name] = small_member(archive, member)
+                if member.name.startswith("release/"):
+                    (release_dir / PurePosixPath(member.name).name).write_bytes(metadata[member.name])
             if member.isreg() and member.size > 0:
                 files.add(member.name)
+                if member.name.startswith("release/manifests/"):
+                    manifest_bytes += member.size
+                    if manifest_bytes > MANIFESTS_LIMIT:
+                        raise ValueError("packed release manifests exceed the verification budget")
+                    path = release_dir / member.name.removeprefix("release/")
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    with archive.extractfile(member) as payload, path.open("xb") as output:
+                        shutil.copyfileobj(payload, output, CHUNK_SIZE)
                 if member.name in binary_paths:
                     with archive.extractfile(member) as payload:
                         binaries[member.name] = f"sha256:{_digest(payload)}"
                 if member.name in images:
                     with archive.extractfile(member) as payload:
                         verify_oci_layout(payload, images[member.name])
+                if member.name == "images/k0s-airgap.tar":
+                    with archive.extractfile(member) as payload:
+                        verify_airgap(payload, airgap_digest)
     if metadata.keys() != small or binaries.keys() != binary_paths or not images.keys() <= files:
         raise ValueError("bundle is missing required metadata, binaries or OCI layouts")
     if "images/k0s-airgap.tar" not in files or not any(name.startswith("release/manifests/") for name in files):
@@ -167,7 +237,7 @@ def scan_bundle(stream, images):
     return metadata, binaries, files
 
 
-def verify_bundle(directory, binding, fabric):
+def verify_bundle(directory, binding, fabric, approved):
     version = binding["tag"]
     index = binding["bedrock_index"]
     bedrock = f"ghcr.io/{REPOSITORY}:{version}@{index}"
@@ -175,16 +245,24 @@ def verify_bundle(directory, binding, fabric):
     prefix = f"bedrock-{version}"
     bundle = f"{prefix}-bundle-amd64.tar.zst"
     parts = sorted(directory.glob(f"{bundle}.part[0-9][0-9]"))
-    with subprocess.Popen(("cat", *parts), stdout=subprocess.PIPE) as joined:
+    with (
+        tempfile.TemporaryDirectory(prefix="release-manifests.", dir=directory.parent) as release_dir,
+        subprocess.Popen(("cat", *parts), stdout=subprocess.PIPE) as joined,
+    ):
         with subprocess.Popen(("zstd", "-dc"), stdin=joined.stdout, stdout=subprocess.PIPE) as decoded:
             joined.stdout.close()
-            metadata, binaries, files = scan_bundle(decoded.stdout, images)
+            metadata, binaries, files = scan_bundle(decoded.stdout, images, Path(release_dir), approved["k0s_airgap_digest"])
         if decoded.returncode != 0 or joined.wait() != 0:
             raise ValueError("could not decode the staged bundle")
+        verify_bundle_metadata(directory, metadata, binaries, files, version, index, bedrock, fabric, approved)
+        verify_packed_fabric(Path(release_dir), fabric, approved["fabric_verifier_digest"])
 
+
+def verify_bundle_metadata(directory, metadata, binaries, files, version, index, bedrock, fabric, approved):
     offline = yaml_mapping(metadata["bundle.yaml"])
     release = yaml_mapping(metadata["release/release.yaml"])
-    _match_github(offline, {"version": version, "arch": "amd64", "image": bedrock, "imageDigest": index}, "bundle metadata")
+    _match_github(offline, {"version": version, "arch": "amd64", "image": bedrock, "imageDigest": index,
+                           "k0sVersion": approved["k0s_version"]}, "bundle metadata")
     _match_github(release, {"version": version, "image": bedrock, "k0sVersion": offline["k0sVersion"]}, "embedded release metadata")
     packed_paths = set()
     for image in offline["images"]:
@@ -208,6 +286,8 @@ def verify_bundle(directory, binding, fabric):
     components = [component["version"] for component in release["components"] if component["name"] == "fabric"]
     if components != [fabric_version]:
         raise ValueError("embedded Fabric component version differs from the committed image tag")
+    prefix = f"bedrock-{version}"
+    bundle = f"{prefix}-bundle-amd64.tar.zst"
     names = {arch: f"{prefix}-linux-{arch}" for arch in ("amd64", "arm64")}
     sums = _sums(directory / SUMS, [*names.values(), bundle])
     bedrock_sums = {arch: f"sha256:{sums[name]}" for arch, name in names.items()}

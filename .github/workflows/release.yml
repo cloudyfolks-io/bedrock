@@ -181,8 +181,10 @@ jobs:
     needs: prepare
     permissions:
       actions: read
+      checks: read
       contents: write
       packages: write
+      pull-requests: read
       id-token: write
     defaults:
       run:
@@ -211,6 +213,16 @@ jobs:
       - name: Verify signed smoke receipt and exact staged bytes
         id: verified
         run: /usr/bin/python3 hack/release_promotion.py
+      - name: Record verified payload digests before signing
+        working-directory: ${{ steps.verified.outputs.asset-dir }}
+        run: |
+          prefix="bedrock-$GITHUB_REF_NAME"
+          for file in "$prefix-linux-amd64" "$prefix-linux-arm64" "$prefix-bundle-amd64.tar.zst".part[0-9][0-9] SHA256SUMS; do
+            test -s "$file" || exit 1
+            checksum=$(sha256sum -- "$file")
+            jq -nc --arg name "$file" --argjson size "$(stat -c '%s' -- "$file")" \
+              --arg digest "sha256:${checksum%% *}" '{name:$name,size:$size,digest:$digest}'
+          done | jq -s 'sort_by(.name)' > "$RUNNER_TEMP/bedrock-payload-assets.json"
       - name: Check for an existing GitHub release
         id: existing
         run: |
@@ -219,7 +231,8 @@ jobs:
             jq -sc --arg tag "$GITHUB_REF_NAME" '
               [.[][] | select(.tag_name == $tag)] |
               if length > 1 then error("the release tag has multiple GitHub releases") else .[0] // null end')
-          jq -r '"published=\(. != null and .draft == false)"' <<<"$existing" >> "$GITHUB_OUTPUT"
+          published=$(jq -r '. != null and .draft == false' <<<"$existing")
+          printf 'published=%s\n' "$published" >> "$GITHUB_OUTPUT"
           assets="$RUNNER_TEMP/bedrock-existing-assets.json"
           if [[ $existing == null ]]; then
             printf '[]\n' > "$assets"
@@ -229,6 +242,12 @@ jobs:
           fi
           jq -e 'length == (map(.name) | unique | length) and
             all(.[]; .label == null or .label == "" or .label == .name)' "$assets" >/dev/null
+          jq -e --argjson published "$published" --slurpfile expected "$RUNNER_TEMP/bedrock-payload-assets.json" '
+            $expected[0] as $want | all(.[] | select(.name != "SHA256SUMS.sigstore.json");
+              . as $asset | any($want[]; .name == $asset.name and
+                (($asset.state == "starter" and ($published | not)) or ($asset.state == "uploaded" and
+                {name,size,digest} == ($asset | {name,size,digest}))))) or error("existing release has conflicting payload assets")
+          ' "$assets" >/dev/null
       - name: Verify the live index and check the public image tag
         env:
           ALREADY_PUBLISHED: ${{ steps.existing.outputs.published }}
@@ -289,7 +308,7 @@ jobs:
               ;;
             ''|starter)
               [[ $ALREADY_PUBLISHED == false ]]
-              (cd "$GITHUB_WORKSPACE" && /usr/bin/python3 hack/release_promotion.py --recheck-tag)
+              (cd "$GITHUB_WORKSPACE" && python3 hack/release_promotion.py --recheck-tag)
               cosign sign-blob --yes --bundle "$signature" SHA256SUMS
               ;;
             *) exit 1 ;;
@@ -303,14 +322,13 @@ jobs:
         env:
           ALREADY_PUBLISHED: ${{ steps.existing.outputs.published }}
         run: |
-          prefix="bedrock-$GITHUB_REF_NAME"
+          file=SHA256SUMS.sigstore.json
           expected="$RUNNER_TEMP/bedrock-release-assets.json"
-          for file in "$prefix-linux-amd64" "$prefix-linux-arm64" "$prefix-bundle-amd64.tar.zst".part[0-9][0-9] SHA256SUMS SHA256SUMS.sigstore.json; do
-            test -s "$file" || exit 1
-            checksum=$(sha256sum -- "$file")
-            jq -nc --arg name "$file" --argjson size "$(stat -c '%s' -- "$file")" \
-              --arg digest "sha256:${checksum%% *}" '{name:$name,size:$size,digest:$digest}'
-          done | jq -s 'sort_by(.name)' > "$expected"
+          test -s "$file"
+          checksum=$(sha256sum -- "$file")
+          jq --arg name "$file" --argjson size "$(stat -c '%s' -- "$file")" \
+            --arg digest "sha256:${checksum%% *}" '. + [{name:$name,size:$size,digest:$digest}] | sort_by(.name)' \
+            "$RUNNER_TEMP/bedrock-payload-assets.json" > "$expected"
           pending=$(jq -er --argjson published "$ALREADY_PUBLISHED" --slurpfile expected "$expected" '
             $expected[0] as $want |
             if all(.[]; . as $asset | any($want[]; .name == $asset.name and
@@ -342,10 +360,15 @@ jobs:
             export DOCKER_CONFIG
             trap 'rm -rf -- "$DOCKER_CONFIG"' EXIT
             docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin <<<"$GH_TOKEN"
-            /usr/bin/python3 hack/release_promotion.py --recheck-tag
+            python3 hack/release_promotion.py --recheck-tag
             cosign sign --yes "$image"
             verify
           fi
+      - name: Recheck tag and staging input before draft writes
+        if: steps.inventory.outputs.files != ''
+        env:
+          VERIFIED_TAG_OID: ${{ steps.verified.outputs.tag-oid }}
+        run: python3 hack/release_promotion.py --recheck-tag
       - uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3.0.4
         if: steps.inventory.outputs.files != ''
         with:
@@ -377,6 +400,8 @@ jobs:
         env:
           ALREADY_PUBLISHED: ${{ steps.existing.outputs.published }}
           RELEASE_DIGEST: ${{ steps.verified.outputs.digest }}
+          RELEASE_ID: ${{ steps.assets.outputs.release_id }}
+          VERIFIED_TAG_OID: ${{ steps.verified.outputs.tag-oid }}
         run: |
           [[ $RELEASE_DIGEST =~ ^sha256:[0-9a-f]{64}$ ]]
           repo=${BEDROCK_IMAGE_REPOSITORY#ghcr.io/}
@@ -400,27 +425,40 @@ jobs:
           test "$(read_manifest "$RELEASE_DIGEST" "$scratch/index.json")" = 200
           test "$(manifest_digest "$scratch/index.json")" = "$RELEASE_DIGEST"
           media_type=$(jq -er '.mediaType | select(. == "application/vnd.oci.image.index.v1+json" or . == "application/vnd.docker.distribution.manifest.list.v2+json")' "$scratch/index.json")
-          visible=$(read_manifest "$GITHUB_REF_NAME" "$scratch/version.json")
-          case "$visible" in
-            200)
-              if [[ $(manifest_digest "$scratch/version.json") != "$RELEASE_DIGEST" ]]; then
-                printf '%s\n' 'The public image tag already points to a different digest.' >&2
-                exit 1
-              fi
-              ;;
-            404)
-              if [[ $ALREADY_PUBLISHED == true ]] || ! jq -e 'any(.errors[]?; .code == "MANIFEST_UNKNOWN")' "$scratch/version.json" >/dev/null; then
-                printf '%s\n' 'The public image tag could not be confirmed absent for this draft.' >&2
-                exit 1
-              fi
+          version_state() {
+            local visible
+            visible=$(read_manifest "$GITHUB_REF_NAME" "$scratch/version.json") || return 1
+            case "$visible" in
+              200)
+                if [[ $(manifest_digest "$scratch/version.json") != "$RELEASE_DIGEST" ]]; then
+                  printf '%s\n' 'The public image tag already points to a different digest.' >&2
+                  return 1
+                fi
+                printf '%s\n' present
+                ;;
+              404)
+                if [[ $ALREADY_PUBLISHED == true ]] || ! jq -e 'any(.errors[]?; .code == "MANIFEST_UNKNOWN")' "$scratch/version.json" >/dev/null; then
+                  printf '%s\n' 'The public image tag could not be confirmed absent for this draft.' >&2
+                  return 1
+                fi
+                printf '%s\n' absent
+                ;;
+              *)
+                printf 'Could not inspect the public image tag, HTTP %s\n' "$visible" >&2
+                return 1
+                ;;
+            esac
+          }
+          state=$(version_state)
+          if [[ $state == absent ]]; then
+            python3 hack/release_promotion.py --recheck-tag
+            bash hack/release_verify_uploaded_assets.sh "$RELEASE_ID"
+            state=$(version_state)
+            if [[ $state == absent ]]; then
               curl --fail --silent --show-error --connect-timeout 15 --max-time 60 --output /dev/null --request PUT --header "Authorization: Bearer $token" \
                 --header "Content-Type: $media_type" --data-binary "@$scratch/index.json" "$endpoint/$GITHUB_REF_NAME"
-              ;;
-            *)
-              printf 'Could not inspect the public image tag, HTTP %s\n' "$visible" >&2
-              exit 1
-              ;;
-          esac
+            fi
+          fi
           test "$(read_manifest "$GITHUB_REF_NAME" "$scratch/version.json")" = 200
           test "$(manifest_digest "$scratch/version.json")" = "$RELEASE_DIGEST"
       - name: Publish the verified GitHub release
@@ -429,7 +467,7 @@ jobs:
           RELEASE_ID: ${{ steps.assets.outputs.release_id }}
           VERIFIED_TAG_OID: ${{ steps.verified.outputs.tag-oid }}
         run: |
-          /usr/bin/python3 hack/release_promotion.py --recheck-tag
+          python3 hack/release_promotion.py --recheck-tag
           endpoint="repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID"
           gh api "$endpoint" | jq -e --arg tag "$GITHUB_REF_NAME" '.tag_name == $tag and .draft == true' >/dev/null
           bash hack/release_verify_uploaded_assets.sh "$RELEASE_ID"

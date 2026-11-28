@@ -2,6 +2,7 @@ import base64
 import hashlib
 import io
 import json
+import os
 import subprocess
 import sys
 import tarfile
@@ -76,6 +77,14 @@ class PromotionTest(unittest.TestCase):
         self.endpoint = f"{promotion.API}/actions/artifacts/{self.binding['artifact_id']}"
         self.attempt = f"{promotion.API}/actions/runs/{self.binding['run_id']}/attempts/{self.binding['run_attempt']}"
         self.cosign = Mock()
+        tool = os.environ.get("PROMOTION_TEST_FABRIC_VERIFIER")
+        self.verifier = Path(tool).resolve() if tool else self.root / "unprovisioned"
+        self.approved = {
+            "k0s_version": "v1.36.3+k0s.1",
+            "fabric_verifier_digest": (
+                f"sha256:{hashlib.sha256(self.verifier.read_bytes()).hexdigest()}" if tool else "sha256:" + "7" * 64
+            ),
+        }
 
     def create_artifact(self, *, version=None, corrupt=None):
         tag = self.binding["tag"]
@@ -87,6 +96,30 @@ class PromotionTest(unittest.TestCase):
         binary = {"amd64": b"amd64 fixture", "arm64": b"arm64 fixture"}
         bin_sums = {arch: f"sha256:{hashlib.sha256(data).hexdigest()}" for arch, data in binary.items()}
         k0s = b"k0s fixture"
+        _, airgap = image_layout("registry.k8s.io/pause:3.10", corrupt="layer" if corrupt == "airgap-blob" else None)
+        if corrupt == "airgap-format":
+            airgap = tar_bytes({"unexpected": b"data"})
+        self.approved["k0s_airgap_digest"] = f"sha256:{hashlib.sha256(airgap).hexdigest()}"
+        if corrupt == "airgap-hash":
+            self.approved["k0s_airgap_digest"] = "sha256:" + "8" * 64
+        crd = {
+            "apiVersion": "apiextensions.k8s.io/v1", "kind": "CustomResourceDefinition",
+            "metadata": {"name": "security-groups.fabric.cloudyfolks.io"},
+            "spec": {"versions": [{
+                "name": "v1", "served": True, "storage": True, "subresources": {"status": {}},
+                "schema": {"openAPIV3Schema": {"properties": {"status": {"properties": {
+                    "observedGeneration": {"type": "string" if corrupt == "crd" else "integer"},
+                    "ingressLastSyncSuccess": {"type": "boolean"}, "egressLastSyncSuccess": {"type": "boolean"},
+                }}}}},
+            }]},
+        }
+        deployment = {
+            "apiVersion": "apps/v1", "kind": "Deployment",
+            "metadata": {"namespace": "kube-system", "name": "fabric-controller"},
+            "spec": {"template": {"spec": {"containers": [{
+                "name": "fabric-controller", "image": fabric if corrupt != "deployment" else fabric.split("@")[0],
+            }]}}},
+        }
         bundle_files = {
             "bundle.yaml": json.dumps({
                 "version": version or tag, "arch": "amd64", "image": bedrock, "imageDigest": index,
@@ -100,10 +133,11 @@ class PromotionTest(unittest.TestCase):
                 "k0sVersion": "v1.36.3+k0s.1", "k0sChecksums": {"amd64": f"sha256:{hashlib.sha256(k0s).hexdigest()}"},
             }).encode(),
             "release/images.txt": (bedrock + "\n" + fabric + "\n").encode(),
-            "release/manifests/00-crds/a.yaml": b"manifest\n",
+            "release/manifests/00-crds/fabric.yaml": json.dumps(crd).encode(),
+            f"release/manifests/{'00' if corrupt == 'crd-order' else '20'}-fabric/controller.yaml": json.dumps(deployment).encode(),
             "bedrock/bedrock": binary["amd64"] if corrupt != "binary" else b"wrong binary",
             "k0s/k0s": k0s,
-            "images/k0s-airgap.tar": b"airgap fixture",
+            "images/k0s-airgap.tar": airgap,
             f"images/{image_file(bedrock)}": bedrock_tar,
             f"images/{image_file(fabric)}": fabric_tar,
         }
@@ -147,16 +181,21 @@ class PromotionTest(unittest.TestCase):
         )
         verify = promotion.verify_stage_provenance
         with (
-            patch.object(promotion, "admission", return_value=(self.oid, self.evidence["main"], data, digest, signer, [signer])),
+            patch.object(promotion, "admission", return_value=(
+                self.oid, self.evidence["main"], data, digest, signer, [signer], self.approved,
+            )),
             patch.object(promotion, "approved_fabric", return_value=self.binding["fabric_ref"]),
             patch.object(promotion, "github", side_effect=lambda endpoint, *args: evidence[endpoint]),
             patch.object(promotion, "verify_stage_provenance", side_effect=lambda *a, **kw: verify(*a, **kw, now=NOW)),
             patch.object(promotion, "GH", provider),
-            patch("release_stage_assets.subprocess.run", self.cosign),
+            patch("release_stage_assets.subprocess", Mock(run=self.cosign, DEVNULL=subprocess.DEVNULL)),
+            patch("release_bundle_contents.FABRIC_VERIFIER", self.verifier),
         ):
             return promotion.verify_promotion({}, self.scratch)
 
     def test_one_pinned_zip_yields_exact_payload_and_is_removed(self):
+        if not self.verifier.exists():
+            self.skipTest("requires the offline Go Fabric verifier")
         files = self.create_artifact()
         with patch.object(promotion, "download_artifact", wraps=promotion.download_artifact) as download:
             oid, directory, digest = self.gate()
@@ -183,11 +222,32 @@ class PromotionTest(unittest.TestCase):
             ("layer", "OCI blob hash mismatch"), ("child", "OCI blob hash mismatch"),
             ("index", "OCI blob hash mismatch"), ("missing-child", "missing or invalid OCI descriptor"),
             ("platform", "config does not match Linux/amd64"), ("binary", "embedded binary bytes differ"),
+            ("airgap-hash", "independently approved hash"), ("airgap-format", "missing OCI layout"),
+            ("airgap-blob", "airgap blob hash mismatch"),
         ):
             with self.subTest(corrupt=corrupt):
                 self.create_artifact(corrupt=corrupt)
                 with self.assertRaisesRegex(ValueError, error):
                     self.gate()
+
+    def test_no_provisioned_verifier_means_no_verified_bundle(self):
+        self.create_artifact()
+        self.verifier = self.root / "not-approved"
+        with self.assertRaisesRegex(ValueError, "provisioned Fabric verifier is required"):
+            self.gate()
+
+    def test_actual_fabric_verifier_rejects_packed_controller_and_crd(self):
+        if not self.verifier.exists():
+            self.skipTest("requires the offline Go Fabric verifier")
+        for corrupt in ("deployment", "crd", "crd-order"):
+            with self.subTest(corrupt=corrupt):
+                self.create_artifact(corrupt=corrupt)
+                with self.assertRaises(subprocess.CalledProcessError):
+                    self.gate()
+        self.create_artifact()
+        self.approved["fabric_verifier_digest"] = "sha256:" + "9" * 64
+        with self.assertRaisesRegex(ValueError, "verifier digest mismatch"):
+            self.gate()
 
     def test_missing_reviewed_keys_gate_before_github_lookup(self):
         tag = self.binding["tag"]
@@ -238,13 +298,16 @@ class PromotionTest(unittest.TestCase):
     def test_source_approval_binds_source_pr_and_review(self):
         head = "a" * 40
         approved = {
-            "schema": 1, "repository": promotion.REPOSITORY, "source_sha": SOURCE,
+            "schema": 2, "repository": promotion.REPOSITORY, "source_sha": SOURCE,
             "pr_head_sha": head, "pull_request": 42, "review_id": 35, "reviewer_id": 78,
+            "ci_run_id": 55, "ci_attempt": 2, "ci_workflow_id": 77, "ci_check_run_id": 81,
+            "k0s_version": "v1.36.3+k0s.1", "fabric_verifier_digest": "sha256:" + "a" * 64,
+            "k0s_airgap_digest": "sha256:" + "b" * 64,
         }
         endpoint = f"{promotion.API}/pulls/42"
         pr = {
             "number": 42, "state": "closed", "merged": True, "merge_commit_sha": SOURCE,
-            "base": {"ref": "main", "repo": {"full_name": promotion.REPOSITORY}}, "head": {"sha": head},
+            "base": {"ref": "main", "repo": {"full_name": promotion.REPOSITORY, "id": 19}}, "head": {"sha": head},
             "user": {"id": 79}, "merged_at": "2026-11-28T08:01:00Z",
         }
         review = {"id": 35, "state": "APPROVED", "commit_id": head, "user": {"id": 78},
@@ -260,9 +323,12 @@ class PromotionTest(unittest.TestCase):
         keys = {"source": SOURCE, "keyring": self.root / "ring", "fingerprints": ["C" * 40]}
         with (
             patch.object(promotion, "github", side_effect=remote.__getitem__),
+            patch.object(promotion, "git", return_value=b"k0sVersion: v1.36.3+k0s.1\n"),
+            patch.object(promotion, "verify_pr_ci") as verify_ci,
             patch.object(promotion, "verify_detached_signature") as signature,
         ):
-            promotion.verify_source_approval(envelope, **keys)
+            self.assertEqual(promotion.verify_source_approval(envelope, **keys), approved)
+            verify_ci.assert_called_once_with(approved, pr)
             signature.assert_called_once_with(data, b"fixture-derived", keyring=keys["keyring"], allowed_signers=keys["fingerprints"])
             with self.assertRaisesRegex(ValueError, "independently signed"):
                 promotion.verify_source_approval("", **keys)
@@ -276,8 +342,56 @@ class PromotionTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "PR review.commit_id"):
                 promotion.verify_source_approval(envelope, **keys)
 
+    def test_pr_required_test_binds_app_path_and_exact_head_attempt(self):
+        head = "a" * 40
+        approved = {"source_sha": SOURCE, "pr_head_sha": head, "pull_request": 42, "ci_run_id": 55, "ci_attempt": 2,
+                    "ci_workflow_id": 77, "ci_check_run_id": 81}
+        pr = {"base": {"repo": {"id": 19}}, "merged_at": "2026-11-28T08:01:00Z"}
+        repo = {"id": 19, "full_name": promotion.REPOSITORY}
+        success = {"status": "completed", "conclusion": "success"}
+        base = {"ref": "main", "repo": {"id": 19}}
+        workflow = {"id": 77, "path": promotion.CI_WORKFLOW}
+        blob = {"path": promotion.CI_WORKFLOW, "type": "file", "sha": "b" * 40}
+        check = {**success, "id": 81, "name": "test", "head_sha": head, "app": {"id": 15368},
+                 "check_suite": {"id": 7}, "completed_at": "2026-11-28T07:50:00Z"}
+        run = {**success, "id": 55, "run_attempt": 2, "event": "pull_request", "path": promotion.CI_WORKFLOW,
+               "workflow_id": 77, "head_sha": head, "repository": repo, "check_suite_id": 7,
+               "pull_requests": [{"number": 42, "base": base, "head": {"sha": head}}],
+               "run_started_at": "2026-11-28T07:00:00Z"}
+        job = {**success, "name": "test", "run_id": 55, "run_attempt": 2, "head_sha": head,
+               "check_run_url": f"https://api.github.com/{promotion.API}/check-runs/81",
+               "started_at": "2026-11-28T07:45:00Z", "completed_at": check["completed_at"]}
+        attempt = f"{promotion.API}/actions/runs/55/attempts/2"
+        remote = {f"{promotion.API}/actions/workflows/77": workflow, attempt: run,
+                  f"{promotion.API}/contents/{promotion.CI_WORKFLOW}?ref={head}": blob,
+                  f"{promotion.API}/check-runs/81": check, f"{attempt}/jobs?per_page=100": [{"jobs": [job]}]}
+        with (
+            patch.object(promotion, "github", side_effect=lambda endpoint, *args: remote[endpoint]),
+            patch.object(promotion, "git", return_value=("b" * 40).encode()),
+        ):
+            promotion.verify_pr_ci(approved, pr)
+            for obj, field, value in (
+                (workflow, "path", promotion.RELEASE_WORKFLOW), (run, "event", "workflow_dispatch"),
+                (blob, "sha", "c" * 40),
+                (run, "head_sha", SOURCE), (run, "run_attempt", 1),
+                (check, "app", {"id": 123}), (check, "head_sha", SOURCE), (check, "check_suite", {"id": 8}),
+                (job, "name", "qualification / test"), (job, "run_attempt", 1),
+                (check, "completed_at", "2026-11-28T09:00:00Z"),
+            ):
+                with self.subTest(field=field, value=value), patch.dict(obj, {field: value}):
+                    with self.assertRaises(ValueError):
+                        promotion.verify_pr_ci(approved, pr)
+
     def test_tag_recheck_rejects_a_different_object(self):
-        with patch.object(promotion, "admission", return_value=(self.oid,)):
+        admission = self.oid, self.evidence["main"], json.dumps(self.receipt).encode()
+        with (
+            patch.object(promotion, "admission", return_value=admission),
+            patch.object(promotion, "staged_attempt") as stage,
+        ):
             promotion.recheck_tag({}, self.scratch, self.oid)
+            stage.assert_called_once_with(self.binding, self.evidence["main"])
             with self.assertRaisesRegex(ValueError, "originally verified tag"):
                 promotion.recheck_tag({}, self.scratch, "c" * 40)
+            stage.side_effect = ValueError("GitHub artifact is expired")
+            with self.assertRaisesRegex(ValueError, "expired"):
+                promotion.recheck_tag({}, self.scratch, self.oid)

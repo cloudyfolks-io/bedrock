@@ -1,3 +1,4 @@
+import hashlib
 import json
 import os
 import shutil
@@ -12,6 +13,16 @@ WORKFLOW = (Path(__file__).resolve().parents[1] / ".github/workflows/release.yml
 PREPARE = WORKFLOW.split("  prepare:\n", 1)[1].split("  qualification:\n", 1)[0]
 BUILD, PUBLISH = WORKFLOW.split("  release:\n", 1)[1].split("  publish:\n", 1)
 SUMMARY = BUILD.split("      - name: Record staged artifact identity\n", 1)[1]
+
+
+def publish_step(name):
+    return PUBLISH.split(f"      - name: {name}\n", 1)[1].split("\n      - name:", 1)[0]
+
+
+def stub_tool(root, name, script):
+    tool = root / name
+    tool.write_text(f"#!/usr/bin/env bash\nset -euo pipefail\n{script}\n")
+    tool.chmod(0o700)
 
 
 def run_step(step, output_var, env, *, cwd=None):
@@ -150,7 +161,7 @@ class ReleaseStageTest(unittest.TestCase):
                 self.assertEqual(output, "")
 
     def test_retry_verifies_existing_tag_sidecar_without_resigning(self):
-        step = PUBLISH.split("      - name: Sign or reuse the tag checksum sidecar\n", 1)[1].split("\n      - name:", 1)[0]
+        step = publish_step("Sign or reuse the tag checksum sidecar")
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             assets = root / "assets"
@@ -169,9 +180,7 @@ class ReleaseStageTest(unittest.TestCase):
                 ),
             }
             for name, command in tools.items():
-                tool = root / name
-                tool.write_text(f"#!/usr/bin/env bash\n{command}\n")
-                tool.chmod(0o700)
+                stub_tool(root, name, command)
             jq_dir = Path(shutil.which("jq")).parent
             env = {
                 "PATH": f"{root}:{jq_dir}:{os.defpath}", "RUNNER_TEMP": temp, "ALREADY_PUBLISHED": "false",
@@ -200,6 +209,97 @@ class ReleaseStageTest(unittest.TestCase):
                     response = json.dumps([dict(asset, state="uploaded", digest=digest)])
                     result = subprocess.run(("bash", str(checker), "42"), env=dict(env, ASSETS_RESPONSE=response), timeout=5)
                     self.assertEqual(result.returncode, status)
+
+    def test_conflicting_draft_payload_is_rejected_before_rekor(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            stub_tool(root, "gh", '''
+              case "$3" in
+                */releases\\?*) printf '%s\\n' '[{"id":42,"tag_name":"v1.0.0","draft":true}]' ;;
+                */releases/42/assets\\?*) printf '%s\\n' "$ASSETS_RESPONSE" ;;
+                *) exit 1 ;;
+              esac
+            ''')
+            asset = {"name": "SHA256SUMS", "size": 17, "digest": "sha256:" + "a" * 64}
+            (root / "bedrock-payload-assets.json").write_text(json.dumps([asset]))
+            env = {
+                "PATH": f"{root}:{Path(shutil.which('jq')).parent}:{os.defpath}", "RUNNER_TEMP": temp,
+                "GITHUB_REPOSITORY": "cloudyfolks-io/bedrock", "GITHUB_REF_NAME": "v1.0.0",
+            }
+            step = publish_step("Check for an existing GitHub release")
+            for digest, matches in ((asset["digest"], True), ("sha256:" + "b" * 64, False)):
+                with self.subTest(digest=digest):
+                    response = json.dumps([dict(asset, state="uploaded", digest=digest)])
+                    result, _ = run_step(step, "GITHUB_OUTPUT", dict(env, ASSETS_RESPONSE=response))
+                    self.assertEqual(result.returncode == 0, matches, result.stderr)
+            self.assertLess(PUBLISH.index("Check for an existing GitHub release"), PUBLISH.index("cosign sign-blob"))
+
+    def test_actual_index_put_branches_recheck_and_preserve_digest(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            source = b'{"mediaType":"application/vnd.oci.image.index.v1+json"}'
+            (root / "index.json").write_bytes(source)
+            if not shutil.which("sha256sum", path=os.defpath):
+                stub_tool(root, "sha256sum", 'exec /usr/bin/shasum -a 256 "$@"')
+            stub_tool(root, "python3", '''
+              [[ $1 == hack/release_promotion.py && $2 == --recheck-tag ]]
+              printf 'recheck\\n' >> "$RUNNER_TEMP/calls"
+              [[ $CASE != expired ]]
+            ''')
+            stub_tool(root, "gh", '''
+              [[ $1 == api && $2 == --paginate && $3 == */releases/42/assets\\?* ]]
+              printf '%s\\n' "$ASSETS_RESPONSE"
+            ''')
+            stub_tool(root, "curl", '''
+              method=GET output= data= url=
+              while [[ $# -gt 0 ]]; do
+                case "$1" in
+                  --output) output=$2; shift ;;
+                  --request) method=$2; shift ;;
+                  --data-binary) data=$2; shift ;;
+                  https://ghcr.io/*) url=$1 ;;
+                esac
+                shift
+              done
+              case "$url" in
+                https://ghcr.io/token) printf '%s\\n' '{"token":"offline"}' ;;
+                */"$RELEASE_DIGEST") cp "$RUNNER_TEMP/index.json" "$output"; printf 200 ;;
+                */v1.0.0)
+                  if [[ $method == PUT ]]; then
+                    cmp "${data#@}" "$RUNNER_TEMP/index.json"
+                    printf 'put\\n' >> "$RUNNER_TEMP/calls"
+                    touch "$RUNNER_TEMP/tag"
+                  elif [[ $CASE == retry || -e "$RUNNER_TEMP/tag" || ( $CASE == same && -s "$RUNNER_TEMP/calls" ) ]]; then
+                    cp "$RUNNER_TEMP/index.json" "$output"; printf 200
+                  elif [[ $CASE == conflict && -s "$RUNNER_TEMP/calls" ]]; then
+                    printf 'other index' > "$output"; printf 200
+                  else
+                    printf '%s' '{"errors":[{"code":"MANIFEST_UNKNOWN"}]}' > "$output"; printf 404
+                  fi ;;
+                *) exit 1 ;;
+              esac
+            ''')
+            asset = {"name": "SHA256SUMS", "size": 17, "digest": "sha256:" + "a" * 64}
+            (root / "bedrock-release-assets.json").write_text(json.dumps([asset]))
+            env = {
+                "PATH": f"{root}:{Path(shutil.which('jq')).parent}:{os.defpath}", "RUNNER_TEMP": temp,
+                "GITHUB_REPOSITORY": "cloudyfolks-io/bedrock", "GITHUB_REF_NAME": "v1.0.0",
+                "GITHUB_ACTOR": "fixture", "GH_TOKEN": "fixture", "ALREADY_PUBLISHED": "false",
+                "BEDROCK_IMAGE_REPOSITORY": "ghcr.io/cloudyfolks-io/bedrock",
+                "RELEASE_DIGEST": f"sha256:{hashlib.sha256(source).hexdigest()}", "RELEASE_ID": "42",
+                "ASSETS_RESPONSE": json.dumps([dict(asset, state="uploaded")]),
+            }
+            for case, code, calls in (
+                ("new", 0, "recheck\nput\n"), ("retry", 0, ""), ("expired", 1, "recheck\n"),
+                ("same", 0, "recheck\n"), ("conflict", 1, "recheck\n"),
+            ):
+                with self.subTest(case=case):
+                    (root / "calls").write_text("")
+                    (root / "tag").unlink(missing_ok=True)
+                    result, _ = run_step(publish_step("Promote the signed image digest"), "GITHUB_OUTPUT",
+                                         dict(env, CASE=case), cwd=Path(__file__).parents[1])
+                    self.assertEqual(result.returncode, code, result.stderr)
+                    self.assertEqual((root / "calls").read_text(), calls)
 
 
 if __name__ == "__main__":
