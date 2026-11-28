@@ -14,7 +14,7 @@ from pathlib import Path
 
 from release_grouped_smoke import (
     CHECKS, SLOT_COMPLETION, SLOT_MARKER, StageRun, evidence_bytes, hold_slot,
-    checked_evidence, run_prepared_grouped_smoke,
+    checked_evidence, run_prepared_grouped_smoke, write_record_at,
 )
 from release_smoke_inputs import prepare_smoke_inputs
 from release_smoke_receipt import STAGES, _matches, _require_fields, _unique, parse_receipt
@@ -102,6 +102,26 @@ def record_exists(directory, name):
     return True
 
 
+def write_stage_observations(run, observations):
+    """Write stage evidence only when every required check has observations."""
+    _require_fields(observations, run.checks, "completed stage observations")
+    if any(not isinstance(value, dict) or not value for value in observations.values()):
+        raise ValueError("completed stage observations must be nonempty objects")
+
+    fd = os.open(run.directory, DIRECTORY)
+    try:
+        info = os.fstat(fd)
+        if (info.st_dev, info.st_ino) != run.directory_identity:
+            raise ValueError("smoke evidence directory changed")
+        binding = {"nonce": run.nonce, "binding_sha256": run.binding_sha256, "stage": run.stage, "result": "pass"}
+        checks = {}
+        for check, value in observations.items():
+            checks[check] = write_record_at(fd, f"stage-{check}.json", {**binding, "check": check, "observed": value})
+        write_record_at(fd, "stage.json", {**binding, "checks": checks})
+    finally:
+        os.close(fd)
+
+
 def _completed_receipt(batch, binding, locks, slot_directory, not_after, forward_guest, completed):
     """Read exact successful bytes while proving the controlling locks were released."""
     with hold_slot(locks), pinned_slot(slot_directory) as slot, ExitStack() as fds:
@@ -162,6 +182,8 @@ def launch_grouped_smoke(*, archive, scratch, approval, stage_evidence, trusted_
     and slot coordinates. The approval callback must authorize the exact staged
     artifact and all guest identities. Under the locks, check_idle must prove the
     prior terminal receipts, guest/disk absence and effective legacy fencing.
+    Each stage adapter returns a mapping of validated observations for every
+    required check. The launcher owns the stage summary and its evidence files.
 
     The service mounts the handoff read-only in a private namespace. It must
     prevent other writers and hide the writable source, inherited descriptors,
@@ -204,7 +226,7 @@ def launch_grouped_smoke(*, archive, scratch, approval, stage_evidence, trusted_
         check_host_capacity(batch, slot_directory.path, run.stage)
         if check_readonly_handoff(prepared.directory, handoff_root, prove_isolation) != handoff_identity:
             raise ValueError("smoke handoff mount changed")
-        stages[run.stage](run, inputs)
+        write_stage_observations(run, stages[run.stage](run, inputs))
 
     with ExitStack() as admission:
         admission.enter_context(hold_slot(locks))

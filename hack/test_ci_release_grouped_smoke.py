@@ -73,12 +73,15 @@ class GroupedSmokeTest(unittest.TestCase):
             "result": "pass", "checks": hashes, **override,
         })
 
-    def stage(self, run):
+    def observed_stage(self, run):
         self.assert_locks(True)
         self.assertEqual({pin for pin, _ in run.lock_fds}, set(self.locks))
         self.assertTrue((self.batch / "started.json").is_file())
         self.calls.append(run.stage)
-        self.proof(run, "stage", run.checks)
+        return {check: {"fixture": check} for check in run.checks}
+
+    def stage(self, run):
+        self.proof(run, "stage", run.checks, observations=self.observed_stage(run))
 
     def teardown(self, run):
         self.assert_locks(True)
@@ -177,7 +180,7 @@ class GroupedSmokeTest(unittest.TestCase):
                     raise RuntimeError("handoff teardown unconfirmed")
 
         def stage(run, _inputs):
-            self.stage(run)
+            return self.observed_stage(run)
 
         def capacity(_batch, _slot, _stage):
             self.assert_locks(True)
@@ -223,6 +226,19 @@ class GroupedSmokeTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "handoff mount changed"):
             self.launch_host(mount_checks=[(1, 2, 3), (1, 2, 3), (4, 2, 3)])
         self.assertEqual(self.calls, ["forward", "forward/teardown", "fresh_install_sqlite/teardown"])
+        self.assertFalse((self.batch / "smoke-receipt.json").exists())
+
+    def test_host_never_publishes_a_partial_adapter_result(self):
+        def partial(run, _inputs):
+            observed = self.observed_stage(run)
+            if run.stage == "fresh_install_sqlite":
+                del observed["managed_etcd"]
+            return observed
+
+        with self.assertRaisesRegex(ValueError, "unexpected fields in completed stage observations"):
+            self.launch_host(stages=dict.fromkeys(STAGES[:-1], partial))
+        self.assertEqual(self.calls, ["forward", "forward/teardown", "fresh_install_sqlite", "fresh_install_sqlite/teardown"])
+        self.assertFalse((self.batch / "run/fresh_install_sqlite/stage.json").exists())
         self.assertFalse((self.batch / "smoke-receipt.json").exists())
 
     def test_host_refuses_evidence_changed_during_handoff_teardown(self):
