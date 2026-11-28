@@ -19,6 +19,7 @@ from release_grouped_smoke import (
     CHECKS, SLOT_COMPLETION, SLOT_MARKER, StageRun, approved_guests, approved_replays, checked_evidence,
     evidence_bytes, hold_slot, run_prepared_grouped_smoke, write_record_at,
 )
+from release_smoke_forward import FORWARD_EXIT, FORWARD_LOG
 from release_smoke_guest import GuestRunner, fixture_bytes, fixture_preflight
 from release_smoke_inputs import prepare_smoke_inputs
 from release_smoke_receipt import STAGES, _matches, _require_fields, _unique, parse_receipt
@@ -225,7 +226,7 @@ def launch_grouped_smoke(*, archive, scratch, approval, stage_evidence, trusted_
     executable, _ = fixture_bytes(fixture)
     fixture_preflight(executable)
     _require_fields(stages, STAGES[:-1], "approved smoke adapters")
-    replays = approved_replays(replays)
+    trusted_replays = approved_replays(replays)
     stages = dict(stages)
     guests = approved_guests(guests)
     locks = tuple(locks)
@@ -255,8 +256,21 @@ def launch_grouped_smoke(*, archive, scratch, approval, stage_evidence, trusted_
         return check_idle()
 
     runners = {}
+    owned_forward_digests = None
+
+    def replay_owned_forward(run, records):
+        digests = (
+            hashlib.sha256(records[FORWARD_LOG]).hexdigest(),
+            hashlib.sha256(records[FORWARD_EXIT]).hexdigest(),
+        )
+        if digests != owned_forward_digests:
+            raise ValueError("retained forward evidence differs from the owned guest command")
+        return trusted_replays["forward"](run, records)
+
+    replays = {**trusted_replays, "forward": replay_owned_forward}
 
     def stage(run, inputs):
+        nonlocal owned_forward_digests
         check_host_capacity(batch, slot_directory.path, run.stage)
         if check_readonly_handoff(prepared.directory, handoff_root, prove_isolation) != handoff_identity:
             raise ValueError("smoke handoff mount changed")
@@ -300,6 +314,7 @@ def launch_grouped_smoke(*, archive, scratch, approval, stage_evidence, trusted_
             forward_digests = runner.forward_digests
             if forward_digests is None:
                 raise ValueError("forward stage did not complete the owned guest workload")
+            owned_forward_digests = forward_digests
         write_observations(run, "stage", run.checks, observations, forward_digests=forward_digests)
 
     def teardown(run):

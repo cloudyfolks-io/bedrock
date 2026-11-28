@@ -121,9 +121,10 @@ class GroupedSmokeTest(unittest.TestCase):
             self.sqlite_observed = {check: observed[check] for check in grouped.SQLITE_NATIVE}
         return observed
 
-    def replay_forward(self, run, records):
+    def replay_forward(self, run, records, *, expected_log=b"forward fixture\n"):
         self.assert_locks(True)
-        self.assertEqual(records["upgrade.log"], b"forward fixture\n")
+        if expected_log is not None:
+            self.assertEqual(records["upgrade.log"], expected_log)
         log_hash = hashlib.sha256(records["upgrade.log"]).hexdigest()
         observed = {check: {"fixture": check, "upgrade_log_sha256": log_hash} for check in run.checks}
         observed["forward_upgrade"]["guest_exit_sha256"] = hashlib.sha256(records["upgrade-exit.json"]).hexdigest()
@@ -487,6 +488,57 @@ class GroupedSmokeTest(unittest.TestCase):
                 self.assertEqual([name for name, _ in self.runner_calls], ["construct", "start", "forward", "cleanup"])
                 self.assertFalse((self.batch / "run/forward/stage.json").exists())
                 self.assertFalse((self.batch / "smoke-receipt.json").exists())
+
+    def test_host_rejects_forward_bytes_and_consistent_summaries_replaced_after_stage_write(self):
+        def substitute(directory):
+            log = b"substituted forward log\n"
+            (directory / "upgrade.log").write_bytes(log)
+            exit_path = directory / "upgrade-exit.json"
+            exit_record = json.loads(exit_path.read_bytes())
+            exit_record["process_group"] += 1
+            exit_raw = json.dumps(exit_record).encode()
+            exit_path.write_bytes(exit_raw)
+            summary_path = directory / "stage.json"
+            summary = json.loads(summary_path.read_bytes())
+            for check in summary["checks"]:
+                path = directory / f"stage-{check}.json"
+                leaf = json.loads(path.read_bytes())
+                leaf["observed"]["upgrade_log_sha256"] = hashlib.sha256(log).hexdigest()
+                if check == "forward_upgrade":
+                    leaf["observed"]["guest_exit_sha256"] = hashlib.sha256(exit_raw).hexdigest()
+                raw = json.dumps(leaf).encode()
+                path.write_bytes(raw)
+                summary["checks"][check] = hashlib.sha256(raw).hexdigest()
+            summary_path.write_text(json.dumps(summary))
+
+        write = host.write_observations
+        for during_handoff_teardown in (False, True):
+            with self.subTest(during_handoff_teardown=during_handoff_teardown):
+                self.batch = self.root / f"substituted-{during_handoff_teardown}"
+                self.batch.mkdir(mode=0o700)
+                self.set_slot(f"substituted-slot-{during_handoff_teardown}")
+                self.preparations = 0
+                replayed = []
+
+                def replay(run, records):
+                    replayed.append(records["upgrade.log"])
+                    return self.replay_forward(run, records, expected_log=None)
+
+                def write_then_substitute(run, record, *args, **kwargs):
+                    write(run, record, *args, **kwargs)
+                    if not during_handoff_teardown and run.stage == "forward" and record == "stage":
+                        substitute(run.directory)
+
+                def unmount(_source):
+                    if during_handoff_teardown:
+                        self.assertTrue((self.slot / grouped.SLOT_COMPLETION).is_file())
+                        substitute(self.batch / "run" / "forward")
+                    return True
+
+                with (patch.object(host, "write_observations", side_effect=write_then_substitute),
+                      self.assertRaisesRegex(ValueError, "retained forward evidence differs")):
+                    self.launch_host(teardown_handoff=unmount, replays=self.replays | {"forward": replay})
+                self.assertEqual(replayed, [b"forward fixture\n"] * (2 if during_handoff_teardown else 0))
 
     def test_host_cleans_partial_start_even_if_adapter_suppresses_the_error(self):
         def stage(run, _inputs, start_guest):

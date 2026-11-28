@@ -287,10 +287,10 @@ def preflight_cancellation():
         for signum in previous:
             signal.signal(signum, stop)
         yield check
-        check()
     finally:
         for signum, handler in previous.items():
             signal.signal(signum, handler)
+    check()
 
 
 def fixture_preflight(executable):

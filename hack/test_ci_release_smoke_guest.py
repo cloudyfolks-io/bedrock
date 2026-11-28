@@ -247,6 +247,22 @@ class GuestRunnerTest(unittest.TestCase):
             os.killpg(process.pid, 0)
         self.assertEqual(list(self.pool.iterdir()), [])
 
+    def test_sigterm_during_preflight_handler_restoration_cancels_success(self):
+        executable, _ = guest.fixture_bytes(self.fixture)
+        install = signal.signal
+        previous = signal.getsignal(signal.SIGTERM)
+
+        def interrupt_on_restore(signum, handler):
+            if signum == signal.SIGTERM and handler is previous:
+                signal.raise_signal(signal.SIGTERM)
+            return install(signum, handler)
+
+        with (patch.object(guest.signal, "signal", side_effect=interrupt_on_restore),
+              self.assertRaisesRegex(InterruptedError, "fixture preflight interrupted")):
+            guest.fixture_preflight(executable)
+        self.assertIs(signal.getsignal(signal.SIGTERM), previous)
+        self.assertEqual(list(self.pool.iterdir()), [])
+
     def test_exact_config_guest_command_and_no_host_context(self):
         runner = self.runner(osd=True)
         fd = os.open(self.base, os.O_RDONLY)
