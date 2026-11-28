@@ -266,6 +266,15 @@ class GroupedSmokeTest(unittest.TestCase):
         self.assertEqual(self.preparations, 0)
         self.assertFalse(self.marker().exists())
 
+    def test_host_rechecks_expiry_after_slot_admission(self):
+        now = datetime.now(timezone.utc)
+        with patch.object(host, "datetime") as clock:
+            clock.now.side_effect = [now, now + timedelta(hours=1)]
+            with self.assertRaisesRegex(ValueError, "expired before input preparation"):
+                self.launch_host()
+        self.assertEqual(self.preparations, 0)
+        self.assert_locks(False)
+
     def test_readonly_handoff_requires_exact_private_mount_without_submounts(self):
         root = Path("/private/smoke input")
         read_only = b"20 1 0:1 /bytes /private/smoke\\040input ro,nodev - tmpfs tmpfs rw\n"

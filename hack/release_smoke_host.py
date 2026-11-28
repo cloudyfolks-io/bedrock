@@ -206,27 +206,32 @@ def launch_grouped_smoke(*, archive, scratch, approval, stage_evidence, trusted_
             raise ValueError("smoke handoff mount changed")
         stages[run.stage](run, inputs)
 
-    with ExitStack() as source:
-        with hold_slot(locks), pinned_slot(slot_directory) as slot:
-            if any(record_exists(slot, name) for name in (SLOT_MARKER, SLOT_COMPLETION)):
-                raise ValueError("desktop slot is quarantined pending reconciliation")
-            if any(batch.iterdir()):
-                raise ValueError("grouped smoke batch directory must be fresh")
-            if authorize(batch, dict(approval["binding"]), forward_guest) is not True or idle() is not True:
-                raise ValueError("the exact batch and idle desktop slot are not authorized")
-            prepared = source.enter_context(prepare_smoke_inputs(
-                archive, out_parent=scratch, approval=approval, stage_evidence=stage_evidence,
-                trusted_root=trusted_root, teardown_handoff=remove_handoff,
-            ))
-        binding = dict(prepared.binding)
-        deadline = min(not_after, prepared.expires_at)
-        establish_handoff(prepared.directory, handoff_root)
-        handoff_identity = check_readonly_handoff(prepared.directory, handoff_root, prove_isolation)
-        completed = run_prepared_grouped_smoke(
-            prepared=prepared, handoff_root=handoff_root, batch=batch, not_after=deadline,
-            locks=locks, slot_directory=slot_directory, forward_guest=forward_guest,
-            authorize=authorize, check_idle=idle, stages=dict.fromkeys(stages, stage), teardown=teardown,
-        )
+    with ExitStack() as admission:
+        admission.enter_context(hold_slot(locks))
+        slot = admission.enter_context(pinned_slot(slot_directory))
+        if any(record_exists(slot, name) for name in (SLOT_MARKER, SLOT_COMPLETION)):
+            raise ValueError("desktop slot is quarantined pending reconciliation")
+        if any(batch.iterdir()):
+            raise ValueError("grouped smoke batch directory must be fresh")
+        if authorize(batch, dict(approval["binding"]), forward_guest) is not True or idle() is not True:
+            raise ValueError("the exact batch and idle desktop slot are not authorized")
+        if datetime.now(timezone.utc) >= not_after:
+            raise ValueError("the slot approval expired before input preparation")
+
+        with prepare_smoke_inputs(
+            archive, out_parent=scratch, approval=approval, stage_evidence=stage_evidence,
+            trusted_root=trusted_root, teardown_handoff=remove_handoff,
+        ) as prepared:
+            admission.close()
+            binding = dict(prepared.binding)
+            deadline = min(not_after, prepared.expires_at)
+            establish_handoff(prepared.directory, handoff_root)
+            handoff_identity = check_readonly_handoff(prepared.directory, handoff_root, prove_isolation)
+            completed = run_prepared_grouped_smoke(
+                prepared=prepared, handoff_root=handoff_root, batch=batch, not_after=deadline,
+                locks=locks, slot_directory=slot_directory, forward_guest=forward_guest,
+                authorize=authorize, check_idle=idle, stages=dict.fromkeys(stages, stage), teardown=teardown,
+            )
 
     return _completed_receipt(batch, binding, locks, slot_directory, deadline, forward_guest, completed)
 
