@@ -15,7 +15,7 @@ from dataclasses import dataclass
 
 HOST = "github.com"
 REPOSITORY = "/cloudyfolks-io/bedrock.git"
-APPROVAL = b"bedrock-tag-approval/v1"
+APPROVAL = b"bedrock-tag-approval/v2"
 TAG_LIMIT = 16 * 1024
 TIMEOUT = 15
 OID = rb"(?!0{40}$)[0-9a-f]{40}"
@@ -91,8 +91,12 @@ def _read_approval(peer, verifier_uid):
         message.extend(chunk)
     if len(message) > limit:
         raise Refused("oversized approval")
+    return _parse_approval(bytes(message))
+
+
+def _parse_approval(message):
     try:
-        schema, ref, target, oid, raw = bytes(message).split(b"\n", 4)
+        schema, ref, target, oid, not_after, raw = message.split(b"\n", 5)
     except ValueError:
         raise Refused("invalid approval frame") from None
 
@@ -101,9 +105,10 @@ def _read_approval(peer, verifier_uid):
         or not re.fullmatch(rb"refs/tags/v[0-9][0-9A-Za-z_.-]{0,126}", ref)
         or b".." in ref or ref.endswith((b".", b".lock"))
         or not re.fullmatch(OID, target) or not re.fullmatch(OID, oid)
+        or not re.fullmatch(rb"[1-9][0-9]{0,11}", not_after)
         or not 0 < len(raw) <= TAG_LIMIT
     ):
-        raise Refused("invalid approved ref, object ID, or size")
+        raise Refused("invalid approved ref, object ID, deadline, or size")
     headers, _, body = raw.partition(b"\n\n")
     lines = headers.split(b"\n")
     expected = [b"object " + target, b"type commit", b"tag " + ref.removeprefix(b"refs/tags/")]
@@ -114,7 +119,12 @@ def _read_approval(peer, verifier_uid):
         or _sha1(f"tag {len(raw)}\0".encode("ascii") + raw).hex().encode("ascii") != oid
     ):
         raise Refused("tag object differs from the approval")
-    return ref, oid, raw
+    return ref, oid, raw, int(not_after)
+
+
+def _require_fresh(not_after):
+    if time.time_ns() >= not_after * 10**9:
+        raise Refused("pre-tag approval expired before tag POST")
 
 
 def _sha1(data):
@@ -283,32 +293,47 @@ def _read_http_body(response, limit):
     return result
 
 
-def _broker_http(auth, context, *, receive_body=None):
+def _broker_http(auth, context, *, not_after, receive=None):
     # No caller-controlled HTTP method, path, host, headers or request body.
     service = "application/x-git-receive-pack"
-    if receive_body is None:
+    if receive is None:
         method = "GET"
+        receive_body = None
         path = REPOSITORY + "/info/refs?service=git-receive-pack"
         response_type, limit = service + "-advertisement", 8 * 1024**2
         headers = {"Authorization": auth, "Accept": response_type}
     else:
+        ref, receive_body = receive
         method = "POST"
         path = REPOSITORY + "/git-receive-pack"
         response_type, limit = service + "-result", 16 * 1024
         headers = {"Authorization": auth, "Accept": response_type, "Content-Type": service + "-request"}
 
     headers["Connection"] = "close"
-    conn = http.client.HTTPSConnection(HOST, port=443, timeout=TIMEOUT, context=context)
+    attempted_post = False
     try:
-        conn.request(method, path, body=receive_body, headers=headers)
-        with conn.getresponse() as response:
-            if response.status != 200 or response.getheader("Content-Type") != response_type:
-                raise Refused("Git HTTPS endpoint returned an unexpected result")
-            return _read_http_body(response, limit)
-    except (http.client.HTTPException, OSError):
-        raise Refused("Git HTTPS exchange failed") from None
-    finally:
-        conn.close()
+        conn = http.client.HTTPSConnection(HOST, port=443, timeout=TIMEOUT, context=context)
+        try:
+            # DNS and the TLS handshake can overrun the deadline without dispatching a POST.
+            conn.connect()
+            _require_fresh(not_after)
+            attempted_post = receive is not None
+            conn.request(method, path, body=receive_body, headers=headers)
+            with conn.getresponse() as response:
+                if response.status != 200 or response.getheader("Content-Type") != response_type:
+                    raise Refused("Git HTTPS endpoint returned an unexpected result")
+                result = _read_http_body(response, limit)
+                if attempted_post and list(_read_packets(result)) != [b"unpack ok\n", b"ok " + ref + b"\n", None]:
+                    raise Refused("Git did not confirm the exact new tag")
+                return result
+        finally:
+            conn.close()
+    except BaseException as exc:
+        if attempted_post:
+            raise UncertainWrite("tag write unconfirmed; reconcile with read-only access; do not retry") from None
+        if isinstance(exc, Refused):
+            raise
+        raise Refused("Git HTTPS exchange failed before tag POST") from None
 
 
 def serve_once(peer, owner: OwnerConfig | None = None) -> str:
@@ -326,11 +351,12 @@ def serve_once(peer, owner: OwnerConfig | None = None) -> str:
     if owner.verifier_uid == _kernel_overflow_uid():
         raise Refused("kernel overflow UID cannot be the trusted verifier")
     try:
-        ref, oid, raw = _read_approval(peer, owner.verifier_uid)
+        ref, oid, raw, not_after = _read_approval(peer, owner.verifier_uid)
     except OSError:
         raise Refused("could not read approval from the verifier") from None
 
     context = _owner_tls(owner)
+    _require_fresh(not_after)
     try:
         token = owner.issue_token(owner.app_id, owner.installation_id, owner.repository_id)
     except Exception:
@@ -340,15 +366,11 @@ def serve_once(peer, owner: OwnerConfig | None = None) -> str:
     auth = "Basic " + base64.b64encode(b"x-access-token:" + token).decode("ascii")
     del token
 
-    _require_absent(_broker_http(auth, context), ref)
+    _require_fresh(not_after)
+    _require_absent(_broker_http(auth, context, not_after=not_after), ref)
     body = _receive_request(ref, oid, raw)
-    try:
-        status = _broker_http(auth, context, receive_body=body)
-        if list(_read_packets(status)) != [b"unpack ok\n", b"ok " + ref + b"\n", None]:
-            raise Refused("Git did not confirm the exact new tag")
-    except BaseException:
-        # Dispatch may already have reached GitHub, including on cancellation.
-        raise UncertainWrite("tag write unconfirmed; reconcile with read-only access; do not retry") from None
+    _require_fresh(not_after)
+    _broker_http(auth, context, not_after=not_after, receive=(ref, body))
     return oid.decode("ascii")
 
 

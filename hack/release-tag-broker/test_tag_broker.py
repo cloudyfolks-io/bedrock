@@ -26,6 +26,7 @@ RESULT_TYPE = "application/x-git-receive-pack-result"
 CA_PEM = Path(__file__).with_name("fixture-ca.pem").read_bytes()
 CA_PIN = "283fd555713ed4ecfcb4935f5ed5d4a9bb776236803e2910eb46e70903a3511f"
 OVERFLOW_PATH = "/proc/sys/kernel/overflowuid"
+NOT_AFTER = 2_000_000_000
 
 
 def http_response(content_type, body, status=200, *, framing=None):
@@ -74,6 +75,8 @@ class BrokerTest(unittest.TestCase):
         self.owner = OwnerConfig(VERIFIER_UID, 11, 22, 33, CA_PEM, CA_PIN, self.issue)
         self.calls = []
         self.issued = []
+        self.now_ns = NOT_AFTER * 10**9 - 1
+        self.before_connect = None
         self.before_receive = None
         self.after_receive = None
         self.advertise_response = None
@@ -91,6 +94,7 @@ class BrokerTest(unittest.TestCase):
             patch("tag_broker.open", mock_open(read_data=b"65534\n"), create=True),
         )
         self.enterContext(patch("tag_broker.http.client.HTTPSConnection", self.connection))
+        self.enterContext(patch("tag_broker.time.time_ns", lambda: self.now_ns))
 
     def peer(self, message=None, uid=VERIFIER_UID):
         reader, writer = socket.socketpair()
@@ -121,8 +125,8 @@ class BrokerTest(unittest.TestCase):
         return hashlib.sha1(f"tag {len(raw)}\0".encode() + raw, usedforsecurity=False).hexdigest().encode()
 
     @staticmethod
-    def approval(commit, oid, raw):
-        return b"\n".join((b"bedrock-tag-approval/v1", REF, commit, oid, raw))
+    def approval(commit, oid, raw, deadline=str(NOT_AFTER).encode("ascii")):
+        return b"\n".join((b"bedrock-tag-approval/v2", REF, commit, oid, deadline, raw))
 
     def issue(self, *ids):
         self.issued.append(ids)
@@ -135,6 +139,10 @@ class BrokerTest(unittest.TestCase):
         self.assertIsNone(context.keylog_filename)
         self.assertEqual(context.get_ca_certs(binary_form=True), [ssl.PEM_cert_to_DER_cert(CA_PEM.decode("ascii"))])
         return self
+
+    def connect(self):
+        if self.before_connect:
+            self.before_connect()
 
     def request(self, method, path, *, body, headers):
         self.calls.append((method, path))
@@ -210,6 +218,66 @@ class BrokerTest(unittest.TestCase):
             serve_once(self.peer(self.message + b"x" * 17000), self.owner)
         self.assertEqual(self.issued, [])
         self.assertEqual(self.calls, [])
+
+    def test_invalid_deadlines_and_legacy_frames_never_get_credential(self):
+        for expiry in (b"", b"0", b"-1", b"+1", b"00001", b"123.0", b"1e9", b" 123", b"123\r", b"1" * 13):
+            with self.subTest(expiry=expiry), self.assertRaisesRegex(Refused, "deadline"):
+                serve_once(self.peer(self.approval(self.commit, self.oid, self.raw, expiry)), self.owner)
+        legacy = b"\n".join((b"bedrock-tag-approval/v1", REF, self.commit, self.oid, self.raw))
+        with self.assertRaises(Refused):
+            serve_once(self.peer(legacy), self.owner)
+        without_expiry = legacy.replace(b"approval/v1", b"approval/v2", 1)
+        with self.assertRaisesRegex(Refused, "deadline"):
+            serve_once(self.peer(without_expiry), self.owner)
+        self.assertEqual((self.issued, self.calls), ([], []))
+
+    def test_expired_frame_never_gets_credential(self):
+        self.now_ns = NOT_AFTER * 10**9
+        with self.assertRaisesRegex(Refused, "expired before tag POST"):
+            serve_once(self.peer(), self.owner)
+        self.assertEqual((self.issued, self.calls), ([], []))
+
+    def test_slow_issuer_expires_before_discovery(self):
+        def slow_issuer(*ids):
+            token = self.issue(*ids)
+            self.now_ns = NOT_AFTER * 10**9
+            return token
+
+        with self.assertRaisesRegex(Refused, "expired before tag POST"):
+            serve_once(self.peer(), replace(self.owner, issue_token=slow_issuer))
+        self.assertEqual((self.issued, self.calls), ([(11, 22, 33)], []))
+
+    def test_slow_discovery_expires_before_post(self):
+        def slow_discovery(content_type, body):
+            self.now_ns = NOT_AFTER * 10**9
+            return http_response(content_type, body)
+
+        self.advertise_response = slow_discovery
+        with self.assertRaisesRegex(Refused, "expired before tag POST"):
+            serve_once(self.peer(), self.owner)
+        self.assertEqual(self.calls, [ADVERTISE])
+        self.assertEqual(self.git("for-each-ref", "--format=%(refname)"), b"refs/heads/main\n")
+
+    def test_slow_post_connection_expires_before_dispatch(self):
+        def slow_connect():
+            if self.calls:
+                self.now_ns = NOT_AFTER * 10**9
+
+        self.before_connect = slow_connect
+        with self.assertRaisesRegex(Refused, "expired before tag POST"):
+            serve_once(self.peer(), self.owner)
+        self.assertEqual(self.calls, [ADVERTISE])
+        self.assertEqual(self.git("for-each-ref", "--format=%(refname)"), b"refs/heads/main\n")
+
+    def test_failed_post_connection_is_a_definite_refusal(self):
+        def failed_connect():
+            if self.calls:
+                raise ConnectionResetError("fixture TLS failure before request")
+
+        self.before_connect = failed_connect
+        with self.assertRaisesRegex(Refused, "exchange failed before tag POST"):
+            serve_once(self.peer(), self.owner)
+        self.assertEqual(self.calls, [ADVERTISE])
 
     def test_overflow_uid_and_missing_or_invalid_kernel_evidence_refuse_before_token(self):
         for evidence, reason in (

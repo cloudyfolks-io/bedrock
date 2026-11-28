@@ -5,6 +5,7 @@ import hashlib
 import io
 import json
 import os
+import runpy
 import shutil
 import subprocess
 import sys
@@ -861,7 +862,8 @@ class PromotionTest(unittest.TestCase):
 
     def test_pre_tag_rejects_unpinned_evidence_before_any_repository_read(self):
         trust = pre_tag.PreTagTrust(
-            source_sha=SOURCE, policy_objects=self.root, source_approval="", evidence_digest="sha256:" + "a" * 64,
+            source_sha=SOURCE, policy_objects=self.root, git_executable=Path("/usr/bin/git"), source_approval="",
+            evidence_digest="sha256:" + "a" * 64,
             evidence_expires_at=NOW, smoke_keyring_digest="", smoke_signers=(),
             source_keyring_digest="", source_signers=(), sigstore_root_digest="",
         )
@@ -882,8 +884,18 @@ class PromotionTest(unittest.TestCase):
         objects.chmod(0o755)
         (objects / "info/alternates").write_text(str(self.root / "candidate-objects") + "\n")
         with self.assertRaisesRegex(ValueError, "policy object store must not use alternates"):
-            pre_tag.policy_reader(objects, self.scratch)
+            pre_tag.policy_reader(objects, self.scratch, git_executable=Path("/usr/bin/git").resolve())
         self.assertEqual(list(self.scratch.iterdir()), [])
+
+    def test_pre_tag_rejects_unpinned_or_writable_git_executable(self):
+        tool = (self.root / "owner-git").resolve()
+        tool.write_bytes(b"must not run")
+        tool.chmod(0o775)
+        with patch.object(pre_tag, "_bounded_output") as command:
+            for path, message in ((Path("git"), "canonical absolute"), (tool, "protected executable")):
+                with self.subTest(path=path), self.assertRaisesRegex(ValueError, message):
+                    pre_tag.policy_reader(self.root, self.scratch, git_executable=path)
+        command.assert_not_called()
 
     def test_pre_tag_returns_the_exact_local_tag_after_full_offline_checks(self):
         if not self.verifier.exists():
@@ -957,6 +969,9 @@ class PromotionTest(unittest.TestCase):
         candidate_tag = git("cat-file", "tag", oid, worktree=candidate)
         policy_objects = (repo / ".git/objects").resolve()
         policy_objects.chmod(0o755)
+        git_executable = (self.root / "owner-git").resolve()
+        shutil.copyfile("/usr/bin/git", git_executable)
+        git_executable.chmod(0o755)
 
         head, base, checkout = "a" * 40, "b" * 40, "c" * 40
         ci = promotion.CI_WORKFLOW
@@ -1037,7 +1052,8 @@ class PromotionTest(unittest.TestCase):
         }).encode()
         root = self.trusted_root.read_bytes()
         trust = pre_tag.PreTagTrust(
-            source, policy_objects, approval, digest(evidence), NOW + timedelta(minutes=10),
+            source, policy_objects, git_executable, approval, digest(evidence),
+            NOW + timedelta(minutes=10, microseconds=999999),
             digest(smoke_ring), (smoke,), digest(source_ring), (approver,), digest(root),
         )
         params = {"ref": ref, "tag_oid": oid, "tag_bytes": candidate_tag, "archive": self.zip, "scratch_parent": self.scratch,
@@ -1068,9 +1084,17 @@ class PromotionTest(unittest.TestCase):
                     "GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "core.repositoryformatversion",
                     "GIT_CONFIG_VALUE_0": "99",
                 }),
+                patch.object(pre_tag, "_bounded_output", wraps=pre_tag._bounded_output) as policy_command,
             ):
                 frame = pre_tag.verify_pre_tag(**params)
-            self.assertEqual(frame, f"bedrock-tag-approval/v1\n{ref}\n{source}\n{oid}\n".encode() + raw_tag)
+            self.assertTrue(policy_command.call_args_list)
+            for call in policy_command.call_args_list:
+                self.assertEqual(call.args[0][0], str(git_executable))
+                self.assertNotIn("PATH", call.kwargs["env"])
+            evidence_epoch = int(trust.evidence_expires_at.timestamp())
+            self.assertEqual(frame, f"bedrock-tag-approval/v2\n{ref}\n{source}\n{oid}\n{evidence_epoch}\n".encode() + raw_tag)
+            broker = runpy.run_path(str(Path(__file__).with_name("release-tag-broker") / "tag_broker.py"))
+            self.assertEqual(broker["_parse_approval"](frame), (ref.encode(), oid.encode(), raw_tag, evidence_epoch))
             self.assertEqual(git("for-each-ref", "refs/tags"), b"")
             self.assertEqual(git("for-each-ref", worktree=candidate), b"")
             with self.assertRaisesRegex(ValueError, "Git tag object does not match the requested object ID"):
@@ -1106,9 +1130,12 @@ class PromotionTest(unittest.TestCase):
                 pre_tag.verify_pre_tag(**params)
             self.zip.write_bytes(payload)
             artifact_expiry = datetime.fromisoformat(self.evidence["artifact"]["expires_at"])
+            timely_trust = replace(trust, evidence_expires_at=artifact_expiry + timedelta(minutes=1))
+            artifact_frame = pre_tag.verify_pre_tag(**dict(params, trust=timely_trust))
+            self.assertEqual(broker["_parse_approval"](artifact_frame)[-1], int(artifact_expiry.timestamp()))
             for label, current_trust, expired_at in (
-                ("evidence", trust, trust.evidence_expires_at),
-                ("artifact", replace(trust, evidence_expires_at=artifact_expiry + timedelta(minutes=1)), artifact_expiry),
+                ("rounded evidence", trust, trust.evidence_expires_at.replace(microsecond=0)),
+                ("artifact", timely_trust, artifact_expiry),
             ):
                 with self.subTest(expiring=label):
                     clock.now.return_value = NOW

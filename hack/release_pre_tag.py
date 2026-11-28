@@ -7,7 +7,7 @@ import os
 import stat
 import tempfile
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from release_offline_staging import MAX_ZIP_SIZE
@@ -21,6 +21,8 @@ from release_stage_assets import private_scratch
 
 EVIDENCE_LIMIT = 16 * 1024**2
 ROOT_LIMIT = 1024**2
+UNIX_EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
+SECOND = timedelta(seconds=1)
 
 
 @dataclass(frozen=True)
@@ -29,6 +31,7 @@ class PreTagTrust:
 
     source_sha: str
     policy_objects: Path
+    git_executable: Path
     source_approval: str
     evidence_digest: str
     evidence_expires_at: datetime
@@ -46,8 +49,16 @@ def check_pinned_bytes(raw, expected, limit, label):
         raise ValueError(f"{label} does not match independently pinned bytes")
 
 
-def policy_reader(objects, scratch):
+def policy_reader(objects, scratch, *, git_executable):
     """Read a verifier-owned SHA-1 object database through a private config-free view."""
+    if not git_executable.is_absolute() or git_executable.resolve(strict=True) != git_executable:
+        raise ValueError("pinned Git executable must be a canonical absolute path")
+    tool = git_executable.stat()
+    if (
+        not stat.S_ISREG(tool.st_mode) or tool.st_uid not in (0, os.geteuid())
+        or tool.st_mode & 0o022 or not os.access(git_executable, os.X_OK)
+    ):
+        raise ValueError("pinned Git executable must be a protected executable file")
     if not objects.is_absolute() or objects.resolve(strict=True) != objects:
         raise ValueError("policy object store must be a canonical absolute path")
     info = objects.stat()
@@ -63,14 +74,15 @@ def policy_reader(objects, scratch):
     (view / "HEAD").write_text("ref: refs/heads/unused\n", encoding="ascii")
     (view / "config").write_text("[core]\n\tbare = true\n\trepositoryformatversion = 0\n", encoding="ascii")
     env = {
-        "PATH": os.defpath, "LC_ALL": "C", "HOME": str(scratch), "XDG_CONFIG_HOME": str(scratch),
+        "LC_ALL": "C", "HOME": str(scratch), "XDG_CONFIG_HOME": str(scratch),
         "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull,
         "GIT_OBJECT_DIRECTORY": str(objects), "GIT_TERMINAL_PROMPT": "0",
     }
 
     def read_git(*args):
         return _bounded_output(
-            ("git", "--no-replace-objects", "--no-lazy-fetch", f"--git-dir={view}", *args), limit=ROOT_LIMIT, env=env,
+            (str(git_executable), "--no-replace-objects", "--no-lazy-fetch", f"--git-dir={view}", *args),
+            limit=ROOT_LIMIT, env=env,
         )
 
     return read_git
@@ -83,16 +95,15 @@ def verify_pre_tag(*, ref, tag_oid, tag_bytes, archive, scratch_parent, evidence
     evidence collected by its independent GitHub reader. Never derive these
     pins from the tag request or an unauthenticated evidence file. Deploy the
     tools and policy object store outside the candidate checkout, with network
-    denied. The verifier must control the store's objects and parent paths.
+    denied. Pin an absolute Git executable in protected configuration. The
+    verifier must control the tool, the store's objects and their parent paths.
     Only raw tag bytes enter from the candidate. There is no caller-facing CLI,
     socket or write credential here.
 
-    The missing in-process launcher interface must return `(frame, not_after)`
-    from the same verification, with `not_after` the earlier authenticated
-    evidence or artifact expiry. The launcher must check its trusted clock
-    immediately before handing those exact bytes to the broker and discard an
-    expired frame. A frame alone carries no deadline and must not be cached or
-    replayed. The wire format is unchanged.
+    The v2 frame binds these exact bytes to the earlier authenticated evidence
+    or artifact expiry, rounded down to a Unix second. Only the trusted verifier
+    UID may deliver it. The broker checks that deadline at dispatch. No
+    launcher or socket delivery is implemented here.
 
     Evidence is exact UTF-8 JSON: schema=1, observed_at, api (relative GitHub
     endpoints mapped to complete responses, including slurped job pages), and
@@ -130,7 +141,7 @@ def verify_pre_tag(*, ref, tag_oid, tag_bytes, archive, scratch_parent, evidence
         raise ValueError("source approval and smoke receipt require separate authorities")
     with tempfile.TemporaryDirectory(prefix="bedrock-pre-tag.", dir=private_scratch(scratch_parent)) as temp:
         scratch = Path(temp)
-        read_git = policy_reader(trust.policy_objects, scratch)
+        read_git = policy_reader(trust.policy_objects, scratch, git_executable=trust.git_executable)
         reads = SourceReads(read_git, read_api, read_log)
         if read_git("cat-file", "-t", source) != b"commit\n":
             raise ValueError("policy source must be a direct commit")
@@ -172,9 +183,9 @@ def verify_pre_tag(*, ref, tag_oid, tag_bytes, archive, scratch_parent, evidence
             archive, scratch, claimed=claimed, approved=approved, provenance=provenance, trusted_root=root,
             receipt=receipt, digest=digest, signer=signer, fingerprints=trust.smoke_signers,
         )
-        expires_at = min(deadline, _github_time(artifact, "expires_at"))
-        header = f"bedrock-tag-approval/v1\n{ref}\n{source}\n{tag_oid}\n".encode("ascii")
+        not_after = (min(deadline, _github_time(artifact, "expires_at")) - UNIX_EPOCH) // SECOND
+        header = f"bedrock-tag-approval/v2\n{ref}\n{source}\n{tag_oid}\n{not_after}\n".encode("ascii")
         frame = header + tag
-    if datetime.now(timezone.utc) >= expires_at:
+    if datetime.now(timezone.utc) >= UNIX_EPOCH + not_after * SECOND:
         raise ValueError("pre-tag evidence or staged artifact expired before approval return")
     return frame

@@ -8,9 +8,9 @@ point expects a socket from a trusted launcher and that launcher's owner config.
 ## Independent write boundary
 
 The independent pre-tag verifier runs under a dedicated Linux UID. It sends
-one approval triplet: the full version ref, direct commit object ID, and exact
-signed tag object (bytes and object ID). It connects to a private Unix socket
-owned by the broker deployment. The non-root broker authenticates `SO_PEERCRED`
+one approval: the full version ref, direct commit object ID, exact signed tag
+object (bytes and object ID), and verified expiry. It connects to a private
+Unix socket owned by the broker deployment. The non-root broker authenticates `SO_PEERCRED`
 and requires a configured UID distinct from its own and from the kernel's
 overflow UID. It reads `/proc/sys/kernel/overflowuid` and refuses if the
 evidence is missing, unreadable, or invalid. Provide a trusted read-only procfs
@@ -21,15 +21,19 @@ The caller protocol has no URL, method, headers, command, pack, or token fields.
 The single message, ending at EOF, is:
 
 ```text
-bedrock-tag-approval/v1
+bedrock-tag-approval/v2
 <full refs/tags/v…>
 <approved commit SHA-1>
 <approved tag object SHA-1>
+<exclusive expiry as integral Unix seconds>
 <exact raw annotated tag bytes>
 ```
 
-The broker checks that the bytes hash to the supplied object ID and bind the
-ref and commit. OpenPGP framing checks do not authenticate the signature.
+The verifier derives the expiry from the earlier authenticated evidence or
+artifact deadline and rounds it down. The broker accepts only v2, with a
+positive decimal expiry of at most 12 digits and no leading zero. It checks
+that the bytes hash to the supplied object ID and bind the ref and commit.
+OpenPGP framing checks do not authenticate the signature.
 Only the independent verifier can authorize this handoff. The owner launcher
 must give neither an untrusted process nor a shared runner the verifier UID,
 approval socket, or owner configuration. Do not install a CLI that can call the
@@ -47,6 +51,9 @@ anchors for both requests, with certificate and hostname verification. It
 does not load system CA defaults, disables TLS key logging, and refuses
 ambient OpenSSL settings before obtaining a token.
 
+The broker checks its trusted clock before token issuance, after issuance,
+and after discovery. It checks again after the POST connection is ready,
+immediately before dispatch. Expiry before dispatch is a definite refusal.
 The GET checks for an existing ref and atomic capability. The POST is built
 inside the broker: one zero-old-ID create command, the approved tag object ID,
 `report-status atomic`, and a Git pack containing only the exact annotated
@@ -88,16 +95,15 @@ issuer path, command, or configuration from the approval channel.
 ## Verifier composition still gated
 
 `hack/release_promotion.py:admission` requires live protected-tag context and a
-GitHub tag lookup. Do not manufacture that context. A reviewed pre-tag adapter
-must verify source admission and the exact source's qualified PR evidence
-through the signed base's checks, authenticate the **local** tag object using
-`verify_smoke_tag`, and validate the original attempt, staged bytes and
-provenance using `staged_attempt`, `verify_offline_staging`, and
-`validate_receipt`. Pin the owner's smoke public key and fingerprint
+GitHub tag lookup. Do not manufacture that context. The offline
+`hack/release_pre_tag.py` adapter verifies source admission, the qualified PR
+evidence, the local signed tag, and the original staging attempt and bytes.
+It reads policy through an independently configured absolute Git executable
+and verifier-owned object store. Pin the owner's smoke public key and fingerprint
 `C96BE1E772AAB912C6181D46C4185415A62D23FD`, the distinct source-approval key
 and trust inputs, and the verifier bundle outside the candidate checkout and
-tag YAML. Emit the verified immutable bytes to the private socket only after
-all checks succeed. The broker has no deployment launcher or verifier caller.
+tag YAML. A trusted launcher must deliver the adapter's exact frame without
+rewriting its deadline. The broker has no deployment launcher or verifier caller.
 
 ## Remaining owner evidence
 
