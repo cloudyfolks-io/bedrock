@@ -2,13 +2,22 @@
 
 import os
 import shutil
+import signal
+import stat
 import tempfile
+from contextlib import contextmanager
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
+from types import MappingProxyType
+from typing import Mapping
 
+from release_bundle_contents import json_mapping
 from release_offline_staging import verify_offline_staging
-from release_smoke_receipt import INDEX, _check_binding, _matches, _require_fields
-from release_stage_assets import CHUNK_SIZE, DISK_RESERVE, _digest, private_scratch
+from release_pre_tag import EVIDENCE_LIMIT, check_pinned_bytes
+from release_promotion import API, staged_attempt
+from release_smoke_receipt import INDEX, _check_binding, _github_time, _matches, _require_fields
+from release_stage_assets import CHUNK_SIZE, DISK_RESERVE, _digest, _file_state, private_scratch
 
 # Matches release/values/fabric.yaml and the confirmed signed Fabric v1.2.7 receipt.
 FABRIC_REF = (
@@ -16,14 +25,66 @@ FABRIC_REF = (
     "sha256:d7bcafc2d5418c5961e83ec14a75ce7d35c251688dff7e40d2bfeee68f8fe382"
 )
 BUNDLE_PINS = ("k0s_version", "k0s_airgap_digest", "fabric_verifier_digest")
+STOP_SIGNALS = (signal.SIGTERM, signal.SIGHUP)
 
 
-def require_unexpired(expires_at):
-    """Recheck the verified artifact expiry before using prepared inputs."""
-    if not isinstance(expires_at, datetime) or expires_at.utcoffset() is None:
-        raise ValueError("verified stage expiration must be timezone-aware")
+@dataclass(frozen=True)
+class PreparedSmokeInputs:
+    directory: Path
+    binding: Mapping
+    expires_at: datetime
+    _paths: Mapping
+    _digests: Mapping
+    _state: Mapping
+
+
+def _require_unexpired(expires_at):
     if datetime.now(timezone.utc) >= expires_at:
         raise ValueError("approved smoke staging artifact is expired")
+
+
+def _verified_expiry(stage_evidence, digest, binding):
+    check_pinned_bytes(stage_evidence, digest, EVIDENCE_LIMIT, "smoke stage evidence")
+    evidence = json_mapping(stage_evidence)
+
+    def read_api(endpoint, *_args):
+        if endpoint not in evidence:
+            raise ValueError(f"missing pinned GitHub evidence for {endpoint}")
+        return evidence[endpoint]
+
+    _, artifact, _ = staged_attempt(binding, read_api(f"{API}/branches/main"), read_api=read_api)
+    return _github_time(artifact, "expires_at")
+
+
+@contextmanager
+def _owned_directory(parent):
+    directory = None
+    stopping = False
+    handlers = {}
+
+    def stop(signum, _frame):
+        nonlocal stopping
+        if not stopping:
+            stopping = True
+            raise InterruptedError(f"smoke inputs interrupted by {signal.Signals(signum).name}")
+
+    try:
+        previous_mask = signal.pthread_sigmask(signal.SIG_BLOCK, STOP_SIGNALS)
+        try:
+            for signum in STOP_SIGNALS:
+                handlers[signum] = signal.signal(signum, stop)
+            directory = Path(tempfile.mkdtemp(prefix="bedrock-smoke.", dir=parent))
+        finally:
+            signal.pthread_sigmask(signal.SIG_SETMASK, previous_mask)
+        yield directory
+    finally:
+        stopping = True
+        try:
+            if directory is not None:
+                shutil.rmtree(directory)
+        finally:
+            for signum, handler in handlers.items():
+                signal.signal(signum, handler)
 
 
 def _assemble_bundle(bundle, expected):
@@ -40,14 +101,63 @@ def _assemble_bundle(bundle, expected):
         os.fchmod(output.fileno(), 0o400)
 
 
-def prepare_smoke_inputs(zip_path, *, out_parent, approval, trusted_root):
-    """Return private paths to exact staged payloads; caller owns the returned directory.
+def _identity(info):
+    return _file_state(info), info.st_mode, info.st_uid
 
-    Supply approval from independent protected configuration, including the exact
-    smoke receipt binding and expiry from verified stage provenance. `trusted_root`
-    must also come from trusted configuration. The ZIP cannot supply any of these.
+
+def _snapshot(root, digests, *, executables=(), expected=None):
+    if not root.is_absolute() or root.resolve(strict=True) != root:
+        raise ValueError("smoke input root must be canonical")
+    directories = {parent for path in digests for parent in path.parents}
+    observed = {}
+
+    def raise_walk_error(error):
+        raise error
+
+    for path, children, names, dir_fd in os.fwalk(root, onerror=raise_walk_error, follow_symlinks=False):
+        relative = Path(path).relative_to(root)
+        if relative not in directories or any(relative / child not in directories for child in children):
+            raise ValueError("unexpected smoke input directory")
+        if expected is None:
+            os.fchmod(dir_fd, 0o700)
+        info = os.fstat(dir_fd)
+        observed[relative] = _identity(info)
+        if expected is not None and observed[relative] != expected[relative]:
+            raise ValueError(f"smoke input directory identity changed: {relative}")
+        for name in names:
+            key = relative / name
+            if key not in digests:
+                raise ValueError(f"unexpected smoke input file: {key}")
+            fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dir_fd)
+            with os.fdopen(fd, "rb") as stream:
+                info = os.fstat(fd)
+                if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                    raise ValueError(f"unsafe smoke input file: {key}")
+                if expected is None:
+                    os.fchmod(fd, 0o500 if key in executables else 0o400)
+                    info = os.fstat(fd)
+                observed[key] = _identity(info)
+                if expected is not None and (observed[key] != expected[key] or _digest(stream) != digests[key]):
+                    raise ValueError(f"smoke input identity or checksum changed: {key}")
+                if (observed[key] != _identity(os.fstat(fd))
+                        or observed[key] != _identity(os.stat(name, dir_fd=dir_fd, follow_symlinks=False))):
+                    raise ValueError(f"smoke input changed during inspection: {key}")
+    if observed.keys() != directories | digests.keys() or observed[Path(".")] != _identity(root.lstat()):
+        raise ValueError("smoke input tree changed or is incomplete")
+    return observed
+
+
+@contextmanager
+def prepare_smoke_inputs(zip_path, *, out_parent, approval, stage_evidence, trusted_root):
+    """Own prepared inputs from main-thread context entry through handoff teardown.
+
+    Supply approval and the Sigstore root from independent protected configuration.
+    `stage_evidence` is authenticated GitHub GET evidence serialized as a JSON
+    endpoint map (paginated jobs are slurped). Its digest is pinned by the approval.
+    Expiry comes from the exact artifact accepted by the stage provenance verifier.
+    Tear down the read-only handoff before leaving this context.
     """
-    _require_fields(approval, ("binding", "expires_at", *BUNDLE_PINS), "smoke approval")
+    _require_fields(approval, ("binding", "stage_evidence_digest", *BUNDLE_PINS), "smoke approval")
     _check_binding(approval["binding"])
     binding = approval["binding"].copy()
     if binding["fabric_ref"] != FABRIC_REF:
@@ -57,30 +167,53 @@ def prepare_smoke_inputs(zip_path, *, out_parent, approval, trusted_root):
         raise ValueError("an approved k0s version is required")
     if not all(_matches(INDEX, approved[field]) for field in BUNDLE_PINS[1:]):
         raise ValueError("approved k0s airgap and Fabric verifier digests are required")
-    expires_at = approval["expires_at"]
-    require_unexpired(expires_at)
+    expires_at = _verified_expiry(stage_evidence, approval["stage_evidence_digest"], binding)
+    _require_unexpired(expires_at)
 
-    directory = Path(tempfile.mkdtemp(prefix="bedrock-smoke.", dir=private_scratch(out_parent)))
-    try:
+    with _owned_directory(private_scratch(out_parent)) as directory:
         verified = verify_offline_staging(
             zip_path, out_parent=directory, binding=binding, approved=approved, trusted_root=trusted_root, retain_oci=True,
         )
-        require_unexpired(expires_at)
+        _require_unexpired(expires_at)
         assets = verified["asset_directory"]
         prefix = f"bedrock-{binding['tag']}"
         bundle = assets / f"{prefix}-bundle-amd64.tar.zst"
         _assemble_bundle(bundle, binding["bundle_sha256"])
         binaries = {arch: assets / f"{prefix}-linux-{arch}" for arch in ("amd64", "arm64")}
-        for path in directory.rglob("*"):
-            path.chmod(0o700 if path.is_dir() else 0o400)
-        for binary in binaries.values():
-            binary.chmod(0o500)
-        require_unexpired(expires_at)
-        return {
-            "directory": directory, "asset_directory": assets,
-            "raw_oci": verified["raw_oci"], "oci_layout": verified["oci_layout"],
-            "bundle": bundle, "linux_binaries": binaries, "binding": binding, "expires_at": expires_at,
+        file_digests = verified["file_digests"] | {bundle: binding["bundle_sha256"]}
+        for path in assets.iterdir():
+            if path not in file_digests:
+                path.unlink()
+        digests = {path.relative_to(directory): digest for path, digest in file_digests.items()}
+        paths = {
+            "asset_directory": assets, "raw_oci": verified["raw_oci"],
+            "oci_layout": verified["oci_layout"], "bundle": bundle,
         }
-    except BaseException:
-        shutil.rmtree(directory)
-        raise
+        paths.update({arch: path for arch, path in binaries.items()})
+        relative = {name: path.relative_to(directory) for name, path in paths.items()}
+        state = _snapshot(directory, digests, executables={relative[arch] for arch in binaries})
+        _require_unexpired(expires_at)
+        yield PreparedSmokeInputs(
+            directory, MappingProxyType(binding), expires_at, MappingProxyType(relative),
+            MappingProxyType(digests), MappingProxyType(state),
+        )
+
+
+def check_smoke_inputs(prepared, *, handoff_root):
+    """Verify exact files at the launcher's private read-only handoff; return usable paths.
+
+    The launcher must prevent stage processes and competing writers from reaching
+    any writable alias to these inodes for the entire consumption lifetime.
+    Use a private read-only bind with the writable source isolated, or separate
+    producer/consumer permissions that exclude all other writers. These checks
+    detect substitution and corruption; they do not establish that isolation.
+    """
+    _require_unexpired(prepared.expires_at)
+    _snapshot(handoff_root, prepared._digests, expected=prepared._state)
+    _require_unexpired(prepared.expires_at)
+    paths = {name: handoff_root / path for name, path in prepared._paths.items()}
+    binaries = {arch: paths.pop(arch) for arch in ("amd64", "arm64")}
+    return {
+        **paths, "directory": handoff_root, "linux_binaries": binaries,
+        "binding": dict(prepared.binding), "expires_at": prepared.expires_at,
+    }

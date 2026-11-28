@@ -1,5 +1,6 @@
 import hashlib
 import json
+import signal
 import stat
 import tempfile
 import unittest
@@ -13,6 +14,7 @@ import release_smoke_inputs as inputs
 from release_stage_assets import SIGNATURE, SUMS
 from test_ci_release_promotion import image_layout
 from test_ci_smoke_receipt import fixture
+from test_ci_stage_provenance import NOW, SOURCE, responses
 
 
 def sha256(data):
@@ -28,15 +30,14 @@ class SmokeInputsTest(unittest.TestCase):
         self.trusted_root = root / "trusted-root.json"
         self.trusted_root.write_text("{}")
         self.binding = fixture()["binding"]
-        self.binding["fabric_ref"] = inputs.FABRIC_REF
+        self.binding.update(fabric_ref=inputs.FABRIC_REF, source_sha=SOURCE)
         self.pins = {
             "k0s_version": "v1.36.3+k0s.1",
             "k0s_airgap_digest": "sha256:" + "a" * 64,
             "fabric_verifier_digest": "sha256:" + "b" * 64,
         }
-        self.approval = {
-            **self.pins, "binding": self.binding, "expires_at": datetime.now(timezone.utc) + timedelta(hours=1),
-        }
+        self.approval = {**self.pins, "binding": self.binding}
+        self.stage_evidence = b""
         self.verify_blob = self.enterContext(patch.object(staging, "verify_blob"))
         # Packed bundle verification has its own tests, including its Linux-only Fabric verifier.
         self.verify_bundle = self.enterContext(patch.object(staging, "verify_bundle"))
@@ -80,40 +81,94 @@ class SmokeInputsTest(unittest.TestCase):
             bedrock_index=index, bundle_sha256=sha256(self.bundle),
             sha256sums_sha256=sha256(sums), artifact_digest=f"sha256:{sha256(self.zip.read_bytes())}",
         )
+        evidence = responses()
+        now = datetime.now(timezone.utc)
+        offset = now - NOW
+        for record in (evidence["artifact"], evidence["attempt"], *evidence["jobs"], *evidence["jobs"][0]["steps"]):
+            for field, value in record.items():
+                if field.endswith("_at"):
+                    record[field] = (datetime.fromisoformat(value) + offset).isoformat()
+        self.expires_at = now + timedelta(hours=1)
+        evidence["artifact"].update(digest=self.binding["artifact_digest"], expires_at=self.expires_at.isoformat())
+        api = inputs.API
+        attempt = f"{api}/actions/runs/{self.binding['run_id']}/attempts/{self.binding['run_attempt']}"
+        self.artifact_endpoint = f"{api}/actions/artifacts/{self.binding['artifact_id']}"
+        self.evidence = {
+            api: evidence["repository"], f"{api}/branches/main": evidence["main"],
+            self.artifact_endpoint: evidence["artifact"], attempt: evidence["attempt"],
+            f"{attempt}/jobs?per_page=100": [{"jobs": evidence["jobs"]}],
+        }
+        self.pin_evidence()
+
+    def pin_evidence(self):
+        self.stage_evidence = json.dumps(self.evidence).encode()
+        self.approval["stage_evidence_digest"] = f"sha256:{sha256(self.stage_evidence)}"
 
     def prepare(self):
         return inputs.prepare_smoke_inputs(
-            self.zip, out_parent=self.scratch, approval=self.approval, trusted_root=self.trusted_root,
+            self.zip, out_parent=self.scratch, approval=self.approval,
+            stage_evidence=self.stage_evidence, trusted_root=self.trusted_root,
         )
 
     def test_returns_exact_private_bytes_after_staging_verification(self):
         self.create_artifact()
-        result = self.prepare()
-        self.assertEqual(list(self.scratch.iterdir()), [result["directory"]])
-        self.assertEqual(result["binding"], self.binding)
-        self.assertEqual(result["expires_at"], self.approval["expires_at"])
-        self.assertEqual(result["raw_oci"].read_bytes(), self.raw)
-        index = self.binding["bedrock_index"].removeprefix("sha256:")
-        self.assertEqual(sha256((result["oci_layout"] / "blobs/sha256" / index).read_bytes()), index)
-        self.assertEqual(result["bundle"].read_bytes(), self.bundle)
-        self.assertEqual(set(result["linux_binaries"]), {"amd64", "arm64"})
-        for binary in result["linux_binaries"].values():
-            self.assertEqual(binary.read_bytes(), self.binaries[binary.name])
-            self.assertEqual(stat.S_IMODE(binary.stat().st_mode), 0o500)
-        for path in (result["directory"], *result["directory"].rglob("*")):
-            self.assertEqual(stat.S_IMODE(path.stat().st_mode) & 0o077, 0)
+        with self.prepare() as prepared:
+            # Exercise the check against the same inodes without mounting a handoff.
+            result = inputs.check_smoke_inputs(prepared, handoff_root=prepared.directory)
+            self.assertEqual(list(self.scratch.iterdir()), [result["directory"]])
+            self.assertEqual(result["binding"], self.binding)
+            self.assertEqual(result["expires_at"], self.expires_at)
+            self.assertEqual(result["raw_oci"].read_bytes(), self.raw)
+            index = self.binding["bedrock_index"].removeprefix("sha256:")
+            self.assertEqual(sha256((result["oci_layout"] / "blobs/sha256" / index).read_bytes()), index)
+            self.assertEqual(result["bundle"].read_bytes(), self.bundle)
+            self.assertEqual(set(result["linux_binaries"]), {"amd64", "arm64"})
+            for binary in result["linux_binaries"].values():
+                self.assertEqual(binary.read_bytes(), self.binaries[binary.name])
+                self.assertEqual(stat.S_IMODE(binary.stat().st_mode), 0o500)
+            for path in (result["directory"], *result["directory"].rglob("*")):
+                self.assertEqual(stat.S_IMODE(path.stat().st_mode) & 0o077, 0)
+        self.assertEqual(list(self.scratch.iterdir()), [])
         self.assertEqual(self.verify_blob.call_count, 2)
         self.verify_bundle.assert_called_once_with(result["asset_directory"], self.binding, inputs.FABRIC_REF, self.pins)
 
     def test_rejects_unapproved_fabric_identity_or_missing_verifier_pins_before_reading_zip(self):
+        self.create_artifact()
         for ref in (inputs.FABRIC_REF.replace("v1.2.7", "v1.2.6"), inputs.FABRIC_REF[:-1] + "0"):
             self.binding["fabric_ref"] = ref
-            with self.subTest(ref=ref), self.assertRaisesRegex(ValueError, "confirmed Fabric"):
-                self.prepare()
+            with self.subTest(ref=ref), self.assertRaisesRegex(ValueError, "confirmed Fabric"), self.prepare():
+                self.fail("accepted unapproved Fabric")
         self.binding["fabric_ref"] = inputs.FABRIC_REF
         del self.approval["fabric_verifier_digest"]
-        with self.assertRaisesRegex(ValueError, "unexpected fields in smoke approval"):
-            self.prepare()
+        with self.assertRaisesRegex(ValueError, "unexpected fields in smoke approval"), self.prepare():
+            self.fail("accepted incomplete approval")
+        self.assertEqual(list(self.scratch.iterdir()), [])
+
+    def test_rejects_substituted_expiry_or_unrelated_pinned_artifact_evidence(self):
+        self.create_artifact()
+        artifact = self.evidence[self.artifact_endpoint]
+        artifact["expires_at"] = (self.expires_at + timedelta(days=1)).isoformat()
+        self.stage_evidence = json.dumps(self.evidence).encode()
+        with self.assertRaisesRegex(ValueError, "does not match independently pinned bytes"), self.prepare():
+            self.fail("accepted unpinned expiry")
+        self.approval["expires_at"] = datetime.fromisoformat(artifact["expires_at"])
+        with self.assertRaisesRegex(ValueError, "unexpected fields in smoke approval"), self.prepare():
+            self.fail("accepted a raw expiry override")
+        del self.approval["expires_at"]
+        for field, value, error in (
+            ("id", artifact["id"] + 1, r"artifact\.id mismatch"),
+            ("digest", "sha256:" + "d" * 64, r"artifact\.digest mismatch"),
+            ("workflow_run", artifact["workflow_run"] | {"id": 1}, r"artifact\.workflow_run\.id mismatch"),
+            ("workflow_run", artifact["workflow_run"] | {"head_sha": "d" * 40}, r"artifact\.workflow_run\.head_sha mismatch"),
+        ):
+            with self.subTest(field=field):
+                original = artifact[field]
+                artifact[field] = value
+                self.pin_evidence()
+                with self.assertRaisesRegex(ValueError, error), self.prepare():
+                    self.fail("accepted different staged artifact")
+                artifact[field] = original
+        self.verify_blob.assert_not_called()
         self.assertEqual(list(self.scratch.iterdir()), [])
 
     def test_rejects_assembled_bytes_changed_after_staging_verification(self):
@@ -126,13 +181,44 @@ class SmokeInputsTest(unittest.TestCase):
             return verified
 
         with patch.object(inputs, "verify_offline_staging", side_effect=verify_and_corrupt):
-            with self.assertRaisesRegex(ValueError, "assembled smoke bundle checksum mismatch"):
-                self.prepare()
+            with self.assertRaisesRegex(ValueError, "assembled smoke bundle checksum mismatch"), self.prepare():
+                self.fail("accepted changed bundle")
         self.assertEqual(list(self.scratch.iterdir()), [])
 
-    def test_expired_approval_fails_before_verification_and_after_assembly(self):
+    def test_consumption_rejects_changed_oci_metadata_and_same_bytes_at_new_inode(self):
         self.create_artifact()
-        expires_at = self.approval["expires_at"]
+        for path_key, replace in (("oci_layout", False), ("bundle", True)):
+            with self.subTest(path=path_key), self.prepare() as prepared:
+                result = inputs.check_smoke_inputs(prepared, handoff_root=prepared.directory)
+                path = result[path_key] if replace else result[path_key] / "index.json"
+                if replace:
+                    payload = path.read_bytes()
+                    path.unlink()
+                    path.write_bytes(payload)
+                    path.chmod(0o400)
+                else:
+                    path.chmod(0o600)
+                    path.write_bytes(b"invalid")
+                    path.chmod(0o400)
+                with self.assertRaisesRegex(ValueError, "identity or checksum changed|directory identity changed"):
+                    inputs.check_smoke_inputs(prepared, handoff_root=prepared.directory)
+
+    def test_consumption_uses_signed_hash_even_if_changed_file_identity_was_recorded(self):
+        self.create_artifact()
+
+        def verify_and_substitute(*args, **kwargs):
+            verified = staging.verify_offline_staging(*args, **kwargs)
+            verified["raw_oci"].write_bytes(b"changed before identity snapshot")
+            return verified
+
+        with patch.object(inputs, "verify_offline_staging", side_effect=verify_and_substitute):
+            with self.prepare() as prepared:
+                with self.assertRaisesRegex(ValueError, r"checksum changed: .*bedrock-oci-"):
+                    inputs.check_smoke_inputs(prepared, handoff_root=prepared.directory)
+
+    def test_expired_evidence_fails_before_verification_and_after_reads(self):
+        self.create_artifact()
+        expires_at = self.expires_at
 
         class Clock(datetime):
             current = datetime.now(timezone.utc)
@@ -141,18 +227,43 @@ class SmokeInputsTest(unittest.TestCase):
             def now(cls, tz):
                 return cls.current.astimezone(tz)
 
-        self.approval["expires_at"] = Clock.fromtimestamp(expires_at.timestamp(), timezone.utc)
-        prepare_bundle = inputs._assemble_bundle
+        for function in ("_assemble_bundle", "_snapshot"):
+            original = getattr(inputs, function)
 
-        def assemble_and_expire(*args):
-            prepare_bundle(*args)
-            Clock.current = expires_at
+            def read_and_expire(*args, **kwargs):
+                result = original(*args, **kwargs)
+                Clock.current = expires_at
+                return result
 
-        with patch.object(inputs, "datetime", Clock), patch.object(inputs, "_assemble_bundle", assemble_and_expire):
-            with self.assertRaisesRegex(ValueError, "staging artifact is expired"):
-                self.prepare()
-            self.assertEqual(list(self.scratch.iterdir()), [])
-            self.verify_blob.reset_mock()
-            with self.assertRaisesRegex(ValueError, "staging artifact is expired"):
-                self.prepare()
-            self.verify_blob.assert_not_called()
+            with self.subTest(function=function), patch.object(inputs, "datetime", Clock):
+                if function == "_assemble_bundle":
+                    with patch.object(inputs, function, read_and_expire):
+                        with self.assertRaisesRegex(ValueError, "staging artifact is expired"), self.prepare():
+                            self.fail("released expired inputs")
+                else:
+                    with self.prepare() as prepared, patch.object(inputs, function, read_and_expire):
+                        with self.assertRaisesRegex(ValueError, "staging artifact is expired"):
+                            inputs.check_smoke_inputs(prepared, handoff_root=prepared.directory)
+                Clock.current = datetime.now(timezone.utc)
+        self.evidence[self.artifact_endpoint]["expires_at"] = (datetime.now(timezone.utc) - timedelta(seconds=1)).isoformat()
+        self.pin_evidence()
+        self.verify_blob.reset_mock()
+        with self.assertRaisesRegex(ValueError, "artifact is expired"), self.prepare():
+            self.fail("accepted expired evidence")
+        self.verify_blob.assert_not_called()
+        self.assertEqual(list(self.scratch.iterdir()), [])
+
+    def test_termination_signals_clean_partial_and_handed_off_inputs(self):
+        self.create_artifact()
+        for signum in (signal.SIGHUP, signal.SIGTERM):
+            previous = signal.getsignal(signum)
+            with self.subTest(signal=signum):
+                with patch.object(inputs, "_assemble_bundle", side_effect=lambda *_: signal.raise_signal(signum)):
+                    with self.assertRaisesRegex(InterruptedError, signum.name), self.prepare():
+                        self.fail("released interrupted inputs")
+                self.assertEqual(list(self.scratch.iterdir()), [])
+                self.assertIs(signal.getsignal(signum), previous)
+                with self.assertRaisesRegex(InterruptedError, signum.name), self.prepare():
+                    signal.raise_signal(signum)
+                self.assertEqual(list(self.scratch.iterdir()), [])
+                self.assertIs(signal.getsignal(signum), previous)
