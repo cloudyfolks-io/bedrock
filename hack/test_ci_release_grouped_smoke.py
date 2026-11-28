@@ -1,0 +1,179 @@
+import fcntl
+import json
+import os
+import tempfile
+import unittest
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from unittest.mock import patch
+
+import release_grouped_smoke as grouped
+from release_smoke_receipt import STAGES, parse_receipt
+
+
+BINDING = {
+    "repository": "cloudyfolks-io/bedrock", "tag": "v9.0.0-proof", "source_sha": "1" * 40,
+    "bedrock_index": "sha256:" + "2" * 64, "fabric_ref": "ghcr.io/cloudyfolks-io/fabric:v1.2.7@sha256:" + "3" * 64,
+    "bundle_sha256": "4" * 64, "sha256sums_sha256": "5" * 64, "artifact_digest": "sha256:" + "6" * 64,
+    "run_id": 3, "run_attempt": 1, "artifact_id": 4,
+}
+
+
+class GroupedSmokeTest(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.batch = self.root / "batch"
+        self.batch.mkdir(mode=0o700)
+        self.locks = []
+        for index in range(4):
+            path = self.root / f"slot-{index}.lock"
+            path.touch(mode=0o600)
+            info = path.stat()
+            self.locks.append(grouped.LockPin(path, info.st_dev, info.st_ino))
+        self.calls = []
+        self.stages = dict.fromkeys(STAGES[:-1], self.stage)
+
+    def assert_locks(self, held):
+        for lock in self.locks:
+            with lock.path.open("rb") as file:
+                if held:
+                    with self.assertRaises(BlockingIOError):
+                        fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                else:
+                    fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+    def proof(self, run, name, checks, **override):
+        hashes = {check: grouped.write_record(run.directory / f"{name}-{check}.json", {"fixture": check})
+                  for check in checks}
+        grouped.write_record(run.directory / f"{name}.json", {
+            "nonce": run.nonce, "binding_sha256": run.binding_sha256, "stage": run.stage,
+            "result": "pass", "checks": hashes, **override,
+        })
+
+    def stage(self, run):
+        self.assert_locks(True)
+        self.assertEqual({pin for pin, _ in run.lock_fds}, set(self.locks))
+        self.assertTrue((self.batch / "started.json").is_file())
+        self.calls.append(run.stage)
+        self.proof(run, "stage", run.checks)
+
+    def teardown(self, run):
+        self.assert_locks(True)
+        self.calls.append(f"{run.stage}/teardown")
+        self.proof(run, "teardown", grouped.CHECKS["teardown"])
+
+    def launch(self, **override):
+        args = dict(batch=self.batch, binding=BINDING, locks=self.locks,
+                    not_after=datetime.now(timezone.utc) + timedelta(minutes=1),
+                    authorize=lambda _batch, _binding: True, check_idle=lambda: True,
+                    stages=self.stages, teardown=self.teardown)
+        return grouped.run_grouped_smoke(**(args | override))
+
+    def test_pass_receipt_requires_every_stage_and_released_locks(self):
+        write = grouped.write_record
+
+        def check_order(path, value):
+            if path.name == "smoke-receipt.json":
+                self.assert_locks(False)
+            return write(path, value)
+
+        with patch.object(grouped, "write_record", side_effect=check_order):
+            receipt = parse_receipt(self.launch().read_bytes())
+        self.assertEqual(receipt["binding"], BINDING)
+        self.assertEqual(self.calls, ["forward", "forward/teardown", "fresh_install_sqlite",
+                                     "fresh_install_sqlite/teardown", "databases", "databases/teardown"])
+        self.assertTrue(json.loads((self.batch / "teardown.json").read_bytes())["locks_released"])
+        with self.assertRaisesRegex(ValueError, "must be fresh"):
+            self.launch()
+
+    def test_busy_slot_unauthorized_and_expired_inputs_leave_no_run(self):
+        with self.locks[-1].path.open("rb") as held:
+            fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            with self.assertRaises(BlockingIOError):
+                self.launch()
+        self.assert_locks(False)
+        with self.assertRaisesRegex(ValueError, "not authorized"):
+            self.launch(authorize=lambda *_: False)
+        with self.assertRaisesRegex(ValueError, "not authorized"):
+            self.launch(check_idle=lambda: False)
+        with self.assertRaisesRegex(ValueError, "expired"):
+            self.launch(not_after=datetime.now(timezone.utc))
+        self.assertFalse(any(self.batch.iterdir()))
+        self.assertEqual(self.calls, [])
+
+    def test_replacement_lock_cannot_reserve_slot(self):
+        pin = self.locks[0]
+        pin.path.rename(self.root / "previous.lock")
+        pin.path.touch(mode=0o600)
+        with self.assertRaisesRegex(ValueError, "approved inode"):
+            self.launch()
+        self.assertFalse(any(self.batch.iterdir()))
+
+    def test_stage_error_runs_teardown_but_blocks_later_stages(self):
+        def fail(run):
+            self.calls.append(run.stage)
+            raise RuntimeError("fixture failed")
+
+        self.stages["forward"] = fail
+        with self.assertRaisesRegex(RuntimeError, "fixture failed"):
+            self.launch()
+        self.assertEqual(self.calls, ["forward", "forward/teardown"])
+        self.assertFalse((self.batch / "smoke-receipt.json").exists())
+        self.assertEqual(json.loads((self.batch / "result.json").read_bytes())["status"], "failed")
+        self.assert_locks(False)
+
+    def test_missing_teardown_blocks_later_stages(self):
+        with self.assertRaises(FileNotFoundError):
+            self.launch(teardown=lambda _run: None)
+        self.assertEqual(self.calls, ["forward"])
+        self.assertFalse((self.batch / "smoke-receipt.json").exists())
+
+    def test_leaked_child_descriptor_blocks_passing_receipt(self):
+        def stage(run):
+            self.stage(run)
+            self.addCleanup(os.close, os.dup(run.lock_fds[0][1]))
+
+        self.stages["databases"] = stage
+        with self.assertRaises(BlockingIOError):
+            self.launch()
+        self.assertFalse((self.batch / "smoke-receipt.json").exists())
+        self.assertFalse((self.batch / "teardown.json").exists())
+        self.assertEqual(json.loads((self.batch / "result.json").read_bytes())["status"], "failed")
+
+    def test_expiry_during_stage_still_runs_teardown(self):
+        before = datetime.now(timezone.utc)
+        now = [before]
+
+        def stage(run):
+            self.stage(run)
+            now[0] = before + timedelta(seconds=2)
+
+        self.stages["forward"] = stage
+        with patch.object(grouped, "datetime") as clock:
+            clock.now.side_effect = lambda _: now[0]
+            with self.assertRaisesRegex(ValueError, "expired"):
+                self.launch(not_after=before + timedelta(seconds=1))
+        self.assertEqual(self.calls, ["forward", "forward/teardown"])
+        self.assertFalse((self.batch / "smoke-receipt.json").exists())
+
+    def test_stale_receipt_and_changed_proof_cannot_pass(self):
+        for problem in ("stale", "changed"):
+            with self.subTest(problem=problem):
+                self.batch = self.root / problem
+                self.batch.mkdir(mode=0o700)
+
+                def bad(run):
+                    if problem == "stale":
+                        self.proof(run, "stage", run.checks, nonce="old-run")
+                    else:
+                        self.stage(run)
+                        (run.directory / "stage-authn.json").write_text('{"fixture":"changed"}')
+
+                self.stages["forward"] = bad
+                with self.assertRaisesRegex(ValueError, "match this run|digest mismatch"):
+                    self.launch()
+                self.assertFalse((self.batch / "smoke-receipt.json").exists())
+
+
+if __name__ == "__main__":
+    unittest.main()

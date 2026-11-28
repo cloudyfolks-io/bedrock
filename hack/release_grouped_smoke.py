@@ -1,0 +1,205 @@
+"""Coordinate one grouped smoke from an independently trusted launcher."""
+
+import fcntl
+import hashlib
+import json
+import os
+import stat
+import sys
+from contextlib import ExitStack, contextmanager
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path
+from uuid import uuid4
+
+from release_smoke_receipt import SHA256, STAGES, _check_binding, _matches, _require_fields, _unique, parse_receipt
+from release_stage_assets import private_scratch
+
+
+CHECKS = {
+    "forward": (
+        "base_identity", "release_identity", "authn", "dns", "forward_upgrade", "encrypted_etcd_restore",
+    ),
+    "fresh_install_sqlite": (
+        "release_identity", "panel_login", "streaming", "ceph_osd", "managed_etcd",
+        "cold_boot", "konnectivity", "worker_continuity",
+    ),
+    "databases": (
+        "release_identity", "postgres_backup_restore", "mysql_backup_restore",
+        "postgres_rgw_policy", "mysql_rgw_policy", "postgres_endpoint", "mysql_endpoint",
+    ),
+    "teardown": ("guest_absent", "disks_absent", "private_home_absent", "processes_absent"),
+}
+RECORD_LIMIT = 64 * 1024
+
+
+@dataclass(frozen=True)
+class LockPin:
+    path: Path
+    device: int
+    inode: int
+
+
+@dataclass(frozen=True)
+class StageRun:
+    nonce: str
+    binding_sha256: str
+    stage: str
+    directory: Path
+    checks: tuple[str, ...]
+    lock_fds: tuple[tuple[LockPin, int], ...]
+
+
+def write_record(path, value):
+    raw = json.dumps(value, sort_keys=True, separators=(",", ":")).encode() + b"\n"
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "wb") as output:
+        output.write(raw)
+        output.flush()
+        os.fsync(output.fileno())
+    directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(directory)
+    finally:
+        os.close(directory)
+    return hashlib.sha256(raw).hexdigest()
+
+
+def evidence_bytes(path):
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:
+        info = os.fstat(stream.fileno())
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_nlink != 1
+                or info.st_mode & 0o022 or not 0 < info.st_size <= RECORD_LIMIT):
+            raise ValueError("unsafe smoke evidence file")
+        raw = stream.read(RECORD_LIMIT + 1)
+    after = path.lstat()
+    if (len(raw) != info.st_size or not os.path.samestat(info, after)
+            or (info.st_size, info.st_mtime_ns, info.st_ctime_ns) !=
+            (after.st_size, after.st_mtime_ns, after.st_ctime_ns)):
+        raise ValueError("smoke evidence changed during verification")
+    return raw
+
+
+def read_evidence(run, name, checks):
+    raw = evidence_bytes(run.directory / f"{name}.json")
+    record = json.loads(raw, object_pairs_hook=_unique)
+    _require_fields(record, ("nonce", "binding_sha256", "stage", "result", "checks"), "smoke evidence")
+    _require_fields(record["checks"], checks, "smoke checks")
+    if ((record["nonce"], record["binding_sha256"], record["stage"], record["result"]) !=
+            (run.nonce, run.binding_sha256, run.stage, "pass")
+            or not all(_matches(SHA256, digest) for digest in record["checks"].values())):
+        raise ValueError("smoke evidence does not match this run or misses a passing check")
+    for check, digest in record["checks"].items():
+        if hashlib.sha256(evidence_bytes(run.directory / f"{name}-{check}.json")).hexdigest() != digest:
+            raise ValueError(f"smoke check evidence digest mismatch: {check}")
+    return hashlib.sha256(raw).hexdigest()
+
+
+def check_lock(pin, info):
+    if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_nlink != 1
+            or info.st_mode & 0o022 or (info.st_dev, info.st_ino) != (pin.device, pin.inode)):
+        raise ValueError("desktop slot lock differs from its approved inode")
+
+
+@contextmanager
+def hold_slot(pins):
+    if len(pins) != 4 or len({(pin.device, pin.inode) for pin in pins}) != 4:
+        raise ValueError("the four distinct desktop slot locks are required")
+    with ExitStack() as stack:
+        held = []
+        for pin in sorted(pins, key=lambda item: str(item.path)):
+            if pin.path.resolve(strict=True) != pin.path:
+                raise ValueError("desktop slot lock path is not canonical")
+            fd = os.open(pin.path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            stack.callback(os.close, fd)
+            check_lock(pin, os.fstat(fd))
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            check_lock(pin, pin.path.lstat())
+            held.append((pin, fd))
+        yield tuple(held)
+
+
+def run_grouped_smoke(*, batch, binding, not_after, locks, authorize, check_idle, stages, teardown):
+    """Run trusted adapters in order; this module never accepts a caller-supplied command.
+
+    The launcher must verify and retain the immutable inputs, authorize this
+    batch and these four lock inodes, and bind the adapters to those inputs.
+    `check_idle` must prove the previous terminal receipt and current absence
+    while locked. Stage adapters can pass the existing descriptors to
+    children without reopening the locks. They write `stage.json` after
+    checking native evidence. Teardown
+    adapters write `teardown.json` only after independent owned cleanup and
+    absence checks, even when a stage raises. Both files use the exact run
+    identity and include hashes of the underlying `<record>-<check>.json` files.
+    """
+    _check_binding(binding)
+    binding = dict(binding)
+    _require_fields(stages, STAGES[:-1], "approved smoke adapters")
+    stages = dict(stages)
+    locks = tuple(locks)
+    if batch.resolve(strict=True) != batch or not_after.utcoffset() is None:
+        raise ValueError("a canonical private batch and an absolute expiry are required")
+    private_scratch(batch)
+    if any(batch.iterdir()):
+        raise ValueError("grouped smoke batch directory must be fresh")
+    digest = hashlib.sha256(json.dumps(binding, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    nonce = uuid4().hex
+
+    def fresh():
+        if datetime.now(timezone.utc) >= not_after:
+            raise ValueError("smoke approval or staging artifact expired")
+
+    stage_hashes = {}
+    teardown_hashes = {}
+    try:
+        with hold_slot(locks) as held:
+            fresh()
+            if authorize(batch, dict(binding)) is not True or check_idle() is not True:
+                raise ValueError("the exact batch and idle desktop slot are not authorized")
+            # Persist the attempt before allowing an adapter to create resources.
+            run_root = batch / "run"
+            run_root.mkdir(mode=0o700)
+            write_record(batch / "started.json", {"nonce": nonce, "binding": binding})
+            for stage in STAGES[:-1]:
+                fresh()
+                for pin in locks:
+                    check_lock(pin, pin.path.lstat())
+                directory = run_root / stage
+                directory.mkdir(mode=0o700)
+                run = StageRun(nonce, digest, stage, directory, CHECKS[stage], held)
+                try:
+                    stages[stage](run)
+                    stage_hashes[stage] = read_evidence(run, "stage", CHECKS[stage])
+                finally:
+                    teardown(run)
+                    teardown_hashes[stage] = read_evidence(run, "teardown", CHECKS["teardown"])
+            for pin in locks:
+                check_lock(pin, pin.path.lstat())
+            fresh()
+
+        # A leaked child descriptor can keep a lock held after our close.
+        with hold_slot(locks):
+            pass
+        # Never publish a passing receipt while holding the slot.
+        teardown_digest = write_record(batch / "teardown.json", {
+            "nonce": nonce, "binding_sha256": digest, "stages": teardown_hashes, "locks_released": True,
+        })
+        stage_hashes["teardown"] = teardown_digest
+        receipt = {
+            "schema": 1, "binding": binding,
+            "stages": {stage: {"result": "pass", "evidence_sha256": saved} for stage, saved in stage_hashes.items()},
+        }
+        fresh()
+        parse_receipt(json.dumps(receipt).encode())
+        write_record(batch / "smoke-receipt.json", receipt)
+        return batch / "smoke-receipt.json"
+    except BaseException:
+        if (batch / "started.json").is_file():
+            write_record(batch / "result.json", {
+                "nonce": nonce, "status": "failed", "stages": stage_hashes, "teardown": teardown_hashes,
+            })
+        raise
+
+
+if __name__ == "__main__":
+    sys.exit("Grouped smoke requires a separately approved launcher and stage adapters; no lab was started.")
