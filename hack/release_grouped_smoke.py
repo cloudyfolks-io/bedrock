@@ -44,6 +44,10 @@ SQLITE_NATIVE = {
     "worker_continuity": ("enrolled", "frozen", "copied", "restored"),
 }
 SQLITE_PHASES = ("deployed", "enrolled", "frozen", "copied", "restored")
+REPLAY_FILES = {
+    "forward": {"upgrade.log": 64 * 1024**2, "upgrade-exit.json": RECORD_LIMIT},
+    "fresh_install_sqlite": {f"sqlite-{phase}.json": SQLITE_LIMIT for phase in SQLITE_PHASES},
+}
 STOP_SIGNALS = (signal.SIGHUP, signal.SIGTERM, signal.SIGINT)
 SLOT_MARKER = ".bedrock-grouped-smoke-active.json"
 SLOT_COMPLETION = ".bedrock-grouped-smoke-completion.json"
@@ -80,7 +84,7 @@ class StageRun:
     lock_fds: tuple[tuple[LockPin, int], ...]
     not_after: datetime
     guest: StageGuest
-    sqlite_replay: Callable | None
+    replay: Callable | None
 
 
 @dataclass(frozen=True)
@@ -102,6 +106,14 @@ def approved_guests(guests):
     if len(names) != len(guests) or len(homes) != len(guests):
         raise ValueError("approved stage guests must have distinct names and homes")
     return MappingProxyType(guests)
+
+
+def approved_replays(replays):
+    replays = dict(replays)
+    _require_fields(replays, REPLAY_FILES, "approved native evidence replays")
+    if not all(callable(replay) for replay in replays.values()):
+        raise ValueError("independently configured native evidence replay is required")
+    return MappingProxyType(replays)
 
 
 def write_record_at(directory, name, value, *, before_link=None):
@@ -175,6 +187,26 @@ def check_sqlite_native(run, check, observed, records):
             raise ValueError(f"SQLite native evidence differs from this run: {phase}")
 
 
+def replay_native_stage(run, directory):
+    records = {name: evidence_bytes(name, directory, limit=limit) for name, limit in REPLAY_FILES[run.stage].items()}
+    if run.stage == "forward":
+        result = json.loads(records["upgrade-exit.json"], object_pairs_hook=_unique)
+        _require_fields(result, ("exit", "interrupted", "process_group", "group_empty"), "forward guest exit")
+        if (type(result["exit"]) is not int or result["exit"] != 0 or result["interrupted"] is not False
+                or result["group_empty"] is not True or type(result["process_group"]) is not int
+                or result["process_group"] <= 0):
+            raise ValueError("forward guest did not exit cleanly")
+    verified = run.replay(run, dict(records))
+    _require_fields(verified, run.checks if run.stage == "forward" else SQLITE_NATIVE, "replayed native observations")
+    if run.stage == "forward":
+        exit_hash = hashlib.sha256(records["upgrade-exit.json"]).hexdigest()
+        log_hash = hashlib.sha256(records["upgrade.log"]).hexdigest()
+        if (any(value.get("upgrade_log_sha256") != log_hash for value in verified.values())
+                or verified["forward_upgrade"].get("guest_exit_sha256") != exit_hash):
+            raise ValueError("forward replay did not bind the retained guest log and exit")
+    return records, verified
+
+
 def checked_evidence(run, name, checks, directory):
     raw = evidence_bytes(f"{name}.json", directory)
     record = json.loads(raw, object_pairs_hook=_unique)
@@ -185,20 +217,16 @@ def checked_evidence(run, name, checks, directory):
             or not all(_matches(SHA256, digest) for digest in record["checks"].values())):
         raise ValueError("smoke evidence does not match this run or misses a passing check")
     forward_teardown = None
-    sqlite_records = None
+    native_records = {}
+    native_observed = {}
     if name == "teardown" and run.stage == "forward":
         forward_teardown = native_teardown_proof(
             evidence_bytes(FORWARD_NATIVE_TEARDOWN, directory),
             nonce=run.nonce, binding_sha256=run.binding_sha256,
             guest=run.guest.name, lima_home=run.guest.lima_home,
         )
-    if name == "stage" and run.stage == "fresh_install_sqlite":
-        sqlite_records = {
-            f"sqlite-{phase}.json": evidence_bytes(f"sqlite-{phase}.json", directory, limit=SQLITE_LIMIT)
-            for phase in SQLITE_PHASES
-        }
-        sqlite_observed = run.sqlite_replay(run, dict(sqlite_records))
-        _require_fields(sqlite_observed, SQLITE_NATIVE, "replayed SQLite observations")
+    if name == "stage" and run.stage in REPLAY_FILES:
+        native_records, native_observed = replay_native_stage(run, directory)
     for check, digest in record["checks"].items():
         leaf_raw = evidence_bytes(f"{name}-{check}.json", directory)
         if hashlib.sha256(leaf_raw).hexdigest() != digest:
@@ -214,10 +242,11 @@ def checked_evidence(run, name, checks, directory):
             if (leaf["observed"] != expected
                     or any(type(leaf["observed"][key]) is not type(value) for key, value in expected.items())):
                 raise ValueError(f"forward teardown differs from native evidence: {check}")
-        if sqlite_records is not None and check in SQLITE_NATIVE:
-            check_sqlite_native(run, check, leaf["observed"], sqlite_records)
-            if json.dumps(leaf["observed"], sort_keys=True) != json.dumps(sqlite_observed[check], sort_keys=True):
-                raise ValueError(f"SQLite replay differs from stage evidence: {check}")
+        if check in native_observed:
+            if run.stage == "fresh_install_sqlite":
+                check_sqlite_native(run, check, leaf["observed"], native_records)
+            if json.dumps(leaf["observed"], sort_keys=True) != json.dumps(native_observed[check], sort_keys=True):
+                raise ValueError(f"native replay differs from stage evidence: {check}")
     return hashlib.sha256(raw).hexdigest()
 
 
@@ -326,7 +355,7 @@ def run_stage(run, adapter, teardown, stage_hashes, teardown_hashes):
 
 
 def run_grouped_smoke(*, batch, binding, not_after, locks, slot_directory, guests,
-                      authorize, check_idle, stages, teardown, sqlite_replay):
+                      authorize, check_idle, stages, teardown, replays):
     """Run trusted adapters in order; this module never accepts a caller-supplied command.
 
     The launcher must verify and retain the immutable inputs, authorize this
@@ -342,14 +371,13 @@ def run_grouped_smoke(*, batch, binding, not_after, locks, slot_directory, guest
     evidence. Teardown adapters write `teardown.json` only after independent
     owned cleanup and absence checks. Both files use the exact run
     identity and include hashes of the underlying `<record>-<check>.json` files.
-    `sqlite_replay` revalidates the retained native bytes with the original
-    approved input pins and host sampling bounds.
+    `replays` revalidates the retained native bytes with the original approved
+    pins and host sampling bounds.
     """
     _check_binding(binding)
     binding = dict(binding)
     _require_fields(stages, STAGES[:-1], "approved smoke adapters")
-    if not callable(sqlite_replay):
-        raise ValueError("an independently configured SQLite replay is required")
+    replays = approved_replays(replays)
     stages = dict(stages)
     guests = approved_guests(guests)
     locks = tuple(locks)
@@ -416,7 +444,7 @@ def run_grouped_smoke(*, batch, binding, not_after, locks, slot_directory, guest
                 info = directory.lstat()
                 run = StageRun(
                     nonce, digest, stage, directory, (info.st_dev, info.st_ino), CHECKS[stage], held, not_after,
-                    guests[stage], sqlite_replay if stage == "fresh_install_sqlite" else None,
+                    guests[stage], replays.get(stage),
                 )
                 runs.append(run)
                 run_stage(run, stages[stage], teardown, stage_hashes, teardown_hashes)
@@ -468,7 +496,7 @@ def run_grouped_smoke(*, batch, binding, not_after, locks, slot_directory, guest
 
 
 def run_prepared_grouped_smoke(*, prepared, handoff_root, batch, not_after, locks, slot_directory, guests,
-                               authorize, check_idle, stages, teardown, sqlite_replay):
+                               authorize, check_idle, stages, teardown, replays):
     """Bind every approved stage to the same verified read-only artifact handoff.
 
     `prepared` comes from prepare_smoke_inputs. The trusted launcher provides
@@ -492,7 +520,7 @@ def run_prepared_grouped_smoke(*, prepared, handoff_root, batch, not_after, lock
         batch=batch, binding=dict(inputs["binding"]), not_after=min(not_after, inputs["expires_at"]),
         locks=locks, slot_directory=slot_directory, guests=guests,
         authorize=authorize, check_idle=check_idle,
-        stages=dict.fromkeys(STAGES[:-1], stage), teardown=teardown, sqlite_replay=sqlite_replay,
+        stages=dict.fromkeys(STAGES[:-1], stage), teardown=teardown, replays=replays,
     )
 
 

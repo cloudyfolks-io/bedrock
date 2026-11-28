@@ -14,7 +14,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from release_grouped_smoke import (
-    CHECKS, SLOT_COMPLETION, SLOT_MARKER, StageRun, approved_guests, evidence_bytes, hold_slot,
+    CHECKS, SLOT_COMPLETION, SLOT_MARKER, StageRun, approved_guests, approved_replays, evidence_bytes, hold_slot,
     checked_evidence, run_prepared_grouped_smoke, write_record_at,
 )
 from release_smoke_inputs import prepare_smoke_inputs
@@ -126,7 +126,7 @@ def write_stage_observations(run, observations):
         os.close(fd)
 
 
-def _completed_receipt(batch, binding, locks, slot_directory, not_after, guests, sqlite_replay, completed):
+def _completed_receipt(batch, binding, locks, slot_directory, not_after, guests, replays, completed):
     """Read exact successful bytes while proving the controlling locks were released."""
     with hold_slot(locks), pinned_slot(slot_directory) as slot, ExitStack() as fds:
         directory = os.open(batch, DIRECTORY)
@@ -162,7 +162,7 @@ def _completed_receipt(batch, binding, locks, slot_directory, not_after, guests,
             stage_dir = batch / "run" / stage
             info = os.fstat(stage_fd)
             run = StageRun(nonce, binding_hash, stage, stage_dir, (info.st_dev, info.st_ino), CHECKS[stage],
-                           (), not_after, guests[stage], sqlite_replay if stage == "fresh_install_sqlite" else None)
+                           (), not_after, guests[stage], replays.get(stage))
             if checked_evidence(run, "stage", run.checks, stage_fd) != receipt["stages"][stage]["evidence_sha256"]:
                 raise ValueError(f"smoke stage differs from completed receipt: {stage}")
             observed[stage] = checked_evidence(run, "teardown", CHECKS["teardown"], stage_fd)
@@ -178,7 +178,7 @@ def _completed_receipt(batch, binding, locks, slot_directory, not_after, guests,
 def launch_grouped_smoke(*, archive, scratch, approval, stage_evidence, trusted_root,
                          batch, handoff_root, not_after, locks, slot_directory, guests,
                          authorize, check_idle, establish_handoff, prove_isolation, teardown_handoff,
-                         stages, teardown, sqlite_replay):
+                         stages, teardown, replays):
     """Return unsigned receipt bytes only after the full host launch succeeds.
 
     This module has no CLI and must be installed outside the candidate checkout.
@@ -188,7 +188,7 @@ def launch_grouped_smoke(*, archive, scratch, approval, stage_evidence, trusted_
     prior terminal receipts, guest/disk absence and effective legacy fencing.
     Each stage adapter returns a mapping of validated observations for every
     required check. The launcher owns the stage summary and its evidence files.
-    SQLite replay uses retained bytes and host-owned measurement parameters.
+    Forward and SQLite replays use retained bytes and host-owned input pins.
 
     The service mounts the handoff read-only in a private namespace. It must
     prevent other writers and hide the writable source, inherited descriptors,
@@ -200,8 +200,7 @@ def launch_grouped_smoke(*, archive, scratch, approval, stage_evidence, trusted_
     if sys.platform != "linux":
         raise ValueError("grouped smoke host launcher requires Linux")
     _require_fields(stages, STAGES[:-1], "approved smoke adapters")
-    if not callable(sqlite_replay):
-        raise ValueError("an independently configured SQLite replay is required")
+    replays = approved_replays(replays)
     stages = dict(stages)
     guests = approved_guests(guests)
     locks = tuple(locks)
@@ -261,10 +260,10 @@ def launch_grouped_smoke(*, archive, scratch, approval, stage_evidence, trusted_
                 prepared=prepared, handoff_root=handoff_root, batch=batch, not_after=deadline,
                 locks=locks, slot_directory=slot_directory, guests=guests,
                 authorize=authorize, check_idle=idle, stages=dict.fromkeys(stages, stage), teardown=teardown,
-                sqlite_replay=sqlite_replay,
+                replays=replays,
             )
 
-    return _completed_receipt(batch, binding, locks, slot_directory, deadline, guests, sqlite_replay, completed)
+    return _completed_receipt(batch, binding, locks, slot_directory, deadline, guests, replays, completed)
 
 
 if __name__ == "__main__":

@@ -40,6 +40,7 @@ class GroupedSmokeTest(unittest.TestCase):
         self.calls = []
         self.preparations = 0
         self.stages = dict.fromkeys(STAGES[:-1], self.stage)
+        self.replays = {"forward": self.replay_forward, "fresh_install_sqlite": self.replay_sqlite}
 
     def set_slot(self, name):
         self.slot = self.root / name
@@ -83,6 +84,15 @@ class GroupedSmokeTest(unittest.TestCase):
         self.assertTrue((self.batch / "started.json").is_file())
         self.calls.append(run.stage)
         observed = {check: {"fixture": check} for check in run.checks}
+        if run.stage == "forward":
+            log = b"forward fixture\n"
+            (run.directory / "upgrade.log").write_bytes(log)
+            exit_hash = grouped.write_record(run.directory / "upgrade-exit.json", {
+                "exit": 0, "interrupted": False, "process_group": 42, "group_empty": True,
+            })
+            for value in observed.values():
+                value["upgrade_log_sha256"] = hashlib.sha256(log).hexdigest()
+            observed["forward_upgrade"]["guest_exit_sha256"] = exit_hash
         if run.stage == "fresh_install_sqlite":
             identity = {"schema": "bedrock-grouped-sqlite/v1", "stage": run.stage, "nonce": run.nonce,
                         "binding_sha256": run.binding_sha256, "guest": run.guest.name,
@@ -97,6 +107,14 @@ class GroupedSmokeTest(unittest.TestCase):
                     **{f"{phase}_sha256": hashes[phase] for phase in required},
                 }
             self.sqlite_observed = {check: observed[check] for check in grouped.SQLITE_NATIVE}
+        return observed
+
+    def replay_forward(self, run, records):
+        self.assert_locks(True)
+        self.assertEqual(records["upgrade.log"], b"forward fixture\n")
+        log_hash = hashlib.sha256(records["upgrade.log"]).hexdigest()
+        observed = {check: {"fixture": check, "upgrade_log_sha256": log_hash} for check in run.checks}
+        observed["forward_upgrade"]["guest_exit_sha256"] = hashlib.sha256(records["upgrade-exit.json"]).hexdigest()
         return observed
 
     def replay_sqlite(self, _run, records):
@@ -135,7 +153,7 @@ class GroupedSmokeTest(unittest.TestCase):
                     guests=self.guests,
                     not_after=datetime.now(timezone.utc) + timedelta(minutes=1),
                     authorize=lambda _batch, _binding, _guest: True, check_idle=lambda: True,
-                    stages=self.stages, teardown=self.teardown, sqlite_replay=self.replay_sqlite)
+                    stages=self.stages, teardown=self.teardown, replays=self.replays)
         return grouped.run_grouped_smoke(**(args | override)).path
 
     def test_pass_receipt_requires_every_stage_and_released_locks(self):
@@ -172,7 +190,7 @@ class GroupedSmokeTest(unittest.TestCase):
         kwargs = dict(prepared=prepared, handoff_root=handoff, batch=self.batch, not_after=expiry,
                       locks=self.locks, slot_directory=self.slot_pin, guests=self.guests,
                       authorize=lambda *_: True, check_idle=lambda: True,
-                      stages=dict.fromkeys(STAGES[:-1], stage), teardown=self.teardown, sqlite_replay=self.replay_sqlite)
+                      stages=dict.fromkeys(STAGES[:-1], stage), teardown=self.teardown, replays=self.replays)
         with patch.object(grouped, "check_smoke_inputs", side_effect=ValueError("artifact changed")):
             with self.assertRaisesRegex(ValueError, "artifact changed"):
                 grouped.run_prepared_grouped_smoke(**kwargs)
@@ -218,7 +236,7 @@ class GroupedSmokeTest(unittest.TestCase):
             not_after=expiry, locks=self.locks, slot_directory=self.slot_pin, guests=self.guests,
             authorize=lambda *_: True, check_idle=lambda: True, establish_handoff=lambda *_: None,
             prove_isolation=lambda *_: True, teardown_handoff=lambda _: True, teardown=self.teardown,
-            stages=dict.fromkeys(STAGES[:-1], stage), sqlite_replay=self.replay_sqlite,
+            stages=dict.fromkeys(STAGES[:-1], stage), replays=self.replays,
         )
         with (patch.object(host.sys, "platform", "linux"),
               patch.object(host, "prepare_smoke_inputs", prepare),
@@ -277,6 +295,25 @@ class GroupedSmokeTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "evidence digest mismatch"):
             self.launch_host(teardown_handoff=unmount)
         self.assertTrue(self.marker().exists())
+
+    def test_host_compares_replay_after_handoff_teardown(self):
+        handed_off = False
+
+        def unmount(_source):
+            nonlocal handed_off
+            handed_off = True
+            return True
+
+        def replay(run, records):
+            result = self.replay_sqlite(run, records)
+            if handed_off:
+                return result | {"cold_boot": result["cold_boot"] | {"replayed_measurement": "changed"}}
+            return result
+
+        with self.assertRaisesRegex(ValueError, "native replay differs from stage evidence: cold_boot"):
+            self.launch_host(teardown_handoff=unmount, replays=self.replays | {"fresh_install_sqlite": replay})
+        self.assertTrue(handed_off)
+        self.assertTrue((self.batch / "smoke-receipt.json").is_file())
 
     def test_host_refuses_rewritten_receipt_and_matching_completion(self):
         def unmount(_source):
@@ -415,6 +452,18 @@ class GroupedSmokeTest(unittest.TestCase):
                 with self.assertRaises(FileNotFoundError):
                     self.launch(teardown=teardown)
                 self.assertFalse((self.batch / "smoke-receipt.json").exists())
+
+    def test_forward_stage_requires_exact_successful_native_exit(self):
+        def stage(run):
+            self.stage(run)
+            path = run.directory / "upgrade-exit.json"
+            record = json.loads(path.read_bytes())
+            record["exit"] = False
+            path.write_text(json.dumps(record))
+
+        with self.assertRaisesRegex(ValueError, "forward guest did not exit cleanly"):
+            self.launch(stages=self.stages | {"forward": stage})
+        self.assertFalse((self.batch / "smoke-receipt.json").exists())
 
     def test_sqlite_native_evidence_is_required_and_unchanged_at_final_read(self):
         for problem in ("missing", "modified", "wrong-home", "stale-payload"):
@@ -621,8 +670,9 @@ class GroupedSmokeTest(unittest.TestCase):
         self.assertFalse((self.batch / "result.json").exists())
 
     def test_invalid_leaf_verdict_and_replaced_retained_evidence_block_receipt(self):
-        self.stages["forward"] = lambda run: self.proof(run, "stage", run.checks,
-                                                         leaf_override={"result": "fail"})
+        self.stages["forward"] = lambda run: self.proof(
+            run, "stage", run.checks, observations=self.observed_stage(run), leaf_override={"result": "fail"},
+        )
         with self.assertRaisesRegex(ValueError, "did not pass"):
             self.launch()
         self.batch = self.root / "changed-after-stage"
