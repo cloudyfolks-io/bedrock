@@ -15,6 +15,7 @@ from types import MappingProxyType, SimpleNamespace
 from unittest.mock import patch
 
 import release_grouped_smoke as grouped
+import release_smoke_guest as guest
 import release_smoke_host as host
 from release_smoke_receipt import STAGES, parse_receipt
 
@@ -38,6 +39,7 @@ class GroupedSmokeTest(unittest.TestCase):
             for stage, name in zip(STAGES[:-1], ("br-forward", "br-sqlite", "br-databases"), strict=True)
         }
         self.calls = []
+        self.runner_calls = []
         self.preparations = 0
         self.stages = dict.fromkeys(STAGES[:-1], self.stage)
         self.replays = {"forward": self.replay_forward, "fresh_install_sqlite": self.replay_sqlite}
@@ -86,7 +88,9 @@ class GroupedSmokeTest(unittest.TestCase):
         observed = {check: {"fixture": check} for check in run.checks}
         if run.stage == "forward":
             log = b"forward fixture\n"
-            (run.directory / "upgrade.log").write_bytes(log)
+            fd = os.open(run.directory / "upgrade.log", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(fd, "wb") as stream:
+                stream.write(log)
             exit_hash = grouped.write_record(run.directory / "upgrade-exit.json", {
                 "exit": 0, "interrupted": False, "process_group": 42, "group_empty": True,
             })
@@ -131,22 +135,22 @@ class GroupedSmokeTest(unittest.TestCase):
     def teardown(self, run):
         self.assert_locks(True)
         self.calls.append(f"{run.stage}/teardown")
-        observations = None
-        if run.stage == "forward":
-            guest = run.guest
-            mount = str(guest.lima_home)
-            path = run.directory / grouped.FORWARD_NATIVE_TEARDOWN
-            grouped.write_record(path, {
-                "schema": "bedrock-forward-native-teardown/v1", "nonce": run.nonce,
-                "binding_sha256": run.binding_sha256, "guest": guest.name, "lima_home": mount,
-                "delete_exit": 0, "list_exit": 0, "guest_absent": True, "lima_home_absent": True,
-                "owned_disks": [], "owned_mounts": [], "owned_processes": [],
-            })
-            observations = grouped.native_teardown_proof(
-                path.read_bytes(), nonce=run.nonce, binding_sha256=run.binding_sha256,
-                guest=guest.name, lima_home=mount,
-            )
+        observations = self.forward_cleanup(run) if run.stage == "forward" else None
         self.proof(run, "teardown", grouped.CHECKS["teardown"], observations=observations)
+
+    def forward_cleanup(self, run):
+        name = run.guest.name
+        home = str(run.guest.lima_home)
+        path = run.directory / grouped.FORWARD_NATIVE_TEARDOWN
+        grouped.write_record(path, {
+            "schema": "bedrock-forward-native-teardown/v1", "nonce": run.nonce,
+            "binding_sha256": run.binding_sha256, "guest": name, "lima_home": home,
+            "delete_exit": 0, "list_exit": 0, "guest_absent": True, "lima_home_absent": True,
+            "owned_disks": [], "owned_mounts": [], "owned_processes": [],
+        })
+        return grouped.native_teardown_proof(
+            path.read_bytes(), nonce=run.nonce, binding_sha256=run.binding_sha256, guest=name, lima_home=home,
+        )
 
     def launch(self, **override):
         args = dict(batch=self.batch, binding=BINDING, locks=self.locks, slot_directory=self.slot_pin,
@@ -205,14 +209,40 @@ class GroupedSmokeTest(unittest.TestCase):
         self.assertEqual(observed[0]["bundle"], handoff / "exact-bundle")
         self.assertEqual(receipt["binding"], BINDING)
 
-    def launch_host(self, mount_checks=None, **override):
+    def fixture_pin(self, **override):
+        directory = Path(self.enterContext(tempfile.TemporaryDirectory(dir=self.root)))
+        executable = directory / "offline-fixture"
+        executable.write_bytes(b"offline fixture bytes; never executed\n")
+        executable.chmod(0o500)
+        contract = directory / "fixture.json"
+        contract.write_text(json.dumps({
+            "schema": "bedrock-offline-single-qemu-guest/v3", "host": "linux-amd64", "guest_limit": 1,
+            "network": "private-loopback-restricted-user", "host_mounts": "one-read-only-input",
+            "process_scope": "same-uid-private-home-token",
+            "image_policy": "pinned-format-no-backing-or-external-data", "image_format": "qcow2",
+            "fixture_log_limit_bytes": 64 * 1024**2,
+            "executable_sha256": hashlib.sha256(executable.read_bytes()).hexdigest(),
+            **override,
+        }))
+        contract.chmod(0o600)
+        return guest.FixturePin(contract, hashlib.sha256(contract.read_bytes()).hexdigest(), executable)
+
+    def guest_inputs(self, stage):
+        return {
+            "inputs": self.root / f"{stage}-inputs", "input_files": ("guest.sh",),
+            "base": self.root / "reviewed-base.img", "base_sha256": "a" * 64,
+        }
+
+    def launch_host(self, mount_checks=None, interfaces=((1, "lo"),), start_error=None, cleanup_error=None,
+                    preflight_error=None, **override):
         handoff = self.root / "read-only-handoff"
-        handoff.mkdir(mode=0o700)
+        handoff.mkdir(mode=0o700, exist_ok=True)
         scratch = self.root / "scratch"
-        scratch.mkdir(mode=0o700)
+        scratch.mkdir(mode=0o700, exist_ok=True)
         expiry = datetime.now(timezone.utc) + timedelta(minutes=1)
         prepared = SimpleNamespace(directory=scratch / "owned", binding=BINDING, expires_at=expiry)
         checked = {"binding": BINDING, "expires_at": expiry, "linux_binaries": {}}
+        fixture = override["fixture"] if "fixture" in override else self.fixture_pin()
 
         @contextmanager
         def prepare(_archive, *, teardown_handoff, **_kwargs):
@@ -224,21 +254,82 @@ class GroupedSmokeTest(unittest.TestCase):
                 if teardown_handoff(prepared.directory) is not True:
                     raise RuntimeError("handoff teardown unconfirmed")
 
-        def stage(run, _inputs):
+        def stage(run, _inputs, start_guest):
+            self.assertIsNotNone(start_guest(**self.guest_inputs(run.stage)))
             return MappingProxyType(self.observed_stage(run))
+
+        def make_runner(**kwargs):
+            self.assert_locks(True)
+            self.runner_calls.append(("construct", kwargs))
+            identity = kwargs["identity"]
+            directory = kwargs["evidence"]
+            stage = directory.name
+            self.assertIs(identity, self.guests[stage])
+            self.assertEqual(kwargs, {
+                **self.guest_inputs(stage), "identity": identity, "evidence": self.batch / "run" / stage,
+                "fixture": fixture, "not_after": min(expiry, override.get("not_after", expiry)),
+                "osd": stage in ("fresh_install_sqlite", "databases"),
+            })
+            self.assertIs(kwargs["fixture"], fixture)
+            runner = SimpleNamespace(start_attempted=False, cleanup_attempted=False, ready=False)
+
+            def start():
+                self.assert_locks(True)
+                self.runner_calls.append(("start", stage))
+                runner.start_attempted = True
+                if start_error is not None:
+                    raise start_error
+                runner.ready = True
+
+            def cleanup():
+                self.assert_locks(True)
+                self.runner_calls.append(("cleanup", stage))
+                self.calls.append(f"{stage}/teardown")
+                runner.cleanup_attempted = True
+                if cleanup_error is not None:
+                    raise cleanup_error
+                return {
+                    "guest": identity.name, "lima_home": str(identity.lima_home), "guest_absent": True,
+                    "lima_home_absent": True, "owned_disks": [], "owned_mounts": [], "owned_processes": [],
+                }
+
+            def forward_teardown(**binding):
+                started = json.loads((self.batch / "started.json").read_bytes())
+                self.assertEqual(binding, {
+                    "nonce": started["nonce"], "binding_sha256": hashlib.sha256(json.dumps(
+                        started["binding"], sort_keys=True, separators=(",", ":"),
+                    ).encode()).hexdigest(),
+                })
+                cleanup()
+                return self.forward_cleanup(SimpleNamespace(directory=directory, guest=identity, **binding))
+
+            runner.start, runner.cleanup, runner.forward_teardown = start, cleanup, forward_teardown
+            return runner
 
         def capacity(_batch, _slot, _stage):
             self.assert_locks(True)
 
+        def preflight(executable):
+            self.assert_locks(False)
+            self.assertEqual(self.preparations, 0)
+            self.assertEqual(executable, fixture.executable.read_bytes())
+            if preflight_error is not None:
+                raise preflight_error
+
         args = dict(
             archive=self.root / "stage.zip", scratch=scratch, approval={"binding": BINDING}, stage_evidence=b"",
             trusted_root=self.root / "sigstore-root", batch=self.batch, handoff_root=handoff,
-            not_after=expiry, locks=self.locks, slot_directory=self.slot_pin, guests=self.guests,
+            not_after=expiry, locks=self.locks, slot_directory=self.slot_pin, guests=self.guests, fixture=fixture,
             authorize=lambda *_: True, check_idle=lambda: True, establish_handoff=lambda *_: None,
-            prove_isolation=lambda *_: True, teardown_handoff=lambda _: True, teardown=self.teardown,
+            prove_isolation=lambda *_: True, teardown_handoff=lambda _: True,
             stages=dict.fromkeys(STAGES[:-1], stage), replays=self.replays,
         )
         with (patch.object(host.sys, "platform", "linux"),
+              patch.object(host.socket, "if_nameindex",
+                           side_effect=interfaces if isinstance(interfaces, OSError) else None,
+                           return_value=list(interfaces) if not isinstance(interfaces, OSError) else None),
+              patch.object(host, "GuestRunner", side_effect=make_runner),
+              patch.object(host, "fixture_preflight", side_effect=preflight),
               patch.object(host, "prepare_smoke_inputs", prepare),
               patch.object(host, "check_host_capacity", side_effect=capacity) as resources,
               patch.object(host, "check_readonly_handoff", side_effect=mount_checks) as check,
@@ -258,6 +349,14 @@ class GroupedSmokeTest(unittest.TestCase):
 
         raw = self.launch_host(teardown_handoff=unmount)
         self.assertEqual(parse_receipt(raw)["binding"], BINDING)
+        self.assertEqual([name for name, _ in self.runner_calls], ["construct", "start", "cleanup"] * 3)
+        for stage in STAGES[1:-1]:
+            root = self.batch / "run" / stage
+            leaf = json.loads((root / "teardown-private_home_absent.json").read_bytes())
+            self.assertEqual(leaf["observed"], {
+                "guest": self.guests[stage].name, "lima_home": str(self.guests[stage].lima_home),
+                "lima_home_absent": True, "owned_mounts": [],
+            })
         self.assertEqual(self.calls[-1], "handoff/teardown")
         self.assert_locks(False)
 
@@ -267,14 +366,93 @@ class GroupedSmokeTest(unittest.TestCase):
         self.assertTrue((self.batch / "smoke-receipt.json").is_file())
         self.assertTrue(self.marker().exists())
 
+    def test_host_rejects_network_and_fixture_errors_before_locks_or_preparation(self):
+        pin = self.fixture_pin()
+        bad_contract = replace(pin, contract_sha256="0" * 64)
+        cases = (
+            ({"interfaces": ()}, ValueError, "loopback-only"),
+            ({"interfaces": ((1, "lo"), (2, "ens1"))}, ValueError, "loopback-only"),
+            ({"interfaces": OSError("interfaces unavailable")}, OSError, "interfaces unavailable"),
+            ({"fixture": None}, ValueError, "independently reviewed"),
+            ({"fixture": bad_contract}, ValueError, "contract differs"),
+            ({"fixture": self.fixture_pin(schema="bedrock-offline-single-lima-guest/v2",
+                                         network="isolated-control-only")}, ValueError, "unsupported"),
+            ({"fixture": self.fixture_pin(network="isolated-control-only")}, ValueError, "unsupported"),
+            ({"fixture": self.fixture_pin(executable_sha256="0" * 64)}, ValueError, "executable differs"),
+            ({"preflight_error": ValueError("fixture preflight failed")}, ValueError, "fixture preflight failed"),
+        )
+        for args, error, message in cases:
+            with self.subTest(message=message), patch.object(host, "hold_slot") as lock:
+                with self.assertRaisesRegex(error, message):
+                    self.launch_host(**args)
+                lock.assert_not_called()
+        self.assertEqual(self.preparations, 0)
+        self.assertEqual(self.runner_calls, [])
+        self.assertFalse(self.marker().exists())
+
+    def test_host_factory_is_single_use_and_cannot_override_fixture(self):
+        factories = []
+
+        def stage(run, _inputs, start_guest):
+            for prior in factories:
+                with self.assertRaisesRegex(ValueError, "single-use"):
+                    prior(**self.guest_inputs(run.stage))
+            factories.append(start_guest)
+            kwargs = self.guest_inputs(run.stage)
+            with self.assertRaisesRegex(TypeError, "fixture"):
+                start_guest(**kwargs, fixture=None)
+            start_guest(**kwargs)
+            with self.assertRaisesRegex(ValueError, "single-use"):
+                start_guest(**kwargs)
+            return self.observed_stage(run)
+
+        self.launch_host(stages=dict.fromkeys(STAGES[:-1], stage))
+        self.assertEqual([name for name, _ in self.runner_calls], ["construct", "start", "cleanup"] * 3)
+
+    def test_host_rejects_stage_observations_without_a_started_guest(self):
+        def stage(run, _inputs, _start_guest):
+            return self.observed_stage(run)
+
+        with self.assertRaisesRegex(ValueError, "no ready launcher-owned guest"):
+            self.launch_host(stages=dict.fromkeys(STAGES[:-1], stage))
+        self.assertFalse((self.batch / "run/forward/stage.json").exists())
+        self.assertFalse((self.batch / "smoke-receipt.json").exists())
+        self.assertEqual(self.runner_calls, [])
+
+    def test_host_cleans_partial_start_even_if_adapter_suppresses_the_error(self):
+        def stage(run, _inputs, start_guest):
+            kwargs = self.guest_inputs(run.stage)
+            with self.assertRaisesRegex(InterruptedError, "startup interrupted"):
+                start_guest(**kwargs)
+            with self.assertRaisesRegex(ValueError, "single-use"):
+                start_guest(**kwargs)
+            return self.observed_stage(run)
+
+        with self.assertRaisesRegex(ValueError, "no ready launcher-owned guest"):
+            self.launch_host(stages=dict.fromkeys(STAGES[:-1], stage),
+                             start_error=InterruptedError("startup interrupted"))
+        self.assertEqual([name for name, _ in self.runner_calls], ["construct", "start", "cleanup"])
+        self.assertTrue((self.batch / "run/forward" / grouped.FORWARD_NATIVE_TEARDOWN).is_file())
+        self.assertFalse((self.batch / "run/forward/stage.json").exists())
+        self.assertFalse((self.batch / "smoke-receipt.json").exists())
+
+    def test_host_rejects_unconfirmed_guest_cleanup_after_successful_stage(self):
+        with self.assertRaisesRegex(ValueError, "guest cleanup unconfirmed"):
+            self.launch_host(cleanup_error=ValueError("guest cleanup unconfirmed"))
+        self.assertEqual([name for name, _ in self.runner_calls], ["construct", "start", "cleanup"])
+        self.assertTrue((self.batch / "run/forward/stage.json").is_file())
+        self.assertFalse((self.batch / "run/forward/teardown.json").exists())
+        self.assertFalse((self.batch / "smoke-receipt.json").exists())
+
     def test_host_stops_before_next_stage_if_readonly_mount_is_replaced(self):
         with self.assertRaisesRegex(ValueError, "handoff mount changed"):
             self.launch_host(mount_checks=[(1, 2, 3), (1, 2, 3), (4, 2, 3)])
-        self.assertEqual(self.calls, ["forward", "forward/teardown", "fresh_install_sqlite/teardown"])
+        self.assertEqual(self.calls, ["forward", "forward/teardown"])
         self.assertFalse((self.batch / "smoke-receipt.json").exists())
 
     def test_host_never_publishes_a_partial_adapter_result(self):
-        def partial(run, _inputs):
+        def partial(run, _inputs, start_guest):
+            start_guest(**self.guest_inputs(run.stage))
             observed = self.observed_stage(run)
             if run.stage == "fresh_install_sqlite":
                 del observed["managed_etcd"]

@@ -10,6 +10,7 @@ import shutil
 import signal
 import stat
 import subprocess
+import tempfile
 import threading
 import time
 from contextlib import contextmanager
@@ -36,8 +37,10 @@ DISK_STOP_BYTES = 25 * 1024**3
 DISK_POLL_SECONDS = 1
 PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 COMMAND_PATH = "/usr/bin:/bin"
-FIXTURE_SCOPE = "bedrock-offline-single-lima-guest/v2"
+FIXTURE_SCOPE = "bedrock-offline-single-qemu-guest/v3"
+FIXTURE_NETWORK = "private-loopback-restricted-user"
 IMAGE_POLICY = "pinned-format-no-backing-or-external-data"
+PREFLIGHT_SECONDS = 90
 START_SECONDS = 12 * 60
 FORWARD_SECONDS = 210 * 60
 CLEANUP_SECONDS = 90
@@ -67,6 +70,8 @@ class FixturePin:
 def fixture_bytes(pin):
     if not isinstance(pin, FixturePin):
         raise ValueError("an independently reviewed offline guest fixture is required")
+    for path in (pin.contract, pin.executable):
+        safe_path(path)
     raw = private_bytes(pin.contract, RECORD_LIMIT)
     if hashlib.sha256(raw).hexdigest() != pin.contract_sha256:
         raise ValueError("offline guest fixture contract differs from its approval pin")
@@ -75,7 +80,7 @@ def fixture_bytes(pin):
         "schema": FIXTURE_SCOPE,
         "host": "linux-amd64",
         "guest_limit": 1,
-        "network": "isolated-control-only",
+        "network": FIXTURE_NETWORK,
         "host_mounts": "one-read-only-input",
         "process_scope": "same-uid-private-home-token",
         "image_policy": IMAGE_POLICY,
@@ -258,14 +263,61 @@ class CommandOutput:
                 raise ValueError("fixture left command output open")
 
 
+def check_host_runtime():
+    if (platform.system() != "Linux" or platform.machine() != "x86_64"
+            or os.getuid() == 0 or os.getuid() != os.geteuid()
+            or threading.current_thread() is not threading.main_thread() or threading.active_count() != 1):
+        raise ValueError("guest runner requires single-threaded unprivileged Linux amd64 desktop")
+
+
+def fixture_preflight(executable):
+    """Check the local backend prerequisites using the already approved bytes."""
+    check_host_runtime()
+    with tempfile.TemporaryDirectory(prefix="bedrock-fixture-preflight.", dir=LIMA_ROOT) as temp:
+        program = Path(temp) / "fixture"
+        fd = os.open(program, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o500)
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(executable)
+        env = {"PATH": COMMAND_PATH, "LC_ALL": "C", "HOME": temp, "TMPDIR": temp}
+        process = None
+        completed = False
+        argv = (str(program), "preflight")
+        deadline = time.monotonic() + PREFLIGHT_SECONDS
+        try:
+            with defer_signals() as mask:
+                process = subprocess.Popen(
+                    argv, cwd=temp, env=env, umask=0o077, stdin=subprocess.DEVNULL,
+                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, close_fds=True, start_new_session=True,
+                    preexec_fn=lambda: signal.pthread_sigmask(signal.SIG_SETMASK, mask),
+                )
+                output = CommandOutput(process.stdout, process.stderr, RECORD_LIMIT, discard_excess=None)
+            while not exited(process):
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise subprocess.TimeoutExpired(argv, PREFLIGHT_SECONDS)
+                output.drain(min(remaining, 0.05))
+            if time.monotonic() >= deadline:
+                raise subprocess.TimeoutExpired(argv, PREFLIGHT_SECONDS)
+            completed = True
+        finally:
+            if process is not None:
+                with defer_signals(), process.stdout, process.stderr:
+                    stop_command(process, completed)
+                    if completed:
+                        output.drain_remaining()
+        if process.returncode != 0:
+            raise subprocess.CalledProcessError(
+                process.returncode, "fixture preflight", stderr=bytes(output.streams[".stderr"]),
+            )
+        if json_mapping(bytes(output.streams[".log"])) != {"profile": FIXTURE_SCOPE, "network": FIXTURE_NETWORK}:
+            raise ValueError("fixture preflight did not confirm the approved profile and network")
+
+
 class GuestRunner:
     """One attempt. The launcher owns admission, stage proofs, and retry fencing."""
 
     def __init__(self, *, identity, evidence, inputs, input_files, base, base_sha256, fixture, not_after, osd=False):
-        if (platform.system() != "Linux" or platform.machine() != "x86_64"
-                or os.getuid() == 0 or os.getuid() != os.geteuid()
-                or threading.current_thread() is not threading.main_thread() or threading.active_count() != 1):
-            raise ValueError("guest runner requires single-threaded unprivileged Linux amd64 desktop")
+        check_host_runtime()
         match = re.fullmatch(r"br-([0-9a-f]{16})", identity.name)
         if not match or identity.lima_home != LIMA_ROOT / f"brup.{match[1]}":
             raise ValueError("invalid generated guest identity")
@@ -295,7 +347,7 @@ class GuestRunner:
 
         # Verify the reviewed contract before creating private state or running any command.
         self.executable, self.image_format = fixture_bytes(fixture)
-        for path in (self.home, evidence, inputs, base, fixture.contract, fixture.executable):
+        for path in (self.home, evidence, inputs, base):
             safe_path(path)
         if not self.input_files or any(
             path == inputs or path.is_relative_to(inputs) or inputs.is_relative_to(path)

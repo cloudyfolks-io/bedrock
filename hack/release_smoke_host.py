@@ -6,6 +6,7 @@ import json
 import os
 import re
 import shutil
+import socket
 import stat
 import sys
 from collections.abc import Mapping
@@ -14,9 +15,10 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from release_grouped_smoke import (
-    CHECKS, SLOT_COMPLETION, SLOT_MARKER, StageRun, approved_guests, approved_replays, evidence_bytes, hold_slot,
-    checked_evidence, run_prepared_grouped_smoke, write_record_at,
+    CHECKS, SLOT_COMPLETION, SLOT_MARKER, StageRun, approved_guests, approved_replays, checked_evidence,
+    evidence_bytes, hold_slot, run_prepared_grouped_smoke, write_record_at,
 )
+from release_smoke_guest import GuestRunner, fixture_bytes, fixture_preflight
 from release_smoke_inputs import prepare_smoke_inputs
 from release_smoke_receipt import STAGES, _matches, _require_fields, _unique, parse_receipt
 from release_stage_assets import private_scratch
@@ -103,14 +105,14 @@ def record_exists(directory, name):
     return True
 
 
-def write_stage_observations(run, observations):
-    """Write stage evidence only when every required check has observations."""
+def write_observations(run, record, required, observations):
+    """Write evidence only when every required check has observations."""
     if not isinstance(observations, Mapping):
-        raise ValueError("completed stage observations must be a mapping")
+        raise ValueError(f"completed {record} observations must be a mapping")
     observations = dict(observations)
-    _require_fields(observations, run.checks, "completed stage observations")
+    _require_fields(observations, required, f"completed {record} observations")
     if any(not isinstance(value, dict) or not value for value in observations.values()):
-        raise ValueError("completed stage observations must be nonempty objects")
+        raise ValueError(f"completed {record} observations must be nonempty objects")
 
     fd = os.open(run.directory, DIRECTORY)
     try:
@@ -120,8 +122,8 @@ def write_stage_observations(run, observations):
         binding = {"nonce": run.nonce, "binding_sha256": run.binding_sha256, "stage": run.stage, "result": "pass"}
         checks = {}
         for check, value in observations.items():
-            checks[check] = write_record_at(fd, f"stage-{check}.json", {**binding, "check": check, "observed": value})
-        write_record_at(fd, "stage.json", {**binding, "checks": checks})
+            checks[check] = write_record_at(fd, f"{record}-{check}.json", {**binding, "check": check, "observed": value})
+        write_record_at(fd, f"{record}.json", {**binding, "checks": checks})
     finally:
         os.close(fd)
 
@@ -176,19 +178,24 @@ def _completed_receipt(batch, binding, locks, slot_directory, not_after, guests,
 
 
 def launch_grouped_smoke(*, archive, scratch, approval, stage_evidence, trusted_root,
-                         batch, handoff_root, not_after, locks, slot_directory, guests,
+                         batch, handoff_root, not_after, locks, slot_directory, guests, fixture,
                          authorize, check_idle, establish_handoff, prove_isolation, teardown_handoff,
-                         stages, teardown, replays):
+                         stages, replays):
     """Return unsigned receipt bytes only after the full host launch succeeds.
 
     This module has no CLI and must be installed outside the candidate checkout.
-    A protected service supplies source approval, Sigstore and tool pins, callbacks
-    and slot coordinates. The approval callback must authorize the exact staged
-    artifact and all guest identities. Under the locks, check_idle must prove the
-    prior terminal receipts, guest/disk absence and effective legacy fencing.
-    Each stage adapter returns a mapping of validated observations for every
-    required check. The launcher owns the stage summary and its evidence files.
-    Forward and SQLite replays use retained bytes and host-owned input pins.
+    A protected service in a root-provisioned loopback-only network namespace
+    supplies source approval, Sigstore and tool pins, the reviewed fixture pin,
+    callbacks and slot coordinates. The approval callback must authorize the
+    exact staged artifact and all guest identities. Under the locks, check_idle
+    must prove the prior terminal receipts, guest/disk absence and effective
+    legacy fencing.
+
+    Stage adapters take (run, inputs, start_guest). They supply the pinned guest
+    input directory, relative file list, base image and digest to start_guest,
+    then return validated observations for every required check. The launcher
+    owns the guest lifecycle and stage and teardown evidence. Forward and SQLite
+    replays use retained bytes and host-owned input pins.
 
     The service mounts the handoff read-only in a private namespace. It must
     prevent other writers and hide the writable source, inherited descriptors,
@@ -199,6 +206,10 @@ def launch_grouped_smoke(*, archive, scratch, approval, stage_evidence, trusted_
     """
     if sys.platform != "linux":
         raise ValueError("grouped smoke host launcher requires Linux")
+    if [name for _, name in socket.if_nameindex()] != ["lo"]:
+        raise ValueError("grouped smoke requires a loopback-only network namespace")
+    executable, _ = fixture_bytes(fixture)
+    fixture_preflight(executable)
     _require_fields(stages, STAGES[:-1], "approved smoke adapters")
     replays = approved_replays(replays)
     stages = dict(stages)
@@ -229,11 +240,67 @@ def launch_grouped_smoke(*, archive, scratch, approval, stage_evidence, trusted_
         check_host_capacity(batch, slot_directory.path, "forward")
         return check_idle()
 
+    runners = {}
+
     def stage(run, inputs):
         check_host_capacity(batch, slot_directory.path, run.stage)
         if check_readonly_handoff(prepared.directory, handoff_root, prove_isolation) != handoff_identity:
             raise ValueError("smoke handoff mount changed")
-        write_stage_observations(run, stages[run.stage](run, inputs))
+        available = True
+        started = False
+
+        def start_guest(*, inputs, input_files, base, base_sha256):
+            nonlocal available, started
+            if not available:
+                raise ValueError("stage guest factory is single-use")
+            available = False
+            info = run.directory.lstat()
+            if (info.st_dev, info.st_ino) != run.directory_identity:
+                raise ValueError("smoke evidence directory changed")
+            runner = GuestRunner(
+                identity=run.guest, evidence=run.directory, inputs=inputs, input_files=input_files,
+                base=base, base_sha256=base_sha256, fixture=fixture, not_after=run.not_after,
+                osd=run.stage in ("fresh_install_sqlite", "databases"),
+            )
+            runners[run.stage] = runner
+            runner.start()
+            started = True
+            return runner
+
+        try:
+            observations = stages[run.stage](run, inputs, start_guest)
+        finally:
+            available = False
+        runner = runners.get(run.stage)
+        if not started or not runner.ready or runner.cleanup_attempted:
+            raise ValueError("stage has no ready launcher-owned guest")
+        write_observations(run, "stage", run.checks, observations)
+
+    def teardown(run):
+        runner = runners.pop(run.stage, None)
+        observations = None
+        if runner is not None:
+            if run.stage == "forward" and runner.start_attempted:
+                observations = runner.forward_teardown(nonce=run.nonce, binding_sha256=run.binding_sha256)
+            else:
+                result = runner.cleanup()
+                if result is not None:
+                    identity = {"guest": result["guest"], "lima_home": result["lima_home"]}
+                    observations = {
+                        "guest_absent": {**identity, "guest_absent": result["guest_absent"]},
+                        "disks_absent": {**identity, "owned_disks": result["owned_disks"]},
+                        "private_home_absent": {
+                            **identity, "lima_home_absent": result["lima_home_absent"],
+                            "owned_mounts": result["owned_mounts"],
+                        },
+                        "processes_absent": {**identity, "owned_processes": result["owned_processes"]},
+                    }
+        if observations is None:
+            # Keep the stage error if it failed before there was a guest to attest.
+            if sys.exception() is not None:
+                raise
+            raise ValueError("owned guest teardown did not confirm absence")
+        write_observations(run, "teardown", CHECKS["teardown"], observations)
 
     with ExitStack() as admission:
         admission.enter_context(hold_slot(locks))

@@ -27,6 +27,23 @@ import time
 from pathlib import Path
 
 op, *args = sys.argv[1:]
+if op == "preflight":
+    assert not args
+    assert "LIMA_HOME" not in os.environ
+    assert "KUBECONFIG" not in os.environ
+    assert not Path("/proc/self/fd/200").exists()
+    assert Path.cwd() == Path(os.environ["HOME"]) == Path(os.environ["TMPDIR"])
+    if MODE == "preflight-failure":
+        sys.exit(5)
+    if MODE == "preflight-timeout":
+        time.sleep(60)
+    if MODE == "preflight-overflow":
+        sys.stderr.write("x" * 200000)
+    print(json.dumps({
+        "profile": "bedrock-offline-single-qemu-guest/v3",
+        "network": "isolated-control-only" if MODE == "preflight-wrong-network" else "private-loopback-restricted-user",
+    }))
+    sys.exit(0)
 home = Path(os.environ["LIMA_HOME"])
 disks = home / "_disks"
 if op == "check-image":
@@ -130,7 +147,7 @@ class GuestRunnerTest(unittest.TestCase):
         self.backend.chmod(0o500)
         self.contract.write_text(json.dumps({
             "schema": guest.FIXTURE_SCOPE, "host": "linux-amd64", "guest_limit": 1,
-            "network": "isolated-control-only", "host_mounts": "one-read-only-input",
+            "network": "private-loopback-restricted-user", "host_mounts": "one-read-only-input",
             "process_scope": "same-uid-private-home-token",
             "image_policy": guest.IMAGE_POLICY, "image_format": "qcow2",
             "fixture_log_limit_bytes": guest.FIXTURE_LOG_LIMIT,
@@ -164,6 +181,32 @@ class GuestRunnerTest(unittest.TestCase):
                 self.runner()
             spawn.assert_not_called()
         self.assertFalse(self.identity.lima_home.exists())
+
+    def test_fixture_preflight_uses_approved_bytes_without_inherited_context(self):
+        executable, _ = guest.fixture_bytes(self.fixture)
+        self.backend.unlink()
+        with self.base.open("rb") as file:
+            inherited = fcntl.fcntl(file, fcntl.F_DUPFD, 200)
+            self.addCleanup(os.close, inherited)
+            self.assertEqual(inherited, 200)
+            self.assertTrue(os.get_inheritable(inherited))
+            with patch.dict(os.environ, {"LIMA_HOME": "/unexpected", "KUBECONFIG": "/unexpected"}):
+                guest.fixture_preflight(executable)
+        self.assertEqual(list(self.pool.iterdir()), [])
+
+    def test_fixture_preflight_bounds_output_and_time_and_requires_exact_profile(self):
+        for mode, error, message in (
+            ("preflight-failure", subprocess.CalledProcessError, "non-zero exit status 5"),
+            ("preflight-overflow", ValueError, "output exceeded"),
+            ("preflight-wrong-network", ValueError, "approved profile and network"),
+            ("preflight-timeout", subprocess.TimeoutExpired, "timed out"),
+        ):
+            with self.subTest(mode=mode):
+                self.approve_backend(mode)
+                executable, _ = guest.fixture_bytes(self.fixture)
+                with patch.object(guest, "PREFLIGHT_SECONDS", 0.5), self.assertRaisesRegex(error, message):
+                    guest.fixture_preflight(executable)
+                self.assertEqual(list(self.pool.iterdir()), [])
 
     def test_exact_config_guest_command_and_no_host_context(self):
         runner = self.runner(osd=True)
