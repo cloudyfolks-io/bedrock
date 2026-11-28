@@ -27,7 +27,7 @@ FABRIC_REF = (
     "sha256:d7bcafc2d5418c5961e83ec14a75ce7d35c251688dff7e40d2bfeee68f8fe382"
 )
 BUNDLE_PINS = ("k0s_version", "k0s_airgap_digest", "fabric_verifier_digest")
-STOP_SIGNALS = (signal.SIGTERM, signal.SIGHUP)
+STOP_SIGNALS = (signal.SIGTERM, signal.SIGHUP, signal.SIGINT)
 
 
 @dataclass(frozen=True)

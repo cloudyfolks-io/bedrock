@@ -35,7 +35,14 @@ CHECKS = {
     "teardown": ("guest_absent", "disks_absent", "private_home_absent", "processes_absent"),
 }
 RECORD_LIMIT = 64 * 1024
-STOP_SIGNALS = (signal.SIGHUP, signal.SIGTERM)
+SQLITE_LIMIT = 2 * 1024 * 1024
+SQLITE_NATIVE = {
+    "release_identity": ("deployed", "restored"),
+    "cold_boot": ("enrolled",),
+    "konnectivity": ("enrolled", "restored"),
+    "worker_continuity": ("enrolled", "frozen", "copied", "restored"),
+}
+STOP_SIGNALS = (signal.SIGHUP, signal.SIGTERM, signal.SIGINT)
 SLOT_MARKER = ".bedrock-grouped-smoke-active.json"
 SLOT_COMPLETION = ".bedrock-grouped-smoke-completion.json"
 
@@ -117,20 +124,37 @@ def write_record(path, value, *, before_link=None):
         os.close(directory)
 
 
-def evidence_bytes(name, directory):
+def evidence_bytes(name, directory, *, limit=RECORD_LIMIT):
     flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
     with os.fdopen(os.open(name, flags, dir_fd=directory), "rb") as stream:
         info = os.fstat(stream.fileno())
         if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_nlink != 1
-                or info.st_mode & 0o022 or not 0 < info.st_size <= RECORD_LIMIT):
+                or info.st_mode & 0o022 or not 0 < info.st_size <= limit):
             raise ValueError("unsafe smoke evidence file")
-        raw = stream.read(RECORD_LIMIT + 1)
+        raw = stream.read(limit + 1)
     after = os.stat(name, dir_fd=directory, follow_symlinks=False)
     if (len(raw) != info.st_size or not os.path.samestat(info, after)
             or (info.st_size, info.st_mtime_ns, info.st_ctime_ns) !=
             (after.st_size, after.st_mtime_ns, after.st_ctime_ns)):
         raise ValueError("smoke evidence changed during verification")
     return raw
+
+
+def check_sqlite_native(run, check, observed, directory):
+    for phase in SQLITE_NATIVE.get(check, ()):
+        raw = evidence_bytes(f"sqlite-{phase}.json", directory, limit=SQLITE_LIMIT)
+        if hashlib.sha256(raw).hexdigest() != observed.get(f"{phase}_sha256"):
+            raise ValueError(f"SQLite native evidence digest mismatch: {phase}")
+        native = json.loads(raw, object_pairs_hook=_unique)
+        identity = {
+            "schema": "bedrock-grouped-sqlite/v1", "stage": run.stage, "nonce": run.nonce,
+            "binding_sha256": run.binding_sha256, "phase": phase,
+            "guest": observed.get("guest"), "guest_uid": observed.get("guest_uid"),
+        }
+        _require_fields(native, (*identity, "evidence"), "SQLite native evidence")
+        if (any(type(value) is not str or not value or native[field] != value for field, value in identity.items())
+                or not isinstance(native["evidence"], dict) or not native["evidence"]):
+            raise ValueError(f"SQLite native evidence differs from this run: {phase}")
 
 
 def checked_evidence(run, name, checks, directory):
@@ -164,6 +188,8 @@ def checked_evidence(run, name, checks, directory):
             if (leaf["observed"] != expected
                     or any(type(leaf["observed"][key]) is not type(value) for key, value in expected.items())):
                 raise ValueError(f"forward teardown differs from native evidence: {check}")
+        if name == "stage" and run.stage == "fresh_install_sqlite":
+            check_sqlite_native(run, check, leaf["observed"], directory)
     return hashlib.sha256(raw).hexdigest()
 
 

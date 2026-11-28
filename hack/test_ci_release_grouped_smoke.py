@@ -10,7 +10,7 @@ import unittest
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from types import SimpleNamespace
+from types import MappingProxyType, SimpleNamespace
 from unittest.mock import patch
 
 import release_grouped_smoke as grouped
@@ -78,7 +78,20 @@ class GroupedSmokeTest(unittest.TestCase):
         self.assertEqual({pin for pin, _ in run.lock_fds}, set(self.locks))
         self.assertTrue((self.batch / "started.json").is_file())
         self.calls.append(run.stage)
-        return {check: {"fixture": check} for check in run.checks}
+        observed = {check: {"fixture": check} for check in run.checks}
+        if run.stage == "fresh_install_sqlite":
+            identity = {"schema": "bedrock-grouped-sqlite/v1", "stage": run.stage, "nonce": run.nonce,
+                        "binding_sha256": run.binding_sha256, "guest": "br-sqlite", "guest_uid": "cluster"}
+            phases = set().union(*grouped.SQLITE_NATIVE.values())
+            hashes = {phase: grouped.write_record(run.directory / f"sqlite-{phase}.json", {
+                **identity, "phase": phase, "evidence": {"fixture": phase},
+            }) for phase in phases}
+            for check, required in grouped.SQLITE_NATIVE.items():
+                observed[check] = {
+                    "guest": identity["guest"], "guest_uid": identity["guest_uid"],
+                    **{f"{phase}_sha256": hashes[phase] for phase in required},
+                }
+        return observed
 
     def stage(self, run):
         self.proof(run, "stage", run.checks, observations=self.observed_stage(run))
@@ -180,7 +193,7 @@ class GroupedSmokeTest(unittest.TestCase):
                     raise RuntimeError("handoff teardown unconfirmed")
 
         def stage(run, _inputs):
-            return self.observed_stage(run)
+            return MappingProxyType(self.observed_stage(run))
 
         def capacity(_batch, _slot, _stage):
             self.assert_locks(True)
@@ -387,6 +400,26 @@ class GroupedSmokeTest(unittest.TestCase):
                     self.launch(teardown=teardown)
                 self.assertFalse((self.batch / "smoke-receipt.json").exists())
 
+    def test_sqlite_native_evidence_is_required_and_unchanged_at_final_read(self):
+        for problem in ("missing", "modified"):
+            with self.subTest(problem=problem):
+                self.batch = self.root / f"sqlite-{problem}"
+                self.batch.mkdir(mode=0o700)
+                self.set_slot(f"sqlite-{problem}-slot")
+                native = self.batch / "run/fresh_install_sqlite/sqlite-frozen.json"
+
+                def stage(run):
+                    self.stage(run)
+                    if problem == "missing" and run.stage == "fresh_install_sqlite":
+                        native.unlink()
+                    elif problem == "modified" and run.stage == "databases":
+                        native.write_bytes(native.read_bytes() + b"\n")
+
+                expected = FileNotFoundError if problem == "missing" else ValueError
+                with self.assertRaises(expected):
+                    self.launch(stages=dict.fromkeys(STAGES[:-1], stage))
+                self.assertFalse((self.batch / "smoke-receipt.json").exists())
+
     def test_forward_native_observations_reject_equal_values_of_the_wrong_type(self):
         for key, substitute in (("guest_absent", 1), ("delete_exit", False)):
             with self.subTest(key=key):
@@ -439,7 +472,7 @@ class GroupedSmokeTest(unittest.TestCase):
         self.assertFalse((self.batch / "smoke-receipt.json").exists())
 
     def test_real_stage_timer_and_termination_return_to_teardown(self):
-        for problem in ("alarm", "SIGHUP", "SIGTERM"):
+        for problem in ("alarm", "SIGHUP", "SIGTERM", "SIGINT"):
             with self.subTest(problem=problem):
                 self.batch = self.root / problem
                 self.batch.mkdir(mode=0o700)
@@ -460,6 +493,16 @@ class GroupedSmokeTest(unittest.TestCase):
                     self.launch(not_after=limit)
                 self.assertEqual(self.calls, ["forward", "forward/teardown"])
                 self.assertFalse((self.batch / "smoke-receipt.json").exists())
+
+    def test_ctrl_c_during_owned_stage_cleanup_is_deferred_and_fails_launch(self):
+        def teardown(run):
+            signal.raise_signal(signal.SIGINT)
+            self.teardown(run)
+
+        with self.assertRaisesRegex(InterruptedError, "interrupted during teardown"):
+            self.launch(teardown=teardown)
+        self.assertTrue((self.batch / "run/forward/teardown.json").is_file())
+        self.assertFalse((self.batch / "smoke-receipt.json").exists())
 
     def test_unlocked_inherited_descriptor_stops_before_next_stage(self):
         def unlock(run):

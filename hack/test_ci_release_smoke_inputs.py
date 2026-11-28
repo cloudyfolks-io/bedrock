@@ -277,7 +277,7 @@ class SmokeInputsTest(unittest.TestCase):
 
     def test_termination_signals_clean_partial_and_confirmed_inputs(self):
         self.create_artifact()
-        for signum in (signal.SIGHUP, signal.SIGTERM):
+        for signum in inputs.STOP_SIGNALS:
             previous = signal.getsignal(signum)
             with self.subTest(signal=signum):
                 with patch.object(inputs, "_assemble_bundle", side_effect=lambda *_: signal.raise_signal(signum)):

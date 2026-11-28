@@ -8,6 +8,7 @@ import re
 import shutil
 import stat
 import sys
+from collections.abc import Mapping
 from contextlib import ExitStack, contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
@@ -104,6 +105,9 @@ def record_exists(directory, name):
 
 def write_stage_observations(run, observations):
     """Write stage evidence only when every required check has observations."""
+    if not isinstance(observations, Mapping):
+        raise ValueError("completed stage observations must be a mapping")
+    observations = dict(observations)
     _require_fields(observations, run.checks, "completed stage observations")
     if any(not isinstance(value, dict) or not value for value in observations.values()):
         raise ValueError("completed stage observations must be nonempty objects")
