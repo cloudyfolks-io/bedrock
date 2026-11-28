@@ -53,3 +53,51 @@ sqlite_lease() {
     {uid:.metadata.uid,owner_uid:.metadata.ownerReferences[0].uid,holder_identity:.spec.holderIdentity,
      renew_time:.spec.renewTime}'
 }
+
+sqlite_vmi_list() {
+  local url=$1
+  kubectl --request-timeout=10s get --raw "$url" |
+    jq -ce 'select(.apiVersion=="kubevirt.io/v1" and .kind=="VirtualMachineInstanceList" and
+      (.items | type=="array") and (.metadata.resourceVersion | type=="string" and length>0 and length<=128 and .!="0"))'
+}
+
+sqlite_vmi_halt_version() {
+  local url=$1 ns=$2 name=$3 vm=$4 vmi=$5
+  sqlite_vmi_list "$url" | jq -er --arg ns "$ns" --arg name "$name" --arg vm "$vm" --arg vmi "$vmi" '
+    select((.items | length)==1 and (.items[0] |
+      .metadata.namespace==$ns and .metadata.name==$name and .metadata.uid==$vmi and
+      .metadata.deletionTimestamp==null and .status.phase=="Running" and
+      ([.metadata.ownerReferences[] | select(.controller==true) | [.apiVersion,.kind,.name,.uid]]==
+       [["kubevirt.io/v1","VirtualMachine",$name,$vm]]))) | .metadata.resourceVersion'
+}
+
+sqlite_vmi_absent() {
+  sqlite_vmi_list "$1" | jq -e '.items==[]' >/dev/null
+}
+
+sqlite_wait_enrolled_vmi_gone() {
+  local url=$1 version=$2 ns=$3 name=$4 uid=$5 capture=$6
+  local deadline=$((SECONDS + 360)) limit=$((2 * 1024 * 1024)) event cursor
+  while ((SECONDS < deadline)); do
+    # Resume from the pre-halt LIST even if the enrolled VMI has already been deleted.
+    cursor=$(jq -nr --arg version "$version" '$version | @uri') || return 1
+    kubectl --request-timeout=15s get --raw "$url&watch=true&resourceVersion=$cursor&timeoutSeconds=8" |
+      head -c "$limit" >"$capture" || return 1
+    [[ $(stat -c '%s' -- "$capture") -lt $limit ]] || return 1
+    event=$(jq -ces --arg ns "$ns" --arg name "$name" --arg uid "$uid" --arg from "$version" '
+      select(all(.[]; (.type=="MODIFIED" or .type=="DELETED") and
+        (.object | .apiVersion=="kubevirt.io/v1" and .kind=="VirtualMachineInstance" and
+         .metadata.name==$name and .metadata.namespace==$ns and .metadata.uid==$uid and
+         (.metadata.resourceVersion | type=="string" and length>0 and length<=128 and .!="0")))) |
+      select((.[0:-1] | all(.[]; .type!="DELETED"))) |
+      {deleted:(.[-1].type=="DELETED"),next:(.[-1].object.metadata.resourceVersion // $from)}' "$capture") ||
+      { printf '%s\n' 'The enrolled SQLite worker VMI watch lost identity or continuity.' >&2; return 1; }
+    if jq -e .deleted <<<"$event" >/dev/null; then
+      sqlite_vmi_absent "$url"
+      return
+    fi
+    version=$(jq -er .next <<<"$event") || return 1
+  done
+  printf '%s\n' 'Timed out waiting for deletion of the enrolled SQLite worker VMI.' >&2
+  return 1
+}

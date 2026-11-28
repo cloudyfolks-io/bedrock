@@ -214,6 +214,17 @@ def check_lease(lease, node_uid):
     matches(lease, ("uid",), UID, "Lease UID")
 
 
+def check_worker_runtime(sample):
+    runtime = sample["runtime"]
+    _require_fields(runtime, ("source", "boot_id", "agent", "workload"), "SQLite worker runtime")
+    facts(runtime, {"source": "cri-v1", "boot_id": sample["boot_id"]}, "worker runtime source and boot")
+    for role, namespace, name in (("agent", "kube-system", "konnectivity-agent"), ("workload", "default", "marker")):
+        expected = {"namespace": namespace, "container_name": name, "state": "CONTAINER_RUNNING",
+                    "pod_uid": sample[f"{role}_pod_uid"], "container_id": sample[f"{role}_container_id"]}
+        _require_fields(runtime[role], expected, f"SQLite {role} CRI identity")
+        facts(runtime[role], expected, f"{role} current CRI identity")
+
+
 def check_live(value, worker, source, *, cluster_uid, vmi_uid, service_uid, handle_keys):
     """Verify the collector's bracketed live API, agent and workload sample."""
     identity = {key: worker[key] for key in (*DISK, "vm_uid", "node_uid", "workload_pod_uid")}
@@ -222,7 +233,7 @@ def check_live(value, worker, source, *, cluster_uid, vmi_uid, service_uid, hand
                  "system_uuid": worker["firmware_uuid"], "node_ready": True, "agent_ready": True,
                  "workload_ready": True, "workload_image_digest": worker["workload_image_digest"]}
     extra = ("boot_id", "child_cluster_uid", "agent_pod_uid", "agent_daemonset_uid", "agent_container_id",
-              "workload_container_id", "lease", "handles")
+             "workload_container_id", "lease", "handles", "runtime")
     checks = {"logs_sha256": MARKER, "exec_sha256": MARKER, "disk_sha256": MARKER}
     _require_fields(value, (*expected, *extra, *checks, "lease_renew_time", "after"), "SQLite live evidence")
     facts(value, expected, "live Node, agent, and workload")
@@ -234,6 +245,8 @@ def check_live(value, worker, source, *, cluster_uid, vmi_uid, service_uid, hand
     check_handles(value["handles"], handle_keys)
     after = value["after"]
     _require_fields(after, (*expected, *extra, "lease_renew_time"), "SQLite live bracket")
+    check_worker_runtime(value)
+    check_worker_runtime(after)
     facts(after, {key: value[key] for key in (*expected, *extra)}, "live bracket")
     valid_at = lease_time(after["lease_renew_time"])
     require(valid_at >= lease_time(value["lease_renew_time"]), "SQLite Lease regressed across the live bracket")

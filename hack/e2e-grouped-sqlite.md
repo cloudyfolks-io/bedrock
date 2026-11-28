@@ -77,7 +77,12 @@ writable with the guest.
     verifies the enrolled Service UID before mutation, checks the enrolled
     Lease UID, Node owner, holder, and CSI handles, then checks live logs
     and the checksum. It fences the controller, halts the original VMI,
-    waits for detachment, and verifies the inventory.
+    waits for detachment, and verifies the inventory. Immediately before
+    the halt patch it lists the exact `kubevirt.io/v1` VMI and requires the
+    enrolled running UID and owning VM. It watches from that list's
+    `resourceVersion` through deletion and rejects replacement events,
+    lost history, or excess output. It rechecks absence after deletion,
+    before stopping the source controller, and before collecting inventory.
 4. `copied`: run phase `copied`. Return `{"receipt": "<exact
    retained-copy.json text>"}`. The signed fixture verifies the frozen
     evidence and retained snapshot. It compares four distinct CSI handles
@@ -168,6 +173,20 @@ checksum command. Use the fields in `check_live`: the first projection
 is flattened into `live` with the three digests; the second projection
 is `live.after` without those digests. Only `lease_renew_time` may
 advance inside the bracket.
+
+Read `runtime` independently in each projection. Use the current worker's
+local CRI v1 endpoint, identified by the worker's real kernel boot ID.
+Query `ListPodSandbox` and `ListContainers` for each exact Pod UID,
+namespace and container name. Require one current running container and
+confirm its ID and `CONTAINER_RUNNING` state with `ContainerStatus`.
+Do not derive `runtime` from cached Pod status or use the parent Lima
+runtime. Use `runtime: {source: "cri-v1", boot_id, agent, workload}`.
+Each role has `namespace`, `container_name`, `pod_uid`, `container_id`
+(`containerd://` plus the CRI ID), and `state: "CONTAINER_RUNNING"`.
+The agent is `kube-system/konnectivity-agent`; the workload container
+is `default/marker`. Those runtime identities must match the Pods and
+remain equal across logs and exec. If current CRI access or its identity
+cannot be proven, the sample fails.
 
 Read `boot_id` from `status.nodeInfo.bootID`, `system_uuid` from
 `systemUUID`, and `child_cluster_uid` from the child `kube-system`

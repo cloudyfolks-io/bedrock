@@ -41,8 +41,12 @@ def serial_proof():
 
 
 def bracket(sample):
-    return {**sample, "after": deepcopy({key: val for key, val in sample.items()
-                                         if key not in ("logs_sha256", "exec_sha256", "disk_sha256", "after")})}
+    runtime = {"source": "cri-v1", "boot_id": sample["boot_id"]}
+    for role, namespace, name in (("agent", "kube-system", "konnectivity-agent"), ("workload", "default", "marker")):
+        runtime[role] = {"namespace": namespace, "container_name": name, "state": "CONTAINER_RUNNING",
+                         "container_id": sample[f"{role}_container_id"], "pod_uid": sample[f"{role}_pod_uid"]}
+    projection = {key: val for key, val in sample.items() if key not in ("logs_sha256", "exec_sha256", "disk_sha256", "after")}
+    return {**sample, "runtime": runtime, "after": deepcopy({**projection, "runtime": runtime})}
 
 
 class SQLiteAdapter(unittest.TestCase):
@@ -330,13 +334,31 @@ class SQLiteAdapter(unittest.TestCase):
 
     def test_restored_agent_and_workload_containers_must_be_fresh(self):
         self.final_live["agent_container_id"] = self.live["agent_container_id"]
+        self.final_live["runtime"]["agent"]["container_id"] = self.live["agent_container_id"]
         self.final_live["after"]["agent_container_id"] = self.live["agent_container_id"]
+        self.final_live["after"]["runtime"]["agent"]["container_id"] = self.live["agent_container_id"]
         with self.assertRaisesRegex(ValueError, "reused an enrolled container"):
             self.adapter()
 
     def test_logs_exec_and_checksum_must_use_one_running_container(self):
         self.final_live["after"]["workload_container_id"] = container("f")
+        self.final_live["after"]["runtime"]["workload"]["container_id"] = container("f")
         with self.assertRaisesRegex(ValueError, "live bracket"):
+            self.adapter()
+
+    def test_stale_pod_status_cannot_supply_running_container_identity(self):
+        self.final_live["after"]["runtime"]["workload"]["container_id"] = container("f")
+        with self.assertRaisesRegex(ValueError, "workload current CRI identity"):
+            self.adapter()
+
+    def test_runtime_must_be_running(self):
+        self.live["runtime"]["agent"]["state"] = "CONTAINER_EXITED"
+        with self.assertRaisesRegex(ValueError, "agent current CRI identity"):
+            self.adapter()
+
+    def test_runtime_must_be_on_the_same_worker_boot(self):
+        self.live["runtime"]["boot_id"] = uid(60)
+        with self.assertRaisesRegex(ValueError, "worker runtime source and boot"):
             self.adapter()
 
     def test_restored_node_cannot_be_replaced(self):
@@ -392,6 +414,56 @@ class GuestCustody(unittest.TestCase):
         command = 'sqlite_handles "$@"'
         self.assertEqual(self.helper(command, source, worker, reference, target).returncode, 0)
         self.assertNotEqual(self.helper(command, source, worker, reference, worker).returncode, 0)
+
+    def vmi(self, number, version):
+        return {"apiVersion": "kubevirt.io/v1", "kind": "VirtualMachineInstance",
+                "metadata": {"namespace": sqlite.NAMESPACE, "name": sqlite.WORKER, "uid": uid(number),
+                             "resourceVersion": version,
+                             "ownerReferences": [{"apiVersion": "kubevirt.io/v1", "kind": "VirtualMachine",
+                                                  "name": sqlite.WORKER, "uid": uid(14), "controller": True}]},
+                "status": {"phase": "Running"}}
+
+    def vmi_list(self, *items):
+        return {"apiVersion": "kubevirt.io/v1", "kind": "VirtualMachineInstanceList",
+                "metadata": {"resourceVersion": "100"}, "items": list(items)}
+
+    def test_pre_halt_list_binds_the_running_enrolled_vmi(self):
+        command = 'set -o pipefail; kubectl() { cat; }; sqlite_vmi_halt_version "$@"'
+        args = ("url", sqlite.NAMESPACE, sqlite.WORKER, uid(14), uid(15))
+        result = self.helper(command, *args, doc=self.vmi_list(self.vmi(15, "98")))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.strip(), "100")
+        for items in ([], [self.vmi(99, "99")]):
+            with self.subTest(items=items):
+                self.assertNotEqual(self.helper(command, *args, doc=self.vmi_list(*items)).returncode, 0)
+        recovery = Path(sqlite.__file__).with_name("e2e-managed-sqlite-recovery.sh").read_text()
+        self.assertLess(recovery.index("vmi_version=$(sqlite_vmi_halt_version"), recovery.index('--patch-file "$temp_dir/halt"'))
+
+    def test_vmi_watch_rejects_transient_replacement_and_lost_history(self):
+        with tempfile.TemporaryDirectory() as temp:
+            command = """set -o pipefail
+                events=$1; current=$2; shift 2
+                kubectl() {
+                  case $4 in
+                    'url&watch=true&resourceVersion=100&timeoutSeconds=8') printf '%s\\n' "$events" ;;
+                    url) printf '%s\\n' "$current" ;;
+                    *) return 1 ;;
+                  esac
+                }
+                sqlite_wait_enrolled_vmi_gone "$@"
+            """
+            gone = {"type": "DELETED", "object": self.vmi(15, "101")}
+            replacement = {"type": "ADDED", "object": self.vmi(99, "102")}
+            replacement_gone = {"type": "DELETED", "object": self.vmi(99, "103")}
+            lost = {"type": "ERROR", "object": {"kind": "Status", "code": 410}}
+            args = (raw(self.vmi_list()), "url", "100", sqlite.NAMESPACE, sqlite.WORKER, uid(15), str(Path(temp) / "watch"))
+            result = self.helper(command, raw(gone), *args)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            for events in ([gone, replacement, replacement_gone], [replacement_gone], [lost]):
+                with self.subTest(events=events):
+                    result = self.helper(command, "\n".join(raw(item) for item in events), *args)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("watch lost identity or continuity", result.stderr)
 
 
 @unittest.skipUnless(os.environ.get("RETAINED_SQLITE"), "requires the pinned retained observer and evidence")

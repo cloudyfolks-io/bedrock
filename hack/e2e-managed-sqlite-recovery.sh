@@ -332,7 +332,7 @@ snapshot_inventory() {
 }
 
 freeze() {
-  local signer_refs lease source_handle worker_handle pair snapshot grouped_freeze='{}'
+  local signer_refs lease source_handle worker_handle pair snapshot vmi_url vmi_version grouped_freeze='{}'
   [[ ! -e $freeze_receipt && ! -e $inventory && ! -e $old_config ]]
   check_service "$source_pod"
   control_plane >/dev/null
@@ -374,16 +374,30 @@ freeze() {
   retry_until 90 source_fenced
   check_worker | jq -c '[{op:"test",path:"/metadata/uid",value:.metadata.uid},{op:"test",path:"/metadata/resourceVersion",value:.metadata.resourceVersion},
     {op:"test",path:"/spec/runStrategy",value:"Always"},{op:"replace",path:"/spec/runStrategy",value:"Halted"}]' >"$temp_dir/halt"
+  if [[ -n $grouped ]]; then
+    vmi_url="/apis/kubevirt.io/v1/namespaces/$namespace/virtualmachineinstances?fieldSelector=metadata.name%3D$worker"
+    vmi_version=$(sqlite_vmi_halt_version "$vmi_url" "$namespace" "$worker" "$worker_vm_uid" "$old_vmi_uid")
+  fi
   kubectl -n "$namespace" patch virtualmachine.kubevirt.io "$worker" --type=json --patch-file "$temp_dir/halt" >&2
-  wait_gone 360 -n "$namespace" virtualmachineinstance.kubevirt.io "$worker"
+  if [[ -n $grouped ]]; then
+    sqlite_wait_enrolled_vmi_gone "$vmi_url" "$vmi_version" "$namespace" "$worker" "$old_vmi_uid" "$temp_dir/vmi-watch"
+  else
+    wait_gone 360 -n "$namespace" virtualmachineinstance.kubevirt.io "$worker"
+  fi
   retry_until 240 no_consumers "$worker_claim" "$worker_volume"
   kubectl -n "$namespace" get statefulset "$source_set" -o json | jq -ce --arg uid "$source_uid" '
     select(.metadata.deletionTimestamp==null and any(.metadata.ownerReferences[]; .kind=="Cluster" and .uid==$uid and .controller==true)) |
     [{op:"test",path:"/metadata/uid",value:.metadata.uid},{op:"test",path:"/metadata/resourceVersion",value:.metadata.resourceVersion},
      {op:"replace",path:"/spec/replicas",value:0}]' >"$temp_dir/stop"
+  if [[ -n $grouped ]]; then
+    sqlite_vmi_absent "$vmi_url"
+  fi
   kubectl -n "$namespace" patch statefulset "$source_set" --type=json --patch-file "$temp_dir/stop" >&2
   retry_until 360 source_stopped
   source_fenced
+  if [[ -n $grouped ]]; then
+    sqlite_vmi_absent "$vmi_url"
+  fi
   snapshot_inventory
   "$migrate" verify-frozen-legacy-storage "$inventory" "$source_uid" | jq -e --arg digest "$(file_hash "$inventory")" '
     .version==1 and .frozen_sqlite_control_planes==1 and .inventory_sha256==$digest' >/dev/null
