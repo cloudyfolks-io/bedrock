@@ -40,31 +40,125 @@ func pullLayout(ctx context.Context, transport http.RoundTripper, ref, dest stri
 	if err != nil {
 		return "", fmt.Errorf("pull %s: %w", ref, err)
 	}
-	dir, err := os.MkdirTemp(filepath.Dir(dest), ".layout-")
-	if err != nil {
-		return "", err
-	}
-	defer os.RemoveAll(dir)
-	path, err := layout.Write(dir, empty.Index)
-	if err != nil {
+	if err := packLayout(ref, dest, func(path layout.Path) (v1.Descriptor, error) {
+		return writePlatform(path, desc, platform)
+	}); err != nil {
 		return "", fmt.Errorf("write layout %s: %w", ref, err)
-	}
-	if err := appendNamed(path, desc, ref, platform); err != nil {
-		return "", fmt.Errorf("write layout %s: %w", ref, err)
-	}
-	if err := tarDirectory(dir, dest); err != nil {
-		os.Remove(dest)
-		return "", err
 	}
 	return desc.Digest.String(), nil
 }
 
-func appendNamed(path layout.Path, desc *remote.Descriptor, ref string, platform v1.Platform) error {
+// PackLocalIndex preserves the pinned index and packs only the chosen platform.
+func PackLocalIndex(source, ref, dest, arch string) (string, error) {
+	parsed, err := name.NewDigest(ref, name.StrictValidation)
+	if err != nil {
+		return "", fmt.Errorf("the local Bedrock image requires a digest-pinned reference: %w", err)
+	}
+	expected, err := v1.NewHash(parsed.DigestStr())
+	if err != nil {
+		return "", err
+	}
+	root, err := layout.ImageIndexFromPath(source)
+	if err != nil {
+		return "", err
+	}
+	index, err := root.ImageIndex(expected)
+	if err != nil {
+		return "", err
+	}
+	top, err := describe(index)
+	if err != nil {
+		return "", err
+	}
+	if top.Digest != expected {
+		return "", fmt.Errorf("local index hashes to %s, expected %s", top.Digest, expected)
+	}
+	platform := v1.Platform{OS: "linux", Architecture: arch}
+	manifest, err := index.IndexManifest()
+	if err != nil {
+		return "", err
+	}
+	child, err := platformManifest(manifest.Manifests, platform)
+	if err != nil {
+		return "", err
+	}
+	matches := 0
+	for _, candidate := range manifest.Manifests {
+		if candidate.MediaType.IsImage() && candidate.Platform != nil && platformMatches(*candidate.Platform, platform) {
+			matches++
+		}
+	}
+	if matches != 1 {
+		return "", fmt.Errorf("local index has multiple %s manifests", platform)
+	}
+	image, err := index.Image(child.Digest)
+	if err != nil {
+		return "", err
+	}
+	actual, err := describe(image)
+	if err != nil {
+		return "", err
+	}
+	if actual.Digest != child.Digest || actual.Size != child.Size {
+		return "", fmt.Errorf("local %s manifest differs from its index descriptor", platform)
+	}
+	if err := requireImagePlatform(image, platform); err != nil {
+		return "", err
+	}
+	if err := packLayout(ref, dest, func(path layout.Path) (v1.Descriptor, error) {
+		if err := writeIndexPlatform(path, index, platform); err != nil {
+			return v1.Descriptor{}, err
+		}
+		return top, checkLocalBlobs(string(path), image, top, child)
+	}); err != nil {
+		return "", fmt.Errorf("pack local %s image: %w", platform, err)
+	}
+	return expected.String(), nil
+}
+
+func checkLocalBlobs(source string, image v1.Image, descriptors ...v1.Descriptor) error {
+	manifest, err := image.Manifest()
+	if err != nil {
+		return err
+	}
+	for _, blob := range append(append(descriptors, manifest.Config), manifest.Layers...) {
+		if blob.Digest.Algorithm != "sha256" || !validImageDigest(blob.Digest.Hex) {
+			return fmt.Errorf("invalid local OCI blob digest %s", blob.Digest)
+		}
+		file := filepath.Join(source, "blobs", "sha256", blob.Digest.Hex)
+		info, err := os.Lstat(file)
+		if err != nil {
+			return err
+		}
+		if !info.Mode().IsRegular() || info.Size() != blob.Size {
+			return fmt.Errorf("invalid local OCI blob type or size: %s", blob.Digest)
+		}
+		digest, err := FileSHA256(file)
+		if err != nil {
+			return err
+		}
+		if digest != blob.Digest.String() {
+			return fmt.Errorf("local OCI blob checksum mismatch: %s", blob.Digest)
+		}
+	}
+	return nil
+}
+
+func packLayout(ref, dest string, write func(layout.Path) (v1.Descriptor, error)) error {
 	names, err := ContainerdNames(ref)
 	if err != nil {
 		return err
 	}
-	top, err := writePlatform(path, desc, platform)
+	dir, err := os.MkdirTemp(filepath.Dir(dest), ".layout-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(dir)
+	path, err := layout.Write(dir, empty.Index)
+	if err != nil {
+		return err
+	}
+	top, err := write(path)
 	if err != nil {
 		return err
 	}
@@ -72,6 +166,10 @@ func appendNamed(path layout.Path, desc *remote.Descriptor, ref string, platform
 		if err := path.AppendDescriptor(withRefName(top, named)); err != nil {
 			return err
 		}
+	}
+	if err := tarDirectory(dir, dest); err != nil {
+		os.Remove(dest)
+		return err
 	}
 	return nil
 }

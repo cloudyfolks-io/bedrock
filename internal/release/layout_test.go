@@ -17,6 +17,7 @@ import (
 	"github.com/google/go-containerregistry/pkg/registry"
 	v1 "github.com/google/go-containerregistry/pkg/v1"
 	"github.com/google/go-containerregistry/pkg/v1/empty"
+	"github.com/google/go-containerregistry/pkg/v1/layout"
 	"github.com/google/go-containerregistry/pkg/v1/mutate"
 	"github.com/google/go-containerregistry/pkg/v1/random"
 	"github.com/google/go-containerregistry/pkg/v1/remote"
@@ -198,6 +199,78 @@ func TestPullLayoutWritesTheIndexAndOnlyTheTargetPlatform(t *testing.T) {
 	wantFiles := slices.Sorted(slices.Values(append([]string{"oci-layout", "index.json", "blobs/sha256/" + want.Hex}, imageBlobs(t, arm)...)))
 	if gotFiles := slices.Sorted(maps.Keys(files)); !slices.Equal(gotFiles, wantFiles) {
 		t.Fatalf("layout files %v, want %v", gotFiles, wantFiles)
+	}
+}
+
+func TestPackLocalIndexPreservesReleaseReferenceAndRejectsCorruption(t *testing.T) {
+	amd := imageFor(t, linuxAMD64)
+	arm := imageFor(t, linuxARM64)
+	index := indexOf(platformEntry(amd, linuxAMD64), platformEntry(arm, linuxARM64))
+	digest, err := index.Digest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	source := t.TempDir()
+	if _, err := layout.Write(source, indexOf(mutate.IndexAddendum{Add: index})); err != nil {
+		t.Fatal(err)
+	}
+	const tagged = "ghcr.io/cloudyfolks-io/bedrock:v1.0.0"
+	ref := tagged + "@" + digest.String()
+	dir := t.TempDir()
+	dest := filepath.Join(dir, "bedrock.tar")
+	got, err := PackLocalIndex(source, ref, dest, "amd64")
+	if err != nil || got != digest.String() {
+		t.Fatalf("digest = %s, error = %v, want %s", got, err, digest)
+	}
+	top := indexManifestFromTar(t, dest).Manifests
+	if len(top) != 2 || top[0].Digest != digest || top[1].Digest != digest ||
+		top[0].Annotations[annotationImageName] != tagged ||
+		top[1].Annotations[annotationImageName] != "ghcr.io/cloudyfolks-io/bedrock@"+digest.String() {
+		t.Fatalf("unexpected release aliases: %+v", top)
+	}
+	files := layoutFiles(t, dest)
+	requireBlobsMatchNames(t, files)
+	indexBlob := "blobs/sha256/" + digest.Hex
+	for _, blob := range append(imageBlobs(t, amd), indexBlob) {
+		if _, exists := files[blob]; !exists {
+			t.Fatalf("missing amd64 or index blob %s", blob)
+		}
+	}
+	for _, blob := range imageBlobs(t, arm) {
+		if _, exists := files[blob]; exists {
+			t.Fatalf("unexpected arm64 blob %s", blob)
+		}
+	}
+	for _, test := range []struct{ name, path string }{
+		{"index", indexBlob},
+		{"manifest", imageBlobs(t, amd)[0]},
+		{"config", imageBlobs(t, amd)[1]},
+		{"layer", imageBlobs(t, amd)[2]},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			path := filepath.Join(source, test.path)
+			original, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() {
+				if err := os.WriteFile(path, original, 0o644); err != nil {
+					t.Error(err)
+				}
+			})
+			broken := slices.Clone(original)
+			broken[0] ^= 1
+			if err := os.WriteFile(path, broken, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			rejected := filepath.Join(dir, "rejected.tar")
+			if _, err := PackLocalIndex(source, ref, rejected, "amd64"); err == nil {
+				t.Fatal("corrupted OCI blob was accepted")
+			}
+			if _, err := os.Stat(rejected); !os.IsNotExist(err) {
+				t.Fatalf("rejected layout exists: %v", err)
+			}
+		})
 	}
 }
 
