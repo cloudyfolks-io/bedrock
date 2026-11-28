@@ -11,8 +11,10 @@ from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
+from types import MappingProxyType
 from uuid import uuid4
 
+from release_smoke_inputs import check_smoke_inputs
 from release_smoke_receipt import SHA256, STAGES, _check_binding, _matches, _require_fields, _unique, parse_receipt
 from release_stage_assets import private_scratch
 
@@ -38,6 +40,13 @@ SLOT_MARKER = ".bedrock-grouped-smoke-active.json"
 
 @dataclass(frozen=True)
 class LockPin:
+    path: Path
+    device: int
+    inode: int
+
+
+@dataclass(frozen=True)
+class SlotDirectoryPin:
     path: Path
     device: int
     inode: int
@@ -234,7 +243,7 @@ def run_stage(run, adapter, teardown, stage_hashes, teardown_hashes):
             signal.signal(item, handler)
 
 
-def run_grouped_smoke(*, batch, binding, not_after, locks, authorize, check_idle, stages, teardown):
+def run_grouped_smoke(*, batch, binding, not_after, locks, slot_directory, authorize, check_idle, stages, teardown):
     """Run trusted adapters in order; this module never accepts a caller-supplied command.
 
     The launcher must verify and retain the immutable inputs, authorize this
@@ -262,7 +271,8 @@ def run_grouped_smoke(*, batch, binding, not_after, locks, authorize, check_idle
     if len(forward_locks) != 1:
         raise ValueError("the approved forward lock must identify the shared quarantine")
     quarantine = forward_locks[0].path.parent
-    if private_scratch(quarantine) != quarantine or batch == quarantine or quarantine.is_relative_to(batch):
+    if (slot_directory.path != quarantine or private_scratch(quarantine) != quarantine
+            or batch == quarantine or quarantine.is_relative_to(batch)):
         raise ValueError("the forward lock directory must be canonical and separate from the batch")
     if any(batch.iterdir()):
         raise ValueError("grouped smoke batch directory must be fresh")
@@ -278,12 +288,14 @@ def run_grouped_smoke(*, batch, binding, not_after, locks, authorize, check_idle
     runs = []
     started = False
     receipt_path = batch / "smoke-receipt.json"
-    receipt_written = False
+    receipt_digest = None
     slot = os.open(quarantine, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
         with hold_slot(locks) as held:
             fresh()
-            if not os.path.samestat(os.fstat(slot), quarantine.lstat()):
+            slot_info = os.fstat(slot)
+            if ((slot_info.st_dev, slot_info.st_ino) != (slot_directory.device, slot_directory.inode)
+                    or not os.path.samestat(slot_info, quarantine.lstat())):
                 raise ValueError("shared slot quarantine directory changed")
             try:
                 os.stat(SLOT_MARKER, dir_fd=slot, follow_symlinks=False)
@@ -337,8 +349,7 @@ def run_grouped_smoke(*, batch, binding, not_after, locks, authorize, check_idle
         parse_receipt(json.dumps(receipt).encode())
         # The signer must require successful launcher completion, as well as
         # the receipt. A file may be visible before directory fsync completes.
-        write_record(receipt_path, receipt, before_link=fresh)
-        receipt_written = True
+        receipt_digest = write_record(receipt_path, receipt, before_link=fresh)
         # Keep quarantine in place until the passing receipt is durable.
         with hold_slot(locks):
             if (not os.path.samestat(os.fstat(slot), quarantine.lstat())
@@ -348,15 +359,47 @@ def run_grouped_smoke(*, batch, binding, not_after, locks, authorize, check_idle
             os.fsync(slot)
         return receipt_path
     except BaseException:
-        if receipt_written:
-            receipt_path.unlink()
-        if started:
+        if receipt_digest is not None:
+            # Completion is durable and the guest is absent. Keep the evidence
+            # if only clearing quarantine failed; the signer still must stop.
+            write_record(batch / "reconciliation.json", {
+                "nonce": nonce, "receipt_sha256": receipt_digest, "status": "slot-release-unconfirmed",
+            })
+        elif started:
             write_record(batch / "result.json", {
                 "nonce": nonce, "status": "failed", "stages": stage_hashes, "teardown": teardown_hashes,
             })
         raise
     finally:
         os.close(slot)
+
+
+def run_prepared_grouped_smoke(*, prepared, handoff_root, batch, not_after, locks, slot_directory,
+                               authorize, check_idle, stages, teardown):
+    """Bind every approved stage to the same verified read-only artifact handoff.
+
+    `prepared` comes from prepare_smoke_inputs. The trusted launcher provides
+    the private read-only mount, keeps it live through teardown, and hides
+    writable aliases from its stage commands. Each stage receives the same
+    checked paths and release binding. Slot approval can shorten the run.
+    """
+    _require_fields(stages, STAGES[:-1], "approved smoke adapters")
+    stages = dict(stages)
+    if not_after.utcoffset() is None:
+        raise ValueError("a timezone-aware slot approval deadline is required")
+    checked = check_smoke_inputs(prepared, handoff_root=handoff_root)
+    for key in ("binding", "linux_binaries"):
+        checked[key] = MappingProxyType(checked[key])
+    inputs = MappingProxyType(checked)
+
+    def stage(run):
+        stages[run.stage](run, inputs)
+
+    return run_grouped_smoke(
+        batch=batch, binding=dict(inputs["binding"]), not_after=min(not_after, inputs["expires_at"]),
+        locks=locks, slot_directory=slot_directory, authorize=authorize, check_idle=check_idle,
+        stages=dict.fromkeys(STAGES[:-1], stage), teardown=teardown,
+    )
 
 
 if __name__ == "__main__":

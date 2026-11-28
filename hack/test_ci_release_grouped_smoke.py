@@ -34,6 +34,8 @@ class GroupedSmokeTest(unittest.TestCase):
     def set_slot(self, name):
         self.slot = self.root / name
         self.slot.mkdir(mode=0o700)
+        info = self.slot.stat()
+        self.slot_pin = grouped.SlotDirectoryPin(self.slot, info.st_dev, info.st_ino)
         self.locks = []
         for name in (".bedrock-exact-upgrade.lock", "storage.lock", "pack.lock", "build.lock"):
             path = self.slot / name
@@ -77,7 +79,7 @@ class GroupedSmokeTest(unittest.TestCase):
         self.proof(run, "teardown", grouped.CHECKS["teardown"])
 
     def launch(self, **override):
-        args = dict(batch=self.batch, binding=BINDING, locks=self.locks,
+        args = dict(batch=self.batch, binding=BINDING, locks=self.locks, slot_directory=self.slot_pin,
                     not_after=datetime.now(timezone.utc) + timedelta(minutes=1),
                     authorize=lambda _batch, _binding: True, check_idle=lambda: True,
                     stages=self.stages, teardown=self.teardown)
@@ -102,6 +104,34 @@ class GroupedSmokeTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "must be fresh"):
             self.launch()
 
+    def test_prepared_inputs_drive_every_stage_and_supply_receipt_binding(self):
+        handoff = self.root / "read-only-handoff"
+        handoff.mkdir(mode=0o700)
+        expiry = datetime.now(timezone.utc) + timedelta(minutes=1)
+        prepared = object()
+        observed = []
+
+        def stage(run, inputs):
+            observed.append(inputs)
+            self.stage(run)
+
+        kwargs = dict(prepared=prepared, handoff_root=handoff, batch=self.batch, not_after=expiry,
+                      locks=self.locks, slot_directory=self.slot_pin, authorize=lambda *_: True, check_idle=lambda: True,
+                      stages=dict.fromkeys(STAGES[:-1], stage), teardown=self.teardown)
+        with patch.object(grouped, "check_smoke_inputs", side_effect=ValueError("artifact changed")):
+            with self.assertRaisesRegex(ValueError, "artifact changed"):
+                grouped.run_prepared_grouped_smoke(**kwargs)
+        self.assertFalse(self.marker().exists())
+        checked = {"binding": BINDING, "expires_at": expiry, "bundle": handoff / "exact-bundle",
+                   "oci_layout": handoff / "verified-oci", "linux_binaries": {"amd64": handoff / "bedrock"}}
+        with patch.object(grouped, "check_smoke_inputs", return_value=checked) as check:
+            receipt = parse_receipt(grouped.run_prepared_grouped_smoke(**kwargs).read_bytes())
+        check.assert_called_once_with(prepared, handoff_root=handoff)
+        self.assertEqual(len(observed), 3)
+        self.assertTrue(all(inputs is observed[0] for inputs in observed))
+        self.assertEqual(observed[0]["bundle"], handoff / "exact-bundle")
+        self.assertEqual(receipt["binding"], BINDING)
+
     def test_busy_slot_unauthorized_and_expired_inputs_leave_no_run(self):
         with self.locks[-1].path.open("rb") as held:
             fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -122,6 +152,16 @@ class GroupedSmokeTest(unittest.TestCase):
         pin.path.rename(self.root / "previous.lock")
         pin.path.touch(mode=0o600)
         with self.assertRaisesRegex(ValueError, "approved inode"):
+            self.launch()
+        self.assertFalse(any(self.batch.iterdir()))
+
+    def test_same_lock_inodes_moved_into_a_replacement_slot_directory_are_rejected(self):
+        original = self.root / "original-slot"
+        self.slot.rename(original)
+        self.slot.mkdir(mode=0o700)
+        for pin in self.locks:
+            (original / pin.path.name).rename(pin.path)
+        with self.assertRaisesRegex(ValueError, "quarantine directory changed"):
             self.launch()
         self.assertFalse(any(self.batch.iterdir()))
 
@@ -258,6 +298,22 @@ class GroupedSmokeTest(unittest.TestCase):
             with self.assertRaisesRegex(OSError, "simulated receipt"):
                 self.launch()
         self.assertFalse((self.batch / "smoke-receipt.json").exists())
+
+    def test_failed_quarantine_clear_preserves_durable_completion_without_signing(self):
+        fsync = os.fsync
+        receipt = self.batch / "smoke-receipt.json"
+        def fail_after_clear(fd):
+            if os.fstat(fd).st_ino == self.slot_pin.inode and not self.marker().exists() and receipt.exists():
+                raise OSError("simulated slot fsync failure")
+            return fsync(fd)
+
+        with patch.object(grouped.os, "fsync", side_effect=fail_after_clear):
+            with self.assertRaisesRegex(OSError, "simulated slot"):
+                self.launch()
+        self.assertEqual(parse_receipt(receipt.read_bytes())["binding"], BINDING)
+        self.assertFalse((self.batch / "result.json").exists())
+        pending = json.loads((self.batch / "reconciliation.json").read_bytes())
+        self.assertEqual(pending["status"], "slot-release-unconfirmed")
 
     def test_another_started_run_cannot_be_overwritten(self):
         def competing_start():
