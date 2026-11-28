@@ -1,13 +1,16 @@
 package release
 
 import (
+	"context"
 	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httptrace"
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 
 	v1 "github.com/google/go-containerregistry/pkg/v1"
 )
@@ -41,6 +44,9 @@ func TestVerifyBedrockGHCRBlobCDNUsesOneCleanGET(t *testing.T) {
 	if transport.Proxy != nil || transport.TLSClientConfig != nil || !transport.DisableCompression {
 		t.Fatal("CDN transport does not use direct TLS without client credentials or decompression")
 	}
+	if !transport.Protocols.HTTP1() || transport.Protocols.HTTP2() || transport.Protocols.UnencryptedHTTP2() {
+		t.Fatal("CDN transport must use only HTTP/1.1")
+	}
 	req, redirect, expected := ghcrBlobReadBackFixture(t)
 	req.Header.Set("Authorization", "Bearer synthetic-registry-value")
 	req.Header.Set("Cookie", "registry=synthetic")
@@ -61,6 +67,37 @@ func TestVerifyBedrockGHCRBlobCDNUsesOneCleanGET(t *testing.T) {
 	})
 	if err := verifyBedrockGHCRBlobCDN(t.Context(), req, redirect, expected, wire); err != nil || calls != 1 {
 		t.Fatalf("expected one exact CDN read-back: calls %d, error %v", calls, err)
+	}
+}
+
+func TestVerifyBedrockGHCRBlobCDNIsolatesTracingButKeepsCancellation(t *testing.T) {
+	req, redirect, expected := ghcrBlobReadBackFixture(t)
+	deadline := time.Now().Add(5 * time.Second)
+	parent, cancel := context.WithDeadline(t.Context(), deadline)
+	defer cancel()
+	parent = httptrace.WithClientTrace(parent, &httptrace.ClientTrace{WroteHeaders: func() {
+		t.Error("caller trace ran for the CDN request")
+	}})
+	calls := 0
+	wire := cdnFixtureWire(func(got *http.Request) (*http.Response, error) {
+		calls++
+		if httptrace.ContextClientTrace(got.Context()) != nil {
+			t.Fatal("caller trace reached the CDN request")
+		}
+		if gotDeadline, ok := got.Context().Deadline(); !ok || !gotDeadline.Equal(deadline) {
+			t.Fatal("CDN request lost the caller deadline")
+		}
+		cancel()
+		select {
+		case <-got.Context().Done():
+			return nil, got.Context().Err()
+		case <-time.After(time.Second):
+			t.Fatal("CDN request did not receive caller cancellation")
+			return nil, nil
+		}
+	})
+	if err := verifyBedrockGHCRBlobCDN(parent, req, redirect, expected, wire); err == nil || calls != 1 {
+		t.Fatalf("expected one canceled CDN read-back: calls %d, error %v", calls, err)
 	}
 }
 

@@ -49,7 +49,11 @@ func VerifyBedrockGHCRBlobCDN(
 func newBedrockBlobCDNTransport() *http.Transport {
 	// A fresh transport has no proxy function or client certificate. Do not
 	// inherit the default transport, which reads proxy environment variables.
+	// HTTP/2 debug logging can disclose the signed request path.
+	protocols := new(http.Protocols)
+	protocols.SetHTTP1(true)
 	return &http.Transport{
+		Protocols:              protocols,
 		DisableCompression:     true,
 		TLSHandshakeTimeout:    10 * time.Second,
 		MaxResponseHeaderBytes: 16 * 1024,
@@ -74,11 +78,21 @@ func verifyBedrockGHCRBlobCDN(
 	if err != nil {
 		return err
 	}
-	ctx, cancel := context.WithTimeout(ctx, time.Minute)
+	deadline := time.Now().Add(time.Minute)
+	if parentDeadline, ok := ctx.Deadline(); ok && parentDeadline.Before(deadline) {
+		deadline = parentDeadline
+	}
+	// Carry cancellation and time limits without inheriting HTTP trace hooks.
+	readContext, cancel := context.WithDeadline(context.Background(), deadline)
 	defer cancel()
+	stop := context.AfterFunc(ctx, cancel)
+	defer stop()
+	if ctx.Err() != nil {
+		return errors.New("CDN read-back was canceled")
+	}
 	// Construct a fresh request so registry headers, cookies and body cannot
 	// cross the origin boundary. Do not use an HTTP client that follows redirects.
-	req := (&http.Request{Method: http.MethodGet, URL: location, Header: make(http.Header)}).WithContext(ctx)
+	req := (&http.Request{Method: http.MethodGet, URL: location, Header: make(http.Header)}).WithContext(readContext)
 	req.Header.Set("Accept", "application/octet-stream")
 	req.Header.Set("Accept-Encoding", "identity")
 	resp, err := wire.RoundTrip(req)
