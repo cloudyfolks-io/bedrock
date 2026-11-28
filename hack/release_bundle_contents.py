@@ -82,6 +82,19 @@ def small_member(archive, member):
         return payload.read()
 
 
+def layer_diff_ids(config, descriptors, label):
+    if not isinstance(descriptors, list):
+        raise ValueError(f"missing OCI image layers for {label}")
+    rootfs = config.get("rootfs")
+    diff_ids = rootfs.get("diff_ids") if isinstance(rootfs, dict) else None
+    if (
+        not isinstance(diff_ids, list) or rootfs.get("type") != "layers" or len(diff_ids) != len(descriptors)
+        or any(not isinstance(item, str) or not re.fullmatch(INDEX, item) for item in diff_ids)
+    ):
+        raise ValueError(f"invalid OCI image root filesystem metadata for {label}")
+    return diff_ids
+
+
 def read_oci_layout(stream, label, *, allow_docker_manifest=False):
     metadata = {}
     sizes = {}
@@ -151,15 +164,7 @@ def image_contents(manifest, sizes, json_blobs, label):
         raise ValueError(f"missing OCI image config for {label}")
     config = json_mapping(json_blobs[config_digest])
     descriptors = manifest.get("layers")
-    if not isinstance(descriptors, list):
-        raise ValueError(f"missing OCI image layers for {label}")
-    rootfs = config.get("rootfs")
-    diff_ids = rootfs.get("diff_ids") if isinstance(rootfs, dict) else None
-    if (
-        not isinstance(diff_ids, list) or rootfs.get("type") != "layers" or len(diff_ids) != len(descriptors)
-        or any(not isinstance(item, str) or not re.fullmatch(INDEX, item) for item in diff_ids)
-    ):
-        raise ValueError(f"invalid OCI image root filesystem metadata for {label}")
+    layer_diff_ids(config, descriptors, label)
     layers = {checked_descriptor(layer, sizes, OCI_LAYER, label) for layer in descriptors}
     return config, {config_digest, *layers}
 
