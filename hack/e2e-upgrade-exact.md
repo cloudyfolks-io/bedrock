@@ -79,8 +79,9 @@ local base image and no Lima-provisioned containerd. Configure only the
 `inputs` mount at the same absolute path, `writable: false`. Use the approved
 read-only mount and offline guest network isolation. The guest requires nested
 KVM, a clock within 60 seconds of the host at invocation, Open vSwitch and
-Geneve modules, and the prepared utilities. It does not provision missing
-packages. Do not use package or registry network fallback.
+Geneve modules, and the prepared utilities including a compatible `crictl`.
+It uses only k0s's Unix CRI socket. It does not provision missing packages.
+Do not use package or registry network fallback.
 
 With a clean host environment and the coordinator still holding its locks:
 
@@ -107,17 +108,24 @@ same cluster UID at source initialization and after the target's encrypted
 etcd restore. For Bedrock and Fabric it records the deployed reference, the
 actual containerd index, its Linux amd64 manifest and config, and the owned
 ready Pod UID, node, image ID and container ID. Each target observation also
-requires the exact container ID and Pod UID in containerd, an image matching
-the admitted OCI graph, and a `RUNNING` task with a nonzero PID. Source
+requires the matching CRI container ID, name, Pod UID, and running state
+from `crictl inspect --output json`, and a `RUNNING` containerd task with a
+nonzero PID. The Pod status and CRI status must agree with the platform
+config digest from the admitted OCI graph. Use `status.imageId` when supplied;
+legacy `status.imageRef` qualifies only if it reports that bare config
+digest. A missing proof, tag, or repository/index digest alone fails.
+The task records `image_config_digest` and `cri_digest_field`. Source
 observations carry `task: null`.
 
 The runtime record's `journal` is scoped to the monotonic replay window and
-one kernel boot ID. It names the source invocation after published init and the restored
-invocation sampled at the signed harness's restore timestamp check. Both must
-have nonempty service entries at or after their respective activation, and the
-restored invocation must stay active through runtime observation. An empty
-journal, `-- No entries --`, a stale invocation, or an image pull failure
-fails the forward check.
+one kernel boot ID. It requires entries from three distinct, ordered k0s
+controller invocations: published init, upgraded before restore, and restored.
+The adapter samples the upgraded controller immediately before the signed
+harness runs `bash -x "$restore_script"`. Only entries up to that boundary
+count for the upgraded invocation. It samples the restored controller at
+the signed harness's restore timestamp check and verifies it stays active
+through runtime observation. An empty journal, `-- No entries --`, a stale
+invocation, a missing epoch, or an image pull failure fails the forward check.
 
 Match all four runtime observations to `forward-inputs.json`; save and hash
 the JSON separately from `upgrade.log`. Require the signed harness's authn,
