@@ -79,6 +79,9 @@ class KonnectivityTest(unittest.TestCase):
         standalone = copy.deepcopy(pod)
         standalone["metadata"] = {}
         self.assertEqual(state(standalone), "wrong-owner")
+        old_agent = copy.deepcopy(pod)
+        old_agent["metadata"]["ownerReferences"][0]["uid"] = "ebfca862-b536-4a84-981d-370f040bcee0"
+        self.assertEqual(state(old_agent), "wrong-owner")
         other_node = copy.deepcopy(pod)
         other_node["spec"]["nodeName"] = "other-worker"
         self.assertEqual(state(other_node), "absent")
