@@ -45,11 +45,18 @@ elif op == "start":
     if MODE == "start-failure":
         sys.exit(7)
 elif op == "list":
-    print(json.dumps([] if (home / ".runner" / "deleted").exists()
-                     else sorted(path.name for path in home.glob("br-*"))))
+    names = [] if (home / ".runner" / "deleted").exists() else sorted(path.name for path in home.glob("br-*"))
+    if not names and MODE in ("inventory-stderr-overflow", "inventory-stdout-overflow"):
+        sys.stderr.write("x" * 200000)
+    print(json.dumps(names))
+    if not names and MODE == "inventory-stdout-overflow":
+        sys.stdout.write(" " * 200000)
 elif op == "disk-list":
-    print(json.dumps(sorted(path.name for path in disks.iterdir())
-                     if disks.exists() and not (home / ".runner" / "disk-deleted").exists() else []))
+    names = (sorted(path.name for path in disks.iterdir())
+             if disks.exists() and not (home / ".runner" / "disk-deleted").exists() else [])
+    if not names and MODE == "inventory-stderr-overflow":
+        sys.stderr.write("x" * 200000)
+    print(json.dumps(names))
 elif op == "disk-create":
     disks.mkdir()
     (disks / args[0]).mkdir()
@@ -257,6 +264,30 @@ class GuestRunnerTest(unittest.TestCase):
         result = json.loads((self.evidence / "guest-delete-exit.json").read_bytes())
         self.assertGreater(result.pop("process_group"), 0)
         self.assertEqual(result, {"exit": 0, "interrupted": False, "output_truncated": True, "group_empty": True})
+
+    def test_cleanup_inventory_truncates_stderr_without_skipping_osd_deletion(self):
+        self.approve_backend("inventory-stderr-overflow")
+        runner = self.runner(osd=True)
+        runner.start()
+        self.assertTrue(runner.cleanup()["lima_home_absent"])
+        self.assertTrue((self.evidence / "disk-delete-exit.json").is_file())
+        for label in ("guests-deleted", "disks-deleted"):
+            self.assertEqual(json.loads((self.evidence / f"{label}.log").read_bytes()), [])
+            self.assertEqual((self.evidence / f"{label}.stderr").stat().st_size, guest.RECORD_LIMIT)
+            result = json.loads((self.evidence / f"{label}-exit.json").read_bytes())
+            self.assertTrue(result["output_truncated"])
+
+    def test_cleanup_inventory_rejects_oversized_stdout_even_with_valid_json_prefix(self):
+        self.approve_backend("inventory-stdout-overflow")
+        runner = self.runner(osd=True)
+        runner.start()
+        with self.assertRaisesRegex(ValueError, "cleanup unconfirmed"):
+            runner.cleanup()
+        self.assertEqual(json.loads((self.evidence / "guests-deleted.log").read_bytes()), [])
+        self.assertFalse((runner.home / self.identity.name).exists())
+        self.assertTrue((runner.home / "_disks" / runner.disk).exists())
+        self.assertFalse((self.evidence / "disk-delete-exit.json").exists())
+        self.assertFalse((self.evidence / "guest-cleanup.json").exists())
 
     def test_delete_and_inventory_run_even_when_evidence_storage_is_full(self):
         runner = self.runner(osd=True)

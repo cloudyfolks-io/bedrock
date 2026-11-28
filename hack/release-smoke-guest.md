@@ -7,14 +7,16 @@ stage evidence. A runner owns a single guest and at most one blank OSD.
 
 ## Launcher interface
 
-1. Call `new_guest_identity()` before admission. It returns a candidate
-   `GuestIdentity(name, lima_home)` without creating the home. Bind both
-   fields into admission; the existing coordinator can use them as
-   `ForwardGuest(name, lima_home)`. Under the approved locks, construct:
+1. Before admission, call `new_guest_identity()` for each of `forward`,
+   `fresh_install_sqlite` and `databases`. It returns `GuestIdentity(name,
+   lima_home)` without creating the home. Convert each identity to the
+   coordinator's `StageGuest(name, lima_home)` and pass the stage-name
+   mapping as `guests`. Bind that mapping into admission. Under the approved
+   locks, use the authorized `run.guest`:
 
    ```python
    runner = GuestRunner(
-       identity=identity,
+       identity=run.guest,
        evidence=run.directory,
        inputs=verified_guest_inputs,
        input_files=approved_relative_file_names,
@@ -156,8 +158,9 @@ blocks cleanup evidence and retains the private home.
 
 The runner captures pipes in memory before writing evidence. The limit is
 16 MiB for regular commands and 64 KiB per stream for structured collection.
-Excess output fails those commands. Cleanup deletion discards diagnostics
-beyond 64 KiB and keeps deleting. Deletion and its follow-up inventory run
+During cleanup, deletion diagnostics and inventory stderr are truncated
+at 64 KiB. Inventory stdout must be complete within 64 KiB; excess stdout
+blocks the cleanup proof. Deletion and its follow-up inventory run
 even if evidence writes fail; proof still requires successful evidence writes.
 The runner records output and exit status, pre/post deletion process and disk
 inventories, and matching mounts from `/proc`. It verifies the

@@ -216,14 +216,18 @@ class CommandOutput:
         self.streams = {".log": bytearray()}
         self.limit = limit
         self.discard_excess = discard_excess
-        self.truncated = False
+        self.truncated = set()
         if stderr is not None:
             self.streams[".stderr"] = bytearray()
-        for stream, buffer in zip((stdout, stderr), self.streams.values()):
+        for stream, suffix in zip((stdout, stderr), self.streams):
             fd = stream.fileno()
             os.set_blocking(fd, False)
             self.poller.register(fd, select.POLLIN)
-            self.pending[fd] = buffer
+            self.pending[fd] = suffix
+
+    def unregister(self, fd):
+        self.poller.unregister(fd)
+        del self.pending[fd]
 
     def drain(self, timeout):
         # selectors catches InterruptedError, including the coordinator's cancellation.
@@ -233,17 +237,25 @@ class CommandOutput:
         for fd, _ in ready:
             chunk = os.read(fd, RECORD_LIMIT)
             if not chunk:
-                self.poller.unregister(fd)
-                del self.pending[fd]
+                self.unregister(fd)
                 continue
-            buffer = self.pending[fd]
+            suffix = self.pending[fd]
+            buffer = self.streams[suffix]
             room = self.limit - len(buffer)
             buffer.extend(chunk[:room])
             if len(chunk) > room:
-                self.truncated = True
-                if not self.discard_excess:
+                self.truncated.add(suffix)
+                if suffix != self.discard_excess:
                     raise ValueError("fixture command output exceeded its limit")
         return bool(ready)
+
+    def drain_remaining(self):
+        while self.pending:
+            for fd, suffix in tuple(self.pending.items()):
+                if suffix in self.truncated:
+                    self.unregister(fd)
+            if self.pending and not self.drain(0):
+                raise ValueError("fixture left command output open")
 
 
 class GuestRunner:
@@ -343,6 +355,7 @@ class GuestRunner:
         if self.home_info is None or self.program_info != _file_state(private_path(self.program)):
             raise ValueError("private fixture executable is missing or changed")
         deadline = time.monotonic() + seconds
+        discard_excess = None
         if cleanup_errors is None:
             self.check_evidence()
             self.check_stop_floor()
@@ -350,6 +363,8 @@ class GuestRunner:
             if expiry <= 0:
                 raise ValueError("guest approval expired")
             deadline = min(deadline, time.monotonic() + expiry)
+        else:
+            discard_excess = ".stderr" if collect else ".log"
         process = None
         completed = False
         next_disk_check = time.monotonic() + DISK_POLL_SECONDS
@@ -370,7 +385,7 @@ class GuestRunner:
                 )
                 output = CommandOutput(
                     process.stdout, process.stderr, RECORD_LIMIT if collect or cleanup_errors is not None else OUTPUT_LIMIT,
-                    discard_excess=cleanup_errors is not None and not collect,
+                    discard_excess=discard_excess,
                 )
             while not exited(process):
                 now = time.monotonic()
@@ -401,9 +416,7 @@ class GuestRunner:
                 raise
             group_empty = True
             if output is not None and completed:
-                while output.pending and not output.truncated:
-                    if not output.drain(0):
-                        raise ValueError("fixture left command output open")
+                output.drain_remaining()
         finally:
             process.stdout.close()
             if process.stderr is not None:
