@@ -361,7 +361,7 @@ class PromotionTest(unittest.TestCase):
         )
         return files
 
-    def gate(self):
+    def gate(self, *, allowed_signers=None):
         data = json.dumps(self.receipt).encode()
         digest = hashlib.sha256(data).hexdigest()
         signer = "B" * 40
@@ -378,9 +378,12 @@ class PromotionTest(unittest.TestCase):
             f"{self.endpoint}/zip", str(self.zip),
         )
         verify = promotion.verify_stage_provenance
+        output = self.root / "github-output"
+        output.unlink(missing_ok=True)
         with (
             patch.object(promotion, "admission", return_value=(
-                self.oid, self.evidence["main"], data, digest, signer, [signer], self.approved,
+                self.oid, self.evidence["main"], data, digest, signer,
+                [signer] if allowed_signers is None else allowed_signers, self.approved,
             )),
             patch.object(promotion, "approved_fabric", return_value=self.binding["fabric_ref"]),
             patch.object(promotion, "github", side_effect=lambda endpoint, *args: evidence[endpoint]),
@@ -390,7 +393,8 @@ class PromotionTest(unittest.TestCase):
             patch("release_offline_staging.subprocess", Mock(run=self.cosign, DEVNULL=subprocess.DEVNULL)),
             patch("release_bundle_contents.FABRIC_VERIFIER", self.verifier),
         ):
-            return promotion.verify_promotion({}, self.scratch)
+            promotion.write_promotion_outputs({"GITHUB_OUTPUT": output}, self.scratch)
+        return dict(line.split("=", 1) for line in output.read_text().splitlines())
 
     def test_one_pinned_zip_yields_exact_payload_and_is_removed(self):
         if not self.verifier.exists():
@@ -413,11 +417,12 @@ class PromotionTest(unittest.TestCase):
             patch.object(promotion, "download_artifact", wraps=promotion.download_artifact) as download,
             patch("release_bundle_contents.subprocess.run", side_effect=run_sealed),
         ):
-            oid, directory, digest, layout = self.gate()
+            outputs = self.gate()
+        directory, layout = Path(outputs["asset-dir"]), Path(outputs["oci-layout"])
         download.assert_called_once_with(f"{self.endpoint}/zip", self.scratch / "actions.zip", self.zip.stat().st_size)
         self.assertFalse((self.scratch / "actions.zip").exists())
-        self.assertEqual(oid, self.oid)
-        self.assertEqual(digest, self.binding["bedrock_index"])
+        self.assertEqual(outputs["tag-oid"], self.oid)
+        self.assertEqual(outputs["digest"], self.binding["bedrock_index"])
         self.assertEqual({path.name: path.read_bytes() for path in directory.iterdir()}, files)
         self.assertEqual(set(self.scratch.iterdir()), {directory, layout})
         self.assertEqual(layout.stat().st_mode & 0o777, 0o700)
@@ -433,7 +438,10 @@ class PromotionTest(unittest.TestCase):
         if not self.verifier.exists():
             self.skipTest("requires the offline Go Fabric verifier")
         self.create_artifact()
-        _, _, digest, layout = self.gate()
+        outputs = self.gate()
+        digest, layout = outputs["digest"], Path(outputs["oci-layout"])
+        self.assertEqual(digest, self.binding["bedrock_index"])
+        self.assertEqual(layout.parent, self.scratch)
         result = subprocess.run(
             ("go", "test", "-count=1", "-run", "^TestImportPromotionHandoff$", "./internal/release"),
             cwd=Path(__file__).resolve().parents[1],
@@ -441,6 +449,35 @@ class PromotionTest(unittest.TestCase):
             capture_output=True, text=True, timeout=120,
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_promotion_rejects_raw_oci_subject_before_handoff(self):
+        def add_subject(evidence):
+            name = next(name for name in evidence if name.endswith(".tar"))
+            with tarfile.open(fileobj=io.BytesIO(evidence[name])) as archive:
+                files = {entry.name: archive.extractfile(entry).read() if entry.isfile() else None for entry in archive}
+            wrapper = json.loads(files["index.json"])
+            wrapper["subject"] = wrapper["manifests"][0]
+            files["index.json"] = json.dumps(wrapper).encode()
+            evidence[name] = tar_bytes(files)
+
+        self.create_artifact(offline_edit=add_subject)
+        with self.assertRaisesRegex(ValueError, "OCI subjects are not supported for promotion import"):
+            self.gate()
+        self.assertEqual(list(self.scratch.iterdir()), [])
+        self.assertFalse((self.root / "github-output").exists())
+
+    def test_final_receipt_rejection_cleans_only_returned_payload_dirs(self):
+        if not self.verifier.exists():
+            self.skipTest("requires the offline Go Fabric verifier")
+        self.create_artifact()
+        existing = self.scratch / "unrelated"
+        existing.mkdir()
+        (existing / "sentinel").write_text("keep")
+        with self.assertRaisesRegex(ValueError, "receipt signer is not allowed"):
+            self.gate(allowed_signers=["A" * 40])
+        self.assertEqual(list(self.scratch.iterdir()), [existing])
+        self.assertEqual((existing / "sentinel").read_text(), "keep")
+        self.assertFalse((self.root / "github-output").exists())
 
     def test_retain_oci_only_after_packed_assets_verify(self):
         if not self.verifier.exists():

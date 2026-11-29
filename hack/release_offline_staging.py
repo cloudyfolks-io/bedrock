@@ -160,7 +160,7 @@ def extract_entry(archive, entry, target):
 
 
 @contextmanager
-def verified_raw_oci(path, build_metadata, expected_digest=None):
+def verified_raw_oci(path, build_metadata, expected_digest=None, *, for_import=False):
     if shutil.disk_usage(path.parent).free < DISK_RESERVE + path.stat().st_size:
         raise ValueError("insufficient disk space to verify the raw OCI layout")
     with tempfile.TemporaryDirectory(prefix="raw-layout.", dir=path.parent) as temp:
@@ -176,7 +176,7 @@ def verified_raw_oci(path, build_metadata, expected_digest=None):
                 raise ValueError("retained raw OCI differs from its signed digest")
         if dirs:
             raise ValueError("raw OCI archive is missing blob store directories")
-        yield layout, verify_layout(layout, build_metadata), digests
+        yield layout, verify_layout(layout, build_metadata, for_import=for_import), digests
 
 
 def extract_raw_layout(archive, layout, dirs, digests):
@@ -246,7 +246,9 @@ def verify_offline_staging(zip_path, *, out_parent, binding, approved, trusted_r
             _match_github(binding, checksums, "staged checksums")
             result = {"asset_directory": directory, "binding": {"bedrock_index": expected_oci["index"], **checksums}}
             raw_digest = hashes[raw_oci] if retain_layout or retain_oci else None
-            with verified_raw_oci(staging / raw_oci, staging / BUILD_METADATA, raw_digest) as (layout, observed, digests):
+            with verified_raw_oci(
+                staging / raw_oci, staging / BUILD_METADATA, raw_digest, for_import=retain_layout,
+            ) as (layout, observed, digests):
                 if observed != expected_oci:
                     raise ValueError("raw OCI graph differs from attested index or platform digests")
                 verify_bundle(directory, binding, binding["fabric_ref"], approved)

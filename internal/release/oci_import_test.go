@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -215,27 +216,64 @@ func TestImportPromotionHandoff(t *testing.T) {
 	if source == "" {
 		t.Skip("requires the promotion ZIP fixture from test_ci_release_promotion.py")
 	}
-	target, err := name.NewDigest(importFixtureHost+"/bedrock@"+os.Getenv("PROMOTION_TEST_OCI_DIGEST"), name.StrictValidation)
+	indexDigest, err := v1.NewHash(os.Getenv("PROMOTION_TEST_OCI_DIGEST"))
 	if err != nil {
 		t.Fatal(err)
 	}
+	repo, err := name.NewRepository(importFixtureHost+"/bedrock", name.StrictValidation)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rawIndex, err := source.Bytes(indexDigest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	index, err := v1.ParseIndexManifest(bytes.NewReader(rawIndex))
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifestPath := importFixtureRepository + "manifests/"
+	var wantBlobs, wantManifests []string
+	seen := map[v1.Hash]bool{}
+	for _, child := range index.Manifests {
+		rawChild, err := source.Bytes(child.Digest)
+		if err != nil {
+			t.Fatal(err)
+		}
+		image, err := v1.ParseManifest(bytes.NewReader(rawChild))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, blob := range append([]v1.Descriptor{image.Config}, image.Layers...) {
+			if !seen[blob.Digest] {
+				seen[blob.Digest] = true
+				wantBlobs = append(wantBlobs, blob.Digest.String())
+			}
+		}
+		wantManifests = append(wantManifests, manifestPath+child.Digest.String())
+	}
+	wantManifests = append(wantManifests, manifestPath+indexDigest.String())
+	wantWrites := slices.Concat(wantBlobs, wantManifests)
+
+	target := repo.Digest(indexDigest.String())
 	wire := newImportFixtureWire(t)
 	if err := ImportVerifiedOCI(t.Context(), string(source), target, wire); err != nil {
 		t.Fatal(err)
 	}
-	wantIndex := importFixtureRepository + "manifests/" + target.DigestStr()
-	if len(wire.writes) != 6 || wire.writes[5] != wantIndex {
-		t.Fatalf("expected three blobs, two child manifests and the pinned index: %v", wire.writes)
+	// Each new blob needs an upload session POST and a digest PUT.
+	if !slices.Equal(wire.writes, wantWrites) || wire.mutations != len(wantWrites)+len(wantBlobs) {
+		t.Fatalf("wanted writes %v, got %v across %d mutations", wantWrites, wire.writes, wire.mutations)
 	}
-	for _, digest := range wire.writes[:3] {
+	for _, digest := range wantBlobs {
 		wire.requireStored(t, source, "blobs", digest, "")
 	}
-	for _, path := range wire.writes[3:5] {
-		wire.requireStored(t, source, "manifests", strings.TrimPrefix(path, importFixtureRepository+"manifests/"), string(types.OCIManifestSchema1))
+	for _, child := range index.Manifests {
+		wire.requireStored(t, source, "manifests", child.Digest.String(), string(types.OCIManifestSchema1))
 	}
-	wire.requireStored(t, source, "manifests", target.DigestStr(), string(types.OCIImageIndex))
+	wire.requireStored(t, source, "manifests", indexDigest.String(), string(types.OCIImageIndex))
+	wire.writes = nil
 	wire.mutations = 0
-	if err := ImportVerifiedOCI(t.Context(), string(source), target, wire); err != nil || wire.mutations != 0 {
+	if err := ImportVerifiedOCI(t.Context(), string(source), target, wire); err != nil || wire.mutations != 0 || len(wire.writes) != 0 {
 		t.Fatalf("identical promotion retry performed %d mutations: %v", wire.mutations, err)
 	}
 }

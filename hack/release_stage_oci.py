@@ -34,7 +34,7 @@ def check_descriptor_keys(descriptor):
         raise ValueError("inline OCI descriptor data is not supported")
 
 
-def verify_layout(layout, build_metadata):
+def verify_layout(layout, build_metadata, *, for_import=False):
     def directory(path):
         if not stat.S_ISDIR(path.lstat().st_mode):
             raise ValueError(f"not an OCI layout directory: {path}")
@@ -85,6 +85,8 @@ def verify_layout(layout, build_metadata):
         if raw["schemaVersion"] != 2 or raw["mediaType"] != media_type:
             raise ValueError(f"unexpected OCI document type: {media_type}")
         if raw.get("subject") is not None:
+            if for_import:
+                raise ValueError("OCI subjects are not supported for promotion import")
             check_descriptor_keys(raw["subject"])
         return raw
 

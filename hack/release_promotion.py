@@ -380,10 +380,16 @@ def verify_staged_payload(archive, scratch, *, claimed, approved, provenance, tr
         archive, out_parent=scratch, binding=claimed, approved=approved, trusted_root=trusted_root,
         retain_layout=retain_layout,
     )
-    validate_receipt(
-        receipt, expected={"tag": claimed["tag"], "fabric_ref": claimed["fabric_ref"], **provenance, **assets["binding"]},
-        verified_receipt_sha256=digest, verified_signer=signer, allowed_signers=fingerprints,
-    )
+    try:
+        validate_receipt(
+            receipt, expected={"tag": claimed["tag"], "fabric_ref": claimed["fabric_ref"], **provenance, **assets["binding"]},
+            verified_receipt_sha256=digest, verified_signer=signer, allowed_signers=fingerprints,
+        )
+    except BaseException:
+        shutil.rmtree(assets["asset_directory"])
+        if "oci_layout" in assets:
+            shutil.rmtree(assets["oci_layout"])
+        raise
     return assets
 
 
@@ -401,6 +407,12 @@ def verify_promotion(env, scratch):
         return tag_oid, assets["asset_directory"], assets["binding"]["bedrock_index"], assets["oci_layout"]
     finally:
         archive.unlink()
+
+
+def write_promotion_outputs(env, scratch):
+    tag_oid, directory, index, layout = verify_promotion(env, scratch)
+    with open(env["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+        print(f"tag-oid={tag_oid}\nasset-dir={directory}\ndigest={index}\noci-layout={layout}", file=output)
 
 
 def recheck_tag(env, scratch, expected_oid):
@@ -421,9 +433,7 @@ if __name__ == "__main__":
             print(recheck_tag(os.environ, scratch, os.environ["VERIFIED_TAG_OID"]))
             shutil.rmtree(scratch)
         else:
-            tag_oid, directory, index, layout = verify_promotion(os.environ, scratch)
-            with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
-                print(f"tag-oid={tag_oid}\nasset-dir={directory}\ndigest={index}\noci-layout={layout}", file=output)
+            write_promotion_outputs(os.environ, scratch)
     except (
         OSError, KeyError, TypeError, ValueError, tarfile.TarError,
         zipfile.BadZipFile, subprocess.CalledProcessError, subprocess.TimeoutExpired,
