@@ -670,23 +670,49 @@ The message names every failed check. Read it with the command of section 6.
 
 ## Rollback
 
-Decide the case by facts. Do not decide by memory.
-Run these commands on a control-plane host of Bedrock:
+Before collecting Case A evidence, verify that no Bedrock Ceph daemon can
+start on any target host. The fence must cover existing Pod controllers and
+the Bedrock, Rook, GitOps, and host automation that could start workloads.
+Keep it in place through target shutdown. Do not remove target resources to
+make the precheck pass.
+
+Check current resources on a Bedrock control-plane host using its verified
+Bedrock admin context. Both API calls must succeed and return empty lists:
 
 ```sh
-kubectl -n rook-ceph get cephcluster
-kubectl -n rook-ceph get deployment -l app=rook-ceph-mon
+(
+  empty_list() {
+    list_kind=$1
+    shift
+    result=$(kubectl --request-timeout=15s -n rook-ceph get "$@" -o json) || return 1
+    jq -es --arg kind "$list_kind" '
+      length == 1 and (.[0] |
+        type == "object" and
+        (.kind == "List" or .kind == $kind) and
+        (.items | type == "array" and length == 0))
+    ' >/dev/null <<EOF
+$result
+EOF
+  }
+  if ! { empty_list CephClusterList cephcluster &&
+         empty_list DeploymentList deployment -l app=rook-ceph-mon; }; then
+    printf '%s\n' 'Current resource precheck failed. Use Case B.' >&2
+    exit 1
+  fi
+  printf '%s\n' 'Current resource precheck passed. Verify rollout history before selecting Case A.'
+)
 ```
 
-Use case A only when both commands list nothing.
-If the API does not answer, use case B.
-A host without a running `ceph-mon` process proves nothing, because a stopped Bedrock cluster whose monitors ran shows no process.
-In any other case, or when you are in doubt, use case B.
-The two cases differ.
+Use Case A only if the precheck passes **and** the independently verified
+rollout record proves that no Bedrock Ceph daemon ever ran. Empty current
+lists or an absent `ceph-mon` process cannot establish that history. Use
+Case B if the fence cannot be verified, either API call fails, either list
+is unverifiable or nonempty, any target daemon ran, or the rollout record
+is incomplete.
 
 ### Case A: the Ceph daemons of Bedrock never ran
 
-Use this case only when the commands above show that no Bedrock mon ever started.
+Use this case only after both the precheck and rollout-history checks pass.
 `/var/lib/rook` and the disks are as you left them.
 Put the copy of `/var/lib/rook` back only in this case.
 
