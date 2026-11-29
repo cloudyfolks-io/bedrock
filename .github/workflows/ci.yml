@@ -13,7 +13,7 @@ on:
       bootstrap_retry_scope:
         description: "Bootstrap diagnostic jobs (requires bootstrap_retry)"
         type: choice
-        options: [all, init]
+        options: [all, init, tenant]
         default: all
   workflow_call:
 permissions:
@@ -46,6 +46,7 @@ jobs:
             case "$BOOTSTRAP_RETRY_SCOPE" in
               ""|all) echo 'jobs=["authn","tenant","upgrade"]' >> "$GITHUB_OUTPUT" ;;
               init) echo 'jobs=["authn","tenant"]' >> "$GITHUB_OUTPUT" ;;
+              tenant) echo 'jobs=["tenant"]' >> "$GITHUB_OUTPUT" ;;
               *) echo 'Unknown bootstrap diagnostic scope' >&2; exit 1 ;;
             esac
           else

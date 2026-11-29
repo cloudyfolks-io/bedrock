@@ -88,7 +88,7 @@ class PlanTest(unittest.TestCase):
         workflow = (root / ".github/workflows/ci.yml").read_text()
         self.assertRegex(workflow, r"\n      bootstrap_retry:\n[^\n]+\n        type: boolean\n        default: false\n")
         self.assertRegex(workflow, r"\n      bootstrap_retry_scope:\n[^\n]+\n        type: choice\n"
-                         r"        options: \[all, init\]\n        default: all\n")
+                         r"        options: \[all, init, tenant\]\n        default: all\n")
         self.assertIn("  workflow_call:\npermissions:", workflow)
         plan = workflow.split("  plan:\n", 1)[1].split("  fast-checks:\n", 1)[0]
         self.assertIn("github.event_name == 'workflow_dispatch' && inputs.bootstrap_retry", plan)
@@ -99,6 +99,7 @@ class PlanTest(unittest.TestCase):
                 ("workflow_dispatch", "true", "", ["authn", "tenant", "upgrade"]),
                 ("workflow_dispatch", "true", "all", ["authn", "tenant", "upgrade"]),
                 ("workflow_dispatch", "true", "init", ["authn", "tenant"]),
+                ("workflow_dispatch", "true", "tenant", ["tenant"]),
                 ("workflow_dispatch", "true", "unexpected", None),
                 ("workflow_dispatch", "false", "init", sorted(ALL)),
                 ("schedule", "true", "init", sorted(ALL)),
