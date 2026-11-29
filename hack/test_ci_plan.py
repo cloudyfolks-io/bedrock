@@ -122,6 +122,11 @@ class PlanTest(unittest.TestCase):
             section = workflow.split(f"  {job}:\n", 1)[1].split(f"  {next_job}:\n", 1)[0]
             self.assertIn("github.event_name != 'workflow_dispatch' || !inputs.bootstrap_retry", section)
         self.assertIn("inputs.bootstrap_retry && 'bootstrap-retry (no qualification)' || 'test'", workflow)
+        producer = workflow.split("\n  fast-checks:\n", 1)[1].split("\n  envtest:\n", 1)[0]
+        tenant = workflow.split("\n  e2e-tenant:\n", 1)[1].split("\n  upgrade-build:\n", 1)[0]
+        self.assertIn("    needs: [fast-checks, plan]\n", tenant)
+        self.assertIn("uses: actions/upload-artifact@v4\n        with:\n          name: ui-${{ github.sha }}", producer)
+        self.assertIn("uses: actions/download-artifact@v4\n        with:\n          name: ui-${{ github.sha }}", tenant)
 
     def test_aggregate_requires_exact_selected_jobs(self):
         workflow = (Path(__file__).resolve().parents[1] / ".github/workflows/ci.yml").read_text()
