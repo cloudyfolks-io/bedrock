@@ -673,17 +673,26 @@ database_valkey_suspend_resume_logs() {
   database_retire cachedb "$uid"
 }
 
+database_security_groups_gone() {
+  local groups
+  groups=$(kubectl -n "$NS" get securitygroups.bedrock.cloudyfolks.io -o name) || return 1
+  [ -z "$(grep -F '/database-' <<<"$groups" || true)" ]
+}
+
 database_extras_cleanup() {
-  local name uid groups
+  local name uid
   kubectl -n "$NS" delete databaseuser sqluser cacheuser --ignore-not-found
   kubectl -n "$NS" delete databaseschema reports --ignore-not-found
-  for name in sqlimport sqlresize cachedb pgupgrade; do
+  for name in sqldb sqlrestore sqlimport sqlresize cachedb pgupgrade; do
     uid=$(kubectl -n "$NS" get database "$name" --ignore-not-found -o jsonpath='{.metadata.uid}') || return 1
     if [ -n "$uid" ]; then
       database_retire "$name" "$uid"
     fi
   done
-  groups=$(kubectl -n "$NS" get securitygroups.bedrock.cloudyfolks.io -o name) || return 1
-  expect_equal "" "$(grep -F '/database-' <<<"$groups" || true)" "project database security groups after extras"
+  retry_until 300 database_security_groups_gone || {
+    echo "Could not verify absence of project database security groups after extras" >&2
+    kubectl -n "$NS" get securitygroups.bedrock.cloudyfolks.io -o name >&2 || true
+    return 1
+  }
   kubectl delete databaseclass e2e-medium "$database_class" --ignore-not-found
 }

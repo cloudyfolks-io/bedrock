@@ -119,18 +119,23 @@ kubectl() {
   case "$*" in
     '-n web get database '*) [ "$STATE" != live ] || echo "$5-uid" ;;
     '-n web get securitygroups.bedrock.cloudyfolks.io -o name')
+      [ "$STATE" != unavailable ] || return 1
       [ "$STATE" != leaked ] || echo securitygroup.bedrock.cloudyfolks.io/database-fixture ;;
     *) echo "$*" ;;
   esac
 }
 database_wait_retired() { echo "wait $*"; }
+retry_until() {
+  [ "$1" = 300 ] || return 1
+  "$2"
+}
 database_extras_cleanup
 """
         classes = "delete databaseclass e2e-medium e2e-small --ignore-not-found"
-        for state in ("absent", "live", "leaked"):
+        for state in ("absent", "live", "leaked", "unavailable"):
             with self.subTest(state=state):
                 result = self.run_bash(script, NS="web", STATE=state)
-                if state == "leaked":
+                if state in ("leaked", "unavailable"):
                     self.assertNotEqual(result.returncode, 0)
                     self.assertIn("project database security groups after extras", result.stderr)
                     self.assertNotIn(classes, result.stdout)
@@ -138,7 +143,7 @@ database_extras_cleanup
                 self.assertEqual(result.returncode, 0, result.stderr)
                 retirements = []
                 if state == "live":
-                    for name in ("sqlimport", "sqlresize", "cachedb", "pgupgrade"):
+                    for name in ("sqldb", "sqlrestore", "sqlimport", "sqlresize", "cachedb", "pgupgrade"):
                         retirements += [f"-n web delete database {name}", f"wait {name} {name}-uid"]
                 self.assertEqual(result.stdout.splitlines()[2:], retirements + [classes])
 
