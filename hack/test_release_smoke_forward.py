@@ -14,8 +14,9 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import release_smoke_forward as forward
+import release_smoke_forward_stage as forward_stage
 from release_grouped_smoke import CHECKS
-from release_smoke_host import write_stage_observations
+from release_smoke_host import write_observations
 
 
 def sha(data):
@@ -114,7 +115,12 @@ class ForwardContractTest(unittest.TestCase):
         self.base_sha = put(self.base, b"fixture base image")
 
     def test_actual_signed_harness_and_published_tag(self):
-        forward.verify_git(Path(__file__).resolve().parents[1])
+        repo = Path(__file__).resolve().parents[1]
+        forward.verify_git(repo)
+        forward_stage.harness_files(repo, forward.SOURCE_COMMIT, "source-harness",
+                                    forward_stage.SOURCE_HARNESS, ("hack/e2e-init.sh", "hack/e2e/"))
+        forward_stage.harness_files(repo, forward.HARNESS, "target-harness",
+                                    forward_stage.TARGET_HARNESS, forward_stage.TARGET_HARNESS)
 
     def test_checked_pair_uses_exact_bytes(self):
         source, source_binary, source_hash, source_sums, source_products = make_bundle(
@@ -594,7 +600,7 @@ class ForwardRuntimeTest(unittest.TestCase):
         self.assertIs(result["authn"]["assert_authn"], True)
         self.assertIs(result["dns"]["cluster_dns"], True)
         self.assertIs(result["encrypted_etcd_restore"]["sealed_snapshot_restore"], True)
-        write_stage_observations(self.run, result)
+        write_observations(self.run, "stage", self.run.checks, result, forward_digests=(sha(raw), sha(exit_raw)))
         for check in self.run.checks:
             record = json.loads((self.root / f"stage-{check}.json").read_bytes())
             self.assertEqual(record["observed"], result[check])

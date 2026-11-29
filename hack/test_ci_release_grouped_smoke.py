@@ -15,9 +15,13 @@ from types import MappingProxyType, SimpleNamespace
 from unittest.mock import patch
 
 import release_grouped_smoke as grouped
+import release_smoke_forward as forward
+import release_smoke_forward_stage as forward_stage
 import release_smoke_guest as guest
 import release_smoke_host as host
+import release_smoke_inputs as smoke_inputs
 from release_smoke_receipt import STAGES, parse_receipt
+from test_release_smoke_forward import TARGET_VERSION, binding_for, make_bundle, put
 
 
 BINDING = {
@@ -243,14 +247,16 @@ class GroupedSmokeTest(unittest.TestCase):
         }
 
     def launch_host(self, mount_checks=None, interfaces=((1, "lo"),), start_error=None, cleanup_error=None,
-                    preflight_error=None, lost_lock=None, **override):
+                    preflight_error=None, lost_lock=None, checked_inputs=None, expected_forward_inputs=None,
+                    **override):
         handoff = self.root / "read-only-handoff"
         handoff.mkdir(mode=0o700, exist_ok=True)
         scratch = self.root / "scratch"
         scratch.mkdir(mode=0o700, exist_ok=True)
         expiry = datetime.now(timezone.utc) + timedelta(minutes=1)
-        prepared = SimpleNamespace(directory=scratch / "owned", binding=BINDING, expires_at=expiry)
-        checked = {"binding": BINDING, "expires_at": expiry, "linux_binaries": {}}
+        binding = override.get("approval", {"binding": BINDING})["binding"]
+        prepared = SimpleNamespace(directory=scratch / "owned", binding=binding, expires_at=expiry)
+        checked = {"binding": binding, "expires_at": expiry, "linux_binaries": {}, **(checked_inputs or {})}
         fixture = override["fixture"] if "fixture" in override else self.fixture_pin()
 
         @contextmanager
@@ -276,8 +282,9 @@ class GroupedSmokeTest(unittest.TestCase):
             directory = kwargs["evidence"]
             stage = directory.name
             self.assertIs(identity, self.guests[stage])
+            inputs = expected_forward_inputs() if stage == "forward" and expected_forward_inputs else self.guest_inputs(stage)
             self.assertEqual(kwargs, {
-                **self.guest_inputs(stage), "identity": identity, "evidence": self.batch / "run" / stage,
+                **inputs, "identity": identity, "evidence": self.batch / "run" / stage,
                 "fixture": fixture, "not_after": min(expiry, override.get("not_after", expiry)),
                 "osd": stage in ("fresh_install_sqlite", "databases"),
             })
@@ -358,10 +365,235 @@ class GroupedSmokeTest(unittest.TestCase):
               patch.object(host, "check_readonly_handoff", side_effect=mount_checks) as check,
               patch.object(grouped, "check_smoke_inputs", return_value=checked)):
             raw = host.launch_grouped_smoke(**(args | override))
-        self.assertEqual(check.call_count, 4)
+        self.assertEqual(sum(call.args[1] == handoff for call in check.call_args_list), 4)
         self.assertEqual([call.args[-1] for call in resources.call_args_list],
-                         ["forward", "forward", "forward", "fresh_install_sqlite", "databases"])
+                         ["forward"] * (4 if expected_forward_inputs else 3) + ["fresh_install_sqlite", "databases"])
         return raw
+
+    @unittest.skipUnless(os.path.exists("/proc/self/fdinfo"), "Linux flock proof")
+    def test_protected_forward_launch_requires_the_provisioned_exact_tree(self):
+        published, staged, root = (self.root / name for name in ("published", "staged", "forward-view"))
+        for directory in (published, staged, root):
+            directory.mkdir(mode=0o700)
+        archive, source_binary, _, source_sums, _ = make_bundle(
+            published, forward.SOURCE_VERSION, forward.SOURCE_K0S, target=False,
+        )
+        signature = put(published / forward.SIGNATURE, b"fixture signature")
+        bundle, _, bundle_digest, staged_sums, images = make_bundle(staged, TARGET_VERSION, forward.TARGET_K0S, target=True)
+        binding = binding_for(images, bundle_digest, staged_sums)
+        binary = staged / forward.names(TARGET_VERSION)[1][0]
+        base = self.root / "approved.img"
+        base_digest = put(base, b"independently approved base")
+        base.chmod(0o400)
+        saved_target = self.root / "unmounted-forward-view"
+        real_identity = smoke_inputs._identity
+        real_statvfs = os.statvfs
+        expected_files = {
+            **dict.fromkeys((
+                archive,
+                bundle,
+                "forward-inputs.json",
+                "source-harness/hack/e2e/cluster.yaml.tmpl",
+                "source-harness/hack/e2e/components-kind.yaml",
+                "source-harness/hack/e2e/lib.sh",
+                "source-harness/hack/e2e/tenant/addons.sh",
+                "source-harness/hack/e2e/tenant/backup.sh",
+                "source-harness/hack/e2e/tenant/cascade.sh",
+                "source-harness/hack/e2e/tenant/compute.sh",
+                "source-harness/hack/e2e/tenant/encryption.sh",
+                "source-harness/hack/e2e/tenant/images.sh",
+                "source-harness/hack/e2e/tenant/metering.sh",
+                "source-harness/hack/e2e/tenant/network.sh",
+                "source-harness/hack/e2e/tenant/objectstorage.sh",
+                "source-harness/hack/e2e/tenant/panel.sh",
+                "source-harness/hack/e2e/tenant/tenancy.sh",
+                "target-harness/docs/backup.md",
+                "target-harness/hack/e2e/lib.sh",
+            ), 0o400),
+            **dict.fromkeys((
+                forward.names(forward.SOURCE_VERSION)[1][0],
+                binary.name,
+                "e2e-upgrade-exact-guest.sh",
+                "source-harness/hack/e2e-init.sh",
+                "target-harness/hack/e2e-upgrade.sh",
+            ), 0o500),
+        }
+        git_responses = {}
+        fixture_pins = {}
+        for commit, prefix, paths, actual_pins in (
+            (forward.SOURCE_COMMIT, "source-harness/", ("hack/e2e-init.sh", "hack/e2e/"), forward_stage.SOURCE_HARNESS),
+            (forward.HARNESS, "target-harness/", ("docs/backup.md", "hack/e2e/lib.sh", "hack/e2e-upgrade.sh"),
+             forward_stage.TARGET_HARNESS),
+        ):
+            listing = []
+            pins = {}
+            for path, permissions in expected_files.items():
+                if not path.startswith(prefix):
+                    continue
+                name = path.removeprefix(prefix)
+                mode = "100755" if permissions == 0o500 else "100644"
+                blob = f"synthetic forward harness bytes: {path}\n".encode("ascii")
+                oid = hashlib.sha1(f"blob {len(blob)}\0".encode("ascii") + blob).hexdigest()
+                listing.append(f"{mode} blob {oid}\t{name}\0".encode("ascii"))
+                git_responses["cat-file", "blob", oid] = blob
+                pins[name] = mode, hashlib.sha256(blob).hexdigest()
+            self.assertEqual({name: mode for name, (mode, _) in actual_pins.items()},
+                             {name: mode for name, (mode, _) in pins.items()})
+            git_responses["ls-tree", "-rz", commit, "--", *paths] = b"".join(listing)
+            fixture_pins[commit] = pins
+        repo = self.root / "fixture-repo"
+        repo.mkdir()
+
+        for case in ("git-blob", "git-extra", "git-missing", "git-mode", "partial-setup", "unverified", "not-read-only",
+                     "swapped", "remounted", "tampered", "wrong-base", "unmount-fails", "success"):
+            with self.subTest(case=case):
+                self.batch = self.root / f"batch-{case}"
+                self.batch.mkdir(mode=0o700)
+                self.set_slot(f"slot-{case}")
+                self.runner_calls.clear()
+                self.preparations = 0
+                seen = {}
+
+                def git(git_repo, *args):
+                    self.assertEqual(git_repo, repo)
+                    stdout = git_responses[args]
+                    if case == "git-blob" and args[:2] == ("cat-file", "blob"):
+                        stdout += b"\nmodified Git blob bytes\n"
+                    if args[:3] == ("ls-tree", "-rz", forward.SOURCE_COMMIT):
+                        first, _, rest = stdout.partition(b"\0")
+                        if case == "git-extra":
+                            stdout += first.split(b"\t")[0] + b"\thack/e2e/extra.sh\0"
+                        elif case == "git-missing":
+                            stdout = rest
+                        elif case == "git-mode":
+                            stdout = stdout.replace(b"100755 blob ", b"100644 blob ", 1)
+                    return SimpleNamespace(stdout=stdout)
+
+                def approve_base(request_binding):
+                    self.assert_locks(True)
+                    self.assertEqual(request_binding, binding)
+                    return base, "0" * 64 if case == "wrong-base" else base_digest
+
+                def establish(source, target):
+                    self.assert_locks(True)
+                    self.assertEqual(target, root)
+                    seen["source"] = source
+                    root.rename(saved_target)
+                    if case == "swapped":
+                        root.mkdir(mode=0o700)
+                    else:
+                        source.rename(root)
+                        if case == "tampered":
+                            frame = root / "forward-inputs.json"
+                            frame.chmod(0o600)
+                            frame.write_bytes(b"substituted frame\n")
+                            frame.chmod(0o400)
+                        if case == "partial-setup":
+                            raise ValueError("partial forward mount setup")
+
+                def identity(info):
+                    # Rename stands in for a bind; normalize only its change to the root ctime.
+                    state, mode, owner = real_identity(info)
+                    if stat.S_ISDIR(info.st_mode):
+                        state = (*state[:-1], 0)
+                    return state, mode, owner
+
+                real_readonly_handoff = host.check_readonly_handoff
+
+                def mountcheck(source, target, prove):
+                    if target != root:
+                        return ("artifact", 1, 2)
+                    return real_readonly_handoff(source, target, prove)
+
+                def statvfs(path):
+                    if path == base or path == root:
+                        return SimpleNamespace(f_flag=0 if path == root and case == "not-read-only" else os.ST_RDONLY)
+                    return real_statvfs(path)
+
+                def prove(source, target, approved_base):
+                    self.assertEqual((source, target, approved_base), (seen["source"], root, base))
+                    return case != "unverified"
+
+                def remove(source, target):
+                    self.assertEqual((source, target), (seen["source"], root))
+                    if case in ("success", "unmount-fails"):
+                        self.assertTrue((self.batch / "run/forward/teardown.json").is_file())
+                    if case == "swapped":
+                        root.rmdir()
+                    else:
+                        root.rename(source)
+                    saved_target.rename(root)
+                    seen["removed"] = True
+                    return case != "unmount-fails"
+
+                def expected_inputs():
+                    observed = {str(p.relative_to(root)): stat.S_IMODE(p.stat().st_mode)
+                                for p in root.rglob("*") if p.is_file()}
+                    self.assertEqual(observed, expected_files)
+                    return {"inputs": root, "input_files": tuple(sorted(map(Path, expected_files))),
+                            "base": base, "base_sha256": base_digest}
+
+                def runtime_proof(raw, *, run, frame, exit_code):
+                    self.assertEqual(frame["binding"], binding)
+                    self.assertEqual(frame["base_sha256"], base_digest)
+                    self.assertEqual(exit_code, 0)
+                    # The full transcript parser is covered by test_release_smoke_forward.
+                    seen["replayed_after_unmount"] = bool(seen.get("removed"))
+                    return {check: {"upgrade_log_sha256": hashlib.sha256(raw).hexdigest()} for check in run.checks}
+
+                config = host.ProtectedForward(repo, published, root, approve_base, establish, prove, remove)
+                kwargs = {
+                    "approval": {"binding": binding}, "forward": config,
+                    "stages": {stage: self.observed_host_stage for stage in STAGES[1:-1]},
+                    "replays": {"fresh_install_sqlite": self.replay_sqlite},
+                    "checked_inputs": {"asset_directory": staged, "bundle": staged / bundle, "linux_binaries": {"amd64": binary}},
+                    "expected_forward_inputs": expected_inputs, "mount_checks": mountcheck,
+                }
+                with (patch.multiple(forward, SOURCE_ARCHIVE_SIZE=(published / archive).stat().st_size,
+                                     SOURCE_BINARY=source_binary, SOURCE_BINARY_SIZE=len(forward.SOURCE_VERSION),
+                                     SOURCE_SUMS=source_sums, SOURCE_SIGNATURE=signature,
+                                      SOURCE_SIGNATURE_SIZE=len(b"fixture signature"), yaml_mapping=forward.json_mapping,
+                                      forward_runtime_proof=runtime_proof),
+                      patch.multiple(forward_stage, SOURCE_HARNESS=fixture_pins[forward.SOURCE_COMMIT],
+                                     TARGET_HARNESS=fixture_pins[forward.HARNESS]),
+                      patch.object(forward, "verify_git") as verify_git,
+                      patch.object(smoke_inputs, "_identity", side_effect=identity),
+                      patch.object(forward, "git_forward", side_effect=git),
+                      patch.object(host, "readonly_mount", return_value=5,
+                                   side_effect=(5, 6) if case == "remounted" else None),
+                      patch.object(os, "statvfs", side_effect=statvfs)):
+                    if case == "success":
+                        self.assertEqual(parse_receipt(self.launch_host(**kwargs))["binding"], binding)
+                        self.assertTrue(seen["replayed_after_unmount"])
+                    else:
+                        error, message = {
+                            "git-blob": (ValueError, "forward harness digest mismatch"),
+                            "git-extra": (ValueError, "unexpected forward harness entry or mode"),
+                            "git-missing": (ValueError, "missing entry in the pinned forward harness"),
+                            "git-mode": (ValueError, "unexpected forward harness entry or mode"),
+                            "partial-setup": (ValueError, "partial forward mount setup"),
+                            "unverified": (ValueError, "writable aliases"),
+                            "not-read-only": (ValueError, "read-only filesystem"),
+                            "swapped": (ValueError, "directory identity changed"),
+                            "remounted": (ValueError, "handoff or approved base changed"),
+                            "tampered": (ValueError, "input identity or checksum changed"),
+                            "wrong-base": (ValueError, "digest mismatch.*approved.img"),
+                            "unmount-fails": (RuntimeError, "handoff teardown unconfirmed"),
+                        }[case]
+                        with self.assertRaisesRegex(error, message):
+                            self.launch_host(**kwargs)
+                        if case != "unmount-fails":
+                            self.assertEqual(self.runner_calls, [])
+                            self.assertFalse((self.batch / "smoke-receipt.json").exists())
+                    verify_git.assert_called_once_with(repo)
+                if case.startswith("git-") or case == "wrong-base":
+                    self.assertNotIn("source", seen)
+                else:
+                    self.assertTrue(seen["removed"])
+
+    def observed_host_stage(self, run, _inputs, start_guest):
+        start_guest(**self.guest_inputs(run.stage))
+        return self.observed_stage(run, record_forward=False)
 
     def test_host_returns_receipt_only_after_inputs_are_torn_down(self):
         def unmount(_source):

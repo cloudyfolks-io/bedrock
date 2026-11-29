@@ -63,11 +63,41 @@ target-harness/hack/e2e/lib.sh
 target-harness/docs/backup.md
 ```
 
-Extract harnesses using `GIT_NO_REPLACE_OBJECTS=1 git archive`, from the
-pinned installer source and signed `4d349149b6b1e25238f2ac8851ec4b4cf40cdb5a`,
-respectively. Do not copy a mutable working tree. The guest rehashes both
+Use the exact Git tree entries from the pinned installer source and signed
+`4d349149b6b1e25238f2ac8851ec4b4cf40cdb5a`, respectively. The protected adapter
+checks the complete selected path list, Git modes, and each blob's SHA-256
+against pins installed with the launcher. Git supplies bytes but does not
+supply their approval. Update the pins only after checking the signatures
+and rehashing the named Git objects through each selected tree to its blobs.
+Do not copy a mutable working tree. The guest rehashes both
 archive and executable copies before running the harness. Do not expose
 the host's home, source checkout, credentials, or approval files to the guest.
+
+The grouped smoke CI test uses synthetic Git responses and works in a shallow
+checkout or source archive. To check the exact harness bytes offline, use a
+checkout containing the published `v0.5.0` tag and the pinned harness commit
+from a trusted local Git bundle. Run this from the adapter source at that
+checkout, with the approved Git and GnuPG tools:
+
+```sh
+PYTHONPATH=hack python3 -B -m unittest \
+  test_release_smoke_forward.ForwardContractTest.test_actual_signed_harness_and_published_tag
+```
+
+The protected service passes `forward=ProtectedForward(...)` to
+`launch_grouped_smoke`, with no separate forward entry in `stages` or
+`replays`. The adapter uses the coordinator's held forward lock and verified
+artifact paths. It assembles the file list above, checks the installed guest
+script against its reviewed digest, and retains the checked frame for replay.
+The service's `approve_base(binding)` supplies the independently approved
+read-only base path and digest. Do not take that approval from a launch request.
+
+The service's trusted provisioner must establish a separate private read-only
+bind of the assembled tree, prove that consumers cannot reach writable aliases
+to the tree or base, and confirm owned teardown. The host checks the effective
+mount and the exact assembled tree before starting the guest. It retains the
+handoff through guest teardown and requires confirmed handoff removal before
+returning receipt bytes. The Python adapter does not acquire mount privileges.
 
 ## Authorized host invocation
 
@@ -136,7 +166,8 @@ hard limits of 64 MiB for the log and 64 KiB for the exit record.
 Pass the checked frame and the exact two native records to
 `replay_forward_evidence(run, frame, records)`. The file-backed
 `forward_stage_observations(run, frame)` reads them from the pinned stage directory.
-Pass the six typed results to `write_stage_observations`. The signed harness's
+Return the six typed results to the host, which writes them with `write_observations`.
+The signed harness's
 terminal pass covers authn, DNS, pins, and the sealed snapshot restore. The
 final runtime record covers the guest adapter's scoped journal and API event
 checks for pull failures.
