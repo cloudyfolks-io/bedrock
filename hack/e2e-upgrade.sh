@@ -454,6 +454,7 @@ if [ -n "$abort_in" ]; then
     assert_age_file "$(newest_upgrade_archive)"
   fi
   kubectl wait --for=condition=Ready node --all --timeout=300s
+  assert_hosted_cpu
   grep -qx 'server = "https://127.0.0.1:1"' /etc/k0s/containerd.d/certs.d/_default/hosts.toml
   assert_no_image_pull_failures
   echo "e2e-upgrade abort passed"
@@ -690,6 +691,7 @@ if [ -n "$kube_proxy_a" ] && ! airgap_names "$VERSION_B" | grep -qxF "$kube_prox
 fi
 test "$(kubectl get node "$node" -o jsonpath='{.spec.unschedulable}')" != "true"
 kubectl wait --for=condition=Ready node --all --timeout=300s
+assert_hosted_cpu
 grep -qx 'server = "https://127.0.0.1:1"' /etc/k0s/containerd.d/certs.d/_default/hosts.toml
 assert_no_image_pull_failures
 if [ -f /etc/bedrock/encryption/encryption.yaml ]; then
@@ -729,6 +731,7 @@ test "$(kubectl -n default get configmap "$restore_marker" -o jsonpath='{.data.s
 echo "the marker ConfigMap is back: etcd holds the state of the snapshot"
 retry_until 1800 node_lease_renewed_since "$restore_started"
 kubectl wait --for=condition=Ready node --all --timeout=300s
+assert_hosted_cpu
 kubectl -n bedrock-system rollout status deploy/bedrock-operator --timeout=300s
 retry_until 180 operator_image_matches "$image_b"
 retry_until 900 pod_started_since "$restore_started"

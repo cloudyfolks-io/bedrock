@@ -316,12 +316,29 @@ VERSION
 database_engine_objects() {
   local uid=$1 kind
   for kind in clusters.postgresql.cnpg.io scheduledbackups.postgresql.cnpg.io objectstores.barmancloud.cnpg.io deployments services secrets networkpolicies certificates.cert-manager.io persistentvolumeclaims pods configmaps; do
-    kubectl -n "$database_namespace" get "$kind" -l "app.kubernetes.io/instance=db-$uid" -o name
+    kubectl -n "$database_namespace" get "$kind" -l "app.kubernetes.io/instance=db-$uid" -o name || return 1
   done
 }
 
 database_engine_gone() {
-  [ -z "$(database_engine_objects "$1" 2>/dev/null)" ]
+  local objects
+  objects=$(database_engine_objects "$1" 2>/dev/null) || return 1
+  [ -z "$objects" ]
+}
+
+database_wait_retired() {
+  local name=$1 uid=$2
+  wait_gone 900 database "$name" -n "$NS"
+  retry_until 300 database_engine_gone "$uid" || {
+    database_engine_objects "$uid" >&2
+    return 1
+  }
+  wait_empty 300 -n "$NS" get pods -l "app.kubernetes.io/instance=db-$uid"
+}
+
+database_retire() {
+  kubectl -n "$NS" delete database "$1"
+  database_wait_retired "$1" "$2"
 }
 
 database_cleanup() {
@@ -331,21 +348,12 @@ database_cleanup() {
   kubectl -n "$NS" delete databaseuser alice --wait=true
   kubectl -n "$NS" delete databaseschema shop --wait=true
   kubectl -n "$NS" delete database orders orders-restored
-  wait_gone 600 database orders -n "$NS"
-  wait_gone 600 database orders-restored -n "$NS"
-  retry_until 300 database_engine_gone "$first" || {
-    database_engine_objects "$first" >&2
-    return 1
-  }
-  retry_until 300 database_engine_gone "$second" || {
-    database_engine_objects "$second" >&2
-    return 1
-  }
+  database_wait_retired orders "$first"
+  database_wait_retired orders-restored "$second"
   expect_equal "" "$(kubectl -n "$NS" get secrets,deployments,configmaps,securitygroups.bedrock.cloudyfolks.io -o name | grep -E 'orders|database-' || true)" "objects of the databases in the project namespace"
   kubectl -n "$database_namespace" get configmap "tombstone-$first"
   kubectl -n "$database_namespace" get configmap "tombstone-$second"
   database_tombstone_has_a_time "tombstone-$first"
-  kubectl delete databaseclass "$database_class"
 }
 
 database_tombstone_has_a_time() {
@@ -491,6 +499,7 @@ database_vm_greetings() {
   expect_equal 0a "$(database_proof_value MYSQL)" "MySQL protocol byte"
   expect_equal -NOAUTH "$(database_proof_value VALKEY)" "Valkey reply to PING"
   kubectl -n "$NS" delete virtualmachine dbproof-vm
+  wait_empty 180 -n "$NS" get pods -l vm.kubevirt.io/name=dbproof-vm
 }
 
 database_mysql_access() {
@@ -597,15 +606,18 @@ BACKUP
 }
 
 database_mysql_restore_from_deleted() {
-  local uid restored_uid
+  local uid online_restored_uid restored_uid
   uid=$(state_read database-source-uid)
+  online_restored_uid=$(database_uid sqlrestore)
   kubectl -n "$NS" delete database sqldb sqlrestore
-  wait_gone 600 -n "$NS" database sqldb
+  database_wait_retired sqldb "$uid"
+  database_wait_retired sqlrestore "$online_restored_uid"
   database_apply sqlimport mysql 8.4 true 5 "  restore:
     sourceUID: $uid"
   database_wait_ready sqlimport
   restored_uid=$(database_uid sqlimport)
   expect_equal 42 "$(database_mysql_query "$restored_uid" <<<"SELECT v FROM app.proof;")" "row restored from a UID without a live database"
+  database_retire sqlimport "$restored_uid"
 }
 
 database_mysql_resize() {
@@ -619,6 +631,7 @@ database_mysql_resize() {
   retry_until 600 database_volume_is "$uid" 8Gi
   database_wait_ready sqlresize
   expect_equal "$before" "$(database_address sqlresize)" "proxy address after the resize"
+  database_retire sqlresize "$uid"
 }
 
 database_volume_is() {
@@ -639,6 +652,7 @@ database_postgres_upgrade() {
   kubectl -n "$NS" annotate database pgupgrade --overwrite "bedrock.cloudyfolks.io/restart=$stamp" bedrock.cloudyfolks.io/refresh-image=true
   wait_jsonpath 600 "$stamp" -n "$NS" get database pgupgrade -o jsonpath='{.status.applied.restartToken}'
   database_wait_ready pgupgrade
+  database_retire pgupgrade "$uid"
 }
 
 database_valkey_suspend_resume_logs() {
@@ -655,15 +669,21 @@ database_valkey_suspend_resume_logs() {
   expect_equal "$password" "$(database_secret_field cachedb-admin password)" "admin secret after the resume"
   logs=$(curl -sf --cacert "$BEDROCK_CA" -m 30 -H "Authorization: Bearer $(cat "$TOKEN_DIR/admin")" "https://api.$HOST/apis/bedrock.cloudyfolks.io/v1alpha1/namespaces/$NS/databases/cachedb/logs?tail=20")
   expect_contains "$logs" "Ready to accept connections" "engine log through the proxy"
+  kubectl -n "$NS" delete databaseuser cacheuser
+  database_retire cachedb "$uid"
 }
 
 database_extras_cleanup() {
+  local name uid groups
   kubectl -n "$NS" delete databaseuser sqluser cacheuser --ignore-not-found
   kubectl -n "$NS" delete databaseschema reports --ignore-not-found
-  kubectl -n "$NS" delete database sqlimport sqlresize cachedb pgupgrade --ignore-not-found
-  wait_gone 900 -n "$NS" database sqlimport
-  wait_gone 900 -n "$NS" database sqlresize
-  wait_gone 900 -n "$NS" database cachedb
-  wait_gone 900 -n "$NS" database pgupgrade
-  kubectl delete databaseclass e2e-medium --ignore-not-found
+  for name in sqlimport sqlresize cachedb pgupgrade; do
+    uid=$(kubectl -n "$NS" get database "$name" --ignore-not-found -o jsonpath='{.metadata.uid}') || return 1
+    if [ -n "$uid" ]; then
+      database_retire "$name" "$uid"
+    fi
+  done
+  groups=$(kubectl -n "$NS" get securitygroups.bedrock.cloudyfolks.io -o name) || return 1
+  expect_equal "" "$(grep -F '/database-' <<<"$groups" || true)" "project database security groups after extras"
+  kubectl delete databaseclass e2e-medium "$database_class" --ignore-not-found
 }

@@ -124,6 +124,36 @@ lab_sizing_settings=(storage.osd-memory=2Gi storage.osd-memory-target=1536Mi sto
 lab_kubelet_flags=(--kubelet-setting=kubelet.eviction-memory-available=256Mi --kubelet-setting=kubelet.system-reserved-memory=512Mi --kubelet-setting=kubelet.kube-reserved-memory=1Gi)
 single_vm_sizing_settings=(storage.osd-memory=3Gi storage.osd-memory-target=2Gi storage.osd-cpu=1 storage.mon-memory=1Gi storage.mgr-memory=512Mi storage.mds-memory=1Gi storage.rgw-memory=1Gi)
 
+hosted_cpu_settings=(kubelet.system-reserved-cpu=100m kubelet.kube-reserved-cpu=100m)
+
+run_init() {
+  local setting
+  if [ "${E2E_HOSTED_CPU:-}" = 1 ]; then
+    # The hosted 4-core node needs 3800m allocatable for the platform pods.
+    for setting in "${hosted_cpu_settings[@]}"; do
+      set -- "$@" "--kubelet-setting=$setting"
+    done
+  fi
+  if [ "${E2E_HOSTED_TENANT:-}" = 1 ]; then
+    set -- "$@" "${lab_kubelet_flags[@]}"
+  fi
+  "$@" | (umask 077 && tee "$workdir/init.log") | grep --line-buffered -v '^admin password: '
+}
+
+assert_hosted_cpu() {
+  [ "${E2E_HOSTED_CPU:-}" = 1 ] || return 0
+  local setting key value capacity allocatable reserved=0
+  for setting in "${hosted_cpu_settings[@]}"; do
+    key=${setting%%=*}
+    value=${setting#*=}
+    expect_equal "$value" "$(kubectl get setting "$key" -o jsonpath='{.spec.value}')" "$key" || return 1
+    reserved=$((reserved + ${value%m}))
+  done
+  read -r capacity allocatable < <(kubectl get nodes -o jsonpath='{.items[0].status.capacity.cpu} {.items[0].status.allocatable.cpu}{"\n"}') || return 1
+  expect_equal "$((capacity * 1000 - reserved))m" "$allocatable" "hosted allocatable CPU ($capacity cores)" || return 1
+  echo "Hosted node CPU: $allocatable allocatable from $capacity cores"
+}
+
 wait_jsonpath() {
   local timeout=$1 want=$2
   shift 2

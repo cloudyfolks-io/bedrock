@@ -184,7 +184,7 @@ jobs:
       - run: docker rm -f registry
       - run: CGO_ENABLED=0 go test -c -tags e2e -o dist/e2e-authn-amd64.test ./test/e2e/authn
       - run: make crane && CRANE=$(go env GOPATH)/bin/crane hack/e2e-authn-images.sh
-      - run: sudo -E env "PATH=$PATH" KUBECONFIG=/var/lib/k0s/pki/admin.conf BUNDLE=dist/bedrock-dev-bundle-amd64.tar.zst IMAGE=localhost:5000/bedrock:dev hack/e2e-init.sh
+      - run: sudo -E env "PATH=$PATH" KUBECONFIG=/var/lib/k0s/pki/admin.conf BUNDLE=dist/bedrock-dev-bundle-amd64.tar.zst IMAGE=localhost:5000/bedrock:dev E2E_HOSTED_CPU=1 hack/e2e-init.sh
       - run: sudo -E env "PATH=$PATH" BEDROCK_BIN=dist/bedrock-dev-linux-amd64 E2E_TEST=dist/e2e-authn-amd64.test hack/e2e-authn.sh
   e2e-tenant:
     runs-on: ubuntu-24.04
@@ -213,7 +213,7 @@ jobs:
       - uses: azure/setup-helm@v4
         with:
           version: v3.19.0
-      - run: hack/e2e-release-config.sh release/components.yaml dist/components-e2e.yaml
+      - run: E2E_HOSTED_TENANT=1 hack/e2e-release-config.sh release/components.yaml dist/components-e2e.yaml
       - run: make build binaries release-from-build VERSION=dev IMAGE=localhost:5000/bedrock:dev PIN_DIGESTS=1 RELEASE_CONFIG=dist/components-e2e.yaml
       - run: docker build -t localhost:5000/bedrock:dev -f Containerfile .
       - run: docker run --rm -d -p 5000:5000 --name registry registry:3
@@ -223,7 +223,7 @@ jobs:
       - run: docker rm -f registry && docker system prune -af && df -h /
       - run: CGO_ENABLED=0 go test -c -tags e2e -o dist/e2e-tenant-amd64.test ./test/e2e/tenant
       - run: make crane && CRANE=$(go env GOPATH)/bin/crane hack/e2e-tenant-images.sh
-      - run: sudo -E env "PATH=$PATH" KUBECONFIG=/var/lib/k0s/pki/admin.conf BUNDLE=dist/bedrock-dev-bundle-amd64.tar.zst IMAGE=localhost:5000/bedrock:dev E2E_OVN_TLS=true E2E_OSD_DEVICE=loop E2E_PROVIDER_NETWORK=public hack/e2e-init.sh
+      - run: sudo -E env "PATH=$PATH" KUBECONFIG=/var/lib/k0s/pki/admin.conf BUNDLE=dist/bedrock-dev-bundle-amd64.tar.zst IMAGE=localhost:5000/bedrock:dev E2E_OVN_TLS=true E2E_OSD_DEVICE=loop E2E_PROVIDER_NETWORK=public E2E_HOSTED_TENANT=1 E2E_HOSTED_CPU=1 hack/e2e-init.sh
       - run: sudo -E env "PATH=$PATH" BEDROCK_BIN=dist/bedrock-dev-linux-amd64 E2E_TEST=dist/e2e-tenant-amd64.test E2E_DATABASE_VIP_RANGE=203.0.113.128/26 hack/e2e-tenant.sh
   upgrade-build:
     runs-on: ubuntu-latest
@@ -295,6 +295,6 @@ jobs:
           tar -xf "$RUNNER_TEMP/upgrade-inputs/upgrade-inputs.tar"
           test "$(cat dist/upgrade-source)" = "$(git rev-parse HEAD)"
           rm "$RUNNER_TEMP/upgrade-inputs/upgrade-inputs.tar"
-      - run: sudo -E env "PATH=$PATH" hack/e2e-upgrade.sh
+      - run: sudo -E env "PATH=$PATH" E2E_HOSTED_CPU=1 hack/e2e-upgrade.sh
         env:
           ABORT_IN: ${{ matrix.abort }}

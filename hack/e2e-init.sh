@@ -173,10 +173,6 @@ assert_k0s_binary_matches_release() {
   return 1
 }
 
-run_init() {
-  "$@" | (umask 077 && tee "$workdir/init.log") | grep --line-buffered -v '^admin password: '
-}
-
 if [ -n "${BUNDLE:-}" ]; then
   mkdir -p /etc/k0s/containerd.d/certs.d/_default
   printf '[plugins."io.containerd.cri.v1.images".registry]\nconfig_path = "/etc/k0s/containerd.d/certs.d"\n' > /etc/k0s/containerd.d/cri-registry.toml
@@ -202,6 +198,7 @@ export ADMIN_PASSWORD_FILE="$admin_password_file"
 
 kubectl get nodes -o wide
 kubectl wait --for=condition=Ready node --all --timeout=300s
+assert_hosted_cpu
 ip -4 addr show dev "$iface" | grep -q "$vip"
 kubectl -n kube-system rollout status daemonset/kube-vip --timeout=120s
 kubectl get cluster cluster -o jsonpath='{.status.version}' | grep -qx "$version"
