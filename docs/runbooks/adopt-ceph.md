@@ -742,12 +742,22 @@ Stop Ceph in the same clean way as in "Stop the old cluster". Stop k0s only at t
    ```
 
 3. Start the Rook toolbox. It does not need the operator.
-   Download the file `deploy/examples/toolbox.yaml` of the Rook release first when the cluster has no internet access.
+    Download the file `deploy/examples/toolbox.yaml` of the Rook release first when the cluster has no internet access.
+    Set `APPROVED_CEPH_IMAGE` to the `CephCluster` image from the verified target bundle render.
+    Make that exact image available on every node eligible to run the toolbox.
+    Render the example locally so the first PodSpec already uses that image.
 
-   ```sh
-   kubectl apply -f toolbox.yaml
-   kubectl -n rook-ceph set image deployment/rook-ceph-tools rook-ceph-tools=$(kubectl -n rook-ceph get cephcluster rook-ceph -o jsonpath='{.spec.cephVersion.image}')
-   kubectl -n rook-ceph rollout status deployment/rook-ceph-tools
+    ```bash
+    (
+      set -euo pipefail
+      : "${APPROVED_CEPH_IMAGE:?Set the approved Ceph image from the verified target bundle}"
+      toolbox_image=$(kubectl -n rook-ceph get cephcluster rook-ceph -o jsonpath='{.spec.cephVersion.image}')
+      [[ "$toolbox_image" == "$APPROVED_CEPH_IMAGE" && "$toolbox_image" =~ @sha256:[0-9a-f]{64}$ ]]
+      toolbox_manifest=$(kubectl -n rook-ceph set image --local -f toolbox.yaml "rook-ceph-tools=$toolbox_image" -o yaml)
+      [[ -n "$toolbox_manifest" ]]
+      kubectl -n rook-ceph apply -f - <<< "$toolbox_manifest"
+      kubectl -n rook-ceph rollout status deployment/rook-ceph-tools
+    )
    ```
 
 4. Define the toolbox functions. Set `noout`.
