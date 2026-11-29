@@ -12,7 +12,7 @@ from pathlib import Path
 
 from release_offline_staging import MAX_ZIP_SIZE
 from release_promotion import (
-    FINGERPRINTS, KEYRING, SOURCE_FINGERPRINTS, SOURCE_KEYRING, SourceReads,
+    CI_LOG_LIMIT, FINGERPRINTS, KEYRING, SOURCE_FINGERPRINTS, SOURCE_KEYRING, SourceReads,
     admitted_binding, commit_id, staged_attempt, trusted_keys, verify_protected_source,
     verify_source_approval, verify_staged_payload,
 )
@@ -88,6 +88,145 @@ def policy_reader(objects, scratch, *, git_executable):
     return read_git
 
 
+def _pre_tag_inputs(*, ref, tag_oid, tag_bytes, scratch, trust, read_api, read_log):
+    source = commit_id(trust.source_sha)
+    commit_id(tag_oid)
+    if set(trust.smoke_signers) & set(trust.source_signers):
+        raise ValueError("source approval and smoke receipt require separate authorities")
+    read_git = policy_reader(trust.policy_objects, scratch, git_executable=trust.git_executable)
+    observed_jobs = set()
+
+    def checked_api(endpoint, *args):
+        if args not in ((), ("--paginate", "--slurp")):
+            raise ValueError("unsupported GitHub evidence read")
+        response = read_api(endpoint, *args)
+        if args:
+            _check_job_pages(response, observed_jobs)
+        return response
+
+    reads = SourceReads(read_git, checked_api, read_log)
+    if read_git("cat-file", "-t", source) != b"commit\n":
+        raise ValueError("policy source must be a direct commit")
+    commit = scratch / "policy-commit"
+    commit.write_bytes(read_git("cat-file", "commit", source))
+    if read_git("hash-object", "-t", "commit", "--no-filters", "--", str(commit)) != source.encode("ascii") + b"\n":
+        raise ValueError("policy commit bytes do not match the pinned source")
+    policy_tree = commit_id(read_git("rev-parse", f"{source}^{{tree}}").strip().decode("ascii"))
+    for ring, names, expected_digest, expected_signers in (
+        (KEYRING, FINGERPRINTS, trust.smoke_keyring_digest, trust.smoke_signers),
+        (SOURCE_KEYRING, SOURCE_FINGERPRINTS, trust.source_keyring_digest, trust.source_signers),
+    ):
+        local_ring, signers = trusted_keys(source, scratch, ring, names, read_git=read_git)
+        check_pinned_bytes(local_ring.read_bytes(), expected_digest, ROOT_LIMIT, ring)
+        if tuple(signers) != expected_signers:
+            raise ValueError(f"{names} do not match independently pinned fingerprints")
+
+    main = verify_protected_source(source, reads=reads)
+    approved = verify_source_approval(
+        trust.source_approval, source=source, keyring=scratch / Path(SOURCE_KEYRING).name,
+        fingerprints=trust.source_signers, reads=reads,
+    )
+    if policy_tree != approved["ci_tree_sha"]:
+        raise ValueError("policy tree does not match the admitted source tree")
+    tag, receipt, digest, signer = verify_smoke_tag_bytes(
+        tag_bytes, ref=ref, tag_oid=tag_oid, source_sha=source,
+        keyring=scratch / Path(KEYRING).name, allowed_signers=trust.smoke_signers,
+        hash_tag=lambda path: read_git("hash-object", "-t", "tag", "--no-filters", "--", str(path)),
+    )
+    claimed = admitted_binding(receipt, read_git=read_git)
+    _, artifact, provenance = staged_attempt(claimed, main, read_api=checked_api)
+    return artifact, provenance, approved, claimed, tag, receipt, digest, signer
+
+
+def _check_job_pages(pages, observed_jobs):
+    if not isinstance(pages, list) or not pages or any(
+        not isinstance(page, dict) or not isinstance(page.get("jobs"), list) for page in pages
+    ):
+        raise ValueError("invalid GitHub evidence job pages")
+    count = sum(len(page["jobs"]) for page in pages)
+    for page in pages:
+        if type(page.get("total_count")) is not int or page["total_count"] != count:
+            raise ValueError("incomplete GitHub evidence job pages")
+        for job in page["jobs"]:
+            job_id = job.get("id") if isinstance(job, dict) else None
+            if type(job_id) is not int or job_id <= 0:
+                raise ValueError("invalid GitHub evidence job ID")
+            if job_id in observed_jobs:
+                raise ValueError("duplicate GitHub evidence job ID")
+            observed_jobs.add(job_id)
+
+
+def _approval_expiry(deadline, artifact):
+    return (min(deadline, _github_time(artifact, "expires_at")) - UNIX_EPOCH) // SECOND
+
+
+def capture_pre_tag_evidence(*, ref, tag_oid, tag_bytes, scratch_parent, trust, get_json, get_ci_log):
+    """Collect schema-1 evidence for offline replay. This never authorizes a tag write.
+
+    The trusted launcher injects a GET-only transport fixed to GitHub and Bedrock.
+    `get_json` receives a relative endpoint and `paginate`; it returns raw JSON
+    bytes, with all job pages slurped into an array when paginating. `get_ci_log`
+    receives the verified source-tree job ID and returns raw log bytes. Both
+    readers must enforce the supplied byte limit and absolute deadline.
+    Only the trusted launcher may pin the returned bytes for replay.
+    """
+    started_at = datetime.now(timezone.utc)
+    deadline = trust.evidence_expires_at
+    if deadline.utcoffset() is None or started_at >= deadline:
+        raise ValueError("pre-tag evidence capture deadline is invalid or expired")
+    remaining = EVIDENCE_LIMIT
+    api = {}
+    ci_job = {}
+
+    def bounded_read(get, *args, limit, **kwargs):
+        nonlocal remaining
+        if datetime.now(timezone.utc) >= deadline:
+            raise ValueError("pre-tag evidence capture deadline expired")
+        limit = min(remaining, limit)
+        if limit <= 0:
+            raise ValueError("GitHub evidence exceeds the capture budget")
+        raw = get(*args, limit=limit, deadline=deadline, **kwargs)
+        if datetime.now(timezone.utc) >= deadline:
+            raise ValueError("pre-tag evidence capture deadline expired")
+        if type(raw) is not bytes or not 0 < len(raw) <= limit:
+            raise ValueError("invalid GitHub evidence response size or type")
+        remaining -= len(raw)
+        return raw
+
+    def read_api(endpoint, *args):
+        if endpoint not in api:
+            raw = bounded_read(get_json, endpoint, paginate=bool(args), limit=EVIDENCE_LIMIT)
+            api[endpoint] = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique)
+        return api[endpoint]
+
+    def read_log(job_id):
+        if ci_job:
+            raise ValueError("expected one source-tree job log")
+        raw = bounded_read(get_ci_log, job_id, limit=CI_LOG_LIMIT)
+        ci_job.update(id=job_id, log=base64.b64encode(raw).decode("ascii"))
+        return raw
+
+    with tempfile.TemporaryDirectory(prefix="bedrock-pre-tag.", dir=private_scratch(scratch_parent)) as temp:
+        artifact, *_ = _pre_tag_inputs(
+            ref=ref, tag_oid=tag_oid, tag_bytes=tag_bytes, scratch=Path(temp), trust=trust,
+            read_api=read_api, read_log=read_log,
+        )
+    if not ci_job:
+        raise ValueError("missing GitHub source-tree job log")
+    evidence = json.dumps(
+        {"schema": 1, "observed_at": started_at.isoformat(), "api": api, "ci_job": ci_job},
+        separators=(",", ":"), ensure_ascii=False, allow_nan=False,
+    ).encode("utf-8")
+    if len(evidence) > EVIDENCE_LIMIT:
+        raise ValueError("GitHub evidence exceeds the capture budget")
+    now = datetime.now(timezone.utc)
+    if now < started_at:
+        raise ValueError("pre-tag evidence capture clock moved backward")
+    if now >= UNIX_EPOCH + _approval_expiry(deadline, artifact) * SECOND:
+        raise ValueError("pre-tag evidence or staged artifact expired before capture return")
+    return evidence
+
+
 def verify_pre_tag(*, ref, tag_oid, tag_bytes, archive, scratch_parent, evidence, sigstore_root, trust):
     """Return one exact broker frame after verifying a local tag and stage ZIP.
 
@@ -137,42 +276,12 @@ def verify_pre_tag(*, ref, tag_oid, tag_bytes, archive, scratch_parent, evidence
             raise ValueError("missing pinned log for the approved CI job")
         return base64.b64decode(ci["log"], validate=True)
 
-    if set(trust.smoke_signers) & set(trust.source_signers):
-        raise ValueError("source approval and smoke receipt require separate authorities")
     with tempfile.TemporaryDirectory(prefix="bedrock-pre-tag.", dir=private_scratch(scratch_parent)) as temp:
         scratch = Path(temp)
-        read_git = policy_reader(trust.policy_objects, scratch, git_executable=trust.git_executable)
-        reads = SourceReads(read_git, read_api, read_log)
-        if read_git("cat-file", "-t", source) != b"commit\n":
-            raise ValueError("policy source must be a direct commit")
-        commit = scratch / "policy-commit"
-        commit.write_bytes(read_git("cat-file", "commit", source))
-        if read_git("hash-object", "-t", "commit", "--no-filters", "--", str(commit)) != source.encode("ascii") + b"\n":
-            raise ValueError("policy commit bytes do not match the pinned source")
-        policy_tree = commit_id(read_git("rev-parse", f"{source}^{{tree}}").strip().decode("ascii"))
-        for ring, names, expected_digest, expected_signers in (
-            (KEYRING, FINGERPRINTS, trust.smoke_keyring_digest, trust.smoke_signers),
-            (SOURCE_KEYRING, SOURCE_FINGERPRINTS, trust.source_keyring_digest, trust.source_signers),
-        ):
-            local_ring, signers = trusted_keys(source, scratch, ring, names, read_git=read_git)
-            check_pinned_bytes(local_ring.read_bytes(), expected_digest, ROOT_LIMIT, ring)
-            if tuple(signers) != expected_signers:
-                raise ValueError(f"{names} do not match independently pinned fingerprints")
-
-        main = verify_protected_source(source, reads=reads)
-        approved = verify_source_approval(
-            trust.source_approval, source=source, keyring=scratch / Path(SOURCE_KEYRING).name,
-            fingerprints=trust.source_signers, reads=reads,
+        artifact, provenance, approved, claimed, tag, receipt, digest, signer = _pre_tag_inputs(
+            ref=ref, tag_oid=tag_oid, tag_bytes=tag_bytes, scratch=scratch, trust=trust,
+            read_api=read_api, read_log=read_log,
         )
-        if policy_tree != approved["ci_tree_sha"]:
-            raise ValueError("policy tree does not match the admitted source tree")
-        tag, receipt, digest, signer = verify_smoke_tag_bytes(
-            tag_bytes, ref=ref, tag_oid=tag_oid, source_sha=source,
-            keyring=scratch / Path(KEYRING).name, allowed_signers=trust.smoke_signers,
-            hash_tag=lambda path: read_git("hash-object", "-t", "tag", "--no-filters", "--", str(path)),
-        )
-        claimed = admitted_binding(receipt, read_git=read_git)
-        _, artifact, provenance = staged_attempt(claimed, main, read_api=read_api)
         size = artifact.get("size_in_bytes")
         if type(size) is not int or not 0 < size <= MAX_ZIP_SIZE or archive.stat().st_size != size:
             raise ValueError("local stage ZIP does not match the pinned artifact size")
@@ -183,7 +292,7 @@ def verify_pre_tag(*, ref, tag_oid, tag_bytes, archive, scratch_parent, evidence
             archive, scratch, claimed=claimed, approved=approved, provenance=provenance, trusted_root=root,
             receipt=receipt, digest=digest, signer=signer, fingerprints=trust.smoke_signers,
         )
-        not_after = (min(deadline, _github_time(artifact, "expires_at")) - UNIX_EPOCH) // SECOND
+        not_after = _approval_expiry(deadline, artifact)
         header = f"bedrock-tag-approval/v2\n{ref}\n{source}\n{tag_oid}\n{not_after}\n".encode("ascii")
         frame = header + tag
     if datetime.now(timezone.utc) >= UNIX_EPOCH + not_after * SECOND:

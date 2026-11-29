@@ -1076,10 +1076,10 @@ class PromotionTest(unittest.TestCase):
                 **props, "id": 81, "name": "test", "head_sha": head, "app": {"id": 15368}, "check_suite": {"id": 7},
                 "completed_at": "2026-11-28T07:50:00Z",
             },
-            f"{ci_attempt}/jobs?per_page=100": [{"jobs": [{
-                **ci_job, "name": "test", "check_run_url": f"https://api.github.com/{api}/check-runs/81",
+            f"{ci_attempt}/jobs?per_page=100": [{"total_count": 2, "jobs": [{
+                **ci_job, "id": 81, "name": "test", "check_run_url": f"https://api.github.com/{api}/check-runs/81",
                 "started_at": "2026-11-28T07:45:00Z", "completed_at": "2026-11-28T07:50:00Z",
-            }, {
+            }]}, {"total_count": 2, "jobs": [{
                 **ci_job, "id": 83, "name": "source-tree", "started_at": "2026-11-28T07:04:00Z",
                 "completed_at": "2026-11-28T07:11:00Z", "steps": [{
                     **props, "name": "Record the qualified merge tree", "started_at": "2026-11-28T07:06:00Z",
@@ -1087,7 +1087,7 @@ class PromotionTest(unittest.TestCase):
                 }],
             }]}],
             self.endpoint: self.evidence["artifact"],
-            f"{self.attempt}/jobs?per_page=100": [{"jobs": self.evidence["jobs"]}],
+            f"{self.attempt}/jobs?per_page=100": [{"total_count": len(self.evidence["jobs"]), "jobs": self.evidence["jobs"]}],
             self.attempt: self.evidence["attempt"],
         }
         for path in promotion.REVIEWED_GATE:
@@ -1097,18 +1097,28 @@ class PromotionTest(unittest.TestCase):
         for sha in (head, checkout):
             endpoints[f"{api}/contents/{ci}?ref={sha}"] = {"path": ci, "type": "file", "sha": ci_blob}
         job_log = b"2026-11-28T07:07:00.1234567Z BEDROCK_CI_SOURCE_TREE_V1 " + receipt + b"\r\n"
-        evidence = json.dumps({
+        expected_evidence = {
             "schema": 1, "observed_at": NOW.isoformat(), "api": endpoints,
             "ci_job": {"id": 83, "log": base64.b64encode(job_log).decode()},
-        }).encode()
+        }
         root = self.trusted_root.read_bytes()
         trust = pre_tag.PreTagTrust(
-            source, policy_objects, git_executable, approval, digest(evidence),
+            source, policy_objects, git_executable, approval, "",
             NOW + timedelta(minutes=10, microseconds=999999),
             digest(smoke_ring), (smoke,), digest(source_ring), (approver,), digest(root),
         )
-        params = {"ref": ref, "tag_oid": oid, "tag_bytes": candidate_tag, "archive": self.zip, "scratch_parent": self.scratch,
-                  "evidence": evidence, "sigstore_root": root, "trust": trust}
+
+        def get_json(endpoint, *, paginate, limit, deadline):
+            self.assertEqual(paginate, endpoint.endswith("/jobs?per_page=100"))
+            self.assertGreater(deadline, NOW)
+            raw = json.dumps(endpoints[endpoint], separators=(",", ":")).encode()
+            self.assertGreaterEqual(limit, len(raw))
+            return raw
+
+        read_api = Mock(side_effect=get_json)
+        read_log = Mock(return_value=job_log)
+        capture = {"ref": ref, "tag_oid": oid, "tag_bytes": candidate_tag, "scratch_parent": self.scratch,
+                   "trust": trust, "get_json": read_api, "get_ci_log": read_log}
         empty_tree = git("mktree", data=b"").strip().decode()
         replacement = git("commit-tree", empty_tree, data=b"untrusted replacement\n").strip().decode()
         git("update-ref", f"refs/replace/{source}", replacement)
@@ -1137,6 +1147,14 @@ class PromotionTest(unittest.TestCase):
                 }),
                 patch.object(pre_tag, "_bounded_output", wraps=pre_tag._bounded_output) as policy_command,
             ):
+                evidence = pre_tag.capture_pre_tag_evidence(**capture)
+                self.assertEqual(json.loads(evidence), expected_evidence)
+                self.assertCountEqual([call.args[0] for call in read_api.call_args_list], endpoints.keys())
+                self.assertTrue(all(call.kwargs["deadline"] == trust.evidence_expires_at for call in read_api.call_args_list))
+                read_log.assert_called_once_with(83, limit=promotion.CI_LOG_LIMIT, deadline=trust.evidence_expires_at)
+                trust = replace(trust, evidence_digest=digest(evidence))
+                params = {key: capture[key] for key in ("ref", "tag_oid", "tag_bytes", "scratch_parent")}
+                params.update(archive=self.zip, evidence=evidence, sigstore_root=root, trust=trust)
                 frame = pre_tag.verify_pre_tag(**params)
             self.assertTrue(policy_command.call_args_list)
             for call in policy_command.call_args_list:
@@ -1148,6 +1166,59 @@ class PromotionTest(unittest.TestCase):
             self.assertEqual(broker["_parse_approval"](frame), (ref.encode(), oid.encode(), raw_tag, evidence_epoch))
             self.assertEqual(git("for-each-ref", "refs/tags"), b"")
             self.assertEqual(git("for-each-ref", worktree=candidate), b"")
+            check = endpoints[f"{api}/check-runs/81"]
+            with patch.dict(check, app={"id": 999}), self.assertRaisesRegex(ValueError, "check App.id mismatch"):
+                pre_tag.capture_pre_tag_evidence(**capture)
+            jobs = f"{ci_attempt}/jobs?per_page=100"
+            with (
+                patch.dict(endpoints, {jobs: endpoints[jobs][:1]}),
+                self.assertRaisesRegex(ValueError, "incomplete GitHub evidence job pages"),
+            ):
+                pre_tag.capture_pre_tag_evidence(**capture)
+            stage_jobs = f"{self.attempt}/jobs?per_page=100"
+            stage_page, = endpoints[stage_jobs]
+            for label, path, pages, error in (
+                ("duplicate across PR pages", jobs, [
+                    {"total_count": 4, "jobs": [*page["jobs"], {"id": 99, "name": "other"}]}
+                    for page in endpoints[jobs]
+                ], "duplicate GitHub evidence job ID"),
+                ("duplicate across attempts", stage_jobs, [
+                    {"total_count": 3, "jobs": [*stage_page["jobs"], {"id": 81, "name": "other"}]},
+                ], "duplicate GitHub evidence job ID"),
+                ("nonpositive staging ID", stage_jobs, [
+                    {"total_count": 3, "jobs": [*stage_page["jobs"], {"id": 0, "name": "other"}]},
+                ], "invalid GitHub evidence job ID"),
+                ("boolean staging ID", stage_jobs, [
+                    {"total_count": 3, "jobs": [*stage_page["jobs"], {"id": True, "name": "other"}]},
+                ], "invalid GitHub evidence job ID"),
+            ):
+                with self.subTest(jobs=label):
+                    with patch.dict(endpoints, {path: pages}), self.assertRaisesRegex(ValueError, error):
+                        pre_tag.capture_pre_tag_evidence(**capture)
+                    recorded = json.loads(evidence)
+                    recorded["api"][path] = pages
+                    malformed = json.dumps(recorded).encode()
+                    with self.assertRaisesRegex(ValueError, error):
+                        pre_tag.verify_pre_tag(
+                            **dict(params, evidence=malformed, trust=replace(trust, evidence_digest=digest(malformed))),
+                        )
+            with self.assertRaisesRegex(ValueError, "invalid GitHub evidence response size"):
+                pre_tag.capture_pre_tag_evidence(**dict(capture, get_ci_log=lambda *a, **kw: b"x" * (kw["limit"] + 1)))
+            with (
+                patch.object(pre_tag, "EVIDENCE_LIMIT", len(evidence) - 1),
+                self.assertRaisesRegex(ValueError, "GitHub evidence exceeds the capture budget"),
+            ):
+                pre_tag.capture_pre_tag_evidence(**capture)
+            read_api.reset_mock()
+            main_path = f"{api}/branches/main"
+            with (
+                patch.dict(endpoints[main_path], commit={"sha": "https://example.test/untrusted"}),
+                self.assertRaisesRegex(ValueError, "expected a full Git object ID"),
+            ):
+                pre_tag.capture_pre_tag_evidence(**capture)
+            self.assertEqual([call.args[0] for call in read_api.call_args_list], [main_path])
+            with self.assertRaisesRegex(ValueError, "evidence capture deadline is invalid or expired"):
+                pre_tag.capture_pre_tag_evidence(**dict(capture, trust=replace(trust, evidence_expires_at=NOW)))
             with self.assertRaisesRegex(ValueError, "Git tag object does not match the requested object ID"):
                 tampered = candidate_tag.replace(b"tagger Test ", b"tagger Fake ")
                 pre_tag.verify_pre_tag(**dict(params, tag_bytes=tampered))
@@ -1184,23 +1255,36 @@ class PromotionTest(unittest.TestCase):
             timely_trust = replace(trust, evidence_expires_at=artifact_expiry + timedelta(minutes=1))
             artifact_frame = pre_tag.verify_pre_tag(**dict(params, trust=timely_trust))
             self.assertEqual(broker["_parse_approval"](artifact_frame)[-1], int(artifact_expiry.timestamp()))
-            for label, current_trust, expired_at in (
+            @contextmanager
+            def cleanup_delayed(*args, **kwargs):
+                with tempfile.TemporaryDirectory(*args, **kwargs) as temp:
+                    yield temp
+                self.assertFalse(Path(temp).exists())
+                clock.now.return_value = finished_at
+
+            for label, current_trust, finished_at in (
                 ("rounded evidence", trust, trust.evidence_expires_at.replace(microsecond=0)),
                 ("artifact", timely_trust, artifact_expiry),
             ):
                 with self.subTest(expiring=label):
                     clock.now.return_value = NOW
 
-                    @contextmanager
-                    def cleanup_delayed(*args, **kwargs):
-                        with tempfile.TemporaryDirectory(*args, **kwargs) as temp:
-                            yield temp
-                        self.assertFalse(Path(temp).exists())
-                        clock.now.return_value = expired_at
-
                     with (
                         patch.object(pre_tag, "tempfile", Mock(TemporaryDirectory=cleanup_delayed)),
                         self.assertRaisesRegex(ValueError, "expired before approval return"),
                     ):
                         pre_tag.verify_pre_tag(**dict(params, trust=current_trust))
+                    clock.now.return_value = NOW
+                    with (
+                        patch.object(pre_tag, "tempfile", Mock(TemporaryDirectory=cleanup_delayed)),
+                        self.assertRaisesRegex(ValueError, "expired before capture return"),
+                    ):
+                        pre_tag.capture_pre_tag_evidence(**dict(capture, trust=current_trust))
+            clock.now.return_value = NOW
+            finished_at = NOW - timedelta(seconds=1)
+            with (
+                patch.object(pre_tag, "tempfile", Mock(TemporaryDirectory=cleanup_delayed)),
+                self.assertRaisesRegex(ValueError, "capture clock moved backward"),
+            ):
+                pre_tag.capture_pre_tag_evidence(**capture)
         self.assertEqual(list(self.scratch.iterdir()), [])

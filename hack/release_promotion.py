@@ -34,6 +34,7 @@ SOURCE_KEYRING = f"{TRUST}/source-approval.gpg"
 SOURCE_FINGERPRINTS = f"{TRUST}/source-approval-fingerprints.txt"
 CI_WORKFLOW = ".github/workflows/ci.yml"
 CI_APP_ID = 15368
+CI_LOG_LIMIT = 512 * 1024
 CI_RECEIPT_LINE = re.compile(
     rb"^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z) BEDROCK_CI_SOURCE_TREE_V1 (\{[^\r\n]*\})\r?$",
     re.MULTILINE,
@@ -146,14 +147,14 @@ def read_ci_log(job_id):
     path = f"{API}/actions/jobs/{job_id}/logs"
     # GitHub job logs can contain ANSI escapes. Consume them only in the bounded parser.
     try:
-        return _bounded_output((*GH, "--allow-escape-sequences", path), limit=512 * 1024, env=os.environ)
+        return _bounded_output((*GH, "--allow-escape-sequences", path), limit=CI_LOG_LIMIT, env=os.environ)
     except ValueError as exc:
         raise ValueError("CI job log unavailable; requires gh api --allow-escape-sequences and a bounded log") from exc
 
 
 def verify_ci_receipt(approved, source_job, step, *, read_job_log):
     logs = read_job_log(source_job["id"])
-    if type(logs) is not bytes or len(logs) > 512 * 1024:
+    if type(logs) is not bytes or len(logs) > CI_LOG_LIMIT:
         raise ValueError("CI job log exceeds the receipt parser limit")
     receipts = CI_RECEIPT_LINE.findall(logs)
     if len(receipts) != 1:
