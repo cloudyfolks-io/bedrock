@@ -16,6 +16,33 @@ render() {
   helm template --namespace rook-ceph --kube-version v1.36.3 "$@"
 }
 
+# These charts expose no pull-policy value for the CSI manager and toolbox.
+render_never() (
+  local deployment="$1" container="$2" scratch
+  shift 2
+  scratch=$(mktemp -d)
+  trap 'rm -f "$scratch/rendered.yaml" "$scratch/kustomization.yaml"; rmdir "$scratch"' EXIT
+  render "$@" > "$scratch/rendered.yaml"
+  cat > "$scratch/kustomization.yaml" <<EOF
+resources:
+- rendered.yaml
+patches:
+- patch: |-
+    apiVersion: apps/v1
+    kind: Deployment
+    metadata:
+      name: $deployment
+      namespace: rook-ceph
+    spec:
+      template:
+        spec:
+          containers:
+          - name: $container
+            imagePullPolicy: Never
+EOF
+  kubectl kustomize "$scratch"
+)
+
 cd "$1"
 check "$inputs/rook-charts.sha256"
 
@@ -30,10 +57,11 @@ SHA256SUMS
     cat 00-volumesnapshotclasses.yaml 01-volumesnapshotcontents.yaml 02-volumesnapshots.yaml
     ;;
   operator)
-    render rook-ceph ./rook-ceph-v1.20.6.tgz -f "$inputs/rook-operator-values.yaml"
+    render_never ceph-csi-controller-manager manager \
+      rook-ceph ./rook-ceph-1.21.0.tgz -f "$inputs/rook-operator-values.yaml"
     ;;
   drivers)
-    render ceph-csi-drivers ./ceph-csi-drivers-1.0.4.tgz -f "$inputs/ceph-csi-drivers-values.yaml"
+    render ceph-csi-drivers ./ceph-csi-drivers-1.1.0.tgz -f "$inputs/ceph-csi-drivers-values.yaml"
     ;;
   cluster)
     (
@@ -42,7 +70,8 @@ SHA256SUMS
 001ac7241918aa3e160758eb3b70afcf5cfc9ca1350369e4aaeeecdf795de41c  old-rook-values.yaml
 SHA256SUMS
     )
-    render rook-ceph-cluster ./rook-ceph-cluster-v1.20.6.tgz \
+    render_never rook-ceph-tools rook-ceph-tools \
+      rook-ceph-cluster ./rook-ceph-cluster-1.21.0.tgz \
       -f "$inputs/../old-rook-values.yaml" -f "$inputs/rook-cluster-images.yaml"
     ;;
   *)

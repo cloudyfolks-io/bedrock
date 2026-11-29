@@ -4,22 +4,22 @@ operatorConfig:
     imageSet: &imageSet
       name: rook-csi-operator-image-set-configmap
     nodePlugin: &nodePlugin
-      kubeletDirPath: /var/lib/k0s/kubelet
+      kubeletDirPath: /var/lib/kubelet
       imagePullPolicy: Never
     controllerPlugin: &controllerPlugin
       imagePullPolicy: Never
 
 drivers:
-  rbd: &legacyDriver
+  rbd: &regionalDriver
     name: rook-ceph.rbd.csi.ceph.com
     imageSet: *imageSet
-    # Legacy regional values enable RBD snapshots; the 1.0.4 chart defaults to none.
+    # Regional values enable RBD snapshots; the chart defaults to none for RBD.
     snapshotPolicy: volumeSnapshot
     deployCsiAddons: false
     nodePlugin: *nodePlugin
     controllerPlugin: *controllerPlugin
   cephfs:
-    <<: *legacyDriver
+    <<: *regionalDriver
     name: rook-ceph.cephfs.csi.ceph.com
     cephFsClientType: kernel
   nfs:
