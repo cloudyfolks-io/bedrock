@@ -296,8 +296,9 @@ Then `hack/e2e-init.sh` creates this underlay before it starts the cluster.
 | veth pair | `bdrpub0` (host side) and `bdrpub0p` (peer side) |
 | network namespace | `bdrext`, holds `bdrpub0p` with the address `192.0.2.250/24` |
 | provider network | `192.0.2.0/24`, gateway `192.0.2.1`, interface `bdrpub0` |
-| services veth pair | `bdrsvc0` (host side) and `bdrsvc0p` (peer side, in `bdrext` with the address `203.0.113.250/24`) |
-| services provider network | `203.0.113.0/24`, gateway `203.0.113.1`, interface `bdrsvc0`, role `services`, `excludeIPs` `203.0.113.240..203.0.113.254` |
+| services veth pair | `bdrsvc0` (host side) and `bdrsvc0p` (peer side, in `bdrext` with the address `203.0.112.250/22`) |
+| services provider network | `203.0.112.0/22`, gateway `203.0.112.1`, interface `bdrsvc0`, role `services` |
+| services IPAM exclusions | `203.0.112.249..203.0.112.250` for the bridge and external peer, `203.0.113.0..203.0.113.255` for database VIPs, and `203.0.115.240..203.0.115.254` for the services identities |
 
 The services provider network has no effect until the step `network_services_identity` sets the three services Settings.
 
@@ -503,7 +504,7 @@ The steps `network_underlay`, `network_frr_agent`, `network_guest_parity`, `netw
 | `network_host_guard` | The script gives the host the address `192.0.2.249/24` on `br-public` and starts a NodePort Service `30180` with a busybox pod in the namespace `guard-e2e`. A VM `guard-probe` reaches the internet through the InternetGateway. Its guest tries TCP to `192.0.2.249` on ports 22, 6443 and 30180 in a loop and pings `192.0.2.250`. Before the guard, the guest reaches port 22. Then the script sets `spec.tenantLegs` of the Cluster to `br-public` and `br-services` and sets `spec.managementCIDR` if it is empty. The script enables management on the host first and waits for `ManagementApplied`, because host management applies the guard. `TenantLegsGuarded` and `NodePortsScoped` become `True`, and `nft list table inet bedrock_legs` on the host lists both interfaces. After that the three connects fail in two checked rounds, the ping still works, the drop counters of `leg_input` and `prerouting` are above zero, and the NodePort still answers on the management address of the host. The step runs after `addons_grafana_and_alerts`, before the cascade steps, because the guard changes the host. At the end, it removes `spec.tenantLegs` and waits until the table is gone. Management stays enabled. |
 | `network_peering` | The step makes the Network `peer` with the range `10.101.0.0/16` and a Subnet, and a `NetworkPeering` of the two Networks. The peering is `Programmed` with a connect network from `169.254.0.0/16`. Both Vpcs list each other, and the tenant Vpc has the route to `10.101.0.0/16`. A VM `peer-probe` on the peer Network pings `vm1` across the peering. After the peering is deleted, both Vpcs have no `vpcPeerings` and no `staticRoutes`. |
 | `network_internal_load_balancer` | A LoadBalancer without an ElasticIP is `Programmed`. Its `status.address` is a `Vip` of the plane Subnet `acme-lb` (`100.69.0.0/24`, gateway `100.69.0.1`), the `Vip` has no type `switch_lb_vip`, and OVN holds the address with port 8080. |
-| `network_services_identity` | The step sets `network.services.provider-network` to `services`, `network.services.identity-range` to `203.0.113.240/29` and `network.services.resolver`. The Network `acme` gets `status.servicesIdentity` from the range. The Fabric `OvnEip` `acme-services-snat` has the same address, three `OvnSnatRule` objects exist, and the Vpc lists `provider-services`. The step keeps the three Settings: a Network that has recorded an identity stays `ExternalReady` only while they are set, and every later step runs with the services plane on. |
+| `network_services_identity` | The step sets `network.services.provider-network` to `services`, `network.services.identity-range` to `203.0.115.240/29` and `network.services.resolver`. The Network `acme` gets `status.servicesIdentity` from the range. The Fabric `OvnEip` `acme-services-snat` has the same address, three `OvnSnatRule` objects exist, and the Vpc lists `provider-services`. The step keeps the three Settings: a Network that has recorded an identity stays `ExternalReady` only while they are set, and every later step runs with the services plane on. |
 
 The test VM `vm2` has no SSH key.
 Its user data is a shell script, and cirros runs it at boot.
@@ -543,9 +544,8 @@ The tenant job does not check these items.
 ## Database steps
 
 The steps of `hack/e2e/tenant/database.sh` need the services plane and a kube-vip range.
-Set `E2E_DATABASE_VIP_RANGE` to an IPv4 network inside the services network `203.0.113.0/24`, for example `203.0.113.128/26`.
-The range must not overlap `203.0.113.240/29`. `local-ci.sh` and the CI workflow set it.
-Without the variable, `database_prepare` fails.
+Set `E2E_DATABASE_VIP_RANGE` to an IPv4 CIDR inside the reserved `203.0.113.0/24` pool, for example `203.0.113.128/26`. The prefix must be `/29` or shorter.
+`local-ci.sh` and the CI workflow set it. `database_prepare` checks the live IPAM exclusions before assigning `203.0.112.249/22` to `br-services`.
 
 | Step | Check |
 | --- | --- |

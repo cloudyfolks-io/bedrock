@@ -425,6 +425,13 @@ assert_secret_encrypted() {
   expect_equal 'k8s:enc:aesgcm:v1:key1:' "$(etcd_value "/registry/secrets/$1/$2" | head -c 23)" "secret $1/$2 is encrypted in etcd"
 }
 
+# Fabric IPAM must leave the fixture's static addresses and DB VIP pool free.
+e2e_services_host_ip=203.0.112.249
+e2e_services_peer_ip=203.0.112.250
+e2e_services_host_exclusion="$e2e_services_host_ip..$e2e_services_peer_ip"
+e2e_database_vip_prefix=203.0.113
+e2e_database_vip_exclusion="$e2e_database_vip_prefix.0..$e2e_database_vip_prefix.255"
+
 underlay_remove() {
   local veth netns
   veth=$(state_read veth)
@@ -463,7 +470,7 @@ provider_underlay_up() {
   ip link set bdrsvc0 up
   ip link set bdrsvc0p netns bdrext
   ip -n bdrext link set bdrsvc0p up
-  ip -n bdrext addr add 203.0.112.250/22 dev bdrsvc0p
+  ip -n bdrext addr add "$e2e_services_peer_ip/22" dev bdrsvc0p
   underlay_is_ready
 }
 
@@ -477,7 +484,8 @@ provider_network_entry() {
 }
 
 services_network_entry() {
-  echo "{name: services, interface: bdrsvc0, cidr: 203.0.112.0/22, gateway: 203.0.112.1, excludeIPs: [\"203.0.115.240..203.0.115.254\"], role: services}"
+  printf '{name: services, interface: bdrsvc0, cidr: 203.0.112.0/22, gateway: 203.0.112.1, excludeIPs: ["%s", "%s", "203.0.115.240..203.0.115.254"], role: services}\n' \
+    "$e2e_services_host_exclusion" "$e2e_database_vip_exclusion"
 }
 
 docs_restore_script() {
