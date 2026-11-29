@@ -111,6 +111,12 @@ jobs:
     env:
       UI_PREBUILT: "1"
     steps:
+      - &disable-swap
+        name: Disable swap on the hosted runner
+        timeout-minutes: 2
+        run: |
+          sudo swapoff -a || { cat /proc/swaps; exit 1; }
+          awk '{ print } END { exit (NR != 1) }' /proc/swaps
       - uses: actions/checkout@v5
       - uses: actions/download-artifact@v4
         with:
@@ -139,11 +145,7 @@ jobs:
     env:
       UI_PREBUILT: "1"
     steps:
-      - &disable-swap
-        name: Disable swap on the hosted runner
-        run: |
-          sudo swapoff -a || { cat /proc/swaps; exit 1; }
-          awk '{ print } END { exit (NR != 1) }' /proc/swaps
+      - *disable-swap
       - uses: actions/checkout@v5
       - uses: actions/download-artifact@v4
         with:

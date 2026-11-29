@@ -72,6 +72,16 @@ class PlanTest(unittest.TestCase):
         self.assertIn("needs: [upgrade-build]", workflow)
         self.assertIn('test "$(cat dist/upgrade-source)" = "$(git rev-parse HEAD)"', workflow)
 
+    def test_hosted_e2e_jobs_start_with_bounded_swap_setup(self):
+        workflow = (Path(__file__).resolve().parents[1] / ".github/workflows/ci.yml").read_text()
+        for job in sorted(ALL):
+            with self.subTest(job=job):
+                section = workflow.split(f"\n  e2e-{job}:\n", 1)[1]
+                first_step = section.split("\n    steps:\n", 1)[1].splitlines()[0]
+                self.assertRegex(first_step, r"^      - [*&]disable-swap$")
+        step = workflow.split("      - &disable-swap\n", 1)[1].split("      - ", 1)[0]
+        self.assertIn("        timeout-minutes: 2\n", step)
+
     def test_aggregate_requires_exact_selected_jobs(self):
         workflow = (Path(__file__).resolve().parents[1] / ".github/workflows/ci.yml").read_text()
         aggregate = workflow.split("  test:\n", 1)[1].split("  e2e-kind:\n", 1)[0]
