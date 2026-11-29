@@ -10,6 +10,11 @@ on:
         description: "Retry authn, tenant, upgrade and upgrade-abort for bootstrap diagnostics"
         type: boolean
         default: false
+      bootstrap_retry_scope:
+        description: "Bootstrap diagnostic jobs (requires bootstrap_retry)"
+        type: choice
+        options: [all, init]
+        default: all
   workflow_call:
 permissions:
   contents: read
@@ -31,13 +36,18 @@ jobs:
           BASE: ${{ github.event.pull_request.base.sha }}
           HEAD: ${{ github.event.pull_request.head.sha }}
           BOOTSTRAP_RETRY: ${{ github.event_name == 'workflow_dispatch' && inputs.bootstrap_retry }}
+          BOOTSTRAP_RETRY_SCOPE: ${{ inputs.bootstrap_retry_scope }}
         run: |
           : > changed-paths
           if [ "$EVENT" = pull_request ]; then
             git diff --no-renames --name-only -z "$BASE...$HEAD" > changed-paths
             python3 hack/ci_plan.py --paths-file changed-paths >> "$GITHUB_OUTPUT"
-          elif [ "$BOOTSTRAP_RETRY" = true ]; then
-            echo 'jobs=["authn","tenant","upgrade"]' >> "$GITHUB_OUTPUT"
+          elif [ "$EVENT" = workflow_dispatch ] && [ "$BOOTSTRAP_RETRY" = true ]; then
+            case "$BOOTSTRAP_RETRY_SCOPE" in
+              ""|all) echo 'jobs=["authn","tenant","upgrade"]' >> "$GITHUB_OUTPUT" ;;
+              init) echo 'jobs=["authn","tenant"]' >> "$GITHUB_OUTPUT" ;;
+              *) echo 'Unknown bootstrap diagnostic scope' >&2; exit 1 ;;
+            esac
           else
             python3 hack/ci_plan.py --paths-file changed-paths --full >> "$GITHUB_OUTPUT"
           fi
@@ -181,10 +191,17 @@ jobs:
       - run: for ((attempt=0; attempt<30; attempt++)); do curl -sf http://localhost:5000/v2/ && break; sleep 1; done; curl -sf http://localhost:5000/v2/
       - run: docker push localhost:5000/bedrock:dev
       - run: make release-from-build bundle-from-release VERSION=dev IMAGE=localhost:5000/bedrock:dev PIN_DIGESTS=1
-      - run: docker rm -f registry
+      - name: Reclaim release build space before authn bootstrap
+        run: |
+          # The offline bundle now contains the release images and k0s assets.
+          docker rm -fv registry
+          docker system prune -af
+          rm -rf -- dist/cache/blobs dist/cache/k0s
       - run: CGO_ENABLED=0 go test -c -tags e2e -o dist/e2e-authn-amd64.test ./test/e2e/authn
       - run: make crane && CRANE=$(go env GOPATH)/bin/crane hack/e2e-authn-images.sh
-      - run: sudo -E env "PATH=$PATH" KUBECONFIG=/var/lib/k0s/pki/admin.conf BUNDLE=dist/bedrock-dev-bundle-amd64.tar.zst IMAGE=localhost:5000/bedrock:dev E2E_HOSTED_CPU=1 hack/e2e-init.sh
+      - run: |
+          df -h /
+          sudo -E env "PATH=$PATH" KUBECONFIG=/var/lib/k0s/pki/admin.conf BUNDLE=dist/bedrock-dev-bundle-amd64.tar.zst IMAGE=localhost:5000/bedrock:dev E2E_HOSTED_CPU=1 hack/e2e-init.sh
       - run: sudo -E env "PATH=$PATH" BEDROCK_BIN=dist/bedrock-dev-linux-amd64 E2E_TEST=dist/e2e-authn-amd64.test hack/e2e-authn.sh
   e2e-tenant:
     runs-on: ubuntu-24.04

@@ -87,23 +87,35 @@ class PlanTest(unittest.TestCase):
         root = Path(__file__).resolve().parents[1]
         workflow = (root / ".github/workflows/ci.yml").read_text()
         self.assertRegex(workflow, r"\n      bootstrap_retry:\n[^\n]+\n        type: boolean\n        default: false\n")
+        self.assertRegex(workflow, r"\n      bootstrap_retry_scope:\n[^\n]+\n        type: choice\n"
+                         r"        options: \[all, init\]\n        default: all\n")
         self.assertIn("  workflow_call:\npermissions:", workflow)
         plan = workflow.split("  plan:\n", 1)[1].split("  fast-checks:\n", 1)[0]
         self.assertIn("github.event_name == 'workflow_dispatch' && inputs.bootstrap_retry", plan)
         script = textwrap.dedent(plan.split("        run: |\n", 1)[1])
         with tempfile.TemporaryDirectory() as scratch:
             (Path(scratch) / "hack").symlink_to(root / "hack")
-            for event, retry, expected in (
-                ("workflow_dispatch", "true", ["authn", "tenant", "upgrade"]),
-                ("workflow_dispatch", "false", sorted(ALL)),
-                ("push", "false", sorted(ALL)),  # Release calls CI from a tag push.
+            for event, retry, scope, expected in (
+                ("workflow_dispatch", "true", "", ["authn", "tenant", "upgrade"]),
+                ("workflow_dispatch", "true", "all", ["authn", "tenant", "upgrade"]),
+                ("workflow_dispatch", "true", "init", ["authn", "tenant"]),
+                ("workflow_dispatch", "true", "unexpected", None),
+                ("workflow_dispatch", "false", "init", sorted(ALL)),
+                ("schedule", "true", "init", sorted(ALL)),
+                ("push", "false", "", sorted(ALL)),  # Release calls CI from a tag push.
             ):
-                with self.subTest(event=event, retry=retry):
+                with self.subTest(event=event, retry=retry, scope=scope):
                     result = subprocess.run(
                         ["bash", "-e", "-c", script], cwd=scratch,
                         env={**os.environ, "EVENT": event, "BOOTSTRAP_RETRY": retry,
-                             "GITHUB_OUTPUT": "/dev/stdout"}, capture_output=True, check=True, text=True,
+                             "BOOTSTRAP_RETRY_SCOPE": scope, "GITHUB_OUTPUT": "/dev/stdout"},
+                        capture_output=True, text=True,
                     )
+                    if expected is None:
+                        self.assertNotEqual(result.returncode, 0)
+                        self.assertEqual(result.stdout, "")
+                        continue
+                    self.assertEqual(result.returncode, 0, result.stderr)
                     self.assertEqual(json.loads(result.stdout.removeprefix("jobs=")), expected)
         for job, next_job in (("envtest", "test"), ("test", "e2e-kind")):
             section = workflow.split(f"  {job}:\n", 1)[1].split(f"  {next_job}:\n", 1)[0]
