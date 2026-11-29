@@ -413,13 +413,14 @@ class PromotionTest(unittest.TestCase):
             patch.object(promotion, "download_artifact", wraps=promotion.download_artifact) as download,
             patch("release_bundle_contents.subprocess.run", side_effect=run_sealed),
         ):
-            oid, directory, digest = self.gate()
+            oid, directory, digest, layout = self.gate()
         download.assert_called_once_with(f"{self.endpoint}/zip", self.scratch / "actions.zip", self.zip.stat().st_size)
         self.assertFalse((self.scratch / "actions.zip").exists())
         self.assertEqual(oid, self.oid)
         self.assertEqual(digest, self.binding["bedrock_index"])
         self.assertEqual({path.name: path.read_bytes() for path in directory.iterdir()}, files)
-        self.assertEqual(list(self.scratch.iterdir()), [directory])
+        self.assertEqual(set(self.scratch.iterdir()), {directory, layout})
+        self.assertEqual(layout.stat().st_mode & 0o777, 0o700)
         self.assertEqual([call.args[0] for call in self.cosign.call_args_list], [
             ("cosign", "verify-blob", "--trusted-root", str(self.trusted_root),
              "--certificate-identity",
@@ -427,6 +428,19 @@ class PromotionTest(unittest.TestCase):
              "--certificate-oidc-issuer", "https://token.actions.githubusercontent.com", "--bundle", signature, name)
             for name, signature in ((staging.ATTESTATION, staging.ATTESTATION_SIGNATURE), (SUMS, SIGNATURE))
         ])
+
+    def test_verified_promotion_layout_reaches_offline_importer(self):
+        if not self.verifier.exists():
+            self.skipTest("requires the offline Go Fabric verifier")
+        self.create_artifact()
+        _, _, digest, layout = self.gate()
+        result = subprocess.run(
+            ("go", "test", "-count=1", "-run", "^TestImportPromotionHandoff$", "./internal/release"),
+            cwd=Path(__file__).resolve().parents[1],
+            env={**os.environ, "PROMOTION_TEST_OCI_LAYOUT": str(layout), "PROMOTION_TEST_OCI_DIGEST": digest},
+            capture_output=True, text=True, timeout=120,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_retain_oci_only_after_packed_assets_verify(self):
         if not self.verifier.exists():

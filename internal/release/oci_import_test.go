@@ -210,6 +210,36 @@ func TestImportVerifiedOCIExactGraphAndRetry(t *testing.T) {
 	}
 }
 
+func TestImportPromotionHandoff(t *testing.T) {
+	source := layout.Path(os.Getenv("PROMOTION_TEST_OCI_LAYOUT"))
+	if source == "" {
+		t.Skip("requires the promotion ZIP fixture from test_ci_release_promotion.py")
+	}
+	target, err := name.NewDigest(importFixtureHost+"/bedrock@"+os.Getenv("PROMOTION_TEST_OCI_DIGEST"), name.StrictValidation)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wire := newImportFixtureWire(t)
+	if err := ImportVerifiedOCI(t.Context(), string(source), target, wire); err != nil {
+		t.Fatal(err)
+	}
+	wantIndex := importFixtureRepository + "manifests/" + target.DigestStr()
+	if len(wire.writes) != 6 || wire.writes[5] != wantIndex {
+		t.Fatalf("expected three blobs, two child manifests and the pinned index: %v", wire.writes)
+	}
+	for _, digest := range wire.writes[:3] {
+		wire.requireStored(t, source, "blobs", digest, "")
+	}
+	for _, path := range wire.writes[3:5] {
+		wire.requireStored(t, source, "manifests", strings.TrimPrefix(path, importFixtureRepository+"manifests/"), string(types.OCIManifestSchema1))
+	}
+	wire.requireStored(t, source, "manifests", target.DigestStr(), string(types.OCIImageIndex))
+	wire.mutations = 0
+	if err := ImportVerifiedOCI(t.Context(), string(source), target, wire); err != nil || wire.mutations != 0 {
+		t.Fatalf("identical promotion retry performed %d mutations: %v", wire.mutations, err)
+	}
+}
+
 func (w *importFixtureWire) requireStored(t *testing.T, source layout.Path, kind, digest, media string) {
 	t.Helper()
 	rec := httptest.NewRecorder()

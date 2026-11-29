@@ -201,7 +201,8 @@ def extract_raw_layout(archive, layout, dirs, digests):
                 digests[name] = name.name  # verify_layout checks the content address.
 
 
-def verify_offline_staging(zip_path, *, out_parent, binding, approved, trusted_root, retain_oci=False):
+def verify_offline_staging(zip_path, *, out_parent, binding, approved, trusted_root,
+                           retain_layout=False, retain_oci=False):
     """Consume locally available bytes bound to a pre-authenticated release receipt."""
     _check_binding(binding)
     scratch = private_scratch(out_parent)
@@ -244,14 +245,15 @@ def verify_offline_staging(zip_path, *, out_parent, binding, approved, trusted_r
             checksums = verify_checksums(directory, binary, bundle, parts)
             _match_github(binding, checksums, "staged checksums")
             result = {"asset_directory": directory, "binding": {"bedrock_index": expected_oci["index"], **checksums}}
-            raw_digest = hashes[raw_oci] if retain_oci else None
+            raw_digest = hashes[raw_oci] if retain_layout or retain_oci else None
             with verified_raw_oci(staging / raw_oci, staging / BUILD_METADATA, raw_digest) as (layout, observed, digests):
                 if observed != expected_oci:
                     raise ValueError("raw OCI graph differs from attested index or platform digests")
                 verify_bundle(directory, binding, binding["fabric_ref"], approved)
-                if retain_oci:
+                if retain_layout or retain_oci:
                     retained = layout.rename(scratch / f"{directory.name}.oci")
                     result["oci_layout"] = retained
+                if retain_oci:
                     result["raw_oci"] = (staging / raw_oci).rename(directory / raw_oci)
                     result["file_digests"] = {
                          **{directory / name: hashes[name].removeprefix("sha256:") for name in (*binary, SUMS, raw_oci)},
