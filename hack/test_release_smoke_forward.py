@@ -15,7 +15,7 @@ from unittest.mock import patch
 
 import release_smoke_forward as forward
 from release_grouped_smoke import CHECKS
-from release_smoke_host import write_stage_observations
+from release_smoke_host import write_observations
 
 
 def sha(data):
@@ -594,7 +594,7 @@ class ForwardRuntimeTest(unittest.TestCase):
         self.assertIs(result["authn"]["assert_authn"], True)
         self.assertIs(result["dns"]["cluster_dns"], True)
         self.assertIs(result["encrypted_etcd_restore"]["sealed_snapshot_restore"], True)
-        write_stage_observations(self.run, result)
+        write_observations(self.run, "stage", self.run.checks, result, forward_digests=(sha(raw), sha(exit_raw)))
         for check in self.run.checks:
             record = json.loads((self.root / f"stage-{check}.json").read_bytes())
             self.assertEqual(record["observed"], result[check])

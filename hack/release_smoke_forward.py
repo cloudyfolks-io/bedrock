@@ -138,20 +138,20 @@ def native_teardown_proof(raw, *, nonce, binding_sha256, guest, lima_home):
     }
 
 
-def verify_git(repo):
+def git_forward(repo, *args):
     env = {"PATH": os.environ.get("PATH", os.defpath), "LC_ALL": "C", "GIT_NO_REPLACE_OBJECTS": "1",
            "GIT_NO_LAZY_FETCH": "1", "GIT_OPTIONAL_LOCKS": "0", "GIT_CONFIG_NOSYSTEM": "1",
            "GIT_CONFIG_GLOBAL": os.devnull}
+    return subprocess.run(
+        ("git", "-C", str(repo), *args), check=True, capture_output=True, timeout=15, env=env,
+    )
 
-    def git(*args):
-        return subprocess.run(
-            ("git", "-C", str(repo), *args), check=True, capture_output=True, timeout=15, env=env,
-        )
 
+def verify_git(repo):
     # The compiled fingerprint authenticates the public key from the pinned object.
     with tempfile.TemporaryDirectory(prefix="forward-gpg.") as temp:
         keyring = Path(temp) / "trusted.gpg"
-        keyring.write_bytes(git("show", f"{HARNESS}:release/trust/promotion.gpg").stdout)
+        keyring.write_bytes(git_forward(repo, "show", f"{HARNESS}:release/trust/promotion.gpg").stdout)
         program = Path(temp) / "gpg"
         program.write_text(
             "#!/bin/sh\nexec gpg --no-options --batch --no-tty --no-autostart --disable-dirmngr "
@@ -161,12 +161,14 @@ def verify_git(repo):
         )
         program.chmod(0o700)
         for action, oid in (("verify-tag", SOURCE_TAG), ("verify-commit", HARNESS)):
-            status = git("-c", "gpg.format=openpgp", "-c", f"gpg.openpgp.program={program}", action, "--raw", oid)
+            status = git_forward(
+                repo, "-c", "gpg.format=openpgp", "-c", f"gpg.openpgp.program={program}", action, "--raw", oid,
+            )
             fingerprints = [line.split()[-1] for line in status.stderr.splitlines()
                             if line.startswith(b"[GNUPG:] VALIDSIG ")]
             if fingerprints != [SIGNER.encode("ascii")]:
                 raise ValueError(f"unexpected signer for {oid}")
-    if git("rev-parse", "--verify", f"{SOURCE_TAG}^{{commit}}").stdout.strip() != SOURCE_COMMIT.encode("ascii"):
+    if git_forward(repo, "rev-parse", "--verify", f"{SOURCE_TAG}^{{commit}}").stdout.strip() != SOURCE_COMMIT.encode("ascii"):
         raise ValueError("the signed published tag does not identify the pinned installer")
 
 

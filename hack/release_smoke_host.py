@@ -20,6 +20,7 @@ from release_grouped_smoke import (
     evidence_bytes, hold_slot, run_prepared_grouped_smoke, write_record_at,
 )
 from release_smoke_forward import FORWARD_EXIT, FORWARD_LOG
+from release_smoke_forward_stage import ProtectedForward
 from release_smoke_guest import GuestRunner, fixture_bytes, fixture_preflight
 from release_smoke_inputs import prepare_smoke_inputs
 from release_smoke_receipt import STAGES, _matches, _require_fields, _unique, parse_receipt
@@ -193,7 +194,7 @@ def _completed_receipt(batch, binding, locks, slot_directory, not_after, guests,
 def launch_grouped_smoke(*, archive, scratch, approval, stage_evidence, trusted_root,
                          batch, handoff_root, not_after, locks, slot_directory, guests, fixture,
                          authorize, check_idle, establish_handoff, prove_isolation, teardown_handoff,
-                         stages, replays):
+                         stages, replays, forward=None):
     """Return unsigned receipt bytes only after the full host launch succeeds.
 
     This module has no CLI and must be installed outside the candidate checkout.
@@ -212,6 +213,10 @@ def launch_grouped_smoke(*, archive, scratch, approval, stage_evidence, trusted_
     evidence. Forward and SQLite replays use retained bytes and host-owned
     input pins.
 
+    Supply a ProtectedForward from the protected service to assemble the exact
+    forward stage. Omit "forward" from stages and replays in that case; the
+    launcher installs the paired adapter and replay and owns its handoff lifetime.
+
     The service mounts the handoff read-only in a private namespace. It must
     prevent other writers and hide the writable source, inherited descriptors,
     and mount privileges from stage subprocesses. Prove those properties before
@@ -225,9 +230,16 @@ def launch_grouped_smoke(*, archive, scratch, approval, stage_evidence, trusted_
         raise ValueError("grouped smoke requires a loopback-only network namespace")
     executable, _ = fixture_bytes(fixture)
     fixture_preflight(executable)
-    _require_fields(stages, STAGES[:-1], "approved smoke adapters")
-    trusted_replays = approved_replays(replays)
     stages = dict(stages)
+    replays = dict(replays)
+    if forward is not None:
+        if not isinstance(forward, ProtectedForward) or "forward" in stages or "forward" in replays:
+            raise ValueError("protected forward must supply both the forward stage and replay")
+        _require_fields(stages, STAGES[1:-1], "approved smoke adapters")
+        _require_fields(replays, ("fresh_install_sqlite",), "approved native evidence replays")
+    else:
+        _require_fields(stages, STAGES[:-1], "approved smoke adapters")
+        approved_replays(replays)
     guests = approved_guests(guests)
     locks = tuple(locks)
     if len(locks) != 4 or {pin.path.name for pin in locks} != LOCK_NAMES:
@@ -265,9 +277,7 @@ def launch_grouped_smoke(*, archive, scratch, approval, stage_evidence, trusted_
         )
         if digests != owned_forward_digests:
             raise ValueError("retained forward evidence differs from the owned guest command")
-        return trusted_replays["forward"](run, records)
-
-    replays = {**trusted_replays, "forward": replay_owned_forward}
+        return replays["forward"](run, records)
 
     def stage(run, inputs):
         nonlocal owned_forward_digests
@@ -282,6 +292,8 @@ def launch_grouped_smoke(*, archive, scratch, approval, stage_evidence, trusted_
             if not available:
                 raise ValueError("stage guest factory is single-use")
             available = False
+            if forward is not None and run.stage == "forward":
+                check_host_capacity(batch, slot_directory.path, run.stage)
             info = run.directory.lstat()
             if (info.st_dev, info.st_ino) != run.directory_identity:
                 raise ValueError("smoke evidence directory changed")
@@ -294,13 +306,13 @@ def launch_grouped_smoke(*, archive, scratch, approval, stage_evidence, trusted_
             runner.start()
             started = True
 
-            def forward():
+            def run_forward():
                 return runner.forward()
 
             def shell(script, args, *, seconds, label):
                 return runner.shell(script, args, seconds=seconds, label=label)
 
-            return GuestWorkload(forward, shell)
+            return GuestWorkload(run_forward, shell)
 
         try:
             observations = stages[run.stage](run, inputs, start_guest)
@@ -358,20 +370,26 @@ def launch_grouped_smoke(*, archive, scratch, approval, stage_evidence, trusted_
         with prepare_smoke_inputs(
             archive, out_parent=scratch, approval=approval, stage_evidence=stage_evidence,
             trusted_root=trusted_root, teardown_handoff=remove_handoff,
-        ) as prepared:
+        ) as prepared, ExitStack() as stage_handoffs:
             admission.close()
             binding = dict(prepared.binding)
             deadline = min(not_after, prepared.expires_at)
             establish_handoff(prepared.directory, handoff_root)
             handoff_identity = check_readonly_handoff(prepared.directory, handoff_root, prove_isolation)
+            if forward is not None:
+                stages["forward"], replays["forward"] = stage_handoffs.enter_context(forward.adapters(
+                    scratch=scratch, reserved=(batch, handoff_root, slot_directory.path),
+                    check_handoff=check_readonly_handoff,
+                ))
+            checked_replays = {**replays, "forward": replay_owned_forward}
             completed = run_prepared_grouped_smoke(
                 prepared=prepared, handoff_root=handoff_root, batch=batch, not_after=deadline,
                 locks=locks, slot_directory=slot_directory, guests=guests,
                 authorize=authorize, check_idle=idle, stages=dict.fromkeys(stages, stage), teardown=teardown,
-                replays=replays,
+                replays=checked_replays,
             )
 
-    return _completed_receipt(batch, binding, locks, slot_directory, deadline, guests, replays, completed)
+    return _completed_receipt(batch, binding, locks, slot_directory, deadline, guests, checked_replays, completed)
 
 
 if __name__ == "__main__":
