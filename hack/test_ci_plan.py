@@ -1,6 +1,7 @@
 import json
 import os
 import subprocess
+import tempfile
 import textwrap
 import unittest
 from pathlib import Path
@@ -81,6 +82,33 @@ class PlanTest(unittest.TestCase):
                 self.assertRegex(first_step, r"^      - [*&]disable-swap$")
         step = workflow.split("      - &disable-swap\n", 1)[1].split("      - ", 1)[0]
         self.assertIn("        timeout-minutes: 2\n", step)
+
+    def test_manual_bootstrap_retry_selects_only_failed_e2e_and_skips_qualification(self):
+        root = Path(__file__).resolve().parents[1]
+        workflow = (root / ".github/workflows/ci.yml").read_text()
+        self.assertRegex(workflow, r"\n      bootstrap_retry:\n[^\n]+\n        type: boolean\n        default: false\n")
+        self.assertIn("  workflow_call:\npermissions:", workflow)
+        plan = workflow.split("  plan:\n", 1)[1].split("  fast-checks:\n", 1)[0]
+        self.assertIn("github.event_name == 'workflow_dispatch' && inputs.bootstrap_retry", plan)
+        script = textwrap.dedent(plan.split("        run: |\n", 1)[1])
+        with tempfile.TemporaryDirectory() as scratch:
+            (Path(scratch) / "hack").symlink_to(root / "hack")
+            for event, retry, expected in (
+                ("workflow_dispatch", "true", ["authn", "tenant", "upgrade"]),
+                ("workflow_dispatch", "false", sorted(ALL)),
+                ("push", "false", sorted(ALL)),  # Release calls CI from a tag push.
+            ):
+                with self.subTest(event=event, retry=retry):
+                    result = subprocess.run(
+                        ["bash", "-e", "-c", script], cwd=scratch,
+                        env={**os.environ, "EVENT": event, "BOOTSTRAP_RETRY": retry,
+                             "GITHUB_OUTPUT": "/dev/stdout"}, capture_output=True, check=True, text=True,
+                    )
+                    self.assertEqual(json.loads(result.stdout.removeprefix("jobs=")), expected)
+        for job, next_job in (("envtest", "test"), ("test", "e2e-kind")):
+            section = workflow.split(f"  {job}:\n", 1)[1].split(f"  {next_job}:\n", 1)[0]
+            self.assertIn("github.event_name != 'workflow_dispatch' || !inputs.bootstrap_retry", section)
+        self.assertIn("inputs.bootstrap_retry && 'bootstrap-retry (no qualification)' || 'test'", workflow)
 
     def test_aggregate_requires_exact_selected_jobs(self):
         workflow = (Path(__file__).resolve().parents[1] / ".github/workflows/ci.yml").read_text()

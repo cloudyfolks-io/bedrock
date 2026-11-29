@@ -1,14 +1,20 @@
 name: ci
+run-name: ${{ github.event_name == 'workflow_dispatch' && inputs.bootstrap_retry && 'Hosted Bedrock E2E bootstrap diagnostics' || '' }}
 on:
   pull_request:
   schedule:
     - cron: "20 1 * * *"
   workflow_dispatch:
+    inputs:
+      bootstrap_retry:
+        description: "Retry authn, tenant, upgrade and upgrade-abort for bootstrap diagnostics"
+        type: boolean
+        default: false
   workflow_call:
 permissions:
   contents: read
 concurrency:
-  group: ci-${{ github.event.pull_request.number || github.ref }}
+  group: ci-${{ github.event_name == 'workflow_dispatch' && inputs.bootstrap_retry && 'bootstrap-retry-' || '' }}${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   plan:
@@ -24,11 +30,14 @@ jobs:
           EVENT: ${{ github.event_name }}
           BASE: ${{ github.event.pull_request.base.sha }}
           HEAD: ${{ github.event.pull_request.head.sha }}
+          BOOTSTRAP_RETRY: ${{ github.event_name == 'workflow_dispatch' && inputs.bootstrap_retry }}
         run: |
           : > changed-paths
           if [ "$EVENT" = pull_request ]; then
             git diff --no-renames --name-only -z "$BASE...$HEAD" > changed-paths
             python3 hack/ci_plan.py --paths-file changed-paths >> "$GITHUB_OUTPUT"
+          elif [ "$BOOTSTRAP_RETRY" = true ]; then
+            echo 'jobs=["authn","tenant","upgrade"]' >> "$GITHUB_OUTPUT"
           else
             python3 hack/ci_plan.py --paths-file changed-paths --full >> "$GITHUB_OUTPUT"
           fi
@@ -65,6 +74,7 @@ jobs:
             internal/proxy/ui/dist
   envtest:
     runs-on: ubuntu-latest
+    if: github.event_name != 'workflow_dispatch' || !inputs.bootstrap_retry
     strategy:
       fail-fast: false
       matrix:
@@ -78,9 +88,10 @@ jobs:
         env:
           ENVTEST_SHARD: ${{ matrix.shard }}
   test:
+    name: ${{ github.event_name == 'workflow_dispatch' && inputs.bootstrap_retry && 'bootstrap-retry (no qualification)' || 'test' }}
     runs-on: ubuntu-latest
     needs: [plan, fast-checks, envtest, e2e-kind, e2e-authn, e2e-tenant, upgrade-build, e2e-upgrade]
-    if: always()
+    if: always() && (github.event_name != 'workflow_dispatch' || !inputs.bootstrap_retry)
     steps:
       - env:
           JOB_RESULTS: ${{ toJSON(needs) }}

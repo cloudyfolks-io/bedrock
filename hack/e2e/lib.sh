@@ -18,6 +18,63 @@ dump_logs() {
   kubectl -n "$namespace" logs -l "$selector" --tail=200 --all-containers --prefix || true
 }
 
+dump_scheduling_failure() {
+  local component
+  local -a bounded=(timeout --kill-after=1s 8s)
+  local -a kube=("${bounded[@]}" kubectl --request-timeout=5s)
+  local -a format=("${bounded[@]}" jq -ecr)
+  local -a paths=(/ /var/lib/k0s /var/lib/k0s/containerd /var/lib/k0s/images /var/lib/kubelet /var/lib/containerd
+    /var/lib/bedrock /var/lib/bedrock/images /var/lib/bedrock/staged /var/lib/bedrock/backups)
+
+  echo "--- E2E scheduling diagnostics"
+  echo "--- Pending Pods (up to 40, unscheduled first)"
+  "${kube[@]}" get pods -A --field-selector=status.phase=Pending -o json 2>/dev/null |
+    "${format[@]}" '
+      [.items[] | {
+        pod: (.metadata.namespace + "/" + .metadata.name), node: (.spec.nodeName // null),
+        PodScheduled: (first(.status.conditions[]? | select(.type == "PodScheduled") |
+          {status, reason, message: (.message // "" | .[:768])}) // null)
+      }] | if length == 0 then "No Pending Pods"
+            else sort_by(.PodScheduled.status == "True") | .[:40][] end' 2>/dev/null ||
+    echo "Pending Pod diagnostics unavailable"
+
+  echo "--- FailedScheduling events (up to 40, newest first)"
+  "${kube[@]}" get events -A --field-selector=reason=FailedScheduling,involvedObject.kind=Pod -o json 2>/dev/null |
+    "${format[@]}" '
+      [.items[] | {
+        time: (.series.lastObservedTime // .lastTimestamp // .eventTime // .metadata.creationTimestamp),
+        pod: (.metadata.namespace + "/" + .involvedObject.name), reason,
+        scheduler: (.reportingComponent // .source.component), count: (.series.count // .count // 1),
+        message: (.message // "" | .[:768])
+      }] | if length == 0 then "No FailedScheduling events"
+            else sort_by(.time) | reverse | .[:40][] end' 2>/dev/null ||
+    echo "FailedScheduling events unavailable"
+
+  echo "--- Nodes: taints, unschedulable, DiskPressure, capacity and allocatable (up to 20)"
+  "${kube[@]}" get nodes -o json 2>/dev/null |
+    "${format[@]}" '
+      .items | if . == [] then "No Nodes returned"
+      else .[:20][] | {
+         node: .metadata.name, unschedulable: (.spec.unschedulable // false),
+         taintCount: (.spec.taints // [] | length), taints: (.spec.taints // [] | .[:20]),
+         DiskPressure: (first(.status.conditions[]? | select(.type == "DiskPressure") | {status, reason}) // null),
+         capacity: (.status.capacity // {} | to_entries[:20] | from_entries),
+         allocatable: (.status.allocatable // {} | to_entries[:20] | from_entries)
+       } end' 2>/dev/null || echo "Node scheduling state unavailable"
+
+  echo "--- Host filesystem bytes"
+  "${bounded[@]}" df -B1 --output=file,source,target,size,used,avail,pcent -- "${paths[@]}" || true
+  echo "--- Host filesystem inodes"
+  "${bounded[@]}" df --output=file,source,target,itotal,iused,iavail,ipcent -- "${paths[@]}" || true
+
+  for component in kube-scheduler kubelet; do
+    echo "--- k0s $component journal (last hour, up to 60 entries)"
+    "${bounded[@]}" journalctl -u k0scontroller.service -u k0sworker.service --since=-60min \
+      --no-pager --quiet --grep="component=$component\\b" -n 60 -o short-iso 2>/dev/null |
+      cut -b -1536 | head -n 60 || echo "No matching $component entries or journal unavailable"
+  done
+}
+
 dump_nmstate() {
   local pod
   echo "--- nmstate"
