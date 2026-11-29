@@ -73,6 +73,17 @@ Do not copy a mutable working tree. The guest rehashes both
 archive and executable copies before running the harness. Do not expose
 the host's home, source checkout, credentials, or approval files to the guest.
 
+The grouped smoke CI test uses synthetic Git responses and works in a shallow
+checkout or source archive. To check the exact harness bytes offline, use a
+checkout containing the published `v0.5.0` tag and the pinned harness commit
+from a trusted local Git bundle. Run this from the adapter source at that
+checkout, with the approved Git and GnuPG tools:
+
+```sh
+PYTHONPATH=hack python3 -B -m unittest \
+  test_release_smoke_forward.ForwardContractTest.test_actual_signed_harness_and_published_tag
+```
+
 The protected service passes `forward=ProtectedForward(...)` to
 `launch_grouped_smoke`, with no separate forward entry in `stages` or
 `replays`. The adapter uses the coordinator's held forward lock and verified

@@ -16,6 +16,7 @@ from unittest.mock import patch
 
 import release_grouped_smoke as grouped
 import release_smoke_forward as forward
+import release_smoke_forward_stage as forward_stage
 import release_smoke_guest as guest
 import release_smoke_host as host
 import release_smoke_inputs as smoke_inputs
@@ -387,7 +388,6 @@ class GroupedSmokeTest(unittest.TestCase):
         saved_target = self.root / "unmounted-forward-view"
         real_identity = smoke_inputs._identity
         real_statvfs = os.statvfs
-        git_forward = forward.git_forward
         expected_files = {
             **dict.fromkeys((
                 archive,
@@ -418,6 +418,31 @@ class GroupedSmokeTest(unittest.TestCase):
                 "target-harness/hack/e2e-upgrade.sh",
             ), 0o500),
         }
+        git_responses = {}
+        fixture_pins = {}
+        for commit, prefix, paths, actual_pins in (
+            (forward.SOURCE_COMMIT, "source-harness/", ("hack/e2e-init.sh", "hack/e2e/"), forward_stage.SOURCE_HARNESS),
+            (forward.HARNESS, "target-harness/", ("docs/backup.md", "hack/e2e/lib.sh", "hack/e2e-upgrade.sh"),
+             forward_stage.TARGET_HARNESS),
+        ):
+            listing = []
+            pins = {}
+            for path, permissions in expected_files.items():
+                if not path.startswith(prefix):
+                    continue
+                name = path.removeprefix(prefix)
+                mode = "100755" if permissions == 0o500 else "100644"
+                blob = f"synthetic forward harness bytes: {path}\n".encode("ascii")
+                oid = hashlib.sha1(f"blob {len(blob)}\0".encode("ascii") + blob).hexdigest()
+                listing.append(f"{mode} blob {oid}\t{name}\0".encode("ascii"))
+                git_responses["cat-file", "blob", oid] = blob
+                pins[name] = mode, hashlib.sha256(blob).hexdigest()
+            self.assertEqual({name: mode for name, (mode, _) in actual_pins.items()},
+                             {name: mode for name, (mode, _) in pins.items()})
+            git_responses["ls-tree", "-rz", commit, "--", *paths] = b"".join(listing)
+            fixture_pins[commit] = pins
+        repo = self.root / "fixture-repo"
+        repo.mkdir()
 
         for case in ("git-blob", "git-extra", "git-missing", "git-mode", "partial-setup", "unverified", "not-read-only",
                      "swapped", "remounted", "tampered", "wrong-base", "unmount-fails", "success"):
@@ -429,19 +454,20 @@ class GroupedSmokeTest(unittest.TestCase):
                 self.preparations = 0
                 seen = {}
 
-                def git(repo, *args):
-                    result = git_forward(repo, *args)
+                def git(git_repo, *args):
+                    self.assertEqual(git_repo, repo)
+                    stdout = git_responses[args]
                     if case == "git-blob" and args[:2] == ("cat-file", "blob"):
-                        result.stdout += b"\nmodified Git blob bytes\n"
+                        stdout += b"\nmodified Git blob bytes\n"
                     if args[:3] == ("ls-tree", "-rz", forward.SOURCE_COMMIT):
-                        first, _, rest = result.stdout.partition(b"\0")
+                        first, _, rest = stdout.partition(b"\0")
                         if case == "git-extra":
-                            result.stdout += first.split(b"\t")[0] + b"\thack/e2e/extra.sh\0"
+                            stdout += first.split(b"\t")[0] + b"\thack/e2e/extra.sh\0"
                         elif case == "git-missing":
-                            result.stdout = rest
+                            stdout = rest
                         elif case == "git-mode":
-                            result.stdout = result.stdout.replace(b"100755 blob ", b"100644 blob ", 1)
-                    return result
+                            stdout = stdout.replace(b"100755 blob ", b"100644 blob ", 1)
+                    return SimpleNamespace(stdout=stdout)
 
                 def approve_base(request_binding):
                     self.assert_locks(True)
@@ -515,7 +541,6 @@ class GroupedSmokeTest(unittest.TestCase):
                     seen["replayed_after_unmount"] = bool(seen.get("removed"))
                     return {check: {"upgrade_log_sha256": hashlib.sha256(raw).hexdigest()} for check in run.checks}
 
-                repo = Path(__file__).resolve().parents[1]
                 config = host.ProtectedForward(repo, published, root, approve_base, establish, prove, remove)
                 kwargs = {
                     "approval": {"binding": binding}, "forward": config,
@@ -527,8 +552,11 @@ class GroupedSmokeTest(unittest.TestCase):
                 with (patch.multiple(forward, SOURCE_ARCHIVE_SIZE=(published / archive).stat().st_size,
                                      SOURCE_BINARY=source_binary, SOURCE_BINARY_SIZE=len(forward.SOURCE_VERSION),
                                      SOURCE_SUMS=source_sums, SOURCE_SIGNATURE=signature,
-                                     SOURCE_SIGNATURE_SIZE=len(b"fixture signature"), yaml_mapping=forward.json_mapping,
-                                     forward_runtime_proof=runtime_proof),
+                                      SOURCE_SIGNATURE_SIZE=len(b"fixture signature"), yaml_mapping=forward.json_mapping,
+                                      forward_runtime_proof=runtime_proof),
+                      patch.multiple(forward_stage, SOURCE_HARNESS=fixture_pins[forward.SOURCE_COMMIT],
+                                     TARGET_HARNESS=fixture_pins[forward.HARNESS]),
+                      patch.object(forward, "verify_git") as verify_git,
                       patch.object(smoke_inputs, "_identity", side_effect=identity),
                       patch.object(forward, "git_forward", side_effect=git),
                       patch.object(host, "readonly_mount", return_value=5,
@@ -557,6 +585,7 @@ class GroupedSmokeTest(unittest.TestCase):
                         if case != "unmount-fails":
                             self.assertEqual(self.runner_calls, [])
                             self.assertFalse((self.batch / "smoke-receipt.json").exists())
+                    verify_git.assert_called_once_with(repo)
                 if case.startswith("git-") or case == "wrong-base":
                     self.assertNotIn("source", seen)
                 else:
