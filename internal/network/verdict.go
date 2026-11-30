@@ -119,17 +119,11 @@ func lastAddress(prefix netip.Prefix) netip.Addr {
 
 func CheckExcludeIPs(cidr string, excludes []string) *Violation {
 	prefix, err := netip.ParsePrefix(cidr)
-	var seen [][2]netip.Addr
 	for _, exclude := range excludes {
 		first, last, rangeErr := settings.ParseAddressRange(exclude)
 		if err != nil || rangeErr != nil || !prefix.Contains(first) || !prefix.Contains(last) {
 			return &Violation{Reason: ReasonExcludeIPsInvalid, Message: fmt.Sprintf("the excludeIPs entry %q must be an address or an ascending range inside %s", exclude, cidr)}
 		}
-		// Fabric merges overlapping entries, which would rewrite the list on every apply.
-		if slices.ContainsFunc(seen, func(r [2]netip.Addr) bool { return !last.Less(r[0]) && !r[1].Less(first) }) {
-			return &Violation{Reason: ReasonExcludeIPsInvalid, Message: fmt.Sprintf("the excludeIPs entry %q overlaps another entry", exclude)}
-		}
-		seen = append(seen, [2]netip.Addr{first, last})
 	}
 	return nil
 }

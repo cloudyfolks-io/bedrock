@@ -2,6 +2,7 @@ package network
 
 import (
 	"net/netip"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -37,6 +38,10 @@ func DHCPv4Options(mtu int, dnsServers []string) string {
 
 func gatewayOf(subnet v1alpha1.Subnet) string {
 	if subnet.Spec.Gateway != "" {
+		// Fabric compares the gateway with excludeIPs as text, so write its canonical form.
+		if addr, err := netip.ParseAddr(subnet.Spec.Gateway); err == nil {
+			return addr.String()
+		}
 		return subnet.Spec.Gateway
 	}
 	gateway, _ := DefaultGateway(subnet.Spec.CIDR)
@@ -44,18 +49,33 @@ func gatewayOf(subnet v1alpha1.Subnet) string {
 }
 
 // fabricExcludeIPs writes excludeIPs in the form Fabric stores, so Fabric does not rewrite them on every apply.
-// CheckExcludeIPs refuses overlapping entries, so Fabric has nothing to merge.
+// Like formatExcludeIPRanges of Fabric v1.2.7, it merges overlapping entries but keeps adjacent ones apart.
 func fabricExcludeIPs(subnet v1alpha1.Subnet) []string {
 	if len(subnet.Spec.ExcludeIPs) == 0 {
 		return nil
 	}
-	out := make([]string, 0, len(subnet.Spec.ExcludeIPs)+1)
+	ranges := make([][2]netip.Addr, 0, len(subnet.Spec.ExcludeIPs))
 	for _, entry := range subnet.Spec.ExcludeIPs {
 		first, last, _ := settings.ParseAddressRange(entry)
-		if first == last {
-			out = append(out, first.String())
+		ranges = append(ranges, [2]netip.Addr{first, last})
+	}
+	slices.SortFunc(ranges, func(a, b [2]netip.Addr) int { return a[0].Compare(b[0]) })
+	merged := ranges[:1]
+	for _, r := range ranges[1:] {
+		if top := &merged[len(merged)-1]; !top[1].Less(r[0]) {
+			if top[1].Less(r[1]) {
+				top[1] = r[1]
+			}
+			continue
+		}
+		merged = append(merged, r)
+	}
+	out := make([]string, 0, len(merged)+1)
+	for _, r := range merged {
+		if r[0] == r[1] {
+			out = append(out, r[0].String())
 		} else {
-			out = append(out, first.String()+".."+last.String())
+			out = append(out, r[0].String()+".."+r[1].String())
 		}
 	}
 	gateway := gatewayOf(subnet)
