@@ -91,13 +91,29 @@ func TestChangePassword(t *testing.T) {
 		t.Fatalf("short password: %q", code)
 	}
 	other := loginAs(t, h, alice)
+	refreshOf := func(name, session string) *v1alpha1.RefreshToken {
+		token := &v1alpha1.RefreshToken{
+			ObjectMeta: metav1.ObjectMeta{Name: secret.SHA256Hex(name), Namespace: release.SystemNamespace},
+			Spec: v1alpha1.RefreshTokenSpec{
+				Family: name, UserRef: "alice", ClientID: "bedrock-console", AuthTime: metav1.Now(),
+				Session: session, ExpiresAt: metav1.NewTime(time.Now().Add(time.Hour)),
+			},
+		}
+		create(t, h.client, token)
+		return token
+	}
+	kept := refreshOf("refresh-of-this-session", secret.SHA256Hex(cookie))
+	revoked := refreshOf("refresh-of-the-other-session", secret.SHA256Hex(other))
 	apiToken := decode[map[string]string](t, call(t, h, http.MethodPost, "/api/v1/account/tokens", cookie, csrf, map[string]any{"description": "ci"}), http.StatusCreated)["id"]
 	noContent(t, call(t, h, http.MethodPost, "/api/v1/account/password", cookie, csrf, map[string]string{"current": testPassword, "new": "a much longer passphrase"}))
 	if exists(t, h.client, &v1alpha1.APIToken{}, apiToken) || exists(t, h.client, &v1alpha1.Session{}, secret.SHA256Hex(other)) {
 		t.Fatal("a password change must revoke API tokens and other sessions")
 	}
-	if !exists(t, h.client, &v1alpha1.Session{}, secret.SHA256Hex(cookie)) {
-		t.Fatal("the session that changed the password must stay signed in")
+	if !exists(t, h.client, &v1alpha1.Session{}, secret.SHA256Hex(cookie)) || !exists(t, h.client, &v1alpha1.RefreshToken{}, kept.Name) {
+		t.Fatal("the session that changed the password and its refresh token must stay")
+	}
+	if exists(t, h.client, &v1alpha1.RefreshToken{}, revoked.Name) {
+		t.Fatal("a password change must revoke the refresh tokens of other sessions")
 	}
 	fresh, err := h.store.User(context.Background(), "alice")
 	if err != nil {

@@ -306,8 +306,8 @@ expiry. kube-apiserver checks only that signature and expiry. It never
 reads the `User` object to check `disabled`.
 
 A password change on the account page revokes all of the user's API
-tokens, refresh tokens and other sessions. The browser session that made
-the change stays signed in.
+tokens, their other sessions and those sessions' refresh tokens. The browser
+session that made the change and its refresh tokens stay signed in.
 
 ## `bedrock login` and kubeconfig
 
