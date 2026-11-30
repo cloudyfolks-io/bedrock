@@ -9,10 +9,17 @@ test_bin=${E2E_TEST:-dist/e2e-tenant.test}
 cache=${E2E_TENANT_CACHE:-dist/cache/e2e-tenant}
 steps_dir=$(dirname "${BASH_SOURCE[0]}")/e2e/tenant
 export KUBECONFIG=/var/lib/k0s/pki/admin.conf
+export TENANT=acme
+export PROJECT=web
+export NS=acme-web
+source "$steps_dir/database.sh"
 
 if [[ ${E2E_DATABASE_ENDPOINT_DIAGNOSTIC:-} == 1 ]]; then
-  test "${GITHUB_ACTIONS:-}" = true
   test -z "${E2E_FROM:-}${E2E_ONLY:-}"
+  database_endpoint_fixture_identity
+  existing=$(database_endpoint_cleanup_kube get "tenant/$TENANT" "network/$TENANT" "project/$PROJECT" project/data \
+    "namespace/$NS" namespace/acme-data --ignore-not-found -o name)
+  test -z "$existing"
 fi
 
 # This case reuses prepared fixtures. Do not pin hosts, install binaries, issue
@@ -25,9 +32,6 @@ source "$steps_dir/database-backup-evidence.sh"
 workdir=$(mktemp -d)
 export BEDROCK_CA=$workdir/platform-ca.crt
 export TOKEN_DIR=$workdir/tokens
-export TENANT=acme
-export PROJECT=web
-export NS=acme-web
 export S3_NS=backup-e2e
 endpoint_scope_ready=0
 
@@ -126,10 +130,12 @@ dump_workloads() {
 dump() {
   local status=$? endpoint_teardown=complete
   trap - EXIT
-  if [[ ${endpoint_scope_ready:-} == 1 ]] && ! (database_endpoint_cleanup); then
-    echo "Managed database diagnostic cleanup incomplete" >&2
-    endpoint_teardown=incomplete
-    [ "$status" -ne 0 ] || status=1
+  if [[ ${E2E_DATABASE_ENDPOINT_DIAGNOSTIC:-} == 1 ]]; then
+    if [[ ${endpoint_scope_ready:-} != 1 ]] || ! (database_endpoint_cleanup); then
+      echo "Managed database diagnostic cleanup incomplete" >&2
+      endpoint_teardown=incomplete
+      [ "$status" -ne 0 ] || status=1
+    fi
   fi
   if [ "$status" -ne 0 ]; then
     database_backup_failure "$status" || printf '%s\n' 'Could not write database backup failure evidence' >&2
@@ -168,9 +174,12 @@ k0s ctr --namespace k8s.io images import "$cache/seaweedfs.tar"
 k0s ctr --namespace k8s.io images import "$cache/aws-cli.tar"
 k0s ctr --namespace k8s.io images import "$cache/busybox.tar"
 
-for step_file in encryption addons tenancy images compute network container build clusters objectstorage objectstorage-iam database database-import registry backup panel metering cascade; do
+for step_file in encryption addons tenancy images compute network container build clusters objectstorage objectstorage-iam database-import registry backup panel metering cascade; do
   source "$steps_dir/$step_file.sh"
 done
+if [[ ${E2E_DATABASE_ENDPOINT_DIAGNOSTIC:-} == 1 ]]; then
+  source "$steps_dir/database-endpoint-wire.sh"
+fi
 
 run_step() {
   local started=$SECONDS
@@ -318,9 +327,6 @@ case "${E2E_ONLY:-}" in
 esac
 
 if [[ ${E2E_DATABASE_ENDPOINT_DIAGNOSTIC:-} == 1 ]]; then
-  existing=$(kubectl --request-timeout=5s get "tenant/$TENANT" "project/$PROJECT" project/data \
-    "namespace/$NS" namespace/acme-data --ignore-not-found -o name)
-  test -z "$existing"
   endpoint_scope_ready=1
   wait_condition 180 addon kata Ready True
   kubectl get runtimeclass kata -o name

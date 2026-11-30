@@ -106,7 +106,7 @@ database_secret_field() {
 }
 
 database_endpoint_diagnostics() {
-  local name=$1 uid vip pod selector
+  local name=$1 uid vip pod selector gate_pod= slices status
   local -a kube=(timeout -k 1s 6s kubectl --request-timeout=5s)
   echo "--- Managed database endpoint diagnostics"
   uid=$("${kube[@]}" -n "$NS" get database "$name" -o jsonpath='{.metadata.uid}') || return 1
@@ -118,13 +118,20 @@ database_endpoint_diagnostics() {
   if [[ ${E2E_DATABASE_ENDPOINT_DIAGNOSTIC:-} == 1 ]]; then
     "${kube[@]}" -n "$NS" get database "$name" \
       -o jsonpath='{range .status.conditions[*]}{.type}{" "}{.status}{" "}{.reason}{"\n"}{end}' || true
-    "${kube[@]}" -n "$database_namespace" get endpointslices -l "kubernetes.io/service-name=db-$uid-vip" \
-      -o jsonpath='{range .items[*].endpoints[*]}gate_endpoint={.addresses[0]} ready={.conditions.ready}{"\n"}{end}' || true
+    if slices=$("${kube[@]}" -n "$database_namespace" get endpointslices -l "kubernetes.io/service-name=db-$uid-vip" -o json); then
+      jq -r '.items[].endpoints[] | "gate_endpoint=\(.addresses[0]) ready=\(.conditions.ready)"' <<<"$slices"
+      gate_pod=$(jq -er '[.items[] | select(.addressType == "IPv4") | .endpoints[] |
+        select(.conditions.ready == true and .targetRef.kind == "Pod") | .targetRef.name]
+        | select(length == 1) | .[0]' <<<"$slices") || gate_pod=
+    fi
   fi
   selector="app.kubernetes.io/instance=db-$uid,app.kubernetes.io/component=endpoint"
-  pod=$("${kube[@]}" -n "$NS" get pods -l "$selector" --field-selector=status.phase=Running -o name) || return 1
+  pod=$("${kube[@]}" -n "$NS" get pods -l "$selector" --field-selector=status.phase=Running -o name) || pod=
   if [[ ! "$pod" =~ ^pod/[a-z0-9-]+$ ]]; then
     echo "Unique running database endpoint pod unavailable"
+    if [[ ${E2E_DATABASE_ENDPOINT_DIAGNOSTIC:-} == 1 ]]; then
+      echo "wire_observation=incomplete reason=unique running endpoint unavailable" >&2
+    fi
     return 1
   fi
   echo "endpoint=$pod"
@@ -135,7 +142,7 @@ database_endpoint_diagnostics() {
     awk '$1 ~ /^[0-9-]+T[0-9:.]+Z$/ && match($0, /reason: Layer[4567] [a-z ]+/) {
       print $1, substr($0, RSTART, RLENGTH)
     }' || true
-  timeout -k 1s 42s kubectl --request-timeout=40s -n "$NS" exec "$pod" -c haproxy -- sh -c '
+  local -a probe=(kubectl --request-timeout=40s -n "$NS" exec "$pod" -c haproxy -- sh -c '
     stats() {
       printf "show stat gate 4 -1\n" |
         timeout -k 1 3 socat -T 2 - UNIX-CONNECT:/tmp/bedrock-haproxy.sock 2>/dev/null |
@@ -163,22 +170,40 @@ database_endpoint_diagnostics() {
         *) echo unexpected-response ;;
       esac
     }
+    tls_target="OPENSSL-CONNECT:$1:5432,cert=/certs/tenant.pem,key=/certs/tenant.pem,cafile=/certs/ca.crt,verify=1,openssl-commonname=$2,openssl-no-sni,openssl-min-proto-version=TLS1.2"
     missing=0
-    stats before || missing=1
+    phase=
+    if [ "$3" = wire ]; then
+      phase=wire_
+    fi
+    stats "${phase}before" || missing=1
     printf "show servers state gate\n" |
       timeout -k 1 3 socat -T 2 - UNIX-CONNECT:/tmp/bedrock-haproxy.sock 2>/dev/null |
-      awk "
+      awk -v phase="$phase" -v vip="$1" "
         /^# be_id / { for (column = 2; column <= NF; column++) fields[\$column] = column - 1 }
         \$2 == \"gate\" && \$4 == \"gate\" && fields[\"srv_addr\"] && fields[\"srv_port\"] {
           address = \$(fields[\"srv_addr\"])
           port = \$(fields[\"srv_port\"])
           if (address ~ /^[0-9.]+$/ && port ~ /^[0-9]+$/) {
-            printf \"haproxy_target=%s:%s\\n\", address, port
+            printf \"haproxy_%starget=%s:%s\\n\", phase, address, port
+            if (phase == \"wire_\" && (address != vip || port != 5432)) exit 1
             found = 1
           }
         }
-        END { if (!found) { print \"haproxy_target=unavailable\"; exit 1 } }
+        END { if (!found) { printf \"haproxy_%starget=unverified\\n\", phase; exit 1 } }
       " || missing=1
+    if [ "$3" = wire ]; then
+      if [ "$missing" -ne 0 ]; then
+        echo "wire_observation=incomplete reason=active HAProxy check or target unavailable" >&2
+        exit 1
+      fi
+      echo "gate_sslrequest_source_port=21080"
+      printf "gate_sslrequest=%s\n" "$(sslrequest timeout -k 1 5 socat STDIO,ignoreeof "$tls_target,sourceport=21080")"
+      # Leave room for multiple passive checks without opening other probe sockets.
+      sleep 6
+      stats wire_after
+      exit $?
+    fi
     for path in healthz readyz; do
       code=$(wget -S -T 2 -O /dev/null "http://127.0.0.1:8404/$path" 2>&1 |
         awk "/HTTP\/1[.][01] [1-5][0-9][0-9]/ {print \$2; exit}")
@@ -189,13 +214,14 @@ database_endpoint_diagnostics() {
       echo gate_tcp=no-vip
       exit "$missing"
     fi
-    tls_target="OPENSSL-CONNECT:$1:5432,cert=/certs/tenant.pem,key=/certs/tenant.pem,cafile=/certs/ca.crt,verify=1,openssl-commonname=$2,openssl-no-sni,openssl-min-proto-version=TLS1.2"
     if timeout -k 1 5 socat -u OPEN:/dev/null "$tls_target" >/dev/null 2>&1; then
       echo gate_tls_server=verified
     else
       echo gate_tls_server=failed
     fi
-    printf "gate_sslrequest=%s\n" "$(sslrequest timeout -k 1 5 socat STDIO,ignoreeof "$tls_target")"
+    if [ "$3" != wire-ran ]; then
+      printf "fallback_gate_sslrequest=%s\n" "$(sslrequest timeout -k 1 5 socat STDIO,ignoreeof "$tls_target")"
+    fi
     if nc --help 2>&1 | grep -q -- "-z"; then
       set -- -z -w 3 "$1" 5432
     elif nc --help 2>&1 | grep -q -- "-e PROG"; then
@@ -211,7 +237,22 @@ database_endpoint_diagnostics() {
     fi
     stats after || missing=1
     exit "$missing"
-  ' -- "$vip" "$uid.dbaas.internal"
+  ' -- "$vip" "$uid.dbaas.internal")
+  if [[ ${E2E_DATABASE_ENDPOINT_DIAGNOSTIC:-} == 1 ]]; then
+    if [[ -n "$gate_pod" && -n "$vip" ]]; then
+      status=0
+      database_endpoint_wire "$NS" "${pod#pod/}" "$database_namespace" "$gate_pod" "$uid" "$vip" 5432 -- \
+        timeout -k 1s 23s "${probe[@]}" wire || status=$?
+      if [ "$status" -eq 0 ]; then
+        timeout -k 1s 42s "${probe[@]}" wire-ran
+        return $?
+      fi
+      [ "$status" -lt 128 ] || return "$status"
+    else
+      echo "wire_observation=incomplete reason=VIP or unique ready gate unavailable" >&2
+    fi
+  fi
+  timeout -k 1s 42s "${probe[@]}" fallback
 }
 
 database_create() {
@@ -294,40 +335,186 @@ database_endpoint_namespace_evidence() {
   fi
 }
 
-database_endpoint_cleanup() {
-  local uid
-  if [[ -n ${database_endpoint_uid:-}${endpoint_web_project_uid:-} ]]; then
-    uid=$(kubectl --request-timeout=5s -n "$NS" get database orders --ignore-not-found -o jsonpath='{.metadata.uid}') || return 1
-    if [[ -n "$uid" ]]; then
-      if [[ "$uid" != "${database_endpoint_uid:-}" ]]; then
-        printf 'Refusing to delete unowned database/%s/orders\n' "$NS" >&2
-        return 1
-      fi
-      jq -nc --arg uid "$database_endpoint_uid" '{apiVersion:"v1",kind:"DeleteOptions",preconditions:{uid:$uid}}' |
-        kubectl --request-timeout=5s delete --raw "/apis/bedrock.cloudyfolks.io/v1alpha1/namespaces/$NS/databases/orders" -f - >/dev/null || return 1
+database_endpoint_cleanup_kube() {
+  timeout -k 1s 6s kubectl --request-timeout=5s "$@"
+}
+
+database_endpoint_create_fence() {
+  local name=$1
+  database_endpoint_cleanup_kube create -f - >/dev/null <<FENCE
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: $name
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    matchPolicy: Exact
+    resourceRules:
+      - {apiGroups: [bedrock.cloudyfolks.io], apiVersions: [v1alpha1], operations: [CREATE], resources: [databases], scope: Namespaced}
+      - {apiGroups: [bedrock.cloudyfolks.io], apiVersions: [v1alpha1], operations: [CREATE], resources: [projects, networks], scope: Cluster}
+  validations:
+    - expression: >-
+        request.resource.resource == 'databases'
+          ? !(request.namespace in ['acme-web', 'acme-data'])
+          : dyn(object).spec.tenantRef != 'acme' &&
+            (request.resource.resource != 'networks' || object.metadata.name != 'acme')
+      message: Managed database diagnostic teardown fence
+      reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: $name
+spec:
+  policyName: $name
+  validationActions: [Deny]
+FENCE
+}
+
+database_endpoint_fence_denies() {
+  local fence=$1 kind=$2 manifest denial
+  local -a scope=()
+  case "$kind" in
+    database)
+      scope=(-n "$3")
+      manifest=$(database_manifest endpoint-fence-proof) || return 1 ;;
+    project)
+      manifest=$(project_manifest endpoint-fence-proof '[]' '{}') || return 1 ;;
+    network)
+      manifest='apiVersion: bedrock.cloudyfolks.io/v1alpha1
+kind: Network
+metadata:
+  name: acme-endpoint-fence-proof
+spec:
+  tenantRef: acme
+  cidrs: ["10.103.0.0/16"]' ;;
+    *) return 1 ;;
+  esac
+  if denial=$(database_endpoint_cleanup_kube "${scope[@]}" create --dry-run=server -f - <<<"$manifest" 2>&1); then
+    return 1
+  fi
+  [[ "$denial" == *"(Forbidden)"* &&
+    "$denial" == *"ValidatingAdmissionPolicy '$fence' with binding '$fence' denied request: Managed database diagnostic teardown fence"* ]]
+}
+
+database_endpoint_fixture_list() {
+  local path=$1 kind=$2
+  database_endpoint_cleanup_kube get --raw "/apis/bedrock.cloudyfolks.io/v1alpha1/$path" |
+    jq -ce --arg kind "$kind" '
+      select(.apiVersion == "bedrock.cloudyfolks.io/v1alpha1" and .kind == $kind and
+        (.metadata.resourceVersion | type == "string" and length > 0) and
+        (.metadata.continue // "") == "" and (.metadata.remainingItemCount // 0) == 0 and
+        (.items | type == "array") and all(.items[]; (.metadata.uid | type == "string" and length > 0)))
+      | .items'
+}
+
+database_endpoint_network_uid() {
+  database_endpoint_fixture_list networks NetworkList |
+    jq -er --arg tenant "$TENANT" --arg uid "${endpoint_tenant_uid:-}" '
+      map(select(.spec.tenantRef == $tenant or .metadata.name == $tenant or
+        any(.metadata.ownerReferences[]?; .uid == $uid))) |
+      select(length == 1) | .[0] |
+      select(.metadata.name == $tenant and .spec.tenantRef == $tenant and .metadata.deletionTimestamp == null and
+        any(.metadata.ownerReferences[]?; .uid == $uid and .name == $tenant and .kind == "Tenant" and
+          .apiVersion == "bedrock.cloudyfolks.io/v1alpha1" and .controller == true)) |
+      .metadata.uid'
+}
+
+database_endpoint_teardown() {
+  local fence="bedrock-e2e-endpoint-teardown-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+  local uid options namespace current_network_uid
+  if ! current_network_uid=$(database_endpoint_network_uid) || [[ "$current_network_uid" != "$endpoint_network_uid" ]]; then
+    echo 'Could not verify the pinned diagnostic Network' >&2
+    return 1
+  fi
+  # Requires an exclusive hosted runner with no earlier non-fixture writes still in flight.
+  # Admission can deny new requests, but cannot stop an already admitted write.
+  database_endpoint_create_fence "$fence" || return 1
+  retry_until 60 database_endpoint_fence_denies "$fence" network || {
+    echo 'Could not prove the Network CREATE fence for tenant/acme' >&2
+    return 1
+  }
+  for namespace in "$NS" acme-data; do
+    retry_until 60 database_endpoint_fence_denies "$fence" database "$namespace" || {
+      printf 'Could not prove the Database CREATE fence in namespace/%s\n' "$namespace" >&2
+      return 1
+    }
+  done
+  uid=$(database_endpoint_cleanup_kube -n "$NS" get database orders --ignore-not-found -o jsonpath='{.metadata.uid}') || return 1
+  if [[ -n "$uid" ]]; then
+    if [[ "$uid" != "$database_endpoint_uid" ]]; then
+      printf 'Refusing to delete unowned database/%s/orders\n' "$NS" >&2
+      return 1
     fi
+    options=$(jq -nc --arg uid "$database_endpoint_uid" \
+      '{apiVersion:"v1",kind:"DeleteOptions",preconditions:{uid:$uid}}') || return 1
+    database_endpoint_cleanup_kube delete --raw "/apis/bedrock.cloudyfolks.io/v1alpha1/namespaces/$NS/databases/orders" -f - \
+      <<<"$options" >/dev/null || return 1
   fi
-  if [[ -n ${database_endpoint_uid:-} ]]; then
-    database_wait_retired orders "$database_endpoint_uid" || return 1
-  fi
+  database_wait_retired orders "$database_endpoint_uid" || return 1
+  for namespace in "$NS" acme-data; do
+    if ! database_endpoint_fixture_list "namespaces/$namespace/databases" DatabaseList |
+      jq -e 'length == 0' >/dev/null; then
+      printf 'Could not verify that namespace/%s has no Databases\n' "$namespace" >&2
+      return 1
+    fi
+  done
   database_endpoint_delete_tenancy_fixture projects "$PROJECT" "${endpoint_web_project_uid:-}" || return 1
   database_endpoint_delete_tenancy_fixture projects data "${endpoint_data_project_uid:-}" || return 1
   wait_gone 180 projects.bedrock.cloudyfolks.io "$PROJECT" --request-timeout=5s || return 1
   wait_gone 180 projects.bedrock.cloudyfolks.io data --request-timeout=5s || return 1
-  if ! wait_gone 600 namespace "$NS" --request-timeout=5s ||
-    ! wait_gone 300 namespace acme-data --request-timeout=5s; then
-    database_endpoint_namespace_evidence "$NS" >&2
-    database_endpoint_namespace_evidence acme-data >&2
+  wait_gone 600 namespace "$NS" --request-timeout=5s || return 1
+  wait_gone 300 namespace acme-data --request-timeout=5s || return 1
+  # The Project quota can deny the probe until the Tenant status catches up.
+  retry_until 60 database_endpoint_fence_denies "$fence" project || {
+    echo 'Could not prove the Project CREATE fence for tenant/acme' >&2
+    return 1
+  }
+  if ! database_endpoint_fixture_list projects ProjectList |
+    jq -e --arg tenant "$TENANT" --arg uid "$endpoint_tenant_uid" '
+      all(.[]; .spec.tenantRef != $tenant and all(.metadata.ownerReferences[]?; .uid != $uid))' >/dev/null; then
+    printf 'Could not verify that tenant/%s has no projects\n' "$TENANT" >&2
     return 1
   fi
-  # Tenant teardown deletes Projects by tenantRef. Refuse if any appeared during the namespace waits.
-  if ! timeout -k 1s 6s kubectl --request-timeout=5s get projects.bedrock.cloudyfolks.io -o json |
-    jq -e --arg tenant "$TENANT" 'all(.items[]; .spec.tenantRef != $tenant)' >/dev/null; then
-    printf 'Could not verify that tenant/%s has no projects\n' "$TENANT" >&2
+  if ! current_network_uid=$(database_endpoint_network_uid) || [[ "$current_network_uid" != "$endpoint_network_uid" ]]; then
+    echo 'The owned diagnostic Network changed before Tenant deletion' >&2
     return 1
   fi
   database_endpoint_delete_tenancy_fixture tenants "$TENANT" "${endpoint_tenant_uid:-}" || return 1
   wait_gone 180 tenants.bedrock.cloudyfolks.io "$TENANT" --request-timeout=5s
+}
+
+database_endpoint_fixture_identity() {
+  local expected_uid=${E2E_ENDPOINT_KUBE_SYSTEM_UID:-} current_uid
+  if [[ ${E2E_DATABASE_ENDPOINT_DIAGNOSTIC:-} != 1 || ${GITHUB_ACTIONS:-} != true ||
+    ${RUNNER_ENVIRONMENT:-} != github-hosted || ${RUNNER_OS:-} != Linux ||
+    ${GITHUB_EVENT_NAME:-} != workflow_dispatch || ${GITHUB_JOB:-} != e2e-tenant ||
+    ! ${GITHUB_RUN_ID:-} =~ ^[0-9]+$ || ! ${GITHUB_RUN_ATTEMPT:-} =~ ^[0-9]+$ ||
+    ${KUBECONFIG:-} != /var/lib/k0s/pki/admin.conf || ${TENANT:-} != acme ||
+    ${PROJECT:-} != web || ${NS:-} != acme-web ]]; then
+    echo 'Refusing database endpoint diagnostic outside the GitHub-hosted fixture job' >&2
+    return 1
+  fi
+  if [[ ! "$expected_uid" =~ ^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$ ]] ||
+    ! current_uid=$(database_endpoint_cleanup_kube get namespace kube-system -o jsonpath='{.metadata.uid}') ||
+    [[ "$current_uid" != "$expected_uid" ]]; then
+    echo 'Could not verify the kube-system UID from hosted init' >&2
+    return 1
+  fi
+}
+
+database_endpoint_cleanup() {
+  database_endpoint_fixture_identity || return 1
+  if [[ -z ${endpoint_tenant_uid:-} || -z ${endpoint_network_uid:-} ||
+    -z ${endpoint_web_project_uid:-} || -z ${endpoint_data_project_uid:-} || -z ${database_endpoint_uid:-} ]]; then
+    echo 'Missing diagnostic fixture UID receipt; leaving all fixtures for runner disposal' >&2
+  elif database_endpoint_teardown; then
+    return 0
+  fi
+  database_endpoint_namespace_evidence "$NS" >&2
+  database_endpoint_namespace_evidence acme-data >&2
+  return 1
 }
 
 database_probe_script() {
@@ -537,9 +724,12 @@ VERSION
 }
 
 database_engine_objects() {
-  local uid=$1 kind
+  local uid=$1 kind remaining deadline=$((SECONDS + 15))
   for kind in clusters.postgresql.cnpg.io scheduledbackups.postgresql.cnpg.io objectstores.barmancloud.cnpg.io deployments services secrets networkpolicies certificates.cert-manager.io persistentvolumeclaims pods configmaps; do
-    kubectl -n "$database_namespace" get "$kind" -l "app.kubernetes.io/instance=db-$uid" -o name || return 1
+    remaining=$((deadline - SECONDS))
+    [ "$remaining" -gt 0 ] || return 1
+    timeout -k 1s "${remaining}s" kubectl -n "$database_namespace" get "$kind" \
+      -l "app.kubernetes.io/instance=db-$uid" -o name --request-timeout=5s || return 1
   done
 }
 
@@ -551,12 +741,12 @@ database_engine_gone() {
 
 database_wait_retired() {
   local name=$1 uid=$2
-  wait_gone 900 database "$name" -n "$NS" || return 1
+  wait_gone 900 database "$name" -n "$NS" --request-timeout=5s || return 1
   retry_until 300 database_engine_gone "$uid" || {
     database_engine_objects "$uid" >&2
     return 1
   }
-  wait_empty 300 -n "$NS" get pods -l "app.kubernetes.io/instance=db-$uid"
+  wait_empty 300 -n "$NS" get pods -l "app.kubernetes.io/instance=db-$uid" --request-timeout=5s
 }
 
 database_retire() {

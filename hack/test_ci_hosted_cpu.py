@@ -98,6 +98,13 @@ assert_hosted_cpu
     def test_database_retirement_requires_successful_empty_queries(self):
         script = """
 source hack/e2e/tenant/database.sh
+timeout() {
+  shift 3
+  "$@"
+  local status=$?
+  [[ "$STATE" != deadline ]] || SECONDS=$((SECONDS + 16))
+  return "$status"
+}
 kubectl() {
   case "$4:$STATE" in
     services:unavailable) return 1 ;;
@@ -107,7 +114,7 @@ kubectl() {
 }
 database_engine_gone fixture
 """
-        for state in ("absent", "unavailable", "present"):
+        for state in ("absent", "unavailable", "present", "deadline"):
             with self.subTest(state=state):
                 result = self.run_bash(script, STATE=state)
                 self.assertEqual(result.returncode == 0, state == "absent", result.stderr)

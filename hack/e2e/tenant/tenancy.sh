@@ -1,4 +1,5 @@
 endpoint_tenant_uid=
+endpoint_network_uid=
 endpoint_web_project_uid=
 endpoint_data_project_uid=
 
@@ -110,6 +111,12 @@ tenancy_tenant() {
   expect_equal bedrock:alice "$(kubectl get clusterrolebinding "tenant:$TENANT:owner" -o jsonpath='{.subjects[0].name}')" "tenant owner binding"
   wait_condition 300 tenant "$TENANT" Ready True
   wait_not_empty 60 get tenant "$TENANT" -o jsonpath='{.status.vpc}'
+  if [[ ${E2E_DATABASE_ENDPOINT_DIAGNOSTIC:-} == 1 ]]; then
+    endpoint_network_uid=$(database_endpoint_network_uid) || {
+      echo 'Could not pin the owned diagnostic Network after Tenant readiness' >&2
+      return 1
+    }
+  fi
 }
 
 project_manifest() {
