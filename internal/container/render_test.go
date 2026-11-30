@@ -359,6 +359,9 @@ func TestRenderDeploymentPullSecretsAndVolumes(t *testing.T) {
 	if !reflect.DeepEqual(spec.ImagePullSecrets, []corev1.LocalObjectReference{{Name: "registry-credentials"}}) {
 		t.Fatalf("pull secrets %+v", spec.ImagePullSecrets)
 	}
+	if policy := appContainer(t, deployment).ImagePullPolicy; policy != corev1.PullAlways {
+		t.Fatalf("pull policy %q", policy)
+	}
 	if len(spec.Volumes) != 2 || spec.Volumes[0].PersistentVolumeClaim == nil || spec.Volumes[0].PersistentVolumeClaim.ClaimName != "data" || spec.Volumes[1].PersistentVolumeClaim.ClaimName != "cache.v2" {
 		t.Fatalf("volumes %+v", spec.Volumes)
 	}
