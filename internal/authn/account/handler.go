@@ -200,8 +200,8 @@ func changePassword(w http.ResponseWriter, r *http.Request, deps Deps, who calle
 }
 
 // RevokeLogins deletes the user's API tokens, refresh tokens and sessions,
-// except the session named keep, so the browser that changed the password
-// stays signed in.
+// except the session named keep and the refresh tokens bound to it, so the
+// browser that changed the password stays signed in.
 func RevokeLogins(ctx context.Context, c client.Client, user, keep string) error {
 	byUser := []client.ListOption{client.InNamespace(release.SystemNamespace), client.MatchingFields{"spec.userRef": user}}
 	var apiTokens v1alpha1.APITokenList
@@ -218,6 +218,9 @@ func RevokeLogins(ctx context.Context, c client.Client, user, keep string) error
 		return err
 	}
 	for i := range tokens.Items {
+		if keep != "" && tokens.Items[i].Spec.Session == keep {
+			continue
+		}
 		if err := client.IgnoreNotFound(c.Delete(ctx, &tokens.Items[i])); err != nil {
 			return err
 		}
