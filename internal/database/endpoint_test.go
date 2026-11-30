@@ -13,6 +13,7 @@ import (
 
 	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/network"
+	"github.com/cloudyfolks-io/bedrock/internal/network/fabrictest"
 	"github.com/cloudyfolks-io/bedrock/internal/ssa"
 )
 
@@ -296,6 +297,25 @@ func TestEnsureAddressRefusesAPinHeldByAnotherDatabase(t *testing.T) {
 	must(t, err)
 	second := pinnedDatabase(t, c, subnet.Namespace, "10.100.0.50")
 	if _, err := a.EnsureAddress(ctx, c, c, second, subnet, 5432); !errors.Is(err, ErrEndpointAddressTaken) {
+		t.Fatalf("err %v", err)
+	}
+}
+
+func TestEnsureAddressRefusesARecordedAddressThatAnotherPodHolds(t *testing.T) {
+	c, subnet := addressWorld(t)
+	ctx := context.Background()
+	a := &Allocator{}
+	db := databaseIn(t, c, subnet.Namespace)
+	address, err := a.EnsureAddress(ctx, c, c, db, subnet, 5432)
+	must(t, err)
+	fabricSubnet := network.FabricName(subnet.Namespace, subnet.Name)
+	proxyPod := EndpointName(*db) + "-6d4cf56db6-x2x9p"
+	must(t, fabrictest.CreateIP(ctx, c, proxyPod+"."+subnet.Namespace, subnet.Namespace, proxyPod, fabricSubnet, address))
+	if again, err := a.EnsureAddress(ctx, c, c, db, subnet, 5432); err != nil || again != address {
+		t.Fatalf("the own proxy pod must keep the address: %q %v", again, err)
+	}
+	must(t, fabrictest.CreateIP(ctx, c, "vm-1."+subnet.Namespace, subnet.Namespace, "vm-1", fabricSubnet, address))
+	if _, err := a.EnsureAddress(ctx, c, c, db, subnet, 5432); !errors.Is(err, ErrEndpointAddressTaken) {
 		t.Fatalf("err %v", err)
 	}
 }
