@@ -450,3 +450,29 @@ func TestAFailedPluginBackupNewerThanTheLastSuccessFailsTheBackupHealth(t *testi
 		t.Fatalf("verdict %+v items %+v", verdict, status.Items)
 	}
 }
+
+type countingBackupList struct {
+	client.Reader
+	lists int
+}
+
+func (c *countingBackupList) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
+	if u, ok := list.(*unstructured.UnstructuredList); ok && u.GetKind() == BackupGVK.Kind+"List" {
+		c.lists++
+	}
+	return c.Reader.List(ctx, list, opts...)
+}
+
+func TestAReconcileListsTheBackupsOnce(t *testing.T) {
+	w := newWorld(t, nil)
+	w.bringUp()
+	if w.db.Status.Applied == nil {
+		t.Fatal("the database has no applied state")
+	}
+	counter := &countingBackupList{Reader: w.c}
+	w.r.Live = counter
+	w.reconcile()
+	if counter.lists != 1 {
+		t.Fatalf("backup lists %d", counter.lists)
+	}
+}
