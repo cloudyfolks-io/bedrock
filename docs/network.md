@@ -114,7 +114,7 @@ It allows all egress and denies all ingress.
 
 The operator writes `excludeIPs` of a Subnet in the form that Fabric stores.
 It adds the gateway when no entry covers it, writes a range `a..a` as `a`, and sorts the entries as text.
-Entries must not overlap, so Fabric has nothing to merge and does not rewrite the list.
+It merges overlapping entries like Fabric, and it keeps adjacent entries apart, so Fabric does not rewrite the list.
 
 DHCP in the guest comes from the Fabric Subnet.
 The operator writes the DHCP options `mtu` and `dns_server`.
@@ -287,9 +287,12 @@ It is cluster scoped, and only an administrator can create, change or delete it.
 A Network cannot peer with itself, and two peerings cannot join the same two Networks.
 If a second peering names the same pair, the older one stays and the other one gets the reason `PeeringExists`.
 The ranges of the two Networks must not overlap.
-A range of one Network also must not overlap a range of a Network that the other Network already peers with.
-Only an older peering, or a peering that has a connect network, counts.
-Otherwise the peering gets the reason `CIDROverlap`, and the operator writes no routes for it.
+A range of one Network also must not be identical to a range of a Network that the other Network already peers with.
+Only a peering that has a connect network counts.
+Fabric keeps one route for each CIDR, so an identical range would lose its route.
+A nested range is allowed, because the longest prefix wins.
+Otherwise a new peering gets the reason `CIDROverlap`, and the operator writes no routes for it.
+A peering that already has a connect network stays, and it shows the same text in the condition `RangePolicy`.
 
 Each peering has a connect network, which is a /30.
 Set `spec.connectCIDR` to choose it.
@@ -1043,12 +1046,12 @@ Then take the action in the table.
 | `CIDRReserved` | The Subnet CIDR overlaps a provider network, the join subnet, a management range or a range of `network.reserved-cidrs`. A Network gets this reason when one of its ranges overlaps a range of `network.reserved-cidrs`. Use another CIDR. A provisioned Subnet or Network shows the same text in the condition `RangePolicy`, and it stays `Ready`. |
 | `CIDROutsideNetwork` | The Subnet CIDR is not inside any range of the Network. Use another CIDR, or add a range to `cidrs` of the Network. |
 | `CIDROutsideAllowedRanges` | The Subnet CIDR is not inside a range of `network.subnet-allowed-ranges`. Use another CIDR, or ask an administrator to change the Setting. A provisioned Subnet shows the same text in the condition `RangePolicy`, and it stays `Ready`. |
-| `CIDROverlap` | An older Subnet overlaps this one, or a NetworkPeering joins Networks whose ranges overlap. Use another CIDR, or do not peer these Networks. |
+| `CIDROverlap` | An older Subnet overlaps this one, or a NetworkPeering joins Networks whose ranges overlap or repeat a route. Use another CIDR, or do not peer these Networks. |
 | `ConnectCIDRInUse` | An older NetworkPeering holds the connect network, or `network.peering.range` has no free /30. Set another `connectCIDR`, or widen the range. |
 | `Connected` | The external connection works. No action. |
 | `ElasticIPNotFound` | The ElasticIP of the LoadBalancer or of the InternetGateway does not exist, or it is being deleted. Create it. |
 | `ElasticIPNotReady` | The ElasticIP is not ready. Wait or fix the ElasticIP. |
-| `ExcludeIPsInvalid` | An excluded address or range is wrong. Use addresses inside the CIDR, ascending ranges, and entries that do not overlap. |
+| `ExcludeIPsInvalid` | An excluded address or range is wrong. Use addresses inside the CIDR and ascending ranges. |
 | `ExternalNotConnected` | The Vpc has no working external port. Check the Network and the gateway nodes. |
 | `FRRAgentMissing` | No fabric-frr pod is ready on a gateway node. Give a Host the role `fabric-gateway` and check the DaemonSet `kube-system/fabric-frr`. |
 | `FabricConflict` | A Fabric object with this name belongs to another owner. Rename the Bedrock object. |
