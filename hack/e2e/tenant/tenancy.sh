@@ -1,3 +1,7 @@
+endpoint_tenant_uid=
+endpoint_web_project_uid=
+endpoint_data_project_uid=
+
 create_user() {
   local name=$1 groups=${2:-}
   kubectl apply -f - <<USER
@@ -71,8 +75,8 @@ GROUP
   issue_tokens
 }
 
-tenancy_tenant() {
-  kubectl apply -f - <<TENANT
+tenant_manifest() {
+  cat <<TENANT
 apiVersion: bedrock.cloudyfolks.io/v1alpha1
 kind: Tenant
 metadata:
@@ -91,6 +95,15 @@ spec:
   network:
     vpcCIDR: 10.100.0.0/16
 TENANT
+}
+
+tenancy_tenant() {
+  if [[ ${E2E_DATABASE_ENDPOINT_DIAGNOSTIC:-} == 1 ]]; then
+    endpoint_tenant_uid=$(tenant_manifest | kubectl create -f - -o jsonpath='{.metadata.uid}') || return 1
+    test -n "$endpoint_tenant_uid" || return 1
+  else
+    tenant_manifest | kubectl apply -f -
+  fi
   wait_jsonpath 120 10.100.0.0/16 get network "$TENANT" -o jsonpath='{.spec.cidrs[0]}'
   expect_equal Tenant "$(kubectl get network "$TENANT" -o jsonpath='{.metadata.ownerReferences[0].kind}')" "owner of the Network"
   kubectl get clusterrole "tenant:$TENANT:owner"
@@ -116,8 +129,14 @@ PROJECT
 
 tenancy_projects() {
   local members='[{ref: {kind: User, name: bob}, role: editor}, {ref: {kind: User, name: carol}, role: viewer}, {ref: {kind: User, name: dana}, role: owner}, {ref: {kind: Group, name: ops}, role: owner}]'
-  local quota='{cpu: "4", memory: 8Gi, storage: 100Gi, vms: 5}' labels
-  project_manifest "$PROJECT" "$members" "$quota" | as_user alice create -f -
+  local quota='{cpu: "4", memory: 8Gi, storage: 100Gi, vms: 5}'
+  local data_quota='{cpu: "4", memory: 8Gi, storage: 100Gi}' labels
+  if [[ ${E2E_DATABASE_ENDPOINT_DIAGNOSTIC:-} == 1 ]]; then
+    endpoint_web_project_uid=$(project_manifest "$PROJECT" "$members" "$quota" | as_user alice create -f - -o jsonpath='{.metadata.uid}') || return 1
+    test -n "$endpoint_web_project_uid" || return 1
+  else
+    project_manifest "$PROJECT" "$members" "$quota" | as_user alice create -f -
+  fi
   project_manifest rival '[]' "$quota" other | expect_refused "may not manage tenant other" as_user alice create -f -
   wait_condition 300 project "$PROJECT" Ready True
   labels=$(kubectl get namespace "$NS" --show-labels)
@@ -131,7 +150,12 @@ tenancy_projects() {
   expect_equal 5 "$(kubectl -n "$NS" get applicationawareresourcequotas.aaq.kubevirt.io project-quota -o json | python3 -c 'import json,sys; print(json.load(sys.stdin)["spec"]["hard"]["count/virtualmachines.bedrock.cloudyfolks.io"])')" "aaq vm count limit"
   kubectl -n "$NS" get rolebinding bedrock-project-owner bedrock-project-editor bedrock-project-viewer
   kubectl -n "$NS" get networkpolicy default
-  project_manifest data '[]' '{cpu: "4", memory: 8Gi, storage: 100Gi}' | as_user alice create -f -
+  if [[ ${E2E_DATABASE_ENDPOINT_DIAGNOSTIC:-} == 1 ]]; then
+    endpoint_data_project_uid=$(project_manifest data '[]' "$data_quota" | as_user alice create -f - -o jsonpath='{.metadata.uid}') || return 1
+    test -n "$endpoint_data_project_uid" || return 1
+  else
+    project_manifest data '[]' "$data_quota" | as_user alice create -f -
+  fi
   wait_jsonpath 120 10.100.1.0/24 get project data -o jsonpath='{.status.subnet}'
   wait_jsonpath 120 2 get tenant "$TENANT" -o jsonpath='{.status.usage.projects}'
   project_manifest extra '[]' '{cpu: "1", memory: 1Gi, storage: 1Gi}' | expect_refused "has reached its project quota of 2" as_user alice create -f -

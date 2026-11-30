@@ -135,7 +135,7 @@ database_endpoint_diagnostics() {
     awk '$1 ~ /^[0-9-]+T[0-9:.]+Z$/ && match($0, /reason: Layer[4567] [a-z ]+/) {
       print $1, substr($0, RSTART, RLENGTH)
     }' || true
-  timeout -k 1s 36s kubectl --request-timeout=34s -n "$NS" exec "$pod" -c haproxy -- sh -c '
+  timeout -k 1s 42s kubectl --request-timeout=40s -n "$NS" exec "$pod" -c haproxy -- sh -c '
     stats() {
       printf "show stat gate 4 -1\n" |
         timeout -k 1 3 socat -T 2 - UNIX-CONNECT:/tmp/bedrock-haproxy.sock 2>/dev/null |
@@ -152,6 +152,16 @@ database_endpoint_diagnostics() {
           }
           END { if (!found) { printf \"haproxy_%s=unavailable\\n\", phase; exit 1 } }
         "
+    }
+    sslrequest() {
+      response=$(printf "\000\000\000\010\004\322\026\057" |
+        "$@" 2>/dev/null | head -c 1 | od -An -tx1 | tr -d "[:space:]")
+      case "$response" in
+        53) echo S ;;
+        4e) echo N ;;
+        "") echo no-response ;;
+        *) echo unexpected-response ;;
+      esac
     }
     missing=0
     stats before || missing=1
@@ -174,25 +184,18 @@ database_endpoint_diagnostics() {
         awk "/HTTP\/1[.][01] [1-5][0-9][0-9]/ {print \$2; exit}")
       printf "%s=%s\n" "$path" "${code:-no-status}"
     done
-    response=$(printf "\000\000\000\010\004\322\026\057" |
-      timeout -k 1 4 nc -w 3 127.0.0.1 5432 2>/dev/null | head -c 1 | od -An -tx1 | tr -d "[:space:]")
-    case "$response" in
-      53) echo endpoint_sslrequest=S ;;
-      4e) echo endpoint_sslrequest=N ;;
-      "") echo endpoint_sslrequest=no-response ;;
-      *) echo endpoint_sslrequest=unexpected-response ;;
-    esac
+    printf "endpoint_sslrequest=%s\n" "$(sslrequest timeout -k 1 4 nc -w 3 127.0.0.1 5432)"
     if [ -z "$1" ]; then
       echo gate_tcp=no-vip
       exit "$missing"
     fi
-    if timeout -k 1 5 socat -u OPEN:/dev/null \
-      "OPENSSL-CONNECT:$1:5432,cert=/certs/tenant.pem,key=/certs/tenant.pem,cafile=/certs/ca.crt,verify=1,openssl-commonname=$2,openssl-no-sni,openssl-min-proto-version=TLS1.2" \
-      >/dev/null 2>&1; then
+    tls_target="OPENSSL-CONNECT:$1:5432,cert=/certs/tenant.pem,key=/certs/tenant.pem,cafile=/certs/ca.crt,verify=1,openssl-commonname=$2,openssl-no-sni,openssl-min-proto-version=TLS1.2"
+    if timeout -k 1 5 socat -u OPEN:/dev/null "$tls_target" >/dev/null 2>&1; then
       echo gate_tls_server=verified
     else
       echo gate_tls_server=failed
     fi
+    printf "gate_sslrequest=%s\n" "$(sslrequest timeout -k 1 5 socat -t 2 - "$tls_target")"
     if nc --help 2>&1 | grep -q -- "-z"; then
       set -- -z -w 3 "$1" 5432
     elif nc --help 2>&1 | grep -q -- "-e PROG"; then
@@ -251,21 +254,80 @@ database_create() {
   fi
 }
 
+database_endpoint_delete_tenancy_fixture() {
+  local resource=$1 name=$2 expected_uid=$3 uid options
+  local -a kube=(timeout -k 1s 6s kubectl --request-timeout=5s)
+  local -a get_uid=(get "$resource.bedrock.cloudyfolks.io" "$name" --ignore-not-found -o jsonpath='{.metadata.uid}')
+  uid=$("${kube[@]}" "${get_uid[@]}") || return 1
+  [[ -n "$uid" ]] || return 0
+  if [[ "$uid" != "$expected_uid" ]]; then
+    printf 'Refusing to delete unowned %s/%s\n' "$resource" "$name" >&2
+    return 1
+  fi
+  options=$(jq -nc --arg uid "$expected_uid" \
+    '{apiVersion:"v1",kind:"DeleteOptions",propagationPolicy:"Background",preconditions:{uid:$uid}}') || return 1
+  if "${kube[@]}" delete --raw "/apis/bedrock.cloudyfolks.io/v1alpha1/$resource/$name" -f - <<<"$options" >/dev/null; then
+    return 0
+  fi
+  # A concurrent deletion is safe only if a fresh GET confirms absence.
+  uid=$("${kube[@]}" "${get_uid[@]}") || return 1
+  [[ -z "$uid" ]]
+}
+
+database_endpoint_namespace_evidence() {
+  local namespace=$1 object fields
+  if object=$(timeout -k 1s 6s kubectl --request-timeout=5s get namespace "$namespace" --ignore-not-found -o json 2>/dev/null); then
+    if [[ -z "$object" ]]; then
+      printf 'namespace/%s get=absent\n' "$namespace"
+    elif fields=$(jq -ce '{
+      uid: .metadata.uid,
+      ownerUIDs: [.metadata.ownerReferences[]?.uid],
+      deletionTimestamp: .metadata.deletionTimestamp,
+      conditions: [.status.conditions[]? | {type, status, reason}]
+    }' <<<"$object" 2>/dev/null); then
+      printf 'namespace/%s get=present %s\n' "$namespace" "$fields"
+    else
+      printf 'namespace/%s get=invalid-response\n' "$namespace"
+    fi
+  else
+    printf 'namespace/%s get=error exit=%s\n' "$namespace" "$?"
+  fi
+}
+
 database_endpoint_cleanup() {
   local uid
-  if [[ -n ${database_endpoint_uid:-} ]]; then
+  if [[ -n ${database_endpoint_uid:-}${endpoint_web_project_uid:-} ]]; then
     uid=$(kubectl --request-timeout=5s -n "$NS" get database orders --ignore-not-found -o jsonpath='{.metadata.uid}') || return 1
     if [[ -n "$uid" ]]; then
-      test "$uid" = "$database_endpoint_uid" || return 1
+      if [[ "$uid" != "${database_endpoint_uid:-}" ]]; then
+        printf 'Refusing to delete unowned database/%s/orders\n' "$NS" >&2
+        return 1
+      fi
       jq -nc --arg uid "$database_endpoint_uid" '{apiVersion:"v1",kind:"DeleteOptions",preconditions:{uid:$uid}}' |
         kubectl --request-timeout=5s delete --raw "/apis/bedrock.cloudyfolks.io/v1alpha1/namespaces/$NS/databases/orders" -f - >/dev/null || return 1
     fi
+  fi
+  if [[ -n ${database_endpoint_uid:-} ]]; then
     database_wait_retired orders "$database_endpoint_uid" || return 1
   fi
-  timeout -k 1s 190s kubectl delete project "$PROJECT" data --ignore-not-found --timeout=180s || return 1
-  wait_gone 180 namespace "$NS" || return 1
-  wait_gone 180 namespace acme-data || return 1
-  timeout -k 1s 190s kubectl delete tenant "$TENANT" --ignore-not-found --timeout=180s
+  database_endpoint_delete_tenancy_fixture projects "$PROJECT" "${endpoint_web_project_uid:-}" || return 1
+  database_endpoint_delete_tenancy_fixture projects data "${endpoint_data_project_uid:-}" || return 1
+  wait_gone 180 projects.bedrock.cloudyfolks.io "$PROJECT" --request-timeout=5s || return 1
+  wait_gone 180 projects.bedrock.cloudyfolks.io data --request-timeout=5s || return 1
+  if ! wait_gone 600 namespace "$NS" --request-timeout=5s ||
+    ! wait_gone 300 namespace acme-data --request-timeout=5s; then
+    database_endpoint_namespace_evidence "$NS" >&2
+    database_endpoint_namespace_evidence acme-data >&2
+    return 1
+  fi
+  # Tenant teardown deletes Projects by tenantRef. Refuse if any appeared during the namespace waits.
+  if ! timeout -k 1s 6s kubectl --request-timeout=5s get projects.bedrock.cloudyfolks.io -o json |
+    jq -e --arg tenant "$TENANT" 'all(.items[]; .spec.tenantRef != $tenant)' >/dev/null; then
+    printf 'Could not verify that tenant/%s has no projects\n' "$TENANT" >&2
+    return 1
+  fi
+  database_endpoint_delete_tenancy_fixture tenants "$TENANT" "${endpoint_tenant_uid:-}" || return 1
+  wait_gone 180 tenants.bedrock.cloudyfolks.io "$TENANT" --request-timeout=5s
 }
 
 database_probe_script() {

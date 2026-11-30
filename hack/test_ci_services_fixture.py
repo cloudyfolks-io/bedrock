@@ -84,6 +84,84 @@ database_endpoint_cleanup
                 self.assertEqual(result.stdout, "")
                 self.assertEqual("UID precondition rejected a replacement" in result.stderr, rejected)
 
+    def test_endpoint_cleanup_waits_for_owned_tenancy(self):
+        script = """
+source hack/e2e/tenant/database.sh
+NS=acme-web PROJECT=web TENANT=acme
+endpoint_web_project_uid=web-uid endpoint_tenant_uid=tenant-uid
+timeout() { shift 3; "$@"; }
+wait_gone() {
+  echo "wait $*" >&2
+  [[ "$MODE:$3" != timeout:acme-web ]]
+}
+kubectl() {
+  [[ "$1" == --request-timeout=5s ]] || return 1
+  shift
+  case "$*" in
+    '-n acme-web get database orders --ignore-not-found '*) ;;
+    'get projects.bedrock.cloudyfolks.io web --ignore-not-found '*) echo "$WEB_UID" ;;
+    'get projects.bedrock.cloudyfolks.io data --ignore-not-found '*) ;;
+    'get projects.bedrock.cloudyfolks.io -o json')
+      if [[ "$MODE" == reappeared ]]; then
+        echo '{"items":[{"spec":{"tenantRef":"acme"}}]}'
+      else
+        echo '{"items":[]}'
+      fi ;;
+    'get tenants.bedrock.cloudyfolks.io acme --ignore-not-found '*) echo tenant-uid ;;
+    'delete --raw /apis/bedrock.cloudyfolks.io/v1alpha1/projects/web -f -')
+      jq -e '.kind == "DeleteOptions" and .preconditions.uid == "web-uid"' >/dev/null &&
+        echo "deleted web" >&2 ;;
+    'delete --raw /apis/bedrock.cloudyfolks.io/v1alpha1/tenants/acme -f -')
+      jq -e '.kind == "DeleteOptions" and .preconditions.uid == "tenant-uid"' >/dev/null &&
+        echo "deleted acme" >&2 ;;
+    'get namespace acme-web --ignore-not-found -o json') echo "$NAMESPACE" ;;
+    'get namespace acme-data --ignore-not-found -o json') echo "private-error" >&2; return 124 ;;
+    *) echo "unexpected kubectl: $*" >&2; return 1 ;;
+  esac
+}
+database_endpoint_cleanup
+"""
+        namespace = {
+            "metadata": {
+                "uid": "namespace-uid", "ownerReferences": [{"uid": "web-uid", "name": "private-data"}],
+                "deletionTimestamp": "2026-11-30T14:10:59Z", "annotations": {"private-data": "hidden"},
+            },
+            "status": {"conditions": [{
+                "type": "NamespaceContentRemaining", "status": "True", "reason": "SomeResourcesRemain",
+                "message": "private-data",
+            }]},
+        }
+        for mode in ("gone", "timeout", "replaced", "reappeared"):
+            with self.subTest(mode=mode):
+                result = subprocess.run(
+                    ["bash", "-euo", "pipefail", "-c", script], cwd=ROOT, text=True,
+                    env=dict(os.environ, MODE=mode, WEB_UID="replacement" if mode == "replaced" else "web-uid",
+                             NAMESPACE=json.dumps(namespace)),
+                    capture_output=True, timeout=10,
+                )
+                self.assertEqual(result.returncode, 0 if mode == "gone" else 1, result.stderr)
+                self.assertEqual(result.stdout, "")
+                self.assertNotIn("unexpected kubectl:", result.stderr)
+                if mode == "replaced":
+                    self.assertEqual(result.stderr, "Refusing to delete unowned projects/web\n")
+                    continue
+                self.assertIn("wait 600 namespace acme-web --request-timeout=5s", result.stderr)
+                if mode == "gone":
+                    self.assertIn("wait 300 namespace acme-data --request-timeout=5s", result.stderr)
+                    self.assertIn("deleted acme\nwait 180 tenants.bedrock.cloudyfolks.io acme", result.stderr)
+                elif mode == "reappeared":
+                    self.assertNotIn("deleted acme", result.stderr)
+                    self.assertIn("Could not verify that tenant/acme has no projects", result.stderr)
+                else:
+                    self.assertNotIn("deleted acme", result.stderr)
+                    self.assertNotIn("private-", result.stderr)
+                    evidence = next(line for line in result.stderr.splitlines() if line.startswith("namespace/acme-web get=present "))
+                    self.assertEqual(json.loads(evidence.split(" ", 2)[2]), {
+                        "uid": "namespace-uid", "ownerUIDs": ["web-uid"], "deletionTimestamp": "2026-11-30T14:10:59Z",
+                        "conditions": [{"type": "NamespaceContentRemaining", "status": "True", "reason": "SomeResourcesRemain"}],
+                    })
+                    self.assertIn("namespace/acme-data get=error exit=124", result.stderr)
+
     def test_database_addresses_are_reserved_before_prepare_mutates_the_fixture(self):
         script = """
 source hack/e2e/lib.sh
@@ -163,10 +241,14 @@ nc() {
   [[ "$*" == '-w 3 203.0.113.129 5432 -e /bin/true' ]]
 }
 socat() {
-  if [[ "$*" == '-u OPEN:/dev/null OPENSSL-CONNECT:203.0.113.129:5432,cert=/certs/tenant.pem,key=/certs/tenant.pem,cafile=/certs/ca.crt,verify=1,openssl-commonname=12345678-1234-1234-1234-123456789abc.dbaas.internal,openssl-no-sni,openssl-min-proto-version=TLS1.2' ]]; then
-    [[ "$STAT_MODE" == L4TOUT ]]
-    return
-  fi
+  local target=OPENSSL-CONNECT:203.0.113.129:5432,cert=/certs/tenant.pem,key=/certs/tenant.pem,cafile=/certs/ca.crt,verify=1,openssl-commonname=12345678-1234-1234-1234-123456789abc.dbaas.internal,openssl-no-sni,openssl-min-proto-version=TLS1.2
+  case "$*" in
+    "-u OPEN:/dev/null $target") [[ "$STAT_MODE" == L6TOUT ]]; return ;;
+    "-t 2 - $target")
+      [[ "$(od -An -tx1 | tr -d ' \\n')" == 0000000804d2162f ]] || return 1
+      [[ "$STAT_MODE" == L6TOUT ]] || return 1
+      printf 'S'; return ;;
+  esac
   [[ "$*" == '-T 2 - UNIX-CONNECT:/tmp/bedrock-haproxy.sock' ]] || return 1
   read -r query
   [[ "$STAT_MODE" != missing ]] || return 1
@@ -189,7 +271,7 @@ kubectl() {
     '--request-timeout=5s -n acme-web get pods -l app.kubernetes.io/instance=db-12345678-1234-1234-1234-123456789abc,app.kubernetes.io/component=endpoint '*) echo pod/orders-endpoint-one ;;
     '--request-timeout=5s -n acme-web logs pod/orders-endpoint-one '*--timestamps)
       echo '2026-11-30T10:49:26.7164824Z reason: Layer4 timeout, private-data' ;;
-    '--request-timeout=34s -n acme-web exec pod/orders-endpoint-one '*)
+    '--request-timeout=40s -n acme-web exec pod/orders-endpoint-one '*)
       bash -c "${@: -4:1}" "${@: -3}" ;;
     *) return 1 ;;
   esac
@@ -197,7 +279,7 @@ kubectl() {
 database_create
 """
         for vip, tcp, pg_reply, observed, check in (
-            ("203.0.113.129", "connected", "N", "N", "L4TOUT"),
+            ("203.0.113.129", "connected", "", "no-response", "L6TOUT"),
             ("203.0.113.129", "connected", "E", "unexpected-response", "L6RSP"),
             ("", "no-vip", "", "no-response", "missing"),
         ):
@@ -214,8 +296,10 @@ database_create
                 self.assertIn(f"endpoint_sslrequest={observed}\n", result.stdout)
                 self.assertIn(f"gate_tcp={tcp}\n", result.stdout)
                 if vip:
-                    tls_result = "verified" if check == "L4TOUT" else "failed"
+                    tls_result = "verified" if check == "L6TOUT" else "failed"
+                    gate_reply = "S" if check == "L6TOUT" else "no-response"
                     self.assertIn(f"gate_tls_server={tls_result}\n", result.stdout)
+                    self.assertIn(f"gate_sslrequest={gate_reply}\n", result.stdout)
                 if check == "missing":
                     self.assertIn("haproxy_before=unavailable\n", result.stdout)
                     self.assertIn("haproxy_target=unavailable\n", result.stdout)
