@@ -1,6 +1,7 @@
 import json
 import os
 import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -12,6 +13,7 @@ class ServicesFixtureTest(unittest.TestCase):
         script = """
 source hack/e2e/lib.sh
 source hack/e2e/tenant/database.sh
+state_read() { :; }
 services_network_entry
 kubectl() {
   case "$*" in
@@ -60,6 +62,69 @@ database_prepare
                         "database.enabled true", "addr replace 203.0.112.249/22 dev br-services",
                         f"database.vip-range {vip_range}", "database.vip-interface br-services",
                     ])
+
+    def test_hosted_services_match_the_measured_uplink_before_database_enable(self):
+        script = """
+source hack/e2e/lib.sh
+source hack/e2e/tenant/database.sh
+ip() {
+  case "$*" in
+    'link show bdrpub0'|'link show bdrsvc0') return 1 ;;
+    '-d link show bdrpub0') echo veth ;;
+    '-n bdrext -4 addr show dev bdrpub0p') echo 192.0.2.250/24 ;;
+    '-json link show dev node-uplink'|'-json link show dev bdrsvc0'|'-n bdrext -json link show dev bdrsvc0p')
+      test "$E2E_HOSTED_TENANT" = 1 && echo '[{"mtu":1800}]' ;;
+    '-json link show dev br-services') printf '[{"mtu":%s}]\\n' "$BRIDGE_MTU" ;;
+    '-json link show dev br-int') printf '[{"mtu":%s}]\\n' "$OVERLAY_MTU" ;;
+    'link add bdrsvc0 '*)
+      echo "$*"
+      [[ "$MODE" != create-failure ]] ;;
+  esac
+}
+kubectl() {
+  case "$*" in
+    'get subnets.fabric.cloudyfolks.io provider-services -o json')
+      printf '{"spec":{"excludeIps":["%s","%s"]}}\\n' "$e2e_services_host_exclusion" "$e2e_database_vip_exclusion" ;;
+    'apply -f -') cat >/dev/null ;;
+  esac
+}
+database_setting() { if [ "$1" = database.enabled ]; then echo "$*"; fi; }
+wait_condition() { :; }
+wait_not_empty() { :; }
+provider_underlay_up node-uplink
+if [[ "$MODE" == missing-receipt ]]; then
+  state_clear services-mtu
+fi
+database_prepare
+"""
+        for mode, hosted, bridge_mtu, overlay_mtu, error in (
+            ("normal", "", 1500, 1700, ""),
+            ("normal", "1", 1800, 1700, ""),
+            ("bridge-mismatch", "1", 1500, 1700, "br-services MTU: want '1800', got '1500'"),
+            ("overlay-mismatch", "1", 1800, 1900, "Hosted services MTU 1800 is lower than br-int MTU 1900"),
+            ("missing-receipt", "1", 1800, 1700, "Missing or invalid hosted services MTU receipt"),
+            ("create-failure", "1", 1800, 1700, ""),
+        ):
+            with self.subTest(mode=mode, hosted=hosted), tempfile.TemporaryDirectory() as state:
+                result = subprocess.run(
+                    ["bash", "-euo", "pipefail", "-c", script], cwd=ROOT, text=True,
+                    env=dict(os.environ, E2E_HOSTED_TENANT=hosted, MODE=mode, BRIDGE_MTU=str(bridge_mtu),
+                             OVERLAY_MTU=str(overlay_mtu),
+                             E2E_STATE_DIR=state, E2E_DATABASE_VIP_RANGE="203.0.113.128/26"),
+                    capture_output=True, timeout=10,
+                )
+                mtu_option = " mtu 1800" if hosted else ""
+                changes = [f"link add bdrsvc0{mtu_option} type veth peer name bdrsvc0p{mtu_option} netns bdrext"]
+                self.assertEqual(result.returncode, int(bool(error) or mode == "create-failure"), result.stderr)
+                if error:
+                    self.assertIn(error, result.stderr)
+                if mode == "create-failure":
+                    self.assertFalse((Path(state) / "services-mtu").exists())
+                elif not error:
+                    if hosted:
+                        changes.append("Hosted MTUs: br-services=1800 bdrsvc0=1800 bdrsvc0p=1800 br-int=1700")
+                    changes.append("database.enabled true")
+                self.assertEqual(result.stdout.splitlines(), changes)
 
     def test_endpoint_diagnostics_preserve_readiness_failure(self):
         script = """

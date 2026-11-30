@@ -444,6 +444,13 @@ underlay_remove() {
   fi
   state_clear veth
   state_clear netns
+  state_clear services-mtu
+}
+
+link_mtu() {
+  local link=$1
+  shift
+  ip "$@" -json link show dev "$link" | jq -er '.[0].mtu | select(type == "number" and . > 0 and . == floor)'
 }
 
 underlay_is_ready() {
@@ -452,6 +459,8 @@ underlay_is_ready() {
 }
 
 provider_underlay_up() {
+  local uplink=$1 services_mtu
+  local -a mtu_args=()
   underlay_remove
   if ip link show bdrpub0 >/dev/null 2>&1 || ip link show bdrsvc0 >/dev/null 2>&1 || ip netns list | grep -qw bdrext; then
     echo "bdrpub0, bdrsvc0 or bdrext exists and this run did not create it" >&2
@@ -466,9 +475,16 @@ provider_underlay_up() {
   ip -n bdrext link set lo up
   ip -n bdrext link set bdrpub0p up
   ip -n bdrext addr add 192.0.2.250/24 dev bdrpub0p
-  ip link add bdrsvc0 type veth peer name bdrsvc0p
+  if [ "${E2E_HOSTED_TENANT:-}" = 1 ]; then
+    # Fabric takes the services bridge MTU from its carrier and sizes the overlay from the uplink.
+    services_mtu=$(link_mtu "$uplink") || return 1
+    mtu_args=(mtu "$services_mtu")
+  fi
+  ip link add bdrsvc0 "${mtu_args[@]}" type veth peer name bdrsvc0p "${mtu_args[@]}" netns bdrext || return 1
+  if [ "${E2E_HOSTED_TENANT:-}" = 1 ]; then
+    state_write services-mtu "$services_mtu"
+  fi
   ip link set bdrsvc0 up
-  ip link set bdrsvc0p netns bdrext
   ip -n bdrext link set bdrsvc0p up
   ip -n bdrext addr add "$e2e_services_peer_ip/22" dev bdrsvc0p
   underlay_is_ready

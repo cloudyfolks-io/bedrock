@@ -127,7 +127,7 @@ fi
 
 provider_entry=""
 if [ -n "${E2E_PROVIDER_NETWORK:-}" ]; then
-  provider_underlay_up
+  provider_underlay_up "$iface"
   provider_entry="$(provider_network_entry "$E2E_PROVIDER_NETWORK"), $(services_network_entry)"
 fi
 

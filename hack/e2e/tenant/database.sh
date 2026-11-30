@@ -62,7 +62,7 @@ CLASS
 }
 
 database_prepare() {
-  local reserved_vips="$e2e_database_vip_prefix.0/24"
+  local reserved_vips="$e2e_database_vip_prefix.0/24" services_mtu overlay_mtu
   if [ -z "${E2E_DATABASE_VIP_RANGE:-}" ]; then
     echo "E2E_DATABASE_VIP_RANGE is not set" >&2
     return 1
@@ -87,6 +87,22 @@ PY
       '.spec.excludeIps | (index($hosts) != null) and (index($vips) != null)' >/dev/null; then
     echo "provider-services must exclude $e2e_services_host_exclusion and $e2e_database_vip_exclusion; initialize with the current E2E fixture" >&2
     return 1
+  fi
+  if [ "${E2E_HOSTED_TENANT:-}" = 1 ]; then
+    services_mtu=$(state_read services-mtu)
+    if [[ ! "$services_mtu" =~ ^[1-9][0-9]{0,4}$ ]]; then
+      echo "Missing or invalid hosted services MTU receipt" >&2
+      return 1
+    fi
+    expect_equal "$services_mtu" "$(link_mtu br-services)" "br-services MTU" || return 1
+    expect_equal "$services_mtu" "$(link_mtu bdrsvc0)" "bdrsvc0 MTU" || return 1
+    expect_equal "$services_mtu" "$(link_mtu bdrsvc0p -n bdrext)" "bdrsvc0p MTU" || return 1
+    overlay_mtu=$(link_mtu br-int) || return 1
+    if [ "$overlay_mtu" -gt "$services_mtu" ]; then
+      echo "Hosted services MTU $services_mtu is lower than br-int MTU $overlay_mtu" >&2
+      return 1
+    fi
+    echo "Hosted MTUs: br-services=$services_mtu bdrsvc0=$services_mtu bdrsvc0p=$services_mtu br-int=$overlay_mtu"
   fi
   database_setting database.enabled true
   ip addr replace "$e2e_services_host_ip/22" dev br-services
