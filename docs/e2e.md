@@ -298,7 +298,7 @@ Then `hack/e2e-init.sh` creates this underlay before it starts the cluster.
 | provider network | `192.0.2.0/24`, gateway `192.0.2.1`, interface `bdrpub0` |
 | services veth pair | `bdrsvc0` (host side) and `bdrsvc0p` (peer side, in `bdrext` with the address `203.0.112.250/22`) |
 | services provider network | `203.0.112.0/22`, gateway `203.0.112.1`, interface `bdrsvc0`, role `services` |
-| services IPAM exclusions | `203.0.112.249..203.0.112.250` for the bridge and external peer, `203.0.113.0..203.0.113.255` for database VIPs, and `203.0.115.240..203.0.115.254` for the services identities |
+| services IPAM exclusions | `203.0.112.1` for the gateway, `203.0.112.249..203.0.112.250` for the bridge and external peer, `203.0.113.0..203.0.113.255` for database VIPs, and `203.0.115.240..203.0.115.254` for the services identities |
 
 The services provider network has no effect until the step `network_services_identity` sets the three services Settings.
 

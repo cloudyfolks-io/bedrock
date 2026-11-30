@@ -484,8 +484,10 @@ provider_network_entry() {
 }
 
 services_network_entry() {
-  printf '{name: services, interface: bdrsvc0, cidr: 203.0.112.0/22, gateway: 203.0.112.1, excludeIPs: ["%s", "%s", "203.0.115.240..203.0.115.254"], role: services}\n' \
-    "$e2e_services_host_exclusion" "$e2e_database_vip_exclusion"
+  local gateway=203.0.112.1
+  # Match Fabric's canonical exclusions so Bedrock and Fabric apply the same list.
+  printf '{name: services, interface: bdrsvc0, cidr: 203.0.112.0/22, gateway: %s, excludeIPs: ["%s", "%s", "%s", "203.0.115.240..203.0.115.254"], role: services}\n' \
+    "$gateway" "$gateway" "$e2e_services_host_exclusion" "$e2e_database_vip_exclusion"
 }
 
 docs_restore_script() {

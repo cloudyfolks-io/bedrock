@@ -118,14 +118,24 @@ database_endpoint_failure() {
   pod=$("${kube[@]}" -n "$NS" get pods -l "$selector" --field-selector=status.phase=Running -o name) || return 1
   [[ "$pod" =~ ^pod/[a-z0-9-]+$ ]] || return 1
   echo "endpoint=$pod"
-  "${kube[@]}" -n "$NS" logs "$pod" -c haproxy --tail=30 2>/dev/null |
-    grep -oE 'reason: Layer[4567] [a-z ]+' | sort -u || true
-  timeout -k 1s 12s kubectl --request-timeout=10s -n "$NS" exec "$pod" -c haproxy -- sh -c '
+  "${kube[@]}" -n "$NS" logs "$pod" -c haproxy --tail=30 --timestamps 2>/dev/null |
+    awk '$1 ~ /^[0-9-]+T[0-9:.]+Z$/ && match($0, /reason: Layer[4567] [a-z ]+/) {
+      print $1, substr($0, RSTART, RLENGTH)
+    }' || true
+  timeout -k 1s 16s kubectl --request-timeout=14s -n "$NS" exec "$pod" -c haproxy -- sh -c '
     for path in healthz readyz; do
       code=$(wget -S -T 2 -O /dev/null "http://127.0.0.1:8404/$path" 2>&1 |
         awk "/HTTP\/1[.][01] [1-5][0-9][0-9]/ {print \$2; exit}")
       printf "%s=%s\n" "$path" "${code:-no-status}"
     done
+    response=$(printf "\000\000\000\010\004\322\026\057" |
+      timeout -k 1 4 nc -w 3 127.0.0.1 5432 2>/dev/null | head -c 1 | od -An -tx1 | tr -d "[:space:]")
+    case "$response" in
+      53) echo endpoint_sslrequest=S ;;
+      4e) echo endpoint_sslrequest=N ;;
+      "") echo endpoint_sslrequest=no-response ;;
+      *) echo endpoint_sslrequest=unexpected-response ;;
+    esac
     if [ -z "$1" ]; then
       echo gate_tcp=no-vip
       exit
