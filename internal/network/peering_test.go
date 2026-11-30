@@ -174,3 +174,26 @@ func TestPeeringsOfNetworkNamesTheOtherSideToo(t *testing.T) {
 		t.Fatalf("requests %+v", got)
 	}
 }
+
+func TestPeeringOverlapRefusesRangesThatEitherSideAlreadyRoutes(t *testing.T) {
+	networks := []v1alpha1.Network{*networkOf("a", "acme", "10.1.0.0/16"), *networkOf("b", "acme", "10.2.0.0/16"), *networkOfRanges("c", "acme", "10.9.0.0/16", "10.1.128.0/24"), *networkOf("d", "acme", "10.2.0.0/24"), *networkOf("e", "acme", "10.5.0.0/16")}
+	cases := map[string]struct {
+		self   v1alpha1.NetworkPeering
+		others []v1alpha1.NetworkPeering
+		bad    bool
+	}{
+		"disjoint":                  {peeringOf("a-b", 9, "a", "b", "", ""), nil, false},
+		"overlapping pair":          {peeringOf("a-c", 9, "a", "c", "", ""), nil, true},
+		"overlaps a peer of a side": {peeringOf("a-d", 9, "a", "d", "", ""), []v1alpha1.NetworkPeering{peeringOf("a-b", 1, "a", "b", "", "169.254.0.0/30")}, true},
+		"newer unprogrammed peer":   {peeringOf("a-d", 1, "a", "d", "", ""), []v1alpha1.NetworkPeering{peeringOf("a-b", 9, "a", "b", "", "")}, false},
+		"peer of the other side":    {peeringOf("e-d", 9, "e", "d", "", ""), []v1alpha1.NetworkPeering{peeringOf("e-b", 1, "e", "b", "", "")}, true},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			v := PeeringOverlap(tc.self, append(tc.others, tc.self), networks)
+			if (v != nil) != tc.bad || (v != nil && v.Reason != ReasonCIDROverlap) {
+				t.Fatalf("verdict %+v", v)
+			}
+		})
+	}
+}

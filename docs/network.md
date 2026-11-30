@@ -286,6 +286,10 @@ It is cluster scoped, and only an administrator can create, change or delete it.
 `spec.networkRefs` names the two Networks, and it cannot change.
 A Network cannot peer with itself, and two peerings cannot join the same two Networks.
 If a second peering names the same pair, the older one stays and the other one gets the reason `PeeringExists`.
+The ranges of the two Networks must not overlap.
+A range of one Network also must not overlap a range of a Network that the other Network already peers with.
+Only an older peering, or a peering that has a connect network, counts.
+Otherwise the peering gets the reason `CIDROverlap`, and the operator writes no routes for it.
 
 Each peering has a connect network, which is a /30.
 Set `spec.connectCIDR` to choose it.
@@ -1039,7 +1043,7 @@ Then take the action in the table.
 | `CIDRReserved` | The Subnet CIDR overlaps a provider network, the join subnet, a management range or a range of `network.reserved-cidrs`. A Network gets this reason when one of its ranges overlaps a range of `network.reserved-cidrs`. Use another CIDR. A provisioned Subnet or Network shows the same text in the condition `RangePolicy`, and it stays `Ready`. |
 | `CIDROutsideNetwork` | The Subnet CIDR is not inside any range of the Network. Use another CIDR, or add a range to `cidrs` of the Network. |
 | `CIDROutsideAllowedRanges` | The Subnet CIDR is not inside a range of `network.subnet-allowed-ranges`. Use another CIDR, or ask an administrator to change the Setting. A provisioned Subnet shows the same text in the condition `RangePolicy`, and it stays `Ready`. |
-| `CIDROverlap` | An older Subnet overlaps this one. Use another CIDR. |
+| `CIDROverlap` | An older Subnet overlaps this one, or a NetworkPeering joins Networks whose ranges overlap. Use another CIDR, or do not peer these Networks. |
 | `ConnectCIDRInUse` | An older NetworkPeering holds the connect network, or `network.peering.range` has no free /30. Set another `connectCIDR`, or widen the range. |
 | `Connected` | The external connection works. No action. |
 | `ElasticIPNotFound` | The ElasticIP of the LoadBalancer or of the InternetGateway does not exist, or it is being deleted. Create it. |

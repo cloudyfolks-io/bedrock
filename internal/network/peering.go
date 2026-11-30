@@ -50,6 +50,54 @@ func ResolvePeering(self v1alpha1.NetworkPeering, all []v1alpha1.NetworkPeering,
 	return allocateConnectCIDR(rangeCIDR, others)
 }
 
+// PeeringOverlap refuses a peering when a range of one side overlaps a range that the other side already routes:
+// its own ranges and the ranges of its older or programmed peers. Fabric keeps one route for each CIDR.
+func PeeringOverlap(self v1alpha1.NetworkPeering, all []v1alpha1.NetworkPeering, networks []v1alpha1.Network) *Violation {
+	if len(self.Spec.NetworkRefs) != 2 {
+		return nil
+	}
+	rangesOf := func(name string) []string {
+		i := slices.IndexFunc(networks, func(n v1alpha1.Network) bool { return n.Name == name && n.DeletionTimestamp.IsZero() })
+		if i < 0 {
+			return nil
+		}
+		return networks[i].Spec.Ranges()
+	}
+	peers := slices.DeleteFunc(activePeerings(all), func(p v1alpha1.NetworkPeering) bool {
+		return p.Name == self.Name || samePair(p, self) || len(p.Spec.NetworkRefs) != 2 || (p.Status.ConnectCIDR == "" && !Older(&p, &self))
+	})
+	for side, local := range self.Spec.NetworkRefs {
+		routed := []string{local}
+		for _, p := range peers {
+			if i := slices.Index(p.Spec.NetworkRefs, local); i >= 0 {
+				routed = append(routed, p.Spec.NetworkRefs[1-i])
+			}
+		}
+		remote := self.Spec.NetworkRefs[1-side]
+		for _, owner := range routed {
+			if a, b, ok := firstRangeOverlap(rangesOf(remote), rangesOf(owner)); ok {
+				return &Violation{Reason: ReasonCIDROverlap, Message: fmt.Sprintf("the range %s of the Network %s overlaps the range %s of the Network %s, which the Network %s already routes", a, remote, b, owner, local)}
+			}
+		}
+	}
+	return nil
+}
+
+func firstRangeOverlap(as, bs []string) (string, string, bool) {
+	for _, a := range as {
+		x, err := netip.ParsePrefix(a)
+		if err != nil {
+			continue
+		}
+		for _, b := range bs {
+			if y, err := netip.ParsePrefix(b); err == nil && x.Overlaps(y) {
+				return a, b, true
+			}
+		}
+	}
+	return "", "", false
+}
+
 func allocateConnectCIDR(rangeCIDR string, others []v1alpha1.NetworkPeering) (string, *Violation) {
 	prefix, err := netip.ParsePrefix(rangeCIDR)
 	if err != nil {
