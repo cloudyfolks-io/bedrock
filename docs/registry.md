@@ -67,8 +67,18 @@ A `retention` in the spec always wins over the policy in Harbor.
 If you remove `webhook`, Bedrock deletes the policy `platform-events`.
 
 The webhook cannot target a service in the cluster.
-Bedrock refuses a URL whose host is `localhost` or ends in `.svc` or `.cluster.local`, and a private, loopback, link-local or unspecified address.
-Such a URL gives the reason `WebhookURLInvalid`, and Bedrock changes nothing in Harbor.
+The cluster DNS search domains complete a short name inside Harbor, so Bedrock refuses these hosts:
+
+- A host with no dot, such as `harbor-core`.
+- A host with two labels whose second label is a Namespace in the cluster, such as `kubernetes.default`.
+- A host whose last label is `localhost`, `local`, `internal`, `svc` or `pod`.
+- A host whose last label does not start with a letter, such as `127.1` or `0x7f000001`. A resolver reads such a host as an IPv4 address.
+- A host with an empty label, such as `hooks.example.com..`.
+- A private, shared (`100.64.0.0/10`), loopback, link-local or unspecified address. This includes such an IPv4 address inside an IPv6 address of the form `::a.b.c.d`, `::ffff:a.b.c.d` or `64:ff9b::a.b.c.d`.
+
+Such a URL gives the reason `WebhookURLInvalid`.
+If Bedrock made the project, it deletes the policy `platform-events` and changes nothing else in Harbor.
+Bedrock checks the URL before `quotaGB`.
 Harbor sends the call from the jobservice pods in `bedrock-registry`.
 A NetworkPolicy named `harbor-jobservice-egress` limits their egress.
 They can reach DNS, the Harbor pods in the namespace and addresses outside the blocked ranges.
