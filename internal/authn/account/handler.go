@@ -192,7 +192,49 @@ func changePassword(w http.ResponseWriter, r *http.Request, deps Deps, who calle
 		internal(w, r, err)
 		return
 	}
+	if err := RevokeLogins(r.Context(), deps.Client, who.user.Name, who.session.Name); err != nil {
+		internal(w, r, err)
+		return
+	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// RevokeLogins deletes the user's API tokens, refresh tokens and sessions,
+// except the session named keep, so the browser that changed the password
+// stays signed in.
+func RevokeLogins(ctx context.Context, c client.Client, user, keep string) error {
+	byUser := []client.ListOption{client.InNamespace(release.SystemNamespace), client.MatchingFields{"spec.userRef": user}}
+	var apiTokens v1alpha1.APITokenList
+	if err := c.List(ctx, &apiTokens, byUser...); err != nil {
+		return err
+	}
+	for i := range apiTokens.Items {
+		if err := client.IgnoreNotFound(c.Delete(ctx, &apiTokens.Items[i])); err != nil {
+			return err
+		}
+	}
+	var tokens v1alpha1.RefreshTokenList
+	if err := c.List(ctx, &tokens, byUser...); err != nil {
+		return err
+	}
+	for i := range tokens.Items {
+		if err := client.IgnoreNotFound(c.Delete(ctx, &tokens.Items[i])); err != nil {
+			return err
+		}
+	}
+	var sessions v1alpha1.SessionList
+	if err := c.List(ctx, &sessions, byUser...); err != nil {
+		return err
+	}
+	for i := range sessions.Items {
+		if sessions.Items[i].Name == keep {
+			continue
+		}
+		if err := client.IgnoreNotFound(c.Delete(ctx, &sessions.Items[i])); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func beginTOTP(w http.ResponseWriter, r *http.Request, deps Deps, who caller) {
