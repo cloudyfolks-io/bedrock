@@ -436,3 +436,17 @@ func TestBackupSpecOfCarriesTheSettingsAndTheSecret(t *testing.T) {
 		t.Fatal("enabled")
 	}
 }
+
+func TestAFailedPluginBackupNewerThanTheLastSuccessFailsTheBackupHealth(t *testing.T) {
+	failed := backupObject("nightly-failed", "uid", "failed", "", "")
+	failed.Object["status"].(map[string]any)["reconciliationStartedAt"] = "2026-10-19T02:00:00Z"
+	backups := []*unstructured.Unstructured{
+		backupObject("nightly-good", "uid", "completed", "2026-10-18T02:00:00Z", "2026-10-18T02:05:00Z"),
+		failed,
+	}
+	status := BackupStatusOf(backups, 0, nil)
+	verdict := BackupHealth(BackupObservation{Enabled: true, Now: mustTime("2026-10-19T03:00:00Z"), Status: status, Age: 100 * time.Hour})
+	if verdict.Reason != "BackupFailed" || status.Items[0].ID != "nightly-failed" {
+		t.Fatalf("verdict %+v items %+v", verdict, status.Items)
+	}
+}

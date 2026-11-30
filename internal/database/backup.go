@@ -242,7 +242,15 @@ func nativeRecoveryWindow(ctx context.Context, c client.Reader, db v1alpha1.Data
 func backupItemOf(backup *unstructured.Unstructured) v1alpha1.DatabaseBackupItem {
 	if backup.GetKind() != mysql.BackupGVK.Kind {
 		phase, _, _ := unstructured.NestedString(backup.Object, "status", "phase")
-		return v1alpha1.DatabaseBackupItem{ID: backup.GetName(), Phase: phase, StartedAt: timeField(backup, "startedAt"), CompletedAt: timeField(backup, "stoppedAt")}
+		// CNPG sets startedAt of a plugin backup only on success, so a failed backup sorts by its reconcile or create time.
+		started := timeField(backup, "startedAt")
+		if started == nil {
+			started = timeField(backup, "reconciliationStartedAt")
+		}
+		if created := backup.GetCreationTimestamp(); started == nil && !created.IsZero() {
+			started = &metav1.Time{Time: created.UTC()}
+		}
+		return v1alpha1.DatabaseBackupItem{ID: backup.GetName(), Phase: phase, StartedAt: started, CompletedAt: timeField(backup, "stoppedAt")}
 	}
 	completed, failed := mysql.BackupState(backup)
 	created := backup.GetCreationTimestamp()
