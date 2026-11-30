@@ -1,6 +1,7 @@
 database_class=e2e-small
 database_namespace=bedrock-dbaas
 database_probe_vm=database-probe
+database_endpoint_uid=
 
 database_setting() {
   kubectl patch setting "$1" --type merge -p "{\"spec\":{\"value\":\"$2\"}}"
@@ -104,7 +105,7 @@ database_secret_field() {
   kubectl -n "$NS" get secret "$1" -o jsonpath="{.data.$2}" | base64 -d
 }
 
-database_endpoint_failure() {
+database_endpoint_diagnostics() {
   local name=$1 uid vip pod selector
   local -a kube=(timeout -k 1s 6s kubectl --request-timeout=5s)
   echo "--- Managed database endpoint diagnostics"
@@ -114,15 +115,60 @@ database_endpoint_failure() {
     -o jsonpath='{.metadata.annotations.kube-vip\.io/loadbalancerIPs}' 2>/dev/null) || vip=
   [[ "$vip" =~ ^[0-9]+(\.[0-9]+){3}$ ]] || vip=
   echo "gate_vip=${vip:-unavailable}"
+  if [[ ${E2E_DATABASE_ENDPOINT_DIAGNOSTIC:-} == 1 ]]; then
+    "${kube[@]}" -n "$NS" get database "$name" \
+      -o jsonpath='{range .status.conditions[*]}{.type}{" "}{.status}{" "}{.reason}{"\n"}{end}' || true
+    "${kube[@]}" -n "$database_namespace" get endpointslices -l "kubernetes.io/service-name=db-$uid-vip" \
+      -o jsonpath='{range .items[*].endpoints[*]}gate_endpoint={.addresses[0]} ready={.conditions.ready}{"\n"}{end}' || true
+  fi
   selector="app.kubernetes.io/instance=db-$uid,app.kubernetes.io/component=endpoint"
   pod=$("${kube[@]}" -n "$NS" get pods -l "$selector" --field-selector=status.phase=Running -o name) || return 1
-  [[ "$pod" =~ ^pod/[a-z0-9-]+$ ]] || return 1
+  if [[ ! "$pod" =~ ^pod/[a-z0-9-]+$ ]]; then
+    echo "Unique running database endpoint pod unavailable"
+    return 1
+  fi
   echo "endpoint=$pod"
+  if [[ ${E2E_DATABASE_ENDPOINT_DIAGNOSTIC:-} == 1 ]]; then
+    [[ $("${kube[@]}" -n "$NS" get "$pod" -o jsonpath='{.spec.runtimeClassName}') == kata ]] || return 1
+  fi
   "${kube[@]}" -n "$NS" logs "$pod" -c haproxy --tail=30 --timestamps 2>/dev/null |
     awk '$1 ~ /^[0-9-]+T[0-9:.]+Z$/ && match($0, /reason: Layer[4567] [a-z ]+/) {
       print $1, substr($0, RSTART, RLENGTH)
     }' || true
-  timeout -k 1s 16s kubectl --request-timeout=14s -n "$NS" exec "$pod" -c haproxy -- sh -c '
+  timeout -k 1s 36s kubectl --request-timeout=34s -n "$NS" exec "$pod" -c haproxy -- sh -c '
+    stats() {
+      printf "show stat gate 4 -1\n" |
+        timeout -k 1 3 socat -T 2 - UNIX-CONNECT:/tmp/bedrock-haproxy.sock 2>/dev/null |
+        awk -F, -v phase="$1" "
+          /^# pxname,/ { for (column = 1; column <= NF; column++) fields[\$column] = column }
+          \$1 == \"gate\" && \$2 == \"gate\" && fields[\"status\"] && fields[\"check_status\"] && fields[\"check_duration\"] {
+            status = \$(fields[\"status\"])
+            check = \$(fields[\"check_status\"])
+            duration = \$(fields[\"check_duration\"])
+            if (status ~ /^(UP|DOWN|NOLB)( [0-9]+\\/[0-9]+)?$/ && check ~ /^(\\* )?[A-Z0-9]+$/ && duration ~ /^[0-9]+$/) {
+              printf \"haproxy_%s status=%s check=%s duration_ms=%s\\n\", phase, status, check, duration
+              found = 1
+            }
+          }
+          END { if (!found) { printf \"haproxy_%s=unavailable\\n\", phase; exit 1 } }
+        "
+    }
+    missing=0
+    stats before || missing=1
+    printf "show servers state gate\n" |
+      timeout -k 1 3 socat -T 2 - UNIX-CONNECT:/tmp/bedrock-haproxy.sock 2>/dev/null |
+      awk "
+        /^# be_id / { for (column = 2; column <= NF; column++) fields[\$column] = column - 1 }
+        \$2 == \"gate\" && \$4 == \"gate\" && fields[\"srv_addr\"] && fields[\"srv_port\"] {
+          address = \$(fields[\"srv_addr\"])
+          port = \$(fields[\"srv_port\"])
+          if (address ~ /^[0-9.]+$/ && port ~ /^[0-9]+$/) {
+            printf \"haproxy_target=%s:%s\\n\", address, port
+            found = 1
+          }
+        }
+        END { if (!found) { print \"haproxy_target=unavailable\"; exit 1 } }
+      " || missing=1
     for path in healthz readyz; do
       code=$(wget -S -T 2 -O /dev/null "http://127.0.0.1:8404/$path" 2>&1 |
         awk "/HTTP\/1[.][01] [1-5][0-9][0-9]/ {print \$2; exit}")
@@ -138,31 +184,47 @@ database_endpoint_failure() {
     esac
     if [ -z "$1" ]; then
       echo gate_tcp=no-vip
-      exit
-    elif nc --help 2>&1 | grep -q -- "-z"; then
+      exit "$missing"
+    fi
+    if timeout -k 1 5 socat -u OPEN:/dev/null \
+      "OPENSSL-CONNECT:$1:5432,cert=/certs/tenant.pem,key=/certs/tenant.pem,cafile=/certs/ca.crt,verify=1,openssl-commonname=$2,openssl-no-sni,openssl-min-proto-version=TLS1.2" \
+      >/dev/null 2>&1; then
+      echo gate_tls_server=verified
+    else
+      echo gate_tls_server=failed
+    fi
+    if nc --help 2>&1 | grep -q -- "-z"; then
       set -- -z -w 3 "$1" 5432
     elif nc --help 2>&1 | grep -q -- "-e PROG"; then
       set -- -w 3 "$1" 5432 -e /bin/true
     else
       echo gate_tcp=unsupported
-      exit
+      exit "$missing"
     fi
     if timeout -k 1 4 nc "$@" </dev/null >/dev/null 2>&1; then
       echo gate_tcp=connected
     else
       echo gate_tcp=failed
     fi
-  ' -- "$vip"
+    stats after || missing=1
+    exit "$missing"
+  ' -- "$vip" "$uid.dbaas.internal"
 }
 
 database_create() {
-  database_manifest orders | kubectl -n "$NS" apply -f -
-  if ! wait_jsonpath 1800 Ready -n "$NS" get database orders -o jsonpath='{.status.phase}'; then
-    database_endpoint_failure orders || echo "Managed database endpoint diagnostics incomplete"
+  local uid ip timeout=1800
+  if [[ ${E2E_DATABASE_ENDPOINT_DIAGNOSTIC:-} == 1 ]]; then
+    timeout=600
+    database_endpoint_uid=$(database_manifest orders | kubectl -n "$NS" create -f - -o jsonpath='{.metadata.uid}')
+    test -n "$database_endpoint_uid"
+  else
+    database_manifest orders | kubectl -n "$NS" apply -f -
+  fi
+  if ! wait_jsonpath "$timeout" Ready -n "$NS" get database orders -o jsonpath='{.status.phase}'; then
+    database_endpoint_diagnostics orders || echo "Managed database endpoint diagnostics incomplete"
     return 1
   fi
   wait_condition 60 database orders Ready True -n "$NS"
-  local uid ip
   uid=$(database_uid orders)
   ip=$(kubectl -n "$NS" get database orders -o jsonpath='{.status.addresses[0].ip}')
   test -n "$ip"
@@ -171,7 +233,10 @@ database_create() {
   expect_equal "$ip" "$(database_secret_field orders-admin host)" "admin secret host"
   expect_equal app "$(database_secret_field orders-admin database)" "admin secret database"
   test -n "$(database_secret_field orders-admin password)"
-  expect_contains "$(database_secret_field orders-admin uri)" "postgresql://dbadmin:" "admin secret uri"
+  if [[ "$(database_secret_field orders-admin uri)" != *"postgresql://dbadmin:"* ]]; then
+    echo "Unexpected admin URI format" >&2
+    return 1
+  fi
   expect_equal "" "$(kubectl -n "$NS" get pods -l "cnpg.io/cluster=db-$uid" -o name)" "engine pods in the project namespace"
   expect_equal "" "$(kubectl -n "$NS" get clusters.postgresql.cnpg.io -o name 2>/dev/null || true)" "engine clusters in the project namespace"
   expect_equal "" "$(kubectl -n "$NS" get secrets -o name | grep -F "$uid" || true)" "platform secrets in the project namespace"
@@ -181,6 +246,26 @@ database_create() {
   wait_condition 60 database orders EngineReady True -n "$NS"
   wait_condition 60 database orders GateReady True -n "$NS"
   wait_condition 60 database orders EndpointReady True -n "$NS"
+  if [[ ${E2E_DATABASE_ENDPOINT_DIAGNOSTIC:-} == 1 ]]; then
+    database_endpoint_diagnostics orders
+  fi
+}
+
+database_endpoint_cleanup() {
+  local uid
+  if [[ -n ${database_endpoint_uid:-} ]]; then
+    uid=$(kubectl --request-timeout=5s -n "$NS" get database orders --ignore-not-found -o jsonpath='{.metadata.uid}') || return 1
+    if [[ -n "$uid" ]]; then
+      test "$uid" = "$database_endpoint_uid" || return 1
+      jq -nc --arg uid "$database_endpoint_uid" '{apiVersion:"v1",kind:"DeleteOptions",preconditions:{uid:$uid}}' |
+        kubectl --request-timeout=5s delete --raw "/apis/bedrock.cloudyfolks.io/v1alpha1/namespaces/$NS/databases/orders" -f - >/dev/null || return 1
+    fi
+    database_wait_retired orders "$database_endpoint_uid" || return 1
+  fi
+  timeout -k 1s 190s kubectl delete project "$PROJECT" data --ignore-not-found --timeout=180s || return 1
+  wait_gone 180 namespace "$NS" || return 1
+  wait_gone 180 namespace acme-data || return 1
+  timeout -k 1s 190s kubectl delete tenant "$TENANT" --ignore-not-found --timeout=180s
 }
 
 database_probe_script() {
@@ -404,7 +489,7 @@ database_engine_gone() {
 
 database_wait_retired() {
   local name=$1 uid=$2
-  wait_gone 900 database "$name" -n "$NS"
+  wait_gone 900 database "$name" -n "$NS" || return 1
   retry_until 300 database_engine_gone "$uid" || {
     database_engine_objects "$uid" >&2
     return 1

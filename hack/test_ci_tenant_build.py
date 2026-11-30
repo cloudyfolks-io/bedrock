@@ -33,7 +33,7 @@ PODS
     *) printf 'Unexpected kubectl: %s\n' "$*" >&2; return 1 ;;
   esac
 }
-sleep() { SECONDS=120; }
+sleep() { SECONDS=$((SECONDS + 121)); }
 curl() {
   printf '%s\n' "$*" >>"$CALLS"
   echo '==> git-clone <=='

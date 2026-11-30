@@ -1,6 +1,7 @@
 import json
 import os
 import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -8,6 +9,81 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class ServicesFixtureTest(unittest.TestCase):
+    def test_failed_endpoint_retirement_preserves_host_fixtures(self):
+        driver = (ROOT / "hack/e2e-tenant.sh").read_text()
+        dump = "dump() {" + driver.split("\ndump() {", 1)[1].split("\ntrap dump EXIT", 1)[0]
+        script = dump + """
+endpoint_scope_ready=1
+E2E_DATABASE_ENDPOINT_DIAGNOSTIC=1
+database_endpoint_cleanup() { return 1; }
+database_backup_failure() { :; }
+e2e_cleanup() { echo 'unexpected host cleanup'; }
+workdir=$1
+dump
+"""
+        with tempfile.TemporaryDirectory() as scratch:
+            result = subprocess.run(["bash", "-euo", "pipefail", "-c", script,
+                                     "--", str(Path(scratch) / "owned-workdir")],
+                                    cwd=ROOT, text=True, capture_output=True, timeout=10)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("Managed database diagnostic cleanup incomplete", result.stderr)
+        self.assertEqual(result.stdout, "")
+
+    def test_endpoint_observes_gate_before_running_pod(self):
+        script = """
+source hack/e2e/tenant/database.sh
+NS=acme-web
+E2E_DATABASE_ENDPOINT_DIAGNOSTIC=1
+timeout() { shift 3; "$@"; }
+kubectl() {
+  case "$*" in
+    *'get database orders -o jsonpath={.metadata.uid}') echo 12345678-1234-1234-1234-123456789abc ;;
+    *'get database orders -o jsonpath={range '*) echo 'EngineReady True EngineHealthy' ;;
+    *'get service db-'*) echo 203.0.113.129 ;;
+    *'get endpointslices -l '*) echo 'gate_endpoint=10.16.0.141 ready=true' ;;
+    *'get pods -l '*) ;;
+    *) return 1 ;;
+  esac
+}
+database_endpoint_diagnostics orders
+"""
+        result = subprocess.run(["bash", "-euo", "pipefail", "-c", script],
+                                cwd=ROOT, text=True, capture_output=True, timeout=10)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("EngineReady True EngineHealthy\n", result.stdout)
+        self.assertIn("gate_endpoint=10.16.0.141 ready=true\n", result.stdout)
+        self.assertIn("Unique running database endpoint pod unavailable\n", result.stdout)
+
+    def test_endpoint_cleanup_refuses_replacement_database(self):
+        script = """
+source hack/e2e/tenant/database.sh
+NS=acme-web PROJECT=web TENANT=acme
+database_endpoint_uid=12345678-1234-1234-1234-123456789abc
+kubectl() {
+  case "$*" in
+    *'get database orders --ignore-not-found '*) echo "$FOUND_UID" ;;
+    *'delete --raw /apis/bedrock.cloudyfolks.io/v1alpha1/namespaces/acme-web/databases/orders -f -')
+      jq -e '.kind == "DeleteOptions" and .preconditions.uid == "12345678-1234-1234-1234-123456789abc"' >/dev/null || return 1
+      echo "UID precondition rejected a replacement" >&2
+      return 1 ;;
+    *) echo "unexpected write: $*" ;;
+  esac
+}
+database_endpoint_cleanup
+"""
+        for uid, rejected in (
+            ("98765432-1234-1234-1234-123456789abc", False),
+            ("12345678-1234-1234-1234-123456789abc", True),
+        ):
+            with self.subTest(uid=uid):
+                result = subprocess.run(
+                    ["bash", "-euo", "pipefail", "-c", script], cwd=ROOT, text=True,
+                    env=dict(os.environ, FOUND_UID=uid), capture_output=True, timeout=10,
+                )
+                self.assertEqual(result.returncode, 1)
+                self.assertEqual(result.stdout, "")
+                self.assertEqual("UID precondition rejected a replacement" in result.stderr, rejected)
+
     def test_database_addresses_are_reserved_before_prepare_mutates_the_fixture(self):
         script = """
 source hack/e2e/lib.sh
@@ -86,7 +162,25 @@ nc() {
   fi
   [[ "$*" == '-w 3 203.0.113.129 5432 -e /bin/true' ]]
 }
-export -f timeout wget nc
+socat() {
+  if [[ "$*" == '-u OPEN:/dev/null OPENSSL-CONNECT:203.0.113.129:5432,cert=/certs/tenant.pem,key=/certs/tenant.pem,cafile=/certs/ca.crt,verify=1,openssl-commonname=12345678-1234-1234-1234-123456789abc.dbaas.internal,openssl-no-sni,openssl-min-proto-version=TLS1.2' ]]; then
+    [[ "$STAT_MODE" == L4TOUT ]]
+    return
+  fi
+  [[ "$*" == '-T 2 - UNIX-CONNECT:/tmp/bedrock-haproxy.sock' ]] || return 1
+  read -r query
+  [[ "$STAT_MODE" != missing ]] || return 1
+  case "$query" in
+    'show stat gate 4 -1')
+      printf '%s\\n' '# pxname,svname,check_duration,check_status,status,private' \\
+        "gate,gate,2001,$STAT_MODE,DOWN,private-data" ;;
+    'show servers state gate')
+      printf '%s\\n' 1 '# be_id be_name srv_id srv_name srv_port srv_addr private' \\
+        '1 gate 1 gate 5432 203.0.113.129 private-data' ;;
+    *) return 1 ;;
+  esac
+}
+export -f timeout wget nc socat
 kubectl() {
   case "$*" in
     '-n acme-web apply -f -') cat >/dev/null ;;
@@ -95,25 +189,37 @@ kubectl() {
     '--request-timeout=5s -n acme-web get pods -l app.kubernetes.io/instance=db-12345678-1234-1234-1234-123456789abc,app.kubernetes.io/component=endpoint '*) echo pod/orders-endpoint-one ;;
     '--request-timeout=5s -n acme-web logs pod/orders-endpoint-one '*--timestamps)
       echo '2026-11-30T10:49:26.7164824Z reason: Layer4 timeout, private-data' ;;
-    '--request-timeout=14s -n acme-web exec pod/orders-endpoint-one '*)
-      bash -c "${@: -3:1}" "${@: -2}" ;;
+    '--request-timeout=34s -n acme-web exec pod/orders-endpoint-one '*)
+      bash -c "${@: -4:1}" "${@: -3}" ;;
     *) return 1 ;;
   esac
 }
 database_create
 """
-        for vip, tcp, pg_reply, observed in (
-            ("203.0.113.129", "connected", "N", "N"),
-            ("203.0.113.129", "connected", "E", "unexpected-response"),
-            ("", "no-vip", "", "no-response"),
+        for vip, tcp, pg_reply, observed, check in (
+            ("203.0.113.129", "connected", "N", "N", "L4TOUT"),
+            ("203.0.113.129", "connected", "E", "unexpected-response", "L6RSP"),
+            ("", "no-vip", "", "no-response", "missing"),
         ):
             with self.subTest(vip=vip, pg_reply=pg_reply):
                 result = subprocess.run(
                     ["bash", "-euo", "pipefail", "-c", script], cwd=ROOT, text=True,
-                    env=dict(os.environ, GATE_VIP=vip, PG_REPLY=pg_reply), capture_output=True, timeout=10,
+                    env=dict(os.environ, GATE_VIP=vip, PG_REPLY=pg_reply, STAT_MODE=check),
+                    capture_output=True, timeout=10,
                 )
                 self.assertEqual(result.returncode, 1, result.stderr)
                 self.assertIn("2026-11-30T10:49:26.7164824Z reason: Layer4 timeout\n", result.stdout)
                 self.assertNotIn("private-data", result.stdout)
                 self.assertIn("healthz=200\nreadyz=503\n", result.stdout)
-                self.assertIn(f"endpoint_sslrequest={observed}\ngate_tcp={tcp}\n", result.stdout)
+                self.assertIn(f"endpoint_sslrequest={observed}\n", result.stdout)
+                self.assertIn(f"gate_tcp={tcp}\n", result.stdout)
+                if vip:
+                    tls_result = "verified" if check == "L4TOUT" else "failed"
+                    self.assertIn(f"gate_tls_server={tls_result}\n", result.stdout)
+                if check == "missing":
+                    self.assertIn("haproxy_before=unavailable\n", result.stdout)
+                    self.assertIn("haproxy_target=unavailable\n", result.stdout)
+                else:
+                    self.assertIn("haproxy_target=203.0.113.129:5432\n", result.stdout)
+                    for phase in ("before", "after"):
+                        self.assertIn(f"haproxy_{phase} status=DOWN check={check} duration_ms=2001\n", result.stdout)

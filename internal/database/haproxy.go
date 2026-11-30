@@ -106,6 +106,7 @@ func proxyConfig(vip, address string, port int, serverName string) (string, erro
 	return strings.Join([]string{
 		"global",
 		"    maxconn 2048",
+		"    stats socket /tmp/bedrock-haproxy.sock mode 600 level user",
 		"defaults",
 		"    mode tcp",
 		"    timeout connect 5s",

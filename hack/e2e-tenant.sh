@@ -10,6 +10,11 @@ cache=${E2E_TENANT_CACHE:-dist/cache/e2e-tenant}
 steps_dir=$(dirname "${BASH_SOURCE[0]}")/e2e/tenant
 export KUBECONFIG=/var/lib/k0s/pki/admin.conf
 
+if [[ ${E2E_DATABASE_ENDPOINT_DIAGNOSTIC:-} == 1 ]]; then
+  test "${GITHUB_ACTIONS:-}" = true
+  test -z "${E2E_FROM:-}${E2E_ONLY:-}"
+fi
+
 # This case reuses prepared fixtures. Do not pin hosts, install binaries, issue
 # tokens, or run the generic dumps/cleanup against the fixture cluster.
 if [[ ${E2E_ONLY:-} == database_backup_egress ]]; then
@@ -24,6 +29,7 @@ export TENANT=acme
 export PROJECT=web
 export NS=acme-web
 export S3_NS=backup-e2e
+endpoint_scope_ready=0
 
 dump_cluster() {
   echo "--- bedrock kinds"
@@ -118,13 +124,20 @@ dump_workloads() {
 }
 
 dump() {
-  local status=$?
+  local status=$? endpoint_teardown=complete
   trap - EXIT
+  if [[ ${endpoint_scope_ready:-} == 1 ]] && ! (database_endpoint_cleanup); then
+    echo "Managed database diagnostic cleanup incomplete" >&2
+    endpoint_teardown=incomplete
+    [ "$status" -ne 0 ] || status=1
+  fi
   if [ "$status" -ne 0 ]; then
     database_backup_failure "$status" || printf '%s\n' 'Could not write database backup failure evidence' >&2
-    (dump_cluster) || true
-    (dump_workloads) || true
-    if [ -z "${E2E_FROM:-}${E2E_ONLY:-}" ]; then
+    if [[ ${E2E_DATABASE_ENDPOINT_DIAGNOSTIC:-} != 1 ]]; then
+      (dump_cluster) || true
+      (dump_workloads) || true
+    fi
+    if [ "$endpoint_teardown" = complete ] && [ -z "${E2E_FROM:-}${E2E_ONLY:-}" ]; then
       (e2e_cleanup) || true
     fi
     rm -rf "$workdir" || true
@@ -303,6 +316,18 @@ case "${E2E_ONLY:-}" in
     steps+=("$E2E_ONLY")
     ;;
 esac
+
+if [[ ${E2E_DATABASE_ENDPOINT_DIAGNOSTIC:-} == 1 ]]; then
+  existing=$(kubectl --request-timeout=5s get "tenant/$TENANT" "project/$PROJECT" project/data \
+    "namespace/$NS" namespace/acme-data --ignore-not-found -o name)
+  test -z "$existing"
+  endpoint_scope_ready=1
+  wait_condition 180 addon kata Ready True
+  kubectl get runtimeclass kata -o name
+  steps=(addons_seeded addons_kata tenancy_users tenancy_tenant tenancy_projects
+    compute_web_security_group network_services_identity database_prepare
+    database_import_frontend database_create)
+fi
 
 selected=$(select_steps "${steps[@]}")
 test -n "$selected"

@@ -30,7 +30,7 @@ VOLUME
   kubectl -n "$NS" get pvc data1
 }
 
-compute_vm() {
+compute_web_security_group() {
   kubectl -n "$NS" apply -f - <<SECURITYGROUP
 apiVersion: bedrock.cloudyfolks.io/v1alpha1
 kind: SecurityGroup
@@ -48,6 +48,10 @@ spec:
       cidr: 0.0.0.0/0
 SECURITYGROUP
   wait_condition 180 securitygroup web Ready True -n "$NS"
+}
+
+compute_vm() {
+  compute_web_security_group
   kubectl -n "$NS" apply -f - <<VM
 apiVersion: bedrock.cloudyfolks.io/v1alpha1
 kind: VirtualMachine

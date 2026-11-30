@@ -226,7 +226,7 @@ database_import_cleanup() {
     kill "$tls_session_pid" 2>/dev/null || true
     wait "$tls_session_pid" 2>/dev/null || true
   fi
-  if [ "$status" -ne 0 ]; then
+  if [ "$status" -ne 0 ] && [[ ${E2E_DATABASE_ENDPOINT_DIAGNOSTIC:-} != 1 ]]; then
     if [ -f "$certificate_dir/session.log" ]; then
       cat "$certificate_dir/session.log" >&2
     fi
