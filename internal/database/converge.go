@@ -58,6 +58,8 @@ type flow struct {
 	exists      bool
 	plan        Result
 	preBackups  []*unstructured.Unstructured
+	backups     []*unstructured.Unstructured
+	haveBackups bool
 	image       string
 	dest        string
 	cluster     *unstructured.Unstructured
@@ -390,7 +392,19 @@ func (r *Reconciler) requestUpgradeBackup(ctx context.Context, in *flow) error {
 			return err
 		}
 	}
+	in.haveBackups = false
 	return ApplyPlan(ctx, r.Client, in.db.Spec.Engine, r.specOf(in), Result{RequestBackup: true}, r.now())
+}
+
+func (r *Reconciler) listBackups(ctx context.Context, in *flow) ([]*unstructured.Unstructured, error) {
+	if !in.haveBackups {
+		backups, err := ListBackups(ctx, r.Live, *in.db)
+		if err != nil {
+			return nil, err
+		}
+		in.backups, in.haveBackups = backups, true
+	}
+	return in.backups, nil
 }
 
 func (r *Reconciler) apply(ctx context.Context, in *flow) (*Refusal, error) {
@@ -760,7 +774,7 @@ func engineStepReason(err error) string {
 
 func (r *Reconciler) observeBackup(ctx context.Context, in *flow, ready bool) *v1alpha1.DatabaseBackupStatus {
 	db := *in.db
-	backups, err := ListBackups(ctx, r.Live, db)
+	backups, err := r.listBackups(ctx, in)
 	if err != nil {
 		if db.Status.Backup != nil {
 			status := *db.Status.Backup
