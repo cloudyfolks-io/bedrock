@@ -259,19 +259,19 @@ steps=(
   database_access
   database_backup_restore
   database_isolation
+  database_cleanup
   database_extras_prepare
   database_mysql_create
   database_valkey_create
   database_vm_greetings
   database_mysql_access
   database_valkey_access
+  database_valkey_suspend_resume_logs
   database_mysql_backup_and_restore
   database_mysql_restore_from_deleted
   database_mysql_resize
   database_postgres_upgrade
-  database_valkey_suspend_resume_logs
   database_extras_cleanup
-  database_cleanup
   registry_enable
   registry_project_and_names
   registry_login

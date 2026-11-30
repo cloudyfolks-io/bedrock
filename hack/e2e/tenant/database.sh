@@ -62,12 +62,34 @@ CLASS
 }
 
 database_prepare() {
+  local reserved_vips="$e2e_database_vip_prefix.0/24"
   if [ -z "${E2E_DATABASE_VIP_RANGE:-}" ]; then
     echo "E2E_DATABASE_VIP_RANGE is not set" >&2
     return 1
   fi
+  if ! python3 - "$E2E_DATABASE_VIP_RANGE" "$reserved_vips" <<'PY'
+from ipaddress import IPv4Network
+import sys
+
+requested, reserved = sys.argv[1:]
+try:
+    network = IPv4Network(requested)
+except ValueError:
+    sys.exit(1)
+sys.exit(str(network) != requested or network.prefixlen > 29 or not network.subnet_of(IPv4Network(reserved)))
+PY
+  then
+    echo "E2E_DATABASE_VIP_RANGE must be an IPv4 CIDR inside $reserved_vips with a prefix no longer than /29" >&2
+    return 1
+  fi
+  if ! kubectl get subnets.fabric.cloudyfolks.io provider-services -o json |
+    jq -e --arg hosts "$e2e_services_host_exclusion" --arg vips "$e2e_database_vip_exclusion" \
+      '.spec.excludeIps | (index($hosts) != null) and (index($vips) != null)' >/dev/null; then
+    echo "provider-services must exclude $e2e_services_host_exclusion and $e2e_database_vip_exclusion; initialize with the current E2E fixture" >&2
+    return 1
+  fi
   database_setting database.enabled true
-  ip addr replace 203.0.112.2/22 dev br-services
+  ip addr replace "$e2e_services_host_ip/22" dev br-services
   database_setting database.vip-range "$E2E_DATABASE_VIP_RANGE"
   database_setting database.vip-interface br-services
   kubectl patch addon cnpg --type merge -p '{"spec":{"enabled":true}}'
@@ -82,9 +104,53 @@ database_secret_field() {
   kubectl -n "$NS" get secret "$1" -o jsonpath="{.data.$2}" | base64 -d
 }
 
+database_endpoint_failure() {
+  local name=$1 uid vip pod selector
+  local -a kube=(timeout -k 1s 6s kubectl --request-timeout=5s)
+  echo "--- Managed database endpoint diagnostics"
+  uid=$("${kube[@]}" -n "$NS" get database "$name" -o jsonpath='{.metadata.uid}') || return 1
+  [[ "$uid" =~ ^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$ ]] || return 1
+  vip=$("${kube[@]}" -n "$database_namespace" get service "db-$uid-vip" \
+    -o jsonpath='{.metadata.annotations.kube-vip\.io/loadbalancerIPs}' 2>/dev/null) || vip=
+  [[ "$vip" =~ ^[0-9]+(\.[0-9]+){3}$ ]] || vip=
+  echo "gate_vip=${vip:-unavailable}"
+  selector="app.kubernetes.io/instance=db-$uid,app.kubernetes.io/component=endpoint"
+  pod=$("${kube[@]}" -n "$NS" get pods -l "$selector" --field-selector=status.phase=Running -o name) || return 1
+  [[ "$pod" =~ ^pod/[a-z0-9-]+$ ]] || return 1
+  echo "endpoint=$pod"
+  "${kube[@]}" -n "$NS" logs "$pod" -c haproxy --tail=30 2>/dev/null |
+    grep -oE 'reason: Layer[4567] [a-z ]+' | sort -u || true
+  timeout -k 1s 12s kubectl --request-timeout=10s -n "$NS" exec "$pod" -c haproxy -- sh -c '
+    for path in healthz readyz; do
+      code=$(wget -S -T 2 -O /dev/null "http://127.0.0.1:8404/$path" 2>&1 |
+        awk "/HTTP\/1[.][01] [1-5][0-9][0-9]/ {print \$2; exit}")
+      printf "%s=%s\n" "$path" "${code:-no-status}"
+    done
+    if [ -z "$1" ]; then
+      echo gate_tcp=no-vip
+      exit
+    elif nc --help 2>&1 | grep -q -- "-z"; then
+      set -- -z -w 3 "$1" 5432
+    elif nc --help 2>&1 | grep -q -- "-e PROG"; then
+      set -- -w 3 "$1" 5432 -e /bin/true
+    else
+      echo gate_tcp=unsupported
+      exit
+    fi
+    if timeout -k 1 4 nc "$@" </dev/null >/dev/null 2>&1; then
+      echo gate_tcp=connected
+    else
+      echo gate_tcp=failed
+    fi
+  ' -- "$vip"
+}
+
 database_create() {
   database_manifest orders | kubectl -n "$NS" apply -f -
-  wait_jsonpath 1800 Ready -n "$NS" get database orders -o jsonpath='{.status.phase}'
+  if ! wait_jsonpath 1800 Ready -n "$NS" get database orders -o jsonpath='{.status.phase}'; then
+    database_endpoint_failure orders || echo "Managed database endpoint diagnostics incomplete"
+    return 1
+  fi
   wait_condition 60 database orders Ready True -n "$NS"
   local uid ip
   uid=$(database_uid orders)
@@ -316,12 +382,29 @@ VERSION
 database_engine_objects() {
   local uid=$1 kind
   for kind in clusters.postgresql.cnpg.io scheduledbackups.postgresql.cnpg.io objectstores.barmancloud.cnpg.io deployments services secrets networkpolicies certificates.cert-manager.io persistentvolumeclaims pods configmaps; do
-    kubectl -n "$database_namespace" get "$kind" -l "app.kubernetes.io/instance=db-$uid" -o name
+    kubectl -n "$database_namespace" get "$kind" -l "app.kubernetes.io/instance=db-$uid" -o name || return 1
   done
 }
 
 database_engine_gone() {
-  [ -z "$(database_engine_objects "$1" 2>/dev/null)" ]
+  local objects
+  objects=$(database_engine_objects "$1" 2>/dev/null) || return 1
+  [ -z "$objects" ]
+}
+
+database_wait_retired() {
+  local name=$1 uid=$2
+  wait_gone 900 database "$name" -n "$NS"
+  retry_until 300 database_engine_gone "$uid" || {
+    database_engine_objects "$uid" >&2
+    return 1
+  }
+  wait_empty 300 -n "$NS" get pods -l "app.kubernetes.io/instance=db-$uid"
+}
+
+database_retire() {
+  kubectl -n "$NS" delete database "$1"
+  database_wait_retired "$1" "$2"
 }
 
 database_cleanup() {
@@ -331,21 +414,12 @@ database_cleanup() {
   kubectl -n "$NS" delete databaseuser alice --wait=true
   kubectl -n "$NS" delete databaseschema shop --wait=true
   kubectl -n "$NS" delete database orders orders-restored
-  wait_gone 600 database orders -n "$NS"
-  wait_gone 600 database orders-restored -n "$NS"
-  retry_until 300 database_engine_gone "$first" || {
-    database_engine_objects "$first" >&2
-    return 1
-  }
-  retry_until 300 database_engine_gone "$second" || {
-    database_engine_objects "$second" >&2
-    return 1
-  }
+  database_wait_retired orders "$first"
+  database_wait_retired orders-restored "$second"
   expect_equal "" "$(kubectl -n "$NS" get secrets,deployments,configmaps,securitygroups.bedrock.cloudyfolks.io -o name | grep -E 'orders|database-' || true)" "objects of the databases in the project namespace"
   kubectl -n "$database_namespace" get configmap "tombstone-$first"
   kubectl -n "$database_namespace" get configmap "tombstone-$second"
   database_tombstone_has_a_time "tombstone-$first"
-  kubectl delete databaseclass "$database_class"
 }
 
 database_tombstone_has_a_time() {
@@ -491,6 +565,7 @@ database_vm_greetings() {
   expect_equal 0a "$(database_proof_value MYSQL)" "MySQL protocol byte"
   expect_equal -NOAUTH "$(database_proof_value VALKEY)" "Valkey reply to PING"
   kubectl -n "$NS" delete virtualmachine dbproof-vm
+  wait_empty 180 -n "$NS" get pods -l vm.kubevirt.io/name=dbproof-vm
 }
 
 database_mysql_access() {
@@ -597,15 +672,18 @@ BACKUP
 }
 
 database_mysql_restore_from_deleted() {
-  local uid restored_uid
+  local uid online_restored_uid restored_uid
   uid=$(state_read database-source-uid)
+  online_restored_uid=$(database_uid sqlrestore)
   kubectl -n "$NS" delete database sqldb sqlrestore
-  wait_gone 600 -n "$NS" database sqldb
+  database_wait_retired sqldb "$uid"
+  database_wait_retired sqlrestore "$online_restored_uid"
   database_apply sqlimport mysql 8.4 true 5 "  restore:
     sourceUID: $uid"
   database_wait_ready sqlimport
   restored_uid=$(database_uid sqlimport)
   expect_equal 42 "$(database_mysql_query "$restored_uid" <<<"SELECT v FROM app.proof;")" "row restored from a UID without a live database"
+  database_retire sqlimport "$restored_uid"
 }
 
 database_mysql_resize() {
@@ -619,6 +697,7 @@ database_mysql_resize() {
   retry_until 600 database_volume_is "$uid" 8Gi
   database_wait_ready sqlresize
   expect_equal "$before" "$(database_address sqlresize)" "proxy address after the resize"
+  database_retire sqlresize "$uid"
 }
 
 database_volume_is() {
@@ -639,6 +718,7 @@ database_postgres_upgrade() {
   kubectl -n "$NS" annotate database pgupgrade --overwrite "bedrock.cloudyfolks.io/restart=$stamp" bedrock.cloudyfolks.io/refresh-image=true
   wait_jsonpath 600 "$stamp" -n "$NS" get database pgupgrade -o jsonpath='{.status.applied.restartToken}'
   database_wait_ready pgupgrade
+  database_retire pgupgrade "$uid"
 }
 
 database_valkey_suspend_resume_logs() {
@@ -655,15 +735,30 @@ database_valkey_suspend_resume_logs() {
   expect_equal "$password" "$(database_secret_field cachedb-admin password)" "admin secret after the resume"
   logs=$(curl -sf --cacert "$BEDROCK_CA" -m 30 -H "Authorization: Bearer $(cat "$TOKEN_DIR/admin")" "https://api.$HOST/apis/bedrock.cloudyfolks.io/v1alpha1/namespaces/$NS/databases/cachedb/logs?tail=20")
   expect_contains "$logs" "Ready to accept connections" "engine log through the proxy"
+  kubectl -n "$NS" delete databaseuser cacheuser
+  database_retire cachedb "$uid"
+}
+
+database_security_groups_gone() {
+  local groups
+  groups=$(kubectl -n "$NS" get securitygroups.bedrock.cloudyfolks.io -o name) || return 1
+  [ -z "$(grep -F '/database-' <<<"$groups" || true)" ]
 }
 
 database_extras_cleanup() {
+  local name uid
   kubectl -n "$NS" delete databaseuser sqluser cacheuser --ignore-not-found
   kubectl -n "$NS" delete databaseschema reports --ignore-not-found
-  kubectl -n "$NS" delete database sqlimport sqlresize cachedb pgupgrade --ignore-not-found
-  wait_gone 900 -n "$NS" database sqlimport
-  wait_gone 900 -n "$NS" database sqlresize
-  wait_gone 900 -n "$NS" database cachedb
-  wait_gone 900 -n "$NS" database pgupgrade
-  kubectl delete databaseclass e2e-medium --ignore-not-found
+  for name in sqldb sqlrestore sqlimport sqlresize cachedb pgupgrade; do
+    uid=$(kubectl -n "$NS" get database "$name" --ignore-not-found -o jsonpath='{.metadata.uid}') || return 1
+    if [ -n "$uid" ]; then
+      database_retire "$name" "$uid"
+    fi
+  done
+  retry_until 300 database_security_groups_gone || {
+    echo "Could not verify absence of project database security groups after extras" >&2
+    kubectl -n "$NS" get securitygroups.bedrock.cloudyfolks.io -o name >&2 || true
+    return 1
+  }
+  kubectl delete databaseclass e2e-medium "$database_class" --ignore-not-found
 }

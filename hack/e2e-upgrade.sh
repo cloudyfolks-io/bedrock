@@ -17,7 +17,6 @@ init_a=${INIT_A:-hack/e2e-init.sh}
 assert_authn=${ASSERT_AUTHN:-}
 version_a_archives=${VERSION_A_ARCHIVES:-1}
 export PLATFORM_HOST=${PLATFORM_HOST:-e2e.bedrock.test}
-workdir=$(mktemp -d)
 export KUBECONFIG=/var/lib/k0s/pki/admin.conf
 backups=/var/lib/bedrock/backups
 docs_backup=$(dirname "${BASH_SOURCE[0]}")/../docs/backup.md
@@ -27,8 +26,15 @@ restore_marker=e2e-etcd-restore
 dump() {
   local status=$?
   if [ "$status" -ne 0 ]; then
-    echo "--- upgrade log"
-    cat "$workdir/upgrade.log" || true
+    # Current init captures scheduling before cleanup; an older INIT_A may not.
+    if [ -z "${workdir:-}" ] || [ ! -d "$workdir/scheduling-diagnostics" ]; then
+      dump_scheduling_failure || true
+    fi
+    kubectl() { timeout --kill-after=1s 8s kubectl --request-timeout=5s "$@"; }
+    if [ -n "${workdir:-}" ]; then
+      echo "--- upgrade log"
+      cat "$workdir/upgrade.log" || true
+    fi
     echo "--- cluster"
     kubectl get cluster cluster -o yaml || true
     echo "--- node upgrades"
@@ -50,8 +56,6 @@ dump() {
     journalctl -u bedrock-agent.service --no-pager -n 300 || true
     echo "--- k0s log"
     journalctl -u k0scontroller --no-pager -n 3000 | grep -v "component=grpc" | tail -200 || true
-    echo "--- kubelet log"
-    journalctl -u k0scontroller --no-pager --since "-60min" | grep "component=kubelet" | tail -150 || true
     echo "--- k0s service"
     systemctl status k0scontroller --no-pager -l | head -30 || true
     ss -ltnp | grep -E ":(6443|10250) " || true
@@ -78,10 +82,15 @@ dump() {
       ls -l /etc/bedrock/authn || true
     fi
   fi
-  rm -rf "$workdir"
+  if [ -n "${workdir:-}" ]; then
+    rm -rf -- "$workdir" || { [ "$status" -ne 0 ] || status=1; }
+  fi
+  exit "$status"
 }
 trap 'echo "failed: $BASH_COMMAND at line $LINENO" >&2' ERR
 trap dump EXIT
+
+workdir=$(mktemp -d)
 
 upgrade_archives() {
   find "$backups" -maxdepth 1 \( -name "bedrock-$VERSION_A-*.tar.gz" -o -name "bedrock-$VERSION_A-*.tar.gz.age" \)
@@ -282,7 +291,8 @@ PY
 }
 
 BUNDLE=dist/bedrock-$VERSION_A-bundle-$arch.tar.zst VERSION=$VERSION_A IMAGE=$image_a \
-  BIN=dist/bedrock-$VERSION_A-linux-$arch RELEASE_DIR=dist/release-$VERSION_A ARCH=$arch bash "$init_a"
+  BIN=dist/bedrock-$VERSION_A-linux-$arch RELEASE_DIR=dist/release-$VERSION_A ARCH=$arch \
+  E2E_SCHEDULING_DIAGNOSTICS_MARKER=$workdir/scheduling-diagnostics bash "$init_a"
 
 retry_until 180 operator_image_matches "$image_a"
 dns_ip_a=$(kubectl -n kube-system get service kube-dns -o jsonpath='{.spec.clusterIP}')
@@ -444,6 +454,7 @@ if [ -n "$abort_in" ]; then
     assert_age_file "$(newest_upgrade_archive)"
   fi
   kubectl wait --for=condition=Ready node --all --timeout=300s
+  assert_hosted_cpu
   grep -qx 'server = "https://127.0.0.1:1"' /etc/k0s/containerd.d/certs.d/_default/hosts.toml
   assert_no_image_pull_failures
   echo "e2e-upgrade abort passed"
@@ -680,6 +691,7 @@ if [ -n "$kube_proxy_a" ] && ! airgap_names "$VERSION_B" | grep -qxF "$kube_prox
 fi
 test "$(kubectl get node "$node" -o jsonpath='{.spec.unschedulable}')" != "true"
 kubectl wait --for=condition=Ready node --all --timeout=300s
+assert_hosted_cpu
 grep -qx 'server = "https://127.0.0.1:1"' /etc/k0s/containerd.d/certs.d/_default/hosts.toml
 assert_no_image_pull_failures
 if [ -f /etc/bedrock/encryption/encryption.yaml ]; then
@@ -719,6 +731,7 @@ test "$(kubectl -n default get configmap "$restore_marker" -o jsonpath='{.data.s
 echo "the marker ConfigMap is back: etcd holds the state of the snapshot"
 retry_until 1800 node_lease_renewed_since "$restore_started"
 kubectl wait --for=condition=Ready node --all --timeout=300s
+assert_hosted_cpu
 kubectl -n bedrock-system rollout status deploy/bedrock-operator --timeout=300s
 retry_until 180 operator_image_matches "$image_b"
 retry_until 900 pod_started_since "$restore_started"

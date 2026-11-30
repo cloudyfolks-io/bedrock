@@ -1,6 +1,7 @@
 import json
 import os
 import subprocess
+import tempfile
 import textwrap
 import unittest
 from pathlib import Path
@@ -72,6 +73,42 @@ class PlanTest(unittest.TestCase):
         self.assertIn("needs: [upgrade-build]", workflow)
         self.assertIn('test "$(cat dist/upgrade-source)" = "$(git rev-parse HEAD)"', workflow)
 
+    def test_hosted_e2e_jobs_start_with_bounded_swap_setup(self):
+        workflow = (Path(__file__).resolve().parents[1] / ".github/workflows/ci.yml").read_text()
+        for job in sorted(ALL):
+            with self.subTest(job=job):
+                section = workflow.split(f"\n  e2e-{job}:\n", 1)[1]
+                first_step = section.split("\n    steps:\n", 1)[1].splitlines()[0]
+                self.assertRegex(first_step, r"^      - [*&]disable-swap$")
+        step = workflow.split("      - &disable-swap\n", 1)[1].split("      - ", 1)[0]
+        self.assertIn("        timeout-minutes: 2\n", step)
+
+    def test_non_pr_qualification_selects_every_suite(self):
+        root = Path(__file__).resolve().parents[1]
+        workflow = (root / ".github/workflows/ci.yml").read_text()
+        self.assertIn("  workflow_dispatch:\n  workflow_call:\npermissions:", workflow)
+        plan = workflow.split("  plan:\n", 1)[1].split("  fast-checks:\n", 1)[0]
+        script = textwrap.dedent(plan.split("        run: |\n", 1)[1])
+        with tempfile.TemporaryDirectory() as scratch:
+            (Path(scratch) / "hack").symlink_to(root / "hack")
+            for event in ("workflow_dispatch", "schedule", "push"):
+                with self.subTest(event=event):
+                    result = subprocess.run(
+                        ["bash", "-e", "-c", script], cwd=scratch,
+                        env={**os.environ, "EVENT": event, "GITHUB_OUTPUT": "/dev/stdout"},
+                        capture_output=True, text=True,
+                    )
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(json.loads(result.stdout.removeprefix("jobs=")), sorted(ALL))
+
+    def test_tenant_uses_exact_source_fast_checks_artifact(self):
+        workflow = (Path(__file__).resolve().parents[1] / ".github/workflows/ci.yml").read_text()
+        producer = workflow.split("\n  fast-checks:\n", 1)[1].split("\n  envtest:\n", 1)[0]
+        tenant = workflow.split("\n  e2e-tenant:\n", 1)[1].split("\n  upgrade-build:\n", 1)[0]
+        self.assertIn("    needs: [fast-checks, plan]\n", tenant)
+        self.assertIn("uses: actions/upload-artifact@v4\n        with:\n          name: ui-${{ github.sha }}", producer)
+        self.assertIn("uses: actions/download-artifact@v4\n        with:\n          name: ui-${{ github.sha }}", tenant)
+
     def test_aggregate_requires_exact_selected_jobs(self):
         workflow = (Path(__file__).resolve().parents[1] / ".github/workflows/ci.yml").read_text()
         aggregate = workflow.split("  test:\n", 1)[1].split("  e2e-kind:\n", 1)[0]
@@ -93,10 +130,10 @@ class PlanTest(unittest.TestCase):
                     )
                 })
 
-                def run(payload):
+                def run(payload, event_name=event):
                     return subprocess.run(
                         ["bash", "-e", "-c", script], capture_output=True, text=True,
-                        env={**os.environ, "GITHUB_EVENT_NAME": event, "JOB_RESULTS": json.dumps(payload)},
+                        env={**os.environ, "GITHUB_EVENT_NAME": event_name, "JOB_RESULTS": json.dumps(payload)},
                     )
 
                 result = run(jobs)
@@ -107,3 +144,7 @@ class PlanTest(unittest.TestCase):
                 if tier:
                     self.assertNotEqual(run(jobs | {"e2e-kind": {"result": "failure"}}).returncode, 0)
                 self.assertNotEqual(run(jobs | {"plan": {"result": "success", "outputs": {}}}).returncode, 0)
+                if event == "pull_request":
+                    result = run(jobs | {"source-tree": {"result": "skipped"}}, "workflow_dispatch")
+                    self.assertIn("Unexpected qualification plan", result.stderr)
+                    self.assertNotEqual(result.returncode, 0)
