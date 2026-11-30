@@ -104,22 +104,56 @@ func TestRegistryNameDefaultsToTheObjectName(t *testing.T) {
 
 func TestRegistryQuotaFromTheSpecAndTheDefaultSetting(t *testing.T) {
 	state := newHarborState(t)
-	zero := registryFor("unlimited", "acme-unlimited")
-	zero.Spec.QuotaGB = ptr.To(int64(0))
 	big := registryFor("big", "acme-big")
 	big.Spec.QuotaGB = ptr.To(int64(20))
-	r, _ := registryWorld(t, state, zero, big, registryFor("def", "acme-def"), setting("registry.default-quota-gb", "7"))
-	for _, name := range []string{"unlimited", "big", "def"} {
+	r, _ := registryWorld(t, state, big, registryFor("def", "acme-def"), setting("registry.default-quota-gb", "7"))
+	for _, name := range []string{"big", "def"} {
 		reconcileRegistry(t, r, name)
-	}
-	if got := state.project("acme-unlimited").quota; got != -1 {
-		t.Errorf("unlimited quota %d", got)
 	}
 	if got := state.project("acme-big").quota; got != 20*1024*1024*1024 {
 		t.Errorf("big quota %d", got)
 	}
 	if got := state.project("acme-def").quota; got != 7*1024*1024*1024 {
 		t.Errorf("default quota %d", got)
+	}
+}
+
+func TestRegistryRefusesAQuotaOutsideTheLimit(t *testing.T) {
+	for _, quota := range []int64{0, 51} {
+		state := newHarborState(t)
+		reg := registryFor("images", "acme-images")
+		reg.Spec.QuotaGB = ptr.To(quota)
+		r, c := registryWorld(t, state, reg, setting("registry.max-quota-gb", "50"))
+		reconcileRegistry(t, r, "images")
+		if got := readyCondition(fetchRegistry(t, c, "images")); got.Reason != "QuotaInvalid" || got.Status != metav1.ConditionFalse {
+			t.Errorf("quota %d: condition %+v", quota, got)
+		}
+		if len(state.creates) != 0 {
+			t.Errorf("quota %d: creates %v", quota, state.creates)
+		}
+	}
+}
+
+func TestRegistryRefusesAnInternalWebhookURL(t *testing.T) {
+	for _, url := range []string{
+		"http://hooks.example.test/x", "https://harbor-core.bedrock-registry.svc/x", "https://api.bedrock-system.svc.cluster.local:8443/",
+		"https://Kubernetes.Default.SVC./", "https://localhost/", "https://127.0.0.1/", "https://10.1.2.3/", "https://192.168.0.1/",
+		"https://169.254.169.254/", "https://0.0.0.0/", "https://[::1]/", "https://[fd00::1]/", "https://[fe80::1]/", "https://[::ffff:10.0.0.1]/",
+	} {
+		state := newHarborState(t)
+		reg := registryFor("images", "acme-images")
+		reg.Spec.Webhook = &v1alpha1.RegistryWebhook{URL: url}
+		r, c := registryWorld(t, state, reg)
+		reconcileRegistry(t, r, "images")
+		if got := readyCondition(fetchRegistry(t, c, "images")); got.Reason != "WebhookURLInvalid" || got.Status != metav1.ConditionFalse {
+			t.Errorf("%s: condition %+v", url, got)
+		}
+		if len(state.creates) != 0 {
+			t.Errorf("%s: creates %v", url, state.creates)
+		}
+	}
+	if problem := webhookURLProblem("https://8.8.8.8/hook"); problem != "" {
+		t.Errorf("a public address is refused: %s", problem)
 	}
 }
 
