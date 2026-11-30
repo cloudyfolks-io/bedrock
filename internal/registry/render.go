@@ -1,6 +1,9 @@
 package registry
 
 import (
+	"fmt"
+	"net/netip"
+	"net/url"
 	"regexp"
 	"slices"
 	"strings"
@@ -15,6 +18,8 @@ import (
 const (
 	reasonNameInvalid  = "NameInvalid"
 	reasonNameReserved = "NameReserved"
+	reasonQuotaInvalid = "QuotaInvalid"
+	reasonWebhookURL   = "WebhookURLInvalid"
 	claimSlack         = 5 * time.Second
 )
 
@@ -57,6 +62,37 @@ func approved(obj metav1.Object) bool {
 
 func adopting(obj metav1.Object) bool {
 	return obj.GetAnnotations()[AnnotationAdopt] == "true"
+}
+
+func specProblem(reg *v1alpha1.Registry, rules Rules) (string, string) {
+	if q := reg.Spec.QuotaGB; q != nil && (*q < 1 || *q > rules.MaxQuotaGB) {
+		return reasonQuotaInvalid, fmt.Sprintf("quotaGB must be from 1 to %d, the Setting registry.max-quota-gb", rules.MaxQuotaGB)
+	}
+	if reg.Spec.Webhook != nil {
+		if problem := webhookURLProblem(reg.Spec.Webhook.URL); problem != "" {
+			return reasonWebhookURL, "the webhook URL " + problem
+		}
+	}
+	return "", ""
+}
+
+// webhookURLProblem keeps Harbor from calling into the cluster; the jobservice egress policy is the second layer.
+func webhookURLProblem(raw string) string {
+	parsed, err := url.Parse(raw)
+	if err != nil || parsed.Scheme != "https" || parsed.Hostname() == "" {
+		return "must be https with a host"
+	}
+	host := strings.TrimSuffix(strings.ToLower(parsed.Hostname()), ".")
+	if host == "localhost" || slices.ContainsFunc([]string{".localhost", ".svc", ".cluster.local"}, func(suffix string) bool { return strings.HasSuffix(host, suffix) }) {
+		return "must not name a cluster or local host"
+	}
+	if addr, err := netip.ParseAddr(host); err == nil {
+		addr = addr.Unmap()
+		if addr.IsPrivate() || addr.IsLoopback() || addr.IsLinkLocalUnicast() || addr.IsLinkLocalMulticast() || addr.IsUnspecified() {
+			return "must not be a private, loopback, link-local or unspecified address"
+		}
+	}
+	return ""
 }
 
 func quotaGB(reg *v1alpha1.Registry, rules Rules) int64 {

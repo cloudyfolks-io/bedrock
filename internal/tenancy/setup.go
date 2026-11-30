@@ -13,5 +13,8 @@ func SetupWithManager(mgr ctrl.Manager) error {
 	if err := projects.SetupWithManager(mgr); err != nil {
 		return err
 	}
+	if err := (&RuntimeRulesReconciler{Client: mgr.GetClient()}).SetupWithManager(mgr); err != nil {
+		return err
+	}
 	return (&PodNetworkAdmissionReconciler{Client: mgr.GetClient()}).SetupWithManager(mgr)
 }

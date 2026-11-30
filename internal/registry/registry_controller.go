@@ -94,6 +94,9 @@ func (r *RegistryReconciler) reconcileProject(ctx context.Context, reg *v1alpha1
 	if reason, message := nameProblem(name, rules, approved(reg)); reason != "" {
 		return got, result{reason: reason, message: message, requeue: usageInterval}, nil
 	}
+	if reason, message := specProblem(reg, rules); reason != "" {
+		return got, result{reason: reason, message: message, requeue: usageInterval}, nil
+	}
 	harborClient, unavailable, err := r.connector().Harbor(ctx)
 	if err != nil {
 		return got, result{}, err
@@ -470,7 +473,7 @@ func registriesOfSetting(c client.Client) handler.MapFunc {
 
 func registrySetting(obj client.Object) bool {
 	switch obj.GetName() {
-	case "registry.host", "registry.default-quota-gb", "registry.reserved-names", "registry.reserved-prefixes":
+	case "registry.host", "registry.default-quota-gb", "registry.max-quota-gb", "registry.reserved-names", "registry.reserved-prefixes":
 		return true
 	}
 	return false

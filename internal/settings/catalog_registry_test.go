@@ -19,6 +19,7 @@ func TestRegistryCatalogKeysAndDefaults(t *testing.T) {
 		"registry.gc-cron":               "0 0 3 * * *",
 		"registry.proxy-caches":          "",
 		"registry.default-quota-gb":      "5",
+		"registry.max-quota-gb":          "100",
 		"registry.reserved-names":        "library,admin,registry,api,docs,system,internal,platform,builders",
 		"registry.reserved-prefixes":     "mirror-",
 		"registry.webhook-blocked-cidrs": "10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,100.64.0.0/10,169.254.0.0/16,127.0.0.0/8",
