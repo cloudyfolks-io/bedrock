@@ -489,6 +489,27 @@ func TestUpgradeToABlockedVersionResumesIt(t *testing.T) {
 	}
 }
 
+func TestUpgradeRemovesTheDownloadedBundles(t *testing.T) {
+	withVersion(t, "v0.3.0")
+	c := upgradeClient(t, "v0.2.0", "amd64")
+	go playOperator(t, c)
+	deps := upgradeDeps(c, "")
+	var downloads string
+	deps.Pull = func(ctx context.Context, version, arch, dir string) (string, error) {
+		downloads = dir
+		path := filepath.Join(dir, "bundle.tar.zst")
+		return path, os.Rename(writeUpgradeBundle(t, version, arch), path)
+	}
+	var stdout, stderr bytes.Buffer
+	code := RunUpgrade(context.Background(), upgradeOptions{to: "v0.3.0", root: t.TempDir(), timeout: 10 * time.Second}, deps, &stdout, &stderr)
+	if code != 0 {
+		t.Fatalf("exit %d stderr %q stdout %q", code, stderr.String(), stdout.String())
+	}
+	if _, err := os.Stat(downloads); !os.IsNotExist(err) {
+		t.Fatalf("the download directory %q must be removed, stat: %v", downloads, err)
+	}
+}
+
 func TestUpgradeToABlockedVersionStagesTheBundleThenResumes(t *testing.T) {
 	withVersion(t, "v0.3.0")
 	c := upgradeClient(t, "v0.2.0", "amd64")

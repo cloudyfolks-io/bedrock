@@ -192,7 +192,12 @@ func requestUpgrade(ctx context.Context, c client.Client, cluster v1alpha1.Clust
 	bundles := o.bundles
 	if len(bundles) == 0 {
 		step(stdout, "downloading bundles for %s", strings.Join(arches, ", "))
-		if bundles, err = pullBundles(ctx, deps, o.to, arches); err != nil {
+		dir, err := os.MkdirTemp("", "bedrock-upgrade-")
+		if err != nil {
+			return 0, err
+		}
+		defer os.RemoveAll(dir)
+		if bundles, err = pullBundles(ctx, deps, o.to, arches, dir); err != nil {
 			return 0, err
 		}
 	}
@@ -244,11 +249,7 @@ func nodeArches(ctx context.Context, c client.Client) ([]string, error) {
 	return arches, nil
 }
 
-func pullBundles(ctx context.Context, deps UpgradeDeps, version string, arches []string) ([]string, error) {
-	dir, err := os.MkdirTemp("", "bedrock-upgrade-")
-	if err != nil {
-		return nil, err
-	}
+func pullBundles(ctx context.Context, deps UpgradeDeps, version string, arches []string, dir string) ([]string, error) {
 	paths := make([]string, 0, len(arches))
 	for _, arch := range arches {
 		path, err := deps.Pull(ctx, version, arch, dir)
