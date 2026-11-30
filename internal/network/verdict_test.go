@@ -151,8 +151,7 @@ func TestCheckExcludeIPs(t *testing.T) {
 	}{
 		"none": {nil, false}, "single": {[]string{"10.100.1.5"}, false}, "range": {[]string{"10.100.1.2..10.100.1.9"}, false},
 		"backwards": {[]string{"10.100.1.9..10.100.1.2"}, true}, "outside": {[]string{"10.100.2.5"}, true}, "range end outside": {[]string{"10.100.1.5..10.100.2.1"}, true},
-		"duplicate": {[]string{"10.100.1.5", "10.100.1.5"}, true}, "overlap": {[]string{"10.100.1.2..10.100.1.9", "10.100.1.9..10.100.1.20"}, true},
-		"inside": {[]string{"10.100.1.5", "10.100.1.2..10.100.1.9"}, true}, "adjacent": {[]string{"10.100.1.2..10.100.1.9", "10.100.1.10"}, false},
+		"duplicate": {[]string{"10.100.1.5", "10.100.1.5"}, false}, "overlap": {[]string{"10.100.1.2..10.100.1.9", "10.100.1.9..10.100.1.20"}, false},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {

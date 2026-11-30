@@ -117,11 +117,17 @@ func TestDesiredFabricSubnetExcludeIPsAreAFabricFixedPoint(t *testing.T) {
 		"default gateway":      {"", []string{"10.100.1.200..10.100.1.250"}},
 		"unsorted 9 and 10":    {"10.100.1.1", []string{"10.100.1.10", "10.100.1.9"}},
 		"single address range": {"10.100.1.254", []string{"10.100.1.7..10.100.1.7", "10.100.1.100..10.100.1.120"}},
+		"overlapping":          {"10.100.1.1", []string{"10.100.1.9..10.100.1.20", "10.100.1.2..10.100.1.9", "10.100.1.5", "10.100.1.5", "10.100.1.21", "10.100.1.30..10.100.1.40", "10.100.1.25..10.100.1.35"}},
+		"ipv6 gateway":         {"fd00:0::1", []string{"fd00::5"}},
+		"ipv6 gateway covered": {"fd00:0::1", []string{"fd00::1..fd00::5"}},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
 			in := subnetInput(tc.gateway, nil)
 			in.Subnet.Spec.ExcludeIPs = tc.excludes
+			if strings.Contains(tc.gateway, ":") {
+				in.Subnet.Spec.CIDR = "fd00::/64"
+			}
 			if v := CheckExcludeIPs(in.Subnet.Spec.CIDR, tc.excludes); v != nil {
 				t.Fatalf("input refused: %v", v)
 			}
