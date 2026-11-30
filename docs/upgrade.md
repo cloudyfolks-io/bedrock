@@ -41,9 +41,20 @@ The agent checks the airgap tarball against it before the import, and stops the 
 An image reference with a digest is checked after the import. An image reference with only a tag is not checked.
 
 On an upgrade from a release that has no `spec.k0sAirgapChecksums`, the agent of the old release runs the step Preload, and does not check the airgap tarball.
-The CRD of the old release does not have the field, so the API server removes it from the new Release object.
-After the upgrade, this Release object has the condition `Ready` with the status `False` and the reason `SpecMismatch`. The object cannot change.
-If this upgrade is blocked, `bedrock upgrade` cannot resume it, because the stored Release object differs from the bundle.
+`bedrock upgrade` applies the Release CRD of the target release, and waits until it is established, before it creates the Release object.
+The API server then keeps every field of the new release.
+After it creates the Release object, `bedrock upgrade` reads it back. If a field is missing, it deletes the object and stops with an error that names the field.
+If a Release object of the target version exists with another spec, `bedrock upgrade` stops with an error that names the fields that differ.
+
+An earlier `bedrock upgrade` created the Release object before the CRD, so the API server removed `spec.k0sAirgapChecksums`.
+Such a Release object has the condition `Ready` with the status `False` and the reason `SpecMismatch`, and `bedrock upgrade` stops with the error `release <version> exists with a different spec (k0sAirgapChecksums)`.
+The object cannot change. To recover when the upgrade is blocked, aborted, or not started, delete the object, and then run `bedrock upgrade` again.
+The operator of a running version creates its own Release object again if it is missing.
+
+```sh
+kubectl delete release <version>
+bedrock upgrade --to <version>
+```
 
 The restore scripts of [Backup](backup.md#etcd-snapshots) do the same link step on a host with no containerd store.
 The link names have the form `<version>-<file>`.
