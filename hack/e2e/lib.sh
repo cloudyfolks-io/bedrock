@@ -433,8 +433,7 @@ e2e_database_vip_prefix=203.0.113
 e2e_database_vip_exclusion="$e2e_database_vip_prefix.0..$e2e_database_vip_prefix.255"
 
 underlay_remove() {
-  local veth netns remaining
-  veth=$(state_read veth)
+  local netns remaining key link
   netns=$(state_read netns)
   if [ -n "$netns" ]; then
     if ! ip netns del "$netns" 2>/dev/null; then
@@ -445,10 +444,15 @@ underlay_remove() {
       fi
     fi
   fi
-  if [ -n "$veth" ] && ip link show dev "$veth" >/dev/null 2>&1; then
-    ip link del "$veth" || return 1
-  fi
-  state_clear veth
+  for key in services-veth veth; do
+    link=$(state_read "$key")
+    [ -n "$link" ] || continue
+    remaining=$(ip -o link show) || return 1
+    if awk -v name="$link" '$2 == name ":" || index($2, name "@") == 1 { found=1 } END { exit !found }' <<<"$remaining"; then
+      ip link del "$link" || return 1
+    fi
+    state_clear "$key"
+  done
   state_clear netns
   state_clear services-mtu
 }
@@ -487,6 +491,7 @@ provider_underlay_up() {
     mtu_args=(mtu "$services_mtu")
   fi
   ip link add bdrsvc0 "${mtu_args[@]}" type veth peer name bdrsvc0p "${mtu_args[@]}" netns bdrext || return 1
+  state_write services-veth bdrsvc0
   if [ "${E2E_HOSTED_TENANT:-}" = 1 ]; then
     state_write services-mtu "$services_mtu"
   fi
@@ -497,8 +502,10 @@ provider_underlay_up() {
 }
 
 e2e_cleanup() {
-  underlay_remove || return 1
-  osd_loop_remove
+  local status=0
+  underlay_remove || status=1
+  osd_loop_remove || status=1
+  return "$status"
 }
 
 provider_network_entry() {
