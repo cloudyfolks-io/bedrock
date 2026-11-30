@@ -220,6 +220,7 @@ func pinnedByProxy(deployment *unstructured.Unstructured) string {
 	return ""
 }
 
+// EnsureAddress returns the refused address with ErrEndpointAddressTaken.
 func (a *Allocator) EnsureAddress(ctx context.Context, c client.Client, live client.Reader, db *v1alpha1.Database, subnet v1alpha1.Subnet, port int32) (string, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -230,7 +231,7 @@ func (a *Allocator) EnsureAddress(ctx context.Context, c client.Client, live cli
 			return "", err
 		}
 		if held {
-			return "", ErrEndpointAddressTaken
+			return address, ErrEndpointAddressTaken
 		}
 		return address, nil
 	}
@@ -243,7 +244,7 @@ func (a *Allocator) EnsureAddress(ctx context.Context, c client.Client, live cli
 	}
 	address, err := a.choose(ctx, live, *db, subnet, reserved)
 	if err != nil {
-		return "", err
+		return address, err
 	}
 	return address, a.record(ctx, c, db, subnet.Name, address, port)
 }
@@ -269,7 +270,7 @@ func (a *Allocator) choose(ctx context.Context, live client.Reader, db v1alpha1.
 		return "", err
 	}
 	if taken[parseAddr(pinned)] {
-		return "", ErrEndpointAddressTaken
+		return pinned, ErrEndpointAddressTaken
 	}
 	return pinned, nil
 }
