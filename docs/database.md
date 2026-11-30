@@ -273,7 +273,7 @@ To apply the current digest, set the annotation `bedrock.cloudyfolks.io/refresh-
 | `spec.storageGi` grows | The volume grows. | `StorageOutOfRange` outside the class limits. `ExpansionNotSupported` when the storage class cannot expand. |
 | `spec.version` | The version upgrade starts when the new version is in `upgradeTo` of the current one. | `VersionNotAllowed` otherwise. |
 | `bedrock.cloudyfolks.io/restart` changes | The engine restarts. | |
-| `spec.suspended` | The engine, the gate and the proxy scale to zero, or back. The Secrets and the address stay. | |
+| `spec.suspended` | The engine, the gate and the proxy scale to zero, or back. The Secrets and the address stay. A VM cannot pin the address. Fabric does not reserve it, so another pod can get it while the proxy has no pod. | `EndpointAddressTaken` when another pod holds the address on resume. |
 
 An upgrade of PostgreSQL or MySQL needs a completed backup younger than the Setting `database.upgrade.backup-max-age` (default `26h`).
 If there is none, the controller makes one `Backup` named `<uid>-pre-<unix>` once. The `Backup` records the target version and the request time. Only a pre-upgrade `Backup` for the same target, requested less than `database.upgrade.backup-max-age` ago, counts. A database with `backup.enabled` set to `false` cannot upgrade (`BackupsDisabled`). `Ready` shows `BackupRequired` and the phase is `Upgrading` until the backup completes.
@@ -348,7 +348,7 @@ The condition `Ready` shows one of these reasons.
 | `PasswordSecretNotFound` | The Secret of `passwordSecretRef` does not exist in the project. |
 | `AddressUnavailable` | The subnet or the gate range has no free address. |
 | `EndpointAddressInvalid` | `spec.endpoint.address` is outside the subnet, or it is the gateway, the network or broadcast address, or an excluded address. |
-| `EndpointAddressTaken` | Another database, VM or container holds `spec.endpoint.address`. |
+| `EndpointAddressTaken` | Another database, VM or container holds `spec.endpoint.address`, or another pod holds the address in `status.addresses`. |
 | `Provisioning` | The database is new and not ready yet. |
 | `Restoring` | A restore is not ready yet. |
 | `Suspended` | `spec.suspended` is `true`. |

@@ -7,6 +7,7 @@ import (
 	"net/netip"
 	"slices"
 	"strconv"
+	"strings"
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -17,6 +18,7 @@ import (
 
 	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/network"
+	"github.com/cloudyfolks-io/bedrock/internal/network/fabric"
 )
 
 const SuffixEndpoint = "endpoint"
@@ -222,6 +224,14 @@ func (a *Allocator) EnsureAddress(ctx context.Context, c client.Client, live cli
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if address, found := proxyAddressOf(*db, subnet.Name); found {
+		// shortcut: a suspended proxy has no pod, so Fabric can give the recorded address away; this only refuses then, a Fabric Vip would reserve it.
+		held, err := heldByAnotherPod(ctx, live, *db, subnet, address)
+		if err != nil {
+			return "", err
+		}
+		if held {
+			return "", ErrEndpointAddressTaken
+		}
 		return address, nil
 	}
 	if address := a.proxyAddress(ctx, live, *db); address != "" {
@@ -236,6 +246,17 @@ func (a *Allocator) EnsureAddress(ctx context.Context, c client.Client, live cli
 		return "", err
 	}
 	return address, a.record(ctx, c, db, subnet.Name, address, port)
+}
+
+func heldByAnotherPod(ctx context.Context, live client.Reader, db v1alpha1.Database, subnet v1alpha1.Subnet, address string) (bool, error) {
+	ips, err := network.LiveIPsOfAddress(ctx, live, network.FabricName(subnet.Namespace, subnet.Name), address)
+	if err != nil {
+		return false, err
+	}
+	return slices.ContainsFunc(ips, func(ip *unstructured.Unstructured) bool {
+		namespace, pod, _ := fabric.IPOwner(ip)
+		return namespace != db.Namespace || !strings.HasPrefix(pod, EndpointName(db)+"-")
+	}), nil
 }
 
 func (a *Allocator) choose(ctx context.Context, live client.Reader, db v1alpha1.Database, subnet v1alpha1.Subnet, reserved []string) (string, error) {
