@@ -90,6 +90,7 @@ func newPreloadFixture(t *testing.T) preloadFixture {
 	t.Cleanup(server.Close)
 	k0sSum, _ := release.FileSHA256(filepath.Join(bundle, "k0s/k0s"))
 	bedrockSum, _ := release.FileSHA256(filepath.Join(bundle, "bedrock/bedrock"))
+	airgapSum, _ := release.FileSHA256(filepath.Join(bundle, "images/k0s-airgap.tar"))
 	nodeRoot := t.TempDir()
 	writeFixtureFile(t, filepath.Join(nodeRoot, "usr/local/bin/k0s"), "old k0s")
 	names, err := release.ContainerdNames(pinnedImage)
@@ -101,7 +102,7 @@ func newPreloadFixture(t *testing.T) preloadFixture {
 	deps.Exec = container
 	deps.Root = nodeRoot
 	deps.HTTP = server.Client()
-	target := v1alpha1.Release{ObjectMeta: metav1.ObjectMeta{Name: "v0.3.0"}, Spec: v1alpha1.ReleaseSpec{Version: "v0.3.0", K0sChecksums: map[string]string{runtime.GOARCH: k0sSum}, BedrockChecksums: map[string]string{runtime.GOARCH: bedrockSum}, Images: []string{pinnedImage}}}
+	target := v1alpha1.Release{ObjectMeta: metav1.ObjectMeta{Name: "v0.3.0"}, Spec: v1alpha1.ReleaseSpec{Version: "v0.3.0", K0sChecksums: map[string]string{runtime.GOARCH: k0sSum}, BedrockChecksums: map[string]string{runtime.GOARCH: bedrockSum}, K0sAirgapChecksums: map[string]string{runtime.GOARCH: airgapSum}, Images: []string{pinnedImage}}}
 	upgrade := v1alpha1.NodeUpgrade{Spec: v1alpha1.NodeUpgradeSpec{Node: "node-a", Version: "v0.3.0", From: "v0.2.0", Depot: depot.BundleURL(server.URL, "v0.3.0", runtime.GOARCH), Attempt: 1}}
 	return preloadFixture{env: StepEnv{Deps: deps, Upgrade: upgrade, Target: target}, nodeRoot: nodeRoot, server: server, container: container}
 }
@@ -206,6 +207,34 @@ func TestPreloadRejectsABadChecksum(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(fixture.nodeRoot, "var/lib/bedrock/staged/v0.3.0/k0s")); !os.IsNotExist(err) {
 		t.Fatal("a k0s binary with a wrong checksum must not stay staged")
+	}
+}
+
+func TestPreloadRejectsATamperedAirgap(t *testing.T) {
+	fixture := newPreloadFixture(t)
+	writeFixtureFile(t, filepath.Join(fixture.nodeRoot, "run/k0s/containerd.sock"), "")
+	fixture.env.Target.Spec.K0sAirgapChecksums[runtime.GOARCH] = "sha256:" + strings.Repeat("0", 64)
+	if _, err := preload(context.Background(), fixture.env); err == nil || !strings.Contains(err.Error(), "sha256:"+strings.Repeat("0", 64)) {
+		t.Fatalf("error %v must name the wanted airgap digest", err)
+	}
+	for _, call := range fixture.container.calls {
+		if strings.Contains(call, " images import ") {
+			t.Fatalf("nothing may be imported after a bad airgap checksum: %v", fixture.container.calls)
+		}
+	}
+}
+
+func TestPreloadRejectsADepotImageOutsideTheRelease(t *testing.T) {
+	fixture := newPreloadFixture(t)
+	writeFixtureFile(t, filepath.Join(fixture.nodeRoot, "run/k0s/containerd.sock"), "")
+	fixture.env.Target.Spec.Images = []string{"quay.io/a/other:1"}
+	if _, err := preload(context.Background(), fixture.env); err == nil || !strings.Contains(err.Error(), "is not in release") {
+		t.Fatalf("error %v must reject the image the release does not name", err)
+	}
+	for _, call := range fixture.container.calls {
+		if strings.Contains(call, " images ") {
+			t.Fatalf("no image may be listed or imported from a rejected bundle.yaml: %v", fixture.container.calls)
+		}
 	}
 }
 

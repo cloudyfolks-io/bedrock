@@ -5997,6 +5997,13 @@ func (in *ReleaseSpec) DeepCopyInto(out *ReleaseSpec) {
 			(*out)[key] = val
 		}
 	}
+	if in.K0sAirgapChecksums != nil {
+		in, out := &in.K0sAirgapChecksums, &out.K0sAirgapChecksums
+		*out = make(map[string]string, len(*in))
+		for key, val := range *in {
+			(*out)[key] = val
+		}
+	}
 	if in.BedrockChecksums != nil {
 		in, out := &in.BedrockChecksums, &out.BedrockChecksums
 		*out = make(map[string]string, len(*in))

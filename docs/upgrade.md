@@ -33,6 +33,18 @@ Every `k0s ctr` call has a time limit of 30 seconds.
 The agent never removes the last copy of a tarball.
 If the archive of the version to keep does not exist, it removes nothing.
 
+The depot serves the bundle over plain HTTP, so the agent checks what it downloads in the step Preload against the Release object of the target version.
+The agent stops the step if `bundle.yaml` names another version, or an image that is not in the release image list.
+It also stops the step if the file of an image is not the name that Bedrock derives from the image reference.
+The release records the SHA-256 of the k0s airgap tarball for each architecture in `spec.k0sAirgapChecksums`.
+The agent checks the airgap tarball against it before the import, and stops the step if the release has no checksum for the architecture of the host.
+An image reference with a digest is checked after the import. An image reference with only a tag is not checked.
+
+On an upgrade from a release that has no `spec.k0sAirgapChecksums`, the agent of the old release runs the step Preload, and does not check the airgap tarball.
+The CRD of the old release does not have the field, so the API server removes it from the new Release object.
+After the upgrade, this Release object has the condition `Ready` with the status `False` and the reason `SpecMismatch`. The object cannot change.
+If this upgrade is blocked, `bedrock upgrade` cannot resume it, because the stored Release object differs from the bundle.
+
 The restore scripts of [Backup](backup.md#etcd-snapshots) do the same link step on a host with no containerd store.
 The link names have the form `<version>-<file>`.
 
