@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"sort"
+	"strings"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -262,6 +263,21 @@ func backupItemOf(backup *unstructured.Unstructured) v1alpha1.DatabaseBackupItem
 		item.Phase, item.CompletedAt = backupPhaseCompleted, &metav1.Time{Time: completed.UTC()}
 	}
 	return item
+}
+
+// expiredMySQLBackups returns the finished requested and pre-upgrade backups made before cutoff.
+// The Percona schedule keep counts only the backups of its schedule, so nothing else removes these.
+func expiredMySQLBackups(name string, backups []*unstructured.Unstructured, cutoff time.Time) []*unstructured.Unstructured {
+	var expired []*unstructured.Unstructured
+	for _, backup := range backups {
+		own := strings.HasPrefix(backup.GetName(), name+"-req-") || strings.HasPrefix(backup.GetName(), name+"-pre-")
+		completed, failed := mysql.BackupState(backup)
+		created := backup.GetCreationTimestamp()
+		if own && (completed != nil || failed) && !created.IsZero() && created.Time.Before(cutoff) && backup.GetDeletionTimestamp() == nil {
+			expired = append(expired, backup)
+		}
+	}
+	return expired
 }
 
 func newer(a, b v1alpha1.DatabaseBackupItem) bool {
