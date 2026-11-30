@@ -36,6 +36,7 @@ If the archive of the version to keep does not exist, it removes nothing.
 The depot serves the bundle over plain HTTP, so the agent checks what it downloads in the step Preload against the Release object of the target version.
 The agent stops the step if `bundle.yaml` names another version, or an image that is not in the release image list.
 It also stops the step if the file of an image is not the name that Bedrock derives from the image reference.
+Before the import, it reads the `index.json` and `manifest.json` of each image tarball, and stops the step if the tarball names another image than the image of the file.
 The release records the SHA-256 of the k0s airgap tarball for each architecture in `spec.k0sAirgapChecksums`.
 The agent checks the airgap tarball against it before the import, and stops the step if the release has no checksum for the architecture of the host.
 An image reference with a digest is checked after the import. An image reference with only a tag is not checked.

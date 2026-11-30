@@ -66,6 +66,7 @@ func (f *fakeContainerd) Run(_ context.Context, name string, args ...string) (st
 
 type preloadFixture struct {
 	env       StepEnv
+	depotRoot string
 	nodeRoot  string
 	server    *httptest.Server
 	container *fakeContainerd
@@ -78,7 +79,11 @@ func newPreloadFixture(t *testing.T) preloadFixture {
 	depotRoot := t.TempDir()
 	bundle := depot.BundleDir(depotRoot, "v0.3.0", runtime.GOARCH)
 	imageFile := release.ImageFileName(pinnedImage)
-	for path, content := range map[string]string{"k0s/k0s": "new k0s", "bedrock/bedrock": "new bedrock", "images/" + imageFile: "layout", "images/k0s-airgap.tar": "airgap"} {
+	names, err := release.ContainerdNames(pinnedImage)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for path, content := range map[string]string{"k0s/k0s": "new k0s", "bedrock/bedrock": "new bedrock", "images/" + imageFile: imageLayout(t, names...), "images/k0s-airgap.tar": "airgap"} {
 		writeFixtureFile(t, filepath.Join(bundle, path), content)
 	}
 	spec, err := sigyaml.Marshal(release.BundleSpec{Version: "v0.3.0", Arch: runtime.GOARCH, Images: []release.BundleImage{{Ref: pinnedImage, File: imageFile}}})
@@ -93,10 +98,6 @@ func newPreloadFixture(t *testing.T) preloadFixture {
 	airgapSum, _ := release.FileSHA256(filepath.Join(bundle, "images/k0s-airgap.tar"))
 	nodeRoot := t.TempDir()
 	writeFixtureFile(t, filepath.Join(nodeRoot, "usr/local/bin/k0s"), "old k0s")
-	names, err := release.ContainerdNames(pinnedImage)
-	if err != nil {
-		t.Fatal(err)
-	}
 	container := &fakeContainerd{images: map[string][]string{imageFile: names, "k0s-airgap.tar": {"docker.io/k0sproject/pause:3.10"}}}
 	deps := newDeps(nil, metav1.Now().Time)
 	deps.Exec = container
@@ -104,7 +105,17 @@ func newPreloadFixture(t *testing.T) preloadFixture {
 	deps.HTTP = server.Client()
 	target := v1alpha1.Release{ObjectMeta: metav1.ObjectMeta{Name: "v0.3.0"}, Spec: v1alpha1.ReleaseSpec{Version: "v0.3.0", K0sChecksums: map[string]string{runtime.GOARCH: k0sSum}, BedrockChecksums: map[string]string{runtime.GOARCH: bedrockSum}, K0sAirgapChecksums: map[string]string{runtime.GOARCH: airgapSum}, Images: []string{pinnedImage}}}
 	upgrade := v1alpha1.NodeUpgrade{Spec: v1alpha1.NodeUpgradeSpec{Node: "node-a", Version: "v0.3.0", From: "v0.2.0", Depot: depot.BundleURL(server.URL, "v0.3.0", runtime.GOARCH), Attempt: 1}}
-	return preloadFixture{env: StepEnv{Deps: deps, Upgrade: upgrade, Target: target}, nodeRoot: nodeRoot, server: server, container: container}
+	return preloadFixture{env: StepEnv{Deps: deps, Upgrade: upgrade, Target: target}, depotRoot: depotRoot, nodeRoot: nodeRoot, server: server, container: container}
+}
+
+// imageLayout is an image tarball whose index.json names the given images, as release.PullLayout writes it.
+func imageLayout(t *testing.T, names ...string) string {
+	t.Helper()
+	var manifests []string
+	for _, name := range names {
+		manifests = append(manifests, fmt.Sprintf(`{"annotations":{"io.containerd.image.name":%q,"org.opencontainers.image.ref.name":%q}}`, name, name))
+	}
+	return string(tarWith(t, "index.json", `{"manifests":[`+strings.Join(manifests, ",")+`]}`))
 }
 
 func writeFixtureFile(t *testing.T, path, content string) {
@@ -238,6 +249,25 @@ func TestPreloadRejectsADepotImageOutsideTheRelease(t *testing.T) {
 	}
 }
 
+func TestPreloadRejectsATarballThatNamesAnotherImage(t *testing.T) {
+	fixture := newPreloadFixture(t)
+	writeFixtureFile(t, filepath.Join(fixture.nodeRoot, "run/k0s/containerd.sock"), "")
+	names, err := release.ContainerdNames(pinnedImage)
+	if err != nil {
+		t.Fatal(err)
+	}
+	poisoned := imageLayout(t, append(names, "registry.k8s.io/pause:3.10")...)
+	writeFixtureFile(t, filepath.Join(depot.BundleDir(fixture.depotRoot, "v0.3.0", runtime.GOARCH), "images", release.ImageFileName(pinnedImage)), poisoned)
+	if _, err := preload(context.Background(), fixture.env); err == nil || !strings.Contains(err.Error(), `names image "registry.k8s.io/pause:3.10"`) {
+		t.Fatalf("error %v must name the image the release does not list", err)
+	}
+	for _, call := range fixture.container.calls {
+		if strings.Contains(call, " images import ") && strings.Contains(call, release.ImageFileName(pinnedImage)) {
+			t.Fatalf("a tarball that names another image must not be imported: %v", fixture.container.calls)
+		}
+	}
+}
+
 func TestPreloadFailsWhenAnImageStaysMissing(t *testing.T) {
 	fixture := newPreloadFixture(t)
 	writeFixtureFile(t, filepath.Join(fixture.nodeRoot, "run/k0s/containerd.sock"), "")
@@ -266,7 +296,8 @@ func TestPreloadArchivesTargetTarballsOutsideK0s(t *testing.T) {
 		t.Fatal(err)
 	}
 	imageFile := release.ImageFileName(pinnedImage)
-	if readFixtureFile(t, archiveFile(fixture.nodeRoot, "v0.3.0", imageFile)) != "layout" {
+	names, _ := release.ContainerdNames(pinnedImage)
+	if readFixtureFile(t, archiveFile(fixture.nodeRoot, "v0.3.0", imageFile)) != imageLayout(t, names...) {
 		t.Fatal("the target image tarball must be kept in the archive")
 	}
 	if readFixtureFile(t, archiveFile(fixture.nodeRoot, "v0.3.0", "k0s-airgap.tar")) != "airgap" {

@@ -96,7 +96,9 @@ func preloadImages(ctx context.Context, deps Deps, bundleURL, dir string, target
 		return 0, err
 	}
 	files := []string{airgapFile}
+	refs := map[string]string{}
 	for _, image := range spec.Images {
+		refs[image.File] = image.Ref
 		names, err := release.ContainerdNames(image.Ref)
 		if err != nil {
 			return 0, err
@@ -115,6 +117,8 @@ func preloadImages(ctx context.Context, deps Deps, bundleURL, dir string, target
 			if err := depot.Verify(staged, target.K0sAirgapChecksums[runtime.GOARCH]); err != nil {
 				return 0, err
 			}
+		} else if err := checkTarballNames(staged, refs[file]); err != nil {
+			return 0, err
 		}
 		if _, err := deps.Exec.Run(ctx, k0s.DefaultBinary, "ctr", "--namespace", "k8s.io", "images", "import", staged); err != nil {
 			return 0, err
@@ -146,6 +150,27 @@ func checkDepotBundle(spec release.BundleSpec, target v1alpha1.ReleaseSpec) erro
 		}
 		if image.File != release.ImageFileName(image.Ref) {
 			return fmt.Errorf("%s: image %q has file %q, want %q", release.BundleFileName, image.Ref, image.File, release.ImageFileName(image.Ref))
+		}
+	}
+	return nil
+}
+
+// checkTarballNames accepts a tarball only when it names no image but ref, because ctr imports every name a tarball holds.
+func checkTarballNames(file, ref string) error {
+	want, err := release.ContainerdNames(ref)
+	if err != nil {
+		return err
+	}
+	names, err := tarballImageNames(file)
+	if err != nil {
+		return err
+	}
+	if len(names) == 0 {
+		return fmt.Errorf("%s: names no image, want %v", filepath.Base(file), want)
+	}
+	for _, name := range names {
+		if !slices.Contains(want, name) {
+			return fmt.Errorf("%s: names image %q, want only %v", filepath.Base(file), name, want)
 		}
 	}
 	return nil
