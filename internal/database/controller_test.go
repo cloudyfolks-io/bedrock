@@ -214,3 +214,94 @@ func TestDeleteRemovesTheSecretsAnEngineOperatorMadeAndLeavesOtherDatabases(t *t
 		t.Fatal("the delete removed a secret of another database")
 	}
 }
+
+func TestDeleteRetiresAPodTheMySQLOperatorOrphanedAndWaitsForItsClaim(t *testing.T) {
+	w := newWorld(t, nil)
+	ctx := context.Background()
+	w.bringUp()
+	labels := func(uid types.UID) map[string]string {
+		return map[string]string{LabelInstance: Name(uid), LabelManagedBy: "percona-server-mysql-operator"}
+	}
+	pod := func(name string, uid types.UID) *corev1.Pod {
+		return &corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: PlatformNamespace, Labels: labels(uid)},
+			Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "mysql", Image: "mysql", Resources: corev1.ResourceRequirements{
+				Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("100m"), corev1.ResourceMemory: resource.MustParse("64Mi")},
+				Limits:   corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("100m"), corev1.ResourceMemory: resource.MustParse("64Mi")},
+			}}}},
+		}
+	}
+	orphan := pod(Name(w.db.UID)+"-mysql-0", w.db.UID)
+	controlled := pod(Name(w.db.UID)+"-backup", w.db.UID)
+	isController := true
+	controlled.OwnerReferences = []metav1.OwnerReference{{APIVersion: "batch/v1", Kind: "Job", Name: "backup", UID: "job-uid", Controller: &isController}}
+	referenced := pod(Name(w.db.UID)+"-referenced", w.db.UID)
+	referenced.OwnerReferences = []metav1.OwnerReference{{APIVersion: "v1", Kind: "ConfigMap", Name: "holder", UID: "holder-uid"}}
+	foreign := pod("db-other-"+nextSequence()+"-mysql-0", types.UID("other-"+nextSequence()))
+	t.Cleanup(func() { _ = w.c.Delete(context.Background(), foreign) })
+	claim := &corev1.PersistentVolumeClaim{
+		ObjectMeta: metav1.ObjectMeta{Name: "datadir-" + orphan.Name, Namespace: PlatformNamespace, Labels: labels(w.db.UID), Finalizers: []string{"kubernetes.io/pvc-protection"}},
+		Spec: corev1.PersistentVolumeClaimSpec{
+			AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},
+			Resources:   corev1.VolumeResourceRequirements{Requests: corev1.ResourceList{corev1.ResourceStorage: resource.MustParse("8Gi")}},
+		},
+	}
+	// A claim nobody marked for deletion, as a CR without delete-mysql-pvc leaves.
+	stranded := claim.DeepCopy()
+	stranded.Name, stranded.Finalizers = "datadir-"+Name(w.db.UID)+"-mysql-1", nil
+	for _, obj := range []client.Object{orphan, controlled, referenced, foreign, claim, stranded} {
+		create(t, w.c, obj)
+	}
+	// The operator's delete-mysql-pvc finalizer already deleted the claim; the
+	// running pod keeps it terminating.
+	must(t, w.c.Delete(ctx, claim))
+
+	must(t, w.c.Delete(ctx, w.db))
+	request := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(w.db)}
+	for i := 0; i < 2; i++ {
+		result, err := w.r.Reconcile(ctx, request)
+		must(t, err)
+		if result.RequeueAfter == 0 {
+			t.Fatalf("reconcile %d released the database while its pod and claim remained", i)
+		}
+	}
+	eventually(t, "the orphaned engine pod to go away", func() bool { return !exists(w.c, orphan) })
+	// Envtest admission adds pvc-protection but runs no controller to remove it.
+	eventually(t, "the stranded claim to be deleted", func() bool {
+		return !exists(w.c, stranded) || !stranded.DeletionTimestamp.IsZero()
+	})
+	if !exists(w.c, controlled) || !controlled.DeletionTimestamp.IsZero() {
+		t.Fatal("the delete removed a pod that its controller still owns")
+	}
+	if !exists(w.c, referenced) || !referenced.DeletionTimestamp.IsZero() {
+		t.Fatal("the delete removed a pod that still has an owner")
+	}
+	if !exists(w.c, foreign) || !foreign.DeletionTimestamp.IsZero() {
+		t.Fatal("the delete removed a pod of another database")
+	}
+	if !exists(w.c, w.db) {
+		t.Fatal("the database went away while its claim and an owned pod remained")
+	}
+
+	// The garbage collector and the PVC protection controller finish their work.
+	must(t, w.c.Delete(ctx, controlled))
+	must(t, w.c.Delete(ctx, referenced))
+	eventually(t, "the owned pods to go away", func() bool { return !exists(w.c, controlled) && !exists(w.c, referenced) })
+	for _, held := range []*corev1.PersistentVolumeClaim{claim, stranded} {
+		if exists(w.c, held) {
+			held.Finalizers = nil
+			must(t, w.c.Update(ctx, held))
+		}
+		eventually(t, "the claims to go away", func() bool { return !exists(w.c, held) })
+	}
+
+	result, err := w.r.Reconcile(ctx, request)
+	must(t, err)
+	if result.RequeueAfter != 0 {
+		t.Fatalf("requeue %v after the pod and claim went away", result.RequeueAfter)
+	}
+	eventually(t, "the database to go away", func() bool { return !exists(w.c, w.db) })
+	if !exists(w.c, foreign) {
+		t.Fatal("the delete removed a pod of another database")
+	}
+}

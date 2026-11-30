@@ -2,6 +2,7 @@ package database
 
 import (
 	"context"
+	"fmt"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -12,6 +13,7 @@ import (
 	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/platform"
@@ -178,4 +180,61 @@ func DeleteEngineObjects(ctx context.Context, c client.Client, db v1alpha1.Datab
 		}
 	}
 	return len(found) == 0, nil
+}
+
+// RetireOrphanedEngineWorkloads runs once Bedrock's own engine objects are
+// gone. Engine operators label their pods and claims with the instance but
+// their own managed-by value, so DeleteEngineObjects does not see them. The
+// MySQL operator ends a volume resize by deleting its StatefulSet with orphan
+// propagation; when the database is deleted before the next reconcile, the
+// delete finalizers run instead of a recreate, the pod keeps no owner for the
+// garbage collector, and it pins its claim. With the engine resource gone,
+// nothing else will retire instance pods or claims that have no owner, so
+// delete them under UID and resource-version preconditions. Objects with an
+// owner are left to the garbage collector. Report gone only when no pod or
+// claim of the instance remains, and log what the delete still waits for.
+func RetireOrphanedEngineWorkloads(ctx context.Context, c client.Client, db v1alpha1.Database) (bool, error) {
+	selector := client.MatchingLabels{LabelInstance: Name(db.UID)}
+	var pods corev1.PodList
+	if err := c.List(ctx, &pods, client.InNamespace(PlatformNamespace), selector); err != nil {
+		return false, err
+	}
+	var claims corev1.PersistentVolumeClaimList
+	if err := c.List(ctx, &claims, client.InNamespace(PlatformNamespace), selector); err != nil {
+		return false, err
+	}
+	var remaining []string
+	for _, objs := range [][]client.Object{podObjects(pods.Items), claimObjects(claims.Items)} {
+		for _, obj := range objs {
+			remaining = append(remaining, fmt.Sprintf("%T/%s", obj, obj.GetName()))
+			if !obj.GetDeletionTimestamp().IsZero() || len(obj.GetOwnerReferences()) != 0 {
+				continue
+			}
+			uid, version := obj.GetUID(), obj.GetResourceVersion()
+			err := c.Delete(ctx, obj, client.Preconditions{UID: &uid, ResourceVersion: &version})
+			if client.IgnoreNotFound(err) != nil && !apierrors.IsConflict(err) {
+				return false, err
+			}
+		}
+	}
+	if len(remaining) > 0 {
+		log.FromContext(ctx).Info("waiting for the engine pods and claims of the deleted database", "remaining", remaining)
+	}
+	return len(remaining) == 0, nil
+}
+
+func podObjects(items []corev1.Pod) []client.Object {
+	out := make([]client.Object, 0, len(items))
+	for i := range items {
+		out = append(out, &items[i])
+	}
+	return out
+}
+
+func claimObjects(items []corev1.PersistentVolumeClaim) []client.Object {
+	out := make([]client.Object, 0, len(items))
+	for i := range items {
+		out = append(out, &items[i])
+	}
+	return out
 }
