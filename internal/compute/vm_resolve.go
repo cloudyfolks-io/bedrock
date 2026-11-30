@@ -56,7 +56,13 @@ func VolumeConsumer(vms []v1alpha1.VirtualMachine, containers []v1alpha1.Contain
 
 func (r *VirtualMachineReconciler) resolve(ctx context.Context, vm v1alpha1.VirtualMachine, labels map[string]string) (RenderInput, *Gate, error) {
 	in := RenderInput{VirtualMachine: vm, Labels: labels}
-	steps := []resolveStep{r.stepRootImage, r.stepRootDisk, r.stepRootVolume, r.stepCompute, r.stepEvictionStrategy, r.stepCDROMs, r.stepInstanceType, r.stepPreference, r.stepSubnets, r.stepAddresses, r.stepSecurityGroups, r.stepDefaultGroup, r.stepSSHKeys, r.stepCloudInit, r.stepVolumes}
+	holders := &holderCache{reader: r.Client, namespace: vm.Namespace}
+	withHolders := func(step func(context.Context, v1alpha1.VirtualMachine, RenderInput, *holderCache) (RenderInput, *Gate, error)) resolveStep {
+		return func(ctx context.Context, vm v1alpha1.VirtualMachine, in RenderInput) (RenderInput, *Gate, error) {
+			return step(ctx, vm, in, holders)
+		}
+	}
+	steps := []resolveStep{r.stepRootImage, r.stepRootDisk, withHolders(r.stepRootVolume), r.stepCompute, r.stepEvictionStrategy, r.stepCDROMs, r.stepInstanceType, r.stepPreference, r.stepSubnets, r.stepAddresses, r.stepSecurityGroups, r.stepDefaultGroup, r.stepSSHKeys, r.stepCloudInit, withHolders(r.stepVolumes)}
 	for _, step := range steps {
 		next, gate, err := step(ctx, vm, in)
 		if err != nil || gate != nil {
@@ -123,7 +129,25 @@ func (r *VirtualMachineReconciler) stepRootDisk(_ context.Context, vm v1alpha1.V
 	return in, nil, nil
 }
 
-func (r *VirtualMachineReconciler) stepRootVolume(ctx context.Context, vm v1alpha1.VirtualMachine, in RenderInput) (RenderInput, *Gate, error) {
+// holderCache lists the volume holders of a namespace at most once per reconcile, however many disks the VM has.
+type holderCache struct {
+	reader    client.Reader
+	namespace string
+	loaded    *volumeHolders
+}
+
+func (h *holderCache) get(ctx context.Context) (volumeHolders, error) {
+	if h.loaded == nil {
+		holders, err := listVolumeHolders(ctx, h.reader, h.namespace)
+		if err != nil {
+			return holders, err
+		}
+		h.loaded = &holders
+	}
+	return *h.loaded, nil
+}
+
+func (r *VirtualMachineReconciler) stepRootVolume(ctx context.Context, vm v1alpha1.VirtualMachine, in RenderInput, holders *holderCache) (RenderInput, *Gate, error) {
 	ref := vm.Spec.RootDisk.VolumeRef
 	if ref == "" {
 		return in, nil, nil
@@ -137,7 +161,7 @@ func (r *VirtualMachineReconciler) stepRootVolume(ctx context.Context, vm v1alph
 		in.PendingRootVolume = ref
 		return in, nil, nil
 	}
-	volume, gate, err := r.attachableVolume(ctx, vm, ref)
+	volume, gate, err := r.attachableVolume(ctx, vm, ref, holders)
 	if err != nil || gate != nil {
 		return in, gate, err
 	}
@@ -333,9 +357,9 @@ func (r *VirtualMachineReconciler) stepCloudInit(ctx context.Context, vm v1alpha
 	return in, nil, nil
 }
 
-func (r *VirtualMachineReconciler) stepVolumes(ctx context.Context, vm v1alpha1.VirtualMachine, in RenderInput) (RenderInput, *Gate, error) {
+func (r *VirtualMachineReconciler) stepVolumes(ctx context.Context, vm v1alpha1.VirtualMachine, in RenderInput, holders *holderCache) (RenderInput, *Gate, error) {
 	for _, disk := range vm.Spec.Disks {
-		volume, gate, err := r.attachableVolume(ctx, vm, disk.VolumeRef)
+		volume, gate, err := r.attachableVolume(ctx, vm, disk.VolumeRef, holders)
 		if err != nil || gate != nil {
 			return in, gate, err
 		}
@@ -344,28 +368,20 @@ func (r *VirtualMachineReconciler) stepVolumes(ctx context.Context, vm v1alpha1.
 	return in, nil, nil
 }
 
-func (r *VirtualMachineReconciler) attachableVolume(ctx context.Context, vm v1alpha1.VirtualMachine, name string) (v1alpha1.Volume, *Gate, error) {
-	var vms v1alpha1.VirtualMachineList
-	if err := r.Client.List(ctx, &vms, client.InNamespace(vm.Namespace)); err != nil {
-		return v1alpha1.Volume{}, nil, err
-	}
-	var containers v1alpha1.ContainerList
-	if err := r.Client.List(ctx, &containers, client.InNamespace(vm.Namespace)); err != nil {
+func (r *VirtualMachineReconciler) attachableVolume(ctx context.Context, vm v1alpha1.VirtualMachine, name string, holders *holderCache) (v1alpha1.Volume, *Gate, error) {
+	listed, err := holders.get(ctx)
+	if err != nil {
 		return v1alpha1.Volume{}, nil, err
 	}
 	var volume v1alpha1.Volume
-	err := r.Client.Get(ctx, client.ObjectKey{Namespace: vm.Namespace, Name: name}, &volume)
+	err = r.Client.Get(ctx, client.ObjectKey{Namespace: vm.Namespace, Name: name}, &volume)
 	if notFound(err) {
 		return volume, gateOf(ReasonVolumeNotFound, "the volume %q does not exist", name), nil
 	}
 	if err != nil {
 		return volume, nil, err
 	}
-	owner, err := OwnerOf(ctx, r.Client, vms.Items, containers.Items, vm.Namespace, name)
-	if err != nil {
-		return volume, nil, err
-	}
-	if owner != vm.Name {
+	if owner := listed.owner(name); owner != vm.Name {
 		return volume, gateOf(ReasonVolumeInUse, "the volume %q is used by %q", name, owner), nil
 	}
 	gate, err := r.usable(ctx, volume)
