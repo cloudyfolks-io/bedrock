@@ -206,7 +206,8 @@ jobs:
       - run: sudo -E env "PATH=$PATH" BEDROCK_BIN=dist/bedrock-dev-linux-amd64 E2E_TEST=dist/e2e-authn-amd64.test hack/e2e-authn.sh
   e2e-tenant:
     runs-on: ubuntu-24.04
-    timeout-minutes: 120
+    # The suite reached database retirement at two hours, before registry and VM restore.
+    timeout-minutes: 240
     needs: [fast-checks, plan]
     if: contains(fromJSON(needs.plan.outputs.jobs), 'tenant')
     env:
