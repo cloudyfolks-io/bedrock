@@ -2,6 +2,7 @@ package release
 
 import (
 	"context"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -38,7 +39,12 @@ func TestBuildRendersChartsAndDirs(t *testing.T) {
 		t.Fatal(err)
 	}
 	out := t.TempDir()
+	airgapSum := strings.Repeat("a", 64)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/sha256sums.txt") {
+			_, _ = w.Write([]byte(airgapSum + "  k0s-airgap-bundle-v1.36.3+k0s.0-linux-amd64.tar\n" + airgapSum + "  k0s-airgap-bundle-v1.36.3+k0s.0-linux-arm64.tar\n"))
+			return
+		}
 		_, _ = w.Write([]byte("binary for " + r.URL.Path))
 	}))
 	defer server.Close()
@@ -86,6 +92,9 @@ func TestBuildRendersChartsAndDirs(t *testing.T) {
 	}
 	if !strings.HasPrefix(bundle.Spec.K0sChecksums["arm64"], "sha256:") {
 		t.Fatalf("k0s arm64 checksum %+v", bundle.Spec.K0sChecksums)
+	}
+	if want := map[string]string{"amd64": "sha256:" + airgapSum, "arm64": "sha256:" + airgapSum}; !maps.Equal(bundle.Spec.K0sAirgapChecksums, want) {
+		t.Fatalf("k0s airgap checksums %v, want %v", bundle.Spec.K0sAirgapChecksums, want)
 	}
 }
 
