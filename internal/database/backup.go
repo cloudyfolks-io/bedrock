@@ -267,9 +267,20 @@ func backupItemOf(backup *unstructured.Unstructured) v1alpha1.DatabaseBackupItem
 
 // expiredMySQLBackups returns the finished requested and pre-upgrade backups made before cutoff.
 // The Percona schedule keep counts only the backups of its schedule, so nothing else removes these.
+// The newest succeeded backup of any kind is kept: a restore resolves its source to it.
 func expiredMySQLBackups(name string, backups []*unstructured.Unstructured, cutoff time.Time) []*unstructured.Unstructured {
+	var newest *unstructured.Unstructured
+	var newestAt time.Time
+	for _, backup := range backups {
+		if completed, _ := mysql.BackupState(backup); completed != nil && completed.After(newestAt) {
+			newest, newestAt = backup, *completed
+		}
+	}
 	var expired []*unstructured.Unstructured
 	for _, backup := range backups {
+		if backup == newest {
+			continue
+		}
 		own := strings.HasPrefix(backup.GetName(), name+"-req-") || strings.HasPrefix(backup.GetName(), name+"-pre-")
 		completed, failed := mysql.BackupState(backup)
 		created := backup.GetCreationTimestamp()

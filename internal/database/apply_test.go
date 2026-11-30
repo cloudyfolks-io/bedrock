@@ -169,3 +169,25 @@ func TestOldRequestedAndPreUpgradeMySQLBackupsArePruned(t *testing.T) {
 		}
 	}
 }
+
+func TestTheNewestSucceededMySQLBackupIsNeverPruned(t *testing.T) {
+	now := time.Date(2026, 10, 19, 12, 0, 0, 0, time.UTC)
+	backup := func(name, state string, age time.Duration) *unstructured.Unstructured {
+		return &unstructured.Unstructured{Object: map[string]any{
+			"metadata": map[string]any{"name": name, "creationTimestamp": now.Add(-age).Format(time.RFC3339)},
+			"status":   map[string]any{"state": state, "completed": now.Add(-age).Format(time.RFC3339)},
+		}}
+	}
+	// The schedule is stuck: the newest succeeded backup is an old requested one, which a restore resolves to.
+	newest := backup("db-uid-1-req-2", "Succeeded", 48*time.Hour)
+	older := backup("db-uid-1-req-1", "Succeeded", 96*time.Hour)
+	failed := backup("db-uid-1-pre-3", "Failed", 24*time.Hour)
+	expired := expiredMySQLBackups("db-uid-1", []*unstructured.Unstructured{failed, newest, older}, now.Add(-12*time.Hour))
+	names := []string{}
+	for _, b := range expired {
+		names = append(names, b.GetName())
+	}
+	if len(names) != 2 || names[0] != "db-uid-1-pre-3" || names[1] != "db-uid-1-req-1" {
+		t.Fatalf("expired %v, want the failed and the older requested backup only", names)
+	}
+}
