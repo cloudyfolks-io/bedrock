@@ -50,8 +50,9 @@ func ResolvePeering(self v1alpha1.NetworkPeering, all []v1alpha1.NetworkPeering,
 	return allocateConnectCIDR(rangeCIDR, others)
 }
 
-// PeeringOverlap refuses a peering when a range of one side overlaps a range that the other side already routes:
-// its own ranges and the ranges of its older or programmed peers. Fabric keeps one route for each CIDR.
+// PeeringOverlap finds a range conflict of a peering: the ranges of its two sides overlap, or a range of one side
+// equals a route that the other side already has through a peering with a connect network.
+// Fabric keeps one route for each CIDR, so an identical route is lost; a nested route works by longest-prefix match.
 func PeeringOverlap(self v1alpha1.NetworkPeering, all []v1alpha1.NetworkPeering, networks []v1alpha1.Network) *Violation {
 	if len(self.Spec.NetworkRefs) != 2 {
 		return nil
@@ -63,20 +64,24 @@ func PeeringOverlap(self v1alpha1.NetworkPeering, all []v1alpha1.NetworkPeering,
 		}
 		return networks[i].Spec.Ranges()
 	}
+	first, second := self.Spec.NetworkRefs[0], self.Spec.NetworkRefs[1]
+	if a, b, ok := firstRangeOverlap(rangesOf(first), rangesOf(second)); ok {
+		return &Violation{Reason: ReasonCIDROverlap, Message: fmt.Sprintf("the range %s of the Network %s overlaps the range %s of the Network %s", a, first, b, second)}
+	}
 	peers := slices.DeleteFunc(activePeerings(all), func(p v1alpha1.NetworkPeering) bool {
-		return p.Name == self.Name || samePair(p, self) || len(p.Spec.NetworkRefs) != 2 || (p.Status.ConnectCIDR == "" && !Older(&p, &self))
+		return p.Name == self.Name || samePair(p, self) || len(p.Spec.NetworkRefs) != 2 || p.Status.ConnectCIDR == ""
 	})
 	for side, local := range self.Spec.NetworkRefs {
-		routed := []string{local}
-		for _, p := range peers {
-			if i := slices.Index(p.Spec.NetworkRefs, local); i >= 0 {
-				routed = append(routed, p.Spec.NetworkRefs[1-i])
-			}
-		}
 		remote := self.Spec.NetworkRefs[1-side]
-		for _, owner := range routed {
-			if a, b, ok := firstRangeOverlap(rangesOf(remote), rangesOf(owner)); ok {
-				return &Violation{Reason: ReasonCIDROverlap, Message: fmt.Sprintf("the range %s of the Network %s overlaps the range %s of the Network %s, which the Network %s already routes", a, remote, b, owner, local)}
+		for _, p := range peers {
+			i := slices.Index(p.Spec.NetworkRefs, local)
+			if i < 0 {
+				continue
+			}
+			owner := p.Spec.NetworkRefs[1-i]
+			routes := rangesOf(owner)
+			if j := slices.IndexFunc(rangesOf(remote), func(r string) bool { return slices.Contains(routes, r) }); j >= 0 {
+				return &Violation{Reason: ReasonCIDROverlap, Message: fmt.Sprintf("the range %s of the Network %s is already a route of the Network %s to the Network %s", rangesOf(remote)[j], remote, local, owner)}
 			}
 		}
 	}
