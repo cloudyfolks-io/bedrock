@@ -80,6 +80,7 @@ assert_hosted_cpu
                 if job == "tenant":
                     self.assertIn("E2E_HOSTED_TENANT=1 hack/e2e-release-config.sh", section)
                     self.assertIn("E2E_HOSTED_TENANT=1", script)
+                    self.assertRegex(section, r'hack/e2e-tenant\.sh\n        env:\n          E2E_HOSTED_TENANT: "1"')
         self.assertEqual(workflow.count("E2E_HOSTED_CPU=1"), 3)
         self.assertEqual(workflow.count("E2E_HOSTED_TENANT=1"), 2)
 

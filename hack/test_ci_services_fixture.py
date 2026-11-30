@@ -72,13 +72,25 @@ ip() {
     'link show bdrpub0'|'link show bdrsvc0') return 1 ;;
     '-d link show bdrpub0') echo veth ;;
     '-n bdrext -4 addr show dev bdrpub0p') echo 192.0.2.250/24 ;;
-    '-json link show dev node-uplink'|'-json link show dev bdrsvc0'|'-n bdrext -json link show dev bdrsvc0p')
+    '-json link show dev node-uplink')
       test "$E2E_HOSTED_TENANT" = 1 && echo '[{"mtu":1800}]' ;;
+    '-json link show dev bdrsvc0'|'-n bdrext -json link show dev bdrsvc0p')
+      mtu=1800
+      [[ "$MODE:${*: -1}" != host-link-mismatch:bdrsvc0 && "$MODE:${*: -1}" != peer-link-mismatch:bdrsvc0p ]] || mtu=1500
+      printf '[{"mtu":%s}]\\n' "$mtu" ;;
     '-json link show dev br-services') printf '[{"mtu":%s}]\\n' "$BRIDGE_MTU" ;;
     '-json link show dev br-int') printf '[{"mtu":%s}]\\n' "$OVERLAY_MTU" ;;
+    'netns list')
+      if [[ "$MODE" == cleanup-failure ]]; then echo 'bdrext (id: 42)'; fi ;;
+    'netns del bdrext') return 1 ;;
+    'netns add bdrext'|'link add bdrpub0 type veth peer name bdrpub0p'|'link set bdrpub0 up'|\\
+    'link set bdrpub0p netns bdrext'|'-n bdrext link set lo up'|'-n bdrext link set bdrpub0p up'|\\
+    '-n bdrext addr add 192.0.2.250/24 dev bdrpub0p'|'link set bdrsvc0 up'|'-n bdrext link set bdrsvc0p up'|\\
+    '-n bdrext addr add 203.0.112.250/22 dev bdrsvc0p'|'addr replace 203.0.112.249/22 dev br-services') ;;
     'link add bdrsvc0 '*)
       echo "$*"
       [[ "$MODE" != create-failure ]] ;;
+    *) echo "Unexpected ip call: $*" >&2; return 1 ;;
   esac
 }
 kubectl() {
@@ -91,6 +103,11 @@ kubectl() {
 database_setting() { if [ "$1" = database.enabled ]; then echo "$*"; fi; }
 wait_condition() { :; }
 wait_not_empty() { :; }
+if [[ "$MODE" == cleanup-failure ]]; then
+  state_write netns bdrext
+  state_write veth bdrpub0
+  state_write services-mtu 1800
+fi
 provider_underlay_up node-uplink
 if [[ "$MODE" == missing-receipt ]]; then
   state_clear services-mtu
@@ -101,9 +118,12 @@ database_prepare
             ("normal", "", 1500, 1700, ""),
             ("normal", "1", 1800, 1700, ""),
             ("bridge-mismatch", "1", 1500, 1700, "br-services MTU: want '1800', got '1500'"),
+            ("host-link-mismatch", "1", 1800, 1700, "bdrsvc0 MTU: want '1800', got '1500'"),
+            ("peer-link-mismatch", "1", 1800, 1700, "bdrsvc0p MTU: want '1800', got '1500'"),
             ("overlay-mismatch", "1", 1800, 1900, "Hosted services MTU 1800 is lower than br-int MTU 1900"),
             ("missing-receipt", "1", 1800, 1700, "Missing or invalid hosted services MTU receipt"),
             ("create-failure", "1", 1800, 1700, ""),
+            ("cleanup-failure", "1", 1800, 1700, "Could not remove owned fixture namespace bdrext"),
         ):
             with self.subTest(mode=mode, hosted=hosted), tempfile.TemporaryDirectory() as state:
                 result = subprocess.run(
@@ -118,7 +138,11 @@ database_prepare
                 self.assertEqual(result.returncode, int(bool(error) or mode == "create-failure"), result.stderr)
                 if error:
                     self.assertIn(error, result.stderr)
-                if mode == "create-failure":
+                self.assertNotIn("Unexpected ip call", result.stderr)
+                if mode == "cleanup-failure":
+                    changes = []
+                    self.assertEqual([p.name for p in sorted(Path(state).iterdir())], ["netns", "services-mtu", "veth"])
+                elif mode == "create-failure":
                     self.assertFalse((Path(state) / "services-mtu").exists())
                 elif not error:
                     if hosted:

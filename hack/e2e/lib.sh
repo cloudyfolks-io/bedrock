@@ -433,14 +433,20 @@ e2e_database_vip_prefix=203.0.113
 e2e_database_vip_exclusion="$e2e_database_vip_prefix.0..$e2e_database_vip_prefix.255"
 
 underlay_remove() {
-  local veth netns
+  local veth netns remaining
   veth=$(state_read veth)
   netns=$(state_read netns)
   if [ -n "$netns" ]; then
-    ip netns del "$netns" 2>/dev/null || true
+    if ! ip netns del "$netns" 2>/dev/null; then
+      remaining=$(ip netns list) || return 1
+      if awk -v name="$netns" '$1 == name { found=1 } END { exit !found }' <<<"$remaining"; then
+        echo "Could not remove owned fixture namespace $netns" >&2
+        return 1
+      fi
+    fi
   fi
-  if [ -n "$veth" ]; then
-    ip link del "$veth" 2>/dev/null || true
+  if [ -n "$veth" ] && ip link show dev "$veth" >/dev/null 2>&1; then
+    ip link del "$veth" || return 1
   fi
   state_clear veth
   state_clear netns
@@ -461,7 +467,7 @@ underlay_is_ready() {
 provider_underlay_up() {
   local uplink=$1 services_mtu
   local -a mtu_args=()
-  underlay_remove
+  underlay_remove || return 1
   if ip link show bdrpub0 >/dev/null 2>&1 || ip link show bdrsvc0 >/dev/null 2>&1 || ip netns list | grep -qw bdrext; then
     echo "bdrpub0, bdrsvc0 or bdrext exists and this run did not create it" >&2
     return 1
@@ -491,7 +497,7 @@ provider_underlay_up() {
 }
 
 e2e_cleanup() {
-  underlay_remove
+  underlay_remove || return 1
   osd_loop_remove
 }
 
