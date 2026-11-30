@@ -244,7 +244,7 @@ socat() {
   local target=OPENSSL-CONNECT:203.0.113.129:5432,cert=/certs/tenant.pem,key=/certs/tenant.pem,cafile=/certs/ca.crt,verify=1,openssl-commonname=12345678-1234-1234-1234-123456789abc.dbaas.internal,openssl-no-sni,openssl-min-proto-version=TLS1.2
   case "$*" in
     "-u OPEN:/dev/null $target") [[ "$STAT_MODE" == L6TOUT ]]; return ;;
-    "-t 2 - $target")
+    "STDIO,ignoreeof $target")
       [[ "$(od -An -tx1 | tr -d ' \\n')" == 0000000804d2162f ]] || return 1
       [[ "$STAT_MODE" == L6TOUT ]] || return 1
       printf 'S'; return ;;

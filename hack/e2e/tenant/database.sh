@@ -195,7 +195,7 @@ database_endpoint_diagnostics() {
     else
       echo gate_tls_server=failed
     fi
-    printf "gate_sslrequest=%s\n" "$(sslrequest timeout -k 1 5 socat -t 2 - "$tls_target")"
+    printf "gate_sslrequest=%s\n" "$(sslrequest timeout -k 1 5 socat STDIO,ignoreeof "$tls_target")"
     if nc --help 2>&1 | grep -q -- "-z"; then
       set -- -z -w 3 "$1" 5432
     elif nc --help 2>&1 | grep -q -- "-e PROG"; then
