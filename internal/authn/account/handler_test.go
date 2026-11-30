@@ -90,7 +90,15 @@ func TestChangePassword(t *testing.T) {
 	if code := errorOf(t, short, http.StatusBadRequest); code != "weak_password" {
 		t.Fatalf("short password: %q", code)
 	}
+	other := loginAs(t, h, alice)
+	apiToken := decode[map[string]string](t, call(t, h, http.MethodPost, "/api/v1/account/tokens", cookie, csrf, map[string]any{"description": "ci"}), http.StatusCreated)["id"]
 	noContent(t, call(t, h, http.MethodPost, "/api/v1/account/password", cookie, csrf, map[string]string{"current": testPassword, "new": "a much longer passphrase"}))
+	if exists(t, h.client, &v1alpha1.APIToken{}, apiToken) || exists(t, h.client, &v1alpha1.Session{}, secret.SHA256Hex(other)) {
+		t.Fatal("a password change must revoke API tokens and other sessions")
+	}
+	if !exists(t, h.client, &v1alpha1.Session{}, secret.SHA256Hex(cookie)) {
+		t.Fatal("the session that changed the password must stay signed in")
+	}
 	fresh, err := h.store.User(context.Background(), "alice")
 	if err != nil {
 		t.Fatal(err)
@@ -232,7 +240,11 @@ func TestCreateListRevokeToken(t *testing.T) {
 		t.Fatalf("past expiry: %q", code)
 	}
 	expiry := metav1.NewTime(time.Now().Add(24 * time.Hour).Truncate(time.Second))
-	created := decode[map[string]string](t, call(t, h, http.MethodPost, "/api/v1/account/tokens", cookie, csrf, map[string]any{"description": "ci", "scopes": []string{"kube"}, "expiresAt": expiry}), http.StatusCreated)
+	scoped := call(t, h, http.MethodPost, "/api/v1/account/tokens", cookie, csrf, map[string]any{"description": "ci", "scopes": []string{"kube"}, "expiresAt": expiry})
+	if code := errorOf(t, scoped, http.StatusBadRequest); code != "invalid_request" {
+		t.Fatalf("scopes are not enforced, so they must be refused: %q", code)
+	}
+	created := decode[map[string]string](t, call(t, h, http.MethodPost, "/api/v1/account/tokens", cookie, csrf, map[string]any{"description": "ci", "scopes": []string{}, "expiresAt": expiry}), http.StatusCreated)
 	token, id := created["token"], created["id"]
 	if !secret.IsAPIToken(token) || id != secret.SHA256Hex(token) {
 		t.Fatalf("created %v", created)
@@ -245,7 +257,7 @@ func TestCreateListRevokeToken(t *testing.T) {
 		t.Fatalf("stored token %+v", stored)
 	}
 	listed := decode[[]tokenView](t, call(t, h, http.MethodGet, "/api/v1/account/tokens", cookie, "", nil), http.StatusOK)
-	if len(listed) != 1 || listed[0].ID != id || listed[0].Description != "ci" || !reflect.DeepEqual(listed[0].Scopes, []string{"kube"}) || listed[0].LastUsed != nil {
+	if len(listed) != 1 || listed[0].ID != id || listed[0].Description != "ci" || len(listed[0].Scopes) != 0 || listed[0].LastUsed != nil {
 		t.Fatalf("listed %+v", listed)
 	}
 	noContent(t, call(t, h, http.MethodDelete, "/api/v1/account/tokens/"+id, cookie, csrf, nil))
