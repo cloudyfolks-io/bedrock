@@ -112,6 +112,10 @@ The pod gets no `sg.bedrock.cloudyfolks.io` label for this group, because it has
 The network area creates this group for every project namespace.
 It allows all egress and denies all ingress.
 
+The operator writes `excludeIPs` of a Subnet in the form that Fabric stores.
+It adds the gateway when no entry covers it, writes a range `a..a` as `a`, and sorts the entries as text.
+Entries must not overlap, so Fabric has nothing to merge and does not rewrite the list.
+
 DHCP in the guest comes from the Fabric Subnet.
 The operator writes the DHCP options `mtu` and `dns_server`.
 Fabric sets the `router` option to the gateway of the Subnet.
@@ -1040,7 +1044,7 @@ Then take the action in the table.
 | `Connected` | The external connection works. No action. |
 | `ElasticIPNotFound` | The ElasticIP of the LoadBalancer or of the InternetGateway does not exist, or it is being deleted. Create it. |
 | `ElasticIPNotReady` | The ElasticIP is not ready. Wait or fix the ElasticIP. |
-| `ExcludeIPsInvalid` | An excluded address or range is wrong. Use addresses inside the CIDR and ascending ranges. |
+| `ExcludeIPsInvalid` | An excluded address or range is wrong. Use addresses inside the CIDR, ascending ranges, and entries that do not overlap. |
 | `ExternalNotConnected` | The Vpc has no working external port. Check the Network and the gateway nodes. |
 | `FRRAgentMissing` | No fabric-frr pod is ready on a gateway node. Give a Host the role `fabric-gateway` and check the DaemonSet `kube-system/fabric-frr`. |
 | `FabricConflict` | A Fabric object with this name belongs to another owner. Rename the Bedrock object. |
