@@ -318,6 +318,10 @@ func TestEnsureAddressRefusesARecordedAddressThatAnotherPodHolds(t *testing.T) {
 	if _, err := a.EnsureAddress(ctx, c, c, db, subnet, 5432); !errors.Is(err, ErrEndpointAddressTaken) {
 		t.Fatalf("err %v", err)
 	}
+	refused, err := (&Reconciler{Client: c, Live: c, Alloc: a}).applyProxy(ctx, &flow{db: db, subnet: subnet, port: 5432}, "")
+	if want := "the endpoint address " + address + " is in use in the subnet " + subnet.Name; err != nil || refused == nil || refused.Message != want {
+		t.Fatalf("refusal %+v %v, want %q", refused, err, want)
+	}
 }
 
 func TestPinnedAddressProblemNamesTheSubnetRule(t *testing.T) {
