@@ -447,9 +447,12 @@ underlay_remove() {
   for key in services-veth veth; do
     link=$(state_read "$key")
     [ -n "$link" ] || continue
-    remaining=$(ip -o link show) || return 1
-    if awk -v name="$link" '$2 == name ":" || index($2, name "@") == 1 { found=1 } END { exit !found }' <<<"$remaining"; then
-      ip link del "$link" || return 1
+    if ! ip link del "$link" 2>/dev/null; then
+      remaining=$(ip -o link show) || return 1
+      if awk -v name="$link" '$2 == name ":" || index($2, name "@") == 1 { found=1 } END { exit !found }' <<<"$remaining"; then
+        echo "Could not remove owned fixture link $link" >&2
+        return 1
+      fi
     fi
     state_clear "$key"
   done
