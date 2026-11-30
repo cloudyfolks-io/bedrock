@@ -139,11 +139,14 @@ func TestRegistryRefusesAnInternalWebhookURL(t *testing.T) {
 		"http://hooks.example.test/x", "https://harbor-core.bedrock-registry.svc/x", "https://api.bedrock-system.svc.cluster.local:8443/",
 		"https://Kubernetes.Default.SVC./", "https://localhost/", "https://127.0.0.1/", "https://10.1.2.3/", "https://192.168.0.1/",
 		"https://169.254.169.254/", "https://0.0.0.0/", "https://[::1]/", "https://[fd00::1]/", "https://[fe80::1]/", "https://[::ffff:10.0.0.1]/",
+		"https://kubernetes.default/", "https://harbor-core/", "https://harbor-core." + tenantNamespace + "/", "https://x.t-acme.pod/", "https://db.corp.internal/",
+		"https://127.1/", "https://2130706433/", "https://0x7f000001/", "https://hooks.example.com../", "https://[::127.0.0.1]/",
+		"https://[64:ff9b::10.0.0.1]/", "https://[64:ff9b::127.0.0.1]/", "https://100.64.0.1/",
 	} {
 		state := newHarborState(t)
 		reg := registryFor("images", "acme-images")
 		reg.Spec.Webhook = &v1alpha1.RegistryWebhook{URL: url}
-		r, c := registryWorld(t, state, reg)
+		r, c := registryWorld(t, state, reg, namespaceObject("default"))
 		reconcileRegistry(t, r, "images")
 		if got := readyCondition(fetchRegistry(t, c, "images")); got.Reason != "WebhookURLInvalid" || got.Status != metav1.ConditionFalse {
 			t.Errorf("%s: condition %+v", url, got)
@@ -152,8 +155,38 @@ func TestRegistryRefusesAnInternalWebhookURL(t *testing.T) {
 			t.Errorf("%s: creates %v", url, state.creates)
 		}
 	}
-	if problem := webhookURLProblem("https://8.8.8.8/hook"); problem != "" {
-		t.Errorf("a public address is refused: %s", problem)
+	for _, url := range []string{"https://8.8.8.8/hook", "https://hooks.example.com/x", "https://example.com./x", "https://[2001:4860:4860::8888]/", "https://[64:ff9b::8.8.8.8]/"} {
+		if problem := webhookURLProblem(url); problem != "" {
+			t.Errorf("%s is refused: %s", url, problem)
+		}
+	}
+}
+
+func TestRegistryRemovesALiveWebhookWhoseURLBecameInvalid(t *testing.T) {
+	state := newHarborState(t)
+	reg := registryFor("images", "acme-images")
+	reg.Spec.Webhook = &v1alpha1.RegistryWebhook{URL: "https://hooks.example.test/x"}
+	reg.Spec.QuotaGB = ptr.To(int64(10))
+	r, c := registryWorld(t, state, reg)
+	reconcileRegistry(t, r, "images")
+	if len(state.project("acme-images").webhooks) != 1 {
+		t.Fatal("no webhook to start with")
+	}
+	latest := fetchRegistry(t, c, "images")
+	latest.Spec.Webhook.URL = "http://hooks.example.test/x"
+	latest.Spec.QuotaGB = ptr.To(int64(1 << 20))
+	if err := c.Update(context.Background(), latest); err != nil {
+		t.Fatal(err)
+	}
+	reconcileRegistry(t, r, "images")
+	if got := readyCondition(fetchRegistry(t, c, "images")); got.Reason != "WebhookURLInvalid" || got.Status != metav1.ConditionFalse {
+		t.Errorf("condition %+v", got)
+	}
+	if hooks := state.project("acme-images").webhooks; len(hooks) != 0 {
+		t.Errorf("the webhook stayed: %v", hooks)
+	}
+	if got := state.project("acme-images").quota; got != 10*1024*1024*1024 {
+		t.Errorf("quota %d", got)
 	}
 }
 
