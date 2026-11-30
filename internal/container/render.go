@@ -194,14 +194,16 @@ func podSpecOf(in RenderInput) corev1.PodSpec {
 
 func appContainerOf(spec v1alpha1.ContainerSpec) corev1.Container {
 	return corev1.Container{
-		Name:         appContainerName,
-		Image:        spec.Image,
-		Command:      append([]string(nil), spec.Command...),
-		Args:         append([]string(nil), spec.Args...),
-		Env:          envOf(spec.Env),
-		Ports:        portsOf(spec.Ports),
-		Resources:    resourcesOf(spec.Resources),
-		VolumeMounts: mountsOf(spec.Volumes),
+		Name:  appContainerName,
+		Image: spec.Image,
+		// The registry checks the pull credentials on every start, so a project cannot run a private image that another project left in the node cache.
+		ImagePullPolicy: corev1.PullAlways,
+		Command:         append([]string(nil), spec.Command...),
+		Args:            append([]string(nil), spec.Args...),
+		Env:             envOf(spec.Env),
+		Ports:           portsOf(spec.Ports),
+		Resources:       resourcesOf(spec.Resources),
+		VolumeMounts:    mountsOf(spec.Volumes),
 	}
 }
 
