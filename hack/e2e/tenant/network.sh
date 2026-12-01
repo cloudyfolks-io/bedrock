@@ -649,6 +649,7 @@ network_services_identity() {
 guard_namespace=guard-e2e
 guard_leg_address=192.0.2.249
 guard_leg_interface=br-public
+guard_input_port=18022
 guard_node_port=30180
 
 host_default_interface() {
@@ -716,22 +717,62 @@ spec:
 BACKEND
 }
 
+start_guard_input_listener() {
+  # Bind both the address and the interface: Linux can accept a local IP on other interfaces.
+  python3 - "$guard_leg_interface" "$guard_leg_address" "$guard_input_port" <<'PYTHON' &
+import socket
+import sys
+from http.server import BaseHTTPRequestHandler
+from socketserver import TCPServer
+
+
+class ProbeHandler(BaseHTTPRequestHandler):
+    timeout = 3
+
+    def do_GET(self):
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(b"guard-e2e-host\n")
+
+
+interface, address, port = sys.argv[1:]
+with TCPServer((address, int(port)), ProbeHandler, bind_and_activate=False) as server:
+    server.socket.setsockopt(socket.SOL_SOCKET, socket.SO_BINDTODEVICE, interface.encode() + b"\0")
+    server.allow_reuse_address = True
+    server.server_bind()
+    server.server_activate()
+    server.serve_forever()
+PYTHON
+  guard_input_pid=$!
+}
+
+guard_input_listening() {
+  local listener
+  listener=$(ss -Hltnp "sport = :$guard_input_port" |
+    grep -F "$guard_leg_address%$guard_leg_interface:$guard_input_port ") || return 1
+  [[ "$listener" == *"pid=$guard_input_pid,"* ]]
+}
+
 guard_probe_script() {
   cat <<SCRIPT
 #!/bin/sh
 reach() {
   reply=\$(printf 'GET / HTTP/1.0\r\n\r\n' | nc -w 3 $guard_leg_address \$1 2>/dev/null)
-  if [ -n "\$reply" ]; then echo ok; else echo fail; fi
+  case "\$reply" in
+    "") echo fail ;;
+    *"\${2:-}"*) echo ok ;;
+    *) echo unexpected ;;
+  esac
 }
 round=0
 while [ \$round -lt 300 ]; do
   round=\$((round + 1))
-  ssh_result=\$(reach 22)
+  input_result=\$(reach $guard_input_port guard-e2e-host)
   api_result=\$(reach 6443)
   port_result=\$(reach $guard_node_port)
   control=fail
   if ping -c 1 -W 2 192.0.2.250 >/dev/null 2>&1; then control=ok; fi
-  echo "GUARD-ROUND \$round p22=\$ssh_result p6443=\$api_result np=\$port_result ctl=\$control" > /dev/console
+  echo "GUARD-ROUND \$round input=\$input_result p6443=\$api_result np=\$port_result ctl=\$control" > /dev/console
   sleep 2
 done
 SCRIPT
@@ -809,6 +850,10 @@ host_serves_node_port() {
 
 host_guard_cleanup() {
   local status=$1
+  if [ -n "$guard_input_pid" ]; then
+    kill "$guard_input_pid" 2>/dev/null || true
+    wait "$guard_input_pid" 2>/dev/null || true
+  fi
   if [ "$status" -ne 0 ]; then
     guard_line >&2 || true
     nft list table inet bedrock_legs >&2 || true
@@ -826,18 +871,21 @@ host_guard_cleanup() {
 
 host_guard_checks() {
   local management_address before later
+  underlay_is_ready
   management_address=$(host_management_address)
   guard_backend_manifest | kubectl apply -f -
   kubectl -n "$guard_namespace" wait --for=condition=Ready pod/backend --timeout=300s
   retry_until 120 ip link show "$guard_leg_interface"
   ip addr add "$guard_leg_address/24" dev "$guard_leg_interface"
   ip link set "$guard_leg_interface" up
+  start_guard_input_listener
+  retry_until 10 guard_input_listening
   internet_gateway_manifest | kubectl -n "$NS" apply -f -
   wait_reason 120 elasticip igw-ip Ready Attached -n "$NS"
   wait_reason 180 internetgateway igw1 Ready Programmed -n "$NS"
   guard_probe_manifest | kubectl -n "$NS" apply -f -
   wait_jsonpath 600 Running -n "$NS" get virtualmachine guard-probe -o jsonpath='{.status.phase}'
-  retry_until 600 guard_line_has 1 "p22=ok"
+  retry_until 600 guard_line_has 1 "input=ok"
   ensure_management_cidr "$(host_management_cidr)"
   enable_host_management "$(host_node_name)"
   kubectl patch cluster cluster --type merge -p '{"spec":{"tenantLegs":[{"interface":"br-public"},{"interface":"br-services"}]}}'
@@ -846,9 +894,10 @@ host_guard_checks() {
   retry_until 600 legs_table_lists_interfaces
   retry_until 120 host_serves_node_port "$management_address"
   before=$(guard_round)
-  retry_until 300 guard_line_has "$((before + 2))" "p22=fail p6443=fail np=fail ctl=ok"
+  retry_until 300 guard_line_has "$((before + 2))" "input=fail p6443=fail np=fail ctl=ok"
   later=$(guard_round)
-  retry_until 300 guard_line_has "$((later + 2))" "p22=fail p6443=fail np=fail ctl=ok"
+  retry_until 300 guard_line_has "$((later + 2))" "input=fail p6443=fail np=fail ctl=ok"
+  guard_input_listening
   retry_until 60 legs_chain_counts_drops leg_input
   retry_until 60 legs_chain_counts_drops prerouting
   host_serves_node_port "$management_address"
@@ -856,6 +905,7 @@ host_guard_checks() {
 
 network_host_guard() {
   (
+    guard_input_pid=
     trap 'host_guard_cleanup "$?"' EXIT
     host_guard_checks
   )
