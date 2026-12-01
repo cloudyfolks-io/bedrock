@@ -1,11 +1,11 @@
-"""Replay signed tenant VM and Container observations; derive storage runtime pins."""
+"""Replay signed tenant VM, container and storage observations together."""
 
 from release_core_evidence import CORE_STAGE_CHECKS, NONCE, _attempt_identity, _checked_leaf, _checked_summary
-from release_core_tenant_storage import NAME, STAGE, UID, _live_object, _runtime_pair
+from release_core_tenant_storage import NAME, STAGE, STORAGE, UID, _live_object, _replay_tenant_storage
 from release_smoke_receipt import INDEX, SHA256, _matches, _require_fields, verify_detached_signature
 
 
-SCHEMA = "bedrock-core-tenant-runtime/v2"
+SCHEMA = "bedrock-core-tenant-runtime/v3"
 LEAF_LIMIT = 16 * 1024
 CHECKS = ("tenant_vm", "tenant_container")
 BEDROCK = "bedrock.cloudyfolks.io/v1alpha1"
@@ -115,8 +115,8 @@ def _check_lifecycle(observed, attachments, *, check, controller_uid):
 
 def replay_tenant_workloads(summary, signature, records, *, expected_binding, expected_nonce,
                             expected_summary_sha256, keyring, allowed_signers, namespace, namespace_uid,
-                            guest_uid, pins, challenges):
-    """Return storage runtime pins only after signed VM and Container replay.
+                            guest_uid, pins, challenges, ceph_uid, ceph_fsid, pvc_uids, payload_sha256):
+    """Replay the four native tenant workload and storage leaves as one signed unit.
 
     The protected caller pins the collector signer/keyring independently of
     the tag signer, the core-index summary digest,
@@ -128,7 +128,11 @@ def replay_tenant_workloads(summary, signature, records, *, expected_binding, ex
     Collect CRI task facts on the Pod's node; inspect the VM domain through
     the exact launcher. Capture stdout from a VM command that reads DMI
     firmware UUID and kernel boot ID, or from the running container's app
-    probe. Use one protected-host monotonic clock for command start/finish and
+    probe. Run one owned command per challenge: collect the workload response
+    and perform the storage operation inside that command's measured start
+    and finish. The protected runner retains the actual exit, fsync exit and
+    readback in the storage result and commits its canonical digest in the
+    workload leaf. Use one protected-host monotonic clock for these times and
     each checkpoint. Collect live ownership and node-local task evidence
     immediately before and after each probe. Enumerate all owned runtimes
     and their launcher/app Pods, including pending and terminating ones.
@@ -148,8 +152,8 @@ def replay_tenant_workloads(summary, signature, records, *, expected_binding, ex
         raise ValueError("tenant stage summary differs from the checked core index")
     verify_detached_signature(summary, signature, keyring=keyring, allowed_signers=allowed_signers)
 
-    for value, label in ((records, "tenant workload leaves"), (pins, "tenant workload pins"),
-                         (challenges, "tenant workload challenges")):
+    _require_fields(records, (*CHECKS, *STORAGE), "tenant workload and storage leaves")
+    for value, label in ((pins, "tenant workload pins"), (challenges, "tenant workload challenges")):
         _require_fields(value, CHECKS, label)
     for pair in challenges.values():
         _require_fields(pair, ("write", "read"), "workload challenge pair")
@@ -157,7 +161,7 @@ def replay_tenant_workloads(summary, signature, records, *, expected_binding, ex
     if not all(_matches(NONCE, challenge) for challenge in issued) or len(set(issued + [expected_nonce])) != 5:
         raise ValueError("workload probes require four distinct fresh challenges")
 
-    runtimes = {}
+    probes = {}
     seen = set()
     for check in CHECKS:
         is_vm = check == "tenant_vm"
@@ -186,14 +190,16 @@ def replay_tenant_workloads(summary, signature, records, *, expected_binding, ex
             raise ValueError(f"{check} differs from the approved live workload")
 
         stable = None
-        runtime = {}
+        phase_probes = {}
         attachments = {}
         identities = {workload["uid"]}
         for phase in ("write", "read"):
             sample = observed[phase]
             fields = ("vm", "vmi", "domain", "boot_id") if is_vm else ("deployment", "replicaSet")
-            _require_fields(sample, (*fields, "pod", "task", "started_ns", "finished_ns", "exitCode", "stdout"),
-                            f"{check} {phase}")
+            _require_fields(sample, (*fields, "pod", "task", "started_ns", "finished_ns", "exitCode", "stdout",
+                                     "storage_operation_sha256"), f"{check} {phase}")
+            if not _matches(SHA256, sample["storage_operation_sha256"]):
+                raise ValueError(f"{check} {phase} lacks an exact storage operation digest")
             owners, executing = (_vm if is_vm else _container)(
                 sample, workload=workload, namespace=namespace, pin=pin, image=image,
             )
@@ -210,9 +216,14 @@ def replay_tenant_workloads(summary, signature, records, *, expected_binding, ex
                                 challenges[check][phase], *reply, ""))
             if type(sample["exitCode"]) is not int or sample["exitCode"] != 0 or sample["stdout"] != stdout:
                 raise ValueError(f"{check} {phase} lacks a fresh successful workload response")
-            runtime[phase] = {
-                "workload_uid": workload["uid"], "runtime_uid": executing[0], "execution_id": executing[-1],
-                "claim": pin["claim"], "target": pin["target"],
+            phase_probes[phase] = {
+                "runtime": {
+                    "workload_uid": workload["uid"], "runtime_uid": executing[0], "execution_id": executing[-1],
+                    "claim": pin["claim"], "target": pin["target"],
+                },
+                "pod_uid": sample["pod"]["uid"], "task_id": sample["task"]["id"],
+                "started_ns": sample["started_ns"], "finished_ns": sample["finished_ns"],
+                "challenge": challenges[check][phase], "operation_sha256": sample["storage_operation_sha256"],
             }
             attachments[phase] = {
                 "runtime_uid": executing[0], "pod_uid": sample["pod"]["uid"], "execution_id": executing[-1],
@@ -225,6 +236,6 @@ def replay_tenant_workloads(summary, signature, records, *, expected_binding, ex
             raise ValueError("tenant VM and Container identities overlap")
         seen.update(identities)
         storage_check = "vm_storage" if is_vm else "container_storage"
-        _runtime_pair(runtime, check=storage_check)
-        runtimes[storage_check] = runtime
-    return runtimes
+        probes[storage_check] = phase_probes
+    _replay_tenant_storage(records, identity=identity, digests=leaves, probes=probes, namespace=namespace,
+                           ceph_uid=ceph_uid, ceph_fsid=ceph_fsid, pvc_uids=pvc_uids, payload_sha256=payload_sha256)

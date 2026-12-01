@@ -3,9 +3,10 @@ from copy import deepcopy
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from release_core_tenant_storage import storage_operation_digest
 from release_core_tenant_workloads import replay_tenant_workloads
 from test_ci_release_core_evidence import encoded
-from test_ci_release_core_tenant_storage import uid
+from test_ci_release_core_tenant_storage import StorageFixture, uid
 from test_ci_smoke_receipt import fixture, sha256
 from test_ci_smoke_tag import run
 
@@ -34,17 +35,19 @@ class TenantWorkloadReplayTest(unittest.TestCase):
         self.identity = {"nonce": self.nonce, "binding_sha256": sha256(encoded(self.binding))}
         self.namespace = "acme-web"
         self.namespace_uid, self.guest_uid = uid(1), uid(2)
-        self.schema = "bedrock-core-tenant-runtime/v2"
+        self.schema = "bedrock-core-tenant-runtime/v3"
         self.pins = {
             "tenant_vm": {"name": "tenant-vm", "uid": uid(10), "claim": "disk-vm", "target": "tenant-disk",
                           "firmware": uid(11), "image": {"ref": "example.test/virt:v1", "config": "sha256:" + "a" * 64}},
-            "tenant_container": {"name": "tenant-app", "uid": uid(20), "claim": "disk-app", "target": "/data",
+            "tenant_container": {"name": "tenant-app", "uid": uid(20), "claim": "disk-container", "target": "/data",
                                  "image": {"ref": "example.test/app:v1", "config": "sha256:" + "b" * 64}},
         }
         self.challenges = {
             "tenant_vm": {"write": "1" * 32, "read": "2" * 32},
             "tenant_container": {"write": "3" * 32, "read": "4" * 32},
         }
+        self.storage = StorageFixture()
+        self.storage.prepare_storage()
         self.leaves = {check: self.leaf(check) for check in self.pins}
 
     def obj(self, name, ident):
@@ -102,6 +105,15 @@ class TenantWorkloadReplayTest(unittest.TestCase):
                 },
             }
             runtime_uid = vmi["uid"] if is_vm else pod["uid"]
+            storage = "vm_storage" if is_vm else "container_storage"
+            runtime = {
+                "workload_uid": workload["uid"], "runtime_uid": runtime_uid, "execution_id": boot if is_vm else execution,
+                "claim": pin["claim"], "target": pin["target"],
+            }
+            observed[phase]["storage_operation_sha256"] = self.storage.attach_probe(
+                storage, phase, runtime, pod_uid=pod["uid"], task_id=execution,
+                started_ns=offset + 10, finished_ns=offset + 20, challenge=self.challenges[check][phase],
+            )
             snapshot = {
                 "runtime_uids": [runtime_uid], "pod_uids": [pod["uid"]],
                 "attached": {
@@ -128,8 +140,8 @@ class TenantWorkloadReplayTest(unittest.TestCase):
         return {**self.identity, "stage": "tenant_workloads", "check": check, "result": "pass", "observed": observed}
 
     def replay(self, *, signed=True, mutate_summary=False, **inputs):
-        records = {check: encoded(leaf) for check, leaf in self.leaves.items()}
-        checks = {name: sha256(name.encode()) for name in ("release_identity", "vm_storage", "container_storage")}
+        records = {**self.storage.records(), **{check: encoded(leaf) for check, leaf in self.leaves.items()}}
+        checks = {"release_identity": sha256(b"release_identity")}
         checks.update({check: sha256(raw) for check, raw in records.items()})
         summary = encoded({**self.identity, "stage": "tenant_workloads", "result": "pass", "checks": checks})
         signature = self.gpg("--local-user", self.signer, "--armor", "--detach-sign", "--output", "-",
@@ -140,21 +152,17 @@ class TenantWorkloadReplayTest(unittest.TestCase):
             "expected_binding": self.binding, "expected_nonce": self.nonce, "expected_summary_sha256": sha256(summary),
             "keyring": self.keyring, "allowed_signers": (self.signer,), "namespace": self.namespace,
             "namespace_uid": self.namespace_uid, "guest_uid": self.guest_uid, "pins": self.pins,
-            "challenges": self.challenges,
+            "challenges": self.challenges, "ceph_uid": uid(1), "ceph_fsid": uid(2), "pvc_uids": self.storage.pvc_uids,
+            "payload_sha256": self.storage.payload_sha256,
         }
         args.update(inputs)
         return replay_tenant_workloads(summary, signature, records, **args)
 
-    def test_signed_native_replay_derives_storage_pins(self):
-        runtimes = self.replay()
-        self.assertEqual(runtimes["vm_storage"]["write"], {
-            "workload_uid": uid(10), "runtime_uid": uid(101), "execution_id": uid(103),
-            "claim": "disk-vm", "target": "tenant-disk",
-        })
-        self.assertEqual(runtimes["container_storage"]["read"], {
-            "workload_uid": uid(20), "runtime_uid": uid(204),
-            "execution_id": "containerd://" + sha256(b"tenant_container read"), "claim": "disk-app", "target": "/data",
-        })
+    def test_signed_native_replay_requires_workload_and_storage_together(self):
+        self.assertIsNone(self.replay())
+        del self.storage.leaves["vm_storage"]
+        with self.assertRaisesRegex(ValueError, "core tenant_workloads checks"):
+            self.replay()
 
     def test_rejects_unsigned_altered_and_untrusted_summaries(self):
         with self.assertRaisesRegex(ValueError, "expected one detached GPG signature"):
@@ -198,7 +206,7 @@ class TenantWorkloadReplayTest(unittest.TestCase):
             self.replay()
 
     def test_rejects_signed_legacy_evidence(self):
-        self.leaves["tenant_vm"]["observed"]["schema"] = "bedrock-core-tenant-runtime/v1"
+        self.leaves["tenant_vm"]["observed"]["schema"] = "bedrock-core-tenant-runtime/v2"
         with self.assertRaisesRegex(ValueError, "differs from the approved guest or namespace"):
             self.replay()
 
@@ -224,3 +232,31 @@ class TenantWorkloadReplayTest(unittest.TestCase):
                 obj[path[-1]] = invalid
                 with self.assertRaisesRegex(ValueError, reason):
                     self.replay()
+
+    def test_rejects_resigned_storage_results_outside_the_exact_probe(self):
+        original = deepcopy(self.storage.leaves)
+        for field, value in (("finished_ns", 221), ("challenge", "f" * 32),
+                             ("kind", "write_fsync_readback"), ("fsync_exit", 0)):
+            with self.subTest(field=field):
+                self.storage.leaves = deepcopy(original)
+                operation = self.storage.leaves["container_storage"]["observed"]["read"]["operation"]
+                operation[field] = value
+                self.leaves["tenant_container"]["observed"]["read"]["storage_operation_sha256"] = (
+                    storage_operation_digest(operation)
+                )
+                # All workload IDs and the readback are genuine to the fixture; both leaves are signed.
+                with self.assertRaisesRegex(ValueError, "container_storage read command does not match the authorized"):
+                    self.replay()
+
+    def test_rejects_wrong_command_commitment_and_failed_fsync(self):
+        write = self.leaves["tenant_vm"]["observed"]["write"]
+        correct_digest = write["storage_operation_sha256"]
+        write["storage_operation_sha256"] = "c" * 64
+        with self.assertRaisesRegex(ValueError, "vm_storage write command digest differs"):
+            self.replay()
+        write["storage_operation_sha256"] = correct_digest
+        operation = self.storage.leaves["vm_storage"]["observed"]["write"]["operation"]
+        operation["fsync_exit"] = 1
+        write["storage_operation_sha256"] = storage_operation_digest(operation)
+        with self.assertRaisesRegex(ValueError, "vm_storage write command does not match the authorized"):
+            self.replay()

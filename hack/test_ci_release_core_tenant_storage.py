@@ -1,7 +1,7 @@
 import unittest
 from copy import deepcopy
 
-from release_core_tenant_storage import replay_tenant_storage
+from release_core_tenant_storage import _replay_tenant_storage, storage_operation_digest
 from test_ci_release_core_evidence import encoded
 from test_ci_smoke_receipt import fixture, sha256
 
@@ -10,12 +10,13 @@ def uid(number):
     return f"12345678-9abc-4def-8123-{number:012x}"
 
 
-class TenantStorageReplayTest(unittest.TestCase):
-    def setUp(self):
+class StorageFixture:
+    def prepare_storage(self):
         self.binding = fixture()["binding"]
         self.nonce = "1234567890abcdef" * 2
         self.identity = {"nonce": self.nonce, "binding_sha256": sha256(encoded(self.binding))}
         self.runtimes = {}
+        self.probes = {}
         self.leaves = {}
         self.pvc_uids = {}
         self.payload_sha256 = {}
@@ -67,10 +68,9 @@ class TenantStorageReplayTest(unittest.TestCase):
                 "volumeAttributes": attributes,
             },
         }
-        schema = "bedrock-core-tenant-storage/v2"
+        schema = "bedrock-core-tenant-storage/v3"
         sample = {
-            "pvc": pvc, "pv": pv, "exitCode": 0,
-            "stdout": payload,
+            "pvc": pvc, "pv": pv, "operation": {"exitCode": 0, "stdout": payload},
             "storageClass": {
                 "name": name, "uid": uid(offset + 8), "deletionTimestamp": None,
                 "provisioner": driver, "parameters": parameters,
@@ -85,37 +85,48 @@ class TenantStorageReplayTest(unittest.TestCase):
             "observed": {"schema": schema, "write": {**deepcopy(sample), "runtime": deepcopy(write)},
                          "read": {**deepcopy(sample), "runtime": deepcopy(read)}},
         }
+        self.probes[check] = {}
+        for phase in ("write", "read"):
+            self.attach_probe(check, phase, self.runtimes[check][phase], pod_uid=uid(offset), task_id="fixture-task",
+                              started_ns=1, finished_ns=2, challenge="a" * 32)
+
+    def attach_probe(self, check, phase, runtime, *, pod_uid, task_id, started_ns, finished_ns, challenge):
+        sample = self.leaves[check]["observed"][phase]
+        sample["runtime"] = deepcopy(runtime)
+        bracket = {"pod_uid": pod_uid, "task_id": task_id, "started_ns": started_ns, "finished_ns": finished_ns,
+                   "challenge": challenge}
+        kind, sync_exit = ("write_fsync_readback", 0) if phase == "write" else ("read_only", None)
+        operation = {**sample["operation"], **bracket, "kind": kind, "fsync_exit": sync_exit}
+        sample["operation"] = operation
+        digest = storage_operation_digest(operation)
+        self.probes[check][phase] = {**bracket, "runtime": runtime, "operation_sha256": digest}
+        return digest
 
     def records(self):
         return {key: encoded(leaf) for key, leaf in self.leaves.items()}
+
+
+class TenantStorageReplayTest(StorageFixture, unittest.TestCase):
+    def setUp(self):
+        self.prepare_storage()
 
     def replay(self, *, records=None, summary_records=None, **options):
         if records is None:
             records = self.records()
         committed = records if summary_records is None else summary_records
-        checks = {name: sha256(name.encode()) for name in ("release_identity", "tenant_vm", "tenant_container")}
-        checks.update({check: sha256(raw) for check, raw in committed.items()})
-        summary = encoded({**self.identity, "stage": "tenant_workloads", "result": "pass", "checks": checks})
         args = {
-            "expected_binding": self.binding, "expected_nonce": self.nonce, "expected_summary_sha256": sha256(summary),
-            "namespace": "acme-web", "ceph_uid": uid(1), "ceph_fsid": uid(2), "runtimes": self.runtimes,
+            "identity": self.identity, "digests": {check: sha256(raw) for check, raw in committed.items()},
+            "namespace": "acme-web", "ceph_uid": uid(1), "ceph_fsid": uid(2), "probes": self.probes,
             "pvc_uids": self.pvc_uids, "payload_sha256": self.payload_sha256,
         }
         args.update(options)
-        replay_tenant_storage(summary, records, **args)
+        _replay_tenant_storage(records, **args)
 
-    def test_requires_exact_stage_and_both_storage_leaves(self):
+    def test_rejects_storage_bytes_that_differ_from_signed_summary(self):
         self.replay()
-        with self.assertRaisesRegex(ValueError, "summary differs from the checked core index"):
-            self.replay(expected_summary_sha256="b" * 64)
-        with self.assertRaisesRegex(ValueError, "summary does not match the passing attempt"):
-            self.replay(expected_binding={**self.binding, "artifact_id": self.binding["artifact_id"] + 1})
         committed = self.records()
-        self.leaves["container_storage"]["observed"]["read"]["stdout"] = "wrong"
+        self.leaves["container_storage"]["observed"]["read"]["operation"]["stdout"] = "wrong"
         with self.assertRaisesRegex(ValueError, "bytes differ from the stage summary"):
-            self.replay(summary_records=committed)
-        del self.leaves["vm_storage"]
-        with self.assertRaisesRegex(ValueError, "tenant storage leaves"):
             self.replay(summary_records=committed)
 
     def test_rejects_rehashed_stale_attempt_and_wrong_runtime(self):
@@ -127,7 +138,7 @@ class TenantStorageReplayTest(unittest.TestCase):
         self.leaves["vm_storage"]["observed"]["read"]["runtime"]["target"] = "root"
         with self.assertRaisesRegex(ValueError, "pinned runtime and volume target"):
             self.replay()
-        self.runtimes["vm_storage"]["read"] = self.runtimes["vm_storage"]["write"]
+        self.probes["vm_storage"]["read"]["runtime"] = self.probes["vm_storage"]["write"]["runtime"]
         with self.assertRaisesRegex(ValueError, "requires the same workload in a new runtime"):
             self.replay()
 
@@ -143,9 +154,9 @@ class TenantStorageReplayTest(unittest.TestCase):
             (read["storageClass"], "uid", uid(99), "did not recover the original volume"),
             (read["cephCluster"], "fsid", uid(99), "pinned Ceph CSI backing"),
             (read["cephCluster"], "health", "HEALTH_WARN", "pinned Ceph CSI backing"),
-            (read, "stdout", "a" * 64 + "\n", "protected random payload"),
-            (read, "exitCode", False, "protected random payload"),
-            (read, "exitCode", 1, "protected random payload"),
+            (read["operation"], "stdout", "a" * 64 + "\n", "protected random payload"),
+            (read["operation"], "exitCode", False, "protected random payload"),
+            (read["operation"], "exitCode", 1, "protected random payload"),
         )
         for obj, field, invalid, error in cases:
             with self.subTest(field=field, value=invalid):
@@ -166,7 +177,7 @@ class TenantStorageReplayTest(unittest.TestCase):
             self.replay()
         self.leaves["vm_storage"]["observed"] = original
         for phase in ("write", "read"):
-            original[phase]["stdout"] = self.identity["binding_sha256"] + "\n"
+            original[phase]["operation"]["stdout"] = self.identity["binding_sha256"] + "\n"
         with self.assertRaisesRegex(ValueError, "protected random payload"):
             self.replay()
         original["schema"] = "bedrock-core-tenant-storage/v1"
@@ -178,7 +189,7 @@ class TenantStorageReplayTest(unittest.TestCase):
         for raw, error in (
             (original["vm_storage"].replace(b'{"binding_sha256"', b'{"nonce":"duplicate","binding_sha256"', 1),
              "duplicate JSON field"),
-            (original["vm_storage"] + b" " * 4096, "JSON size out of range"),
+            (original["vm_storage"] + b" " * (16 * 1024), "JSON size out of range"),
         ):
             with self.subTest(error=error):
                 with self.assertRaisesRegex(ValueError, error):
