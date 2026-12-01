@@ -3,11 +3,13 @@
 import json
 import subprocess
 import sys
+import tempfile
 import time
 from urllib.parse import urlencode
 
 API_VERSION = "bedrock.cloudyfolks.io/v1alpha1"
 WATCH_PATH = f"/apis/{API_VERSION}/clusters"
+SELECT_CLUSTER = {"fieldSelector": "metadata.name=cluster"}
 PHASES = ("Preflight", "Backup", "Preload", "ControlPlane", "Components", "Workers", "Verify")
 
 
@@ -50,10 +52,21 @@ def check_complete(cluster, target, generation):
             "Cluster does not record a successful upgrade for the current generation")
 
 
+def current_cluster():
+    # A consistent LIST supplies a fresh cursor even when the Cluster itself has not changed.
+    url = f"{WATCH_PATH}?{urlencode(SELECT_CLUSTER)}"
+    snapshot = json.loads(subprocess.check_output(
+        ["kubectl", "--request-timeout=10s", "get", "--raw", url], timeout=12))
+    require(snapshot["apiVersion"] == API_VERSION and snapshot["kind"] == "ClusterList"
+            and len(snapshot["items"]) == 1, "expired watch did not find exactly one Cluster")
+    return snapshot["items"][0], revision(snapshot["metadata"])
+
+
 def watch(before, source, target):
     metadata = cluster_metadata(before)
     uid, generation = metadata["uid"], metadata["generation"] + 1
     cursor = revision(metadata)
+    last_cluster_revision = cursor
     spec = before["spec"]
     status = before["status"]
     require(source != target and spec["desiredVersion"] == status["version"] == source
@@ -63,19 +76,66 @@ def watch(before, source, target):
     started_at = None
     seen = []
     requested = False
+
+    def observe(cluster, list_cursor=None):
+        nonlocal cursor, last_cluster_revision, requested, started_at
+        metadata = cluster_metadata(cluster)
+        cluster_revision = revision(metadata)
+        status = cluster["status"]
+        phase = status["phase"]
+        upgrade = status.get("upgrade")
+        if list_cursor is not None:
+            require(seen and phase != "Idle", "expired watch cannot recover without the same active upgrade")
+            require(last_cluster_revision <= cluster_revision <= list_cursor
+                    and (cluster_revision > cursor or phase == seen[-1]), "expired watch returned a stale Cluster")
+        next_cursor = cluster_revision if list_cursor is None else list_cursor
+        require(metadata["uid"] == uid and next_cursor > cursor, "Cluster watch lost identity or order")
+        if not requested and metadata["generation"] == generation - 1:
+            require(cluster["spec"] == spec and status["version"] == source
+                    and phase == "Idle" and not upgrade, "source changed before the upgrade request")
+        else:
+            require(metadata["generation"] == generation and cluster["spec"] == expected_spec,
+                    "Cluster watch saw a different upgrade request")
+            requested = True
+            if phase == "Idle" and (started_at or status["version"] != source or upgrade):
+                require(tuple(seen) == PHASES, f"upgrade phase evidence incomplete: {', '.join(seen)}")
+                check_complete(cluster, target, generation)
+                print("Cluster watch: Idle/Upgraded (UpgradeComplete)", file=sys.stderr)
+                return cluster
+            if phase != "Idle":
+                require(upgrade and upgrade["from"] == source and upgrade["to"] == target
+                        and upgrade["attempt"] == 1 and upgrade["startedAt"]
+                        and (started_at is None or upgrade["startedAt"] == started_at)
+                        and status["version"] == source and status["observedGeneration"] == generation
+                        and condition(status, "Progressing", "True", "Upgrading", generation),
+                        "Cluster watch saw a different or failed upgrade attempt")
+                started_at = upgrade["startedAt"]
+                if not seen or phase != seen[-1]:
+                    expected_phase = PHASES[len(seen)] if len(seen) < len(PHASES) else "Idle"
+                    require(phase == expected_phase, f"Cluster watch expected {expected_phase}, saw {phase}")
+                    seen.append(phase)
+                    print(f"Cluster watch: {phase}" + (" (HealthCheck)" if phase == "Verify" else ""),
+                          file=sys.stderr)
+        cursor, last_cluster_revision = next_cursor, cluster_revision
+
     while True:
-        query = urlencode({"fieldSelector": "metadata.name=cluster", "watch": "true",
-                           "resourceVersion": cursor, "timeoutSeconds": 30, "allowWatchBookmarks": "true"})
-        # Reconnect after the k0s restart from the last event, never from a fresh GET.
-        with subprocess.Popen(["kubectl", "--request-timeout=40s", "get", "--raw",
-                               f"{WATCH_PATH}?{query}"], stdout=subprocess.PIPE) as stream:
+        query = urlencode(dict(SELECT_CLUSTER, watch="true", resourceVersion=cursor,
+                               timeoutSeconds=30, allowWatchBookmarks="true"))
+        expired = False
+        with tempfile.TemporaryFile() as diagnostics, subprocess.Popen(
+            ["kubectl", "--request-timeout=40s", "get", "--raw", f"{WATCH_PATH}?{query}"],
+            stdout=subprocess.PIPE, stderr=diagnostics,
+        ) as stream:
             try:
                 for line in stream.stdout:
                     if not line.endswith(b"\n"):
-                        break  # Transport closed mid-event; replay from the last complete event.
+                        continue  # Transport closed mid-event; replay from the last complete event.
                     event = json.loads(line)
                     kind, cluster = event["type"], event["object"]
                     if kind == "ERROR":
+                        if cluster.get("code") == 410:
+                            expired = True
+                            break
                         raise ValueError(f"Cluster watch error: {cluster.get('reason')}: {cluster.get('message')}")
                     if kind == "BOOKMARK":
                         next_cursor = revision(cluster["metadata"])
@@ -83,44 +143,26 @@ def watch(before, source, target):
                         cursor = next_cursor
                         continue
                     require(kind == "MODIFIED", f"unexpected Cluster watch event: {kind}")
-                    metadata = cluster_metadata(cluster)
-                    next_cursor = revision(metadata)
-                    require(metadata["uid"] == uid and next_cursor > cursor, "Cluster watch lost identity or order")
-                    cursor = next_cursor
-                    status = cluster["status"]
-                    phase = status["phase"]
-                    upgrade = status.get("upgrade")
-                    if not requested and metadata["generation"] == generation - 1:
-                        require(cluster["spec"] == spec and status["version"] == source
-                                and phase == "Idle" and not upgrade, "source changed before the upgrade request")
-                        continue
-                    require(metadata["generation"] == generation and cluster["spec"] == expected_spec,
-                            "Cluster watch saw a different upgrade request")
-                    requested = True
-                    if phase == "Idle" and not started_at and status["version"] == source and not upgrade:
-                        continue  # Spec changed; the operator has not started the request.
-                    if phase == "Idle":
-                        require(tuple(seen) == PHASES, f"upgrade phase evidence incomplete: {', '.join(seen)}")
-                        check_complete(cluster, target, generation)
-                        print("Cluster watch: Idle/Upgraded (UpgradeComplete)", file=sys.stderr)
-                        return cluster
-                    require(upgrade and upgrade["from"] == source and upgrade["to"] == target
-                            and upgrade["attempt"] == 1 and upgrade["startedAt"]
-                            and (started_at is None or upgrade["startedAt"] == started_at)
-                            and status["version"] == source and status["observedGeneration"] == generation
-                            and condition(status, "Progressing", "True", "Upgrading", generation),
-                            "Cluster watch saw a different or failed upgrade attempt")
-                    started_at = upgrade["startedAt"]
-                    if seen and phase == seen[-1]:
-                        continue
-                    expected_phase = PHASES[len(seen)] if len(seen) < len(PHASES) else "Idle"
-                    require(phase == expected_phase, f"Cluster watch expected {expected_phase}, saw {phase}")
-                    seen.append(phase)
-                    print(f"Cluster watch: {phase}" + (" (HealthCheck)" if phase == "Verify" else ""),
-                          file=sys.stderr)
+                    complete = observe(cluster)
+                    if complete is not None:
+                        return complete
+                else:
+                    stream.wait()
             finally:
                 if stream.poll() is None:
                     stream.kill()
+            diagnostics.seek(0)
+            errors = diagnostics.read()
+            if errors:
+                print(errors.decode(errors="replace"), end="", file=sys.stderr)
+            # kubectl prints HTTP 410 Status reasons to stderr when the watch never opened.
+            if stream.returncode and any(line.startswith((b"Error from server (Expired):", b"Error from server (Gone):"))
+                                         for line in errors.splitlines()):
+                expired = True
+        if expired:
+            observe(*current_cluster())
+            print(f"Cluster watch: resumed after 410 at {seen[-1]}", file=sys.stderr)
+            continue
         time.sleep(1)
 
 
@@ -145,5 +187,5 @@ if __name__ == "__main__":
             check_final(observed, json.load(sys.stdin), *versions)
         else:
             raise ValueError(f"unknown evidence mode: {mode}")
-    except (ValueError, KeyError, TypeError, OSError) as exc:
+    except (ValueError, KeyError, TypeError, OSError, subprocess.SubprocessError) as exc:
         sys.exit(f"Forward upgrade evidence: {exc}")
