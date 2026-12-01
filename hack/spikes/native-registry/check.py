@@ -130,9 +130,14 @@ def check_storage(registry, endpoint, s3):
 
 
 def main():
+    if not __debug__:
+        sys.exit("Run this check without -O or PYTHONOPTIMIZE; it requires assertions.")
     if len(sys.argv) != 2:
         sys.exit(f"Usage: {sys.argv[0]} /path/to/distribution-registry")
     registry = Path(sys.argv[1]).resolve(strict=True)
+    with registry.open("rb") as executable:
+        executable_sha256 = hashlib.file_digest(executable, "sha256").hexdigest()
+    version = subprocess.check_output([registry, "--version"], text=True, timeout=5).strip()
     server = ThreadedMotoServer(ip_address="127.0.0.1", port=0, verbose=False)
     server.start()
     try:
@@ -144,6 +149,8 @@ def main():
         check_storage(registry, endpoint, s3)
     finally:
         server.stop()
+    print(f"Registry executable SHA-256: {executable_sha256}")
+    print(f"Registry version: {version}")
     print("Distribution OCI push/pull, anonymous denial, and S3 object check passed")
 
 
