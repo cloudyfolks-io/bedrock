@@ -10,6 +10,8 @@ import unittest
 
 HELPER = Path(__file__).resolve().parent / "e2e/upgrade-evidence.py"
 SOURCE, TARGET = "v0.0.0-e2e.1", "v0.0.0-e2e.2"
+EXPIRED = {"kind": "Status", "apiVersion": "v1", "status": "Failure", "reason": "Expired",
+           "code": 410, "message": "too old resource version: 15 (22)"}
 
 
 def condition(kind, status, reason, generation=2):
@@ -61,15 +63,26 @@ class UpgradeEvidenceTest(unittest.TestCase):
             "import sys\n"
             "url = urlsplit(sys.argv[4])\n"
             "query = parse_qs(url.query)\n"
-            "assert sys.argv[1:4] == ['--request-timeout=40s', 'get', '--raw']\n"
             "assert url.path == '/apis/bedrock.cloudyfolks.io/v1alpha1/clusters'\n"
-            "assert query['fieldSelector'] == ['metadata.name=cluster'] and query['watch'] == ['true']\n"
+            "assert query['fieldSelector'] == ['metadata.name=cluster']\n"
+            "if 'watch' not in query:\n"
+            "    assert sys.argv[1:4] == ['--request-timeout=10s', 'get', '--raw']\n"
+            "    assert 'resourceVersion' not in query\n"
+            "    with open('cursors', 'a') as log:\n"
+            "        print('consistent LIST', file=log)\n"
+            "    sys.stdout.buffer.write(Path('current').read_bytes())\n"
+            "    sys.exit(0)\n"
+            "assert sys.argv[1:4] == ['--request-timeout=40s', 'get', '--raw']\n"
+            "assert query['watch'] == ['true']\n"
             "cursor, = query['resourceVersion']\n"
             "with open('cursors', 'a') as log:\n"
             "    print(cursor, file=log)\n"
             "path = Path('watch-' + cursor)\n"
             "if path.exists():\n"
             "    sys.stdout.buffer.write(path.read_bytes())\n"
+            "error = path.with_suffix('.err')\n"
+            "if error.exists():\n"
+            "    sys.exit(error.read_text())\n"
         )
         kubectl.chmod(0o755)
         self.env = dict(os.environ, PATH=f"{self.root}:{os.environ['PATH']}")
@@ -77,6 +90,11 @@ class UpgradeEvidenceTest(unittest.TestCase):
     def window(self, cursor, events, trailing=""):
         data = "".join(json.dumps({"type": "MODIFIED", "object": obj}) + "\n" for obj in events)
         (self.root / f"watch-{cursor}").write_text(data + trailing)
+
+    def snapshot(self, item, cursor=24):
+        data = {"apiVersion": "bedrock.cloudyfolks.io/v1alpha1", "kind": "ClusterList",
+                "metadata": {"resourceVersion": str(cursor)}, "items": [item]}
+        (self.root / "current").write_text(json.dumps(data))
 
     def watch(self, bound="5s"):
         return subprocess.run(
@@ -94,6 +112,48 @@ class UpgradeEvidenceTest(unittest.TestCase):
         self.assertIn("Cluster watch: Workers\n", result.stderr)
         self.assertIn("Cluster watch: Verify (HealthCheck)\n", result.stderr)
         self.assertIn("Cluster watch: Idle/Upgraded (UpgradeComplete)\n", result.stderr)
+
+    def test_in_stream_410_resumes_at_the_next_phase(self):
+        error = json.dumps({"type": "ERROR", "object": EXPIRED}) + "\n"
+        self.window(10, self.events[:5], error)
+        self.snapshot(cluster(22, "Components"))
+        self.window(24, [cluster(25, "Workers"), cluster(26, "Verify"), cluster(27)])
+        result = self.watch()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout), cluster(27))
+        self.assertEqual((self.root / "cursors").read_text().splitlines(), ["10", "consistent LIST", "24"])
+        self.assertIn("resumed after 410 at Components", result.stderr)
+
+    def test_http_410_resumes_at_the_list_revision_with_an_unchanged_cluster(self):
+        bookmark = json.dumps({"type": "BOOKMARK", "object": {"metadata": {"resourceVersion": "21"}}}) + "\n"
+        self.window(10, self.events[:5], bookmark)
+        (self.root / "watch-21.err").write_text("Error from server (Expired): too old resource version: 21 (22)\n")
+        self.snapshot(cluster(15, "ControlPlane"))
+        self.window(24, [cluster(25, "Components"), cluster(26, "Workers"), cluster(27, "Verify"), cluster(28)])
+        result = self.watch()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((self.root / "cursors").read_text().splitlines(), ["10", "21", "consistent LIST", "24"])
+        self.assertIn("resumed after 410 at ControlPlane", result.stderr)
+
+    def test_410_rejects_skipped_phases_and_a_different_attempt(self):
+        error = json.dumps({"type": "ERROR", "object": EXPIRED}) + "\n"
+        self.window(10, self.events[:5], error)
+        same_target_new_attempt = cluster(22, "Components")
+        same_target_new_attempt["status"]["upgrade"]["startedAt"] = "2026-12-01T20:51:55Z"
+        self.window(24, [cluster(25, "Workers"), cluster(26, "Verify"), cluster(27)])
+        for item, diagnostic in (
+            (cluster(22, "Workers"), "expected Components, saw Workers"),
+            (cluster(22), "without the same active upgrade"),
+            (same_target_new_attempt, "different or failed upgrade attempt"),
+        ):
+            with self.subTest(diagnostic=diagnostic):
+                (self.root / "cursors").write_text("")
+                self.snapshot(item)
+                result = self.watch()
+                self.assertEqual(result.returncode, 1)
+                self.assertIn(diagnostic, result.stderr)
+                self.assertEqual(result.stdout, "")
+                self.assertEqual((self.root / "cursors").read_text().splitlines(), ["10", "consistent LIST"])
 
     def test_missing_phase_and_mixed_attempts_are_rejected(self):
         for missing in ("ControlPlane", "Components", "Workers", "Verify"):
