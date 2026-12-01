@@ -69,6 +69,14 @@ func TestCapture(t *testing.T) {
 		{name: "wrong clone owner", fault: "clone owner", wantErr: "source owner differs", clone: true},
 		{name: "missing PVC UID", fault: "UID", wantErr: "watch event lacks native identity"},
 		{name: "unrelated event limit", fault: "limit", wantErr: "watch exceeded event limit"},
+		{name: "creation alone", fault: "pending", wantErr: "watch interrupted before completion"},
+		{name: "failed population", fault: "failed", wantErr: "population failed"},
+		{name: "replaced DataVolume at completion", fault: "replaced DV", wantErr: "identity or source changed"},
+		{name: "unpinned source at completion", fault: "changed source", wantErr: "identity or source changed"},
+		{name: "DataVolume completed against another claim", fault: "other claim", wantErr: "does not identify the created PVC"},
+		{name: "same-name bound claim replacement", fault: "replaced PVC", wantErr: "not the original bound claim", clone: true},
+		{name: "PVC not bound", fault: "unbound", wantErr: "not the original bound claim"},
+		{name: "PVC bound without a volume name", fault: "no volume", wantErr: "not the original bound claim"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			claimNS, claimName := "bedrock-images", "smoke-import"
@@ -163,16 +171,41 @@ func TestCapture(t *testing.T) {
 			if tt.fault == "UID" {
 				pvc.SetUID("")
 			}
+			succeeded := dv.DeepCopy()
+			succeeded.SetResourceVersion("dv-succeeded")
+			succeeded.Object["status"] = map[string]any{"phase": "Succeeded", "claimName": claimName}
+			bound := pvc.DeepCopy()
+			bound.SetResourceVersion("claim-bound")
+			bound.Object["status"] = map[string]any{"phase": "Bound"}
+			bound.Object["spec"].(map[string]any)["volumeName"] = "bound-volume"
+			switch tt.fault {
+			case "failed":
+				succeeded.Object["status"] = map[string]any{"phase": "Failed", "claimName": claimName}
+			case "replaced DV":
+				succeeded.SetUID("replacement-dv-uid")
+			case "changed source":
+				succeeded.Object["spec"] = map[string]any{"source": map[string]any{"registry": map[string]any{"url": "docker://" + wrong}}}
+			case "other claim":
+				succeeded.Object["status"] = map[string]any{"phase": "Succeeded", "claimName": "other-claim"}
+			case "replaced PVC":
+				bound.SetUID("replacement-pvc-uid")
+			case "unbound":
+				bound.Object["status"] = map[string]any{"phase": "Pending"}
+			case "no volume":
+				delete(bound.Object["spec"].(map[string]any), "volumeName")
+			}
+			claimCollection := "/api/v1/namespaces/" + claimNS + "/persistentvolumeclaims"
 			streams := map[string]struct {
 				obj      *unstructured.Unstructured
 				selector string
 				cursor   string
 			}{
-				"/apis/" + cdi + "/namespaces/" + claimNS + "/datavolumes":  {dv, "metadata.name=" + claimName, "dv-baseline"},
-				"/api/v1/namespaces/" + claimNS + "/persistentvolumeclaims": {pvc, "metadata.name=" + claimName, "claim-baseline"},
+				"/apis/" + cdi + "/namespaces/" + claimNS + "/datavolumes": {dv, "metadata.name=" + claimName, "dv-baseline"},
+				claimCollection: {pvc, "metadata.name=" + claimName, "claim-baseline"},
 				"/apis/" + cdi + "/namespaces/" + srcNS + "/" + srcResource: {src, "", "source-baseline"},
 			}
-			var clusterReads, backingReads, watches, creates atomic.Int32
+			var clusterReads, backingReads, claimReads, watches, creates atomic.Int32
+			var completionSent atomic.Bool
 			fixtureCreated := make(chan struct{})
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				write := json.NewEncoder(w).Encode
@@ -194,7 +227,7 @@ func TestCapture(t *testing.T) {
 					}
 					reads := backingReads.Add(1)
 					if (reads == 1 && (watches.Load() != 0 || creates.Load() != 0)) ||
-						(reads == 2 && (watches.Load() != 3 || creates.Load() != 1)) || reads > 2 {
+						(reads == 2 && claimReads.Load() != 1) || reads > 2 {
 						t.Error("backing UID reads did not bracket capture")
 					}
 					uid := "backing-uid"
@@ -202,6 +235,14 @@ func TestCapture(t *testing.T) {
 						uid = "replacement-uid"
 					}
 					_ = write(object(backingAPI, expected.Clone.Kind, srcNS, expected.Clone.Name, uid, "backing-rv", nil))
+					return
+				case claimCollection + "/" + claimName:
+					if r.Method != http.MethodGet || r.URL.RawQuery != "" || !completionSent.Load() || claimReads.Add(1) != 1 {
+						t.Error("PVC read must follow the DataVolume completion event")
+						w.WriteHeader(http.StatusBadRequest)
+						return
+					}
+					_ = write(bound)
 					return
 				case fixturePath:
 					if r.Method != http.MethodPost || watches.Load() != 3 || creates.Add(1) != 1 {
@@ -271,6 +312,16 @@ func TestCapture(t *testing.T) {
 					}
 				}
 				event("ADDED", s.obj)
+				if s.obj == dv {
+					pending := dv.DeepCopy()
+					pending.SetResourceVersion("dv-pending")
+					pending.Object["status"] = map[string]any{"phase": "Pending"}
+					event("MODIFIED", pending)
+					if tt.fault != "pending" {
+						completionSent.Store(true)
+						event("MODIFIED", succeeded)
+					}
+				}
 				if s.obj == src {
 					gone := src.DeepCopy()
 					gone.SetResourceVersion("source-deleted")
@@ -297,7 +348,7 @@ func TestCapture(t *testing.T) {
 				}
 				return
 			}
-			if err != nil || got.GetUID() != "fixture-uid" || clusterReads.Load() != 2 {
+			if err != nil || got.GetUID() != "fixture-uid" || clusterReads.Load() != 2 || claimReads.Load() != 1 {
 				t.Fatalf("capture: %v, fixture: %v, cluster reads: %d", err, got, clusterReads.Load())
 			}
 			if (tt.clone && backingReads.Load() != 2) || (!tt.clone && backingReads.Load() != 0) {
@@ -307,18 +358,26 @@ func TestCapture(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			var decoded struct{ DataVolume, Claim, Source Record }
+			var decoded struct {
+				DataVolume, Claim, Source, DataVolumeSucceeded Record
+				BoundClaim                                     json.RawMessage
+			}
 			if err := json.Unmarshal(raw, &decoded); err != nil {
 				t.Fatal(err)
 			}
-			for i, record := range []Record{decoded.DataVolume, decoded.Claim, decoded.Source} {
-				want := []*unstructured.Unstructured{dv, pvc, src}[i]
-				cursor := []string{"dv-baseline", "claim-baseline", "source-baseline"}[i]
+			for i, record := range []Record{decoded.DataVolume, decoded.Claim, decoded.Source, decoded.DataVolumeSucceeded} {
+				want := []*unstructured.Unstructured{dv, pvc, src, succeeded}[i]
+				cursor := []string{"dv-baseline", "claim-baseline", "source-baseline", "dv-baseline"}[i]
+				event := []string{"ADDED", "ADDED", "ADDED", "MODIFIED"}[i]
 				wantJSON, err := json.Marshal(want)
 				if err != nil || string(record.Event.Object.Raw) != string(wantJSON) ||
-					record.Event.Type != "ADDED" || record.ListResourceVersion != cursor {
+					record.Event.Type != event || record.ListResourceVersion != cursor {
 					t.Fatalf("native %s event or list anchor was lost: %s", want.GetKind(), raw)
 				}
+			}
+			wantBound, err := json.Marshal(bound)
+			if err != nil || string(decoded.BoundClaim) != string(wantBound) {
+				t.Fatalf("native bound PVC was lost: %s", raw)
 			}
 		})
 	}

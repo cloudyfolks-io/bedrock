@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/google/go-containerregistry/pkg/name"
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/fields"
@@ -61,16 +62,18 @@ type Record struct {
 	Event               metav1.WatchEvent `json:"event"`
 }
 
-// Evidence ties creation-time claim and source records to the Bedrock fixture.
+// Evidence ties creation and population records to the Bedrock fixture.
 // Keep serialized evidence under private custody through external signing.
 // Native annotations can carry CDI clone tokens. Do not publish these records
 // or put them in logs.
 type Evidence struct {
-	ClusterUID types.UID                  `json:"clusterUID"`
-	Fixture    *unstructured.Unstructured `json:"fixture"`
-	DataVolume Record                     `json:"dataVolume"`
-	Claim      Record                     `json:"claim"`
-	Source     Record                     `json:"source"`
+	ClusterUID          types.UID                  `json:"clusterUID"`
+	Fixture             *unstructured.Unstructured `json:"fixture"`
+	DataVolume          Record                     `json:"dataVolume"`
+	Claim               Record                     `json:"claim"`
+	Source              Record                     `json:"source"`
+	DataVolumeSucceeded Record                     `json:"dataVolumeSucceeded"`
+	BoundClaim          *unstructured.Unstructured `json:"boundClaim"`
 }
 
 // ExpectedSource is trusted input independent of the manifest and watch records.
@@ -89,10 +92,10 @@ type CloneSource struct {
 }
 
 // Capture watches before creating one named registry-backed Bedrock Image,
-// ClusterImage or image-backed VM. It retains each watch through the matching
-// ADDED event. This proves source selection at creation, not completion.
-// For clones, two reads verify the backing UID before opening watches and
-// after observing the CDI source. They do not prove continuous availability.
+// ClusterImage or image-backed VM. It retains the matching ADDED events, the
+// original DataVolume's Succeeded event and a subsequent read of the original
+// bound PVC. For clones, it checks the backing UID before opening watches and
+// after population. These observations do not prove what the VM booted.
 // The caller supplies a client with fixed server and TLS settings, the expected
 // kube-system UID, a fresh manifest and a deadline (capped here at 10 minutes).
 // Run import and clone separately, once the imported image is ready for cloning.
@@ -206,13 +209,7 @@ func Capture(ctx context.Context, k dynamic.Interface, clusterUID types.UID, fix
 	if err != nil {
 		return created, nil, err
 	}
-	ref, _, _ := unstructured.NestedStringMap(claim.Object, "spec", "dataSourceRef")
-	sourceNS := claim.GetAnnotations()[cdiGroup+"/dataSourceNamespace"]
-	if sourceNS == "" {
-		sourceNS = ns
-	}
-	if !ownedBy(claim, dvObj) || sourceNS != source.namespace || ref["namespace"] != "" ||
-		ref["apiGroup"] != cdiGroup || ref["kind"] != source.gvk.Kind || ref["name"] != sourceName {
+	if !matchesClaim(claim, dvObj, source, sourceName) {
 		return created, nil, errors.New("created PVC does not reference the expected CDI source and DataVolume")
 	}
 	srcEvent, sourceObj, err := src.added(ctx, sourceName)
@@ -229,15 +226,21 @@ func Capture(ctx context.Context, k dynamic.Interface, clusterUID types.UID, fix
 		metav1.GetControllerOf(sourceObj) != nil {
 		return created, nil, errors.New("cross-namespace CDI source owner differs from DataVolume")
 	}
+	matchesDataVolumeSource := func(obj *unstructured.Unstructured) bool {
+		if importPin != "" {
+			return matchesRegistrySource(obj, importPin)
+		}
+		ref, _, err := unstructured.NestedStringMap(obj.Object, "spec", "sourceRef")
+		return err == nil && ref["kind"] == images.DataSourceGVK.Kind &&
+			ref["namespace"] == expected.Clone.Namespace && ref["name"] == cloneImage
+	}
 	if importPin != "" {
 		image, _, _ := unstructured.NestedString(created.Object, "spec", "source", "registry", "image")
-		if !matchesDigest(image, importPin) || !matchesRegistrySource(dvObj, importPin) || !matchesRegistrySource(sourceObj, importPin) {
+		if !matchesDigest(image, importPin) || !matchesDataVolumeSource(dvObj) || !matchesRegistrySource(sourceObj, importPin) {
 			return created, nil, errors.New("CDI import chain differs from the trusted registry digest")
 		}
 	} else {
-		dataSource, _, _ := unstructured.NestedStringMap(dvObj.Object, "spec", "sourceRef")
-		if dataSource["kind"] != images.DataSourceGVK.Kind || dataSource["namespace"] != expected.Clone.Namespace ||
-			dataSource["name"] != cloneImage {
+		if !matchesDataVolumeSource(dvObj) {
 			return created, nil, errors.New("CDI clone DataVolume does not reference the fixture image DataSource")
 		}
 		ref, _, _ := unstructured.NestedStringMap(sourceObj.Object, "spec", "source")
@@ -246,6 +249,42 @@ func Capture(ctx context.Context, k dynamic.Interface, clusterUID types.UID, fix
 			len(ref) > 3 || (len(ref) == 3 && !hasGroup) {
 			return created, nil, errors.New("CDI clone backing object differs from trusted source")
 		}
+	}
+
+	succeeded, _, err := dv.await(ctx, claimName, "completion", func(event watch.EventType, obj *unstructured.Unstructured) (bool, error) {
+		if event != watch.Modified || obj.GetUID() != dvObj.GetUID() || obj.GetDeletionTimestamp() != nil ||
+			obj.GetResourceVersion() == dvObj.GetResourceVersion() || !ownedBy(obj, created) || !matchesDataVolumeSource(obj) {
+			return false, errors.New("DataVolume identity or source changed before completion")
+		}
+		phase, _, _ := unstructured.NestedString(obj.Object, "status", "phase")
+		switch phase {
+		case "Failed":
+			return false, errors.New("DataVolume population failed")
+		case "Succeeded":
+			target, _, _ := unstructured.NestedString(obj.Object, "status", "claimName")
+			if target != claimName {
+				return false, errors.New("succeeded DataVolume does not identify the created PVC")
+			}
+			return true, nil
+		default:
+			return false, nil
+		}
+	})
+	if err != nil {
+		return created, nil, err
+	}
+	// Read after Succeeded so a prior Bound observation cannot hide claim replacement.
+	bound, err := pvc.spec.client(k).Get(ctx, claimName, metav1.GetOptions{})
+	if err != nil {
+		return created, nil, fmt.Errorf("read populated PVC: %w", err)
+	}
+	phase, _, _ := unstructured.NestedString(bound.Object, "status", "phase")
+	volumeName, _, _ := unstructured.NestedString(bound.Object, "spec", "volumeName")
+	if !pvc.spec.matches(bound) || bound.GetUID() != claim.GetUID() || bound.GetDeletionTimestamp() != nil ||
+		!matchesClaim(bound, dvObj, source, sourceName) || phase != string(corev1.ClaimBound) || volumeName == "" {
+		return created, nil, errors.New("populated PVC is not the original bound claim")
+	}
+	if expected.Clone.UID != "" {
 		if err := checkBacking(ctx, k, backing, expected.Clone.UID); err != nil {
 			return created, nil, err
 		}
@@ -255,6 +294,7 @@ func Capture(ctx context.Context, k dynamic.Interface, clusterUID types.UID, fix
 	}
 	return created, &Evidence{
 		ClusterUID: clusterUID, Fixture: created.DeepCopy(), DataVolume: dvEvent, Claim: pvcEvent, Source: srcEvent,
+		DataVolumeSucceeded: succeeded, BoundClaim: bound.DeepCopy(),
 	}, nil
 }
 
@@ -304,6 +344,16 @@ func ownedBy(obj, owner *unstructured.Unstructured) bool {
 		ref.Name == owner.GetName() && ref.UID == owner.GetUID()
 }
 
+func matchesClaim(claim, dv *unstructured.Unstructured, source streamSpec, sourceName string) bool {
+	ref, _, err := unstructured.NestedStringMap(claim.Object, "spec", "dataSourceRef")
+	sourceNS := claim.GetAnnotations()[cdiGroup+"/dataSourceNamespace"]
+	if sourceNS == "" {
+		sourceNS = claim.GetNamespace()
+	}
+	return err == nil && ownedBy(claim, dv) && sourceNS == source.namespace && ref["namespace"] == "" &&
+		ref["apiGroup"] == cdiGroup && ref["kind"] == source.gvk.Kind && ref["name"] == sourceName
+}
+
 type stream struct {
 	spec       streamSpec
 	rv         string
@@ -345,13 +395,22 @@ func (s *stream) added(ctx context.Context, name string) (Record, *unstructured.
 	if s.priorNames[name] {
 		return Record{}, nil, fmt.Errorf("%s existed in watch baseline", s.spec.gvk.Kind)
 	}
+	return s.await(ctx, name, "creation", func(event watch.EventType, obj *unstructured.Unstructured) (bool, error) {
+		if event != watch.Added || obj.GetDeletionTimestamp() != nil {
+			return false, fmt.Errorf("missing initial ADDED event for %s", s.spec.gvk.Kind)
+		}
+		return true, nil
+	})
+}
+
+func (s *stream) await(ctx context.Context, name, stage string, accept func(watch.EventType, *unstructured.Unstructured) (bool, error)) (Record, *unstructured.Unstructured, error) {
 	for range maxRecords {
 		select {
 		case <-ctx.Done():
-			return Record{}, nil, fmt.Errorf("await %s creation: %w", s.spec.gvk.Kind, ctx.Err())
+			return Record{}, nil, fmt.Errorf("await %s %s: %w", s.spec.gvk.Kind, stage, ctx.Err())
 		case event, open := <-s.watch.ResultChan():
 			if !open || event.Type == watch.Error {
-				return Record{}, nil, fmt.Errorf("%s watch interrupted before fixture creation was observed", s.spec.gvk.Kind)
+				return Record{}, nil, fmt.Errorf("%s watch interrupted before %s was observed", s.spec.gvk.Kind, stage)
 			}
 			obj, ok := event.Object.(*unstructured.Unstructured)
 			if !ok || !s.spec.matches(obj) || obj.GetResourceVersion() == s.rv {
@@ -365,8 +424,12 @@ func (s *stream) added(ctx context.Context, name string) (Record, *unstructured.
 			if obj.GetName() != name {
 				continue
 			}
-			if event.Type != watch.Added || obj.GetDeletionTimestamp() != nil {
-				return Record{}, nil, fmt.Errorf("missing initial ADDED event for %s", s.spec.gvk.Kind)
+			matched, err := accept(event.Type, obj)
+			if err != nil {
+				return Record{}, nil, err
+			}
+			if !matched {
+				continue
 			}
 			result := metav1.WatchEvent{Type: string(event.Type)}
 			result.Object.Object = obj.DeepCopy()
