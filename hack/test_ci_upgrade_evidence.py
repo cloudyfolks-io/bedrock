@@ -70,6 +70,10 @@ class UpgradeEvidenceTest(unittest.TestCase):
             "    assert 'resourceVersion' not in query\n"
             "    with open('cursors', 'a') as log:\n"
             "        print('consistent LIST', file=log)\n"
+            "    failures = Path('list-failures')\n"
+            "    if failures.exists() and (remaining := int(failures.read_text())):\n"
+            "        failures.write_text(str(remaining - 1))\n"
+            "        sys.exit('server not ready')\n"
             "    sys.stdout.buffer.write(Path('current').read_bytes())\n"
             "    sys.exit(0)\n"
             "assert sys.argv[1:4] == ['--request-timeout=40s', 'get', '--raw']\n"
@@ -113,37 +117,41 @@ class UpgradeEvidenceTest(unittest.TestCase):
         self.assertIn("Cluster watch: Verify (HealthCheck)\n", result.stderr)
         self.assertIn("Cluster watch: Idle/Upgraded (UpgradeComplete)\n", result.stderr)
 
-    def test_in_stream_410_resumes_at_the_next_phase(self):
+    def test_in_stream_410_resumes_without_inventing_a_transition(self):
         error = json.dumps({"type": "ERROR", "object": EXPIRED}) + "\n"
         self.window(10, self.events[:5], error)
-        self.snapshot(cluster(22, "Components"))
-        self.window(24, [cluster(25, "Workers"), cluster(26, "Verify"), cluster(27)])
+        self.snapshot(cluster(15, "ControlPlane"))
+        self.window(24, [cluster(25, "Components"), cluster(26, "Workers"), cluster(27, "Verify"), cluster(28)])
         result = self.watch()
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(json.loads(result.stdout), cluster(27))
+        self.assertEqual(json.loads(result.stdout), cluster(28))
         self.assertEqual((self.root / "cursors").read_text().splitlines(), ["10", "consistent LIST", "24"])
-        self.assertIn("resumed after 410 at Components", result.stderr)
+        self.assertIn("resumed after 410 with unchanged Cluster revision 15", result.stderr)
 
     def test_http_410_resumes_at_the_list_revision_with_an_unchanged_cluster(self):
         bookmark = json.dumps({"type": "BOOKMARK", "object": {"metadata": {"resourceVersion": "21"}}}) + "\n"
         self.window(10, self.events[:5], bookmark)
         (self.root / "watch-21.err").write_text("Error from server (Expired): too old resource version: 21 (22)\n")
+        (self.root / "list-failures").write_text("1")
         self.snapshot(cluster(15, "ControlPlane"))
         self.window(24, [cluster(25, "Components"), cluster(26, "Workers"), cluster(27, "Verify"), cluster(28)])
         result = self.watch()
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual((self.root / "cursors").read_text().splitlines(), ["10", "21", "consistent LIST", "24"])
-        self.assertIn("resumed after 410 at ControlPlane", result.stderr)
+        self.assertEqual((self.root / "cursors").read_text().splitlines(),
+                         ["10", "21", "consistent LIST", "consistent LIST", "24"])
+        self.assertIn("resumed after 410 with unchanged Cluster revision 15", result.stderr)
 
-    def test_410_rejects_skipped_phases_and_a_different_attempt(self):
+    def test_410_rejects_any_unseen_cluster_revision_and_a_different_attempt(self):
         error = json.dumps({"type": "ERROR", "object": EXPIRED}) + "\n"
         self.window(10, self.events[:5], error)
-        same_target_new_attempt = cluster(22, "Components")
+        same_target_new_attempt = cluster(15, "ControlPlane")
         same_target_new_attempt["status"]["upgrade"]["startedAt"] = "2026-12-01T20:51:55Z"
         self.window(24, [cluster(25, "Workers"), cluster(26, "Verify"), cluster(27)])
         for item, diagnostic in (
-            (cluster(22, "Workers"), "expected Components, saw Workers"),
-            (cluster(22), "without the same active upgrade"),
+            (cluster(22, "ControlPlane"), "missed Cluster history"),
+            (cluster(22, "Components"), "missed Cluster history"),
+            (cluster(22, "Workers"), "missed Cluster history"),
+            (cluster(22), "missed Cluster history"),
             (same_target_new_attempt, "different or failed upgrade attempt"),
         ):
             with self.subTest(diagnostic=diagnostic):
@@ -154,6 +162,15 @@ class UpgradeEvidenceTest(unittest.TestCase):
                 self.assertIn(diagnostic, result.stderr)
                 self.assertEqual(result.stdout, "")
                 self.assertEqual((self.root / "cursors").read_text().splitlines(), ["10", "consistent LIST"])
+
+    def test_410_lists_at_most_three_times(self):
+        error = json.dumps({"type": "ERROR", "object": EXPIRED}) + "\n"
+        self.window(10, self.events[:5], error)
+        (self.root / "list-failures").write_text("4")
+        result = self.watch()
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertEqual((self.root / "cursors").read_text().splitlines(), ["10"] + ["consistent LIST"] * 3)
+        self.assertEqual(result.stdout, "")
 
     def test_missing_phase_and_mixed_attempts_are_rejected(self):
         for missing in ("ControlPlane", "Components", "Workers", "Verify"):
@@ -208,6 +225,38 @@ class UpgradeEvidenceTest(unittest.TestCase):
         current = cluster(20)
         current["status"]["conditions"].append(condition("Available", "True", "Installed", 1))
         self.assertEqual(verify(current).returncode, 1)
+
+
+class UpgradeWatchConfigTest(unittest.TestCase):
+    def test_only_the_rendered_api_extra_args_can_be_edited(self):
+        config = """apiVersion: k0s.k0sproject.io/v1beta1
+kind: ClusterConfig
+spec:
+  api:
+    extraArgs:
+      audit-policy-file: /etc/bedrock/audit/policy.yaml
+    externalAddress: 10.1.1.1
+  controllerManager:
+    extraArgs:
+      node-monitor-period: 5s
+"""
+        lib = HELPER.with_name("lib.sh")
+        with tempfile.TemporaryDirectory() as workdir:
+            path = Path(workdir) / "k0s.yaml"
+
+            def render(text):
+                path.write_text(text)
+                return subprocess.run(
+                    ["bash", "-ec", 'source "$1"; render_upgrade_watch_config "$2"', "fixture", lib, path],
+                    capture_output=True, text=True, timeout=5,
+                )
+
+            result = render(config)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout, config.replace(
+                "      audit-policy-file:", '      watch-cache: "false"\n      audit-policy-file:', 1))
+            self.assertNotEqual(render(result.stdout).returncode, 0)
+            self.assertNotEqual(render(config.replace("  api:", "  other:")).returncode, 0)
 
 
 if __name__ == "__main__":

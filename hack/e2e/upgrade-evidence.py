@@ -55,8 +55,16 @@ def check_complete(cluster, target, generation):
 def current_cluster():
     # A consistent LIST supplies a fresh cursor even when the Cluster itself has not changed.
     url = f"{WATCH_PATH}?{urlencode(SELECT_CLUSTER)}"
-    snapshot = json.loads(subprocess.check_output(
-        ["kubectl", "--request-timeout=10s", "get", "--raw", url], timeout=12))
+    for attempt in range(3):
+        try:
+            response = subprocess.check_output(
+                ["kubectl", "--request-timeout=10s", "get", "--raw", url], timeout=12)
+            break
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+            if attempt == 2:
+                raise
+            time.sleep(1)
+    snapshot = json.loads(response)
     require(snapshot["apiVersion"] == API_VERSION and snapshot["kind"] == "ClusterList"
             and len(snapshot["items"]) == 1, "expired watch did not find exactly one Cluster")
     return snapshot["items"][0], revision(snapshot["metadata"])
@@ -85,9 +93,10 @@ def watch(before, source, target):
         phase = status["phase"]
         upgrade = status.get("upgrade")
         if list_cursor is not None:
-            require(seen and phase != "Idle", "expired watch cannot recover without the same active upgrade")
-            require(last_cluster_revision <= cluster_revision <= list_cursor
-                    and (cluster_revision > cursor or phase == seen[-1]), "expired watch returned a stale Cluster")
+            last_phase = seen[-1] if seen else "Idle"
+            require(cluster_revision == last_cluster_revision and phase == last_phase,
+                    f"expired watch missed Cluster history: last revision {last_cluster_revision} ({last_phase}), "
+                    f"current revision {cluster_revision} ({phase})")
         next_cursor = cluster_revision if list_cursor is None else list_cursor
         require(metadata["uid"] == uid and next_cursor > cursor, "Cluster watch lost identity or order")
         if not requested and metadata["generation"] == generation - 1:
@@ -161,7 +170,8 @@ def watch(before, source, target):
                 expired = True
         if expired:
             observe(*current_cluster())
-            print(f"Cluster watch: resumed after 410 at {seen[-1]}", file=sys.stderr)
+            print(f"Cluster watch: resumed after 410 with unchanged Cluster revision {last_cluster_revision}",
+                  file=sys.stderr)
             continue
         time.sleep(1)
 

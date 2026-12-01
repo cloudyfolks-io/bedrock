@@ -26,6 +26,17 @@ upgrade_timeout=2h
 forward_evidence=$(dirname "${BASH_SOURCE[0]}")/e2e/upgrade-evidence.py
 upgrade_watch=""
 
+apiserver_has_uncached_watch() {
+  local pid flags
+  pid=$(pgrep -o -x kube-apiserver) || return 1
+  flags=$(tr '\0' '\n' <"/proc/$pid/cmdline" | grep -E '^--watch-cache(=|$)') || return 1
+  [ "$flags" = '--watch-cache=false' ]
+}
+
+read_forward_cluster() {
+  kubectl --request-timeout=10s get cluster cluster -o json >"$1"
+}
+
 dump() {
   local status=$?
   if [ -n "$upgrade_watch" ]; then
@@ -353,7 +364,14 @@ fi
 
 kube_proxy_a=$(airgap_names "$VERSION_A" 2>/dev/null | grep '/kube-proxy:' || true)
 if [ -z "$abort_in" ]; then
-  kubectl --request-timeout=10s get cluster cluster -o json >"$workdir/upgrade-before.json"
+  if [ "${E2E_UPGRADE_ETCD_WATCH:-}" = 1 ]; then
+    render_upgrade_watch_config /etc/k0s/k0s.yaml >"$workdir/k0s-uncached.yaml"
+    install -m 0600 "$workdir/k0s-uncached.yaml" /etc/k0s/k0s.yaml
+    timeout --kill-after=5s 120s systemctl restart k0scontroller
+    retry_until 300 apiserver_has_uncached_watch
+    retry_until 300 kubectl --request-timeout=10s get --raw=/readyz
+  fi
+  retry_until 30 read_forward_cluster "$workdir/upgrade-before.json"
   timeout --kill-after=5s "$upgrade_timeout" python3 "$forward_evidence" watch \
     "$workdir/upgrade-before.json" "$VERSION_A" "$VERSION_B" \
     >"$workdir/upgrade-complete.json" 2>"$workdir/upgrade-watch.log" &
@@ -575,8 +593,11 @@ TOKEN
   esac
 fi
 retry_until 300 kubectl --request-timeout=10s get --raw=/readyz
-kubectl --request-timeout=10s get cluster cluster -o json |
-  python3 "$forward_evidence" final "$workdir/upgrade-complete.json" "$VERSION_B"
+if [ "${E2E_UPGRADE_ETCD_WATCH:-}" = 1 ]; then
+  apiserver_has_uncached_watch
+fi
+retry_until 30 read_forward_cluster "$workdir/upgrade-final.json"
+python3 "$forward_evidence" final "$workdir/upgrade-complete.json" "$VERSION_B" <"$workdir/upgrade-final.json"
 retry_until 300 assert_cluster_dns
 kubectl get cluster cluster -o jsonpath='{.status.backups[0].location}' | grep -q "^host:$node:/var/lib/bedrock/backups/bedrock-$VERSION_A-"
 retry_until 600 upgrade_archive_sealed
