@@ -42,6 +42,17 @@ func TestCapture(t *testing.T) {
 		{name: "fast cluster image import"},
 		{name: "default cross namespace clone", clone: true},
 		{name: "same namespace clone", clone: true, project: true},
+		{name: "PVC clone", fault: "PVC clone", clone: true},
+		{name: "unpinned import policy", fault: "unpinned", wantErr: "trusted digest-pinned", beforeCreate: true},
+		{name: "wrong manifest import", fault: "manifest", wantErr: "fixture must use the expected", beforeCreate: true},
+		{name: "wrong import source digest", fault: "digest", wantErr: "import chain differs"},
+		{name: "wrong import source repository", fault: "repository", wantErr: "import chain differs"},
+		{name: "wrong import DataVolume reference", fault: "DV digest", wantErr: "import chain differs"},
+		{name: "wrong clone policy namespace", fault: "pin namespace", wantErr: "trusted backing object", clone: true, beforeCreate: true},
+		{name: "wrong clone DataSource", fault: "DV clone", wantErr: "does not reference the fixture image DataSource", clone: true},
+		{name: "wrong clone snapshot name", fault: "snapshot name", wantErr: "clone backing object differs", clone: true},
+		{name: "wrong clone backing kind", fault: "clone kind", wantErr: "clone backing object differs", clone: true},
+		{name: "wrong clone API group", fault: "clone group", wantErr: "clone backing object differs", clone: true},
 		{name: "wrong cluster", fault: "cluster", wantErr: "namespace UID differs", beforeCreate: true},
 		{name: "cluster changed", fault: "cluster changed", wantErr: "namespace UID differs"},
 		{name: "paginated list", fault: "page", wantErr: "complete baseline", beforeCreate: true},
@@ -61,10 +72,18 @@ func TestCapture(t *testing.T) {
 			srcNS := "bedrock-images"
 			srcKind, srcResource, srcName := "VolumeImportSource", "volumeimportsources", "volume-import-source-dv-uid"
 			fixturePath := "/apis/" + bedrock + "/clusterimages"
+			pinned := "example.test/synthetic@sha256:" + strings.Repeat("a", 64)
+			wrong := "example.test/synthetic@sha256:" + strings.Repeat("b", 64)
+			expected := ExpectedSource{ImportReference: pinned}
+			manifestRef := "example.test/synthetic:v1@sha256:" + strings.Repeat("a", 64)
+			if tt.fault == "manifest" {
+				manifestRef = wrong
+			}
 			fixture := object(bedrock, "ClusterImage", "", "smoke", "", "", map[string]any{
-				"source": map[string]any{"registry": map[string]any{"image": "example.test/synthetic@sha256:abc"}},
+				"source": map[string]any{"registry": map[string]any{"image": manifestRef}},
 			})
-			sourceSpec := map[string]any{"registry": map[string]any{"url": "docker://example.test/synthetic@sha256:abc"}}
+			dvSpec := map[string]any{"source": map[string]any{"registry": map[string]any{"url": "docker://" + manifestRef}}}
+			sourceSpec := map[string]any{"registry": map[string]any{"url": "docker://" + pinned}}
 			if tt.clone {
 				claimNS, claimName = "project-a", "smoke-root"
 				srcKind, srcResource, srcName = "VolumeCloneSource", "volumeclonesources", "volume-clone-source-dv-uid"
@@ -78,11 +97,37 @@ func TestCapture(t *testing.T) {
 					"image": image,
 				})
 				sourceSpec = map[string]any{"apiGroup": "snapshot.storage.k8s.io", "kind": "VolumeSnapshot", "name": "smoke-snapshot"}
+				expected = ExpectedSource{Clone: CloneSource{Namespace: srcNS, Kind: "VolumeSnapshot", Name: "smoke-snapshot"}}
+				dvSpec = map[string]any{"sourceRef": map[string]any{"kind": "DataSource", "name": "smoke", "namespace": srcNS}}
+			}
+			switch tt.fault {
+			case "unpinned":
+				expected.ImportReference = "example.test/synthetic:v1"
+			case "digest":
+				sourceSpec["registry"] = map[string]any{"url": "docker://" + wrong}
+			case "repository":
+				sourceSpec["registry"] = map[string]any{"url": "docker://" + strings.Replace(pinned, "synthetic", "other", 1)}
+			case "DV digest":
+				dvSpec["source"] = map[string]any{"registry": map[string]any{"url": "docker://" + wrong}}
+			case "pin namespace":
+				expected.Clone.Namespace = "other-project"
+			case "DV clone":
+				dvSpec["sourceRef"].(map[string]any)["name"] = "other-image"
+			case "snapshot name":
+				sourceSpec["name"] = "other-snapshot"
+			case "clone kind", "PVC clone":
+				sourceSpec["kind"] = "PersistentVolumeClaim"
+				delete(sourceSpec, "apiGroup")
+				if tt.fault == "PVC clone" {
+					expected.Clone.Kind = "PersistentVolumeClaim"
+				}
+			case "clone group":
+				sourceSpec["apiGroup"] = "other.example.test"
 			}
 			created := fixture.DeepCopy()
 			created.SetUID("fixture-uid")
 			created.SetResourceVersion("fixture-created")
-			dv := object(cdi, "DataVolume", claimNS, claimName, "dv-uid", "dv-created", nil)
+			dv := object(cdi, "DataVolume", claimNS, claimName, "dv-uid", "dv-created", dvSpec)
 			pvc := object("v1", "PersistentVolumeClaim", claimNS, claimName, "pvc-uid", "claim-created", map[string]any{
 				"dataSourceRef": map[string]any{"apiGroup": cdiGroup, "kind": srcKind, "name": srcName},
 			})
@@ -209,7 +254,7 @@ func TestCapture(t *testing.T) {
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
-			got, proof, err := Capture(ctx, client, "cluster-uid", fixture)
+			got, proof, err := Capture(ctx, client, "cluster-uid", fixture, expected)
 			if tt.wantErr != "" {
 				if err == nil || !strings.Contains(err.Error(), tt.wantErr) || proof != nil {
 					t.Fatalf("got evidence %v and error %v, want only %q", proof, err, tt.wantErr)

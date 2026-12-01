@@ -5,14 +5,17 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
+	"github.com/google/go-containerregistry/pkg/name"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/fields"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/apimachinery/pkg/watch"
 	"k8s.io/client-go/dynamic"
 
@@ -59,8 +62,9 @@ type Record struct {
 }
 
 // Evidence ties creation-time claim and source records to the Bedrock fixture.
-// The caller can serialize this value for protected external signing. Native
-// objects can include credentials in their annotations.
+// Keep serialized evidence under private custody through external signing.
+// Native annotations can carry CDI clone tokens. Do not publish these records
+// or put them in logs.
 type Evidence struct {
 	ClusterUID types.UID                  `json:"clusterUID"`
 	Fixture    *unstructured.Unstructured `json:"fixture"`
@@ -69,40 +73,60 @@ type Evidence struct {
 	Source     Record                     `json:"source"`
 }
 
-// Capture watches before creating one named Bedrock Image, ClusterImage or
-// image-backed VM. It retains each watch through the matching ADDED event.
+// ExpectedSource is trusted input independent of the manifest and watch records.
+// Set ImportReference (registry/repository@digest, with an optional tag)
+// for a registry import, or set Clone for an image-backed VM.
+type ExpectedSource struct {
+	ImportReference string
+	Clone           CloneSource
+}
+
+// CloneSource identifies the backing PVC or VolumeSnapshot in the source
+// namespace. Name is the backing object's name, not the CDI DataSource name.
+type CloneSource struct {
+	Namespace, Kind, Name string
+}
+
+// Capture watches before creating one named registry-backed Bedrock Image,
+// ClusterImage or image-backed VM. It retains each watch through the matching
+// ADDED event. This proves source selection at creation, not completion.
 // The caller supplies a client with fixed server and TLS settings, the expected
 // kube-system UID, a fresh manifest and a deadline (capped here at 10 minutes).
 // Run import and clone separately, once the imported image is ready for cloning.
 // The caller owns cleanup. After a successful create, created is returned even
 // if observation fails; only a non-nil Evidence is eligible for signing.
-func Capture(ctx context.Context, k dynamic.Interface, clusterUID types.UID, fixture *unstructured.Unstructured) (created *unstructured.Unstructured, evidence *Evidence, err error) {
+func Capture(ctx context.Context, k dynamic.Interface, clusterUID types.UID, fixture *unstructured.Unstructured, expected ExpectedSource) (created *unstructured.Unstructured, evidence *Evidence, err error) {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 	defer cancel()
 	if fixture == nil || fixture.GetAPIVersion() != bedrock || fixture.GetName() == "" ||
 		fixture.GetGenerateName() != "" || fixture.GetUID() != "" || fixture.GetResourceVersion() != "" {
 		return nil, nil, errors.New("expected a fresh named Bedrock fixture")
 	}
-	name, ns := fixture.GetName(), fixture.GetNamespace()
+	fixtureName, ns := fixture.GetName(), fixture.GetNamespace()
 	var top, source streamSpec
-	var claimName, prefix string
+	var claimName, prefix, importPin, cloneGroup, cloneImage string
 	switch fixture.GetKind() {
 	case "Image", "ClusterImage":
 		imageSpec, _, _ := unstructured.NestedMap(fixture.Object, "spec")
 		var image v1alpha1.ImageSpec
+		pin, pinErr := name.NewDigest(expected.ImportReference, name.StrictValidation)
+		if pinErr != nil || expected.Clone != (CloneSource{}) {
+			return nil, nil, errors.New("expected a trusted digest-pinned registry reference")
+		}
+		importPin = pin.Name()
 		if err := runtime.DefaultUnstructuredConverter.FromUnstructured(imageSpec, &image); err != nil ||
-			(image.Source.Registry == nil && image.Source.HTTP == nil) || images.UsesCron(image) {
-			return nil, nil, errors.New("expected a one-time registry or HTTP image import")
+			image.Source.Registry == nil || images.UsesCron(image) || !matchesDigest(image.Source.Registry.Image, importPin) {
+			return nil, nil, errors.New("image fixture must use the expected one-time digest-pinned registry import")
 		}
 		if fixture.GetKind() == "ClusterImage" && ns == "" {
-			top = resource(bedrock, "ClusterImage", "clusterimages", "", name)
+			top = resource(bedrock, "ClusterImage", "clusterimages", "", fixtureName)
 			ns = images.CatalogNamespace
 		} else if fixture.GetKind() == "Image" && ns != "" {
-			top = resource(bedrock, "Image", "images", ns, name)
+			top = resource(bedrock, "Image", "images", ns, fixtureName)
 		} else {
 			return nil, nil, errors.New("invalid image fixture scope")
 		}
-		claimName, prefix = images.ImportName(name), "volume-import-source-"
+		claimName, prefix = images.ImportName(fixtureName), "volume-import-source-"
 		source = resource(cdi, "VolumeImportSource", "volumeimportsources", ns, "")
 	case "VirtualMachine":
 		image, _, _ := unstructured.NestedString(fixture.Object, "spec", "image", "name")
@@ -112,12 +136,24 @@ func Capture(ctx context.Context, k dynamic.Interface, clusterUID types.UID, fix
 			(scope != "" && scope != v1alpha1.ImageScopeProject && scope != v1alpha1.ImageScopeCluster) {
 			return nil, nil, errors.New("expected a VM fixture with a new image-backed root claim")
 		}
-		top = resource(bedrock, "VirtualMachine", "virtualmachines", ns, name)
+		cloneImage = image
+		top = resource(bedrock, "VirtualMachine", "virtualmachines", ns, fixtureName)
 		source = resource(cdi, "VolumeCloneSource", "volumeclonesources", ns, "")
 		if scope != v1alpha1.ImageScopeProject {
 			source.namespace = images.CatalogNamespace
 		}
-		claimName, prefix = compute.RootClaimName(name), "volume-clone-source-"
+		if expected.ImportReference != "" || expected.Clone.Namespace != source.namespace ||
+			len(validation.IsDNS1123Subdomain(expected.Clone.Name)) != 0 {
+			return nil, nil, errors.New("expected a trusted backing object in the VM image namespace")
+		}
+		switch expected.Clone.Kind {
+		case "VolumeSnapshot":
+			cloneGroup = "snapshot.storage.k8s.io"
+		case "PersistentVolumeClaim":
+		default:
+			return nil, nil, errors.New("expected backing kind VolumeSnapshot or PersistentVolumeClaim")
+		}
+		claimName, prefix = compute.RootClaimName(fixtureName), "volume-clone-source-"
 	default:
 		return nil, nil, errors.New("unsupported Bedrock fixture kind")
 	}
@@ -183,8 +219,23 @@ func Capture(ctx context.Context, k dynamic.Interface, clusterUID types.UID, fix
 		metav1.GetControllerOf(sourceObj) != nil {
 		return created, nil, errors.New("cross-namespace CDI source owner differs from DataVolume")
 	}
-	if spec, _, _ := unstructured.NestedMap(sourceObj.Object, "spec", "source"); len(spec) == 0 {
-		return created, nil, errors.New("CDI source record lacks spec.source")
+	if importPin != "" {
+		image, _, _ := unstructured.NestedString(created.Object, "spec", "source", "registry", "image")
+		if !matchesDigest(image, importPin) || !matchesRegistrySource(dvObj, importPin) || !matchesRegistrySource(sourceObj, importPin) {
+			return created, nil, errors.New("CDI import chain differs from the trusted registry digest")
+		}
+	} else {
+		dataSource, _, _ := unstructured.NestedStringMap(dvObj.Object, "spec", "sourceRef")
+		if dataSource["kind"] != images.DataSourceGVK.Kind || dataSource["namespace"] != expected.Clone.Namespace ||
+			dataSource["name"] != cloneImage {
+			return created, nil, errors.New("CDI clone DataVolume does not reference the fixture image DataSource")
+		}
+		ref, _, _ := unstructured.NestedStringMap(sourceObj.Object, "spec", "source")
+		group, hasGroup := ref["apiGroup"]
+		if ref["name"] != expected.Clone.Name || ref["kind"] != expected.Clone.Kind || group != cloneGroup ||
+			len(ref) > 3 || (len(ref) == 3 && !hasGroup) {
+			return created, nil, errors.New("CDI clone backing object differs from trusted source")
+		}
 	}
 	if err := checkCluster(ctx, k, clusterUID); err != nil {
 		return created, nil, err
@@ -192,6 +243,20 @@ func Capture(ctx context.Context, k dynamic.Interface, clusterUID types.UID, fix
 	return created, &Evidence{
 		ClusterUID: clusterUID, Fixture: created.DeepCopy(), DataVolume: dvEvent, Claim: pvcEvent, Source: srcEvent,
 	}, nil
+}
+
+func matchesDigest(ref, expected string) bool {
+	digest, err := name.NewDigest(ref, name.StrictValidation)
+	return err == nil && digest.Name() == expected
+}
+
+func matchesRegistrySource(obj *unstructured.Unstructured, expected string) bool {
+	source, _, _ := unstructured.NestedMap(obj.Object, "spec", "source")
+	registry, _, _ := unstructured.NestedMap(source, "registry")
+	url, _, _ := unstructured.NestedString(registry, "url")
+	_, imageStream := registry["imageStream"]
+	ref, docker := strings.CutPrefix(url, "docker://")
+	return len(source) == 1 && !imageStream && docker && matchesDigest(ref, expected)
 }
 
 func checkCluster(ctx context.Context, k dynamic.Interface, uid types.UID) error {
