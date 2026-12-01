@@ -22,7 +22,7 @@ from uuid import uuid4
 
 from release_bundle_contents import json_mapping
 from release_core_runtime import PHASES
-from release_grouped_smoke import STOP_SIGNALS, write_record
+from release_grouped_smoke import STOP_SIGNALS, write_record, write_record_at
 from release_smoke_forward import (
     FORWARD_NATIVE_TEARDOWN, MAX_ARCHIVE_SIZE, checked_file, native_teardown_proof,
     private_bytes, private_path,
@@ -48,6 +48,7 @@ FORWARD_SECONDS = 210 * 60
 CLEANUP_SECONDS = 90
 STOP_GRACE = 5
 REAP_SECONDS = 5
+CAPTURE_EOF_SECONDS = 1
 
 
 @dataclass(frozen=True)
@@ -100,9 +101,9 @@ def fixture_bytes(pin):
     return executable, record["image_format"]
 
 
-def absent(path):
+def absent(path, *, dir_fd=None):
     try:
-        path.lstat()
+        os.stat(path, dir_fd=dir_fd, follow_symlinks=False)
     except FileNotFoundError:
         return True
     return False
@@ -380,6 +381,7 @@ class GuestRunner:
         self.cleanup_attempted = False
         self.disk_cleanup_digests = None
         self.forward_digests = None
+        self._capture_attempts = set()
 
         # Verify the reviewed contract before creating private state or running any command.
         self.executable, self.image_format = fixture_bytes(fixture)
@@ -425,18 +427,24 @@ class GuestRunner:
                 if free < DISK_STOP_BYTES:
                     raise ValueError(f"OSD stage disk space fell below 25 GiB: {path}")
 
-    def save_command(self, label, output, process, completed, group_empty):
+    def save_command(self, label, output, process, completed, group_empty, *, capture_directory=None):
         self.check_evidence()
         for suffix, raw in output.streams.items():
-            fd = os.open(self.evidence / f"{label}{suffix}",
-                         os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+            name = f"{label}{suffix}"
+            path = self.evidence / name if capture_directory is None else name
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600,
+                         dir_fd=capture_directory)
             with os.fdopen(fd, "wb") as stream:
                 stream.write(raw)
         result = {"exit": process.returncode, "interrupted": not completed,
                   "process_group": process.pid, "group_empty": group_empty}
         if output.truncated:
             result["output_truncated"] = True
-        exit_digest = self.record(f"{label}-exit.json", result)
+        name = f"{label}-exit.json"
+        if capture_directory is None:
+            exit_digest = self.record(name, result)
+        else:
+            exit_digest = write_record_at(capture_directory, name, result)
         if label == "upgrade" and completed and group_empty and process.returncode == 0 and not output.truncated:
             self.forward_digests = (hashlib.sha256(output.streams[".log"]).hexdigest(), exit_digest)
         return exit_digest
@@ -445,19 +453,15 @@ class GuestRunner:
         status, stdout, _ = self._run_command(argv, seconds, label, cleanup_errors=cleanup_errors, collect=collect)
         return status, stdout
 
-    def _run_command(self, argv, seconds, label, *, cleanup_errors=None, collect=False, structured=False):
+    def _run_command(self, argv, seconds, label, *, cleanup_errors=None, collect=False, capture_directory=None):
         self.check_home()
         if self.home_info is None or self.program_info != _file_state(private_path(self.program)):
             raise ValueError("private fixture executable is missing or changed")
-        collect = collect or structured
+        collect = collect or capture_directory is not None
         deadline = time.monotonic() + seconds
         discard_excess = None
         if cleanup_errors is None:
             self.check_evidence()
-            if structured and any(
-                not absent(self.evidence / f"{label}{suffix}") for suffix in (".log", ".stderr", "-exit.json")
-            ):
-                raise ValueError("structured guest capture evidence already exists")
             self.check_stop_floor()
             expiry = (self.not_after - datetime.now(timezone.utc)).total_seconds()
             if expiry <= 0:
@@ -495,21 +499,27 @@ class GuestRunner:
                     self.check_stop_floor()
                     next_disk_check = now + DISK_POLL_SECONDS
                 output.drain(min(deadline - now, 0.05))
-            if structured:
-                # Require EOF before group cleanup can close a still-live writer's pipes.
-                output.drain_remaining()
+            if capture_directory is not None:
+                # SSH's proxy may still own stderr after the leader exits.
+                drain_deadline = min(deadline, time.monotonic() + CAPTURE_EOF_SECONDS)
+                while output.pending and (remaining := drain_deadline - time.monotonic()) > 0:
+                    output.drain(remaining)
             if time.monotonic() >= deadline:
                 raise subprocess.TimeoutExpired(argv, seconds)
+            if capture_directory is not None and output.pending:
+                raise ValueError("fixture left command output open")
             if cleanup_errors is None:
                 self.check_stop_floor()
             completed = True
         finally:
             if process is not None:
                 with defer_signals():
-                    exit_digest = self.finish_command(process, output, label, completed, cleanup_errors)
+                    exit_digest = self.finish_command(
+                        process, output, label, completed, cleanup_errors, capture_directory=capture_directory,
+                    )
         return process.returncode, output.streams[".log"], exit_digest
 
-    def finish_command(self, process, output, label, completed, cleanup_errors):
+    def finish_command(self, process, output, label, completed, cleanup_errors, *, capture_directory=None):
         group_empty = False
         exit_digest = None
         try:
@@ -527,7 +537,9 @@ class GuestRunner:
                 process.stderr.close()
             if output is not None:
                 try:
-                    exit_digest = self.save_command(label, output, process, completed, group_empty)
+                    exit_digest = self.save_command(
+                        label, output, process, completed, group_empty, capture_directory=capture_directory,
+                    )
                 except (OSError, ValueError) as error:
                     if cleanup_errors is None:
                         raise
@@ -624,25 +636,23 @@ class GuestRunner:
             raise ValueError("guest command process group cleanup is unconfirmed")
         return self._shell(script, args, seconds=seconds, label=f"work-release-identity-{phase}", structured=True)
 
-    def _shell(self, script, args, *, seconds, label, structured=False):
-        if not self.ready or self.cleanup_attempted:
-            raise ValueError("disposable guest is not ready")
-        script = Path(script)
-        if (script not in self.input_files or not isinstance(args, (list, tuple))
-                or not all(isinstance(arg, str) and "\0" not in arg for arg in args)
-                or type(seconds) not in (int, float) or not 0 < seconds <= FORWARD_SECONDS):
-            raise ValueError("invalid guest script invocation")
-        self.check_inputs()
-        argv = ("shell", self.identity.name, "--", "sudo", "/usr/bin/env", "-i", f"PATH={PATH}",
-                "/bin/bash", str(self.inputs / script), *args)
-        if structured:
-            status, stdout, exit_digest = self._run_command(argv, seconds, label, structured=True)
-        else:
-            status, _ = self.command(argv, seconds, label)
-        if status != 0:
-            raise subprocess.CalledProcessError(status, "guest shell")
-        self.check_inputs()
-        if structured:
+    def _capture_command(self, argv, seconds, label):
+        if label in self._capture_attempts:
+            raise ValueError("structured guest capture phase already attempted")
+        self.check_evidence()
+        directory = os.open(self.evidence, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            info = os.fstat(directory)
+            if (not os.path.samestat(self.evidence_info, info)
+                    or info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) != 0o700):
+                raise ValueError("guest evidence directory changed")
+            if any(not absent(f"{label}{suffix}", dir_fd=directory) for suffix in (".log", ".stderr", "-exit.json")):
+                raise ValueError("structured guest capture evidence already exists")
+            self._capture_attempts.add(label)
+            status, stdout, exit_digest = self._run_command(argv, seconds, label, capture_directory=directory)
+            if status != 0:
+                raise subprocess.CalledProcessError(status, "guest shell")
+            self.check_inputs()
             self.check_home()
             self.check_evidence()
             try:
@@ -656,6 +666,26 @@ class GuestRunner:
                 f"{label}.log": hashlib.sha256(stdout).hexdigest(),
                 f"{label}-exit.json": exit_digest,
             })
+        finally:
+            os.close(directory)
+
+    def _shell(self, script, args, *, seconds, label, structured=False):
+        if not self.ready or self.cleanup_attempted:
+            raise ValueError("disposable guest is not ready")
+        script = Path(script)
+        if (script not in self.input_files or not isinstance(args, (list, tuple))
+                or not all(isinstance(arg, str) and "\0" not in arg for arg in args)
+                or type(seconds) not in (int, float) or not 0 < seconds <= FORWARD_SECONDS):
+            raise ValueError("invalid guest script invocation")
+        self.check_inputs()
+        argv = ("shell", self.identity.name, "--", "sudo", "/usr/bin/env", "-i", f"PATH={PATH}",
+                "/bin/bash", str(self.inputs / script), *args)
+        if structured:
+            return self._capture_command(argv, seconds, label)
+        status, _ = self.command(argv, seconds, label)
+        if status != 0:
+            raise subprocess.CalledProcessError(status, "guest shell")
+        self.check_inputs()
         return self.evidence / f"{label}.log"
 
     def forward(self):
