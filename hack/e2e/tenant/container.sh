@@ -37,6 +37,9 @@ PROBE
 }
 
 container_proof_pod_spec() {
+  if [ -n "${2:-}" ]; then
+    printf 'runtimeClassName: %s\n' "$2"
+  fi
   cat <<SPEC
 enableServiceLinks: false
 automountServiceAccountToken: false
@@ -89,7 +92,7 @@ spec:
       annotations:
 $(container_proof_annotations | sed 's/^/        /')
     spec:
-$(container_proof_pod_spec "$2" | sed 's/^/      /')
+$(container_proof_pod_spec "$2" "${3:-}" | sed 's/^/      /')
 DEPLOYMENT
 }
 
@@ -260,7 +263,7 @@ container_proof_runtime_checks() {
 }
 
 container_proof_tenant_refusal() {
-  container_proof_deployment proof-denied "$(container_proof_exec_probe)" |
+  container_proof_deployment proof-denied "$(container_proof_exec_probe)" kata |
     expect_refused "only the platform may set network selection annotations" as_user e2e-user --as-group=system:masters -n "$NS" apply -f -
 }
 
