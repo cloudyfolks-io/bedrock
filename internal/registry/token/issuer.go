@@ -21,10 +21,16 @@ import (
 // Distribution v3.1.2 allows another minute of verifier clock skew after exp.
 const lifetime = 60 * time.Second
 
+const (
+	pathComponent = `[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*`
+	hostComponent = `[a-zA-Z0-9](?:[a-zA-Z0-9-]*[a-zA-Z0-9])?`
+)
+
 var (
-	ErrDenied = errors.New("registry token request denied")
-	// Match a Distribution repository path without tags, digests, or a scheme.
-	repositoryPath = regexp.MustCompile(`^[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*(?:/[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*)*$`)
+	ErrDenied    = errors.New("registry token request denied")
+	scopeType    = regexp.MustCompile(`^[a-z0-9]+(?:\([a-z0-9]+\))?$`)
+	scopeName    = regexp.MustCompile(`^(?:` + hostComponent + `(?:\.` + hostComponent + `)*(?::[0-9]+)?/)?` + pathComponent + `(?:/` + pathComponent + `)*$`)
+	scopeActions = regexp.MustCompile(`^(?:[a-z]+|\*)(?:,(?:[a-z]+|\*))*$`)
 )
 
 // Binding identifies a Registry instance and its owning Project by their object UIDs.
@@ -110,13 +116,21 @@ func (i *Issuer) Issue(credential Credential, target Binding, service string, sc
 	for _, scopeValue := range scopes {
 		for scope := range strings.FieldsSeq(scopeValue) {
 			kind, rest, _ := strings.Cut(scope, ":")
-			name, actions, ok := strings.Cut(rest, ":")
-			if kind != "repository" || !ok || !strings.HasPrefix(name, namespace+"/") ||
-				len(name) > 255 || !repositoryPath.MatchString(name) {
+			// A resource name can contain a hostname with a port.
+			separator := strings.LastIndexByte(rest, ':')
+			if separator < 0 || !scopeType.MatchString(kind) {
 				return Response{}, ErrDenied
 			}
+			name, actions := rest[:separator], rest[separator+1:]
+			if len(name) > 255 || !scopeName.MatchString(name) || !scopeActions.MatchString(actions) {
+				return Response{}, ErrDenied
+			}
+			if kind != "repository" || !strings.HasPrefix(name, namespace+"/") {
+				continue
+			}
 
-			// Intersect supported actions with the authenticated grant.
+			// Omit ungranted actions. In particular, keep the destination grant
+			// when a client requests a blob mount from another registry.
 			var granted []string
 			for action := range strings.SplitSeq(actions, ",") {
 				switch action {
@@ -126,8 +140,6 @@ func (i *Issuer) Issue(credential Credential, target Binding, service string, sc
 					if credential.Permission == "pushPull" {
 						granted = append(granted, action)
 					}
-				default:
-					return Response{}, ErrDenied
 				}
 			}
 			if len(granted) > 0 {
