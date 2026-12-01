@@ -252,13 +252,27 @@ clusters_addon_off() {
   wait_gone 120 kubernetescluster kc -n "$NS"
 }
 
+clusters_dump_control_plane() {
+  local name=$1 workload="kmc-$1" involved
+  local claim="$workload-$workload-0"
+  kubectl --request-timeout=8s -n "$NS" get clusters.k0smotron.io "$name" -o json |
+    jq '{status, runtimeClassPatch: [.spec.patches[]? | select(.target.kind == "StatefulSet") | .patch.content | split("\n")[] | select(test("^ *runtimeClassName: "))]}' || true
+  kubectl --request-timeout=8s -n "$NS" get "statefulset/$workload" "pod/$workload-0" "pvc/$claim" -o wide || true
+  for involved in "$name" "$workload" "$workload-0" "$claim"; do
+    kubectl --request-timeout=8s -n "$NS" get events --field-selector "involvedObject.name=$involved" --sort-by=.lastTimestamp | tail -n 12 || true
+  done
+}
+
 clusters_provision() {
   local address token
   clusters_cluster kc | kubectl -n "$NS" apply -f -
   wait_not_empty 180 -n "$NS" get kubernetescluster kc -o jsonpath='{.status.controlPlane.address}'
   address=$(clusters_status_address kc)
   clusters_address_in_subnet "$address"
-  wait_jsonpath 900 true -n "$NS" get kubernetescluster kc -o jsonpath='{.status.controlPlane.ready}'
+  if ! wait_jsonpath 900 true -n "$NS" get kubernetescluster kc -o jsonpath='{.status.controlPlane.ready}'; then
+    clusters_dump_control_plane kc
+    return 1
+  fi
   expect_equal "$address" "$(kubectl -n "$NS" get pod kmc-kc-0 -o jsonpath='{.status.podIP}')" "the status address is the pod address"
   expect_equal "https://$address:6443" "$(kubectl -n "$NS" get kubernetescluster kc -o jsonpath='{.status.endpoint}')" "endpoint"
   expect_equal kc-kubeconfig "$(kubectl -n "$NS" get kubernetescluster kc -o jsonpath='{.status.kubeconfigSecret}')" "kubeconfig secret name"
