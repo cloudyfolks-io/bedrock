@@ -3,13 +3,16 @@ package cli
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/signal"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"syscall"
@@ -19,6 +22,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
@@ -26,6 +30,7 @@ import (
 	"github.com/cloudyfolks-io/bedrock/internal/network"
 	"github.com/cloudyfolks-io/bedrock/internal/release"
 	"github.com/cloudyfolks-io/bedrock/internal/settings"
+	"github.com/cloudyfolks-io/bedrock/internal/ssa"
 )
 
 const upgradeUsage = "usage: bedrock upgrade --to vX.Y.Z [--bundle FILE]... [--yes]\n       bedrock upgrade resume\n       bedrock upgrade abort [--yes]"
@@ -192,7 +197,12 @@ func requestUpgrade(ctx context.Context, c client.Client, cluster v1alpha1.Clust
 	bundles := o.bundles
 	if len(bundles) == 0 {
 		step(stdout, "downloading bundles for %s", strings.Join(arches, ", "))
-		if bundles, err = pullBundles(ctx, deps, o.to, arches); err != nil {
+		dir, err := os.MkdirTemp("", "bedrock-upgrade-")
+		if err != nil {
+			return 0, err
+		}
+		defer os.RemoveAll(dir)
+		if bundles, err = pullBundles(ctx, deps, o.to, arches, dir); err != nil {
 			return 0, err
 		}
 	}
@@ -201,7 +211,7 @@ func requestUpgrade(ctx context.Context, c client.Client, cluster v1alpha1.Clust
 	if err != nil {
 		return 0, err
 	}
-	if err := ensureRelease(ctx, c, releaseDir, o.to); err != nil {
+	if err := ensureRelease(ctx, c, releaseDir, o.to, deps.Interval); err != nil {
 		return 0, err
 	}
 	step(stdout, "waiting for the depot")
@@ -244,11 +254,7 @@ func nodeArches(ctx context.Context, c client.Client) ([]string, error) {
 	return arches, nil
 }
 
-func pullBundles(ctx context.Context, deps UpgradeDeps, version string, arches []string) ([]string, error) {
-	dir, err := os.MkdirTemp("", "bedrock-upgrade-")
-	if err != nil {
-		return nil, err
-	}
+func pullBundles(ctx context.Context, deps UpgradeDeps, version string, arches []string, dir string) ([]string, error) {
 	paths := make([]string, 0, len(arches))
 	for _, arch := range arches {
 		path, err := deps.Pull(ctx, version, arch, dir)
@@ -320,7 +326,7 @@ func checkUpgradeBundle(spec release.BundleSpec, version string, arches []string
 	return nil
 }
 
-func ensureRelease(ctx context.Context, c client.Client, releaseDir, version string) error {
+func ensureRelease(ctx context.Context, c client.Client, releaseDir, version string, interval time.Duration) error {
 	bundle, err := release.Load(os.DirFS(releaseDir))
 	if err != nil {
 		return err
@@ -328,19 +334,83 @@ func ensureRelease(ctx context.Context, c client.Client, releaseDir, version str
 	if bundle.Spec.Version != version {
 		return fmt.Errorf("the bundle release is %s, want %s", bundle.Spec.Version, version)
 	}
+	if err := applyReleaseCRD(ctx, c, bundle, interval); err != nil {
+		return err
+	}
 	var existing v1alpha1.Release
 	err = c.Get(ctx, client.ObjectKey{Name: version}, &existing)
 	if apierrors.IsNotFound(err) {
 		created := &v1alpha1.Release{ObjectMeta: metav1.ObjectMeta{Name: version, Labels: map[string]string{v1alpha1.LabelKind: "Release", v1alpha1.LabelName: version}}, Spec: bundle.Spec}
-		return c.Create(ctx, created)
+		if err := c.Create(ctx, created); err != nil {
+			return err
+		}
+		if err := c.Get(ctx, client.ObjectKey{Name: version}, &existing); err != nil {
+			return err
+		}
+		if drift := specDrift(existing.Spec, bundle.Spec); len(drift) > 0 {
+			// The operator acts on the Release only after the Cluster asks for it, so a rerun can create it again.
+			return errors.Join(fmt.Errorf("release %s was stored without %s: the Release CRD does not keep them", version, strings.Join(drift, ", ")),
+				c.Delete(ctx, &existing, client.Preconditions{UID: &existing.UID}))
+		}
+		return nil
 	}
 	if err != nil {
 		return err
 	}
-	if !equality.Semantic.DeepEqual(existing.Spec, bundle.Spec) {
-		return fmt.Errorf("release %s exists with a different spec", version)
+	if drift := specDrift(existing.Spec, bundle.Spec); len(drift) > 0 {
+		return fmt.Errorf("release %s exists with a different spec (%s); see docs/upgrade.md", version, strings.Join(drift, ", "))
 	}
 	return nil
+}
+
+// applyReleaseCRD applies the Release CRD of the target release first, because the API server drops the fields the old CRD does not know.
+// The Release CRD must stay additive: the CLI applies it while the old operator still runs.
+func applyReleaseCRD(ctx context.Context, c client.Client, bundle release.Bundle, interval time.Duration) error {
+	name := "releases." + v1alpha1.GroupVersion.Group
+	for _, group := range bundle.Groups {
+		for _, obj := range group.Objects {
+			if obj.GetKind() != "CustomResourceDefinition" || obj.GetName() != name {
+				continue
+			}
+			if err := ssa.Apply(ctx, c, obj, release.FieldManager); err != nil {
+				return fmt.Errorf("apply CRD %s: %w", name, err)
+			}
+			waitCtx, cancel := context.WithTimeout(ctx, time.Minute)
+			defer cancel()
+			return release.WaitGroup(waitCtx, c, nil, release.Group{Name: group.Name, Objects: []*unstructured.Unstructured{obj}}, interval)
+		}
+	}
+	return fmt.Errorf("the bundle release has no CRD %s", name)
+}
+
+// specDrift names the top-level spec fields that differ.
+func specDrift(have, want v1alpha1.ReleaseSpec) []string {
+	if equality.Semantic.DeepEqual(have, want) {
+		return nil
+	}
+	fields := func(spec v1alpha1.ReleaseSpec) map[string]any {
+		var out map[string]any
+		raw, _ := json.Marshal(spec)
+		_ = json.Unmarshal(raw, &out)
+		return out
+	}
+	a, b := fields(have), fields(want)
+	var drift []string
+	for key := range maps.Keys(a) {
+		if _, ok := b[key]; !ok {
+			drift = append(drift, key)
+		}
+	}
+	for key := range maps.Keys(b) {
+		if !reflect.DeepEqual(a[key], b[key]) {
+			drift = append(drift, key)
+		}
+	}
+	slices.Sort(drift)
+	if len(drift) == 0 {
+		drift = []string{"spec"}
+	}
+	return drift
 }
 
 func waitForDepot(ctx context.Context, c client.Client, version string, arches []string, interval time.Duration) error {

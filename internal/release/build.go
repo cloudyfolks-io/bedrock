@@ -194,6 +194,11 @@ func Build(cfg BuildConfig, opts BuildOptions) error {
 			return err
 		}
 		spec.K0sChecksums = sums
+		airgaps, err := K0sAirgapChecksums(context.Background(), opts.K0sBaseURL, cfg.K0sVersion, releaseArches)
+		if err != nil {
+			return err
+		}
+		spec.K0sAirgapChecksums = airgaps
 	}
 	return writeMetadata(opts.Out, spec, images)
 }

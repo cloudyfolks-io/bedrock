@@ -69,6 +69,10 @@ spec:
                 items:
                   type: string
                 type: array
+              k0sAirgapChecksums:
+                additionalProperties:
+                  type: string
+                type: object
               k0sChecksums:
                 additionalProperties:
                   type: string
