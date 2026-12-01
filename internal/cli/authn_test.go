@@ -225,7 +225,11 @@ func loginObjects(user, seed string) []client.Object {
 		ObjectMeta: metav1.ObjectMeta{Namespace: release.SystemNamespace, Name: secret.SHA256Hex("session-" + seed)},
 		Spec:       v1alpha1.SessionSpec{UserRef: user, AMR: []string{"pwd"}, AuthTime: now, UserAgent: "test", ClientIP: "127.0.0.1", ExpiresAt: expires},
 	}
-	return []client.Object{token, session}
+	apiToken := &v1alpha1.APIToken{
+		ObjectMeta: metav1.ObjectMeta{Namespace: release.SystemNamespace, Name: secret.SHA256Hex("api-" + seed)},
+		Spec:       v1alpha1.APITokenSpec{UserRef: user},
+	}
+	return []client.Object{token, session, apiToken}
 }
 
 func loginsOf(t *testing.T, c client.Client, user string) int {
@@ -239,7 +243,11 @@ func loginsOf(t *testing.T, c client.Client, user string) int {
 	if err := c.List(ctx, &sessions, client.InNamespace(release.SystemNamespace), client.MatchingFields{"spec.userRef": user}); err != nil {
 		t.Fatal(err)
 	}
-	return len(tokens.Items) + len(sessions.Items)
+	var apiTokens v1alpha1.APITokenList
+	if err := c.List(ctx, &apiTokens, client.InNamespace(release.SystemNamespace), client.MatchingFields{"spec.userRef": user}); err != nil {
+		t.Fatal(err)
+	}
+	return len(tokens.Items) + len(sessions.Items) + len(apiTokens.Items)
 }
 
 func TestResetPassword(t *testing.T) {
@@ -286,8 +294,8 @@ func TestResetPassword(t *testing.T) {
 	if after.Status.LockedUntil != nil || after.Status.FailedAttempts != 0 || after.Status.FailureWindowStart != nil || after.Status.Locks != 0 {
 		t.Fatalf("the lock must be cleared: %+v", after.Status)
 	}
-	if loginsOf(t, c, "alice") != 0 || loginsOf(t, c, "bob") != 2 {
-		t.Fatalf("only alice's refresh tokens and sessions go: alice %d bob %d", loginsOf(t, c, "alice"), loginsOf(t, c, "bob"))
+	if loginsOf(t, c, "alice") != 0 || loginsOf(t, c, "bob") != 3 {
+		t.Fatalf("only alice's API tokens, refresh tokens and sessions go: alice %d bob %d", loginsOf(t, c, "alice"), loginsOf(t, c, "bob"))
 	}
 }
 
