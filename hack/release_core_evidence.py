@@ -57,13 +57,24 @@ def _checked_summary(raw, *, identity, stage, checks):
 def _checked_leaf(raw, *, identity, stage, check, digest, limit=MAX_JSON_BYTES):
     leaf = _json_bytes(raw, limit=limit)
     if hashlib.sha256(raw).hexdigest() != digest:
-        raise ValueError(f"{check} bytes differ from the tenant stage summary")
+        raise ValueError(f"{check} bytes differ from the stage summary")
     _require_fields(leaf, (*identity, "stage", "check", "result", "observed"), check)
     if any(leaf[key] != value for key, value in identity.items()) or (
         leaf["stage"], leaf["check"], leaf["result"]
     ) != (stage, check, "pass"):
         raise ValueError(f"{check} leaf differs from the current attempt")
     return leaf["observed"]
+
+
+def _check_batch_teardown(raw, *, identity, stage_digests, digest):
+    summary = _json_bytes(raw)
+    _require_fields(summary, (*identity, "stages", "locks_released"), "core batch teardown")
+    if summary["locks_released"] is not True or summary != {
+        **identity, "stages": stage_digests, "locks_released": True,
+    }:
+        raise ValueError("core batch teardown differs from the attempt or stage teardowns")
+    if hashlib.sha256(raw).hexdigest() != digest:
+        raise ValueError("core teardown bytes differ from index")
 
 
 def check_core_evidence_index(raw, *, expected_binding, expected_nonce, stages, stage_teardowns, teardown):
@@ -93,11 +104,4 @@ def check_core_evidence_index(raw, *, expected_binding, expected_nonce, stages, 
             stage_teardowns[stage], identity=identity, stage=stage, checks=CORE_TEARDOWN_CHECKS,
         )
 
-    summary = _json_bytes(teardown)
-    _require_fields(summary, (*identity, "stages", "locks_released"), "core batch teardown")
-    if summary["locks_released"] is not True or summary != {
-        **identity, "stages": teardown_digests, "locks_released": True,
-    }:
-        raise ValueError("core batch teardown differs from the attempt or stage teardowns")
-    if hashlib.sha256(teardown).hexdigest() != index["teardown_sha256"]:
-        raise ValueError("core teardown bytes differ from index")
+    _check_batch_teardown(teardown, identity=identity, stage_digests=teardown_digests, digest=index["teardown_sha256"])

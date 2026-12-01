@@ -17,6 +17,8 @@ class TenantStorageReplayTest(unittest.TestCase):
         self.identity = {"nonce": self.nonce, "binding_sha256": sha256(encoded(self.binding))}
         self.runtimes = {}
         self.leaves = {}
+        self.pvc_uids = {}
+        self.payload_sha256 = {}
         # Exercise the projected record format; these fixtures are not smoke evidence.
         self.make_storage("vm_storage", "disk-vm", "tenant-disk", 10, (
             "block", "Block", "rbd", "bedrock-block",
@@ -40,6 +42,9 @@ class TenantStorageReplayTest(unittest.TestCase):
         }
         self.runtimes[check] = {"write": write, "read": read}
         claim_uid, volume_uid = uid(offset + 5), uid(offset + 6)
+        self.pvc_uids[check] = claim_uid
+        payload = sha256(f"independent protected fixture payload {check}".encode()) + "\n"
+        self.payload_sha256[check] = sha256(payload.encode())
         volume_name = "pvc-" + claim_uid
         pvc = {
             "name": claim, "namespace": "acme-web", "uid": claim_uid,
@@ -62,10 +67,10 @@ class TenantStorageReplayTest(unittest.TestCase):
                 "volumeAttributes": attributes,
             },
         }
-        schema = "bedrock-core-tenant-storage/v1"
+        schema = "bedrock-core-tenant-storage/v2"
         sample = {
             "pvc": pvc, "pv": pv, "exitCode": 0,
-            "stdout": f"{schema}\n{self.nonce}\n{self.identity['binding_sha256']}\n{check}\n{claim_uid}\n{volume_uid}\n",
+            "stdout": payload,
             "storageClass": {
                 "name": name, "uid": uid(offset + 8), "deletionTimestamp": None,
                 "provisioner": driver, "parameters": parameters,
@@ -94,6 +99,7 @@ class TenantStorageReplayTest(unittest.TestCase):
         args = {
             "expected_binding": self.binding, "expected_nonce": self.nonce, "expected_summary_sha256": sha256(summary),
             "namespace": "acme-web", "ceph_uid": uid(1), "ceph_fsid": uid(2), "runtimes": self.runtimes,
+            "pvc_uids": self.pvc_uids, "payload_sha256": self.payload_sha256,
         }
         args.update(options)
         replay_tenant_storage(summary, records, **args)
@@ -106,7 +112,7 @@ class TenantStorageReplayTest(unittest.TestCase):
             self.replay(expected_binding={**self.binding, "artifact_id": self.binding["artifact_id"] + 1})
         committed = self.records()
         self.leaves["container_storage"]["observed"]["read"]["stdout"] = "wrong"
-        with self.assertRaisesRegex(ValueError, "bytes differ from the tenant stage summary"):
+        with self.assertRaisesRegex(ValueError, "bytes differ from the stage summary"):
             self.replay(summary_records=committed)
         del self.leaves["vm_storage"]
         with self.assertRaisesRegex(ValueError, "tenant storage leaves"):
@@ -137,9 +143,9 @@ class TenantStorageReplayTest(unittest.TestCase):
             (read["storageClass"], "uid", uid(99), "did not recover the original volume"),
             (read["cephCluster"], "fsid", uid(99), "pinned Ceph CSI backing"),
             (read["cephCluster"], "health", "HEALTH_WARN", "pinned Ceph CSI backing"),
-            (read, "stdout", read["stdout"].replace(self.nonce, "a" * 32), "attempt marker"),
-            (read, "exitCode", False, "attempt marker"),
-            (read, "exitCode", 1, "attempt marker"),
+            (read, "stdout", "a" * 64 + "\n", "protected random payload"),
+            (read, "exitCode", False, "protected random payload"),
+            (read, "exitCode", 1, "protected random payload"),
         )
         for obj, field, invalid, error in cases:
             with self.subTest(field=field, value=invalid):
@@ -150,6 +156,22 @@ class TenantStorageReplayTest(unittest.TestCase):
                         self.replay()
                 finally:
                     obj[field] = old
+
+    def test_rejects_consistent_substitute_pvc_and_predictable_payload(self):
+        observed = self.leaves["vm_storage"]["observed"]
+        original = deepcopy(observed)
+        for phase in ("write", "read"):
+            observed[phase]["pvc"]["uid"] = observed[phase]["pv"]["claimRef"]["uid"] = uid(99)
+        with self.assertRaisesRegex(ValueError, "exact bound PVC/PV"):
+            self.replay()
+        self.leaves["vm_storage"]["observed"] = original
+        for phase in ("write", "read"):
+            original[phase]["stdout"] = self.identity["binding_sha256"] + "\n"
+        with self.assertRaisesRegex(ValueError, "protected random payload"):
+            self.replay()
+        original["schema"] = "bedrock-core-tenant-storage/v1"
+        with self.assertRaisesRegex(ValueError, "unsupported vm_storage schema"):
+            self.replay()
 
     def test_rejects_duplicate_and_oversize_leaf_bytes(self):
         original = self.records()

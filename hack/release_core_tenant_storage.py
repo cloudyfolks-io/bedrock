@@ -1,11 +1,13 @@
 """Replay the two core tenant storage leaves against an independently pinned run."""
 
+import hashlib
+
 from release_core_evidence import CORE_STAGE_CHECKS, _attempt_identity, _checked_leaf, _checked_summary
 from release_smoke_receipt import SHA256, _matches, _require_fields
 
 
 STAGE = "tenant_workloads"
-SCHEMA = "bedrock-core-tenant-storage/v1"
+SCHEMA = "bedrock-core-tenant-storage/v2"
 UID = r"(?!00000000-0000-0000-0000-000000000000$)[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"
 NAME = r"[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?"
 HANDLE = r"0001-0009-rook-ceph-[0-9a-f]{16}-" + UID
@@ -38,7 +40,7 @@ def _runtime_pair(runtime, *, check):
         raise ValueError(f"{check} requires the same workload in a new runtime")
 
 
-def _storage_sample(sample, *, runtime, namespace, ceph_uid, ceph_fsid, identity, check, phase):
+def _storage_sample(sample, *, runtime, namespace, ceph_uid, ceph_fsid, pvc_uid, payload_digest, check, phase):
     _require_fields(sample, ("runtime", "pvc", "pv", "storageClass", "cephCluster", "exitCode", "stdout"),
                     f"{check} {phase}")
     if sample["runtime"] != runtime:
@@ -52,7 +54,7 @@ def _storage_sample(sample, *, runtime, namespace, ceph_uid, ceph_fsid, identity
     _live_object(storage_class, ("name", "provisioner", "parameters"), "tenant StorageClass")
     _live_object(ceph, ("namespace", "name", "phase", "fsid", "health"), "tenant CephCluster")
 
-    if (pvc["namespace"] != namespace or pvc["name"] != runtime["claim"]
+    if (pvc["namespace"] != namespace or pvc["name"] != runtime["claim"] or pvc["uid"] != pvc_uid
             or not _matches(NAME, pv["name"]) or pvc["volumeName"] != pv["name"]
             or len({pvc["uid"], pv["uid"], storage_class["uid"], ceph["uid"]}) != 4
             or pv["claimRef"] != {"namespace": namespace, "name": pvc["name"], "uid": pvc["uid"]}
@@ -74,14 +76,16 @@ def _storage_sample(sample, *, runtime, namespace, ceph_uid, ceph_fsid, identity
             != ("rook-ceph", "rook-ceph", "Ready", ceph_uid, ceph_fsid, "HEALTH_OK")):
         raise ValueError(f"{check} {phase} lacks pinned Ceph CSI backing")
 
-    marker = "\n".join((SCHEMA, identity["nonce"], identity["binding_sha256"], check, pvc["uid"], pv["uid"], ""))
-    if type(sample["exitCode"]) is not int or sample["exitCode"] != 0 or sample["stdout"] != marker:
-        raise ValueError(f"{check} {phase} did not read back the attempt marker")
+    stdout = sample["stdout"]
+    if (type(sample["exitCode"]) is not int or sample["exitCode"] != 0
+            or not _matches(r"[0-9a-f]{64}\n", stdout)
+            or hashlib.sha256(stdout.encode("ascii")).hexdigest() != payload_digest):
+        raise ValueError(f"{check} {phase} did not read back the protected random payload")
     return pvc["uid"], pv["name"], pv["uid"], handle, storage_class["uid"]
 
 
 def replay_tenant_storage(summary, records, *, expected_binding, expected_nonce, expected_summary_sha256,
-                          namespace, ceph_uid, ceph_fsid, runtimes):
+                          namespace, ceph_uid, ceph_fsid, runtimes, pvc_uids, payload_sha256):
     """Check storage custody, not acquisition or release admission.
 
     Supply the tenant summary digest from the checked core index, plus the
@@ -89,6 +93,11 @@ def replay_tenant_storage(summary, records, *, expected_binding, expected_nonce,
     trusted observations. Runtime pins identify the Bedrock resource and
     either VMI UID plus guest boot ID, or Pod UID plus CRI container ID.
     The VM target is the observed disk serial; the container target is /data.
+    Pin the PVC UIDs at creation, before either probe. The host generates
+    separate payloads (`secrets.token_hex(32) + "\\n"`) before the writes,
+    retains their SHA-256 digests independently of the leaves, and gives
+    each payload only to its original writer. Keep payloads and receipts
+    inaccessible to the replacement probes; send only a read challenge.
 
     A protected collector must project these fields from live API/CSI objects
     and the running VMI's PVC/disk mapping or the Pod's PVC/container mount.
@@ -104,8 +113,12 @@ def replay_tenant_storage(summary, records, *, expected_binding, expected_nonce,
     identity = _attempt_identity(expected_binding, expected_nonce)
     if not _matches(NAME, namespace) or not all(_matches(UID, value) for value in (ceph_uid, ceph_fsid)):
         raise ValueError("invalid tenant storage namespace or Ceph pins")
-    _require_fields(records, STORAGE, "tenant storage leaves")
-    _require_fields(runtimes, STORAGE, "tenant storage runtime pins")
+    for data, label in ((records, "leaves"), (runtimes, "runtime pins"), (pvc_uids, "created PVC pins"),
+                        (payload_sha256, "protected payload digests")):
+        _require_fields(data, STORAGE, f"tenant storage {label}")
+    for pins, pattern in ((pvc_uids, UID), (payload_sha256, SHA256)):
+        if not all(_matches(pattern, value) for value in pins.values()) or len(set(pins.values())) != len(STORAGE):
+            raise ValueError("tenant storage requires distinct created PVCs and protected payload digests")
     digest, leaves = _checked_summary(summary, identity=identity, stage=STAGE, checks=CORE_STAGE_CHECKS[STAGE])
     if digest != expected_summary_sha256:
         raise ValueError("tenant stage summary differs from the checked core index")
@@ -120,7 +133,8 @@ def replay_tenant_storage(summary, records, *, expected_binding, expected_nonce,
             raise ValueError(f"unsupported {check} schema")
         before, after = (
             _storage_sample(observed[phase], runtime=runtime[phase], namespace=namespace, ceph_uid=ceph_uid,
-                            ceph_fsid=ceph_fsid, identity=identity, check=check, phase=phase)
+                            ceph_fsid=ceph_fsid, pvc_uid=pvc_uids[check], payload_digest=payload_sha256[check],
+                            check=check, phase=phase)
             for phase in ("write", "read")
         )
         if before != after:
