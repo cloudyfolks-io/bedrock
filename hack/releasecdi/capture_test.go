@@ -1,0 +1,247 @@
+package releasecdi
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/dynamic"
+	"k8s.io/client-go/rest"
+)
+
+func object(api, kind, ns, name, uid, rv string, spec map[string]any) *unstructured.Unstructured {
+	o := &unstructured.Unstructured{Object: map[string]any{"spec": spec}}
+	o.SetAPIVersion(api)
+	o.SetKind(kind)
+	o.SetNamespace(ns)
+	o.SetName(name)
+	o.SetUID(types.UID(uid))
+	o.SetResourceVersion(rv)
+	return o
+}
+
+func controller(obj, owner *unstructured.Unstructured) {
+	obj.SetOwnerReferences([]metav1.OwnerReference{*metav1.NewControllerRef(owner, owner.GroupVersionKind())})
+}
+
+func TestCapture(t *testing.T) {
+	for _, tt := range []struct {
+		name, fault, wantErr string
+		clone                bool
+		project              bool
+		beforeCreate         bool
+	}{
+		{name: "fast cluster image import"},
+		{name: "default cross namespace clone", clone: true},
+		{name: "same namespace clone", clone: true, project: true},
+		{name: "wrong cluster", fault: "cluster", wantErr: "namespace UID differs", beforeCreate: true},
+		{name: "cluster changed", fault: "cluster changed", wantErr: "namespace UID differs"},
+		{name: "paginated list", fault: "page", wantErr: "complete baseline", beforeCreate: true},
+		{name: "missing cursor", fault: "cursor", wantErr: "complete baseline", beforeCreate: true},
+		{name: "existing claim", fault: "existing claim", wantErr: "baseline contains an existing fixture", beforeCreate: true},
+		{name: "expired watch", fault: "expired", wantErr: "watch interrupted"},
+		{name: "disconnected watch", fault: "closed", wantErr: "watch interrupted"},
+		{name: "prior source", fault: "stale", wantErr: "existed in watch baseline"},
+		{name: "source only seen at deletion", fault: "deleted", wantErr: "missing initial ADDED"},
+		{name: "wrong clone namespace", fault: "namespace", wantErr: "PVC does not reference", clone: true},
+		{name: "wrong clone owner", fault: "clone owner", wantErr: "source owner differs", clone: true},
+		{name: "missing PVC UID", fault: "UID", wantErr: "watch event lacks native identity"},
+		{name: "unrelated event limit", fault: "limit", wantErr: "watch exceeded event limit"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			claimNS, claimName := "bedrock-images", "smoke-import"
+			srcNS := "bedrock-images"
+			srcKind, srcResource, srcName := "VolumeImportSource", "volumeimportsources", "volume-import-source-dv-uid"
+			fixturePath := "/apis/" + bedrock + "/clusterimages"
+			fixture := object(bedrock, "ClusterImage", "", "smoke", "", "", map[string]any{
+				"source": map[string]any{"registry": map[string]any{"image": "example.test/synthetic@sha256:abc"}},
+			})
+			sourceSpec := map[string]any{"registry": map[string]any{"url": "docker://example.test/synthetic@sha256:abc"}}
+			if tt.clone {
+				claimNS, claimName = "project-a", "smoke-root"
+				srcKind, srcResource, srcName = "VolumeCloneSource", "volumeclonesources", "volume-clone-source-dv-uid"
+				fixturePath = "/apis/" + bedrock + "/namespaces/project-a/virtualmachines"
+				image := map[string]any{"name": "smoke"}
+				if tt.project {
+					srcNS = claimNS
+					image["scope"] = "project"
+				}
+				fixture = object(bedrock, "VirtualMachine", "project-a", "smoke", "", "", map[string]any{
+					"image": image,
+				})
+				sourceSpec = map[string]any{"apiGroup": "snapshot.storage.k8s.io", "kind": "VolumeSnapshot", "name": "smoke-snapshot"}
+			}
+			created := fixture.DeepCopy()
+			created.SetUID("fixture-uid")
+			created.SetResourceVersion("fixture-created")
+			dv := object(cdi, "DataVolume", claimNS, claimName, "dv-uid", "dv-created", nil)
+			pvc := object("v1", "PersistentVolumeClaim", claimNS, claimName, "pvc-uid", "claim-created", map[string]any{
+				"dataSourceRef": map[string]any{"apiGroup": cdiGroup, "kind": srcKind, "name": srcName},
+			})
+			src := object(cdi, srcKind, srcNS, srcName, "source-uid", "source-created", map[string]any{"source": sourceSpec})
+			controller(dv, created)
+			controller(pvc, dv)
+			if srcNS != claimNS {
+				sourceNS, owner := "bedrock-images", claimNS+"/"+claimName
+				if tt.fault == "namespace" {
+					sourceNS = claimNS
+				}
+				if tt.fault == "clone owner" {
+					owner = claimNS + "/another-root"
+				}
+				pvc.SetAnnotations(map[string]string{cdiGroup + "/dataSourceNamespace": sourceNS})
+				src.SetAnnotations(map[string]string{cdiGroup + "/ownedByDataVolume": owner})
+			} else {
+				controller(src, dv)
+			}
+			if tt.fault == "UID" {
+				pvc.SetUID("")
+			}
+			streams := map[string]struct {
+				obj      *unstructured.Unstructured
+				selector string
+				cursor   string
+			}{
+				"/apis/" + cdi + "/namespaces/" + claimNS + "/datavolumes":  {dv, "metadata.name=" + claimName, "dv-baseline"},
+				"/api/v1/namespaces/" + claimNS + "/persistentvolumeclaims": {pvc, "metadata.name=" + claimName, "claim-baseline"},
+				"/apis/" + cdi + "/namespaces/" + srcNS + "/" + srcResource: {src, "", "source-baseline"},
+			}
+			var clusterReads, watches, creates atomic.Int32
+			fixtureCreated := make(chan struct{})
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				write := json.NewEncoder(w).Encode
+				w.Header().Set("Content-Type", "application/json")
+				switch r.URL.Path {
+				case "/api/v1/namespaces/kube-system":
+					reads := clusterReads.Add(1)
+					uid := "cluster-uid"
+					if tt.fault == "cluster" || (tt.fault == "cluster changed" && reads > 1) {
+						uid = "different-cluster"
+					}
+					_ = write(object("v1", "Namespace", "", "kube-system", uid, "cluster-rv", nil))
+					return
+				case fixturePath:
+					if r.Method != http.MethodPost || watches.Load() != 3 || creates.Add(1) != 1 {
+						t.Error("fixture created before all three watches were established")
+						w.WriteHeader(http.StatusBadRequest)
+						return
+					}
+					close(fixtureCreated)
+					_ = write(created)
+					return
+				}
+				s, ok := streams[r.URL.Path]
+				q := r.URL.Query()
+				if !ok || q.Get("fieldSelector") != s.selector || r.Method != http.MethodGet {
+					t.Errorf("unexpected request: %s %s", r.Method, r.URL)
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				if q.Get("watch") != "true" {
+					meta := map[string]string{"resourceVersion": s.cursor}
+					items := []*unstructured.Unstructured{}
+					switch {
+					case tt.fault == "cursor":
+						delete(meta, "resourceVersion")
+					case tt.fault == "page":
+						meta["continue"] = "next"
+					case tt.fault == "stale" && s.obj == src, tt.fault == "existing claim" && s.obj == pvc:
+						items = append(items, s.obj)
+					}
+					_ = write(map[string]any{"apiVersion": s.obj.GetAPIVersion(), "kind": s.obj.GetKind() + "List",
+						"metadata": meta, "items": items})
+					return
+				}
+				if q.Get("resourceVersion") != s.cursor {
+					t.Errorf("watch did not use list resourceVersion: %s", r.URL)
+				}
+				watches.Add(1)
+				w.(http.Flusher).Flush()
+				select {
+				case <-fixtureCreated:
+				case <-r.Context().Done():
+					return
+				}
+				event := func(kind string, obj *unstructured.Unstructured) {
+					_ = write(map[string]any{"type": kind, "object": obj})
+				}
+				if s.obj == src {
+					switch tt.fault {
+					case "expired":
+						_ = write(map[string]any{"type": "ERROR", "object": metav1.Status{
+							TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "Status"},
+							Status:   "Failure", Code: 410, Reason: metav1.StatusReasonExpired,
+						}})
+						return
+					case "closed":
+						return
+					case "deleted":
+						event("DELETED", src)
+						return
+					case "limit":
+						for range maxRecords {
+							other := src.DeepCopy()
+							other.SetName("other")
+							event("MODIFIED", other)
+						}
+						return
+					}
+				}
+				event("ADDED", s.obj)
+				if s.obj == src {
+					gone := src.DeepCopy()
+					gone.SetResourceVersion("source-deleted")
+					event("DELETED", gone)
+				}
+			}))
+			defer server.Close()
+			client, err := dynamic.NewForConfig(&rest.Config{Host: server.URL})
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			got, proof, err := Capture(ctx, client, "cluster-uid", fixture)
+			if tt.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.wantErr) || proof != nil {
+					t.Fatalf("got evidence %v and error %v, want only %q", proof, err, tt.wantErr)
+				}
+				if tt.beforeCreate && (got != nil || creates.Load() != 0) {
+					t.Fatalf("unexpected fixture create: object %v, count %d", got, creates.Load())
+				}
+				if !tt.beforeCreate && (got == nil || got.GetUID() != "fixture-uid" || creates.Load() != 1) {
+					t.Fatalf("fixture UID unavailable for cleanup: object %v, count %d", got, creates.Load())
+				}
+				return
+			}
+			if err != nil || got.GetUID() != "fixture-uid" || clusterReads.Load() != 2 {
+				t.Fatalf("capture: %v, fixture: %v, cluster reads: %d", err, got, clusterReads.Load())
+			}
+			raw, err := json.Marshal(proof)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var decoded struct{ DataVolume, Claim, Source Record }
+			if err := json.Unmarshal(raw, &decoded); err != nil {
+				t.Fatal(err)
+			}
+			for i, record := range []Record{decoded.DataVolume, decoded.Claim, decoded.Source} {
+				want := []*unstructured.Unstructured{dv, pvc, src}[i]
+				cursor := []string{"dv-baseline", "claim-baseline", "source-baseline"}[i]
+				wantJSON, err := json.Marshal(want)
+				if err != nil || string(record.Event.Object.Raw) != string(wantJSON) ||
+					record.Event.Type != "ADDED" || record.ListResourceVersion != cursor {
+					t.Fatalf("native %s event or list anchor was lost: %s", want.GetKind(), raw)
+				}
+			}
+		})
+	}
+}
