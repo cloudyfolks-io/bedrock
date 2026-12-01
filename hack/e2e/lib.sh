@@ -280,7 +280,9 @@ as_user() {
 }
 
 guest_console_log() {
-  kubectl -n "$NS" logs -l "vm.kubevirt.io/name=$1" -c guest-console-log --tail=-1
+  local name=$1
+  shift
+  kubectl -n "$NS" logs -l "vm.kubevirt.io/name=$name" -c guest-console-log --tail=-1 "$@"
 }
 
 state_dir() {
