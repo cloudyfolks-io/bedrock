@@ -443,13 +443,13 @@ probe_vm_cleanup() {
     guest_console_log "$name" >&2 || true
     kubectl -n "$NS" get virtualmachine "$name" -o yaml >&2 || true
   fi
-  kubectl -n "$NS" delete virtualmachine "$name" --ignore-not-found
-  wait_gone 180 virtualmachine "$name" -n "$NS"
-  wait_empty 180 -n "$NS" get pods -l "vm.kubevirt.io/name=$name"
+  kubectl -n "$NS" delete virtualmachine "$name" --ignore-not-found || return 1
+  wait_gone 180 virtualmachine "$name" -n "$NS" || return 1
+  wait_empty 180 -n "$NS" get pods -l "vm.kubevirt.io/name=$name" || return 1
   wait_gone 180 datavolume "$name-root" -n "$NS"
 }
 
-internet_gateway_manifest() {
+internet_gateway_ip_manifest() {
   cat <<GATEWAY
 apiVersion: bedrock.cloudyfolks.io/v1alpha1
 kind: ElasticIP
@@ -460,7 +460,11 @@ spec:
   target:
     kind: InternetGateway
     name: igw1
----
+GATEWAY
+}
+
+internet_gateway_route_manifest() {
+  cat <<GATEWAY
 apiVersion: bedrock.cloudyfolks.io/v1alpha1
 kind: InternetGateway
 metadata:
@@ -469,6 +473,12 @@ spec:
   networkRef: $TENANT
   elasticIPRef: igw-ip
 GATEWAY
+}
+
+internet_gateway_manifest() {
+  internet_gateway_ip_manifest
+  echo '---'
+  internet_gateway_route_manifest
 }
 
 internet_gateway_cleanup() {
@@ -651,6 +661,7 @@ guard_leg_address=192.0.2.249
 guard_leg_interface=br-public
 guard_input_port=18022
 guard_node_port=30180
+guard_legs='[{"interface":"br-public"},{"interface":"br-services"}]'
 
 host_default_interface() {
   ip -json route show default | jq -r '.[0].dev'
@@ -678,11 +689,6 @@ ensure_management_cidr() {
 
 guard_backend_manifest() {
   cat <<BACKEND
-apiVersion: v1
-kind: Namespace
-metadata:
-  name: $guard_namespace
----
 apiVersion: v1
 kind: Pod
 metadata:
@@ -719,11 +725,13 @@ BACKEND
 
 start_guard_input_listener() {
   # Bind both the address and the interface: Linux can accept a local IP on other interfaces.
-  python3 - "$guard_leg_interface" "$guard_leg_address" "$guard_input_port" <<'PYTHON' &
+  exec {guard_input_fd}> >(
+    exec python3 -c '
 import socket
 import sys
 from http.server import BaseHTTPRequestHandler
-from socketserver import TCPServer
+from select import select
+from socketserver import ThreadingTCPServer
 
 
 class ProbeHandler(BaseHTTPRequestHandler):
@@ -736,14 +744,24 @@ class ProbeHandler(BaseHTTPRequestHandler):
 
 
 interface, address, port = sys.argv[1:]
-with TCPServer((address, int(port)), ProbeHandler, bind_and_activate=False) as server:
+with ThreadingTCPServer((address, int(port)), ProbeHandler, bind_and_activate=False) as server:
     server.socket.setsockopt(socket.SOL_SOCKET, socket.SO_BINDTODEVICE, interface.encode() + b"\0")
     server.allow_reuse_address = True
+    server.daemon_threads = True
+    server.timeout = 0
     server.server_bind()
     server.server_activate()
-    server.serve_forever()
-PYTHON
+    while sys.stdin not in select([sys.stdin, server], [], [])[0]:
+        server.handle_request()
+' "$guard_leg_interface" "$guard_leg_address" "$guard_input_port"
+  )
   guard_input_pid=$!
+}
+
+stop_guard_input_listener() {
+  # Closing the control pipe stops the original child without signaling a PID.
+  exec {guard_input_fd}>&- || return 1
+  wait "$guard_input_pid"
 }
 
 guard_input_listening() {
@@ -757,10 +775,18 @@ guard_probe_script() {
   cat <<SCRIPT
 #!/bin/sh
 reach() {
-  reply=\$(printf 'GET / HTTP/1.0\r\n\r\n' | nc -w 3 $guard_leg_address \$1 2>/dev/null)
+  if ! nc -w 3 $guard_leg_address "\$1" -e /bin/true </dev/null >/dev/null 2>&1; then
+    echo fail
+    return
+  fi
+  if [ "\$#" -eq 1 ]; then
+    echo connected
+    return
+  fi
+  reply=\$(printf 'GET / HTTP/1.0\r\n\r\n' | timeout 4 nc -w 3 $guard_leg_address "\$1" 2>/dev/null)
   case "\$reply" in
-    "") echo fail ;;
-    *"\${2:-}"*) echo ok ;;
+    "") echo no-banner ;;
+    *"\$2"*) echo ok ;;
     *) echo unexpected ;;
   esac
 }
@@ -831,7 +857,8 @@ legs_chain_counts_drops() {
 }
 
 legs_table_absent() {
-  ! nft list table inet bedrock_legs >/dev/null 2>&1
+  nft -j list tables | jq -e \
+    'all(.nftables[].table // empty; .family != "inet" or .name != "bedrock_legs")' >/dev/null
 }
 
 host_node_name() {
@@ -848,47 +875,130 @@ host_serves_node_port() {
   [ "$(curl -sS --max-time 5 "http://$1:$guard_node_port/")" = guard-e2e ]
 }
 
+guard_empty_legs_spec() {
+  kubectl get cluster cluster -o json | jq -ce '.spec | select((.tenantLegs // []) == [])'
+}
+
+guard_interface_up() {
+  ip -json link show dev "$guard_leg_interface" | jq -e '.[0].flags | index("UP") != null'
+}
+
+host_guard_preflight() {
+  underlay_is_ready || return 1
+  retry_until 120 guard_interface_up || return 1
+  if ! ip -json -4 addr show to "$guard_leg_address/32" |
+    jq -e --arg address "$guard_leg_address" 'all(.[].addr_info[]; .local != $address)' >/dev/null; then
+    echo "Cannot verify fixture address $guard_leg_address is unused" >&2
+    return 1
+  fi
+  if ! guard_empty_legs_spec >/dev/null || ! legs_table_absent; then
+    echo "Cannot verify the tenant leg guard is unset" >&2
+    return 1
+  fi
+}
+
+apply_guard_legs() {
+  local spec patch
+  spec=$(guard_empty_legs_spec) || return 1
+  guard_previous_legs=$(jq -c '.tenantLegs // null' <<<"$spec") || return 1
+  patch=$(jq -nc --argjson spec "$spec" --argjson legs "$guard_legs" '[
+    {op:"test", path:"/spec", value:$spec},
+    {op:"add", path:"/spec/tenantLegs", value:$legs}
+  ]') || return 1
+  kubectl patch cluster cluster --type json -p "$patch" || return 1
+  guard_owns_legs=1
+}
+
+restore_guard_legs() {
+  local patch
+  patch=$(jq -nc --argjson legs "$guard_legs" --argjson previous "$guard_previous_legs" '[
+    {op:"test", path:"/spec/tenantLegs", value:$legs},
+    (if $previous == null then {op:"remove", path:"/spec/tenantLegs"}
+     else {op:"replace", path:"/spec/tenantLegs", value:$previous} end)
+  ]') || return 1
+  kubectl patch cluster cluster --type json -p "$patch" || return 1
+  retry_until 120 legs_table_absent
+}
+
+host_guard_diagnostics() {
+  guard_line >&2 || true
+  nft list table inet bedrock_legs >&2 || true
+  ip -br addr show "$guard_leg_interface" >&2 || true
+  kubectl -n "$guard_namespace" get pods,svc -o wide >&2 || true
+}
+
+guard_cleanup_step() {
+  "$@" && return 0
+  echo "Host guard cleanup failed: $*" >&2
+  cleanup_failed=1
+}
+
 host_guard_cleanup() {
-  local status=$1
-  if [ -n "$guard_input_pid" ]; then
-    kill "$guard_input_pid" 2>/dev/null || true
-    wait "$guard_input_pid" 2>/dev/null || true
+  local status=$1 cleanup_failed=0
+  if [ -n "$guard_input_fd" ]; then
+    guard_cleanup_step stop_guard_input_listener
   fi
   if [ "$status" -ne 0 ]; then
-    guard_line >&2 || true
-    nft list table inet bedrock_legs >&2 || true
-    ip -br addr show "$guard_leg_interface" >&2 || true
-    kubectl -n "$guard_namespace" get pods,svc -o wide >&2 || true
+    host_guard_diagnostics
   fi
-  probe_vm_cleanup guard-probe "$status"
-  kubectl patch cluster cluster --type merge -p '{"spec":{"tenantLegs":null}}' || true
-  retry_until 120 legs_table_absent || true
-  ip addr del "$guard_leg_address/24" dev "$guard_leg_interface" 2>/dev/null || true
-  kubectl delete namespace "$guard_namespace" --ignore-not-found
-  wait_gone 180 namespace "$guard_namespace"
-  internet_gateway_cleanup 0
+  if [ "$guard_owns_vm" = 1 ]; then
+    guard_cleanup_step probe_vm_cleanup guard-probe "$status"
+  fi
+  if [ "$guard_owns_legs" = 1 ]; then
+    guard_cleanup_step restore_guard_legs
+  fi
+  if [ "$guard_owns_address" = 1 ]; then
+    guard_cleanup_step ip addr del "$guard_leg_address/24" dev "$guard_leg_interface"
+  fi
+  if [ "$guard_owns_namespace" = 1 ]; then
+    guard_cleanup_step kubectl delete namespace "$guard_namespace" --ignore-not-found
+    guard_cleanup_step wait_gone 180 namespace "$guard_namespace"
+  fi
+  if [ "$guard_owns_gateway" = 1 ]; then
+    guard_cleanup_step kubectl -n "$NS" delete internetgateway igw1 --ignore-not-found
+    guard_cleanup_step wait_gone 180 internetgateway igw1 -n "$NS"
+  fi
+  if [ "$guard_owns_ip" = 1 ]; then
+    guard_cleanup_step kubectl -n "$NS" delete elasticip igw-ip --ignore-not-found
+    guard_cleanup_step wait_gone 180 elasticip igw-ip -n "$NS"
+  fi
+  if [ "$guard_owns_gateway" = 1 ]; then
+    guard_cleanup_step wait_empty 180 get ovn-snat-rules.fabric.cloudyfolks.io -l bedrock.cloudyfolks.io/name=igw1
+  fi
+  if [ "$guard_owns_ip" = 1 ]; then
+    guard_cleanup_step wait_empty 180 get ovn-eips.fabric.cloudyfolks.io -l bedrock.cloudyfolks.io/name=igw-ip
+  fi
+  if [ "$cleanup_failed" -ne 0 ]; then
+    host_guard_diagnostics
+    if [ "$status" -eq 0 ]; then status=1; fi
+  fi
+  exit "$status"
 }
 
 host_guard_checks() {
   local management_address before later
-  underlay_is_ready
   management_address=$(host_management_address)
-  guard_backend_manifest | kubectl apply -f -
+  kubectl create namespace "$guard_namespace"
+  guard_owns_namespace=1
+  guard_backend_manifest | kubectl create -f -
   kubectl -n "$guard_namespace" wait --for=condition=Ready pod/backend --timeout=300s
-  retry_until 120 ip link show "$guard_leg_interface"
   ip addr add "$guard_leg_address/24" dev "$guard_leg_interface"
-  ip link set "$guard_leg_interface" up
+  guard_owns_address=1
   start_guard_input_listener
   retry_until 10 guard_input_listening
-  internet_gateway_manifest | kubectl -n "$NS" apply -f -
+  internet_gateway_ip_manifest | kubectl -n "$NS" create -f -
+  guard_owns_ip=1
+  internet_gateway_route_manifest | kubectl -n "$NS" create -f -
+  guard_owns_gateway=1
   wait_reason 120 elasticip igw-ip Ready Attached -n "$NS"
   wait_reason 180 internetgateway igw1 Ready Programmed -n "$NS"
-  guard_probe_manifest | kubectl -n "$NS" apply -f -
+  guard_probe_manifest | kubectl -n "$NS" create -f -
+  guard_owns_vm=1
   wait_jsonpath 600 Running -n "$NS" get virtualmachine guard-probe -o jsonpath='{.status.phase}'
   retry_until 600 guard_line_has 1 "input=ok"
   ensure_management_cidr "$(host_management_cidr)"
   enable_host_management "$(host_node_name)"
-  kubectl patch cluster cluster --type merge -p '{"spec":{"tenantLegs":[{"interface":"br-public"},{"interface":"br-services"}]}}'
+  apply_guard_legs
   wait_condition 300 cluster cluster TenantLegsGuarded True
   wait_condition 300 cluster cluster NodePortsScoped True
   retry_until 600 legs_table_lists_interfaces
@@ -905,7 +1015,10 @@ host_guard_checks() {
 
 network_host_guard() {
   (
-    guard_input_pid=
+    local guard_input_fd= guard_input_pid= guard_previous_legs=
+    local guard_owns_namespace=0 guard_owns_address=0 guard_owns_vm=0 guard_owns_legs=0
+    local guard_owns_gateway=0 guard_owns_ip=0
+    host_guard_preflight || return 1
     trap 'host_guard_cleanup "$?"' EXIT
     host_guard_checks
   )
