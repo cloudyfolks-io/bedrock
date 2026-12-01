@@ -142,11 +142,13 @@ func TestRegistryRefusesAnInternalWebhookURL(t *testing.T) {
 		"https://kubernetes.default/", "https://harbor-core/", "https://harbor-core." + tenantNamespace + "/", "https://x.t-acme.pod/", "https://db.corp.internal/",
 		"https://127.1/", "https://2130706433/", "https://0x7f000001/", "https://hooks.example.com../", "https://[::127.0.0.1]/",
 		"https://[64:ff9b::10.0.0.1]/", "https://[64:ff9b::127.0.0.1]/", "https://100.64.0.1/",
+		"https://harbor-redis-0.harbor-redis/", "https://pod-0.headless.tenant-ns/",
 	} {
 		state := newHarborState(t)
 		reg := registryFor("images", "acme-images")
 		reg.Spec.Webhook = &v1alpha1.RegistryWebhook{URL: url}
-		r, c := registryWorld(t, state, reg, namespaceObject("default"))
+		harborService := &corev1.Service{ObjectMeta: metav1.ObjectMeta{Namespace: Namespace, Name: "harbor-redis"}}
+		r, c := registryWorld(t, state, reg, namespaceObject("default"), namespaceObject("tenant-ns"), harborService)
 		reconcileRegistry(t, r, "images")
 		if got := readyCondition(fetchRegistry(t, c, "images")); got.Reason != "WebhookURLInvalid" || got.Status != metav1.ConditionFalse {
 			t.Errorf("%s: condition %+v", url, got)
@@ -159,6 +161,43 @@ func TestRegistryRefusesAnInternalWebhookURL(t *testing.T) {
 		if problem := webhookURLProblem(url); problem != "" {
 			t.Errorf("%s is refused: %s", url, problem)
 		}
+	}
+}
+
+func TestRegistryAcceptsAPublicWebhookHostNextToClusterNames(t *testing.T) {
+	state := newHarborState(t)
+	reg := registryFor("images", "acme-images")
+	reg.Spec.Webhook = &v1alpha1.RegistryWebhook{URL: "https://hooks.slack.com/services/x"}
+	harborService := &corev1.Service{ObjectMeta: metav1.ObjectMeta{Namespace: Namespace, Name: "harbor-redis"}}
+	r, c := registryWorld(t, state, reg, namespaceObject("default"), namespaceObject("tenant-ns"), harborService)
+	reconcileRegistry(t, r, "images")
+	if got := readyCondition(fetchRegistry(t, c, "images")); got.Status != metav1.ConditionTrue {
+		t.Errorf("condition %+v", got)
+	}
+}
+
+func TestRegistryKeepsTheWebhookOfARecreatedProject(t *testing.T) {
+	state := newHarborState(t)
+	reg := registryFor("images", "acme-images")
+	reg.Spec.Webhook = &v1alpha1.RegistryWebhook{URL: "https://hooks.example.test/x"}
+	r, c := registryWorld(t, state, reg)
+	reconcileRegistry(t, r, "images")
+	hooks := state.project("acme-images").webhooks
+	if len(hooks) != 1 {
+		t.Fatal("no webhook to start with")
+	}
+	state.addProject("acme-images", 1).webhooks = hooks
+	latest := fetchRegistry(t, c, "images")
+	latest.Spec.Webhook.URL = "http://hooks.example.test/x"
+	if err := c.Update(context.Background(), latest); err != nil {
+		t.Fatal(err)
+	}
+	reconcileRegistry(t, r, "images")
+	if got := readyCondition(fetchRegistry(t, c, "images")); got.Reason != "WebhookURLInvalid" {
+		t.Errorf("condition %+v", got)
+	}
+	if len(state.project("acme-images").webhooks) != 1 {
+		t.Error("the webhook of a foreign project was deleted")
 	}
 }
 
