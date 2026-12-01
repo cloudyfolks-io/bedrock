@@ -235,6 +235,7 @@ Without the addon, the condition `Ready` shows the reason `EngineNotAvailable`.
 
 - A class without high availability gives one instance. A class with high availability gives three instances and three HAProxy pods.
 - Backups go to `<bucket>/<uid>/` every day at 02:00. The Setting `database.backup.retention-days` sets how many days stay.
+- The operator deletes a finished requested (`<uid>-req-<unix>`) or pre-upgrade (`<uid>-pre-<unix>`) backup when it is older than the retention days and older than `database.upgrade.backup-max-age`. The finalizer `percona.com/delete-backup` makes the Percona operator delete its data in the bucket.
 - The server image and the companion images `backup`, `haproxy`, `init` and `toolkit` come from the `DatabaseVersion`. The seed versions are `mysql-8.4` and `mysql-9.7`.
 - The names `app`, `mysql`, `sys`, `information_schema` and `performance_schema` are reserved: a `DatabaseSchema` with one of them shows `InvalidSpec`, and no script drops them.
 - A restore uses a full backup. A MySQL restore has no target time: `restore.targetTime` shows the reason `RestoreTimeUnsupported`.
