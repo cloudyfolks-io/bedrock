@@ -235,9 +235,10 @@ func requireImages(ctx context.Context, e host.Exec, binary string, wanted []str
 		if err != nil {
 			return err
 		}
+		// Every name of a pinned ref must resolve to its digest, or a tampered tarball could point the tag elsewhere.
+		_, digest, pinned := strings.Cut(image, "@")
 		for _, name := range names {
 			target, present := targets[name]
-			_, digest, pinned := strings.Cut(name, "@")
 			switch {
 			case !present:
 				return fmt.Errorf("image %s missing after import, want names %v", image, names)

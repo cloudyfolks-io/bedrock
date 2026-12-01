@@ -33,8 +33,8 @@ func imageListing(names []string, targets map[string]string) string {
 	lines := []string{"REF TYPE DIGEST SIZE PLATFORMS LABELS"}
 	for _, name := range names {
 		target, overridden := targets[name]
-		if _, digest, pinned := strings.Cut(name, "@"); !overridden && pinned {
-			target = digest
+		if !overridden {
+			target = pinnedDigest(name, names)
 		}
 		if target == "" {
 			target = "sha256:" + strings.Repeat("0", 64)
@@ -42,6 +42,20 @@ func imageListing(names []string, targets map[string]string) string {
 		lines = append(lines, name+" application/vnd.oci.image.index.v1+json "+target+" 1.2 MiB linux/amd64 -")
 	}
 	return strings.Join(lines, "\n") + "\n"
+}
+
+// pinnedDigest returns the digest a name resolves to when imported from its pinned ref: its own, or its repository's digest name's.
+func pinnedDigest(name string, names []string) string {
+	if _, digest, pinned := strings.Cut(name, "@"); pinned {
+		return digest
+	}
+	repository := name[:strings.LastIndex(name, ":")]
+	for _, other := range names {
+		if digestName, digest, pinned := strings.Cut(other, "@"); pinned && digestName == repository {
+			return digest
+		}
+	}
+	return ""
 }
 
 func (f *fakeContainerd) Run(_ context.Context, name string, args ...string) (string, error) {
@@ -358,6 +372,19 @@ func TestWaitForImagesRequiresImportedDigests(t *testing.T) {
 	}
 	if calls != len(replies) {
 		t.Fatalf("image listing checks %d, want %d", calls, len(replies))
+	}
+}
+
+func TestRequireImagesRejectsATagPointingAtOtherContent(t *testing.T) {
+	names, err := release.ContainerdNames(pinnedImage)
+	if err != nil {
+		t.Fatal(err)
+	}
+	listing := imageListing(names, map[string]string{names[0]: "sha256:" + strings.Repeat("2", 64)})
+	execute := imageListingExec(func(context.Context, string, ...string) (string, error) { return listing, nil })
+	err = requireImages(context.Background(), execute, "/custom/k0s", []string{pinnedImage})
+	if err == nil || !strings.Contains(err.Error(), names[0]+" points to") {
+		t.Fatalf("a tag pointing at other content must fail the check, got %v", err)
 	}
 }
 
