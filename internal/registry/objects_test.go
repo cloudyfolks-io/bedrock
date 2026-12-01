@@ -310,11 +310,10 @@ func TestJobserviceEgressPolicyWithoutBlockedAddresses(t *testing.T) {
 }
 
 func TestJobserviceEgressPolicyMatchesTheRenderedJobservicePods(t *testing.T) {
-	cfg, err := release.LoadBuildConfig(filepath.Join("..", "..", "release", "components.yaml"))
+	cfg, err := release.LoadBuildConfig(filepath.Join("testdata", "harbor-chart.yaml"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg.Components = slices.DeleteFunc(cfg.Components, func(component release.ComponentConfig) bool { return component.Name != "registry" })
 	out := t.TempDir()
 	opts := release.BuildOptions{Version: "v9.9.9", Image: "ghcr.io/cloudyfolks-io/bedrock:v9.9.9", Out: out, Helm: "helm", Root: filepath.Join("..", ".."), CacheDir: t.TempDir()}
 	if err := release.Build(cfg, opts); err != nil {
@@ -327,6 +326,9 @@ func TestJobserviceEgressPolicyMatchesTheRenderedJobservicePods(t *testing.T) {
 	policy := JobserviceEgressPolicy(baseConfig(), nil)
 	want, _, _ := unstructured.NestedStringMap(policy.Object, "spec", "podSelector", "matchLabels")
 	deployment := find(t, bundle.Addons["registry"], "Deployment", "harbor-jobservice")
+	if deployment.GetNamespace() != policy.GetNamespace() {
+		t.Errorf("the jobservice runs in %q, the policy applies to %q", deployment.GetNamespace(), policy.GetNamespace())
+	}
 	labels, _, _ := unstructured.NestedStringMap(deployment.Object, "spec", "template", "metadata", "labels")
 	for key, value := range want {
 		if labels[key] != value {

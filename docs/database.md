@@ -1,5 +1,7 @@
 # Databases
 
+This guide applies to legacy releases. The core release does not ship managed PostgreSQL, MySQL or Valkey.
+
 ## What the database area does
 
 The database area gives a project managed PostgreSQL, MySQL and Valkey databases.

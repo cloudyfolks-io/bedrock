@@ -64,8 +64,8 @@ Read `docs/authn.md` for users, groups, LDAP and OIDC, API tokens,
 - [Secrets at rest](docs/secrets-at-rest.md): Secret encryption, the key file and KMS v2.
 - [Storage keys](docs/storage.md): the cephx key type, its kernel rule and the rotation stages.
 - [Object storage](docs/object-storage.md): S3 users and buckets on the shared Ceph object store.
-- [Databases](docs/database.md): managed PostgreSQL with users, logical databases, backups and restore.
-- [Registry](docs/registry.md): Harbor registries and robot credentials.
+- [Legacy databases](docs/database.md): managed database configuration for legacy releases.
+- [Legacy Harbor registry](docs/registry.md): Harbor registries and robot credentials for legacy releases.
 - [Proxy and panel API](docs/proxy.md): the edge service for the panel and the API.
 - [Panel](docs/panel.md): the web console.
 - [Addons, audit and monitoring](docs/addons.md): optional addons, audit log and metering.

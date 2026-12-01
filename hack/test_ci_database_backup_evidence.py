@@ -148,12 +148,13 @@ e2e_cleanup() {{ echo "cleanup:$(have_evidence)"; exit 73; }}
         self.assertEqual(result.returncode, 73, result.stderr)
         self.assertFalse(self.evidence.exists())
 
-    def test_core_suite_keeps_compute_clusters_backups_and_tenant_cascade(self):
+    def test_core_suite_keeps_compute_containers_clusters_backups_and_tenant_cascade(self):
         result = self.run_harness("")
         self.assertEqual(result.returncode, 0, result.stderr)
         steps = re.findall(r"^=== (\w+)$", result.stdout, re.M)
         self.assertFalse(any(step.startswith(("database_", "registry_")) for step in steps))
-        for step in ("compute_vm", "compute_snapshot", "clusters_provision", "clusters_delete",
+        for step in ("compute_vm", "compute_snapshot", "container_lifecycle",
+                     "clusters_provision", "clusters_delete", "addons_no_legacy_runtime",
                      "backup_once", "backup_restore_replace", "backup_restore_deleted",
                      "cascade_project", "cascade_tenant"):
             self.assertIn(step, steps)
