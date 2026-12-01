@@ -405,6 +405,31 @@ func TestTenantWorkloadsMustUseTheConfiguredRuntimeClass(t *testing.T) {
 	requireDenied(t, w.eddie.Create(context.Background(), plainPod("other", "acme-shop", other)), "runtimeClassName must be kata")
 	mustCreate(t, w.root, workloadsWith("kata", func(s *corev1.PodSpec) { s.RuntimeClassName = ptr.To("kata") })...)
 
+	// Submit the precomputed control plane StatefulSet as its shipped author.
+	const manager = "system:serviceaccount:k0smotron:k0smotron-controller-manager"
+	role := metav1.ObjectMeta{Name: "control-plane-author", Namespace: "acme-shop"}
+	mustCreate(t, w.admin,
+		&rbacv1.Role{ObjectMeta: role, Rules: []rbacv1.PolicyRule{{APIGroups: []string{"apps"}, Resources: []string{"statefulsets"}, Verbs: []string{"create"}}}},
+		&rbacv1.RoleBinding{
+			ObjectMeta: role,
+			RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: role.Name},
+			Subjects:   []rbacv1.Subject{{Kind: "ServiceAccount", Namespace: "k0smotron", Name: "k0smotron-controller-manager"}},
+		},
+	)
+	author := actingAs(t, w.cfg, manager, "system:serviceaccounts", "system:serviceaccounts:k0smotron", "system:authenticated")
+	template := deploymentWith("kmc-hosted", "acme-shop", keep)
+	controlPlane := &appsv1.StatefulSet{
+		ObjectMeta: template.ObjectMeta,
+		Spec: appsv1.StatefulSetSpec{
+			ServiceName: "kmc-hosted",
+			Selector:    template.Spec.Selector,
+			Template:    template.Spec.Template,
+		},
+	}
+	requireDenied(t, author.Create(context.Background(), controlPlane, client.DryRunAll), "runtimeClassName must be kata")
+	controlPlane.Spec.Template.Spec.RuntimeClassName = ptr.To("kata")
+	mustCreate(t, author, controlPlane)
+
 	rules.Data["runtimeClass"] = RequiredRuntimeClass("none")
 	if err := w.admin.Update(context.Background(), rules); err != nil {
 		t.Fatal(err)
