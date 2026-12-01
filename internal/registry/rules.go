@@ -31,9 +31,10 @@ type Rules struct {
 	ReservedNames    []string
 	ReservedPrefixes []string
 	DefaultQuotaGB   int64
+	MaxQuotaGB       int64
 }
 
-var ruleKeys = []string{"registry.host", "registry.reserved-names", "registry.reserved-prefixes", "registry.default-quota-gb"}
+var ruleKeys = []string{"registry.host", "registry.reserved-names", "registry.reserved-prefixes", "registry.default-quota-gb", "registry.max-quota-gb"}
 
 func ParseRules(values map[string]string) (Rules, error) {
 	effective := map[string]string{}
@@ -49,11 +50,13 @@ func ParseRules(values map[string]string) (Rules, error) {
 		effective[key] = value
 	}
 	quota, _ := strconv.ParseInt(effective["registry.default-quota-gb"], 10, 64)
+	maxQuota, _ := strconv.ParseInt(effective["registry.max-quota-gb"], 10, 64)
 	return Rules{
 		Host:             effective["registry.host"],
 		ReservedNames:    splitList(effective["registry.reserved-names"]),
 		ReservedPrefixes: splitList(effective["registry.reserved-prefixes"]),
 		DefaultQuotaGB:   quota,
+		MaxQuotaGB:       maxQuota,
 	}, nil
 }
 
