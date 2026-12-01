@@ -18,12 +18,13 @@ base_images=(golang:1.27 gcr.io/distroless/static:nonroot registry:3 node:24-boo
 version_a=v0.0.0-e2e.1
 version_b=v0.0.0-e2e.2
 upgrade_env="REGISTRY=localhost:$port ARCH=$arch VERSION_A=$version_a VERSION_B=$version_b K0S_A=v1.36.2+k0s.0 K0S_B=v1.36.3+k0s.1"
-release_ref=${CI_RELEASE_REF:-v0.5.0}
-known_jobs=(test e2e-kind e2e-bundle e2e-upgrade e2e-upgrade-abort e2e-authn e2e-tenant e2e-upgrade-from-release)
+release_ref=${CI_RELEASE_REF:-}
+default_jobs=(test e2e-kind e2e-bundle e2e-upgrade e2e-upgrade-abort e2e-authn e2e-tenant)
+known_jobs=("${default_jobs[@]}" e2e-upgrade-from-release)
 vm_path=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 
 if [ "$#" -eq 0 ]; then
-  set -- "${known_jobs[@]}"
+  set -- "${default_jobs[@]}"
 fi
 
 is_known_job() {
@@ -39,6 +40,10 @@ is_known_job() {
 for job in "$@"; do
   if ! is_known_job "$job"; then
     echo "unknown job: $job" >&2
+    exit 1
+  fi
+  if [ "$job" = e2e-upgrade-from-release ] && [ -z "$release_ref" ]; then
+    echo "e2e-upgrade-from-release requires an explicit CI_RELEASE_REF" >&2
     exit 1
   fi
 done

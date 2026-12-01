@@ -335,6 +335,9 @@ func ensureRelease(ctx context.Context, c client.Client, releaseDir, running, ve
 	if bundle.Spec.Version != version {
 		return fmt.Errorf("the bundle release is %s, want %s", bundle.Spec.Version, version)
 	}
+	if running != "" && !slices.Contains(bundle.Spec.UpgradeFrom, running) {
+		return fmt.Errorf("release %s does not support upgrading from %s", version, running)
+	}
 	if err := addons.CheckRetiredProducts(ctx, c, running, bundle.Spec); err != nil {
 		return err
 	}

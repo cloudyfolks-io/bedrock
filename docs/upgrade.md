@@ -8,6 +8,10 @@ For an offline upgrade, verify the downloaded bundle on a connected host, then p
 
 ## Releases that remove managed databases or Harbor
 
+The first lean release supports fresh installs and a separately qualified
+adoption from the legacy Ansible deployment. Its `upgradeFrom` list is empty.
+It does not support in-place upgrades from older Go Bedrock releases.
+
 Before upgrading an existing deployment, migrate these services and verify that
 the replacement can restore their data and serve their clients. Keep the source
 and its backups until the migration is accepted. Do not delete database
@@ -155,7 +159,6 @@ The OSD, mon, mgr, mds and rgw pods are not part of the reservation. They have t
 The agent writes the values as `--system-reserved`, `--kube-reserved`, `--eviction-hard` and, when set, `--max-pods` and `--resolv-conf` in `--kubelet-extra-args` of the k0s unit. `bedrock init` and `bedrock join` write them on a new host. Use `--kubelet-setting` to pass the supported Settings as `key=value` pairs during installation. Bedrock checks that a configured resolver file exists before it writes the flag.
 An existing host gets them in the `K0sReconfigure` step of the Workers phase. The step reads the settings of the cluster, changes the unit, runs `systemctl daemon-reload` and restarts k0s one node at a time, after the drain. Flags that an administrator added to `--kubelet-extra-args` stay.
 
-## Upgrade from v0.5.0
+## Release image pin
 
-The release `upgradeFrom` list names the versions that a release can replace. The 1.0 line lists `v0.5.0`. `hack/check-release.sh` fails when this list is empty.
 The release workflow pushes the Bedrock image, then runs `bedrock release pin-image` with the digest of the image. The files `release.yaml`, `images.txt` and the manifests in the bundle then name the image as `<tag>@sha256:<digest>`. The release directory inside the image keeps the tag, because the digest of an image cannot be part of the image.

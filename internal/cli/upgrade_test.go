@@ -257,6 +257,21 @@ func TestUpgradeRefusesToRequestRemovalOfAnEnabledAddon(t *testing.T) {
 	}
 }
 
+func TestUpgradeRefusesAnUnlistedSourceBeforeCreatingTheRelease(t *testing.T) {
+	withVersion(t, "v0.3.0")
+	ctx := context.Background()
+	c := upgradeClient(t, "v0.2.1", "amd64")
+	var stdout, stderr bytes.Buffer
+	opts := upgradeOptions{to: "v0.3.0", bundles: []string{writeUpgradeBundle(t, "v0.3.0", "amd64")}, root: t.TempDir(), timeout: time.Second}
+	if code := RunUpgrade(ctx, opts, upgradeDeps(c, ""), &stdout, &stderr); code != 1 || !strings.Contains(stderr.String(), "does not support upgrading from v0.2.1") {
+		t.Fatalf("exit %d stderr %q stdout %q", code, stderr.String(), stdout.String())
+	}
+	var release v1alpha1.Release
+	if err := c.Get(ctx, client.ObjectKey{Name: "v0.3.0"}, &release); err == nil || client.IgnoreNotFound(err) != nil {
+		t.Fatalf("target release read returned %v, want NotFound", err)
+	}
+}
+
 func TestUpgradeStagesTheReleaseAndStreams(t *testing.T) {
 	withVersion(t, "v0.3.0")
 	c := upgradeClient(t, "v0.2.0", "amd64")
