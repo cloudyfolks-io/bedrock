@@ -54,7 +54,8 @@ func createToken(w http.ResponseWriter, r *http.Request, deps Deps, who caller) 
 		httpjson.WriteDecodeError(w, err)
 		return
 	}
-	if utf8.RuneCountInString(body.Description) > maxDescription {
+	// Nothing enforces scopes yet, so refuse them rather than store a false limit.
+	if utf8.RuneCountInString(body.Description) > maxDescription || len(body.Scopes) > 0 {
 		httpjson.WriteError(w, http.StatusBadRequest, "invalid_request")
 		return
 	}
