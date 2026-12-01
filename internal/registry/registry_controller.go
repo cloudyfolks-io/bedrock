@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
+	"strings"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -94,6 +96,19 @@ func (r *RegistryReconciler) reconcileProject(ctx context.Context, reg *v1alpha1
 	if reason, message := nameProblem(name, rules, approved(reg)); reason != "" {
 		return got, result{reason: reason, message: message, requeue: usageInterval}, nil
 	}
+	reason, message := specProblem(reg, rules)
+	if reason == "" {
+		if reason, message, err = r.webhookNamespaceProblem(ctx, reg); err != nil {
+			return got, result{}, err
+		}
+	}
+	if reason == reasonWebhookURL && reg.Status.ProjectName == name {
+		// A URL accepted before the check may still be a live policy in Harbor.
+		return r.dropWebhook(ctx, reg, name, got, result{reason: reason, message: message, requeue: usageInterval})
+	}
+	if reason != "" {
+		return got, result{reason: reason, message: message, requeue: usageInterval}, nil
+	}
 	harborClient, unavailable, err := r.connector().Harbor(ctx)
 	if err != nil {
 		return got, result{}, err
@@ -102,6 +117,59 @@ func (r *RegistryReconciler) reconcileProject(ctx context.Context, reg *v1alpha1
 		return got, result{reason: reasonNotAvailable, message: unavailable, requeue: unavailableRequeue}, nil
 	}
 	got, out, err := r.converge(ctx, reg, harborClient, rules, name, got)
+	return got, harborOutcome(out, err), harborError(err)
+}
+
+// webhookNamespaceProblem refuses hosts the cluster DNS search domains complete inside Harbor:
+// <...>.<namespace> through svc.cluster.local, and <pod>.<service> through <Harbor namespace>.svc.cluster.local.
+func (r *RegistryReconciler) webhookNamespaceProblem(ctx context.Context, reg *v1alpha1.Registry) (string, string, error) {
+	if reg.Spec.Webhook == nil {
+		return "", "", nil
+	}
+	parsed, err := url.Parse(reg.Spec.Webhook.URL)
+	if err != nil {
+		return "", "", nil
+	}
+	labels := strings.Split(strings.TrimSuffix(strings.ToLower(parsed.Hostname()), "."), ".")
+	if len(labels) < 2 {
+		return "", "", nil
+	}
+	last := labels[len(labels)-1]
+	if found, err := objectExists(ctx, r.Client, client.ObjectKey{Name: last}, &corev1.Namespace{}); err != nil || found {
+		return reasonWebhookURL, "the webhook URL must not name a service in the namespace " + last, err
+	}
+	if len(labels) != 2 {
+		return "", "", nil
+	}
+	if found, err := objectExists(ctx, r.Client, client.ObjectKey{Namespace: Namespace, Name: last}, &corev1.Service{}); err != nil || found {
+		return reasonWebhookURL, "the webhook URL must not name the service " + last + " in " + Namespace, err
+	}
+	return "", "", nil
+}
+
+func objectExists(ctx context.Context, c client.Client, key client.ObjectKey, obj client.Object) (bool, error) {
+	err := c.Get(ctx, key, obj)
+	if apierrors.IsNotFound(err) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+func (r *RegistryReconciler) dropWebhook(ctx context.Context, reg *v1alpha1.Registry, name string, got facts, out result) (facts, result, error) {
+	hc, unavailable, err := r.connector().Harbor(ctx)
+	if err != nil {
+		return got, result{}, err
+	}
+	if unavailable != "" {
+		return got, result{reason: reasonNotAvailable, message: unavailable, requeue: unavailableRequeue}, nil
+	}
+	project, err := hc.GetProject(ctx, name)
+	if errors.Is(err, harbor.ErrNotFound) {
+		return got, out, nil
+	}
+	if err == nil && claimed(reg.Status.ProjectID, project.ID, reg.Status.ProjectMarkedAt, project.Created) {
+		err = hc.DeleteWebhook(ctx, name)
+	}
 	return got, harborOutcome(out, err), harborError(err)
 }
 
@@ -470,7 +538,7 @@ func registriesOfSetting(c client.Client) handler.MapFunc {
 
 func registrySetting(obj client.Object) bool {
 	switch obj.GetName() {
-	case "registry.host", "registry.default-quota-gb", "registry.reserved-names", "registry.reserved-prefixes":
+	case "registry.host", "registry.default-quota-gb", "registry.max-quota-gb", "registry.reserved-names", "registry.reserved-prefixes":
 		return true
 	}
 	return false
