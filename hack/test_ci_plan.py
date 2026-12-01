@@ -63,12 +63,12 @@ class PlanTest(unittest.TestCase):
         self.assertIn("schedule:", workflow)
         self.assertIn("workflow_dispatch:", workflow)
         self.assertIn(
-            "needs: [plan, fast-checks, envtest, e2e-kind, e2e-authn, e2e-tenant, upgrade-build, e2e-upgrade]",
+            "needs: [source-tree, plan, fast-checks, envtest, e2e-kind, e2e-authn, e2e-tenant, upgrade-build, e2e-upgrade]",
             workflow,
         )
         release = (Path(__file__).resolve().parents[1] / ".github/workflows/release.yml").read_text()
         self.assertIn("uses: ./.github/workflows/ci.yml", release)
-        self.assertIn("needs: qualification", release)
+        self.assertIn("needs: [prepare, qualification]", release)
         self.assertEqual(workflow.count("hack/e2e-upgrade-build.sh"), 1)
         self.assertIn("needs: [upgrade-build]", workflow)
         self.assertIn('test "$(cat dist/upgrade-source)" = "$(git rev-parse HEAD)"', workflow)
@@ -83,45 +83,26 @@ class PlanTest(unittest.TestCase):
         step = workflow.split("      - &disable-swap\n", 1)[1].split("      - ", 1)[0]
         self.assertIn("        timeout-minutes: 2\n", step)
 
-    def test_manual_bootstrap_retry_selects_only_failed_e2e_and_skips_qualification(self):
+    def test_non_pr_qualification_selects_every_suite(self):
         root = Path(__file__).resolve().parents[1]
         workflow = (root / ".github/workflows/ci.yml").read_text()
-        self.assertRegex(workflow, r"\n      bootstrap_retry:\n[^\n]+\n        type: boolean\n        default: false\n")
-        self.assertRegex(workflow, r"\n      bootstrap_retry_scope:\n[^\n]+\n        type: choice\n"
-                         r"        options: \[all, init, tenant\]\n        default: all\n")
-        self.assertIn("  workflow_call:\npermissions:", workflow)
+        self.assertIn("  workflow_dispatch:\n  workflow_call:\npermissions:", workflow)
         plan = workflow.split("  plan:\n", 1)[1].split("  fast-checks:\n", 1)[0]
-        self.assertIn("github.event_name == 'workflow_dispatch' && inputs.bootstrap_retry", plan)
         script = textwrap.dedent(plan.split("        run: |\n", 1)[1])
         with tempfile.TemporaryDirectory() as scratch:
             (Path(scratch) / "hack").symlink_to(root / "hack")
-            for event, retry, scope, expected in (
-                ("workflow_dispatch", "true", "", ["authn", "tenant", "upgrade"]),
-                ("workflow_dispatch", "true", "all", ["authn", "tenant", "upgrade"]),
-                ("workflow_dispatch", "true", "init", ["authn", "tenant"]),
-                ("workflow_dispatch", "true", "tenant", ["tenant"]),
-                ("workflow_dispatch", "true", "unexpected", None),
-                ("workflow_dispatch", "false", "init", sorted(ALL)),
-                ("schedule", "true", "init", sorted(ALL)),
-                ("push", "false", "", sorted(ALL)),  # Release calls CI from a tag push.
-            ):
-                with self.subTest(event=event, retry=retry, scope=scope):
+            for event in ("workflow_dispatch", "schedule", "push"):
+                with self.subTest(event=event):
                     result = subprocess.run(
                         ["bash", "-e", "-c", script], cwd=scratch,
-                        env={**os.environ, "EVENT": event, "BOOTSTRAP_RETRY": retry,
-                             "BOOTSTRAP_RETRY_SCOPE": scope, "GITHUB_OUTPUT": "/dev/stdout"},
+                        env={**os.environ, "EVENT": event, "GITHUB_OUTPUT": "/dev/stdout"},
                         capture_output=True, text=True,
                     )
-                    if expected is None:
-                        self.assertNotEqual(result.returncode, 0)
-                        self.assertEqual(result.stdout, "")
-                        continue
                     self.assertEqual(result.returncode, 0, result.stderr)
-                    self.assertEqual(json.loads(result.stdout.removeprefix("jobs=")), expected)
-        for job, next_job in (("envtest", "test"), ("test", "e2e-kind")):
-            section = workflow.split(f"  {job}:\n", 1)[1].split(f"  {next_job}:\n", 1)[0]
-            self.assertIn("github.event_name != 'workflow_dispatch' || !inputs.bootstrap_retry", section)
-        self.assertIn("inputs.bootstrap_retry && 'bootstrap-retry (no qualification)' || 'test'", workflow)
+                    self.assertEqual(json.loads(result.stdout.removeprefix("jobs=")), sorted(ALL))
+
+    def test_tenant_uses_exact_source_fast_checks_artifact(self):
+        workflow = (Path(__file__).resolve().parents[1] / ".github/workflows/ci.yml").read_text()
         producer = workflow.split("\n  fast-checks:\n", 1)[1].split("\n  envtest:\n", 1)[0]
         tenant = workflow.split("\n  e2e-tenant:\n", 1)[1].split("\n  upgrade-build:\n", 1)[0]
         self.assertIn("    needs: [fast-checks, plan]\n", tenant)
@@ -138,6 +119,8 @@ class PlanTest(unittest.TestCase):
         for tier in ([], ["kind"], sorted(ALL)):
             with self.subTest(tier=tier):
                 jobs = {name: {"result": "success"} for name in ("plan", "fast-checks", "envtest")}
+                event = "workflow_dispatch" if tier == sorted(ALL) else "pull_request"
+                jobs["source-tree"] = {"result": "success" if event == "pull_request" else "skipped"}
                 jobs["plan"]["outputs"] = {"jobs": json.dumps(tier)}
                 jobs.update({
                     name: {"result": "success" if key in tier else "skipped"}
@@ -147,10 +130,10 @@ class PlanTest(unittest.TestCase):
                     )
                 })
 
-                def run(payload):
+                def run(payload, event_name=event):
                     return subprocess.run(
-                        ["bash", "-e", "-c", script], env={**os.environ, "JOB_RESULTS": json.dumps(payload)},
-                        capture_output=True, text=True,
+                        ["bash", "-e", "-c", script], capture_output=True, text=True,
+                        env={**os.environ, "GITHUB_EVENT_NAME": event_name, "JOB_RESULTS": json.dumps(payload)},
                     )
 
                 result = run(jobs)
@@ -161,3 +144,7 @@ class PlanTest(unittest.TestCase):
                 if tier:
                     self.assertNotEqual(run(jobs | {"e2e-kind": {"result": "failure"}}).returncode, 0)
                 self.assertNotEqual(run(jobs | {"plan": {"result": "success", "outputs": {}}}).returncode, 0)
+                if event == "pull_request":
+                    result = run(jobs | {"source-tree": {"result": "skipped"}}, "workflow_dispatch")
+                    self.assertIn("Unexpected qualification plan", result.stderr)
+                    self.assertNotEqual(result.returncode, 0)
