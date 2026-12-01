@@ -72,8 +72,9 @@ type env struct {
 }
 
 type adminLogin struct {
-	totp          totpState
-	recoveryCodes []string
+	totp                  totpState
+	recoveryCodes         []string
+	thirdPartyAccessToken string
 }
 
 type clusterInfo struct {
@@ -196,7 +197,7 @@ func TestAuthnEndToEnd(t *testing.T) {
 	e := setupEnv(t)
 
 	var admin adminLogin
-	t.Run("admin password login enrolls totp and kube-apiserver accepts it", func(t *testing.T) {
+	t.Run("admin password login enrolls totp without granting third-party kube access", func(t *testing.T) {
 		admin = testAdminPasswordAndTOTP(t, e)
 	})
 
@@ -223,9 +224,9 @@ func TestAuthnEndToEnd(t *testing.T) {
 		admin.totp = testRefreshRotation(t, e, admin.totp)
 	})
 
-	t.Run("token exchange allows a listed audience and refuses others", func(t *testing.T) {
+	t.Run("token exchange requires a first-party subject and a listed audience", func(t *testing.T) {
 		requireAdmin(t, admin)
-		testTokenExchange(t, e, admin.recoveryCodes[0])
+		testTokenExchange(t, e, admin.recoveryCodes[0], admin.thirdPartyAccessToken)
 	})
 
 	t.Run("password lockout after the threshold", func(t *testing.T) {
@@ -276,14 +277,18 @@ func testAdminPasswordAndTOTP(t *testing.T, e env) adminLogin {
 	if !slices.Contains(amr, "pwd") || !slices.Contains(amr, "otp") {
 		t.Fatalf("admin: access token amr = %v, want pwd and otp", amr)
 	}
-	whoami := kubectlWhoami(t, e.api, tokens.AccessToken)
-	if whoami.Status.UserInfo.Username != "bedrock:admin" {
-		t.Fatalf("admin: whoami username = %q, want bedrock:admin", whoami.Status.UserInfo.Username)
+	requireThirdPartyToken(t, e, tokens.AccessToken)
+	return adminLogin{totp: state, recoveryCodes: recoveryCodes, thirdPartyAccessToken: tokens.AccessToken}
+}
+
+func requireThirdPartyToken(t *testing.T, e env, token string) {
+	t.Helper()
+	if aud := claimStrings(jwtPayload(t, token)["aud"]); !slices.Equal(aud, []string{clientE2EOIDC}) {
+		t.Fatalf("third-party access token aud = %v, want only %s", aud, clientE2EOIDC)
 	}
-	if !slices.Contains(whoami.Status.UserInfo.Groups, "bedrock:bedrock-admins") {
-		t.Fatalf("admin: whoami groups = %v, want bedrock:bedrock-admins", whoami.Status.UserInfo.Groups)
+	if refused, stderr := kubectlRefused(e.api, token); !refused {
+		t.Fatalf("third-party access token: kubectl auth whoami must return Unauthorized: %s", stderr)
 	}
-	return adminLogin{totp: state, recoveryCodes: recoveryCodes}
 }
 
 func requireCrossSiteRefused(t *testing.T, c *loginClient, ch challenge) {
@@ -422,11 +427,9 @@ func testLDAPUser(t *testing.T, e env) {
 	}
 }
 
-func testDexUser(t *testing.T, e env) {
+func startDexLogin(t *testing.T, e env, c *loginClient, clientID, verifier string) challenge {
 	t.Helper()
-	c := newLoginClient(t, e)
-	verifier := randomToken(32)
-	ch := c.startAuthorize(t, clientE2EOIDC, verifier, loginScopes)
+	ch := c.startAuthorize(t, clientID, verifier, loginScopes)
 	if ch.Type != "username" || !hasProvider(ch.Providers, "dex") {
 		t.Fatalf("carol: the first challenge is %q with providers %v, want username listing dex", ch.Type, ch.Providers)
 	}
@@ -435,12 +438,19 @@ func testDexUser(t *testing.T, e env) {
 	issuerHost := hostOf(t, e.issuer)
 	loginPage := followUntil(t, c, c.get(t, ch.Redirect), passwordForm(issuerHost))
 	followUntil(t, c, c.postUpstreamLogin(t, loginPage, "carol@example.test", "dex-carol-test-pw"), loginApp(issuerHost))
-	ch = c.current(t)
+	return c.current(t)
+}
+
+func testDexUser(t *testing.T, e env) {
+	t.Helper()
+	c := newLoginClient(t, e)
+	verifier := randomToken(32)
+	ch := startDexLogin(t, e, c, clientE2EOIDC, verifier)
 	requireChallenge(t, "carol: after the dex callback", ch, "totp-enroll")
 	if ch.Enroll == nil || ch.Enroll.Secret == "" {
 		t.Fatalf("carol: the totp-enroll challenge carries no secret")
 	}
-	ch, _ = c.totpAnswer(t, ch, "totp-enroll", totpState{seed: decodeSeed(t, ch.Enroll.Secret)})
+	ch, state := c.totpAnswer(t, ch, "totp-enroll", totpState{seed: decodeSeed(t, ch.Enroll.Secret)})
 	requireChallenge(t, "carol: after the enrollment code", ch, "totp-enroll")
 	ch = c.acknowledgeRecoveryCodes(t, ch)
 	requireChallenge(t, "carol: after acknowledging the recovery codes", ch, "done")
@@ -452,11 +462,19 @@ func testDexUser(t *testing.T, e env) {
 	if amr := claimStrings(claims["amr"]); !slices.Contains(amr, "fed") || !slices.Contains(amr, "otp") {
 		t.Fatalf("carol: access token amr = %v, want fed and otp", amr)
 	}
-	whoami := kubectlWhoami(t, e.api, tokens.AccessToken)
+	requireThirdPartyToken(t, e, tokens.AccessToken)
+
+	c = newLoginClient(t, e)
+	verifier = randomToken(32)
+	ch = startDexLogin(t, e, c, clientCLI, verifier)
+	requireChallenge(t, "carol: after the first-party dex callback", ch, "totp")
+	ch, _ = c.totpAnswer(t, ch, "totp", state)
+	cliTokens := tokensFrom(t, e, tokenRequest(t, e, codeForm(clientCLI, verifier, c.finishLogin(t, ch))))
+	whoami := kubectlWhoami(t, e.api, cliTokens.AccessToken)
 	if !slices.Contains(whoami.Status.UserInfo.Groups, "bedrock:ops") {
 		t.Fatalf("carol: whoami groups = %v, want bedrock:ops", whoami.Status.UserInfo.Groups)
 	}
-	if !kubectlCanI(t, e.api, tokens.AccessToken, "get", "pods", "team-a") {
+	if !kubectlCanI(t, e.api, cliTokens.AccessToken, "get", "pods", "team-a") {
 		t.Fatalf("carol: denied get pods in team-a, want allowed")
 	}
 }
@@ -508,6 +526,9 @@ func testDeviceFlowAndKubeconfig(t *testing.T, e env, state totpState) totpState
 	if whoami.Status.UserInfo.Username != "bedrock:admin" {
 		t.Fatalf("device flow kubeconfig: whoami username = %q, want bedrock:admin", whoami.Status.UserInfo.Username)
 	}
+	if !slices.Contains(whoami.Status.UserInfo.Groups, "bedrock:bedrock-admins") {
+		t.Fatalf("device flow kubeconfig: whoami groups = %v, want bedrock:bedrock-admins", whoami.Status.UserInfo.Groups)
+	}
 	return next
 }
 
@@ -533,7 +554,7 @@ func testRefreshRotation(t *testing.T, e env, state totpState) totpState {
 	return next
 }
 
-func testTokenExchange(t *testing.T, e env, recoveryCode string) {
+func testTokenExchange(t *testing.T, e env, recoveryCode, thirdPartyAccessToken string) {
 	t.Helper()
 	c := newLoginClient(t, e)
 	verifier := randomToken(32)
@@ -548,10 +569,14 @@ func testTokenExchange(t *testing.T, e env, recoveryCode string) {
 	requireChallenge(t, "token exchange: after a recovery code", ch, "done")
 	subject := tokensFrom(t, e, tokenRequest(t, e, codeForm(clientCLI, verifier, c.finishLogin(t, ch))))
 
+	refused := tokenRefusal(t, e, clientTokenRequest(t, e, exchangeForm(thirdPartyAccessToken, exchangeAudience), clientExchange, exchangeSecret))
+	if refused.Error != "invalid_request" {
+		t.Fatalf("token exchange: third-party subject error = %q, want invalid_request", refused.Error)
+	}
 	exchanged := tokensFrom(t, e, clientTokenRequest(t, e, exchangeForm(subject.AccessToken, exchangeAudience), clientExchange, exchangeSecret))
 	claims := jwtPayload(t, exchanged.AccessToken)
-	if aud := claimStrings(claims["aud"]); !slices.Contains(aud, exchangeAudience) {
-		t.Fatalf("token exchange: aud = %v, want %s", aud, exchangeAudience)
+	if aud := claimStrings(claims["aud"]); !slices.Equal(aud, []string{exchangeAudience}) {
+		t.Fatalf("token exchange: aud = %v, want only %s", aud, exchangeAudience)
 	}
 	if claims["sub"] != v1alpha1.UserAdmin {
 		t.Fatalf("token exchange: sub = %v, want %s", claims["sub"], v1alpha1.UserAdmin)
@@ -561,7 +586,7 @@ func testTokenExchange(t *testing.T, e env, recoveryCode string) {
 		t.Fatalf("token exchange: act.sub = %v, want %s", act["sub"], clientExchange)
 	}
 
-	refused := tokenRefusal(t, e, clientTokenRequest(t, e, exchangeForm(subject.AccessToken, "not-allowed"), clientExchange, exchangeSecret))
+	refused = tokenRefusal(t, e, clientTokenRequest(t, e, exchangeForm(subject.AccessToken, "not-allowed"), clientExchange, exchangeSecret))
 	if refused.Error != "invalid_target" {
 		t.Fatalf("token exchange: refusal error = %q, want invalid_target", refused.Error)
 	}
