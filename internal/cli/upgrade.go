@@ -349,8 +349,8 @@ func ensureRelease(ctx context.Context, c client.Client, releaseDir, version str
 		}
 		if drift := specDrift(existing.Spec, bundle.Spec); len(drift) > 0 {
 			// The operator acts on the Release only after the Cluster asks for it, so a rerun can create it again.
-			_ = c.Delete(ctx, &existing)
-			return fmt.Errorf("release %s was stored without %s: the Release CRD does not keep them", version, strings.Join(drift, ", "))
+			return errors.Join(fmt.Errorf("release %s was stored without %s: the Release CRD does not keep them", version, strings.Join(drift, ", ")),
+				c.Delete(ctx, &existing, client.Preconditions{UID: &existing.UID}))
 		}
 		return nil
 	}
@@ -364,6 +364,7 @@ func ensureRelease(ctx context.Context, c client.Client, releaseDir, version str
 }
 
 // applyReleaseCRD applies the Release CRD of the target release first, because the API server drops the fields the old CRD does not know.
+// The Release CRD must stay additive: the CLI applies it while the old operator still runs.
 func applyReleaseCRD(ctx context.Context, c client.Client, bundle release.Bundle, interval time.Duration) error {
 	name := "releases." + v1alpha1.GroupVersion.Group
 	for _, group := range bundle.Groups {
