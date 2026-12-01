@@ -171,7 +171,8 @@ kubectl -n acme-prod get virtualmachinebackup web-daily -o yaml
 
 The field `status.phase` is `Pending`, `InProgress`, `Completed` or
 `Failed`. The field `status.lastBackup` is the time of the newest completed
-backup. The field `status.backups` lists the newest completed backups. Each
+backup. The field `status.backups` lists the newest completed backups, up to
+365, the most that `keep` allows. Each
 entry has an `id`, a `time` and `sizeBytes`.
 
 When you delete a `VirtualMachineBackup`, Bedrock deletes its schedule and
