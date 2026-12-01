@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 
 	"github.com/google/go-containerregistry/pkg/name"
@@ -19,11 +20,15 @@ type importObject struct {
 	offset int64
 }
 
-// ImportVerifiedOCI copies an admitted local Buildx layout to a digest-only OCI
-// repository reference. The caller must supply the independently approved index
-// digest and repository in target; this function checks content integrity, not
-// artifact provenance or destination authorization. Current coverage uses an
-// isolated registry transport; there is no CLI, service, or promotion caller.
+var importRepositoryComponent = regexp.MustCompile(`^[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*$`)
+
+// ImportVerifiedOCI copies an admitted local Buildx image graph to a
+// digest-only OCI repository reference. It does not import signatures,
+// referrers, or signed release bytes. The caller must supply the independently
+// approved index digest and repository in target. This function checks image
+// content integrity; it does not verify provenance or destination authorization.
+// Current coverage uses an isolated registry transport; there is no CLI,
+// service, or promotion caller.
 func ImportVerifiedOCI(ctx context.Context, source string, target name.Digest, wire http.RoundTripper) error {
 	repo := target.Context()
 	host := (&url.URL{Host: repo.RegistryStr()}).Hostname()
@@ -34,6 +39,16 @@ func ImportVerifiedOCI(ctx context.Context, source string, target name.Digest, w
 	if err != nil || expected.Algorithm != "sha256" || wire == nil {
 		return fmt.Errorf("OCI import requires a SHA-256 destination and an explicit transport")
 	}
+	if repo.RegistryStr() == "" {
+		return fmt.Errorf("OCI import requires an explicit destination registry")
+	}
+	repository := repo.RepositoryStr()
+	// name.Repository permits dot and empty components that proxies can normalize.
+	for component := range strings.SplitSeq(repository, "/") {
+		if !importRepositoryComponent.MatchString(component) {
+			return fmt.Errorf("OCI import requires a canonical destination repository path")
+		}
+	}
 	objects, snapshot, err := snapshotImport(source, expected)
 	if err != nil {
 		return err
@@ -42,7 +57,7 @@ func ImportVerifiedOCI(ctx context.Context, source string, target name.Digest, w
 
 	registry := importRegistry{
 		origin: url.URL{Scheme: repo.Scheme(), Host: repo.RegistryStr()},
-		path:   "/v2/" + repo.RepositoryStr(),
+		path:   "/v2/" + repository,
 		wire:   wire,
 	}
 	var missing []importObject

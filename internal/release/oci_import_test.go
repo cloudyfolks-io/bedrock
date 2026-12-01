@@ -27,7 +27,8 @@ import (
 )
 
 const importFixtureHost = "fixture.invalid"
-const importFixtureRepository = "/v2/bedrock/"
+const importFixtureRepositoryName = "project/bedrock.seed__image-v1"
+const importFixtureRepository = "/v2/" + importFixtureRepositoryName + "/"
 
 func importFixture(t *testing.T, editChild func([]byte) []byte) (layout.Path, name.Digest, v1.IndexManifest) {
 	t.Helper()
@@ -95,7 +96,7 @@ func importFixture(t *testing.T, editChild func([]byte) []byte) (layout.Path, na
 	if err := os.WriteFile(filepath.Join(dir, "index.json"), outer, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	repo, err := name.NewRepository(importFixtureHost+"/bedrock", name.StrictValidation)
+	repo, err := name.NewRepository(importFixtureHost+"/"+importFixtureRepositoryName, name.StrictValidation)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -244,7 +245,7 @@ func TestImportPromotionHandoff(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	repo, err := name.NewRepository(importFixtureHost+"/bedrock", name.StrictValidation)
+	repo, err := name.NewRepository(importFixtureHost+"/"+importFixtureRepositoryName, name.StrictValidation)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -299,6 +300,52 @@ func TestImportPromotionHandoff(t *testing.T) {
 	wire.mutations = 0
 	if err := ImportVerifiedOCI(t.Context(), string(source), target, wire); err != nil || wire.mutations != 0 || len(wire.writes) != 0 {
 		t.Fatalf("identical promotion retry performed %d mutations: %v", wire.mutations, err)
+	}
+}
+
+func TestImportVerifiedOCIRetryAfterLostCommittedIndexResponse(t *testing.T) {
+	source, target, _ := importFixture(t, nil)
+	wire := newImportFixtureWire(t)
+	indexPath := importFixtureRepository + "manifests/" + target.DigestStr()
+	wire.fail = func(req *http.Request) error {
+		if req.Method != http.MethodPut || req.URL.Path != indexPath {
+			return nil
+		}
+		rec := httptest.NewRecorder()
+		wire.handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusCreated {
+			t.Fatalf("fixture did not commit the index: HTTP %d", rec.Code)
+		}
+		return errors.New("fixture dropped the committed PUT response")
+	}
+	err := ImportVerifiedOCI(t.Context(), string(source), target, wire)
+	if err == nil || !strings.Contains(err.Error(), "registry transport request failed") {
+		t.Fatalf("expected a lost response error, got %v", err)
+	}
+	wire.requireStored(t, source, "manifests", target.DigestStr(), string(types.OCIImageIndex))
+	wire.fail = nil
+	wire.writes = nil
+	wire.mutations = 0
+	if err := ImportVerifiedOCI(t.Context(), string(source), target, wire); err != nil || wire.mutations != 0 {
+		t.Fatalf("retry rewrote the committed graph: writes %v, error %v", wire.writes, err)
+	}
+}
+
+func TestImportVerifiedOCIRejectsNoncanonicalDestination(t *testing.T) {
+	source, target, _ := importFixture(t, nil)
+	for _, path := range []string{
+		".", "..", "project/./image", "project/../../other", "/project/image",
+		"project//image", "project/image/", "project/.../image",
+	} {
+		repo, err := name.NewRepository(importFixtureHost+"/"+path, name.StrictValidation)
+		if err != nil {
+			t.Fatalf("fixture path %q must pass the library parser: %v", path, err)
+		}
+		wire := newImportFixtureWire(t)
+		err = ImportVerifiedOCI(t.Context(), string(source), repo.Digest(target.DigestStr()), wire)
+		if err == nil || !strings.Contains(err.Error(), "canonical destination repository path") || wire.requests != 0 {
+			t.Errorf("path %q: got %d registry requests and error %v", path, wire.requests, err)
+		}
 	}
 }
 
