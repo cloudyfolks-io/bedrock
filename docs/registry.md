@@ -1,5 +1,7 @@
 # Registry
 
+This guide applies to legacy releases. The core release does not ship Harbor.
+
 ## What you get
 
 Bedrock can run one shared Harbor for the whole cluster.

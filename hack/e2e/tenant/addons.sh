@@ -27,6 +27,21 @@ addons_seeded() {
   expect_equal false "$(kubectl get setting loki.enabled -o jsonpath='{.spec.value}')" "setting loki.enabled"
 }
 
+addons_no_legacy_runtime() {
+  if [ "$legacy_services" = 1 ]; then
+    return
+  fi
+  local namespace crd versions
+  for namespace in cnpg ps-operator bedrock-dbaas bedrock-registry; do
+    expect_refused NotFound kubectl get namespace "$namespace"
+  done
+  for crd in clusters.postgresql.cnpg.io objectstores.barmancloud.cnpg.io perconaservermysqls.ps.percona.com; do
+    expect_refused NotFound kubectl get crd "$crd"
+  done
+  versions=$(kubectl get databaseversions.bedrock.cloudyfolks.io -o name) || return 1
+  expect_equal "" "$versions" "database version seeds"
+}
+
 addons_kata() {
   local node
   node=$(hostname | tr '[:upper:]' '[:lower:]')

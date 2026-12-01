@@ -17,7 +17,6 @@ const runbookBase = "https://github.com/cloudyfolks-io/bedrock/blob/main/docs/al
 var alertRuleSources = []string{
 	"manifests/71-kube-prometheus-stack",
 	"manifests/addons/loki",
-	"manifests/addons/cnpg",
 }
 
 func ruleObjects(t *testing.T, dirs ...string) []*unstructured.Unstructured {
