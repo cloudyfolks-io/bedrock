@@ -83,7 +83,7 @@ var (
 )
 
 // webhookURLProblem keeps Harbor from calling into the cluster; the jobservice egress policy is the second layer.
-// The reconciler also refuses <service>.<namespace>; see webhookNamespaceProblem.
+// The reconciler also refuses names the cluster search domains complete; see webhookNamespaceProblem.
 func webhookURLProblem(raw string) string {
 	parsed, err := url.Parse(raw)
 	if err != nil || parsed.Scheme != "https" || parsed.Hostname() == "" {
