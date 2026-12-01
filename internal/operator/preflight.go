@@ -57,7 +57,7 @@ func preflight(ctx context.Context, env upgradeEnv, cluster v1alpha1.Cluster) (p
 	if problem := preflightProblem(in); problem != "" {
 		return phaseResult{Blocked: problem}, nil
 	}
-	if err := addons.CheckRetiredProducts(ctx, env.reader(), in.Target.Spec); err != nil {
+	if err := addons.CheckRetiredProducts(ctx, env.reader(), in.Running, in.Target.Spec); err != nil {
 		return phaseResult{Blocked: err.Error()}, nil
 	}
 	return phaseResult{Done: true}, nil
@@ -67,7 +67,7 @@ func recheckRetiredProducts(ctx context.Context, env upgradeEnv, cluster v1alpha
 	if cluster.Status.Upgrade == nil || env.Bundle.Spec.Version != cluster.Status.Upgrade.To {
 		return nil
 	}
-	return addons.CheckRetiredProducts(ctx, env.reader(), env.Bundle.Spec)
+	return addons.CheckRetiredProducts(ctx, env.reader(), cluster.Status.Upgrade.From, env.Bundle.Spec)
 }
 
 func gatherPreflight(ctx context.Context, env upgradeEnv, cluster v1alpha1.Cluster) (preflightInput, error) {

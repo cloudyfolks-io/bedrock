@@ -10,6 +10,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
@@ -41,18 +42,24 @@ func TestCheckRetiredProducts(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{Name: inventoryName(Registry), Namespace: release.SystemNamespace},
 		Data:       map[string]string{inventoryKey: `[{"kind":"Deployment","name":"harbor-core"}]`},
 	}
+	nativeCluster := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "postgresql.cnpg.io/v1",
+		"kind":       "Cluster",
+		"metadata":   map[string]any{"name": "orders", "namespace": "external-project"},
+	}}
 	legacy := []v1alpha1.ReleaseComponent{{Name: CNPG}, {Name: PerconaPS}, {Name: Registry}}
 	tests := []struct {
 		name       string
 		object     client.Object
-		resource   string
+		crd        string
 		components []v1alpha1.ReleaseComponent
 		want       string
 	}{
 		{name: "empty source"},
 		{name: "legacy retained", object: db, components: legacy},
-		{name: "database resource", object: db, resource: "databases", want: "still has Database resources"},
-		{name: "registry credential", object: credential, resource: "registrycredentials", want: "still has RegistryCredential resources"},
+		{name: "database resource", object: db, crd: "databases." + v1alpha1.GroupVersion.Group, want: "still has Database resources"},
+		{name: "registry credential", object: credential, crd: "registrycredentials." + v1alpha1.GroupVersion.Group, want: "still has RegistryCredential resources"},
+		{name: "CNPG cluster in another namespace", object: nativeCluster, crd: "clusters.postgresql.cnpg.io", want: "still has Cluster resources"},
 		{name: "enabled addon", object: cnpg, want: "cnpg, which is still enabled"},
 		{name: "managed database enabled", object: setting, want: "database.enabled is \"true\""},
 		{name: "harbor inventory", object: inventory, want: "registry, which still has an applied inventory"},
@@ -69,12 +76,12 @@ func TestCheckRetiredProducts(t *testing.T) {
 			if tt.object != nil {
 				builder.WithObjects(tt.object)
 			}
-			if tt.resource != "" {
+			if tt.crd != "" {
 				builder.WithObjects(&apiextensionsv1.CustomResourceDefinition{
-					ObjectMeta: metav1.ObjectMeta{Name: tt.resource + "." + v1alpha1.GroupVersion.Group},
+					ObjectMeta: metav1.ObjectMeta{Name: tt.crd},
 				})
 			}
-			err := CheckRetiredProducts(context.Background(), builder.Build(), v1alpha1.ReleaseSpec{Components: tt.components})
+			err := CheckRetiredProducts(context.Background(), builder.Build(), "", v1alpha1.ReleaseSpec{Components: tt.components})
 			if tt.want == "" {
 				if err != nil {
 					t.Fatal(err)
@@ -93,8 +100,18 @@ func TestCheckRetiredProducts(t *testing.T) {
 				return fmt.Errorf("list denied")
 			},
 		}).Build()
-		if err := CheckRetiredProducts(context.Background(), c, v1alpha1.ReleaseSpec{}); err == nil || !strings.Contains(err.Error(), "list denied") {
+		if err := CheckRetiredProducts(context.Background(), c, "", v1alpha1.ReleaseSpec{}); err == nil || !strings.Contains(err.Error(), "list denied") {
 			t.Fatalf("got %v, want list denied", err)
+		}
+	})
+	t.Run("lean-to-lean upgrades leave independent workloads alone", func(t *testing.T) {
+		source := &v1alpha1.Release{
+			ObjectMeta: metav1.ObjectMeta{Name: "v0.6.0"},
+			Spec:       v1alpha1.ReleaseSpec{Components: []v1alpha1.ReleaseComponent{{Name: "bedrock"}}},
+		}
+		c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(source, cnpg, nativeCluster).Build()
+		if err := CheckRetiredProducts(context.Background(), c, source.Name, v1alpha1.ReleaseSpec{}); err != nil {
+			t.Fatal(err)
 		}
 	})
 }

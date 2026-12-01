@@ -10,6 +10,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	"github.com/cloudyfolks-io/bedrock/internal/release"
 	"github.com/cloudyfolks-io/bedrock/internal/settings"
 )
 
@@ -34,12 +35,18 @@ func listedSettingValues(items []v1alpha1.Setting) map[string]string {
 	return values
 }
 
-func Seed(ctx context.Context, c client.Client) error {
+func Seed(ctx context.Context, c client.Client, bundle release.Bundle) error {
 	values, err := settingValues(ctx, c)
 	if err != nil {
 		return err
 	}
 	for _, def := range Known() {
+		switch def.Name {
+		case CNPG, PerconaPS, Registry:
+			if _, included := bundle.Addons[def.Name]; !included {
+				continue
+			}
+		}
 		enabled, _ := strconv.ParseBool(values[def.EnabledSetting])
 		addon := &v1alpha1.Addon{
 			ObjectMeta: metav1.ObjectMeta{Name: def.Name, Labels: map[string]string{v1alpha1.LabelKind: "Addon", v1alpha1.LabelName: def.Name}},
@@ -54,16 +61,17 @@ func Seed(ctx context.Context, c client.Client) error {
 
 type seeder struct {
 	client client.Client
+	bundle release.Bundle
 }
 
 func (s *seeder) Start(ctx context.Context) error {
-	return Seed(ctx, s.client)
+	return Seed(ctx, s.client, s.bundle)
 }
 
 func (s *seeder) NeedLeaderElection() bool {
 	return true
 }
 
-func addSeeder(mgr ctrl.Manager) error {
-	return mgr.Add(&seeder{client: mgr.GetClient()})
+func addSeeder(mgr ctrl.Manager, bundle release.Bundle) error {
+	return mgr.Add(&seeder{client: mgr.GetClient(), bundle: bundle})
 }

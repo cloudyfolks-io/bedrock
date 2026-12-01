@@ -212,7 +212,7 @@ func requestUpgrade(ctx context.Context, c client.Client, cluster v1alpha1.Clust
 	if err != nil {
 		return 0, err
 	}
-	if err := ensureRelease(ctx, c, releaseDir, o.to, deps.Interval); err != nil {
+	if err := ensureRelease(ctx, c, releaseDir, cluster.Status.Version, o.to, deps.Interval); err != nil {
 		return 0, err
 	}
 	step(stdout, "waiting for the depot")
@@ -327,7 +327,7 @@ func checkUpgradeBundle(spec release.BundleSpec, version string, arches []string
 	return nil
 }
 
-func ensureRelease(ctx context.Context, c client.Client, releaseDir, version string, interval time.Duration) error {
+func ensureRelease(ctx context.Context, c client.Client, releaseDir, running, version string, interval time.Duration) error {
 	bundle, err := release.Load(os.DirFS(releaseDir))
 	if err != nil {
 		return err
@@ -335,7 +335,7 @@ func ensureRelease(ctx context.Context, c client.Client, releaseDir, version str
 	if bundle.Spec.Version != version {
 		return fmt.Errorf("the bundle release is %s, want %s", bundle.Spec.Version, version)
 	}
-	if err := addons.CheckRetiredProducts(ctx, c, bundle.Spec); err != nil {
+	if err := addons.CheckRetiredProducts(ctx, c, running, bundle.Spec); err != nil {
 		return err
 	}
 	if err := applyReleaseCRD(ctx, c, bundle, interval); err != nil {
