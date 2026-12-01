@@ -154,6 +154,7 @@ spec:
       labels:
         app: $name
     spec:
+      runtimeClassName: kata
       containers:
         - name: pause
           image: $image
@@ -170,7 +171,7 @@ tenancy_workloads() {
   images=$(k0s ctr --namespace k8s.io images ls -q)
   pause=$(grep -m1 '/pause:' <<<"$images")
   test -n "$pause"
-  sleeper_manifest sleeper 1 "$pause" | as_user bob -n "$NS" create -f -
+  sleeper_manifest sleeper 100m "$pause" | as_user bob -n "$NS" create -f -
   sleeper_manifest big 5 "$pause" | as_user bob -n "$NS" create -f -
   retry_until 180 pod_runs sleeper
   retry_until 120 pod_is_gated big
@@ -180,7 +181,7 @@ tenancy_workloads() {
   expect_equal no "$(as_user carol -n "$NS" auth can-i create deployments)" "carol creates deployments"
   expect_equal yes "$(as_user carol -n "$NS" auth can-i get pods)" "carol reads pods"
   expect_equal no "$(as_user bob -n "$NS" auth can-i create virtualmachines.kubevirt.io)" "bob creates kubevirt VMs"
-  expect_refused "are not allowed in a project" as_user bob -n "$NS" run privileged --image="$pause" --overrides='{"spec":{"containers":[{"name":"privileged","image":"'"$pause"'","imagePullPolicy":"Never","securityContext":{"privileged":true}}]}}'
+  expect_refused "privileged containers are not allowed in a project" as_user bob -n "$NS" run privileged --image="$pause" --overrides='{"spec":{"runtimeClassName":"kata","containers":[{"name":"privileged","image":"'"$pause"'","imagePullPolicy":"Never","securityContext":{"privileged":true}}]}}'
   kubectl -n "$NS" delete deployment sleeper big
 }
 

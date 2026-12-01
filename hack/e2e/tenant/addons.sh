@@ -47,6 +47,7 @@ addons_kata() {
   node=$(hostname | tr '[:upper:]' '[:lower:]')
   if [ -c /dev/kvm ]; then
     wait_reason 180 addon kata Preflight Passed
+    wait_condition 300 addon kata Ready True
     return
   fi
   wait_reason 180 addon kata Preflight NoKVM

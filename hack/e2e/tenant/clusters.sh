@@ -28,6 +28,8 @@ spec:
     metadata:
       annotations:
 $(clusters_proof_annotations | sed 's/^/        /')
+    spec:
+      runtimeClassName: kata
 PATCH
 }
 

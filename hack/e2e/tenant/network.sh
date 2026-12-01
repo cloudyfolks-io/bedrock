@@ -370,6 +370,7 @@ metadata:
   annotations:
     $2: $3
 spec:
+  runtimeClassName: kata
   containers:
     - name: pause
       image: $1
