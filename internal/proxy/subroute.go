@@ -107,6 +107,8 @@ func SubresourceVerb(plural, subresource, method string) string {
 		return "get"
 	case plural == "builds" && subresource == "logs" && method == http.MethodGet:
 		return "get"
+	case plural == "buildconfigs" && subresource == "instantiate" && method == http.MethodPost:
+		return "create"
 	}
 	return verbOfMethod(method)
 }

@@ -169,6 +169,7 @@ rules:
   - authcodes/status
   - authrequests
   - authrequests/status
+  - buildconfigs
   - builds
   - builds/status
   - clusterconfigs

@@ -143,6 +143,7 @@ func bedrockResources() []string {
 		"apitokens", "apitokens/status",
 		"authcodes", "authcodes/status",
 		"authrequests", "authrequests/status",
+		"buildconfigs",
 		"builds", "builds/status",
 		"clusterconfigs",
 		"clusterimages", "clusterimages/status",

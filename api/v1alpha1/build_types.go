@@ -60,7 +60,6 @@ type BuildNetwork struct {
 	SubnetRef string `json:"subnetRef"`
 }
 
-// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="a build is immutable"
 type BuildSpec struct {
 	// +kubebuilder:validation:Enum=dockerfile;buildpacks
 	// +kubebuilder:default=dockerfile
@@ -118,8 +117,9 @@ type BuildStatus struct {
 type Build struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`
-	Spec              BuildSpec   `json:"spec"`
-	Status            BuildStatus `json:"status,omitempty"`
+	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="a build is immutable"
+	Spec   BuildSpec   `json:"spec"`
+	Status BuildStatus `json:"status,omitempty"`
 }
 
 // +kubebuilder:object:root=true

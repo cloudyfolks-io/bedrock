@@ -25,6 +25,56 @@ A product that sits on top of Bedrock does these jobs.
 
 ## Kinds
 
+### BuildConfig
+
+A `BuildConfig` is an optional, editable recipe in a project namespace. Creating or editing one does not start a build.
+It uses the `Build` spec below, with `type` limited to `dockerfile`.
+For private repositories, Dadehat owns the SCM connection and supplies the existing scoped project source Secret.
+Set `source.git.secretRef` to its name. For public repositories, omit the reference.
+Only the Secret name is copied into the Build.
+Bedrock does not connect to SCM providers or issue source credentials.
+
+```yaml
+apiVersion: bedrock.cloudyfolks.io/v1alpha1
+kind: BuildConfig
+metadata:
+  name: shop
+  namespace: acme-web
+spec:
+  source:
+    git:
+      url: https://git.example.com/acme/shop.git
+      revision: main
+      secretRef: git-credentials
+  output:
+    image: registry.example.com/acme/shop:dev
+    pushSecretRef: registry-credentials
+  network:
+    subnetRef: default
+```
+
+Apply the recipe with `kubectl apply`, then send the start request to the Bedrock API proxy:
+
+```sh
+curl -fsS -X POST \
+  -H "Authorization: Bearer ${BEDROCK_TOKEN}" \
+  -H 'Content-Type: application/json' \
+  -d '{"name":"shop-1"}' \
+  "${BEDROCK_API}/apis/bedrock.cloudyfolks.io/v1alpha1/namespaces/acme-web/buildconfigs/shop/instantiate"
+```
+
+Set `BEDROCK_API` to the Bedrock API proxy URL and `BEDROCK_TOKEN` to a caller bearer token.
+The caller needs `get` on `buildconfigs`, `create` on `buildconfigs/instantiate`, and `create` on `builds` in that project.
+Project editors and owners have those grants. Viewers can read recipes.
+
+Start returns `201` with the newly created `Build`. The supplied run name must be a DNS label of at most 52 characters.
+Retry with the same name after an uncertain result. If the recipe exists and the name is already in use, start returns `409` and leaves the existing Build untouched.
+Each run snapshots the recipe spec and records its name, UID and generation in annotations. Editing or deleting the recipe leaves existing runs intact.
+This snapshots the git revision string, not a resolved commit. Pin a commit in the recipe when the source must be reproducible.
+
+The start endpoint is Bedrock-proxy-only and uses a Bedrock request body with the run name. It does not implement `oc start-build` compatibility, automatic triggers, dry-run, or run overrides.
+Buildpacks still work with direct `Build` creation.
+
 ### Build
 
 | Field | Meaning |
