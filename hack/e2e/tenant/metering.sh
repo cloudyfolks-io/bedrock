@@ -182,29 +182,31 @@ transfer_client_script() {
   cat <<SCRIPT
 #!/bin/sh
 set -e
-# Keep nc's stdin open without sending bytes; BusyBox can close on stdin EOF.
-input_dir=\$(mktemp -d)
-mkfifo "\$input_dir/stdin"
-exec 3<>"\$input_dir/stdin"
-rm "\$input_dir/stdin"
-rmdir "\$input_dir"
-until [ "\$(nc -w 3 $metering_transfer_trigger $metering_transfer_port <&3 2>/dev/null)" = METER-START ]; do
+until [ "\$(printf 'GET / HTTP/1.0\r\n\r\n' | nc -w 3 $metering_transfer_trigger $metering_transfer_port 2>/dev/null | tail -n 1)" = METER-START ]; do
   sleep 2
 done
-until [ "\$(nc -w 3 $metering_transfer_server $metering_transfer_port <&3 | wc -c)" -eq $metering_transfer_bytes ]; do
+# CirrOS nc waits for both stdin and the peer to close.
+until [ "\$(nc -w 3 $metering_transfer_server $metering_transfer_port </dev/null | wc -c)" -eq $metering_transfer_bytes ]; do
   sleep 2
 done
 echo "METER-DONE" > /dev/console
 SCRIPT
 }
 
-transfer_trigger_script() {
-  cat <<SCRIPT
-#!/bin/sh
-while true; do
-  echo METER-START | nc -l -p $metering_transfer_port
-done &
-SCRIPT
+transfer_trigger_manifest() {
+  cat <<CONTAINER
+apiVersion: bedrock.cloudyfolks.io/v1alpha1
+kind: Container
+metadata:
+  name: meter-trigger
+spec:
+  image: $container_proof_image
+  command: ["sh", "-c", "mkdir -p /www && echo METER-START >/www/index.html && exec httpd -f -p $metering_transfer_port -h /www"]
+  network:
+    subnetRef: metering
+    address: $metering_transfer_trigger
+    securityGroups: [metering-xfer]
+CONTAINER
 }
 
 transfer_security_group_manifest() {
@@ -254,23 +256,28 @@ transfer_has_finished() {
 }
 
 transfer_cleanup() {
-  local vm
-  if [ "$1" -ne 0 ]; then
+  local status=$1 cleanup_failed=0
+  if [ "$status" -ne 0 ]; then
     guest_console_log meter-client >&2 || true
     guest_console_log meter-server >&2 || true
-    guest_console_log meter-trigger >&2 || true
+    kubectl -n "$NS" logs deploy/meter-trigger --tail=80 >&2 || true
   fi
-  kubectl -n "$NS" delete virtualmachine meter-client meter-server meter-trigger --ignore-not-found
-  for vm in meter-client meter-server meter-trigger; do
-    wait_gone 180 virtualmachine "$vm" -n "$NS"
-  done
-  wait_empty 180 -n "$NS" get pods -l 'vm.kubevirt.io/name in (meter-client,meter-server,meter-trigger)'
-  for vm in meter-client meter-server meter-trigger; do
-    wait_gone 180 datavolume "${vm}-root" -n "$NS"
-  done
-  kubectl -n "$NS" delete securitygroup metering-xfer --ignore-not-found
-  kubectl -n "$NS" delete subnet metering --ignore-not-found
-  wait_gone 180 subnet metering -n "$NS"
+  kubectl -n "$NS" delete virtualmachines.bedrock.cloudyfolks.io meter-client meter-server --ignore-not-found --wait=false || cleanup_failed=1
+  kubectl -n "$NS" delete container meter-trigger --ignore-not-found --wait=false || cleanup_failed=1
+  if wait_empty 180 -n "$NS" get --ignore-not-found \
+      virtualmachines.bedrock.cloudyfolks.io/meter-client virtualmachines.bedrock.cloudyfolks.io/meter-server \
+      virtualmachines.kubevirt.io/meter-client virtualmachines.kubevirt.io/meter-server \
+      vmi/meter-client vmi/meter-server container/meter-trigger deployment/meter-trigger &&
+    wait_empty 180 -n "$NS" get pods -l 'vm.kubevirt.io/name in (meter-client,meter-server)' &&
+    wait_empty 180 -n "$NS" get replicasets,pods -l 'bedrock.cloudyfolks.io/kind=Container,bedrock.cloudyfolks.io/name=meter-trigger'; then
+    kubectl -n "$NS" delete securitygroup metering-xfer --ignore-not-found --wait=false || cleanup_failed=1
+    kubectl -n "$NS" delete subnet metering --ignore-not-found --wait=false || cleanup_failed=1
+    wait_empty 180 -n "$NS" get --ignore-not-found datavolume/meter-client-root datavolume/meter-server-root || cleanup_failed=1
+    wait_empty 180 -n "$NS" get --ignore-not-found securitygroup/metering-xfer subnet/metering || cleanup_failed=1
+  else
+    cleanup_failed=1
+  fi
+  exit "$((status == 0 ? cleanup_failed : status))"
 }
 
 transfer_checks() {
@@ -297,7 +304,7 @@ transfer_checks() {
       return 1
     }
   done
-  transfer_vm_manifest meter-trigger "$metering_transfer_trigger" transfer_trigger_script | kubectl -n "$NS" apply -f -
+  transfer_trigger_manifest | kubectl -n "$NS" apply -f -
   retry_until 600 transfer_has_finished
   sampled_after=$(date +%s)
   for i in "${!selectors[@]}"; do
