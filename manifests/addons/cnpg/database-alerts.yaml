@@ -7,6 +7,15 @@ spec:
   groups:
     - name: bedrock-database
       rules:
+        - alert: BedrockDatabaseOffClusterCopyStale
+          expr: 'time() - kube_cronjob_status_last_successful_time{cronjob="database-offsite"} > 10800'
+          for: 15m
+          labels:
+            severity: critical
+          annotations:
+            summary: 'The newest off-cluster database copy is older than 3 hours.'
+            description: 'The CronJob database-offsite in {{ $labels.namespace }} has no successful run for more than 3 hours. The series exists only when backup.target is set.'
+            runbook_url: https://github.com/cloudyfolks-io/bedrock/blob/main/docs/alerts.md#bedrockdatabaseoffclustercopystale
         - alert: ManagedDatabaseDiskNearlyFull
           expr: (kubelet_volume_stats_used_bytes{namespace="bedrock-dbaas"} / kubelet_volume_stats_capacity_bytes{namespace="bedrock-dbaas"} > 0.85) * on(namespace,persistentvolumeclaim) group_left(label_app_kubernetes_io_instance, label_bedrock_cloudyfolks_io_name) max by (namespace,persistentvolumeclaim,label_app_kubernetes_io_instance,label_bedrock_cloudyfolks_io_name) (kube_pod_spec_volumes_persistentvolumeclaims_info{namespace="bedrock-dbaas"} * on(namespace,pod) group_left(label_app_kubernetes_io_instance, label_bedrock_cloudyfolks_io_name) kube_pod_labels{namespace="bedrock-dbaas",label_app_kubernetes_io_managed_by=~"bedrock|percona-server-mysql-operator"})
           for: 10m

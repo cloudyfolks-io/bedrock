@@ -36,9 +36,13 @@ class DatabaseBackupEvidenceTest(unittest.TestCase):
         shutil.copyfile(LIB, steps / LIB.name)
         if adapter is not None:
             (steps / "database-backup-egress-run.py").write_text(adapter)
-        noops = re.search(r"^steps=\(\n(.*?)^\)", harness, re.M | re.S)[1].split()
-        (steps / "database.sh").write_text(
-            "".join(f"{name}() {{ :; }}\n" for name in noops) + cases)
+        core = re.search(r"^steps=\(\n(.*?)^\)", harness, re.M | re.S)[1]
+        legacy = re.search(r"^  legacy_steps=\(\n(.*?)^  \)", harness, re.M | re.S)[1]
+        for file, definitions in (("encryption", core), ("database", legacy)):
+            (steps / (file + ".sh")).write_text(
+                "".join(f"{name}() {{ :; }}\n" for name in definitions.split() if name.isidentifier()))
+        for file in ("database-import", "registry"):
+            (steps / (file + ".sh")).touch()
         (self.root / "e2e/lib.sh").write_text("""
 kubectl() {
   case "$*" in
@@ -63,6 +67,8 @@ dump_api_group() {
 }
 e2e_cleanup() { echo "cleanup:$(have_evidence)"; }
 """)
+        with (steps / "encryption.sh").open("a") as core_steps:
+            core_steps.write(cases)
         password = self.root / "unused-password-file"
         password.touch()
         return subprocess.run(
@@ -94,7 +100,7 @@ database_backup_restore() {{
   database_backup_checkpoint postgres-pitr-after-wal-archived '{{"wal":"{WAL}"}}'
   return 37
 }}
-""")
+""", E2E_LEGACY_SERVICES="1")
         evidence = self.read_evidence(result, "database_backup_restore", 37,
                                       "postgres-pitr-after-wal-archived")
         self.assertLess(result.stdout.index("diagnostics:yes"), result.stdout.index("cleanup:yes"))
@@ -133,7 +139,7 @@ database_backup_restore() {{
 dump_cluster() {{ echo "diagnostics:$(have_evidence)"; exit 71; }}
 dump_workloads() {{ exit 72; }}
 e2e_cleanup() {{ echo "cleanup:$(have_evidence)"; exit 73; }}
-""")
+""", E2E_LEGACY_SERVICES="1")
         self.read_evidence(result, "database_backup_restore", 37, "postgres-base-wal-archived")
         self.assertLess(result.stdout.index("diagnostics:yes"), result.stdout.index("cleanup:yes"))
 
@@ -141,6 +147,16 @@ e2e_cleanup() {{ echo "cleanup:$(have_evidence)"; exit 73; }}
         result = self.run_harness("e2e_cleanup() { return 73; }\n")
         self.assertEqual(result.returncode, 73, result.stderr)
         self.assertFalse(self.evidence.exists())
+
+    def test_core_suite_keeps_compute_clusters_backups_and_tenant_cascade(self):
+        result = self.run_harness("")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        steps = re.findall(r"^=== (\w+)$", result.stdout, re.M)
+        self.assertFalse(any(step.startswith(("database_", "registry_")) for step in steps))
+        for step in ("compute_vm", "compute_snapshot", "clusters_provision", "clusters_delete",
+                     "backup_once", "backup_restore_replace", "backup_restore_deleted",
+                     "cascade_project", "cascade_tenant"):
+            self.assertIn(step, steps)
 
     def test_egress_opt_in_bypasses_generic_diagnostics_and_preserves_exit(self):
         result = self.run_harness("", E2E_ONLY="database_backup_egress", adapter="""
