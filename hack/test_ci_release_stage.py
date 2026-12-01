@@ -1,6 +1,7 @@
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -139,6 +140,12 @@ class ReleaseStageTest(unittest.TestCase):
         undraft = publish_step("Publish the verified GitHub release")
         self.assertLess(undraft.index("release_verify_uploaded_assets.sh"), undraft.index("date -u +%s"))
         self.assertLess(undraft.index("date -u +%s"), undraft.index("gh api --method PATCH"))
+
+    def test_stage_actions_and_builder_images_are_immutable(self):
+        for action in re.findall(r"\buses: (\S+)", BUILD):
+            self.assertRegex(action, r"^[^@]+@[a-f0-9]{40}$")
+        for image in ("image: docker.io/tonistiigi/binfmt", "driver-opts: image=docker.io/moby/buildkit"):
+            self.assertRegex(BUILD, re.escape(image) + r"@sha256:[a-f0-9]{64}\b")
 
     def test_summary_binds_artifact_to_exact_attempt(self):
         env = {
