@@ -8,7 +8,6 @@ import (
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
-	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -113,16 +112,21 @@ func ignoreAbsentAPI(ctx context.Context, c client.Reader, name string, err erro
 	if !meta.IsNoMatchError(err) {
 		return client.IgnoreNotFound(err)
 	}
-	var crd apiextensionsv1.CustomResourceDefinition
-	if lookupErr := c.Get(ctx, client.ObjectKey{Name: name}, &crd); lookupErr != nil {
+	if lookupErr := readProductCRD(ctx, c, name); lookupErr != nil {
 		return client.IgnoreNotFound(lookupErr)
 	}
 	return err
 }
 
+func readProductCRD(ctx context.Context, c client.Reader, name string) error {
+	var crd unstructured.Unstructured
+	crd.SetAPIVersion("apiextensions.k8s.io/v1")
+	crd.SetKind("CustomResourceDefinition")
+	return c.Get(ctx, client.ObjectKey{Name: name}, &crd)
+}
+
 func checkRemovedKind(ctx context.Context, c client.Reader, kind schema.GroupVersionKind, resource, namespace string) error {
-	var crd apiextensionsv1.CustomResourceDefinition
-	if err := c.Get(ctx, client.ObjectKey{Name: resource + "." + kind.Group}, &crd); err != nil {
+	if err := readProductCRD(ctx, c, resource+"."+kind.Group); err != nil {
 		return client.IgnoreNotFound(err)
 	}
 	var list unstructured.UnstructuredList
