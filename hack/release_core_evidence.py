@@ -1,0 +1,87 @@
+"""Offline integrity checks for a candidate core release evidence index.
+
+An index binds retained stage summaries to one exact artifact and smoke attempt.
+It is not a promotion receipt: these checks do not replay native observations
+or authorize signing. Active tag admission still accepts only its schema-1
+grouped smoke receipt, which includes databases.
+"""
+
+import hashlib
+import json
+
+from release_smoke_receipt import SHA256, _check_binding, _load_json, _matches, _require_fields
+
+
+CORE_EVIDENCE_SCHEMA = "bedrock-core-release-evidence/v1"
+CORE_STAGE_CHECKS = {
+    "forward": (
+        "base_identity", "release_identity", "authn", "dns", "forward_upgrade", "encrypted_etcd_restore",
+    ),
+    "fresh_install_sqlite": (
+        "release_identity", "panel_login", "streaming", "ceph_osd", "managed_etcd",
+        "cold_boot", "konnectivity", "worker_continuity",
+    ),
+    "tenant_workloads": ("release_identity", "tenant_vm", "tenant_container", "vm_storage", "container_storage"),
+}
+CORE_TEARDOWN_CHECKS = ("guest_absent", "disks_absent", "private_home_absent", "processes_absent")
+NONCE = r"[0-9a-f]{32}"
+
+
+def _json_bytes(raw):
+    if type(raw) is not bytes:
+        raise ValueError("core evidence must be immutable bytes")
+    return _load_json(raw)
+
+
+def _summary_digest(raw, *, identity, stage, checks):
+    record = _json_bytes(raw)
+    _require_fields(record, (*identity, "stage", "result", "checks"), "core stage summary")
+    if any(record[key] != value for key, value in identity.items()) or (
+        record["stage"], record["result"]
+    ) != (stage, "pass"):
+        raise ValueError(f"core stage summary does not match the passing attempt: {stage}")
+    _require_fields(record["checks"], checks, f"core {stage} checks")
+    if not all(_matches(SHA256, digest) for digest in record["checks"].values()):
+        raise ValueError(f"invalid core check digest: {stage}")
+    return hashlib.sha256(raw).hexdigest()
+
+
+def check_core_evidence_index(raw, *, expected_binding, expected_nonce, stages, stage_teardowns, teardown):
+    """Check summaries against independent pins and each other; replay is still required.
+
+    The caller supplies the verified staging binding and protected slot nonce,
+    plus the original immutable bytes of every stage and teardown summary.
+    """
+    _check_binding(expected_binding)
+    if not _matches(NONCE, expected_nonce):
+        raise ValueError("invalid expected core attempt nonce")
+    index = _json_bytes(raw)
+    _require_fields(index, ("schema", "binding", "nonce", "stages", "teardown_sha256"), "core evidence index")
+    if index["schema"] != CORE_EVIDENCE_SCHEMA:
+        raise ValueError("unsupported core evidence schema")
+    _check_binding(index["binding"])
+    if index["binding"] != expected_binding or index["nonce"] != expected_nonce:
+        raise ValueError("core evidence index differs from the verified artifact or attempt")
+
+    _require_fields(stages, CORE_STAGE_CHECKS, "retained core stages")
+    _require_fields(stage_teardowns, CORE_STAGE_CHECKS, "retained core stage teardowns")
+    _require_fields(index["stages"], CORE_STAGE_CHECKS, "indexed core stages")
+    binding_bytes = json.dumps(expected_binding, sort_keys=True, separators=(",", ":")).encode()
+    identity = {"nonce": expected_nonce, "binding_sha256": hashlib.sha256(binding_bytes).hexdigest()}
+    teardown_digests = {}
+    for stage, checks in CORE_STAGE_CHECKS.items():
+        stage_digest = _summary_digest(stages[stage], identity=identity, stage=stage, checks=checks)
+        if stage_digest != index["stages"][stage]:
+            raise ValueError(f"core stage bytes differ from index: {stage}")
+        teardown_digests[stage] = _summary_digest(
+            stage_teardowns[stage], identity=identity, stage=stage, checks=CORE_TEARDOWN_CHECKS,
+        )
+
+    summary = _json_bytes(teardown)
+    _require_fields(summary, (*identity, "stages", "locks_released"), "core batch teardown")
+    if summary["locks_released"] is not True or summary != {
+        **identity, "stages": teardown_digests, "locks_released": True,
+    }:
+        raise ValueError("core batch teardown differs from the attempt or stage teardowns")
+    if hashlib.sha256(teardown).hexdigest() != index["teardown_sha256"]:
+        raise ValueError("core teardown bytes differ from index")
