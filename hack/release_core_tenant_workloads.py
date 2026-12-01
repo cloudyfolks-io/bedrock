@@ -5,7 +5,7 @@ from release_core_tenant_storage import NAME, STAGE, UID, _live_object, _runtime
 from release_smoke_receipt import INDEX, SHA256, _matches, _require_fields, verify_detached_signature
 
 
-SCHEMA = "bedrock-core-tenant-runtime/v1"
+SCHEMA = "bedrock-core-tenant-runtime/v2"
 LEAF_LIMIT = 16 * 1024
 CHECKS = ("tenant_vm", "tenant_container")
 BEDROCK = "bedrock.cloudyfolks.io/v1alpha1"
@@ -68,6 +68,51 @@ def _container(sample, *, workload, namespace, pin, image):
     return (deployment["uid"], rs["uid"]), (pod["uid"], task)
 
 
+def _check_lifecycle(observed, attachments, *, check, controller_uid):
+    lifecycle = observed["lifecycle"]
+    _require_fields(lifecycle, ("write_before", "write_after", "old_stopped", "resume_requested", "replacement_ready",
+                                "read_before", "read_after"), f"{check} runtime lifecycle")
+    for checkpoint, phase in (
+        ("write_before", "write"), ("write_after", "write"), ("replacement_ready", "read"),
+        ("read_before", "read"), ("read_after", "read"),
+    ):
+        sample = lifecycle[checkpoint]
+        _require_fields(sample, ("at_ns", "runtime_uids", "pod_uids", "attached"), f"{check} {checkpoint}")
+        attached = attachments[phase]
+        if (sample["runtime_uids"] != [attached["runtime_uid"]] or sample["pod_uids"] != [attached["pod_uid"]]
+                or sample["attached"] != attached
+                or type(sample["attached"]["task"]["pid"]) is not int):
+            raise ValueError(f"{check} {checkpoint} requires exactly one attached runtime")
+
+    stopped = lifecycle["old_stopped"]
+    old = attachments["write"]
+    expected_stop = {
+        "controller_uid": controller_uid, "controller_state": "Halted" if check == "tenant_vm" else "ScaledToZero",
+        "runtime_uids": [], "pod_uids": [], "previous_runtime_uid": old["runtime_uid"],
+        "previous_pod_uid": old["pod_uid"], "previous_task_id": old["task"]["id"], "previous_task_state": "ABSENT",
+    }
+    if check == "tenant_vm":
+        expected_stop["previous_domain_state"] = "ABSENT"
+    _require_fields(stopped, ("at_ns", *expected_stop), f"{check} stopped runtime")
+    if any(stopped[field] != expected for field, expected in expected_stop.items()):
+        raise ValueError(f"{check} old runtime was not confirmed stopped")
+
+    resume = lifecycle["resume_requested"]
+    _require_fields(resume, ("at_ns", "controller_uid"), f"{check} resume request")
+    if resume["controller_uid"] != controller_uid:
+        raise ValueError(f"{check} resume request differs from the stopped controller")
+
+    write, read = observed["write"], observed["read"]
+    times = (
+        lifecycle["write_before"]["at_ns"], write["started_ns"], write["finished_ns"],
+        lifecycle["write_after"]["at_ns"], stopped["at_ns"], resume["at_ns"], lifecycle["replacement_ready"]["at_ns"],
+        lifecycle["read_before"]["at_ns"], read["started_ns"], read["finished_ns"], lifecycle["read_after"]["at_ns"],
+    )
+    if (any(type(value) is not int or not 0 < value < 2**63 for value in times)
+            or any(before >= after for before, after in zip(times, times[1:]))):
+        raise ValueError(f"{check} must observe write, stop, replacement readiness and read in order")
+
+
 def replay_tenant_workloads(summary, signature, records, *, expected_binding, expected_nonce,
                             expected_summary_sha256, keyring, allowed_signers, namespace, namespace_uid,
                             guest_uid, pins, challenges):
@@ -83,9 +128,16 @@ def replay_tenant_workloads(summary, signature, records, *, expected_binding, ex
     Collect CRI task facts on the Pod's node; inspect the VM domain through
     the exact launcher. Capture stdout from a VM command that reads DMI
     firmware UUID and kernel boot ID, or from the running container's app
-    probe. Issue each challenge only after identifying the ready runtime;
-    recheck its UID and execution identity after the probe. Sign the exact
-    tenant stage summary only through the protected collector.
+    probe. Use one protected-host monotonic clock for command start/finish and
+    each checkpoint. Collect live ownership and node-local task evidence
+    immediately before and after each probe. Enumerate all owned runtimes
+    and their launcher/app Pods, including pending and terminating ones.
+    The stopped checkpoint requires the controller to have observed the halt
+    or zero scale, an empty inventory, and a node-local lookup showing the
+    exact old task (and VM domain) absent. Resume only after this checkpoint. Observe the
+    replacement ready before beginning the read probe. Sign the exact tenant
+    stage summary only through the protected collector. Replay does not
+    collect these observations or establish the operator's authority itself.
     """
     identity = _attempt_identity(expected_binding, expected_nonce)
     if (type(signature) is not bytes or not _matches(NAME, namespace)
@@ -120,7 +172,8 @@ def replay_tenant_workloads(summary, signature, records, *, expected_binding, ex
             raise ValueError(f"invalid {check} fixture or image pin")
         observed = _checked_leaf(records[check], identity=identity, stage=STAGE, check=check,
                                  digest=leaves[check], limit=LEAF_LIMIT)
-        _require_fields(observed, ("schema", "namespace", "namespace_uid", "guest_uid", "workload", "write", "read"), check)
+        _require_fields(observed, ("schema", "namespace", "namespace_uid", "guest_uid", "workload", "lifecycle",
+                                   "write", "read"), check)
         if (observed["schema"], observed["namespace"], observed["namespace_uid"], observed["guest_uid"]) != (
             SCHEMA, namespace, namespace_uid, guest_uid,
         ):
@@ -134,11 +187,13 @@ def replay_tenant_workloads(summary, signature, records, *, expected_binding, ex
 
         stable = None
         runtime = {}
+        attachments = {}
         identities = {workload["uid"]}
         for phase in ("write", "read"):
             sample = observed[phase]
             fields = ("vm", "vmi", "domain", "boot_id") if is_vm else ("deployment", "replicaSet")
-            _require_fields(sample, (*fields, "pod", "task", "exitCode", "stdout"), f"{check} {phase}")
+            _require_fields(sample, (*fields, "pod", "task", "started_ns", "finished_ns", "exitCode", "stdout"),
+                            f"{check} {phase}")
             owners, executing = (_vm if is_vm else _container)(
                 sample, workload=workload, namespace=namespace, pin=pin, image=image,
             )
@@ -159,6 +214,13 @@ def replay_tenant_workloads(summary, signature, records, *, expected_binding, ex
                 "workload_uid": workload["uid"], "runtime_uid": executing[0], "execution_id": executing[-1],
                 "claim": pin["claim"], "target": pin["target"],
             }
+            attachments[phase] = {
+                "runtime_uid": executing[0], "pod_uid": sample["pod"]["uid"], "execution_id": executing[-1],
+                "node": sample["pod"]["node"], "task": sample["task"],
+            }
+            if is_vm:
+                attachments[phase]["domain"] = sample["domain"]
+        _check_lifecycle(observed, attachments, check=check, controller_uid=stable)
         if seen.intersection(identities):
             raise ValueError("tenant VM and Container identities overlap")
         seen.update(identities)
