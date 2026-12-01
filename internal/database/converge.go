@@ -577,7 +577,7 @@ func (r *Reconciler) applyProxy(ctx context.Context, in *flow, vip string) (*Ref
 	case errors.Is(err, network.ErrNoFreeAddress):
 		return refusal(ReasonAddressUnavailable, "the subnet %s has no free address", in.subnet.Name), nil
 	case errors.Is(err, ErrEndpointAddressTaken):
-		return refusal(ReasonEndpointAddressTaken, "the endpoint address %s is in use in the subnet %s", PinnedAddress(*in.db), in.subnet.Name), nil
+		return refusal(ReasonEndpointAddressTaken, "the endpoint address %s is in use in the subnet %s", address, in.subnet.Name), nil
 	case err != nil:
 		return nil, fmt.Errorf("allocate the proxy address: %w", err)
 	}
