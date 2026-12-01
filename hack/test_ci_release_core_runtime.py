@@ -8,7 +8,7 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from release_core_evidence import CORE_STAGE_CHECKS, _attempt_identity
-from release_core_runtime import PHASES, SCHEMA, core_release_identity_replay
+from release_core_runtime import FRAME_SCHEMA, PHASES, SCHEMA, core_release_identity_replay, prepare_core_release_identity
 from release_grouped_smoke import StageGuest, StageRun
 from test_ci_release_core_evidence import encoded
 from test_release_smoke_forward import TARGET_VERSION, binding_for, forward, make_bundle, sha
@@ -24,7 +24,9 @@ class CoreReleaseIdentityTest(unittest.TestCase):
         )
         self.bundle = root / name
         self.binding = binding_for(self.images, digest, sums)
-        self.replay = self.prepare(self.binding)
+        self.frames, self.replay = prepare_core_release_identity(
+            self.bundle, expected_binding=self.binding, expected_k0s=forward.TARGET_K0S,
+        )
 
     def prepare(self, binding):
         return core_release_identity_replay(self.bundle, expected_binding=binding, expected_k0s=forward.TARGET_K0S)
@@ -60,6 +62,37 @@ class CoreReleaseIdentityTest(unittest.TestCase):
                 "exit": 0, "interrupted": False, "process_group": 10, "group_empty": True,
             }) + b"\n"
         return run, cluster_uid, records
+
+    def test_prepares_all_stage_frames_from_one_verified_graph_and_attempt(self):
+        sqlite, _, _ = self.capture("fresh_install_sqlite")
+        tenant, _, _ = self.capture("tenant_workloads")
+        deployed = "core-runtime-inputs-deployed.json"
+        restored = "core-runtime-inputs-restored.json"
+        completed = "core-runtime-inputs-completed.json"
+        for run, names in ((sqlite, (deployed, restored)), (tenant, (completed,))):
+            with self.subTest(stage=run.stage):
+                prepared = self.frames(run)
+                self.assertEqual(prepared, self.frames(run))
+                self.assertEqual(tuple(prepared), names)
+                for phase, name in zip(PHASES[run.stage], names, strict=True):
+                    raw, pin = prepared[name]
+                    self.assertEqual(pin, sha(raw))
+                    self.assertEqual(json.loads(raw), {
+                        "schema": FRAME_SCHEMA, "nonce": run.nonce, "binding_sha256": run.binding_sha256,
+                        "guest": run.guest.name, "lima_home": str(run.guest.lima_home), "stage": run.stage,
+                        "phase": phase, "target": self.images,
+                    })
+                with self.assertRaises(TypeError):
+                    prepared[names[0]] = (b"", "")
+        self.assertNotEqual(self.frames(sqlite)[deployed][1], self.frames(sqlite)[restored][1])
+        for run, reason in (
+            (replace(sqlite, stage="forward"), "approved core stage"),
+            (replace(sqlite, checks=()), "approved core stage"),
+            (replace(sqlite, binding_sha256="2" * 64), "approved artifact"),
+            (replace(sqlite, guest=StageGuest(sqlite.guest.name, Path("/var/tmp/unrelated"))), "approved core guest"),
+        ):
+            with self.subTest(reason=reason), self.assertRaisesRegex(ValueError, reason):
+                self.frames(run)
 
     def test_requires_exact_owned_captures_for_both_stages(self):
         for stage in CORE_STAGE_CHECKS:

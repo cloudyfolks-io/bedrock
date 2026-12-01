@@ -98,16 +98,21 @@ read_content() {
 }
 
 fresh_runtime() {
-  [[ $# == 2 && $1 == /* && $2 =~ ^[0-9a-f]{64}$ ]]
-  local frame=$1/core-runtime-inputs.json EXACT_FRAME
+  [[ $# == 3 && $1 == /* && $3 =~ ^[0-9a-f]{64}$ ]]
+  local phase=$2 EXACT_FRAME
+  case $phase in
+    deployed|restored|completed) ;;
+    *) return 1 ;;
+  esac
+  local frame=$1/core-runtime-inputs-$phase.json
   [[ -f $frame && ! -L $frame ]]
   EXACT_WORK=$(mktemp -d)
   trap 'rm -rf -- "$EXACT_WORK"' EXIT
   EXACT_FRAME=$EXACT_WORK/core-runtime-inputs.json
   head -c 4097 -- "$frame" >"$EXACT_FRAME"
   [[ $(wc -c <"$EXACT_FRAME") -le 4096 ]]
-  printf '%s  %s\n' "$2" "$EXACT_FRAME" | sha256sum --check --status
-  jq -es '
+  printf '%s  %s\n' "$3" "$EXACT_FRAME" | sha256sum --check --status
+  jq -es --arg phase "$phase" '
     def digest: test("^sha256:[0-9a-f]{64}\\z");
     def image($repository):
       keys==["config","digest","manifest","ref"]
@@ -121,6 +126,7 @@ fresh_runtime() {
       and (.binding_sha256 | test("^[0-9a-f]{64}\\z"))
       and (.guest | test("^br-[0-9a-f]{16}\\z"))
       and .lima_home==("/var/tmp/brup." + .guest[3:])
+      and .phase==$phase
       and ((.stage=="fresh_install_sqlite" and (.phase=="deployed" or .phase=="restored"))
            or (.stage=="tenant_workloads" and .phase=="completed"))
       and (.target | keys==["bedrock","fabric"]

@@ -325,9 +325,9 @@ kubectl() {
         *) return 99 ;;
     esac
 }
-if [[ $# == 3 ]]; then
+if [[ $# == 5 ]]; then
     export -f timeout kubectl
-    exec /bin/bash "$1" --fresh-runtime "$2" "$3"
+    exec /bin/bash "$1" --fresh-runtime "$3" "$4" "$5"
 fi
 source "$1"
 exact_runtime target
@@ -344,7 +344,6 @@ exact_runtime target
                             and item["task"]["pid"] == 1234 and item["task"]["image_config_digest"] == config
                             and item["task"]["cri_digest_field"] == "imageId" for item in observations))
 
-        frame_path = self.root / "core-runtime-inputs.json"
         identity = {
             "nonce": "1" * 32, "binding_sha256": "2" * 64, "guest": "br-1234567890abcdef",
             "lima_home": "/var/tmp/brup.1234567890abcdef",
@@ -352,30 +351,54 @@ exact_runtime target
         frame = {"schema": "bedrock-core-release-runtime-inputs/v1", **identity, "target": {
             role: graph | {"manifest": manifest, "config": config} for role, graph in roles.items()
         }}
-        for stage, phase in (
-            ("fresh_install_sqlite", "deployed"), ("fresh_install_sqlite", "restored"), ("tenant_workloads", "completed"),
+        sqlite, tenant = self.root / "sqlite", self.root / "tenant"
+        for directory, stage, phases in (
+            (sqlite, "fresh_install_sqlite", ("deployed", "restored")),
+            (tenant, "tenant_workloads", ("completed",)),
         ):
-            with self.subTest(stage=stage, phase=phase):
-                frame |= {"stage": stage, "phase": phase}
-                digest = put(frame_path, json.dumps(frame).encode())
-                result = subprocess.run((*command, digest), capture_output=True, text=True)
-                self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertEqual(len(result.stdout.splitlines()), 1)
-                self.assertEqual(json.loads(result.stdout), {
-                    "schema": "bedrock-core-release-runtime/v1", **identity, "stage": stage, "phase": phase,
-                    "observations": [item | {"phase": phase} for item in observations],
-                })
-                self.assertEqual(result.stderr, "rollout diagnostic\n" * 2)
+            directory.mkdir()
+            captures = {}
+            for phase in phases:
+                path = directory / f"core-runtime-inputs-{phase}.json"
+                raw = json.dumps(frame | {"stage": stage, "phase": phase}).encode()
+                captures[phase] = put(path, raw)
+                path.chmod(0o400)
+            directory.chmod(0o500)
+            for phase, digest in captures.items():
+                with self.subTest(stage=stage, phase=phase):
+                    result = subprocess.run((*command, str(directory), phase, digest), capture_output=True, text=True)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(len(result.stdout.splitlines()), 1)
+                    self.assertEqual(json.loads(result.stdout), {
+                        "schema": "bedrock-core-release-runtime/v1", **identity, "stage": stage, "phase": phase,
+                        "observations": [item | {"phase": phase} for item in observations],
+                    })
+                    self.assertEqual(result.stderr, "rollout diagnostic\n" * 2)
+            self.assertEqual({
+                path.name: sha(path.read_bytes()) for path in directory.iterdir()
+            }, {f"core-runtime-inputs-{phase}.json": digest for phase, digest in captures.items()})
 
-        for name, changes, pin in (
-            ("unapproved bytes", {}, "3" * 64),
-            ("wrong phase", {"phase": "restored"}, None),
-            ("wrong graph", {"target": frame["target"] | {"fabric": frame["target"]["fabric"] | {"config": FABRIC_INDEX}}},
-             None),
+        invalid = self.root / "invalid"
+        invalid.mkdir()
+        deployed = sqlite / "core-runtime-inputs-deployed.json"
+        restored = sqlite / "core-runtime-inputs-restored.json"
+        for name, phase, raw, pin in (
+            ("unapproved bytes", "deployed", deployed.read_bytes(), "3" * 64),
+            ("swapped frame with its own digest", "deployed", restored.read_bytes(), None),
+            ("unapproved phase argument", "../deployed", b"", "3" * 64),
+            ("phase disallowed for stage", "restored", json.dumps(frame | {
+                "stage": "tenant_workloads", "phase": "restored",
+            }).encode(), None),
+            ("wrong graph", "completed", json.dumps(frame | {
+                "stage": "tenant_workloads", "phase": "completed",
+                "target": frame["target"] | {"fabric": frame["target"]["fabric"] | {"config": FABRIC_INDEX}},
+            }).encode(), None),
         ):
             with self.subTest(fresh_failure=name):
-                digest = put(frame_path, json.dumps(frame | changes).encode())
-                result = subprocess.run((*command, pin or digest), capture_output=True, text=True)
+                if raw:
+                    pin = pin or sha(raw)
+                    put(invalid / f"core-runtime-inputs-{phase}.json", raw)
+                result = subprocess.run((*command, str(invalid), phase, pin), capture_output=True, text=True)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertEqual(result.stdout, "")
                 self.assertEqual("rollout diagnostic" in result.stderr, name == "wrong graph")
