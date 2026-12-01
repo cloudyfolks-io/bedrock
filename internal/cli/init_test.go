@@ -1321,6 +1321,28 @@ func TestRunInitRerunKeepsTheGeneratedKey(t *testing.T) {
 	assertEncryptionSecret(t, run, []byte(first))
 }
 
+func TestRunInitRejectsChangingTheVersionOfARunningCluster(t *testing.T) {
+	run := prepareInit(t)
+	runPreparedInit(t, run)
+	markRunning(run)
+	ctx := context.Background()
+	var cluster v1alpha1.Cluster
+	if err := run.c.Get(ctx, client.ObjectKey{Name: v1alpha1.ClusterName}, &cluster); err != nil {
+		t.Fatal(err)
+	}
+	cluster.Status.Version = "v0.5.0"
+	if err := run.c.Status().Update(ctx, &cluster); err != nil {
+		t.Fatal(err)
+	}
+	var out, errOut bytes.Buffer
+	if code := RunInit(ctx, run.args, run.deps, &out, &errOut); code != 1 || !strings.Contains(errOut.String(), "init cannot apply release v0.1.0-test to a cluster at v0.5.0") {
+		t.Fatalf("exit %d stderr %s", code, errOut.String())
+	}
+	if strings.Contains(out.String(), "installing release") {
+		t.Fatalf("init reached release installation: %s", out.String())
+	}
+}
+
 func TestRunInitRunningWithoutEncryption(t *testing.T) {
 	run := prepareInit(t)
 	writeInitK0sConfig(t, run, nil)

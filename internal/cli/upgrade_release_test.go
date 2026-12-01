@@ -102,7 +102,7 @@ func TestEnsureReleaseAppliesTheReleaseCRDBeforeTheRelease(t *testing.T) {
 		}
 		return errors.New("delete refused")
 	}})
-	err = ensureRelease(ctx, refusing, writeReleaseDir(t, staleReleaseCRD(t)), "v0.3.0", 100*time.Millisecond)
+	err = ensureRelease(ctx, refusing, writeReleaseDir(t, staleReleaseCRD(t)), "", "v0.3.0", 100*time.Millisecond)
 	if err == nil || !strings.Contains(err.Error(), "k0sAirgapChecksums") || !strings.Contains(err.Error(), "delete refused") {
 		t.Fatalf("a failed delete of the pruned Release must be reported, got %v", err)
 	}
@@ -110,7 +110,7 @@ func TestEnsureReleaseAppliesTheReleaseCRDBeforeTheRelease(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	err = ensureRelease(ctx, c, writeReleaseDir(t, staleReleaseCRD(t)), "v0.3.0", 100*time.Millisecond)
+	err = ensureRelease(ctx, c, writeReleaseDir(t, staleReleaseCRD(t)), "", "v0.3.0", 100*time.Millisecond)
 	if err == nil || !strings.Contains(err.Error(), "k0sAirgapChecksums") {
 		t.Fatalf("a Release the API server prunes must fail and name the field, got %v", err)
 	}
@@ -118,7 +118,7 @@ func TestEnsureReleaseAppliesTheReleaseCRDBeforeTheRelease(t *testing.T) {
 		t.Fatalf("the pruned Release must not stay, got %v", err)
 	}
 
-	if err := ensureRelease(ctx, c, writeReleaseDir(t, releaseCRD(t)), "v0.3.0", 100*time.Millisecond); err != nil {
+	if err := ensureRelease(ctx, c, writeReleaseDir(t, releaseCRD(t)), "", "v0.3.0", 100*time.Millisecond); err != nil {
 		t.Fatal(err)
 	}
 	var stored v1alpha1.Release
@@ -136,7 +136,7 @@ func TestEnsureReleaseNamesTheDriftOfAnExistingRelease(t *testing.T) {
 	if err := c.Create(context.Background(), pruned); err != nil {
 		t.Fatal(err)
 	}
-	err := ensureRelease(context.Background(), c, writeReleaseDir(t, releaseCRD(t)), "v0.3.0", 10*time.Millisecond)
+	err := ensureRelease(context.Background(), c, writeReleaseDir(t, releaseCRD(t)), "", "v0.3.0", 10*time.Millisecond)
 	if err == nil || !strings.Contains(err.Error(), "exists with a different spec (k0sAirgapChecksums)") {
 		t.Fatalf("got %v", err)
 	}

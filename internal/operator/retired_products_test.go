@@ -12,6 +12,15 @@ import (
 	"github.com/cloudyfolks-io/bedrock/internal/release"
 )
 
+func TestCoreBundleDoesNotStartLegacyProductControllers(t *testing.T) {
+	if err := setupDatabase(nil, release.Bundle{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := setupRegistry(nil, release.Bundle{}); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestTargetUpgradeRechecksRetiredProductsBeforeChangingTheCluster(t *testing.T) {
 	scheme, err := Scheme()
 	if err != nil {

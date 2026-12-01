@@ -19,14 +19,20 @@ import (
 
 // CheckRetiredProducts stops an upgrade from removing a legacy product that
 // still has live configuration, resources, or an applied add-on inventory.
-func CheckRetiredProducts(ctx context.Context, c client.Reader, target v1alpha1.ReleaseSpec) error {
-	hasComponent := func(name string) bool {
-		return slices.ContainsFunc(target.Components, func(component v1alpha1.ReleaseComponent) bool {
-			return component.Name == name
-		})
+func CheckRetiredProducts(ctx context.Context, c client.Reader, running string, target v1alpha1.ReleaseSpec) error {
+	var source v1alpha1.Release
+	if running != "" && (!hasComponent(target, CNPG) || !hasComponent(target, PerconaPS) || !hasComponent(target, Registry)) {
+		err := c.Get(ctx, client.ObjectKey{Name: running}, &source)
+		if err := ignoreAbsentAPI(ctx, c, "releases."+v1alpha1.GroupVersion.Group, err); err != nil {
+			return fmt.Errorf("check running release %s: %w", running, err)
+		}
+	}
+	retired := func(name string) bool {
+		// Older releases may not record their components. Treat that inventory as unknown.
+		return !hasComponent(target, name) && (len(source.Spec.Components) == 0 || hasComponent(source.Spec, name))
 	}
 	for _, name := range []string{CNPG, PerconaPS, Registry} {
-		if hasComponent(name) {
+		if !retired(name) {
 			continue
 		}
 		var addon v1alpha1.Addon
@@ -45,19 +51,19 @@ func CheckRetiredProducts(ctx context.Context, c client.Reader, target v1alpha1.
 			return fmt.Errorf("release removes add-on %s, which still has an applied inventory", name)
 		}
 	}
-	if !hasComponent(CNPG) {
+	if retired(CNPG) {
 		cnpg := schema.GroupVersion{Group: "postgresql.cnpg.io", Version: "v1"}
-		if err := checkRemovedKind(ctx, c, cnpg.WithKind("Cluster"), "clusters", v1alpha1.DatabasePlatformNamespace); err != nil {
+		if err := checkRemovedKind(ctx, c, cnpg.WithKind("Cluster"), "clusters", ""); err != nil {
 			return err
 		}
 	}
-	if !hasComponent(PerconaPS) {
+	if retired(PerconaPS) {
 		percona := schema.GroupVersion{Group: "ps.percona.com", Version: "v1"}
 		if err := checkRemovedKind(ctx, c, percona.WithKind("PerconaServerMySQL"), "perconaservermysqls", v1alpha1.DatabasePlatformNamespace); err != nil {
 			return err
 		}
 	}
-	if !hasComponent(CNPG) && !hasComponent(PerconaPS) {
+	if !hasComponent(target, CNPG) && !hasComponent(target, PerconaPS) && (retired(CNPG) || retired(PerconaPS)) {
 		var enabled v1alpha1.Setting
 		err := c.Get(ctx, client.ObjectKey{Name: "database.enabled"}, &enabled)
 		if err := ignoreAbsentAPI(ctx, c, "settings."+v1alpha1.GroupVersion.Group, err); err != nil {
@@ -86,15 +92,17 @@ func CheckRetiredProducts(ctx context.Context, c client.Reader, target v1alpha1.
 			return fmt.Errorf("release removes managed databases while %s still holds volume claims", v1alpha1.DatabasePlatformNamespace)
 		}
 	}
-	if !hasComponent(Registry) {
+	if retired(Registry) {
 		if err := checkRemovedKind(ctx, c, v1alpha1.GroupVersion.WithKind("Registry"), "registries", ""); err != nil {
 			return err
 		}
 		if err := checkRemovedKind(ctx, c, v1alpha1.GroupVersion.WithKind("RegistryCredential"), "registrycredentials", ""); err != nil {
 			return err
 		}
-		if err := checkRemovedKind(ctx, c, schema.GroupVersionKind{Group: "postgresql.cnpg.io", Version: "v1", Kind: "Cluster"}, "clusters", "bedrock-registry"); err != nil {
-			return err
+		if !retired(CNPG) {
+			if err := checkRemovedKind(ctx, c, schema.GroupVersionKind{Group: "postgresql.cnpg.io", Version: "v1", Kind: "Cluster"}, "clusters", "bedrock-registry"); err != nil {
+				return err
+			}
 		}
 		var registry appsv1.Deployment
 		err := c.Get(ctx, client.ObjectKey{Namespace: "bedrock-registry", Name: "harbor-registry"}, &registry)
@@ -106,6 +114,12 @@ func CheckRetiredProducts(ctx context.Context, c client.Reader, target v1alpha1.
 		}
 	}
 	return nil
+}
+
+func hasComponent(spec v1alpha1.ReleaseSpec, name string) bool {
+	return slices.ContainsFunc(spec.Components, func(component v1alpha1.ReleaseComponent) bool {
+		return component.Name == name
+	})
 }
 
 func ignoreAbsentAPI(ctx context.Context, c client.Reader, name string, err error) error {
