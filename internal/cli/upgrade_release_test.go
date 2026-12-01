@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -13,6 +14,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 	sigyaml "sigs.k8s.io/yaml"
 
@@ -85,12 +87,28 @@ func TestEnsureReleaseAppliesTheReleaseCRDBeforeTheRelease(t *testing.T) {
 	scheme := runtime.NewScheme()
 	_ = clientgoscheme.AddToScheme(scheme)
 	_ = v1alpha1.AddToScheme(scheme)
-	c, err := client.New(cfg, client.Options{Scheme: scheme})
+	c, err := client.NewWithWatch(cfg, client.Options{Scheme: scheme})
 	if err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
+
+	refusing := interceptor.NewClient(c, interceptor.Funcs{Delete: func(ctx context.Context, inner client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+		var options client.DeleteOptions
+		options.ApplyOptions(opts)
+		if options.Preconditions == nil || options.Preconditions.UID == nil || *options.Preconditions.UID != obj.GetUID() {
+			t.Errorf("the pruned Release must be deleted with a UID precondition, got %+v", options.Preconditions)
+		}
+		return errors.New("delete refused")
+	}})
+	err = ensureRelease(ctx, refusing, writeReleaseDir(t, staleReleaseCRD(t)), "v0.3.0", 100*time.Millisecond)
+	if err == nil || !strings.Contains(err.Error(), "k0sAirgapChecksums") || !strings.Contains(err.Error(), "delete refused") {
+		t.Fatalf("a failed delete of the pruned Release must be reported, got %v", err)
+	}
+	if err := c.Delete(ctx, &v1alpha1.Release{ObjectMeta: metav1.ObjectMeta{Name: "v0.3.0"}}); err != nil {
+		t.Fatal(err)
+	}
 
 	err = ensureRelease(ctx, c, writeReleaseDir(t, staleReleaseCRD(t)), "v0.3.0", 100*time.Millisecond)
 	if err == nil || !strings.Contains(err.Error(), "k0sAirgapChecksums") {
