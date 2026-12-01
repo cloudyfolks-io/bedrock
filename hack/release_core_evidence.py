@@ -33,7 +33,15 @@ def _json_bytes(raw):
     return _load_json(raw)
 
 
-def _summary_digest(raw, *, identity, stage, checks):
+def _attempt_identity(binding, nonce):
+    _check_binding(binding)
+    if not _matches(NONCE, nonce):
+        raise ValueError("invalid expected core attempt nonce")
+    binding_bytes = json.dumps(binding, sort_keys=True, separators=(",", ":")).encode()
+    return {"nonce": nonce, "binding_sha256": hashlib.sha256(binding_bytes).hexdigest()}
+
+
+def _checked_summary(raw, *, identity, stage, checks):
     record = _json_bytes(raw)
     _require_fields(record, (*identity, "stage", "result", "checks"), "core stage summary")
     if any(record[key] != value for key, value in identity.items()) or (
@@ -43,7 +51,7 @@ def _summary_digest(raw, *, identity, stage, checks):
     _require_fields(record["checks"], checks, f"core {stage} checks")
     if not all(_matches(SHA256, digest) for digest in record["checks"].values()):
         raise ValueError(f"invalid core check digest: {stage}")
-    return hashlib.sha256(raw).hexdigest()
+    return hashlib.sha256(raw).hexdigest(), record["checks"]
 
 
 def check_core_evidence_index(raw, *, expected_binding, expected_nonce, stages, stage_teardowns, teardown):
@@ -52,9 +60,7 @@ def check_core_evidence_index(raw, *, expected_binding, expected_nonce, stages, 
     The caller supplies the verified staging binding and protected slot nonce,
     plus the original immutable bytes of every stage and teardown summary.
     """
-    _check_binding(expected_binding)
-    if not _matches(NONCE, expected_nonce):
-        raise ValueError("invalid expected core attempt nonce")
+    identity = _attempt_identity(expected_binding, expected_nonce)
     index = _json_bytes(raw)
     _require_fields(index, ("schema", "binding", "nonce", "stages", "teardown_sha256"), "core evidence index")
     if index["schema"] != CORE_EVIDENCE_SCHEMA:
@@ -66,14 +72,12 @@ def check_core_evidence_index(raw, *, expected_binding, expected_nonce, stages, 
     _require_fields(stages, CORE_STAGE_CHECKS, "retained core stages")
     _require_fields(stage_teardowns, CORE_STAGE_CHECKS, "retained core stage teardowns")
     _require_fields(index["stages"], CORE_STAGE_CHECKS, "indexed core stages")
-    binding_bytes = json.dumps(expected_binding, sort_keys=True, separators=(",", ":")).encode()
-    identity = {"nonce": expected_nonce, "binding_sha256": hashlib.sha256(binding_bytes).hexdigest()}
     teardown_digests = {}
     for stage, checks in CORE_STAGE_CHECKS.items():
-        stage_digest = _summary_digest(stages[stage], identity=identity, stage=stage, checks=checks)
+        stage_digest, _ = _checked_summary(stages[stage], identity=identity, stage=stage, checks=checks)
         if stage_digest != index["stages"][stage]:
             raise ValueError(f"core stage bytes differ from index: {stage}")
-        teardown_digests[stage] = _summary_digest(
+        teardown_digests[stage], _ = _checked_summary(
             stage_teardowns[stage], identity=identity, stage=stage, checks=CORE_TEARDOWN_CHECKS,
         )
 

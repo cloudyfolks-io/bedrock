@@ -1,0 +1,163 @@
+import unittest
+from copy import deepcopy
+
+from release_core_tenant_storage import replay_tenant_storage
+from test_ci_release_core_evidence import encoded
+from test_ci_smoke_receipt import fixture, sha256
+
+
+def uid(number):
+    return f"12345678-9abc-4def-8123-{number:012x}"
+
+
+class TenantStorageReplayTest(unittest.TestCase):
+    def setUp(self):
+        self.binding = fixture()["binding"]
+        self.nonce = "1234567890abcdef" * 2
+        self.identity = {"nonce": self.nonce, "binding_sha256": sha256(encoded(self.binding))}
+        self.runtimes = {}
+        self.leaves = {}
+        # Exercise the projected record format; these fixtures are not smoke evidence.
+        self.make_storage("vm_storage", "disk-vm", "tenant-disk", 10, (
+            "block", "Block", "rbd", "bedrock-block",
+        ))
+        self.make_storage("container_storage", "disk-container", "/data", 20, (
+            "filesystem", "Filesystem", "cephfs", "bedrock-fs-data0",
+        ))
+
+    def make_storage(self, check, claim, target, offset, storage):
+        name, mode, backend, pool = storage
+        driver = f"rook-ceph.{backend}.csi.ceph.com"
+        write = {
+            "workload_uid": uid(offset),
+            "runtime_uid": uid(offset + 1),
+            "execution_id": uid(offset + 2) if backend == "rbd" else "containerd://" + "a" * 64,
+            "claim": claim, "target": target,
+        }
+        read = {
+            **write, "runtime_uid": uid(offset + 3),
+            "execution_id": uid(offset + 4) if backend == "rbd" else "containerd://" + "b" * 64,
+        }
+        self.runtimes[check] = {"write": write, "read": read}
+        claim_uid, volume_uid = uid(offset + 5), uid(offset + 6)
+        volume_name = "pvc-" + claim_uid
+        pvc = {
+            "name": claim, "namespace": "acme-web", "uid": claim_uid,
+            "phase": "Bound", "storageClassName": name, "volumeMode": mode,
+            "deletionTimestamp": None, "volumeName": volume_name,
+        }
+        attributes = {"clusterID": "rook-ceph"}
+        parameters = {**attributes, "pool": pool}
+        if backend == "cephfs":
+            attributes["fsName"] = parameters["fsName"] = "bedrock-fs"
+        else:
+            attributes["pool"] = pool
+        pv = {
+            "name": volume_name, "uid": volume_uid, "deletionTimestamp": None,
+            "phase": "Bound", "storageClassName": name, "volumeMode": mode,
+            "claimRef": {"namespace": "acme-web", "name": claim, "uid": claim_uid},
+            "csi": {
+                "driver": driver, "readOnly": False,
+                "volumeHandle": f"0001-0009-rook-ceph-0000000000000001-{uid(offset + 7)}",
+                "volumeAttributes": attributes,
+            },
+        }
+        schema = "bedrock-core-tenant-storage/v1"
+        sample = {
+            "pvc": pvc, "pv": pv, "exitCode": 0,
+            "stdout": f"{schema}\n{self.nonce}\n{self.identity['binding_sha256']}\n{check}\n{claim_uid}\n{volume_uid}\n",
+            "storageClass": {
+                "name": name, "uid": uid(offset + 8), "deletionTimestamp": None,
+                "provisioner": driver, "parameters": parameters,
+            },
+            "cephCluster": {
+                "namespace": "rook-ceph", "name": "rook-ceph", "phase": "Ready",
+                "uid": uid(1), "fsid": uid(2), "health": "HEALTH_OK", "deletionTimestamp": None,
+            },
+        }
+        self.leaves[check] = {
+            **self.identity, "stage": "tenant_workloads", "check": check, "result": "pass",
+            "observed": {"schema": schema, "write": {**deepcopy(sample), "runtime": deepcopy(write)},
+                         "read": {**deepcopy(sample), "runtime": deepcopy(read)}},
+        }
+
+    def records(self):
+        return {key: encoded(leaf) for key, leaf in self.leaves.items()}
+
+    def replay(self, *, records=None, summary_records=None, **options):
+        if records is None:
+            records = self.records()
+        committed = records if summary_records is None else summary_records
+        checks = {name: sha256(name.encode()) for name in ("release_identity", "tenant_vm", "tenant_container")}
+        checks.update({check: sha256(raw) for check, raw in committed.items()})
+        summary = encoded({**self.identity, "stage": "tenant_workloads", "result": "pass", "checks": checks})
+        args = {
+            "expected_binding": self.binding, "expected_nonce": self.nonce, "expected_summary_sha256": sha256(summary),
+            "namespace": "acme-web", "ceph_uid": uid(1), "ceph_fsid": uid(2), "runtimes": self.runtimes,
+        }
+        args.update(options)
+        replay_tenant_storage(summary, records, **args)
+
+    def test_requires_exact_stage_and_both_storage_leaves(self):
+        self.replay()
+        with self.assertRaisesRegex(ValueError, "summary differs from the checked core index"):
+            self.replay(expected_summary_sha256="b" * 64)
+        with self.assertRaisesRegex(ValueError, "summary does not match the passing attempt"):
+            self.replay(expected_binding={**self.binding, "artifact_id": self.binding["artifact_id"] + 1})
+        committed = self.records()
+        self.leaves["container_storage"]["observed"]["read"]["stdout"] = "wrong"
+        with self.assertRaisesRegex(ValueError, "bytes differ from the tenant stage summary"):
+            self.replay(summary_records=committed)
+        del self.leaves["vm_storage"]
+        with self.assertRaisesRegex(ValueError, "tenant storage leaves"):
+            self.replay(summary_records=committed)
+
+    def test_rejects_rehashed_stale_attempt_and_wrong_runtime(self):
+        original = deepcopy(self.leaves["vm_storage"])
+        self.leaves["vm_storage"]["nonce"] = "a" * 32
+        with self.assertRaisesRegex(ValueError, "leaf differs from the current attempt"):
+            self.replay()
+        self.leaves["vm_storage"] = original
+        self.leaves["vm_storage"]["observed"]["read"]["runtime"]["target"] = "root"
+        with self.assertRaisesRegex(ValueError, "pinned runtime and volume target"):
+            self.replay()
+        self.runtimes["vm_storage"]["read"] = self.runtimes["vm_storage"]["write"]
+        with self.assertRaisesRegex(ValueError, "requires the same workload in a new runtime"):
+            self.replay()
+
+    def test_rejects_unbound_fake_or_replaced_ceph_volume(self):
+        read = self.leaves["container_storage"]["observed"]["read"]
+        cases = (
+            (read["pv"]["claimRef"], "uid", uid(99), "exact bound PVC/PV"),
+            (read["pv"]["csi"], "driver", "rancher.io/local-path", "pinned Ceph CSI backing"),
+            (read["pv"]["csi"], "volumeHandle", "local-path", "pinned Ceph CSI backing"),
+            (read["pv"]["csi"], "readOnly", 0, "pinned Ceph CSI backing"),
+            (read["pv"]["csi"], "volumeHandle", f"0001-0009-rook-ceph-0000000000000001-{uid(99)}",
+             "did not recover the original volume"),
+            (read["storageClass"], "uid", uid(99), "did not recover the original volume"),
+            (read["cephCluster"], "fsid", uid(99), "pinned Ceph CSI backing"),
+            (read["cephCluster"], "health", "HEALTH_WARN", "pinned Ceph CSI backing"),
+            (read, "stdout", read["stdout"].replace(self.nonce, "a" * 32), "attempt marker"),
+            (read, "exitCode", False, "attempt marker"),
+            (read, "exitCode", 1, "attempt marker"),
+        )
+        for obj, field, invalid, error in cases:
+            with self.subTest(field=field, value=invalid):
+                old = obj[field]
+                obj[field] = invalid
+                try:
+                    with self.assertRaisesRegex(ValueError, error):
+                        self.replay()
+                finally:
+                    obj[field] = old
+
+    def test_rejects_duplicate_and_oversize_leaf_bytes(self):
+        original = self.records()
+        for raw, error in (
+            (original["vm_storage"].replace(b'{"binding_sha256"', b'{"nonce":"duplicate","binding_sha256"', 1),
+             "duplicate JSON field"),
+            (original["vm_storage"] + b" " * 4096, "JSON size out of range"),
+        ):
+            with self.subTest(error=error):
+                with self.assertRaisesRegex(ValueError, error):
+                    self.replay(records={**original, "vm_storage": raw})
