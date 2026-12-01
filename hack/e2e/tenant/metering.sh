@@ -252,15 +252,15 @@ VM
 }
 
 transfer_has_finished() {
-  [[ "$(guest_console_log meter-client)" == *METER-DONE* ]]
+  [[ "$(guest_console_log meter-client --request-timeout=8s)" == *METER-DONE* ]]
 }
 
 transfer_cleanup() {
   local status=$1 cleanup_failed=0
   if [ "$status" -ne 0 ]; then
-    guest_console_log meter-client >&2 || true
-    guest_console_log meter-server >&2 || true
-    kubectl -n "$NS" logs deploy/meter-trigger --tail=80 >&2 || true
+    guest_console_log meter-client --request-timeout=8s >&2 || true
+    guest_console_log meter-server --request-timeout=8s >&2 || true
+    kubectl --request-timeout=8s -n "$NS" logs deploy/meter-trigger --tail=80 >&2 || true
   fi
   kubectl --request-timeout=8s -n "$NS" delete virtualmachines.bedrock.cloudyfolks.io meter-client meter-server --ignore-not-found --wait=false || cleanup_failed=1
   kubectl --request-timeout=8s -n "$NS" delete container meter-trigger --ignore-not-found --wait=false || cleanup_failed=1
