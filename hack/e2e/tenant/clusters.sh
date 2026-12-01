@@ -255,6 +255,8 @@ clusters_addon_off() {
 clusters_dump_control_plane() {
   local name=$1 workload="kmc-$1" involved
   local claim="$workload-$workload-0"
+  kubectl --request-timeout=8s -n "$NS" get kubernetescluster "$name" -o json |
+    jq '{conditions: .status.conditions, controlPlane: .status.controlPlane}' || true
   kubectl --request-timeout=8s -n "$NS" get clusters.k0smotron.io "$name" -o json |
     jq '{status, runtimeClassPatch: [.spec.patches[]? | select(.target.kind == "StatefulSet") | .patch.content | split("\n")[] | select(test("^ *runtimeClassName: "))]}' || true
   kubectl --request-timeout=8s -n "$NS" get "statefulset/$workload" "pod/$workload-0" "pvc/$claim" -o wide || true
@@ -266,7 +268,10 @@ clusters_dump_control_plane() {
 clusters_provision() {
   local address token
   clusters_cluster kc | kubectl -n "$NS" apply -f -
-  wait_not_empty 180 -n "$NS" get kubernetescluster kc -o jsonpath='{.status.controlPlane.address}'
+  if ! wait_not_empty 180 -n "$NS" get kubernetescluster kc -o jsonpath='{.status.controlPlane.address}'; then
+    clusters_dump_control_plane kc
+    return 1
+  fi
   address=$(clusters_status_address kc)
   clusters_address_in_subnet "$address"
   if ! wait_jsonpath 900 true -n "$NS" get kubernetescluster kc -o jsonpath='{.status.controlPlane.ready}'; then
