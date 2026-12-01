@@ -131,10 +131,16 @@ metering_every_series() {
 metering_transfer_bytes=67108864
 metering_transfer_port=8000
 metering_transfer_server=10.100.18.10
+metering_transfer_trigger=10.100.18.12
+
+transfer_counters_scraped() {
+  local metric="kubevirt_vmi_network_$1_bytes_total"
+  [ "$(series_count "count by (name) (timestamp($metric{namespace=\"$NS\",name=~\"meter-client|meter-server\"}) >= $2)")" -eq 2 ]
+}
 
 network_increase() {
   local value
-  value=$(series_value "bedrock:project_vm_network_$1_bytes:increase1h{tenant=\"$TENANT\",project=\"$PROJECT\"}")
+  value=$(series_value "bedrock:project_vm_network_$1_bytes:increase1h{tenant=\"$TENANT\",project=\"$PROJECT\"}") || return 1
   echo "${value/null/0}"
 }
 
@@ -167,10 +173,29 @@ SCRIPT
 transfer_client_script() {
   cat <<SCRIPT
 #!/bin/sh
-until [ "\$(nc $metering_transfer_server $metering_transfer_port | wc -c)" -eq $metering_transfer_bytes ]; do
+set -e
+# Keep nc's stdin open without sending bytes; BusyBox can close on stdin EOF.
+input_dir=\$(mktemp -d)
+mkfifo "\$input_dir/stdin"
+exec 3<>"\$input_dir/stdin"
+rm "\$input_dir/stdin"
+rmdir "\$input_dir"
+until [ "\$(nc -w 3 $metering_transfer_trigger $metering_transfer_port <&3 2>/dev/null)" = METER-START ]; do
+  sleep 2
+done
+until [ "\$(nc -w 3 $metering_transfer_server $metering_transfer_port <&3 | wc -c)" -eq $metering_transfer_bytes ]; do
   sleep 2
 done
 echo "METER-DONE" > /dev/console
+SCRIPT
+}
+
+transfer_trigger_script() {
+  cat <<SCRIPT
+#!/bin/sh
+while true; do
+  echo METER-START | nc -l -p $metering_transfer_port
+done &
 SCRIPT
 }
 
@@ -221,23 +246,27 @@ transfer_has_finished() {
 }
 
 transfer_cleanup() {
+  local vm
   if [ "$1" -ne 0 ]; then
     guest_console_log meter-client >&2 || true
     guest_console_log meter-server >&2 || true
+    guest_console_log meter-trigger >&2 || true
   fi
-  kubectl -n "$NS" delete virtualmachine meter-client meter-server --ignore-not-found
-  wait_gone 180 virtualmachine meter-client -n "$NS"
-  wait_gone 180 virtualmachine meter-server -n "$NS"
-  wait_empty 180 -n "$NS" get pods -l 'vm.kubevirt.io/name in (meter-client,meter-server)'
-  wait_gone 180 datavolume meter-client-root -n "$NS"
-  wait_gone 180 datavolume meter-server-root -n "$NS"
+  kubectl -n "$NS" delete virtualmachine meter-client meter-server meter-trigger --ignore-not-found
+  for vm in meter-client meter-server meter-trigger; do
+    wait_gone 180 virtualmachine "$vm" -n "$NS"
+  done
+  wait_empty 180 -n "$NS" get pods -l 'vm.kubevirt.io/name in (meter-client,meter-server,meter-trigger)'
+  for vm in meter-client meter-server meter-trigger; do
+    wait_gone 180 datavolume "${vm}-root" -n "$NS"
+  done
   kubectl -n "$NS" delete securitygroup metering-xfer --ignore-not-found
   kubectl -n "$NS" delete subnet metering --ignore-not-found
   wait_gone 180 subnet metering -n "$NS"
 }
 
 transfer_checks() {
-  local received=$1 transmitted=$2 minimum=$((metering_transfer_bytes * 9 / 10))
+  local sampled_after received transmitted minimum=$((metering_transfer_bytes * 9 / 10))
   transfer_subnet_manifest | kubectl -n "$NS" apply -f -
   wait_reason 120 subnet metering Ready Applied -n "$NS"
   transfer_security_group_manifest | kubectl -n "$NS" apply -f -
@@ -246,6 +275,13 @@ transfer_checks() {
   transfer_vm_manifest meter-client 10.100.18.11 transfer_client_script | kubectl -n "$NS" apply -f -
   wait_jsonpath 600 Running -n "$NS" get virtualmachine meter-server -o jsonpath='{.status.phase}'
   wait_jsonpath 600 Running -n "$NS" get virtualmachine meter-client -o jsonpath='{.status.phase}'
+  # A first scrape after the transfer cannot measure the bytes already sent.
+  sampled_after=$(date +%s)
+  retry_until 300 transfer_counters_scraped receive "$sampled_after"
+  retry_until 300 transfer_counters_scraped transmit "$sampled_after"
+  received=$(network_increase receive)
+  transmitted=$(network_increase transmit)
+  transfer_vm_manifest meter-trigger "$metering_transfer_trigger" transfer_trigger_script | kubectl -n "$NS" apply -f -
   retry_until 600 transfer_has_finished
   retry_until 300 network_increase_rose_by receive "$received" "$minimum" || {
     echo "receive increase1h was $received, now $(network_increase receive), want a rise of $minimum" >&2
@@ -258,12 +294,9 @@ transfer_checks() {
 }
 
 metering_network_totals() {
-  local received transmitted
-  received=$(network_increase receive)
-  transmitted=$(network_increase transmit)
   (
     trap 'transfer_cleanup "$?"' EXIT
-    transfer_checks "$received" "$transmitted"
+    transfer_checks
   )
 }
 
