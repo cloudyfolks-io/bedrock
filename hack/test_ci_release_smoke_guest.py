@@ -111,6 +111,21 @@ elif op == "shell":
                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).pid, flush=True)
     elif MODE == "output-overflow":
         sys.stdout.write("x" * 200000)
+    elif args[-3] == "capture":
+        raw, behavior = args[-2:]
+        sys.stdout.buffer.write(bytes.fromhex(raw))
+        sys.stdout.buffer.flush()
+        sys.stderr.write("collector diagnostics\\n")
+        if behavior == "stdout-overflow":
+            sys.stdout.write(" " * 200000)
+        elif behavior == "stderr-overflow":
+            sys.stderr.write("x" * 200000)
+        elif behavior == "nonzero":
+            sys.exit(7)
+        elif behavior == "open-pipe":
+            subprocess.Popen(["/usr/bin/sleep", "60"])
+        elif behavior == "timeout":
+            time.sleep(60)
     else:
         print(json.dumps({"args": args, "env": dict(os.environ),
                           "fd_closed": not Path(f"/proc/self/fd/{args[-1]}").exists()}))
@@ -171,6 +186,11 @@ class GuestRunnerTest(unittest.TestCase):
                          input_files=[self.script.name], base=self.base, base_sha256=self.digest,
                          fixture=self.fixture, not_after=datetime.now(timezone.utc) + timedelta(minutes=1))
         return guest.GuestRunner(**(arguments | overrides))
+
+    def capture_identity(self, runner, *, phase="deployed", raw=b'{"observation":1}\n', behavior="success", seconds=10):
+        return runner.capture_release_identity(
+            self.script.name, ("capture", raw.hex(), behavior), seconds=seconds, phase=phase,
+        )
 
     def test_core_teardown_binds_both_fresh_stages_to_the_owned_disk_cleanup(self):
         for stage, checks in CORE_STAGE_CHECKS.items():
@@ -373,6 +393,111 @@ class GuestRunnerTest(unittest.TestCase):
             self.assertIsNone(runner.forward_digests)
         finally:
             runner.cleanup()
+
+    def test_release_identity_returns_original_stdout_and_exit_pins_per_phase(self):
+        runner = self.runner()
+        runner.start()
+        self.addCleanup(runner.cleanup)
+        for phase in ("deployed", "restored", "completed"):
+            with self.subTest(phase=phase):
+                raw = f'{{ "sample": "{phase}" }}\n'.encode()
+                pins = self.capture_identity(runner, phase=phase, raw=raw)
+                label = f"work-release-identity-{phase}"
+                stdout = self.evidence / f"{label}.log"
+                exit_record = self.evidence / f"{label}-exit.json"
+                self.assertEqual(stdout.read_bytes(), raw)
+                self.assertEqual((self.evidence / f"{label}.stderr").read_bytes(), b"collector diagnostics\n")
+                result = json.loads(exit_record.read_bytes())
+                self.assertGreater(result.pop("process_group"), 0)
+                self.assertEqual(result, {"exit": 0, "interrupted": False, "group_empty": True})
+                expected = {path.name: hashlib.sha256(path.read_bytes()).hexdigest() for path in (stdout, exit_record)}
+                for path in (stdout, exit_record):
+                    path.write_bytes(b"rewritten")
+                self.assertEqual(pins, expected)
+                with self.assertRaises(TypeError):
+                    pins[stdout.name] = "0" * 64
+                with (patch.object(guest.subprocess, "Popen") as spawn,
+                      self.assertRaisesRegex(ValueError, "capture evidence already exists")):
+                    self.capture_identity(runner, phase=phase)
+                spawn.assert_not_called()
+        self.assertIsNone(runner.forward_digests)
+
+    def test_release_identity_pins_do_not_read_back_evidence(self):
+        runner = self.runner()
+        runner.start()
+        self.addCleanup(runner.cleanup)
+        check_inputs = runner.check_inputs
+        expected = {}
+        exit_record = self.evidence / "work-release-identity-deployed-exit.json"
+
+        def replace_records():
+            check_inputs()
+            if exit_record.exists():
+                for path in (self.evidence / "work-release-identity-deployed.log", exit_record):
+                    expected[path.name] = hashlib.sha256(path.read_bytes()).hexdigest()
+                    path.write_bytes(b"rewritten")
+
+        with patch.object(runner, "check_inputs", side_effect=replace_records):
+            pins = self.capture_identity(runner)
+        self.assertEqual(len(expected), 2)
+        self.assertEqual(pins, expected)
+
+    def test_release_identity_rejects_invalid_structured_stdout(self):
+        runner = self.runner()
+        runner.start()
+        self.addCleanup(runner.cleanup)
+        for raw in (b"", b"\xff", b"[]", b"{}\n{}", b'{"value":NaN}', b'{"value":{"key":1,"key":2}}'):
+            with self.subTest(raw=raw):
+                with self.assertRaisesRegex(ValueError, "structured guest command"):
+                    self.capture_identity(runner, raw=raw)
+                for path in self.evidence.glob("work-release-identity-deployed*"):
+                    path.unlink()
+
+    def test_release_identity_rejects_overflow_open_pipes_timeout_and_nonzero_exit(self):
+        for behavior, error, message in (
+            ("stdout-overflow", ValueError, "output exceeded"),
+            ("stderr-overflow", ValueError, "output exceeded"),
+            ("open-pipe", ValueError, "left command output open"),
+            ("timeout", subprocess.TimeoutExpired, "timed out"),
+            ("nonzero", subprocess.CalledProcessError, "non-zero exit status 7"),
+        ):
+            with self.subTest(behavior=behavior):
+                evidence = self.root / behavior
+                evidence.mkdir(mode=0o700)
+                runner = self.runner(identity=guest.new_guest_identity(), evidence=evidence)
+                runner.start()
+                try:
+                    with self.assertRaisesRegex(error, message):
+                        self.capture_identity(runner, behavior=behavior, seconds=0.25 if behavior == "timeout" else 10)
+                    for extension in (".log", ".stderr"):
+                        self.assertLessEqual(
+                            (evidence / f"work-release-identity-deployed{extension}").stat().st_size, guest.RECORD_LIMIT,
+                        )
+                    result = json.loads((evidence / "work-release-identity-deployed-exit.json").read_bytes())
+                    self.assertTrue(result["group_empty"])
+                    self.assertEqual(result["interrupted"], behavior != "nonzero")
+                    self.assertEqual(result.get("output_truncated", False), behavior.endswith("-overflow"))
+                finally:
+                    runner.cleanup()
+
+    def test_release_identity_checks_phase_lifecycle_and_final_input_pin(self):
+        runner = self.runner()
+        with self.assertRaisesRegex(ValueError, "guest is not ready"):
+            self.capture_identity(runner)
+        runner.start()
+        try:
+            with (patch.object(guest.subprocess, "Popen") as spawn,
+                  self.assertRaisesRegex(ValueError, "invalid guest release identity capture phase")):
+                self.capture_identity(runner, phase="../restored")
+            spawn.assert_not_called()
+            with (patch.object(runner, "check_inputs", side_effect=[None, ValueError("inputs changed")]),
+                  self.assertRaisesRegex(ValueError, "inputs changed")):
+                self.capture_identity(runner)
+            self.assertTrue((self.evidence / "work-release-identity-deployed-exit.json").is_file())
+        finally:
+            runner.cleanup()
+        with self.assertRaisesRegex(ValueError, "guest is not ready"):
+            self.capture_identity(runner, phase="restored")
 
     def test_failed_start_cleans_up_and_never_uses_expired_approval_for_commands(self):
         self.approve_backend("start-failure")

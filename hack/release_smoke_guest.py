@@ -21,12 +21,13 @@ from types import MappingProxyType
 from uuid import uuid4
 
 from release_bundle_contents import json_mapping
+from release_core_runtime import PHASES
 from release_grouped_smoke import STOP_SIGNALS, write_record
 from release_smoke_forward import (
     FORWARD_NATIVE_TEARDOWN, MAX_ARCHIVE_SIZE, checked_file, native_teardown_proof,
     private_bytes, private_path,
 )
-from release_smoke_receipt import SHA256
+from release_smoke_receipt import SHA256, _unique
 from release_stage_assets import _file_state
 
 LIMA_ROOT = Path("/var/tmp")
@@ -146,6 +147,10 @@ def input_tree(root, expected):
 
 def _raise(error):
     raise error
+
+
+def _reject_json_constant(value):
+    raise ValueError(f"invalid JSON constant: {value}")
 
 
 def host_inventory(token):
@@ -434,15 +439,25 @@ class GuestRunner:
         exit_digest = self.record(f"{label}-exit.json", result)
         if label == "upgrade" and completed and group_empty and process.returncode == 0 and not output.truncated:
             self.forward_digests = (hashlib.sha256(output.streams[".log"]).hexdigest(), exit_digest)
+        return exit_digest
 
     def command(self, argv, seconds, label, *, cleanup_errors=None, collect=False):
+        status, stdout, _ = self._run_command(argv, seconds, label, cleanup_errors=cleanup_errors, collect=collect)
+        return status, stdout
+
+    def _run_command(self, argv, seconds, label, *, cleanup_errors=None, collect=False, structured=False):
         self.check_home()
         if self.home_info is None or self.program_info != _file_state(private_path(self.program)):
             raise ValueError("private fixture executable is missing or changed")
+        collect = collect or structured
         deadline = time.monotonic() + seconds
         discard_excess = None
         if cleanup_errors is None:
             self.check_evidence()
+            if structured and any(
+                not absent(self.evidence / f"{label}{suffix}") for suffix in (".log", ".stderr", "-exit.json")
+            ):
+                raise ValueError("structured guest capture evidence already exists")
             self.check_stop_floor()
             expiry = (self.not_after - datetime.now(timezone.utc)).total_seconds()
             if expiry <= 0:
@@ -480,6 +495,9 @@ class GuestRunner:
                     self.check_stop_floor()
                     next_disk_check = now + DISK_POLL_SECONDS
                 output.drain(min(deadline - now, 0.05))
+            if structured:
+                # Require EOF before group cleanup can close a still-live writer's pipes.
+                output.drain_remaining()
             if time.monotonic() >= deadline:
                 raise subprocess.TimeoutExpired(argv, seconds)
             if cleanup_errors is None:
@@ -488,11 +506,12 @@ class GuestRunner:
         finally:
             if process is not None:
                 with defer_signals():
-                    self.finish_command(process, output, label, completed, cleanup_errors)
-        return process.returncode, output.streams[".log"]
+                    exit_digest = self.finish_command(process, output, label, completed, cleanup_errors)
+        return process.returncode, output.streams[".log"], exit_digest
 
     def finish_command(self, process, output, label, completed, cleanup_errors):
         group_empty = False
+        exit_digest = None
         try:
             try:
                 stop_command(process, completed)
@@ -508,11 +527,12 @@ class GuestRunner:
                 process.stderr.close()
             if output is not None:
                 try:
-                    self.save_command(label, output, process, completed, group_empty)
+                    exit_digest = self.save_command(label, output, process, completed, group_empty)
                 except (OSError, ValueError) as error:
                     if cleanup_errors is None:
                         raise
                     cleanup_errors.append(str(error))
+        return exit_digest
 
     def inventory(self, operation, label, *, cleanup_errors=None):
         status, raw = self.command((operation,), CLEANUP_SECONDS, label, cleanup_errors=cleanup_errors, collect=True)
@@ -596,7 +616,15 @@ class GuestRunner:
             raise ValueError("invalid guest script evidence label")
         return self._shell(script, args, seconds=seconds, label=f"work-{label}")
 
-    def _shell(self, script, args, *, seconds, label):
+    def capture_release_identity(self, script, args, *, seconds, phase):
+        """Return replay pins for one phase's JSON stdout and clean exit record."""
+        if type(phase) is not str or not any(phase in phases for phases in PHASES.values()):
+            raise ValueError("invalid guest release identity capture phase")
+        if self.reap_unconfirmed:
+            raise ValueError("guest command process group cleanup is unconfirmed")
+        return self._shell(script, args, seconds=seconds, label=f"work-release-identity-{phase}", structured=True)
+
+    def _shell(self, script, args, *, seconds, label, structured=False):
         if not self.ready or self.cleanup_attempted:
             raise ValueError("disposable guest is not ready")
         script = Path(script)
@@ -607,10 +635,27 @@ class GuestRunner:
         self.check_inputs()
         argv = ("shell", self.identity.name, "--", "sudo", "/usr/bin/env", "-i", f"PATH={PATH}",
                 "/bin/bash", str(self.inputs / script), *args)
-        status, _ = self.command(argv, seconds, label)
+        if structured:
+            status, stdout, exit_digest = self._run_command(argv, seconds, label, structured=True)
+        else:
+            status, _ = self.command(argv, seconds, label)
         if status != 0:
             raise subprocess.CalledProcessError(status, "guest shell")
         self.check_inputs()
+        if structured:
+            self.check_home()
+            self.check_evidence()
+            try:
+                record = json.loads(stdout.decode("utf-8"), object_pairs_hook=_unique,
+                                    parse_constant=_reject_json_constant)
+            except (ValueError, RecursionError) as error:
+                raise ValueError("invalid structured guest command JSON") from error
+            if not isinstance(record, dict):
+                raise ValueError("structured guest command stdout must be a JSON object")
+            return MappingProxyType({
+                f"{label}.log": hashlib.sha256(stdout).hexdigest(),
+                f"{label}-exit.json": exit_digest,
+            })
         return self.evidence / f"{label}.log"
 
     def forward(self):
