@@ -39,9 +39,11 @@ class CoreReleaseIdentityTest(unittest.TestCase):
         for phase in PHASES[stage]:
             observations = []
             for i, (role, graph) in enumerate(self.images.items(), 2):
+                digest = graph["digest"] if role == "bedrock" else graph["manifest"]
                 pod = {"deployment_uid": f"{i}0000000-0000-0000-0000-000000000001",
                        "pod_uid": f"{i}0000000-0000-0000-0000-000000000002",
-                       "node": "desktop-guest", "image_id": graph["config"], "container_id": "containerd://" + str(i) * 64}
+                       "node": "desktop-guest", "image_id": f"{forward.PRODUCTS[role]}@{digest}",
+                       "container_id": "containerd://" + str(i) * 64}
                 task = {"container_id": pod["container_id"], "pid": i, "state": "RUNNING",
                         "image_config_digest": graph["config"], "cri_digest_field": "imageId"}
                 observations.append({

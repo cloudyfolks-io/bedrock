@@ -405,10 +405,16 @@ def check_runtime_images(observations, phases):
             raise ValueError(f"{phase} {role} runtime does not match the checked OCI graph")
         pod = item["pod"]
         _require_fields(pod, ("deployment_uid", "pod_uid", "node", "image_id", "container_id"), "runtime Pod")
+        # Kubelet publishes CRI ImageRef in Pod status; CRI ImageId is checked on the task.
+        repository = PRODUCTS[role]
+        image_ids = (
+            f"{repository}@{image['digest']}", f"{repository}@{image['manifest']}",
+            image["config"], f"containerd://{image['config']}",
+        )
         if (not all(_matches(OBJECT_ID, uid) for uid in (item["cluster_uid"], pod["deployment_uid"], pod["pod_uid"]))
                 or not _matches(r"[a-z0-9][a-z0-9.-]{0,252}", pod["node"])
                 or not _matches(r"containerd://" + SHA256, pod["container_id"])
-                or not isinstance(pod["image_id"], str)):
+                or pod["image_id"] not in image_ids):
             raise ValueError(f"invalid {phase} {role} Pod identity")
         cluster_uids.add(item["cluster_uid"])
         for field in ("deployment_uid", "pod_uid", "container_id"):
@@ -418,16 +424,14 @@ def check_runtime_images(observations, phases):
             identities.add(identity)
         task = item["task"]
         if phase == "source":
-            image_id = pod["image_id"].removeprefix("containerd://").removeprefix(f"{PRODUCTS[role]}@")
-            if task is not None or image_id not in (image["digest"], image["manifest"], image["config"]):
+            if task is not None:
                 raise ValueError(f"invalid source {role} runtime image")
             continue
         _require_fields(task, ("container_id", "pid", "state", "image_config_digest", "cri_digest_field"),
                         "running task")
         if (task["container_id"] != pod["container_id"] or not _positive_int(task["pid"])
                 or task["state"] != "RUNNING" or task["image_config_digest"] != image["config"]
-                or task["cri_digest_field"] not in ("imageId", "imageRef")
-                or pod["image_id"].removeprefix("containerd://") != image["config"]):
+                or task["cri_digest_field"] not in ("imageId", "imageRef")):
             raise ValueError(f"invalid {phase} {role} task identity")
     if len(cluster_uids) != 1:
         raise ValueError("runtime observations do not identify the same cluster")

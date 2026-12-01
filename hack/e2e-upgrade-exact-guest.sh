@@ -36,7 +36,7 @@ exact_runtime() {
     kubectl --request-timeout=15s -n "$ns" rollout status "deployment/$deploy" --timeout=180s >&2
     pod=$(kubectl --request-timeout=15s -n "$ns" get deployments,replicasets,pods -o json |
       jq -ce --arg deploy "$deploy" --arg name "$container" --arg ref "$ref" \
-        --arg index "$index" --arg manifest "$manifest" --arg config "$config" '
+        --arg repository "${alias%:*}" --arg index "$index" --arg manifest "$manifest" --arg config "$config" '
       (.items | map(select(.kind=="Deployment" and .metadata.name==$deploy))) as $deployments
       | select(($deployments|length)==1)
       | $deployments[0] as $d
@@ -49,8 +49,8 @@ exact_runtime() {
           and any(.spec.containers[]; .name==$name and .image==$ref))
         | .metadata as $pod | .spec.nodeName as $node
         | .status.containerStatuses[] | select(.name==$name and .ready==true and .state.running!=null)
-        | (.imageID | split("@") | last | sub("^containerd://"; "")) as $id
-        | select($id==$index or $id==$manifest or $id==$config)
+        | select(.imageID==($repository + "@" + $index) or .imageID==($repository + "@" + $manifest)
+                 or .imageID==$config or .imageID==("containerd://" + $config))
         | select(.containerID | test("^containerd://[0-9a-f]{64}$"))
         | {deployment_uid:$d.metadata.uid, pod_uid:$pod.uid, node:$node, image_id:.imageID, container_id:.containerID}]
       | select(length==1) | .[0]')
@@ -68,7 +68,6 @@ live_task() {
   local pod=$1 name=$2 config=$3 uid id cri pid
   uid=$(jq -er '.pod_uid | select(length>0)' <<<"$pod") || return
   id=$(jq -er '.container_id | sub("^containerd://"; "")' <<<"$pod") || return
-  jq -e --arg digest "$config" '.image_id | sub("^containerd://"; "") == $digest' <<<"$pod" >/dev/null || return
   cri=$(inspect_cri "$id" | jq -ce --arg id "$id" --arg uid "$uid" --arg name "$name" --arg config "$config" '
     .status | select(.id==$id and .state=="CONTAINER_RUNNING" and .metadata.name==$name
       and .labels["io.kubernetes.pod.uid"]==$uid)
