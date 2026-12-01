@@ -9,12 +9,17 @@ import subprocess
 import tempfile
 import time
 import unittest
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+import release_core_teardown as core_teardown
 import release_smoke_guest as guest
+import release_smoke_host as host
+from release_core_evidence import CORE_STAGE_CHECKS
+from release_grouped_smoke import StageGuest, StageRun
 
 
 BACKEND = """#!/usr/bin/python3
@@ -166,6 +171,43 @@ class GuestRunnerTest(unittest.TestCase):
                          input_files=[self.script.name], base=self.base, base_sha256=self.digest,
                          fixture=self.fixture, not_after=datetime.now(timezone.utc) + timedelta(minutes=1))
         return guest.GuestRunner(**(arguments | overrides))
+
+    def test_core_teardown_binds_both_fresh_stages_to_the_owned_disk_cleanup(self):
+        for stage, checks in CORE_STAGE_CHECKS.items():
+            with self.subTest(stage=stage), patch.object(core_teardown, "LIMA_ROOT", self.pool):
+                evidence = self.root / stage
+                evidence.mkdir(mode=0o700)
+                info = evidence.stat()
+                identity = guest.new_guest_identity()
+                runner = self.runner(osd=True, identity=StageGuest(identity.name, identity.lima_home), evidence=evidence)
+                run = StageRun("1" * 32, "2" * 64, stage, evidence, (info.st_dev, info.st_ino), checks,
+                               (), runner.not_after, runner.identity, None)
+                runner.start()
+                with self.assertRaisesRegex(ValueError, "requires completed cleanup"):
+                    host.record_core_guest_teardown(run, runner)
+                runner.cleanup()
+                self.assertFalse(runner.identity.lima_home.exists())
+
+                with self.assertRaisesRegex(ValueError, "requires an approved fresh core stage"):
+                    host.record_core_guest_teardown(replace(run, stage="databases"), runner)
+                native_record = evidence / "host-after-removal.json"
+                raw = native_record.read_bytes()
+                native_record.write_bytes(raw + b"\n")
+                with self.assertRaisesRegex(ValueError, "differs from the owned cleanup"):
+                    host.record_core_guest_teardown(run, runner)
+                self.assertFalse((evidence / "teardown.json").exists())
+
+                native_record.write_bytes(raw)
+                digest = host.record_core_guest_teardown(run, runner)
+                host.check_core_guest_teardown(run, expected_summary_sha256=digest)
+                with self.assertRaisesRegex(ValueError, "differs from the owned stage summary"):
+                    host.check_core_guest_teardown(run, expected_summary_sha256="3" * 64)
+                native_record.write_bytes(raw + b"\n")
+                with self.assertRaisesRegex(ValueError, "differs from native evidence"):
+                    host.check_core_guest_teardown(run, expected_summary_sha256=digest)
+                native_record.unlink()
+                with self.assertRaises(FileNotFoundError):
+                    host.check_core_guest_teardown(run, expected_summary_sha256=digest)
 
     def test_preflight_refuses_missing_or_changed_pins_and_extra_inputs(self):
         with patch.object(guest.subprocess, "Popen") as spawn:

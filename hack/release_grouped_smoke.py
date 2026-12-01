@@ -207,7 +207,7 @@ def replay_native_stage(run, directory):
     return records, verified
 
 
-def checked_evidence(run, name, checks, directory):
+def checked_evidence(run, name, checks, directory, *, teardown_proof=None):
     raw = evidence_bytes(f"{name}.json", directory)
     record = json.loads(raw, object_pairs_hook=_unique)
     _require_fields(record, ("nonce", "binding_sha256", "stage", "result", "checks"), "smoke evidence")
@@ -216,11 +216,12 @@ def checked_evidence(run, name, checks, directory):
             (run.nonce, run.binding_sha256, run.stage, "pass")
             or not all(_matches(SHA256, digest) for digest in record["checks"].values())):
         raise ValueError("smoke evidence does not match this run or misses a passing check")
-    forward_teardown = None
+    teardown_label = "core"
     native_records = {}
     native_observed = {}
     if name == "teardown" and run.stage == "forward":
-        forward_teardown = native_teardown_proof(
+        teardown_label = "forward"
+        teardown_proof = native_teardown_proof(
             evidence_bytes(FORWARD_NATIVE_TEARDOWN, directory),
             nonce=run.nonce, binding_sha256=run.binding_sha256,
             guest=run.guest.name, lima_home=run.guest.lima_home,
@@ -237,11 +238,11 @@ def checked_evidence(run, name, checks, directory):
                 (run.nonce, run.binding_sha256, run.stage, check, "pass")
                 or not isinstance(leaf["observed"], dict) or not leaf["observed"]):
             raise ValueError(f"smoke check is stale or did not pass: {check}")
-        if forward_teardown is not None:
-            expected = forward_teardown[check]
+        if teardown_proof is not None:
+            expected = teardown_proof[check]
             if (leaf["observed"] != expected
                     or any(type(leaf["observed"][key]) is not type(value) for key, value in expected.items())):
-                raise ValueError(f"forward teardown differs from native evidence: {check}")
+                raise ValueError(f"{teardown_label} teardown differs from native evidence: {check}")
         if check in native_observed:
             if run.stage == "fresh_install_sqlite":
                 check_sqlite_native(run, check, leaf["observed"], native_records)
@@ -250,18 +251,23 @@ def checked_evidence(run, name, checks, directory):
     return hashlib.sha256(raw).hexdigest()
 
 
-def read_evidence(run, name, checks):
+@contextmanager
+def pinned_evidence(run):
     directory = os.open(run.directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
         info = os.fstat(directory)
         if (info.st_dev, info.st_ino) != run.directory_identity:
             raise ValueError("smoke evidence directory changed")
-        digest = checked_evidence(run, name, checks, directory)
+        yield directory
         if not os.path.samestat(info, run.directory.lstat()):
             raise ValueError("smoke evidence directory changed")
-        return digest
     finally:
         os.close(directory)
+
+
+def read_evidence(run, name, checks):
+    with pinned_evidence(run) as directory:
+        return checked_evidence(run, name, checks, directory)
 
 
 def check_lock(pin, info):

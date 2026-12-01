@@ -15,9 +15,11 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
+from release_core_evidence import CORE_STAGE_CHECKS, CORE_TEARDOWN_CHECKS
+from release_core_teardown import DISK_TEARDOWN_FILES, core_guest_teardown_observations
 from release_grouped_smoke import (
     CHECKS, SLOT_COMPLETION, SLOT_MARKER, StageRun, approved_guests, approved_replays, checked_evidence,
-    evidence_bytes, hold_slot, run_prepared_grouped_smoke, write_record_at,
+    evidence_bytes, hold_slot, pinned_evidence, run_prepared_grouped_smoke, write_record_at,
 )
 from release_smoke_forward import FORWARD_EXIT, FORWARD_LOG
 from release_smoke_forward_stage import ProtectedForward
@@ -137,9 +139,45 @@ def write_observations(run, record, required, observations, *, forward_digests=N
         checks = {}
         for check, value in observations.items():
             checks[check] = write_record_at(fd, f"{record}-{check}.json", {**binding, "check": check, "observed": value})
-        write_record_at(fd, f"{record}.json", {**binding, "checks": checks})
+        return write_record_at(fd, f"{record}.json", {**binding, "checks": checks})
     finally:
         os.close(fd)
+
+
+def _core_teardown_proof(run, directory):
+    if run.stage not in CORE_STAGE_CHECKS or run.checks != CORE_STAGE_CHECKS[run.stage]:
+        raise ValueError("core teardown requires an approved fresh core stage")
+    native = {name: evidence_bytes(name, directory) for name in DISK_TEARDOWN_FILES}
+    return core_guest_teardown_observations(
+        run.stage, run.guest, native, nonce=run.nonce, binding_sha256=run.binding_sha256,
+    )
+
+
+def record_core_guest_teardown(run, runner):
+    """Bind the owned runner's successful disk cleanup to this core attempt.
+
+    The protected coordinator owns admission, cleanup, handoff removal and
+    lock checks. Call this after cleanup, with the original StageRun and
+    GuestRunner, and retain its returned digest outside the evidence directory.
+    """
+    if (not isinstance(runner, GuestRunner) or runner.identity != run.guest or runner.evidence != run.directory
+            or runner.disk_cleanup_digests is None
+            or (runner.evidence_info.st_dev, runner.evidence_info.st_ino) != run.directory_identity):
+        raise ValueError("core teardown requires completed cleanup of the exact owned disk guest")
+    with pinned_evidence(run) as directory:
+        observations = _core_teardown_proof(run, directory)
+        if observations["guest_absent"]["native_sha256"] != runner.disk_cleanup_digests:
+            raise ValueError("core native teardown differs from the owned cleanup")
+        return write_observations(run, "teardown", CORE_TEARDOWN_CHECKS, observations)
+
+
+def check_core_guest_teardown(run, *, expected_summary_sha256):
+    """Replay the retained cleanup against the digest saved by the protected host."""
+    with pinned_evidence(run) as directory:
+        observations = _core_teardown_proof(run, directory)
+        digest = checked_evidence(run, "teardown", CORE_TEARDOWN_CHECKS, directory, teardown_proof=observations)
+        if digest != expected_summary_sha256:
+            raise ValueError("core teardown differs from the owned stage summary")
 
 
 def _completed_receipt(batch, binding, locks, slot_directory, not_after, guests, replays, completed):

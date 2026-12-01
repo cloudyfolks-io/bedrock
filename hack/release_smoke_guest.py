@@ -17,6 +17,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
+from types import MappingProxyType
 from uuid import uuid4
 
 from release_bundle_contents import json_mapping
@@ -372,6 +373,7 @@ class GuestRunner:
         self.ready = False
         self.reap_unconfirmed = False
         self.cleanup_attempted = False
+        self.disk_cleanup_digests = None
         self.forward_digests = None
 
         # Verify the reviewed contract before creating private state or running any command.
@@ -672,7 +674,7 @@ class GuestRunner:
         disks_absent = disks == [] and attempt(private_entries, disks_path) == []
         residue = sorted(set(entry.name for entry in self.home.iterdir()) - {".runner", "_config", "_disks"})
         observation = attempt(host_inventory, self.token)
-        self.record("host-after-delete.json", {
+        after_delete = self.record("host-after-delete.json", {
             "delete_exit": delete, "disk_delete_exit": disk_delete,
             "guest_absent": guest_absent, "disks_absent": disks_absent, "host": observation,
             "errors": failures, "reap_unconfirmed": self.reap_unconfirmed, "unexpected_home_entries": residue,
@@ -689,14 +691,21 @@ class GuestRunner:
         final = host_inventory(self.token)
         if not absent(self.home) or any(final.values()):
             raise ValueError("disposable guest resources remain after private home removal")
-        self.record("host-after-removal.json", final)
+        after_removal = self.record("host-after-removal.json", final)
         result = {
             "guest": self.identity.name, "lima_home": str(self.home), "guest_absent": True,
             "owned_disks": [], "owned_mounts": [], "owned_processes": [], "lima_home_absent": True,
         }
         if self.start_attempted:
-            self.record("guest-cleanup.json", {"schema": "bedrock-guest-cleanup/v1", **result,
-                                               "delete_exit": delete, "disk_delete_exit": disk_delete, "list_exit": 0})
+            cleanup = self.record("guest-cleanup.json", {"schema": "bedrock-guest-cleanup/v1", **result,
+                                                        "delete_exit": delete, "disk_delete_exit": disk_delete,
+                                                        "list_exit": 0})
+            if self.disk_attempted:
+                self.disk_cleanup_digests = MappingProxyType({
+                    "guest-cleanup.json": cleanup,
+                    "host-after-delete.json": after_delete,
+                    "host-after-removal.json": after_removal,
+                })
             return result
         return None
 
