@@ -3,7 +3,6 @@ package clusters
 import (
 	"testing"
 
-	nodev1 "k8s.io/api/node/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	sigyaml "sigs.k8s.io/yaml"
@@ -19,7 +18,6 @@ func TestResolveManagedControlPlaneUsesItsTenantAddressAndConfiguredRuntime(t *t
 				&v1alpha1.Cluster{ObjectMeta: metav1.ObjectMeta{Name: v1alpha1.ClusterName}, Spec: v1alpha1.ClusterSpec{ManagementCIDR: "192.0.2.0/24"}},
 				&v1alpha1.Setting{ObjectMeta: metav1.ObjectMeta{Name: "network.tenant-management.enabled"}, Spec: v1alpha1.SettingSpec{Value: "true"}},
 				&v1alpha1.Setting{ObjectMeta: metav1.ObjectMeta{Name: "container.runtime-class"}, Spec: v1alpha1.SettingSpec{Value: runtime}},
-				&nodev1.RuntimeClass{ObjectMeta: metav1.ObjectMeta{Name: "kata"}, Handler: "kata"},
 			}
 			h := newHarness(t, objects...)
 			resolved, gate := resolveCluster(t, h, testCluster2("prod"))

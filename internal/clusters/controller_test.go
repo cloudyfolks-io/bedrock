@@ -17,6 +17,7 @@ import (
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	sigyaml "sigs.k8s.io/yaml"
 
 	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/network"
@@ -77,6 +78,15 @@ func TestReconcileAppliesTheControlPlaneWithTheRecordedAddress(t *testing.T) {
 	sans, _, _ := unstructured.NestedStringSlice(obj.Object, "spec", "k0sConfig", "spec", "api", "sans")
 	if address != "10.100.0.10" || !slices.Equal(sans, []string{"10.100.0.10"}) {
 		t.Fatalf("address %q sans %v", address, sans)
+	}
+	patches := nested[[]any](t, obj, "spec", "patches")
+	content := patches[0].(map[string]any)["patch"].(map[string]any)["content"].(string)
+	var patch appsv1.StatefulSet
+	if err := sigyaml.Unmarshal([]byte(content), &patch); err != nil {
+		t.Fatal(err)
+	}
+	if got := ptr.Deref(patch.Spec.Template.Spec.RuntimeClassName, ""); got != "kata" {
+		t.Fatalf("control plane patch RuntimeClass %q, want kata", got)
 	}
 	if obj.GetLabels()["bedrock.cloudyfolks.io/tenant"] != "acme" || obj.GetLabels()["bedrock.cloudyfolks.io/project"] != "web" {
 		t.Errorf("labels %v", obj.GetLabels())
