@@ -85,11 +85,14 @@ type ExpectedSource struct {
 // namespace. Name is the backing object's name, not the CDI DataSource name.
 type CloneSource struct {
 	Namespace, Kind, Name string
+	UID                   types.UID
 }
 
 // Capture watches before creating one named registry-backed Bedrock Image,
 // ClusterImage or image-backed VM. It retains each watch through the matching
 // ADDED event. This proves source selection at creation, not completion.
+// For clones, two reads verify the backing UID before opening watches and
+// after observing the CDI source. They do not prove continuous availability.
 // The caller supplies a client with fixed server and TLS settings, the expected
 // kube-system UID, a fresh manifest and a deadline (capped here at 10 minutes).
 // Run import and clone separately, once the imported image is ready for cloning.
@@ -103,7 +106,7 @@ func Capture(ctx context.Context, k dynamic.Interface, clusterUID types.UID, fix
 		return nil, nil, errors.New("expected a fresh named Bedrock fixture")
 	}
 	fixtureName, ns := fixture.GetName(), fixture.GetNamespace()
-	var top, source streamSpec
+	var top, source, backing streamSpec
 	var claimName, prefix, importPin, cloneGroup, cloneImage string
 	switch fixture.GetKind() {
 	case "Image", "ClusterImage":
@@ -142,14 +145,16 @@ func Capture(ctx context.Context, k dynamic.Interface, clusterUID types.UID, fix
 		if scope != v1alpha1.ImageScopeProject {
 			source.namespace = images.CatalogNamespace
 		}
-		if expected.ImportReference != "" || expected.Clone.Namespace != source.namespace ||
+		if expected.ImportReference != "" || expected.Clone.Namespace != source.namespace || expected.Clone.UID == "" ||
 			len(validation.IsDNS1123Subdomain(expected.Clone.Name)) != 0 {
-			return nil, nil, errors.New("expected a trusted backing object in the VM image namespace")
+			return nil, nil, errors.New("expected a trusted backing object and UID in the VM image namespace")
 		}
 		switch expected.Clone.Kind {
 		case "VolumeSnapshot":
 			cloneGroup = "snapshot.storage.k8s.io"
+			backing = resource(cloneGroup+"/v1", expected.Clone.Kind, "volumesnapshots", expected.Clone.Namespace, expected.Clone.Name)
 		case "PersistentVolumeClaim":
+			backing = resource("v1", expected.Clone.Kind, "persistentvolumeclaims", expected.Clone.Namespace, expected.Clone.Name)
 		default:
 			return nil, nil, errors.New("expected backing kind VolumeSnapshot or PersistentVolumeClaim")
 		}
@@ -159,6 +164,11 @@ func Capture(ctx context.Context, k dynamic.Interface, clusterUID types.UID, fix
 	}
 	if err := checkCluster(ctx, k, clusterUID); err != nil {
 		return nil, nil, err
+	}
+	if expected.Clone.UID != "" {
+		if err := checkBacking(ctx, k, backing, expected.Clone.UID); err != nil {
+			return nil, nil, err
+		}
 	}
 
 	dv, err := start(ctx, k, resource(cdi, "DataVolume", "datavolumes", ns, claimName))
@@ -236,6 +246,9 @@ func Capture(ctx context.Context, k dynamic.Interface, clusterUID types.UID, fix
 			len(ref) > 3 || (len(ref) == 3 && !hasGroup) {
 			return created, nil, errors.New("CDI clone backing object differs from trusted source")
 		}
+		if err := checkBacking(ctx, k, backing, expected.Clone.UID); err != nil {
+			return created, nil, err
+		}
 	}
 	if err := checkCluster(ctx, k, clusterUID); err != nil {
 		return created, nil, err
@@ -243,6 +256,17 @@ func Capture(ctx context.Context, k dynamic.Interface, clusterUID types.UID, fix
 	return created, &Evidence{
 		ClusterUID: clusterUID, Fixture: created.DeepCopy(), DataVolume: dvEvent, Claim: pvcEvent, Source: srcEvent,
 	}, nil
+}
+
+func checkBacking(ctx context.Context, k dynamic.Interface, backing streamSpec, uid types.UID) error {
+	obj, err := backing.client(k).Get(ctx, backing.name, metav1.GetOptions{})
+	if err != nil {
+		return fmt.Errorf("read clone backing %s: %w", backing.gvk.Kind, err)
+	}
+	if !backing.matches(obj) || obj.GetUID() != uid || obj.GetDeletionTimestamp() != nil {
+		return errors.New("clone backing object identity differs from trusted UID or is being deleted")
+	}
+	return nil
 }
 
 func matchesDigest(ref, expected string) bool {

@@ -49,6 +49,9 @@ func TestCapture(t *testing.T) {
 		{name: "wrong import source repository", fault: "repository", wantErr: "import chain differs"},
 		{name: "wrong import DataVolume reference", fault: "DV digest", wantErr: "import chain differs"},
 		{name: "wrong clone policy namespace", fault: "pin namespace", wantErr: "trusted backing object", clone: true, beforeCreate: true},
+		{name: "missing clone backing UID pin", fault: "missing pin UID", wantErr: "trusted backing object and UID", clone: true, beforeCreate: true},
+		{name: "snapshot replaced before watch", fault: "replaced before watch", wantErr: "backing object identity differs", clone: true, beforeCreate: true},
+		{name: "same-name snapshot replacement during capture", fault: "replaced during capture", wantErr: "backing object identity differs", clone: true},
 		{name: "wrong clone DataSource", fault: "DV clone", wantErr: "does not reference the fixture image DataSource", clone: true},
 		{name: "wrong clone snapshot name", fault: "snapshot name", wantErr: "clone backing object differs", clone: true},
 		{name: "wrong clone backing kind", fault: "clone kind", wantErr: "clone backing object differs", clone: true},
@@ -97,7 +100,9 @@ func TestCapture(t *testing.T) {
 					"image": image,
 				})
 				sourceSpec = map[string]any{"apiGroup": "snapshot.storage.k8s.io", "kind": "VolumeSnapshot", "name": "smoke-snapshot"}
-				expected = ExpectedSource{Clone: CloneSource{Namespace: srcNS, Kind: "VolumeSnapshot", Name: "smoke-snapshot"}}
+				expected = ExpectedSource{Clone: CloneSource{
+					Namespace: srcNS, Kind: "VolumeSnapshot", Name: "smoke-snapshot", UID: "backing-uid",
+				}}
 				dvSpec = map[string]any{"sourceRef": map[string]any{"kind": "DataSource", "name": "smoke", "namespace": srcNS}}
 			}
 			switch tt.fault {
@@ -111,6 +116,8 @@ func TestCapture(t *testing.T) {
 				dvSpec["source"] = map[string]any{"registry": map[string]any{"url": "docker://" + wrong}}
 			case "pin namespace":
 				expected.Clone.Namespace = "other-project"
+			case "missing pin UID":
+				expected.Clone.UID = ""
 			case "DV clone":
 				dvSpec["sourceRef"].(map[string]any)["name"] = "other-image"
 			case "snapshot name":
@@ -124,6 +131,12 @@ func TestCapture(t *testing.T) {
 			case "clone group":
 				sourceSpec["apiGroup"] = "other.example.test"
 			}
+			backingAPI, backingCollection := "snapshot.storage.k8s.io/v1", "volumesnapshots"
+			backingBase := "/apis/" + backingAPI
+			if expected.Clone.Kind == "PersistentVolumeClaim" {
+				backingAPI, backingCollection, backingBase = "v1", "persistentvolumeclaims", "/api/v1"
+			}
+			backingPath := backingBase + "/namespaces/" + srcNS + "/" + backingCollection + "/" + expected.Clone.Name
 			created := fixture.DeepCopy()
 			created.SetUID("fixture-uid")
 			created.SetResourceVersion("fixture-created")
@@ -159,7 +172,7 @@ func TestCapture(t *testing.T) {
 				"/api/v1/namespaces/" + claimNS + "/persistentvolumeclaims": {pvc, "metadata.name=" + claimName, "claim-baseline"},
 				"/apis/" + cdi + "/namespaces/" + srcNS + "/" + srcResource: {src, "", "source-baseline"},
 			}
-			var clusterReads, watches, creates atomic.Int32
+			var clusterReads, backingReads, watches, creates atomic.Int32
 			fixtureCreated := make(chan struct{})
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				write := json.NewEncoder(w).Encode
@@ -172,6 +185,23 @@ func TestCapture(t *testing.T) {
 						uid = "different-cluster"
 					}
 					_ = write(object("v1", "Namespace", "", "kube-system", uid, "cluster-rv", nil))
+					return
+				case backingPath:
+					if !tt.clone || r.Method != http.MethodGet {
+						t.Errorf("unexpected backing object request: %s %s", r.Method, r.URL)
+						w.WriteHeader(http.StatusBadRequest)
+						return
+					}
+					reads := backingReads.Add(1)
+					if (reads == 1 && (watches.Load() != 0 || creates.Load() != 0)) ||
+						(reads == 2 && (watches.Load() != 3 || creates.Load() != 1)) || reads > 2 {
+						t.Error("backing UID reads did not bracket capture")
+					}
+					uid := "backing-uid"
+					if tt.fault == "replaced before watch" || (tt.fault == "replaced during capture" && reads == 2) {
+						uid = "replacement-uid"
+					}
+					_ = write(object(backingAPI, expected.Clone.Kind, srcNS, expected.Clone.Name, uid, "backing-rv", nil))
 					return
 				case fixturePath:
 					if r.Method != http.MethodPost || watches.Load() != 3 || creates.Add(1) != 1 {
@@ -269,6 +299,9 @@ func TestCapture(t *testing.T) {
 			}
 			if err != nil || got.GetUID() != "fixture-uid" || clusterReads.Load() != 2 {
 				t.Fatalf("capture: %v, fixture: %v, cluster reads: %d", err, got, clusterReads.Load())
+			}
+			if (tt.clone && backingReads.Load() != 2) || (!tt.clone && backingReads.Load() != 0) {
+				t.Fatalf("unexpected backing reads: %d", backingReads.Load())
 			}
 			raw, err := json.Marshal(proof)
 			if err != nil {
