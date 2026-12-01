@@ -662,6 +662,8 @@ guard_leg_interface=br-public
 guard_input_port=18022
 guard_node_port=30180
 guard_legs='[{"interface":"br-public"},{"interface":"br-services"}]'
+guard_run_annotation=bedrock.cloudyfolks.io/e2e-host-guard-run
+guard_run_path=/metadata/annotations/${guard_run_annotation//\//~1}
 
 host_default_interface() {
   ip -json route show default | jq -r '.[0].dev'
@@ -738,7 +740,7 @@ class ProbeHandler(BaseHTTPRequestHandler):
     timeout = 3
 
     def do_GET(self):
-        self.send_response(200)
+        self.send_response(200, "guard-e2e-host")
         self.end_headers()
         self.wfile.write(b"guard-e2e-host\n")
 
@@ -775,19 +777,22 @@ guard_probe_script() {
   cat <<SCRIPT
 #!/bin/sh
 reach() {
-  if ! nc -w 3 $guard_leg_address "\$1" -e /bin/true </dev/null >/dev/null 2>&1; then
-    echo fail
-    return
-  fi
   if [ "\$#" -eq 1 ]; then
-    echo connected
+    if nc -z -w 3 $guard_leg_address "\$1" >/dev/null 2>&1; then echo connected; else echo fail; fi
     return
   fi
-  reply=\$(printf 'GET / HTTP/1.0\r\n\r\n' | timeout 4 nc -w 3 $guard_leg_address "\$1" 2>/dev/null)
-  case "\$reply" in
-    "") echo no-banner ;;
-    *"\$2"*) echo ok ;;
-    *) echo unexpected ;;
+  # The pinned nc runs this shell only after connecting. Bound the first line read.
+  nc -w 3 $guard_leg_address "\$1" -e /bin/sh -c '
+    trap "" PIPE
+    printf "GET / HTTP/1.0\r\n\r\n" || exit 10
+    IFS= read -r -t 4 reply || exit 10
+    [ "\$reply" = "HTTP/1.0 200 \$1\$(printf "\r")" ] || exit 11
+  ' guard-reply "\$2" >/dev/null 2>&1
+  case "\$?" in
+    0) echo ok ;;
+    10) echo no-banner ;;
+    11) echo unexpected ;;
+    *) echo fail ;;
   esac
 }
 round=0
@@ -875,8 +880,9 @@ host_serves_node_port() {
   [ "$(curl -sS --max-time 5 "http://$1:$guard_node_port/")" = guard-e2e ]
 }
 
-guard_empty_legs_spec() {
-  kubectl get cluster cluster -o json | jq -ce '.spec | select((.tenantLegs // []) == [])'
+guard_unowned_cluster() {
+  kubectl get cluster cluster -o json | jq -ce --arg annotation "$guard_run_annotation" '
+    select((.spec.tenantLegs // []) == [] and .metadata.annotations[$annotation] == null)'
 }
 
 guard_interface_up() {
@@ -891,32 +897,64 @@ host_guard_preflight() {
     echo "Cannot verify fixture address $guard_leg_address is unused" >&2
     return 1
   fi
-  if ! guard_empty_legs_spec >/dev/null || ! legs_table_absent; then
+  if ! guard_unowned_cluster >/dev/null || ! legs_table_absent; then
     echo "Cannot verify the tenant leg guard is unset" >&2
     return 1
   fi
 }
 
 apply_guard_legs() {
-  local spec patch
-  spec=$(guard_empty_legs_spec) || return 1
-  guard_previous_legs=$(jq -c '.tenantLegs // null' <<<"$spec") || return 1
-  patch=$(jq -nc --argjson spec "$spec" --argjson legs "$guard_legs" '[
-    {op:"test", path:"/spec", value:$spec},
-    {op:"add", path:"/spec/tenantLegs", value:$legs}
-  ]') || return 1
-  kubectl patch cluster cluster --type json -p "$patch" || return 1
-  guard_owns_legs=1
+  local cluster patch run
+  cluster=$(guard_unowned_cluster) || return 1
+  guard_cluster_uid=$(jq -er '.metadata.uid | select(length > 0)' <<<"$cluster") || return 1
+  guard_previous_legs=$(jq -c '.spec.tenantLegs // null' <<<"$cluster") || return 1
+  read -r run < /proc/sys/kernel/random/uuid || return 1
+  patch=$(jq -ce --argjson legs "$guard_legs" --arg annotation "$guard_run_annotation" \
+    --arg path "$guard_run_path" --arg run "$run" '[
+      {op:"test", path:"/metadata/uid", value:.metadata.uid},
+      {op:"test", path:"/metadata/resourceVersion", value:.metadata.resourceVersion},
+      (if .metadata.annotations == null then
+         {op:"add", path:"/metadata/annotations", value:{($annotation):$run}}
+       else {op:"add", path:$path, value:$run} end),
+      {op:"add", path:"/spec/tenantLegs", value:$legs}
+    ]' <<<"$cluster") || return 1
+  # The patch may commit even if kubectl never receives a response.
+  guard_run_id=$run
+  kubectl patch cluster cluster --type json -p "$patch"
+}
+
+guard_legs_restored() {
+  jq -e --arg uid "$guard_cluster_uid" --arg annotation "$guard_run_annotation" \
+    --argjson previous "$guard_previous_legs" '
+      .metadata.uid == $uid and .metadata.annotations[$annotation] == null
+      and (.spec.tenantLegs // null) == $previous' >/dev/null <<<"$1"
 }
 
 restore_guard_legs() {
-  local patch
-  patch=$(jq -nc --argjson legs "$guard_legs" --argjson previous "$guard_previous_legs" '[
-    {op:"test", path:"/spec/tenantLegs", value:$legs},
-    (if $previous == null then {op:"remove", path:"/spec/tenantLegs"}
-     else {op:"replace", path:"/spec/tenantLegs", value:$previous} end)
-  ]') || return 1
-  kubectl patch cluster cluster --type json -p "$patch" || return 1
+  local cluster patch
+  cluster=$(kubectl get cluster cluster -o json) || return 1
+  if ! guard_legs_restored "$cluster"; then
+    patch=$(jq -ce --arg uid "$guard_cluster_uid" --arg annotation "$guard_run_annotation" \
+      --arg path "$guard_run_path" --arg run "$guard_run_id" --argjson legs "$guard_legs" \
+      --argjson previous "$guard_previous_legs" '
+      select(.metadata.uid == $uid and .metadata.annotations[$annotation] == $run and .spec.tenantLegs == $legs) |
+      [
+        {op:"test", path:"/metadata/uid", value:$uid},
+        {op:"test", path:"/metadata/resourceVersion", value:.metadata.resourceVersion},
+        {op:"test", path:$path, value:$run},
+        {op:"test", path:"/spec/tenantLegs", value:$legs},
+        (if $previous == null then {op:"remove", path:"/spec/tenantLegs"}
+         else {op:"replace", path:"/spec/tenantLegs", value:$previous} end),
+        {op:"remove", path:$path}
+      ]' <<<"$cluster") || {
+      echo "Refusing to restore tenant legs without this run's marker, cluster UID and legs" >&2
+      return 1
+    }
+    if ! kubectl patch cluster cluster --type json -p "$patch"; then
+      cluster=$(kubectl get cluster cluster -o json) || return 1
+      guard_legs_restored "$cluster" || return 1
+    fi
+  fi
   retry_until 120 legs_table_absent
 }
 
@@ -944,7 +982,7 @@ host_guard_cleanup() {
   if [ "$guard_owns_vm" = 1 ]; then
     guard_cleanup_step probe_vm_cleanup guard-probe "$status"
   fi
-  if [ "$guard_owns_legs" = 1 ]; then
+  if [ -n "$guard_run_id" ]; then
     guard_cleanup_step restore_guard_legs
   fi
   if [ "$guard_owns_address" = 1 ]; then
@@ -1015,8 +1053,8 @@ host_guard_checks() {
 
 network_host_guard() {
   (
-    local guard_input_fd= guard_input_pid= guard_previous_legs=
-    local guard_owns_namespace=0 guard_owns_address=0 guard_owns_vm=0 guard_owns_legs=0
+    local guard_input_fd= guard_input_pid= guard_previous_legs= guard_run_id= guard_cluster_uid=
+    local guard_owns_namespace=0 guard_owns_address=0 guard_owns_vm=0
     local guard_owns_gateway=0 guard_owns_ip=0
     host_guard_preflight || return 1
     trap 'host_guard_cleanup "$?"' EXIT
