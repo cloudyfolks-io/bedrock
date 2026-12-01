@@ -44,8 +44,8 @@ func FabricImageFromValues(raw []byte) (string, error) {
 }
 
 func VerifyFabricPair(bundle Bundle, expectedImage string) error {
-	repository, digest, pinned := strings.Cut(expectedImage, "@sha256:")
-	if !pinned || repository == "" || strings.Contains(repository, "@") || !validImageDigest(digest) {
+	tagged, digest, pinned := strings.Cut(expectedImage, "@sha256:")
+	if !pinned || tagged == "" || strings.Contains(tagged, "@") || !validImageDigest(digest) {
 		return fmt.Errorf("use the exact Fabric image reference with its SHA-256 digest")
 	}
 	if !slices.Contains(bundle.Images, expectedImage) || !slices.Contains(bundle.Spec.Images, expectedImage) {
@@ -90,7 +90,22 @@ func VerifyFabricPair(bundle Bundle, expectedImage string) error {
 	if matches != 1 {
 		return fmt.Errorf("the release must contain one fabric-controller container")
 	}
+	repository := tagged
+	if colon := strings.LastIndexByte(tagged, ':'); colon > strings.LastIndexByte(tagged, '/') {
+		repository = tagged[:colon]
+	}
+	for _, images := range [][]string{bundle.Images, bundle.Spec.Images, ImagesOf(bundle.Groups), ImagesOf(addonGroups(bundle.Addons))} {
+		for _, image := range images {
+			if image != expectedImage && (isFabricRepository(image, repository) || isFabricRepository(image, "ghcr.io/cloudyfolks-io/fabric")) {
+				return fmt.Errorf("Fabric image %q does not match the expected release pin %q", image, expectedImage)
+			}
+		}
+	}
 	return nil
+}
+
+func isFabricRepository(image, repository string) bool {
+	return image == repository || strings.HasPrefix(image, repository+":") || strings.HasPrefix(image, repository+"@")
 }
 
 func fabricSecurityGroupReceiptSchema(crd *unstructured.Unstructured) bool {

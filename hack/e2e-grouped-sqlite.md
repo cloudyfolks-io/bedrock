@@ -1,0 +1,215 @@
+# Grouped SQLite smoke adapter
+
+The approved launcher calls
+`release_smoke_sqlite.run_sqlite(run, inputs, guest=..., lima_home=..., guest_uid=..., images=..., assets=..., observer_dir=..., collect=...)`
+inside its `fresh_install_sqlite` stage. Use the fresh `e2e-init.sh` install
+with `E2E_OVN_TLS=true`, `E2E_OSD_DEVICE=blank`, and
+`E2E_PROVIDER_NETWORK=public`. Pass the launched install guest's name,
+the canonical Lima home as a string, and the `kube-system` namespace UID
+measured through its private transport. The adapter requires exact equality
+to the coordinator's approved `run.guest.name` and `str(run.guest.lima_home)`.
+Pass the exact coordinator `inputs` object. The launcher still proves
+`panel_login`, `streaming`, `ceph_osd`, `managed_etcd`, and owned teardown.
+Merge the four returned check observations into its normal stage record.
+
+The launcher supplies `images` from the verified amd64 manifest and image
+config descriptors in the signed OCI layouts. Each `bedrock` and `fabric`
+entry has `ref`, `manifest`, and `config`. The launcher supplies `assets`
+from the verified bundle, reads the exact Ubuntu container disk pin, and
+independently pins the BusyBox OCI archive and its workload digest. Pass
+the six keys listed in `ASSET_FIELDS`. Never derive these expectations
+from running pods or a historical candidate. Supply the trusted migration
+binary and its independent checksum to the guest fixture.
+
+`observer_dir` contains owner-only copies of the three parser and observer
+files pinned in `OBSERVER`. Source: the retained reviewed
+`sqlite-pod-socket.BS7avvzS/source/hack` scratch. Its source manifest SHA-256
+is `342e0f989513ab99b5bcf7792f52aa6f2562fc6a7dcf56b3a430db24a4dcb6a2`.
+The adapter and worker verify exact bytes. The grouped worker starts the
+same read-only observer from cloud-init and emits a boot-ID witness with
+the coordinator nonce and binding. It checks the mounts before worker
+installation, with no mount repair. The older launcher and diagnostic
+worker are not entry points for this stage.
+
+## Private collector protocol
+
+`collect(phase, request_bytes, *, max_bytes, deadline) -> bytes` is trusted
+launcher code, bound to the admitted disposable Lima guest and proof
+directory. It must cap stdout at `max_bytes` **while reading** and bound
+stderr separately; post-read validation is only a backstop. Bound each
+guest command, and use `deadline` as the latest end time. On a limit,
+cancellation, or disconnect, stop and reap each owned local and guest
+command. An unconfirmed stop or reap fails closed and blocks the next
+phase and signing. Use signed adapter sources and isolated read-only
+fixture inputs. Every response is one
+UTF-8 JSON object with exactly `schema`, `stage`, `nonce`,
+`binding_sha256`, `guest`, `lima_home`, `guest_uid`, `phase`, and `evidence`.
+Bind the transport to the exact `guest` and `lima_home` from the request
+before running a command. Return those exact strings only after checking
+the admitted transport and active cluster. A same-name guest in another
+Lima home does not qualify. The evidence comes from current measurements or signed
+fixture output. Keep logs, credentials, raw serial text and private guest
+files inside the guest. Do not share the host stage evidence directory
+writable with the guest.
+
+1. `deployed`: measure `kube-system` UID, Deployment image, running Pod
+   and container for the Bedrock operator and Fabric controller. Use the
+   same ownership and live task/config checks as `exact_runtime` and
+   `live_task` in `e2e-upgrade-exact-guest.sh`. Read the actual OCI index,
+   amd64 manifest and config bytes and verify their digests. Return
+   `guest_uid`, `bedrock`, and `fabric`. Each image includes `ref`,
+   `manifest`, `config`, `deployment_uid`, `pod_uid`, `container_id`, and
+   `runtime_config`. This phase must pass before fixture creation.
+2. `enrolled`: call `bash hack/e2e-grouped-sqlite-fixture.sh enrolled
+   "$request" "$proof_dir" "$assets_dir" "$observer"` inside the guest.
+   The script runs the signed source, worker, and existing worker-confirm
+   flow. Observe its initial VMI concurrently; the retained checkpoint
+   observer has a 30-minute budget, and enrollment may take longer.
+   Arm the serial watch **before the worker VMI is created**. Sample the
+   verified VMI and link the watched container after
+   `prejoin/worker-prejoin.json` appears. Return
+   `service_uid`, the **exact text bytes** of `source.json`, `worker.json`,
+   `prejoin/assets.json`, and `prejoin/worker-prejoin.json` as strings under
+   `source`, `worker`, `assets`, and `prejoin`. Also return `boot` and `live`
+   as described below.
+3. `frozen`: run the same fixture command with phase `frozen`. Return
+   `{"receipt": "<exact frozen.json text>"}`. The signed recovery script
+    verifies the enrolled Service UID before mutation, checks the enrolled
+    Lease UID, Node owner, holder, and CSI handles, then checks live logs
+    and the checksum. It fences the controller, halts the original VMI,
+    waits for detachment, and verifies the inventory. Immediately before
+    the halt patch it lists the exact `kubevirt.io/v1` VMI and requires the
+    enrolled running UID and owning VM. It watches from that list's
+    `resourceVersion` through deletion, detachment, and final absence.
+    Each new watch window resumes from the last observed event, never
+    from an absence list. After detachment and again before the frozen
+    receipt, an empty list must be covered by a watch bookmark at or past
+    that list's revision. A replacement that appears and disappears
+    between lists still fails. Lost history, excess output, or missing
+    bookmark coverage also fail.
+4. `copied`: run phase `copied`. Return `{"receipt": "<exact
+   retained-copy.json text>"}`. The signed fixture verifies the frozen
+    evidence and retained snapshot. It compares four distinct CSI handles
+    before extraction, then verifies the extracted datastore and PKI.
+    Keep the extracts and all private state in the guest.
+5. `restored`: run phase `restored`. Return `receipt` from `restored.json`,
+   `live` from the resumed VMI through the restored private API, and
+   `deployed` from a fresh call to the initial deployment collector. The
+    signed restore checks the same four CSI handles before starting the
+    target controller and again before starting the worker. It reads the
+    original Lease through the restored Service before resuming the worker.
+    `live` must prove a new boot, new running agent and workload
+    containers, the original Node and workload Pod, and a renewal after
+    that pre-resume Lease read.
+
+Use an owner-only request file, private proof and assets directories, and
+the same paths throughout. Preserve native receipt UTF-8 text including
+its trailing newline. Subsequent requests include the validated receipt
+digests, Service UID, Lease identity, and hashed CSI handles. `handles`
+has `source` (original controller disk) and `worker`; `retained_handles`
+also has `reference` and `target`. Hash the exact
+`PersistentVolume.spec.csi.volumeHandle` bytes without a trailing
+newline after checking the bound PVC/PV and RBD driver. Never export the
+raw handle. Do not rerun a partial phase in the same guest.
+
+### Offline replay
+
+After collection and before signing, the coordinator can call
+`release_smoke_sqlite.validate_sqlite_evidence(run, inputs, guest=..., lima_home=..., guest_uid=..., images=..., assets=..., observer_dir=..., records=..., enrollment_bounds=...)`.
+Pass the original independently trusted run, image and asset pins, and
+host-measured enrollment bounds in UTC nanoseconds. `run_sqlite` records
+these bounds as `cold_boot.enrollment_bounds_utc_ns`; the launcher retains
+them from that trusted return. Do not recover the bounds or expected pins
+from the guest evidence being verified. `records` maps the exact five
+basenames in `SQLITE_NATIVE_RECORDS` to their retained file bytes. The
+coordinator owns stable private reads and the comparison of all four
+returned observations to its original stage leaves. Replay runs the same
+payload and interphase validation, including `lima_home` in every native
+wrapper and returned observation, and hashes the exact retained bytes. It
+invokes only the pinned offline parser, with no collector or guest
+commands. Record names, wrapper schema, and existing hash fields are the
+same as for collection.
+
+### Cold boot and continuity
+
+For `boot`, use the retained reviewed pod-socket runtime sampling
+(`runtime_target`, `live_domain_mode`, and `inner_domain_mode` in the
+retained cold-boot fixture) via a reviewed collector rebind to
+`bedrock-e2e-sqlite-source` and the signed worker VM and root claim. Prove
+the VMI and VM ownership, firmware UUID and disk binding, stable launcher
+pod and compute container, private libvirt socket identity, and one
+running live domain with `type=kvm`. Explicit empty XML UID qualifies only
+through the same private socket checks; conflicting UID never qualifies.
+Bracket the complete serial capture with these identities. Use the
+node-local original CRI log file for the `guest-console-log` container.
+The CRI v1 `ContainerStatus.log_path` field supplies the path; bind it to
+the exact Pod UID, running sidecar and its CRI container ID. Start
+watching before VMI creation, open the original inode while empty, and
+retain it from offset zero until the sample. Observe the original inode,
+directory/path and rotation history without gaps, through the closing
+read. Any rotation, truncation, change of file/container identity, lost
+watch event, or unproven origin fails the sample. `kubectl logs`, even with
+`--tail=-1`, can return just the latest file and cannot prove this
+coverage. Do not substitute it.
+
+Call `release_smoke_sqlite.capture_boot(observer_dir, console, runtime,
+nonce=..., binding_sha256=..., serial=...)` in the trusted collector.
+Pass the bounded original CRI bytes, including timestamps, stream and
+record tags. The runtime object has `vmi_uid`, `domain_type`,
+`launcher_pod_uid`, and `compute_container_id`. `serial` has
+`source: "guest-console-log/cri-v1"`, `offset: 0`, `size_at_open: 0`,
+`watch_before_vmi: true`, and `before`/`after` objects. Each object has
+the same `container_id` (serial sidecar), file `device` and `inode`,
+`restart_count: 0` and `rotations: 0`. The parser rejects a full 2 MiB,
+partial or malformed CRI records, missing initial kernel banner, and
+missing or repeated boot witness. Return only its typed `boot` object.
+The host rechecks serial metadata and the retained boot frame, rejecting
+reported device or target failures and mount recovery.
+
+For `live`, bracket successful logs, exec `cat`, and exec `sha256sum`
+with two equal identity/readiness projections. Use the signed
+worker-confirm's DaemonSet ownership, exact host and port, image, Node
+ownership, and UID checks. The input projections must identify the same
+VM, VMI, boot, Ready Node, Service, child cluster, continuity ConfigMap,
+bound disks, running workload and agent Pod/container IDs. Derive the
+three independent digests from unmodified logs, exec bytes and the
+checksum command. Use the fields in `check_live`: the first projection
+is flattened into `live` with the three digests; the second projection
+is `live.after` without those digests. Only `lease_renew_time` may
+advance inside the bracket.
+
+Read `runtime` independently in each projection. Use the current worker's
+local CRI v1 endpoint, identified by the worker's real kernel boot ID.
+Query `ListPodSandbox` and `ListContainers` for each exact Pod UID,
+namespace and container name. Require one current running container and
+confirm its ID and `CONTAINER_RUNNING` state with `ContainerStatus`.
+Do not derive `runtime` from cached Pod status or use the parent Lima
+runtime. Use `runtime: {source: "cri-v1", boot_id, agent, workload}`.
+Each role has `namespace`, `container_name`, `pod_uid`, `container_id`
+(`containerd://` plus the CRI ID), and `state: "CONTAINER_RUNNING"`.
+The agent is `kube-system/konnectivity-agent`; the workload container
+is `default/marker`. Those runtime identities must match the Pods and
+remain equal across logs and exec. If current CRI access or its identity
+cannot be proven, the sample fails.
+
+Read `boot_id` from `status.nodeInfo.bootID`, `system_uuid` from
+`systemUUID`, and `child_cluster_uid` from the child `kube-system`
+namespace. Read the `coordination.k8s.io/v1` Lease
+`kube-node-lease/sqlite-worker` as `lease: {uid, owner_uid,
+holder_identity}`. The one owner reference is the `v1` Node
+`sqlite-worker` with the original UID; the holder is `sqlite-worker`.
+The API serializes `spec.renewTime` as UTC `MicroTime` (six fractional
+digits). Take the final sample through the restored private Service and
+original client configuration. Both running container IDs must be new
+relative to enrollment.
+
+The retained KVM sample had an incomplete boot and cannot satisfy this
+adapter. The earliest qualifying serial evidence is the initial Linux
+kernel banner in the original log. That does not prove that firmware
+lines, the first kernel partition event, or early udev completed events
+reached the sidecar. The structured checkpoint starts at cloud-init
+`bootcmd`; its journal queries report bounded events and do not expose
+actual systemd timer arm or retime deadlines. A missing event is not
+evidence it did not occur. If the collector cannot prove unrotated
+original-log coverage on the pinned stack, the stage stays blocked.
+Layer delivery, boot and transport behavior remain unqualified offline.

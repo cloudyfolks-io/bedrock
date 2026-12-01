@@ -47,6 +47,7 @@ type BundleInputs struct {
 	Arch          string
 	K0sBinary     string
 	BedrockBinary string
+	BedrockLayout string
 	K0sAirgap     string
 	Pull          func(ctx context.Context, ref, dest string) (string, error)
 }
@@ -91,13 +92,22 @@ func BuildBundle(ctx context.Context, in BundleInputs, workDir string) (BundleSp
 	}
 	pulls, pullContext := errgroup.WithContext(ctx)
 	pulls.SetLimit(bundlePullLimit)
+	pull := in.Pull
+	if in.BedrockLayout != "" {
+		pull = func(ctx context.Context, ref, dest string) (string, error) {
+			if ref == bundle.Spec.Image {
+				return PackLocalIndex(in.BedrockLayout, ref, dest, in.Arch)
+			}
+			return in.Pull(ctx, ref, dest)
+		}
+	}
 	for i := range images {
 		if pullContext.Err() != nil {
 			break
 		}
 		pulls.Go(func() error {
 			image := &images[i]
-			digest, err := in.Pull(pullContext, image.Ref, filepath.Join(imagesDir, image.File))
+			digest, err := pull(pullContext, image.Ref, filepath.Join(imagesDir, image.File))
 			if err != nil {
 				return fmt.Errorf("image %s: %w", image.Ref, err)
 			}

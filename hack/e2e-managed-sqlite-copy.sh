@@ -20,6 +20,10 @@ migrate=${BEDROCK_MIGRATE:?Set BEDROCK_MIGRATE to the verified Cluster API migra
 [[ $proof_dir == /* && -d $proof_dir && $(realpath -e "$proof_dir") == "$proof_dir" && -O $proof_dir && $(stat -c '%a' "$proof_dir") == 700 ]]
 
 source "$(dirname "${BASH_SOURCE[0]}")/e2e/lib.sh"
+grouped=${E2E_GROUPED_SQLITE_REQUEST:-}
+if [[ -n $grouped ]]; then
+  source "$(dirname "${BASH_SOURCE[0]}")/e2e/grouped-sqlite-custody.sh"
+fi
 
 namespace=bedrock-e2e-sqlite-source
 cluster=sqlite-source
@@ -149,6 +153,14 @@ source_binding=$(disk_binding "$source_claim" block)
 jq -e --arg claim "$source_claim_uid" --arg volume "$source_volume" --arg uid "$source_volume_uid" '
   .claim_uid==$claim and .volume==$volume and .volume_uid==$uid' <<<"$source_binding" >/dev/null
 source_handle=$(jq -er '.handle' <<<"$source_binding")
+grouped_copy='{}'
+if [[ -n $grouped ]]; then
+  worker_handle=$(sqlite_worker_handle "$proof_dir/worker.json" "$namespace" "$driver")
+  source_hash=$(sqlite_handle_hash "$source_handle")
+  worker_hash=$(sqlite_handle_hash "$worker_handle")
+  prior_handles=$(sqlite_handles "$source_hash" "$worker_hash")
+  jq -e --argjson handles "$prior_handles" '.handles==$handles' <<<"$grouped" >/dev/null
+fi
 class_params=$(kubectl get volumesnapshotclass.snapshot.storage.k8s.io block -o json | jq -ce --arg driver "$driver" '
   select(.metadata.deletionTimestamp==null and .driver==$driver and .deletionPolicy=="Delete" and
     .parameters.clusterID=="rook-ceph" and .parameters["csi.storage.k8s.io/snapshotter-secret-name"]=="rook-csi-rbd-provisioner" and
@@ -224,6 +236,13 @@ target=$(clone_binding "$target_claim")
 jq -ne --argjson source "$source_binding" --argjson reference "$reference" --argjson target "$target" '
   [$source,$reference,$target] | (map(.claim_uid)|unique|length)==3 and (map(.volume)|unique|length)==3 and
     (map(.volume_uid)|unique|length)==3 and (map(.handle)|unique|length)==3' >/dev/null
+if [[ -n $grouped ]]; then
+  [[ $(sqlite_worker_handle "$proof_dir/worker.json" "$namespace" "$driver") == "$worker_handle" ]]
+  reference_hash=$(sqlite_handle_hash "$(jq -er .handle <<<"$reference")")
+  target_hash=$(sqlite_handle_hash "$(jq -er .handle <<<"$target")")
+  all_handles=$(sqlite_handles "$source_hash" "$worker_hash" "$reference_hash" "$target_hash")
+  grouped_copy=$(jq -nc --argjson handles "$all_handles" '{grouped:{handles:$handles}}')
+fi
 
 temp_dir=$(mktemp -d "$proof_dir/.sqlite-copy.XXXXXX")
 reader_name=
@@ -253,6 +272,10 @@ extract_clone() {
   claim=$(jq -er '.claim' <<<"$binding")
   volume=$(jq -er '.volume' <<<"$binding")
   expect_equal "$binding" "$(clone_binding "$claim")" 'approved clone binding before extraction' >&2
+  if [[ -n $grouped ]]; then
+    [[ $(disk_binding "$source_claim" block) == "$source_binding" &&
+       $(sqlite_worker_handle "$proof_dir/worker.json" "$namespace" "$driver") == "$worker_handle" ]]
+  fi
   unattached "$claim" "$volume"
   evidence=$(kubectl -n "$namespace" create -f - -o json <<EOF
 apiVersion: v1
@@ -346,6 +369,10 @@ frozen_source
 expect_equal "$source_binding" "$(disk_binding "$source_claim" block)" 'frozen source binding' >&2
 expect_equal "$reference" "$(clone_binding "$reference_claim")" 'retained reference binding' >&2
 expect_equal "$target" "$(clone_binding "$target_claim")" 'retained target binding' >&2
+if [[ -n $grouped ]]; then
+  worker_after=$(sqlite_worker_handle "$proof_dir/worker.json" "$namespace" "$driver")
+  [[ $worker_after == "$worker_handle" ]]
+fi
 kubectl -n "$namespace" get volumesnapshot.snapshot.storage.k8s.io "$snapshot" -o json | jq -e --arg uid "$snapshot_uid" --arg content "$content" '
   .metadata.uid==$uid and .metadata.deletionTimestamp==null and .status.readyToUse==true and .status.error==null and
   .status.boundVolumeSnapshotContentName==$content' >/dev/null
@@ -356,12 +383,13 @@ kubectl get volumesnapshotcontent.snapshot.storage.k8s.io "$content" -o json | j
 jq -n --arg freeze "$freeze_sha" --arg snapshot "$snapshot" --arg snapshot_uid "$snapshot_uid" --arg class "$snapshot_class" \
   --arg class_uid "$snapshot_class_uid" --arg content "$content" --arg content_uid "$content_uid" --arg storage_uid "$storage_class_uid" \
   --argjson source "$source_binding" --argjson reference "$reference" --argjson target "$target" --arg fsid "$ceph_fsid" \
-  --arg datastore "$datastore_sha" --arg pki "$pki_sha" '{version:1, scope:"synthetic-shared-snapshot", frozen_receipt_sha256:$freeze,
+  --arg datastore "$datastore_sha" --arg pki "$pki_sha" --argjson grouped "$grouped_copy" \
+  '{version:1, scope:"synthetic-shared-snapshot", frozen_receipt_sha256:$freeze,
     snapshot:$snapshot,snapshot_uid:$snapshot_uid,snapshot_class:$class,snapshot_class_uid:$class_uid,content:$content,content_uid:$content_uid,
     storage_class_uid:$storage_uid, source_volume_uid:$source.volume_uid, ceph_fsid:$fsid,
     reference_claim:$reference.claim,reference_claim_uid:$reference.claim_uid,reference_volume:$reference.volume,reference_volume_uid:$reference.volume_uid,
     target_claim:$target.claim,target_claim_uid:$target.claim_uid,target_volume:$target.volume,target_volume_uid:$target.volume_uid,
-    datastore_sha256:$datastore,pki_sha256:$pki}' >"$temp_dir/retained-copy.json"
+    datastore_sha256:$datastore,pki_sha256:$pki} + $grouped' >"$temp_dir/retained-copy.json"
 mv -T -- "$temp_dir/source" "$proof_dir/source"
 mv -T -- "$temp_dir/retained" "$proof_dir/retained"
 mv -T -- "$temp_dir/retained-copy.json" "$receipt"

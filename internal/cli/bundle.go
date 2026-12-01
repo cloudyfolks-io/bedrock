@@ -52,6 +52,7 @@ type bundleBuildOptions struct {
 	k0sBaseURL    string
 	workDir       string
 	bedrockBinary string
+	bedrockLayout string
 }
 
 type bundlePullOptions struct {
@@ -88,6 +89,7 @@ func bundleBuild(args []string, stdout, stderr io.Writer) int {
 	flags.StringVar(&o.k0sBaseURL, "k0s-base-url", release.DefaultK0sBaseURL, "base url for k0s assets")
 	flags.StringVar(&o.workDir, "work-dir", "", "keep the unpacked bundle in this directory")
 	flags.StringVar(&o.bedrockBinary, "bedrock-binary", "", "bedrock binary for the bundle architecture")
+	flags.StringVar(&o.bedrockLayout, "bedrock-layout", "", "use this OCI image layout directory for the pinned Bedrock image")
 	if err := flags.Parse(args); err != nil {
 		return 2
 	}
@@ -125,7 +127,10 @@ func RunBundleBuild(ctx context.Context, o bundleBuildOptions, deps BundleDeps, 
 	pull := func(ctx context.Context, ref, dest string) (string, error) {
 		return deps.Pull(ctx, ref, dest, o.cacheDir, o.arch)
 	}
-	spec, err := release.BuildBundle(ctx, release.BundleInputs{ReleaseDir: o.releaseDir, Arch: o.arch, K0sBinary: k0sPath, BedrockBinary: o.bedrockBinary, K0sAirgap: airgap, Pull: pull}, workDir)
+	spec, err := release.BuildBundle(ctx, release.BundleInputs{
+		ReleaseDir: o.releaseDir, Arch: o.arch, K0sBinary: k0sPath, BedrockBinary: o.bedrockBinary,
+		BedrockLayout: o.bedrockLayout, K0sAirgap: airgap, Pull: pull,
+	}, workDir)
 	if err != nil {
 		return fail(stderr, err)
 	}

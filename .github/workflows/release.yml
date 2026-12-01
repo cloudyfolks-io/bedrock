@@ -1,31 +1,79 @@
 name: release
 on:
-  push:
-    tags: ["v*"]
+  # Roll out with verified promotion and repository protections.
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Final Bedrock version to stage without publishing
+        required: true
+        type: string
 concurrency:
   group: release-${{ github.ref }}
   cancel-in-progress: false
 env:
   BEDROCK_IMAGE_REPOSITORY: ghcr.io/cloudyfolks-io/bedrock
 jobs:
+  prepare:
+    # Keep staging disabled until the offline path and writer isolation are reviewed.
+    if: ${{ false && github.repository == 'cloudyfolks-io/bedrock' }}
+    runs-on: ubuntu-latest
+    permissions: {}
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - name: Validate the release request
+        id: version
+        shell: bash
+        env:
+          REQUESTED_VERSION: ${{ inputs.version }}
+          TAG_CREATED: ${{ github.event.created }}
+          TAG_DELETED: ${{ github.event.deleted }}
+        run: |
+          case "$GITHUB_EVENT_NAME" in
+            workflow_dispatch)
+              if [[ $GITHUB_REPOSITORY != cloudyfolks-io/bedrock || $GITHUB_REF != refs/heads/main || ${GITHUB_REF_PROTECTED:-} != true ]]; then
+                printf '%s\n' 'Staging requires protected main in cloudyfolks-io/bedrock.' >&2
+                exit 1
+              fi
+              version=${REQUESTED_VERSION:-}
+              ;;
+            push)
+              version=$GITHUB_REF_NAME
+              if [[ $GITHUB_REPOSITORY != cloudyfolks-io/bedrock || $GITHUB_REF != "refs/tags/$version" || ${GITHUB_REF_PROTECTED:-} != true || ${TAG_CREATED:-} != true || ${TAG_DELETED:-} != false ]]; then
+                printf '%s\n' 'Promotion requires creation of a protected release tag in cloudyfolks-io/bedrock.' >&2
+                exit 1
+              fi
+              ;;
+            *) exit 1 ;;
+          esac
+          if [[ ! $version =~ ^v[0-9][0-9A-Za-z_.-]{0,126}$ || $version == *..* || $version == *. || $version == *.lock ]]; then
+            printf '%s\n' 'A release requires a valid Bedrock version, such as v1.0.0 or v1.0.0-rc.1.' >&2
+            exit 1
+          fi
+          printf 'version=%s\n' "$version" >> "$GITHUB_OUTPUT"
   qualification:
+    if: github.event_name == 'workflow_dispatch'
+    needs: prepare
     uses: ./.github/workflows/ci.yml
     permissions:
       contents: read
   release:
-    needs: qualification
+    if: github.event_name == 'workflow_dispatch'
+    needs: [prepare, qualification]
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      packages: write
       id-token: write
-    outputs:
-      digest: ${{ steps.image.outputs.digest }}
-      assets: ${{ steps.split.outputs.assets }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+      STAGING_RETENTION_DAYS: '14'
     steps:
       - uses: actions/checkout@v5
-      - name: Check the release tag
-        run: '[[ $GITHUB_REF_NAME =~ ^v[0-9A-Za-z_.-]{0,127}$ ]]'
+        with:
+          persist-credentials: false
       - run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /usr/local/share/boost /usr/share/swift /usr/local/share/powershell /opt/hostedtoolcache/CodeQL && docker image prune -af && df -h /
       - uses: actions/setup-go@v6
         with:
@@ -39,133 +87,222 @@ jobs:
       - uses: azure/setup-helm@v4
         with:
           version: v3.19.0
-      - uses: sigstore/cosign-installer@v4.1.2
+      - uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
+        with:
+          cosign-release: v3.0.6
       - uses: docker/setup-qemu-action@v4
       - uses: docker/setup-buildx-action@v4
-      - uses: docker/login-action@v4
         with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-      - run: make release VERSION="$GITHUB_REF_NAME" PIN_DIGESTS=1
+          version: v0.38.1
+          driver: docker-container
+          driver-opts: image=moby/buildkit:v0.34.0
+      - run: make release VERSION="$RELEASE_VERSION" IMAGE="$BEDROCK_IMAGE_REPOSITORY:$RELEASE_VERSION" PIN_DIGESTS=1
       - name: Verify Fabric in the rendered release
         run: bin/bedrock release verify-fabric --release dist/release --values release/values/fabric.yaml
-      - id: image
-        uses: docker/build-push-action@v7
-        with:
-          context: .
-          file: Containerfile
-          platforms: linux/amd64,linux/arm64
-          outputs: type=image,name=${{ env.BEDROCK_IMAGE_REPOSITORY }},push=true,push-by-digest=true,name-canonical=true
-          build-args: VERSION=${{ github.ref_name }}
-      - name: Verify Fabric in the pushed Bedrock images
-        env:
-          BEDROCK_RELEASE_IMAGE: ${{ env.BEDROCK_IMAGE_REPOSITORY }}@${{ steps.image.outputs.digest }}
+      - name: Export the Bedrock image to a local OCI layout
         run: |
-          release_dir=$(mktemp -d "$RUNNER_TEMP/bedrock-image-release.XXXXXX")
-          container=
-          trap 'if [ -n "$container" ]; then docker rm "$container" >/dev/null; fi; rm -rf "$release_dir"' EXIT
+          docker buildx build --file Containerfile --platform linux/amd64,linux/arm64 \
+            --provenance=false --sbom=false --build-arg VERSION="$RELEASE_VERSION" \
+            --output "type=oci,tar=false,oci-mediatypes=true,compression=gzip,force-compression=true,dest=$RUNNER_TEMP/bedrock-oci" \
+            --metadata-file dist/bedrock-oci.build-metadata.json .
+      - name: Verify and archive the exact Bedrock image
+        id: image
+        run: |
+          oci="$RUNNER_TEMP/bedrock-oci"
+          verified="$RUNNER_TEMP/bedrock-oci-verified.json"
+          timeout --kill-after=5s 5m python3 hack/release_stage_oci.py \
+            "$oci" dist/bedrock-oci.build-metadata.json > "$verified"
+          digest=$(jq -er '.index' "$verified")
+          source="$RUNNER_TEMP/bedrock-image-release"
+          # COPY resolves each platform from the verified OCI index without running it.
+          docker buildx build --platform linux/amd64,linux/arm64 --network none \
+            --provenance=false --sbom=false --build-context "staged=oci-layout://$oci@$digest" \
+            --output "type=local,platform-split=true,dest=$source" - <<'EOF'
+          FROM staged AS source
+          FROM scratch
+          COPY --from=source /release/ /release/
+          EOF
+          # BuildKit v0.34.0 exporter/local/platform.go maps linux/<arch> to linux_<arch>.
           for arch in amd64 arm64; do
-            docker pull --platform "linux/$arch" "$BEDROCK_RELEASE_IMAGE"
-            container=$(docker create --pull=never --platform "linux/$arch" "$BEDROCK_RELEASE_IMAGE")
-            mkdir "$release_dir/$arch"
-            docker cp "$container:/release/." "$release_dir/$arch"
-            bin/bedrock release verify-fabric --release "$release_dir/$arch" --values release/values/fabric.yaml
-            docker rm "$container" >/dev/null
-            container=
+            release="$source/linux_$arch/release"
+            diff --recursive --brief --no-dereference dist/release "$release"
+            bin/bedrock release verify-fabric --release "$release" --values release/values/fabric.yaml
           done
+          archive="bedrock-oci-${digest#sha256:}.tar"
+          COPYFILE_DISABLE=1 tar -cf "dist/$archive" -C "$oci" oci-layout index.json blobs
+          printf 'digest=%s\narchive=%s\n' "$digest" "$archive" >> "$GITHUB_OUTPUT"
       - run: bin/bedrock release pin-image --release dist/release --digest "$RELEASE_DIGEST"
         env:
           RELEASE_DIGEST: ${{ steps.image.outputs.digest }}
       - run: REQUIRE_PINNED_IMAGE=1 hack/check-release.sh dist/release
-      - name: Build the offline bundle and verify its Fabric pin
+      - name: Build the offline bundle and verify its release contents
         run: |
-          bundle="dist/bedrock-$GITHUB_REF_NAME-bundle-amd64.tar.zst"
+          bundle="dist/bedrock-$RELEASE_VERSION-bundle-amd64.tar.zst"
           bundle_dir=$(mktemp -d "$RUNNER_TEMP/bedrock-offline.XXXXXX")
           trap 'rm -rf "$bundle_dir"' EXIT
           bin/bedrock bundle build --release dist/release --arch amd64 --out "$bundle" \
-            --bedrock-binary "dist/bedrock-$GITHUB_REF_NAME-linux-amd64"
+            --bedrock-layout "$RUNNER_TEMP/bedrock-oci" \
+            --bedrock-binary "dist/bedrock-$RELEASE_VERSION-linux-amd64"
           tar --zstd -xf "$bundle" -C "$bundle_dir" release
+          diff --recursive --brief --no-dereference dist/release "$bundle_dir/release"
           bin/bedrock release verify-fabric --release "$bundle_dir/release" --values release/values/fabric.yaml
-      - run: cosign sign --yes "$BEDROCK_IMAGE_REPOSITORY@$RELEASE_DIGEST"
-        env:
-          RELEASE_DIGEST: ${{ steps.image.outputs.digest }}
-      - run: cd dist && sha256sum "bedrock-$GITHUB_REF_NAME-linux-amd64" "bedrock-$GITHUB_REF_NAME-linux-arm64" "bedrock-$GITHUB_REF_NAME-bundle-amd64.tar.zst" > SHA256SUMS
+      - run: cd dist && sha256sum "bedrock-$RELEASE_VERSION-linux-amd64" "bedrock-$RELEASE_VERSION-linux-arm64" "bedrock-$RELEASE_VERSION-bundle-amd64.tar.zst" > SHA256SUMS
       - run: cosign sign-blob --yes --bundle dist/SHA256SUMS.sigstore.json dist/SHA256SUMS
       - id: split
         run: |
           cd dist
-          archive="bedrock-$GITHUB_REF_NAME-bundle-amd64.tar.zst"
+          archive="bedrock-$RELEASE_VERSION-bundle-amd64.tar.zst"
           split -b 1900M -d -a 2 "$archive" "$archive.part"
           rm "$archive"
-          printf 'assets=assets-%s\n' "$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
-      - uses: actions/upload-artifact@v7
+          printf 'assets=offline-assets-%s\n' "$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+      - name: Sign the offline staging attestation
+        working-directory: dist
+        env:
+          ARTIFACT_NAME: ${{ steps.split.outputs.assets }}
+          OCI_ARCHIVE: ${{ steps.image.outputs.archive }}
+          RELEASE_DIGEST: ${{ steps.image.outputs.digest }}
+        run: |
+          prefix="bedrock-$RELEASE_VERSION"
+          bundle="$prefix-bundle-amd64.tar.zst"
+          fabric=$(grep -E '^ghcr\.io/cloudyfolks-io/fabric:v[^@]+@sha256:[0-9a-f]{64}$' release/images.txt)
+          bundle_sha=$(awk -v file="$bundle" '$2 == file {print $1}' SHA256SUMS)
+          [[ $bundle_sha =~ ^[0-9a-f]{64}$ && $GITHUB_SHA =~ ^[0-9a-f]{40}$ ]]
+          [[ $GITHUB_RUN_ID =~ ^[1-9][0-9]*$ && $GITHUB_RUN_ATTEMPT =~ ^[1-9][0-9]*$ ]]
+          for file in "$prefix-linux-amd64" "$prefix-linux-arm64" "$bundle".part[0-9][0-9] \
+                      SHA256SUMS SHA256SUMS.sigstore.json "$OCI_ARCHIVE" bedrock-oci.build-metadata.json; do
+            test -s "$file" || exit 1
+            checksum=$(sha256sum -- "$file")
+            jq -nc --arg name "$file" --argjson size "$(stat -c '%s' -- "$file")" \
+              --arg digest "sha256:${checksum%% *}" '{name:$name,size:$size,digest:$digest}'
+          done | jq -se --arg repository "$GITHUB_REPOSITORY" --arg version "$RELEASE_VERSION" \
+            --arg source_sha "$GITHUB_SHA" --argjson run_id "$GITHUB_RUN_ID" --argjson run_attempt "$GITHUB_RUN_ATTEMPT" \
+            --arg image "$BEDROCK_IMAGE_REPOSITORY:$RELEASE_VERSION@$RELEASE_DIGEST" --arg fabric_ref "$fabric" \
+            --arg artifact_name "$ARTIFACT_NAME" --arg oci_archive "$OCI_ARCHIVE" --arg bundle_digest "sha256:$bundle_sha" \
+            --slurpfile oci "$RUNNER_TEMP/bedrock-oci-verified.json" '
+              {schema:"bedrock-offline-staging/v1",repository:$repository,version:$version,source_sha:$source_sha,
+               run_id:$run_id,run_attempt:$run_attempt,artifact_name:$artifact_name,bedrock_image:$image,
+               fabric_ref:$fabric_ref,bundle_digest:$bundle_digest,
+               oci:($oci[0] + {archive:$oci_archive,build_metadata:"bedrock-oci.build-metadata.json"}),files:sort_by(.name)}
+            ' > staging-attestation.json
+          cosign sign-blob --yes --bundle staging-attestation.sigstore.json staging-attestation.json
+      - id: upload
+        uses: actions/upload-artifact@v7
         with:
           name: ${{ steps.split.outputs.assets }}
           if-no-files-found: error
+          compression-level: 0
+          retention-days: ${{ env.STAGING_RETENTION_DAYS }}
           path: |
-            dist/bedrock-${{ github.ref_name }}-linux-amd64
-            dist/bedrock-${{ github.ref_name }}-linux-arm64
-            dist/bedrock-${{ github.ref_name }}-bundle-amd64.tar.zst.part[0-9][0-9]
+            dist/bedrock-${{ env.RELEASE_VERSION }}-linux-amd64
+            dist/bedrock-${{ env.RELEASE_VERSION }}-linux-arm64
+            dist/bedrock-${{ env.RELEASE_VERSION }}-bundle-amd64.tar.zst.part[0-9][0-9]
             dist/SHA256SUMS
             dist/SHA256SUMS.sigstore.json
+            dist/${{ steps.image.outputs.archive }}
+            dist/bedrock-oci.build-metadata.json
+            dist/staging-attestation.json
+            dist/staging-attestation.sigstore.json
+      - name: Record staged artifact identity
+        shell: bash
+        env:
+          ARTIFACT_ID: ${{ steps.upload.outputs.artifact-id }}
+          ARTIFACT_DIGEST: ${{ steps.upload.outputs.artifact-digest }}
+          OCI_ARCHIVE: ${{ steps.image.outputs.archive }}
+          RELEASE_DIGEST: ${{ steps.image.outputs.digest }}
+        run: |
+          artifact_sha=${ARTIFACT_DIGEST#sha256:}
+          if [[ ! $ARTIFACT_ID =~ ^[1-9][0-9]*$ || ! $artifact_sha =~ ^[0-9a-f]{64}$ ||
+                ! $RELEASE_DIGEST =~ ^sha256:[0-9a-f]{64}$ || $OCI_ARCHIVE != "bedrock-oci-${RELEASE_DIGEST#sha256:}.tar" ]]; then
+            printf '%s\n' 'Staged artifact ID, artifact digest, image digest, or OCI archive is missing or invalid.' >&2
+            exit 1
+          fi
+          {
+            printf '## Staged Bedrock release\n\n```text\n'
+            printf '%s\n' "repository=$GITHUB_REPOSITORY" "version=$RELEASE_VERSION" "source_sha=$GITHUB_SHA" \
+              "bedrock_index=$RELEASE_DIGEST" "run_id=$GITHUB_RUN_ID" "run_attempt=$GITHUB_RUN_ATTEMPT" \
+              "artifact_id=$ARTIFACT_ID" "artifact_digest=sha256:$artifact_sha" "requested_retention_days=$STAGING_RETENTION_DAYS" \
+              "oci_archive=$OCI_ARCHIVE" "staging_attestation=staging-attestation.json"
+            printf '```\n'
+          } >> "$GITHUB_STEP_SUMMARY"
   publish:
+    # Block the legacy publisher until it verifies the signed offline schema and publishes the exact OCI bytes.
+    # Activation also requires the operator App and owner-approved repository and package policy.
+    if: ${{ false && github.event_name == 'push' && github.ref_protected && startsWith(github.ref, 'refs/tags/v') }}
     runs-on: ubuntu-latest
-    needs: release
+    needs: prepare
     permissions:
+      actions: read
+      checks: read
       contents: write
       packages: write
+      pull-requests: read
+      id-token: write
     defaults:
       run:
         shell: bash
     env:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      RELEASE_DIGEST: ${{ needs.release.outputs.digest }}
+      BEDROCK_RELEASE_SOURCE_APPROVAL: ${{ vars.BEDROCK_RELEASE_SOURCE_APPROVAL }}
     steps:
-      - uses: actions/download-artifact@v8
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
-          name: ${{ needs.release.outputs.assets }}
-          path: dist
-      - name: Verify release asset inputs
-        working-directory: dist
+          ref: ${{ github.ref }}
+          persist-credentials: false
+      - name: Require reviewed promotion trust files
+        run: |
+          if ! git cat-file -e HEAD:release/trust/promotion.gpg ||
+             ! git cat-file -e HEAD:release/trust/promotion-fingerprints.txt ||
+             ! git cat-file -e HEAD:release/trust/source-approval.gpg ||
+             ! git cat-file -e HEAD:release/trust/source-approval-fingerprints.txt; then
+            printf '%s\n' 'Reviewed promotion and source approval keyrings and primary fingerprints are required in release/trust/.' >&2
+            exit 1
+          fi
+      - uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
+        with:
+          cosign-release: v3.0.6
+      - run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /usr/local/share/boost /usr/share/swift /usr/local/share/powershell /opt/hostedtoolcache/CodeQL && df -h /
+      - name: Verify signed smoke receipt and exact staged bytes
+        id: verified
+        run: /usr/bin/python3 hack/release_promotion.py
+      - name: Record verified payload digests before signing
+        working-directory: ${{ steps.verified.outputs.asset-dir }}
         run: |
           prefix="bedrock-$GITHUB_REF_NAME"
-          archive="$prefix-bundle-amd64.tar.zst"
-          digest_pattern='^[0-9a-f]{64}$'
-          shopt -s nullglob
-          parts=("$archive".part[0-9][0-9])
-          test "${#parts[@]}" -gt 0
-          for i in "${!parts[@]}"; do
-            test "${parts[i]}" = "$(printf '%s.part%02d' "$archive" "$i")"
-          done
-          file_hash() {
-            awk -v asset="$1" '$2 == asset {print $1}' SHA256SUMS
-          }
-          for binary in "$prefix-linux-amd64" "$prefix-linux-arm64"; do
-            expected=$(file_hash "$binary")
-            [[ $expected =~ $digest_pattern ]]
-            printf '%s  %s\n' "$expected" "$binary" | sha256sum --check -
-          done
-          expected=$(file_hash "$archive")
-          actual=$(cat -- "${parts[@]}" | sha256sum)
-          [[ $expected =~ $digest_pattern && ${actual%% *} == "$expected" ]]
-          for file in "$prefix-linux-amd64" "$prefix-linux-arm64" "${parts[@]}" SHA256SUMS SHA256SUMS.sigstore.json; do
+          for file in "$prefix-linux-amd64" "$prefix-linux-arm64" "$prefix-bundle-amd64.tar.zst".part[0-9][0-9] SHA256SUMS; do
             test -s "$file" || exit 1
             checksum=$(sha256sum -- "$file")
             jq -nc --arg name "$file" --argjson size "$(stat -c '%s' -- "$file")" \
               --arg digest "sha256:${checksum%% *}" '{name:$name,size:$size,digest:$digest}'
-          done | jq -s 'sort_by(.name)' > "$RUNNER_TEMP/bedrock-release-assets.json"
-      - name: Check for a published GitHub release
+          done | jq -s 'sort_by(.name)' > "$RUNNER_TEMP/bedrock-payload-assets.json"
+      - name: Check for an existing GitHub release
         id: existing
         run: |
-          existing=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" |
+          endpoint="repos/$GITHUB_REPOSITORY/releases"
+          existing=$(gh api --paginate "$endpoint?per_page=100" |
             jq -sc --arg tag "$GITHUB_REF_NAME" '
               [.[][] | select(.tag_name == $tag)] |
               if length > 1 then error("the release tag has multiple GitHub releases") else .[0] // null end')
-          jq -r '"published=\(. != null and .draft == false)"' <<<"$existing" >> "$GITHUB_OUTPUT"
-      - name: Check the public image tag before uploading assets
+          published=$(jq -r '. != null and .draft == false' <<<"$existing")
+          printf 'published=%s\n' "$published" >> "$GITHUB_OUTPUT"
+          assets="$RUNNER_TEMP/bedrock-existing-assets.json"
+          if [[ $existing == null ]]; then
+            printf '[]\n' > "$assets"
+          else
+            release_id=$(jq -er 'select(.draft | type == "boolean") | .id | select(type == "number" and . > 0)' <<<"$existing")
+            gh api --paginate "$endpoint/$release_id/assets?per_page=100" | jq -s '[.[][]]' > "$assets"
+          fi
+          jq -e 'length == (map(.name) | unique | length) and
+            all(.[]; .label == null or .label == "" or .label == .name)' "$assets" >/dev/null
+          jq -e --argjson published "$published" --slurpfile expected "$RUNNER_TEMP/bedrock-payload-assets.json" '
+            $expected[0] as $want | all(.[] | select(.name != "SHA256SUMS.sigstore.json");
+              . as $asset | any($want[]; .name == $asset.name and
+                (($asset.state == "starter" and ($published | not)) or ($asset.state == "uploaded" and
+                {name,size,digest} == ($asset | {name,size,digest}))))) or error("existing release has conflicting payload assets")
+          ' "$assets" >/dev/null
+      - name: Verify the live index and check the public image tag
         env:
           ALREADY_PUBLISHED: ${{ steps.existing.outputs.published }}
+          RELEASE_DIGEST: ${{ steps.verified.outputs.digest }}
         run: |
           [[ $RELEASE_DIGEST =~ ^sha256:[0-9a-f]{64}$ ]]
           repo=${BEDROCK_IMAGE_REPOSITORY#ghcr.io/}
@@ -176,6 +313,11 @@ jobs:
           manifest=$(mktemp "$RUNNER_TEMP/bedrock-version.XXXXXX")
           trap 'rm -f -- "$manifest"' EXIT
           accept=application/vnd.oci.image.index.v1+json,application/vnd.docker.distribution.manifest.list.v2+json,application/vnd.oci.image.manifest.v1+json,application/vnd.docker.distribution.manifest.v2+json
+          curl --fail --silent --show-error --connect-timeout 15 --max-time 60 --header "Authorization: Bearer $token" \
+            --header "Accept: $accept" --output "$manifest" "https://ghcr.io/v2/$repo/manifests/$RELEASE_DIGEST"
+          checksum=$(sha256sum -- "$manifest")
+          [[ sha256:${checksum%% *} == "$RELEASE_DIGEST" ]]
+          jq -e '.mediaType == "application/vnd.oci.image.index.v1+json" or .mediaType == "application/vnd.docker.distribution.manifest.list.v2+json"' "$manifest" >/dev/null
           status=$(curl --silent --show-error --connect-timeout 15 --max-time 60 --header "Authorization: Bearer $token" \
             --header "Accept: $accept" --output "$manifest" --write-out '%{http_code}' "https://ghcr.io/v2/$repo/manifests/$GITHUB_REF_NAME")
           case "$status" in
@@ -195,18 +337,95 @@ jobs:
             *)
               printf 'Could not inspect the public image tag, HTTP %s\n' "$status" >&2
               exit 1
-              ;;
+            ;;
           esac
-      - uses: softprops/action-gh-release@v3
-        if: steps.existing.outputs.published != 'true'
+      - name: Sign or reuse the tag checksum sidecar
+        working-directory: ${{ steps.verified.outputs.asset-dir }}
+        env:
+          ALREADY_PUBLISHED: ${{ steps.existing.outputs.published }}
+          VERIFIED_TAG_OID: ${{ steps.verified.outputs.tag-oid }}
+        run: |
+          signature=SHA256SUMS.sigstore.json
+          site="$RUNNER_TEMP/bedrock-existing-assets.json"
+          state=$(jq -r --arg name "$signature" '.[] | select(.name == $name) | .state' "$site")
+          mv -- "$signature" ../SHA256SUMS.stage.sigstore.json
+          case "$state" in
+            uploaded)
+              id=$(jq -er --arg name "$signature" '
+                .[] | select(.name == $name and .size > 0 and .size <= 65536) |
+                .id | select(type == "number" and . > 0)' "$site")
+              (ulimit -f 128; gh api -H 'Accept: application/octet-stream' \
+                "repos/$GITHUB_REPOSITORY/releases/assets/$id" > "$signature")
+              ;;
+            ''|starter)
+              [[ $ALREADY_PUBLISHED == false ]]
+              (cd "$GITHUB_WORKSPACE" && python3 hack/release_promotion.py --recheck-tag)
+              cosign sign-blob --yes --bundle "$signature" SHA256SUMS
+              ;;
+            *) exit 1 ;;
+          esac
+          cosign verify-blob --certificate-identity "https://github.com/$GITHUB_WORKFLOW_REF" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+            --certificate-github-workflow-sha "$GITHUB_WORKFLOW_SHA" --bundle "$signature" SHA256SUMS
+      - name: Record release asset digests and check retry inputs
+        id: inventory
+        working-directory: ${{ steps.verified.outputs.asset-dir }}
+        env:
+          ALREADY_PUBLISHED: ${{ steps.existing.outputs.published }}
+        run: |
+          file=SHA256SUMS.sigstore.json
+          expected="$RUNNER_TEMP/bedrock-release-assets.json"
+          test -s "$file"
+          checksum=$(sha256sum -- "$file")
+          jq --arg name "$file" --argjson size "$(stat -c '%s' -- "$file")" \
+            --arg digest "sha256:${checksum%% *}" '. + [{name:$name,size:$size,digest:$digest}] | sort_by(.name)' \
+            "$RUNNER_TEMP/bedrock-payload-assets.json" > "$expected"
+          pending=$(jq -er --argjson published "$ALREADY_PUBLISHED" --slurpfile expected "$expected" '
+            $expected[0] as $want |
+            if all(.[]; . as $asset | any($want[]; .name == $asset.name and
+                (($asset.state == "starter" and ($published | not)) or ($asset.state == "uploaded" and
+                {name,size,digest} == ($asset | {name,size,digest}))))) then
+              ($want | map(.name)) - (map(select(.state == "uploaded") | .name)) | join("\n")
+            else error("existing release assets conflict with the verified bytes") end
+          ' "$RUNNER_TEMP/bedrock-existing-assets.json")
+          if [[ $ALREADY_PUBLISHED == true && -n $pending ]]; then
+            printf '%s\n' 'The published release is missing verified assets.' >&2
+            exit 1
+          fi
+          printf 'files<<EOF\n%s\nEOF\n' "$pending" >> "$GITHUB_OUTPUT"
+      - name: Verify or add the tag image signature
+        env:
+          ALREADY_PUBLISHED: ${{ steps.existing.outputs.published }}
+          RELEASE_DIGEST: ${{ steps.verified.outputs.digest }}
+          VERIFIED_TAG_OID: ${{ steps.verified.outputs.tag-oid }}
+        run: |
+          image="$BEDROCK_IMAGE_REPOSITORY@$RELEASE_DIGEST"
+          verify() {
+            cosign verify --certificate-identity "https://github.com/$GITHUB_WORKFLOW_REF" \
+              --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+              --certificate-github-workflow-sha "$GITHUB_WORKFLOW_SHA" "$image" >/dev/null
+          }
+          if ! verify; then
+            [[ $ALREADY_PUBLISHED == false ]]
+            DOCKER_CONFIG=$(mktemp -d "$RUNNER_TEMP/bedrock-auth.XXXXXX")
+            export DOCKER_CONFIG
+            trap 'rm -rf -- "$DOCKER_CONFIG"' EXIT
+            docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin <<<"$GH_TOKEN"
+            python3 hack/release_promotion.py --recheck-tag
+            cosign sign --yes "$image"
+            verify
+          fi
+      - name: Recheck tag and staging input before draft writes
+        if: steps.inventory.outputs.files != ''
+        env:
+          VERIFIED_TAG_OID: ${{ steps.verified.outputs.tag-oid }}
+        run: python3 hack/release_promotion.py --recheck-tag
+      - uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3.0.4
+        if: steps.inventory.outputs.files != ''
         with:
           draft: true
-          files: |
-            dist/bedrock-${{ github.ref_name }}-linux-amd64
-            dist/bedrock-${{ github.ref_name }}-linux-arm64
-            dist/bedrock-${{ github.ref_name }}-bundle-amd64.tar.zst.part[0-9][0-9]
-            dist/SHA256SUMS
-            dist/SHA256SUMS.sigstore.json
+          working_directory: ${{ steps.verified.outputs.asset-dir }}
+          files: ${{ steps.inventory.outputs.files }}
           body: |
             The offline bundle is split in parts below 2 GiB. Join the parts and check the sum before `bedrock init --bundle`:
 
@@ -226,15 +445,14 @@ jobs:
             jq -ser --arg tag "$GITHUB_REF_NAME" --argjson published "$ALREADY_PUBLISHED" '
               [.[][] | select(.tag_name == $tag)] | select(length == 1) | .[0] |
               select(.draft == ($published | not)) | .id | select(type == "number")')
-          gh api --paginate "repos/$GITHUB_REPOSITORY/releases/$release_id/assets?per_page=100" |
-            jq -se --slurpfile expected "$RUNNER_TEMP/bedrock-release-assets.json" '
-              [.[][] | {name,size,digest,state}] | sort_by(.name) as $assets |
-              all($assets[]; .state == "uploaded" and .size > 0) and
-              ($assets | map({name,size,digest})) == $expected[0]' >/dev/null
+          bash hack/release_verify_uploaded_assets.sh "$release_id"
           printf 'release_id=%s\n' "$release_id" >> "$GITHUB_OUTPUT"
       - name: Promote the signed image digest
         env:
           ALREADY_PUBLISHED: ${{ steps.existing.outputs.published }}
+          RELEASE_DIGEST: ${{ steps.verified.outputs.digest }}
+          RELEASE_ID: ${{ steps.assets.outputs.release_id }}
+          VERIFIED_TAG_OID: ${{ steps.verified.outputs.tag-oid }}
         run: |
           [[ $RELEASE_DIGEST =~ ^sha256:[0-9a-f]{64}$ ]]
           repo=${BEDROCK_IMAGE_REPOSITORY#ghcr.io/}
@@ -258,35 +476,61 @@ jobs:
           test "$(read_manifest "$RELEASE_DIGEST" "$scratch/index.json")" = 200
           test "$(manifest_digest "$scratch/index.json")" = "$RELEASE_DIGEST"
           media_type=$(jq -er '.mediaType | select(. == "application/vnd.oci.image.index.v1+json" or . == "application/vnd.docker.distribution.manifest.list.v2+json")' "$scratch/index.json")
-          visible=$(read_manifest "$GITHUB_REF_NAME" "$scratch/version.json")
-          case "$visible" in
-            200)
-              if [[ $(manifest_digest "$scratch/version.json") != "$RELEASE_DIGEST" ]]; then
-                printf '%s\n' 'The public image tag already points to a different digest.' >&2
-                exit 1
-              fi
-              ;;
-            404)
-              if [[ $ALREADY_PUBLISHED == true ]] || ! jq -e 'any(.errors[]?; .code == "MANIFEST_UNKNOWN")' "$scratch/version.json" >/dev/null; then
-                printf '%s\n' 'The public image tag could not be confirmed absent for this draft.' >&2
+          version_state() {
+            local visible
+            visible=$(read_manifest "$GITHUB_REF_NAME" "$scratch/version.json") || return 1
+            case "$visible" in
+              200)
+                if [[ $(manifest_digest "$scratch/version.json") != "$RELEASE_DIGEST" ]]; then
+                  printf '%s\n' 'The public image tag already points to a different digest.' >&2
+                  return 1
+                fi
+                printf '%s\n' present
+                ;;
+              404)
+                if [[ $ALREADY_PUBLISHED == true ]] || ! jq -e 'any(.errors[]?; .code == "MANIFEST_UNKNOWN")' "$scratch/version.json" >/dev/null; then
+                  printf '%s\n' 'The public image tag could not be confirmed absent for this draft.' >&2
+                  return 1
+                fi
+                printf '%s\n' absent
+                ;;
+              *)
+                printf 'Could not inspect the public image tag, HTTP %s\n' "$visible" >&2
+                return 1
+                ;;
+            esac
+          }
+          state=$(version_state)
+          if [[ $state == absent ]]; then
+            expires_at=$(python3 hack/release_promotion.py --recheck-tag) || exit 1
+            bash hack/release_verify_uploaded_assets.sh "$RELEASE_ID"
+            state=$(version_state)
+            if [[ $state == absent ]]; then
+              now=$(date -u +%s)
+              if [[ ! $expires_at =~ ^[1-9][0-9]{0,11}$ ]] || (( now >= expires_at )); then
+                printf '%s\n' 'The original staging artifact expired before registry tag PUT.' >&2
                 exit 1
               fi
               curl --fail --silent --show-error --connect-timeout 15 --max-time 60 --output /dev/null --request PUT --header "Authorization: Bearer $token" \
                 --header "Content-Type: $media_type" --data-binary "@$scratch/index.json" "$endpoint/$GITHUB_REF_NAME"
-              ;;
-            *)
-              printf 'Could not inspect the public image tag, HTTP %s\n' "$visible" >&2
-              exit 1
-              ;;
-          esac
+            fi
+          fi
           test "$(read_manifest "$GITHUB_REF_NAME" "$scratch/version.json")" = 200
           test "$(manifest_digest "$scratch/version.json")" = "$RELEASE_DIGEST"
       - name: Publish the verified GitHub release
         if: steps.existing.outputs.published != 'true'
         env:
           RELEASE_ID: ${{ steps.assets.outputs.release_id }}
+          VERIFIED_TAG_OID: ${{ steps.verified.outputs.tag-oid }}
         run: |
+          expires_at=$(python3 hack/release_promotion.py --recheck-tag) || exit 1
           endpoint="repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID"
           gh api "$endpoint" | jq -e --arg tag "$GITHUB_REF_NAME" '.tag_name == $tag and .draft == true' >/dev/null
+          bash hack/release_verify_uploaded_assets.sh "$RELEASE_ID"
+          now=$(date -u +%s)
+          if [[ ! $expires_at =~ ^[1-9][0-9]{0,11}$ ]] || (( now >= expires_at )); then
+            printf '%s\n' 'The original staging artifact expired before undraft.' >&2
+            exit 1
+          fi
           gh api --method PATCH "$endpoint" --field draft=false |
             jq -e --arg tag "$GITHUB_REF_NAME" '.tag_name == $tag and .draft == false' >/dev/null
