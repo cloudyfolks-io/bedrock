@@ -262,21 +262,18 @@ transfer_cleanup() {
     guest_console_log meter-server >&2 || true
     kubectl -n "$NS" logs deploy/meter-trigger --tail=80 >&2 || true
   fi
-  kubectl -n "$NS" delete virtualmachines.bedrock.cloudyfolks.io meter-client meter-server --ignore-not-found --wait=false || cleanup_failed=1
-  kubectl -n "$NS" delete container meter-trigger --ignore-not-found --wait=false || cleanup_failed=1
-  if wait_empty 180 -n "$NS" get --ignore-not-found \
+  kubectl --request-timeout=8s -n "$NS" delete virtualmachines.bedrock.cloudyfolks.io meter-client meter-server --ignore-not-found --wait=false || cleanup_failed=1
+  kubectl --request-timeout=8s -n "$NS" delete container meter-trigger --ignore-not-found --wait=false || cleanup_failed=1
+  # Finalizers keep the network while in use, including if workload deletion outlasts the wait.
+  kubectl --request-timeout=8s -n "$NS" delete securitygroup metering-xfer --ignore-not-found --wait=false || cleanup_failed=1
+  kubectl --request-timeout=8s -n "$NS" delete subnet metering --ignore-not-found --wait=false || cleanup_failed=1
+  wait_empty 180 --request-timeout=8s -n "$NS" get --ignore-not-found \
       virtualmachines.bedrock.cloudyfolks.io/meter-client virtualmachines.bedrock.cloudyfolks.io/meter-server \
       virtualmachines.kubevirt.io/meter-client virtualmachines.kubevirt.io/meter-server \
-      vmi/meter-client vmi/meter-server container/meter-trigger deployment/meter-trigger &&
-    wait_empty 180 -n "$NS" get pods -l 'vm.kubevirt.io/name in (meter-client,meter-server)' &&
-    wait_empty 180 -n "$NS" get replicasets,pods -l 'bedrock.cloudyfolks.io/kind=Container,bedrock.cloudyfolks.io/name=meter-trigger'; then
-    kubectl -n "$NS" delete securitygroup metering-xfer --ignore-not-found --wait=false || cleanup_failed=1
-    kubectl -n "$NS" delete subnet metering --ignore-not-found --wait=false || cleanup_failed=1
-    wait_empty 180 -n "$NS" get --ignore-not-found datavolume/meter-client-root datavolume/meter-server-root || cleanup_failed=1
-    wait_empty 180 -n "$NS" get --ignore-not-found securitygroup/metering-xfer subnet/metering || cleanup_failed=1
-  else
-    cleanup_failed=1
-  fi
+      vmi/meter-client vmi/meter-server container/meter-trigger deployment/meter-trigger \
+      datavolume/meter-client-root datavolume/meter-server-root securitygroup/metering-xfer subnet/metering || cleanup_failed=1
+  wait_empty 180 --request-timeout=8s -n "$NS" get pods -l 'vm.kubevirt.io/name in (meter-client,meter-server)' || cleanup_failed=1
+  wait_empty 180 --request-timeout=8s -n "$NS" get replicasets,pods -l 'bedrock.cloudyfolks.io/kind=Container,bedrock.cloudyfolks.io/name=meter-trigger' || cleanup_failed=1
   exit "$((status == 0 ? cleanup_failed : status))"
 }
 
