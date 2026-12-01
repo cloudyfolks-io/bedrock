@@ -84,6 +84,8 @@ func TestCapture(t *testing.T) {
 		{name: "binding watch changes PVC reference", fault: "binding ref", wantErr: "identity, owner or source changed", waitForBinding: true},
 		{name: "binding watch changes PVC legacy reference", fault: "binding legacy", wantErr: "identity, owner or source changed", waitForBinding: true},
 		{name: "binding watch changes clone source namespace", fault: "binding namespace", wantErr: "identity, owner or source changed", clone: true, waitForBinding: true},
+		{name: "binding watch sets an empty clone namespace annotation", fault: "binding empty annotation", wantErr: "identity, owner or source changed", clone: true, project: true, waitForBinding: true},
+		{name: "binding watch sets an empty clone reference namespace", fault: "binding empty ref namespace", wantErr: "identity, owner or source changed", clone: true, project: true, waitForBinding: true},
 		{name: "binding watch disconnects", fault: "binding closed", wantErr: "watch interrupted before binding", waitForBinding: true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -221,6 +223,12 @@ func TestCapture(t *testing.T) {
 				interimClaim.Object["spec"].(map[string]any)[ref].(map[string]any)["name"] = "other-source"
 			case "binding namespace":
 				interimClaim.SetAnnotations(nil)
+			case "binding empty annotation":
+				interimClaim.SetAnnotations(map[string]string{cdiGroup + "/dataSourceNamespace": ""})
+			case "binding empty ref namespace":
+				spec := interimClaim.Object["spec"].(map[string]any)
+				delete(spec, "dataSource")
+				spec["dataSourceRef"].(map[string]any)["namespace"] = ""
 			}
 			claimCollection := "/api/v1/namespaces/" + claimNS + "/persistentvolumeclaims"
 			streams := map[string]struct {

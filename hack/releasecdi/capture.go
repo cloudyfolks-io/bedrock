@@ -395,12 +395,13 @@ func ownedBy(obj, owner *unstructured.Unstructured) bool {
 func matchesClaim(claim, dv *unstructured.Unstructured, source streamSpec, sourceName string) bool {
 	ref, _, err := unstructured.NestedStringMap(claim.Object, "spec", "dataSourceRef")
 	legacyRef, hasLegacyRef, legacyErr := unstructured.NestedStringMap(claim.Object, "spec", "dataSource")
-	sourceNS := claim.GetAnnotations()[cdiGroup+"/dataSourceNamespace"]
-	if sourceNS == "" {
+	_, hasRefNS := ref["namespace"]
+	sourceNS, hasSourceNS := claim.GetAnnotations()[cdiGroup+"/dataSourceNamespace"]
+	if !hasSourceNS {
 		sourceNS = claim.GetNamespace()
 	}
 	return err == nil && legacyErr == nil && (!hasLegacyRef || maps.Equal(legacyRef, ref)) &&
-		ownedBy(claim, dv) && sourceNS == source.namespace && ref["namespace"] == "" &&
+		ownedBy(claim, dv) && sourceNS == source.namespace && !hasRefNS &&
 		ref["apiGroup"] == cdiGroup && ref["kind"] == source.gvk.Kind && ref["name"] == sourceName
 }
 
