@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"strconv"
+	"strings"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -14,6 +15,19 @@ import (
 	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/authn/httpjson"
 )
+
+func isBuildConfigInstantiate(plural, subresource string) bool {
+	return plural == "buildconfigs" && subresource == "instantiate"
+}
+
+func hasImpersonationHeaders(headers http.Header) bool {
+	for name := range headers {
+		if strings.HasPrefix(strings.ToLower(name), "impersonate-") {
+			return true
+		}
+	}
+	return false
+}
 
 func instantiateBuildConfig(upstream *Upstream) SubresourceHandler {
 	return func(ctx context.Context, privileged client.Client, key client.ObjectKey, w http.ResponseWriter, r *http.Request) {

@@ -9,6 +9,7 @@ import (
 
 	authenticationv1 "k8s.io/api/authentication/v1"
 	authorizationv1 "k8s.io/api/authorization/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -70,6 +71,11 @@ func SubresourceRouter(subs *Subresources, u *Upstream, privileged client.Client
 			httpjson.WriteError(w, http.StatusUnauthorized, "unauthenticated")
 			return
 		}
+		instantiate := isBuildConfigInstantiate(target.plural, target.subresource)
+		if instantiate && hasImpersonationHeaders(r.Header) {
+			httpjson.WriteError(w, http.StatusBadRequest, "impersonation_not_supported")
+			return
+		}
 		reviews, err := kubernetes.NewForConfig(u.RESTConfig(caller.Token))
 		if err != nil {
 			upstreamFailure(w, r, "build the review client", err)
@@ -77,7 +83,7 @@ func SubresourceRouter(subs *Subresources, u *Upstream, privileged client.Client
 		}
 		allowed, err := reviewAccess(r.Context(), reviews, subresourceAttributes(target, r.Method))
 		if err != nil {
-			upstreamFailure(w, r, "review the access", err)
+			subresourceReviewFailure(w, r, instantiate, "review the access", err)
 			return
 		}
 		if !allowed {
@@ -86,7 +92,7 @@ func SubresourceRouter(subs *Subresources, u *Upstream, privileged client.Client
 		}
 		user, err := identities.userOf(r.Context(), reviews, caller)
 		if err != nil {
-			upstreamFailure(w, r, "review the identity", err)
+			subresourceReviewFailure(w, r, instantiate, "review the identity", err)
 			return
 		}
 		handler(r.Context(), privileged, target.key, w, r.WithContext(context.WithValue(r.Context(), userKey{}, user)))
@@ -107,10 +113,18 @@ func SubresourceVerb(plural, subresource, method string) string {
 		return "get"
 	case plural == "builds" && subresource == "logs" && method == http.MethodGet:
 		return "get"
-	case plural == "buildconfigs" && subresource == "instantiate" && method == http.MethodPost:
+	case isBuildConfigInstantiate(plural, subresource) && method == http.MethodPost:
 		return "create"
 	}
 	return verbOfMethod(method)
+}
+
+func subresourceReviewFailure(w http.ResponseWriter, r *http.Request, preserveUnauthorized bool, message string, err error) {
+	if preserveUnauthorized && apierrors.IsUnauthorized(err) {
+		writeBuildConfigError(w, r, err)
+		return
+	}
+	upstreamFailure(w, r, message, err)
 }
 
 func verbOfMethod(method string) string {

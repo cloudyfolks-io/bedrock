@@ -68,11 +68,14 @@ The caller needs `get` on `buildconfigs`, `create` on `buildconfigs/instantiate`
 Project editors and owners have those grants. Viewers can read recipes.
 
 Start returns `201` with the newly created `Build`. The supplied run name must be a DNS label of at most 52 characters.
-Retry with the same name after an uncertain result. If the recipe exists and the name is already in use, start returns `409` and leaves the existing Build untouched.
+If the response is lost, look up the Build by the requested name in the same project. If it exists, check its recipe UID, generation and spec before treating it as the intended run.
+If the Build is absent, retry with the **same name**. A retry that wins creation uses the recipe as it exists at that time.
+If the recipe exists and the name is already in use, the API returns `409` and leaves the existing Build untouched. A `409` does not confirm that your first request succeeded.
 Each run snapshots the recipe spec and records its name, UID and generation in annotations. Editing or deleting the recipe leaves existing runs intact.
 This snapshots the git revision string, not a resolved commit. Pin a commit in the recipe when the source must be reproducible.
 
 The start endpoint is Bedrock-proxy-only and uses a Bedrock request body with the run name. It does not implement `oc start-build` compatibility, automatic triggers, dry-run, or run overrides.
+The endpoint rejects Kubernetes `Impersonate-*` headers with `400`. Use a token for the identity that should start the Build.
 Buildpacks still work with direct `Build` creation.
 
 ### Build
