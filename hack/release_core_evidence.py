@@ -9,7 +9,7 @@ grouped smoke receipt, which includes databases.
 import hashlib
 import json
 
-from release_smoke_receipt import SHA256, _check_binding, _load_json, _matches, _require_fields
+from release_smoke_receipt import MAX_JSON_BYTES, SHA256, _check_binding, _load_json, _matches, _require_fields
 
 
 CORE_EVIDENCE_SCHEMA = "bedrock-core-release-evidence/v1"
@@ -27,10 +27,10 @@ CORE_TEARDOWN_CHECKS = ("guest_absent", "disks_absent", "private_home_absent", "
 NONCE = r"[0-9a-f]{32}"
 
 
-def _json_bytes(raw):
+def _json_bytes(raw, *, limit=MAX_JSON_BYTES):
     if type(raw) is not bytes:
         raise ValueError("core evidence must be immutable bytes")
-    return _load_json(raw)
+    return _load_json(raw, limit=limit)
 
 
 def _attempt_identity(binding, nonce):
@@ -52,6 +52,18 @@ def _checked_summary(raw, *, identity, stage, checks):
     if not all(_matches(SHA256, digest) for digest in record["checks"].values()):
         raise ValueError(f"invalid core check digest: {stage}")
     return hashlib.sha256(raw).hexdigest(), record["checks"]
+
+
+def _checked_leaf(raw, *, identity, stage, check, digest, limit=MAX_JSON_BYTES):
+    leaf = _json_bytes(raw, limit=limit)
+    if hashlib.sha256(raw).hexdigest() != digest:
+        raise ValueError(f"{check} bytes differ from the tenant stage summary")
+    _require_fields(leaf, (*identity, "stage", "check", "result", "observed"), check)
+    if any(leaf[key] != value for key, value in identity.items()) or (
+        leaf["stage"], leaf["check"], leaf["result"]
+    ) != (stage, check, "pass"):
+        raise ValueError(f"{check} leaf differs from the current attempt")
+    return leaf["observed"]
 
 
 def check_core_evidence_index(raw, *, expected_binding, expected_nonce, stages, stage_teardowns, teardown):

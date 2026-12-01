@@ -1,8 +1,6 @@
 """Replay the two core tenant storage leaves against an independently pinned run."""
 
-import hashlib
-
-from release_core_evidence import CORE_STAGE_CHECKS, _attempt_identity, _checked_summary, _json_bytes
+from release_core_evidence import CORE_STAGE_CHECKS, _attempt_identity, _checked_leaf, _checked_summary
 from release_smoke_receipt import SHA256, _matches, _require_fields
 
 
@@ -116,15 +114,7 @@ def replay_tenant_storage(summary, records, *, expected_binding, expected_nonce,
     for check, raw in records.items():
         runtime = runtimes[check]
         _runtime_pair(runtime, check=check)
-        leaf = _json_bytes(raw)
-        if hashlib.sha256(raw).hexdigest() != leaves[check]:
-            raise ValueError(f"{check} bytes differ from the tenant stage summary")
-        _require_fields(leaf, (*identity, "stage", "check", "result", "observed"), check)
-        if any(leaf[key] != value for key, value in identity.items()) or (
-            leaf["stage"], leaf["check"], leaf["result"]
-        ) != (STAGE, check, "pass"):
-            raise ValueError(f"{check} leaf differs from the current attempt")
-        observed = leaf["observed"]
+        observed = _checked_leaf(raw, identity=identity, stage=STAGE, check=check, digest=leaves[check])
         _require_fields(observed, ("schema", "write", "read"), f"{check} observations")
         if observed["schema"] != SCHEMA:
             raise ValueError(f"unsupported {check} schema")
