@@ -22,9 +22,27 @@ backups=/var/lib/bedrock/backups
 docs_backup=$(dirname "${BASH_SOURCE[0]}")/../docs/backup.md
 max_snapshot_bytes=$((512 * 1024 * 1024))
 restore_marker=e2e-etcd-restore
+upgrade_timeout=2h
+forward_evidence=$(dirname "${BASH_SOURCE[0]}")/e2e/upgrade-evidence.py
+upgrade_watch=""
+
+apiserver_has_uncached_watch() {
+  local pid flags
+  pid=$(pgrep -o -x kube-apiserver) || return 1
+  flags=$(tr '\0' '\n' <"/proc/$pid/cmdline" | grep -E '^--watch-cache(=|$)') || return 1
+  [ "$flags" = '--watch-cache=false' ]
+}
+
+read_forward_cluster() {
+  kubectl --request-timeout=10s get cluster cluster -o json >"$1"
+}
 
 dump() {
   local status=$?
+  if [ -n "$upgrade_watch" ]; then
+    kill "$upgrade_watch" 2>/dev/null || true
+    wait "$upgrade_watch" 2>/dev/null || true
+  fi
   if [ "$status" -ne 0 ]; then
     # Current init captures scheduling before cleanup; an older INIT_A may not.
     if [ -z "${workdir:-}" ] || [ ! -d "$workdir/scheduling-diagnostics" ]; then
@@ -34,6 +52,10 @@ dump() {
     if [ -n "${workdir:-}" ]; then
       echo "--- upgrade log"
       cat "$workdir/upgrade.log" || true
+      if [ -f "$workdir/upgrade-watch.log" ]; then
+        echo "--- upgrade watch"
+        cat "$workdir/upgrade-watch.log"
+      fi
     fi
     echo "--- cluster"
     kubectl get cluster cluster -o yaml || true
@@ -341,7 +363,21 @@ if [ "$version_a_archives" = 1 ]; then
 fi
 
 kube_proxy_a=$(airgap_names "$VERSION_A" 2>/dev/null | grep '/kube-proxy:' || true)
-"$cli_b" upgrade --to "$VERSION_B" --bundle "$bundle_b" --yes --timeout 2h > "$workdir/upgrade.log" 2>&1 &
+if [ -z "$abort_in" ]; then
+  if [ "${E2E_UPGRADE_ETCD_WATCH:-}" = 1 ]; then
+    render_upgrade_watch_config /etc/k0s/k0s.yaml >"$workdir/k0s-uncached.yaml"
+    install -m 0600 "$workdir/k0s-uncached.yaml" /etc/k0s/k0s.yaml
+    timeout --kill-after=5s 120s systemctl restart k0scontroller
+    retry_until 300 apiserver_has_uncached_watch
+    retry_until 300 kubectl --request-timeout=10s get --raw=/readyz
+  fi
+  retry_until 30 read_forward_cluster "$workdir/upgrade-before.json"
+  timeout --kill-after=5s "$upgrade_timeout" python3 "$forward_evidence" watch \
+    "$workdir/upgrade-before.json" "$VERSION_A" "$VERSION_B" \
+    >"$workdir/upgrade-complete.json" 2>"$workdir/upgrade-watch.log" &
+  upgrade_watch=$!
+fi
+"$cli_b" upgrade --to "$VERSION_B" --bundle "$bundle_b" --yes --timeout "$upgrade_timeout" > "$workdir/upgrade.log" 2>&1 &
 upgrade=$!
 depot=""
 for _ in $(seq 1 360); do
@@ -462,10 +498,17 @@ if [ -n "$abort_in" ]; then
 fi
 
 test "$status" -eq 0
+grep -qxF "==> upgrading $VERSION_A to $VERSION_B" "$workdir/upgrade.log"
 tail -1 "$workdir/upgrade.log" | grep -qx "cluster upgraded to $VERSION_B"
-for phase in ControlPlane Components Workers Verify; do
-  grep -q "^phase $phase: " "$workdir/upgrade.log"
-done
+if wait "$upgrade_watch"; then
+  upgrade_watch=""
+  cat "$workdir/upgrade-watch.log"
+else
+  status=$?
+  upgrade_watch=""
+  echo "Upgrade watch failed (exit $status)." >&2
+  exit "$status"
+fi
 if [ -n "$assert_authn" ]; then
   apiserver_has_authn() {
     local pid
@@ -549,10 +592,12 @@ TOKEN
     ;;
   esac
 fi
-kubectl get cluster cluster -o jsonpath='{.status.version}' | grep -qx "$VERSION_B"
-kubectl get cluster cluster -o jsonpath='{.status.phase}' | grep -qx Idle
-kubectl get cluster cluster -o jsonpath='{.status.conditions[?(@.type=="Available")].reason}' | grep -qx Upgraded
-kubectl get cluster cluster -o jsonpath='{.status.conditions[?(@.type=="UpgradeBlocked")].reason}' | grep -qx Passed
+retry_until 300 kubectl --request-timeout=10s get --raw=/readyz
+if [ "${E2E_UPGRADE_ETCD_WATCH:-}" = 1 ]; then
+  apiserver_has_uncached_watch
+fi
+retry_until 30 read_forward_cluster "$workdir/upgrade-final.json"
+python3 "$forward_evidence" final "$workdir/upgrade-complete.json" "$VERSION_B" <"$workdir/upgrade-final.json"
 retry_until 300 assert_cluster_dns
 kubectl get cluster cluster -o jsonpath='{.status.backups[0].location}' | grep -q "^host:$node:/var/lib/bedrock/backups/bedrock-$VERSION_A-"
 retry_until 600 upgrade_archive_sealed

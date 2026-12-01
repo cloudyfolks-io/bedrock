@@ -370,3 +370,4 @@ jobs:
       - run: sudo -E env "PATH=$PATH" E2E_HOSTED_CPU=1 hack/e2e-upgrade.sh
         env:
           ABORT_IN: ${{ matrix.abort }}
+          E2E_UPGRADE_ETCD_WATCH: ${{ matrix.abort == '' && '1' || '0' }}

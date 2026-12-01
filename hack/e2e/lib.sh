@@ -99,6 +99,17 @@ retry_until() {
   done
 }
 
+render_upgrade_watch_config() {
+  # Bedrock renders this block in the source k0s config. Per-resource cache sizing does not support CRDs.
+  awk '
+    /^  [^ ]/ { api = /^  api:$/ }
+    api && /^    extraArgs:$/ { print; print "      watch-cache: \"false\""; changes++; next }
+    api && /^      watch-cache:/ { existing = 1 }
+    { print }
+    END { if (changes != 1 || existing) exit 1 }
+  ' "$1"
+}
+
 jsonpath_of() {
   kubectl "$@" 2>/dev/null
 }
