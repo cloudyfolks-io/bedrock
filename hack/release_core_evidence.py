@@ -10,7 +10,7 @@ Regional adoption requires separate qualification and is not an upgrade source.
 import hashlib
 import json
 
-from release_smoke_forward import bundle_metadata
+from release_smoke_forward import PRODUCTS, bundle_metadata, release_identity
 from release_smoke_receipt import MAX_JSON_BYTES, REPOSITORY, SHA256, _check_binding, _load_json, _matches, _require_fields
 
 
@@ -79,8 +79,13 @@ def _check_batch_teardown(raw, *, identity, stage_digests, digest):
 
 def check_fresh_bundle(bundle, *, expected_binding):
     """Reject upgrade sources in release metadata from the exact approved archive."""
+    _fresh_bundle_metadata(bundle, expected_binding=expected_binding)
+
+
+def _fresh_bundle_metadata(bundle, *, expected_binding):
     _check_binding(expected_binding)
-    (_, release), _ = bundle_metadata(bundle, expected_binding["bundle_sha256"])
+    metadata, platforms = bundle_metadata(bundle, expected_binding["bundle_sha256"])
+    _, release = metadata
     version = expected_binding["tag"]
     image = f"ghcr.io/{REPOSITORY}:{version}@{expected_binding['bedrock_index']}"
     if release.get("version") != version or release.get("image") != image:
@@ -88,6 +93,18 @@ def check_fresh_bundle(bundle, *, expected_binding):
     # ReleaseSpec omits upgradeFrom when it has no entries.
     if release.get("upgradeFrom", []) != []:
         raise ValueError("fresh core bundle must not offer upgrade sources")
+    return metadata, platforms
+
+
+def fresh_bundle_image_graph(bundle, *, expected_binding, expected_k0s):
+    """Derive both Linux/amd64 image identities from the approved fresh bundle."""
+    if not isinstance(expected_k0s, str) or not expected_k0s:
+        raise ValueError("fresh core bundle requires an approved k0s version")
+    metadata, platforms = _fresh_bundle_metadata(bundle, expected_binding=expected_binding)
+    release = release_identity(metadata, expected_binding["tag"], expected_k0s, binary_sha=None)
+    if release["fabric"]["ref"] != expected_binding["fabric_ref"]:
+        raise ValueError("fresh core bundle does not identify the approved Fabric image")
+    return {role: release[role] | platforms[role] for role in PRODUCTS}
 
 
 def check_core_evidence_index(raw, *, expected_binding, expected_nonce, bundle, stages, stage_teardowns, teardown):
