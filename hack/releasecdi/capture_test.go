@@ -38,6 +38,7 @@ func TestCapture(t *testing.T) {
 		clone                bool
 		project              bool
 		beforeCreate         bool
+		waitForBinding       bool
 	}{
 		{name: "fast cluster image import"},
 		{name: "default cross namespace clone", clone: true},
@@ -74,9 +75,16 @@ func TestCapture(t *testing.T) {
 		{name: "replaced DataVolume at completion", fault: "replaced DV", wantErr: "identity or source changed"},
 		{name: "unpinned source at completion", fault: "changed source", wantErr: "identity or source changed"},
 		{name: "DataVolume completed against another claim", fault: "other claim", wantErr: "does not identify the created PVC"},
-		{name: "same-name bound claim replacement", fault: "replaced PVC", wantErr: "not the original bound claim", clone: true},
-		{name: "PVC not bound", fault: "unbound", wantErr: "not the original bound claim"},
-		{name: "PVC bound without a volume name", fault: "no volume", wantErr: "not the original bound claim"},
+		{name: "same-name bound claim replacement", fault: "replaced PVC", wantErr: "identity, owner or source changed", clone: true},
+		{name: "PVC lost after population", fault: "lost", wantErr: "not bound to a volume"},
+		{name: "PVC bound without a volume name", fault: "no volume", wantErr: "not bound to a volume"},
+		{name: "import binds after DataVolume success", waitForBinding: true},
+		{name: "binding watch changes PVC UID", fault: "binding UID", wantErr: "identity, owner or source changed", waitForBinding: true},
+		{name: "binding watch changes PVC owner", fault: "binding owner", wantErr: "identity, owner or source changed", waitForBinding: true},
+		{name: "binding watch changes PVC reference", fault: "binding ref", wantErr: "identity, owner or source changed", waitForBinding: true},
+		{name: "binding watch changes PVC legacy reference", fault: "binding legacy", wantErr: "identity, owner or source changed", waitForBinding: true},
+		{name: "binding watch changes clone source namespace", fault: "binding namespace", wantErr: "identity, owner or source changed", clone: true, waitForBinding: true},
+		{name: "binding watch disconnects", fault: "binding closed", wantErr: "watch interrupted before binding", waitForBinding: true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			claimNS, claimName := "bedrock-images", "smoke-import"
@@ -151,6 +159,7 @@ func TestCapture(t *testing.T) {
 			dv := object(cdi, "DataVolume", claimNS, claimName, "dv-uid", "dv-created", dvSpec)
 			pvc := object("v1", "PersistentVolumeClaim", claimNS, claimName, "pvc-uid", "claim-created", map[string]any{
 				"dataSourceRef": map[string]any{"apiGroup": cdiGroup, "kind": srcKind, "name": srcName},
+				"dataSource":    map[string]any{"apiGroup": cdiGroup, "kind": srcKind, "name": srcName},
 			})
 			src := object(cdi, srcKind, srcNS, srcName, "source-uid", "source-created", map[string]any{"source": sourceSpec})
 			controller(dv, created)
@@ -178,6 +187,11 @@ func TestCapture(t *testing.T) {
 			bound.SetResourceVersion("claim-bound")
 			bound.Object["status"] = map[string]any{"phase": "Bound"}
 			bound.Object["spec"].(map[string]any)["volumeName"] = "bound-volume"
+			pendingClaim := pvc.DeepCopy()
+			pendingClaim.SetResourceVersion("claim-pending")
+			pendingClaim.Object["status"] = map[string]any{"phase": "Pending"}
+			interimClaim := pendingClaim.DeepCopy()
+			interimClaim.SetResourceVersion("claim-updated")
 			switch tt.fault {
 			case "failed":
 				succeeded.Object["status"] = map[string]any{"phase": "Failed", "claimName": claimName}
@@ -189,10 +203,24 @@ func TestCapture(t *testing.T) {
 				succeeded.Object["status"] = map[string]any{"phase": "Succeeded", "claimName": "other-claim"}
 			case "replaced PVC":
 				bound.SetUID("replacement-pvc-uid")
-			case "unbound":
-				bound.Object["status"] = map[string]any{"phase": "Pending"}
+			case "lost":
+				bound.Object["status"] = map[string]any{"phase": "Lost"}
 			case "no volume":
 				delete(bound.Object["spec"].(map[string]any), "volumeName")
+			case "binding UID":
+				interimClaim.SetUID("replacement-pvc-uid")
+			case "binding owner":
+				other := dv.DeepCopy()
+				other.SetUID("replacement-dv-uid")
+				controller(interimClaim, other)
+			case "binding ref", "binding legacy":
+				ref := "dataSourceRef"
+				if tt.fault == "binding legacy" {
+					ref = "dataSource"
+				}
+				interimClaim.Object["spec"].(map[string]any)[ref].(map[string]any)["name"] = "other-source"
+			case "binding namespace":
+				interimClaim.SetAnnotations(nil)
 			}
 			claimCollection := "/api/v1/namespaces/" + claimNS + "/persistentvolumeclaims"
 			streams := map[string]struct {
@@ -204,7 +232,7 @@ func TestCapture(t *testing.T) {
 				claimCollection: {pvc, "metadata.name=" + claimName, "claim-baseline"},
 				"/apis/" + cdi + "/namespaces/" + srcNS + "/" + srcResource: {src, "", "source-baseline"},
 			}
-			var clusterReads, backingReads, claimReads, watches, creates atomic.Int32
+			var clusterReads, backingReads, claimReads, watches, bindingWatches, creates atomic.Int32
 			var completionSent atomic.Bool
 			fixtureCreated := make(chan struct{})
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -242,7 +270,11 @@ func TestCapture(t *testing.T) {
 						w.WriteHeader(http.StatusBadRequest)
 						return
 					}
-					_ = write(bound)
+					if tt.waitForBinding {
+						_ = write(pendingClaim)
+					} else {
+						_ = write(bound)
+					}
 					return
 				case fixturePath:
 					if r.Method != http.MethodPost || watches.Load() != 3 || creates.Add(1) != 1 {
@@ -276,8 +308,25 @@ func TestCapture(t *testing.T) {
 						"metadata": meta, "items": items})
 					return
 				}
+				event := func(kind string, obj *unstructured.Unstructured) {
+					_ = write(map[string]any{"type": kind, "object": obj})
+				}
+				if s.obj == pvc && tt.waitForBinding && q.Get("resourceVersion") == pendingClaim.GetResourceVersion() {
+					if claimReads.Load() != 1 || bindingWatches.Add(1) != 1 {
+						t.Error("binding watch must follow the post-Succeeded Pending read")
+					}
+					w.(http.Flusher).Flush()
+					if tt.fault != "binding closed" {
+						// A later valid event must not hide an invalid Pending update.
+						event("MODIFIED", interimClaim)
+						event("MODIFIED", bound)
+					}
+					return
+				}
 				if q.Get("resourceVersion") != s.cursor {
 					t.Errorf("watch did not use list resourceVersion: %s", r.URL)
+					w.WriteHeader(http.StatusBadRequest)
+					return
 				}
 				watches.Add(1)
 				w.(http.Flusher).Flush()
@@ -285,9 +334,6 @@ func TestCapture(t *testing.T) {
 				case <-fixtureCreated:
 				case <-r.Context().Done():
 					return
-				}
-				event := func(kind string, obj *unstructured.Unstructured) {
-					_ = write(map[string]any{"type": kind, "object": obj})
 				}
 				if s.obj == src {
 					switch tt.fault {
@@ -336,6 +382,9 @@ func TestCapture(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
 			got, proof, err := Capture(ctx, client, "cluster-uid", fixture, expected)
+			if (bindingWatches.Load() == 1) != tt.waitForBinding {
+				t.Fatalf("unexpected binding watch count: %d", bindingWatches.Load())
+			}
 			if tt.wantErr != "" {
 				if err == nil || !strings.Contains(err.Error(), tt.wantErr) || proof != nil {
 					t.Fatalf("got evidence %v and error %v, want only %q", proof, err, tt.wantErr)
@@ -360,10 +409,14 @@ func TestCapture(t *testing.T) {
 			}
 			var decoded struct {
 				DataVolume, Claim, Source, DataVolumeSucceeded Record
+				Scope                                          string
 				BoundClaim                                     json.RawMessage
 			}
 			if err := json.Unmarshal(raw, &decoded); err != nil {
 				t.Fatal(err)
+			}
+			if decoded.Scope != "observed-selection-and-population" {
+				t.Fatalf("unexpected evidence scope: %q", decoded.Scope)
 			}
 			for i, record := range []Record{decoded.DataVolume, decoded.Claim, decoded.Source, decoded.DataVolumeSucceeded} {
 				want := []*unstructured.Unstructured{dv, pvc, src, succeeded}[i]

@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"strings"
 	"time"
 
@@ -29,6 +30,8 @@ const (
 	cdiGroup   = "cdi.kubevirt.io"
 	cdi        = cdiGroup + "/v1beta1"
 	maxRecords = 128
+
+	evidenceScope = "observed-selection-and-population"
 )
 
 var bedrock = v1alpha1.GroupVersion.String()
@@ -62,11 +65,14 @@ type Record struct {
 	Event               metav1.WatchEvent `json:"event"`
 }
 
-// Evidence ties creation and population records to the Bedrock fixture.
+// Evidence ties observed source selection and population to the Bedrock fixture.
+// Promotion that requires consumed-source identity or effective boot-root proof
+// must reject this scope: CDI status does not identify the consumed backing UID.
 // Keep serialized evidence under private custody through external signing.
 // Native annotations can carry CDI clone tokens. Do not publish these records
 // or put them in logs.
 type Evidence struct {
+	Scope               string                     `json:"scope"`
 	ClusterUID          types.UID                  `json:"clusterUID"`
 	Fixture             *unstructured.Unstructured `json:"fixture"`
 	DataVolume          Record                     `json:"dataVolume"`
@@ -93,9 +99,10 @@ type CloneSource struct {
 
 // Capture watches before creating one named registry-backed Bedrock Image,
 // ClusterImage or image-backed VM. It retains the matching ADDED events, the
-// original DataVolume's Succeeded event and a subsequent read of the original
-// bound PVC. For clones, it checks the backing UID before opening watches and
-// after population. These observations do not prove what the VM booted.
+// original DataVolume's Succeeded event and a subsequent Bound observation
+// for the original PVC. For clones, it checks the backing UID before opening
+// watches and after population. That brackets selection and population without
+// proving which source CDI consumed or what the VM booted.
 // The caller supplies a client with fixed server and TLS settings, the expected
 // kube-system UID, a fresh manifest and a deadline (capped here at 10 minutes).
 // Run import and clone separately, once the imported image is ready for cloning.
@@ -273,16 +280,9 @@ func Capture(ctx context.Context, k dynamic.Interface, clusterUID types.UID, fix
 	if err != nil {
 		return created, nil, err
 	}
-	// Read after Succeeded so a prior Bound observation cannot hide claim replacement.
-	bound, err := pvc.spec.client(k).Get(ctx, claimName, metav1.GetOptions{})
+	bound, err := pvc.spec.waitBound(ctx, k, claim, dvObj, source, sourceName)
 	if err != nil {
-		return created, nil, fmt.Errorf("read populated PVC: %w", err)
-	}
-	phase, _, _ := unstructured.NestedString(bound.Object, "status", "phase")
-	volumeName, _, _ := unstructured.NestedString(bound.Object, "spec", "volumeName")
-	if !pvc.spec.matches(bound) || bound.GetUID() != claim.GetUID() || bound.GetDeletionTimestamp() != nil ||
-		!matchesClaim(bound, dvObj, source, sourceName) || phase != string(corev1.ClaimBound) || volumeName == "" {
-		return created, nil, errors.New("populated PVC is not the original bound claim")
+		return created, nil, err
 	}
 	if expected.Clone.UID != "" {
 		if err := checkBacking(ctx, k, backing, expected.Clone.UID); err != nil {
@@ -293,9 +293,57 @@ func Capture(ctx context.Context, k dynamic.Interface, clusterUID types.UID, fix
 		return created, nil, err
 	}
 	return created, &Evidence{
-		ClusterUID: clusterUID, Fixture: created.DeepCopy(), DataVolume: dvEvent, Claim: pvcEvent, Source: srcEvent,
+		Scope: evidenceScope, ClusterUID: clusterUID, Fixture: created.DeepCopy(), DataVolume: dvEvent, Claim: pvcEvent, Source: srcEvent,
 		DataVolumeSucceeded: succeeded, BoundClaim: bound.DeepCopy(),
 	}, nil
+}
+
+func (s streamSpec) waitBound(ctx context.Context, k dynamic.Interface, claim, dv *unstructured.Unstructured, source streamSpec, sourceName string) (*unstructured.Unstructured, error) {
+	check := func(obj *unstructured.Unstructured) (bool, error) {
+		if !s.matches(obj) || obj.GetUID() != claim.GetUID() || obj.GetDeletionTimestamp() != nil ||
+			!matchesClaim(obj, dv, source, sourceName) {
+			return false, errors.New("populated PVC identity, owner or source changed before binding")
+		}
+		phase, _, err := unstructured.NestedString(obj.Object, "status", "phase")
+		if err == nil && (phase == "" || phase == string(corev1.ClaimPending)) {
+			return false, nil
+		}
+		volumeName, _, _ := unstructured.NestedString(obj.Object, "spec", "volumeName")
+		if phase != string(corev1.ClaimBound) || volumeName == "" {
+			return false, errors.New("populated PVC is not bound to a volume")
+		}
+		return true, nil
+	}
+
+	// Read after Succeeded so a prior Bound event cannot hide claim replacement.
+	client := s.client(k)
+	current, err := client.Get(ctx, s.name, metav1.GetOptions{})
+	if err != nil {
+		return nil, fmt.Errorf("read populated PVC: %w", err)
+	}
+	ready, err := check(current)
+	if err != nil {
+		return nil, err
+	}
+	if ready {
+		return current, nil
+	}
+	// Watch from the read cursor so binding or replacement between requests cannot be missed.
+	rv := current.GetResourceVersion()
+	selector := fields.OneTermEqualSelector("metadata.name", s.name).String()
+	w, err := client.Watch(ctx, metav1.ListOptions{FieldSelector: selector, ResourceVersion: rv})
+	if err != nil {
+		return nil, fmt.Errorf("open PVC binding watch: %w", err)
+	}
+	defer w.Stop()
+	pending := stream{spec: s, rv: rv, watch: w}
+	_, bound, err := pending.await(ctx, s.name, "binding", func(event watch.EventType, obj *unstructured.Unstructured) (bool, error) {
+		if event != watch.Modified {
+			return false, errors.New("populated PVC deleted or replaced before binding")
+		}
+		return check(obj)
+	})
+	return bound, err
 }
 
 func checkBacking(ctx context.Context, k dynamic.Interface, backing streamSpec, uid types.UID) error {
@@ -346,11 +394,13 @@ func ownedBy(obj, owner *unstructured.Unstructured) bool {
 
 func matchesClaim(claim, dv *unstructured.Unstructured, source streamSpec, sourceName string) bool {
 	ref, _, err := unstructured.NestedStringMap(claim.Object, "spec", "dataSourceRef")
+	legacyRef, hasLegacyRef, legacyErr := unstructured.NestedStringMap(claim.Object, "spec", "dataSource")
 	sourceNS := claim.GetAnnotations()[cdiGroup+"/dataSourceNamespace"]
 	if sourceNS == "" {
 		sourceNS = claim.GetNamespace()
 	}
-	return err == nil && ownedBy(claim, dv) && sourceNS == source.namespace && ref["namespace"] == "" &&
+	return err == nil && legacyErr == nil && (!hasLegacyRef || maps.Equal(legacyRef, ref)) &&
+		ownedBy(claim, dv) && sourceNS == source.namespace && ref["namespace"] == "" &&
 		ref["apiGroup"] == cdiGroup && ref["kind"] == source.gvk.Kind && ref["name"] == sourceName
 }
 
