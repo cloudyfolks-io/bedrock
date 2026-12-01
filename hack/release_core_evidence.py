@@ -1,22 +1,22 @@
-"""Offline integrity checks for a candidate core release evidence index.
+"""Offline integrity checks for a fresh-install-only core release evidence index.
 
 An index binds retained stage summaries to one exact artifact and smoke attempt.
 It is not a promotion receipt: these checks do not replay native observations
 or authorize signing. Active tag admission still accepts only its schema-1
 grouped smoke receipt, which includes databases.
+Regional adoption requires separate qualification and is not an upgrade source.
 """
 
 import hashlib
 import json
 
-from release_smoke_receipt import MAX_JSON_BYTES, SHA256, _check_binding, _load_json, _matches, _require_fields
+from release_smoke_forward import bundle_metadata
+from release_smoke_receipt import MAX_JSON_BYTES, REPOSITORY, SHA256, _check_binding, _load_json, _matches, _require_fields
 
 
-CORE_EVIDENCE_SCHEMA = "bedrock-core-release-evidence/v1"
+CORE_EVIDENCE_SCHEMA = "bedrock-core-release-evidence/v2"
+CORE_PROFILE = "fresh-install-only"
 CORE_STAGE_CHECKS = {
-    "forward": (
-        "base_identity", "release_identity", "authn", "dns", "forward_upgrade", "encrypted_etcd_restore",
-    ),
     "fresh_install_sqlite": (
         "release_identity", "panel_login", "streaming", "ceph_osd", "managed_etcd",
         "cold_boot", "konnectivity", "worker_continuity",
@@ -77,17 +77,33 @@ def _check_batch_teardown(raw, *, identity, stage_digests, digest):
         raise ValueError("core teardown bytes differ from index")
 
 
-def check_core_evidence_index(raw, *, expected_binding, expected_nonce, stages, stage_teardowns, teardown):
+def check_fresh_bundle(bundle, *, expected_binding):
+    """Reject upgrade sources in release metadata from the exact approved archive."""
+    _check_binding(expected_binding)
+    (_, release), _ = bundle_metadata(bundle, expected_binding["bundle_sha256"])
+    version = expected_binding["tag"]
+    image = f"ghcr.io/{REPOSITORY}:{version}@{expected_binding['bedrock_index']}"
+    if release.get("version") != version or release.get("image") != image:
+        raise ValueError("fresh core bundle metadata differs from the verified release")
+    # ReleaseSpec omits upgradeFrom when it has no entries.
+    if release.get("upgradeFrom", []) != []:
+        raise ValueError("fresh core bundle must not offer upgrade sources")
+
+
+def check_core_evidence_index(raw, *, expected_binding, expected_nonce, bundle, stages, stage_teardowns, teardown):
     """Check summaries against independent pins and each other; replay is still required.
 
     The caller supplies the verified staging binding and protected slot nonce,
-    plus the original immutable bytes of every stage and teardown summary.
+    the exact approved archive, and the original immutable summary bytes.
     """
     identity = _attempt_identity(expected_binding, expected_nonce)
     index = _json_bytes(raw)
-    _require_fields(index, ("schema", "binding", "nonce", "stages", "teardown_sha256"), "core evidence index")
+    _require_fields(index, ("schema", "profile", "upgrade_sources", "binding", "nonce", "stages", "teardown_sha256"),
+                    "core evidence index")
     if index["schema"] != CORE_EVIDENCE_SCHEMA:
         raise ValueError("unsupported core evidence schema")
+    if index["profile"] != CORE_PROFILE or index["upgrade_sources"] != []:
+        raise ValueError("core evidence requires the fresh-install-only profile with no upgrade sources")
     _check_binding(index["binding"])
     if index["binding"] != expected_binding or index["nonce"] != expected_nonce:
         raise ValueError("core evidence index differs from the verified artifact or attempt")
@@ -105,3 +121,4 @@ def check_core_evidence_index(raw, *, expected_binding, expected_nonce, stages, 
         )
 
     _check_batch_teardown(teardown, identity=identity, stage_digests=teardown_digests, digest=index["teardown_sha256"])
+    check_fresh_bundle(bundle, expected_binding=expected_binding)

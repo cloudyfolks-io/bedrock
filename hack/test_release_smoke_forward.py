@@ -71,7 +71,7 @@ def image_layout(tagged, *, indexed=True, pinned=True, architecture="amd64"):
     return {"ref": ref, "digest": root["digest"], "manifest": manifest["digest"], "config": config["digest"]}, tar_bytes(files)
 
 
-def make_bundle(directory, version, k0s, *, target):
+def make_bundle(directory, version, k0s, *, target, upgrade_sources=(forward.SOURCE_VERSION,)):
     archive, binaries = forward.names(version)
     binary_sha = put(directory / binaries[0], version.encode())
     bedrock, bedrock_tar = image_layout(f"{BEDROCK}:{version}", indexed=target, pinned=target)
@@ -82,7 +82,7 @@ def make_bundle(directory, version, k0s, *, target):
                   images=[dict(ref=p["ref"], digest=p["digest"], file=forward.image_file(p["ref"]))
                           for p in (bedrock, fabric)])
     release = dict(version=version, k0sVersion=k0s, image=image, images=[fabric["ref"]],
-                   upgradeFrom=[forward.SOURCE_VERSION], bedrockChecksums={"amd64": f"sha256:{binary_sha}"})
+                   upgradeFrom=list(upgrade_sources), bedrockChecksums={"amd64": f"sha256:{binary_sha}"})
     raw = tar_bytes({
         "bundle.yaml": json.dumps(bundle).encode(),
         **{f"images/{name}": data for name, data in files.items()},

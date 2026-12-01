@@ -7,7 +7,6 @@ from release_core_evidence import (
     _checked_leaf, _checked_summary, _json_bytes,
 )
 from release_grouped_smoke import StageGuest
-from release_smoke_forward import FORWARD_NATIVE_TEARDOWN, native_teardown_proof
 from release_smoke_guest import LIMA_ROOT
 from release_smoke_receipt import SHA256, _matches, _require_fields, verify_detached_signature
 
@@ -26,11 +25,6 @@ def core_guest_teardown_observations(stage, guest, native, *, nonce, binding_sha
             or guest.lima_home != LIMA_ROOT / f"brup.{guest.name[3:]}"
             or not _matches(NONCE, nonce) or not _matches(SHA256, binding_sha256)):
         raise ValueError("invalid core guest teardown pins")
-    if stage == "forward":
-        _require_fields(native, (FORWARD_NATIVE_TEARDOWN,), "native forward teardown files")
-        return native_teardown_proof(native[FORWARD_NATIVE_TEARDOWN], nonce=nonce, binding_sha256=binding_sha256,
-                                     guest=guest.name, lima_home=guest.lima_home)
-
     _require_fields(native, DISK_TEARDOWN_FILES, "native disk guest teardown files")
     inventory = {"owned_processes": [], "owned_mounts": []}
     exits = {"delete_exit": 0, "disk_delete_exit": 0}
@@ -67,7 +61,7 @@ def replay_core_guest_teardown(aggregate, signature, *, expected_binding, expect
 
     The protected caller independently pins the run's distinct, newly allocated
     guest identities, expected aggregate digest, and trusted collector keyring.
-    Sign only after the runner has torn down the exact owned guests. Non-forward
+    Sign only after the runner has torn down the exact owned guests. The runner's
     records have no native nonce: capture them from the owned evidence directory
     via the host's pinned descriptor and bind their exact bytes in the check leaves.
     Verify handoff removal and lock reacquisition on the host before signing;

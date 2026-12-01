@@ -1,9 +1,14 @@
 import json
+import shutil
 import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
-from release_core_evidence import check_core_evidence_index
+from release_core_evidence import check_core_evidence_index, check_fresh_bundle
 from release_smoke_receipt import parse_receipt
 from test_ci_smoke_receipt import fixture, sha256
+from test_release_smoke_forward import TARGET_VERSION, binding_for, forward, make_bundle
 
 
 def encoded(value):
@@ -15,11 +20,14 @@ class CoreEvidenceIndexTest(unittest.TestCase):
         self.binding = fixture()["binding"]
         self.nonce = "1234567890abcdef" * 2
         self.identity = {"nonce": self.nonce, "binding_sha256": sha256(encoded(self.binding))}
+        self.bundle = Path("/fixture/verified-bundle.tar.zst")
+        self.release = {"version": self.binding["tag"], "image": (
+            f"ghcr.io/{self.binding['repository']}:{self.binding['tag']}@{self.binding['bedrock_index']}"
+        )}
+        self.read_bundle = self.enterContext(patch("release_core_evidence.bundle_metadata", autospec=True))
+        self.read_bundle.return_value = (({}, self.release), {})
         # Wire-format fixtures only. No native observation or successful run is fabricated.
         self.stages = {
-            "forward": self.summary("forward", (
-                "base_identity", "release_identity", "authn", "dns", "forward_upgrade", "encrypted_etcd_restore",
-            )),
             "fresh_install_sqlite": self.summary("fresh_install_sqlite", (
                 "release_identity", "panel_login", "streaming", "ceph_osd", "managed_etcd",
                 "cold_boot", "konnectivity", "worker_continuity",
@@ -43,7 +51,9 @@ class CoreEvidenceIndexTest(unittest.TestCase):
 
     def index(self, teardown):
         return encoded({
-            "schema": "bedrock-core-release-evidence/v1",
+            "schema": "bedrock-core-release-evidence/v2",
+            "profile": "fresh-install-only",
+            "upgrade_sources": [],
             "binding": self.binding,
             "nonce": self.nonce,
             "stages": {stage: sha256(raw) for stage, raw in self.stages.items()},
@@ -56,6 +66,7 @@ class CoreEvidenceIndexTest(unittest.TestCase):
             "raw": self.index(teardown),
             "expected_binding": self.binding,
             "expected_nonce": self.nonce,
+            "bundle": self.bundle,
             "stages": self.stages,
             "stage_teardowns": self.stage_teardowns,
             "teardown": teardown,
@@ -65,6 +76,7 @@ class CoreEvidenceIndexTest(unittest.TestCase):
 
     def test_exact_core_index_is_readable_offline_but_rejected_by_release_receipt_parser(self):
         self.assertIsNone(self.check())
+        self.read_bundle.assert_called_once_with(self.bundle, self.binding["bundle_sha256"])
         index = json.loads(self.index(self.teardown()))
         with self.assertRaises(ValueError):
             parse_receipt(encoded(index))
@@ -72,6 +84,30 @@ class CoreEvidenceIndexTest(unittest.TestCase):
             parse_receipt(encoded({key: index[key] for key in ("schema", "binding", "stages")}))
         with self.assertRaises(ValueError):
             self.check(raw=encoded(fixture()))
+        legacy = fixture()
+        del legacy["stages"]["forward"]
+        with self.assertRaisesRegex(ValueError, "unexpected fields in stages"):
+            parse_receipt(encoded(legacy))
+
+    def test_requires_fresh_profile_and_no_offered_sources_in_exact_bundle(self):
+        baseline = json.loads(self.index(self.teardown()))
+        for field, value, reason in (
+            ("schema", "bedrock-core-release-evidence/v1", "unsupported core evidence schema"),
+            ("profile", "upgrade", "fresh-install-only profile"),
+            ("upgrade_sources", ["v0.5.0"], "fresh-install-only profile"),
+        ):
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError, reason):
+                self.check(raw=encoded({**baseline, field: value}))
+        for upgrade_from in (["v0.5.0"], ["ir-central-1"], None, "[]"):
+            with self.subTest(upgrade_from=upgrade_from):
+                self.release["upgradeFrom"] = upgrade_from
+                with self.assertRaisesRegex(ValueError, "must not offer upgrade sources"):
+                    self.check()
+        self.release["upgradeFrom"] = []
+        self.assertIsNone(self.check())
+        self.release["image"] = self.release["image"].split("@")[0]
+        with self.assertRaisesRegex(ValueError, "bundle metadata differs from the verified release"):
+            self.check()
 
     def test_rejects_another_artifact_or_attempt(self):
         with self.assertRaisesRegex(ValueError, "verified artifact or attempt"):
@@ -83,28 +119,35 @@ class CoreEvidenceIndexTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "passing attempt: fresh_install_sqlite"):
             self.check()  # Rehashing the stale summary still fails.
 
-    def test_cannot_substitute_database_stage_or_drop_mandatory_checks(self):
+    def test_cannot_add_forward_or_substitute_database_stage(self):
+        self.stages["forward"] = self.summary("forward", ("forward_upgrade",))
+        with self.assertRaisesRegex(ValueError, "retained core stages"):
+            self.check()
+        del self.stages["forward"]
         tenant = self.stages.pop("tenant_workloads")
         self.stages["databases"] = tenant
         with self.assertRaisesRegex(ValueError, "retained core stages"):
             self.check()
-        del self.stages["databases"]
-        checks = json.loads(tenant)["checks"]
-        for missing in checks:
-            with self.subTest(missing=missing):
-                self.stages["tenant_workloads"] = self.summary("tenant_workloads", checks.keys() - {missing})
-                with self.assertRaisesRegex(ValueError, "core tenant_workloads checks"):
+
+    def test_requires_every_fresh_and_tenant_check(self):
+        for stage, original in self.stages.copy().items():
+            checks = json.loads(original)["checks"]
+            for missing in checks:
+                with self.subTest(stage=stage, missing=missing), self.assertRaisesRegex(ValueError, f"core {stage} checks"):
+                    self.stages[stage] = self.summary(stage, checks.keys() - {missing})
                     self.check()
+            self.stages[stage] = original
 
     def test_rejects_changed_stage_bytes_and_unbound_teardown(self):
         teardown = self.teardown()
         index = self.index(teardown)
-        original = self.stages["forward"]
-        self.stages["forward"] = original + b"\n"
-        with self.assertRaisesRegex(ValueError, "stage bytes differ from index: forward"):
+        stage = "fresh_install_sqlite"
+        original = self.stages[stage]
+        self.stages[stage] = original + b"\n"
+        with self.assertRaisesRegex(ValueError, f"stage bytes differ from index: {stage}"):
             self.check(raw=index)
-        self.stages["forward"] = original
-        self.stage_teardowns["forward"] += b"\n"
+        self.stages[stage] = original
+        self.stage_teardowns[stage] += b"\n"
         with self.assertRaisesRegex(ValueError, "differs from the attempt or stage teardowns"):
             self.check(raw=index, teardown=teardown)
         teardown = self.teardown()
@@ -114,6 +157,24 @@ class CoreEvidenceIndexTest(unittest.TestCase):
         no_release = encoded({**json.loads(teardown), "locks_released": 1})
         with self.assertRaisesRegex(ValueError, "differs from the attempt or stage teardowns"):
             self.check(raw=self.index(no_release), teardown=no_release)
+
+
+class FreshBundleTest(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("zstd"), "requires zstd for a packed bundle fixture")
+    def test_reads_upgrade_policy_from_authenticated_archive_bytes(self):
+        with TemporaryDirectory() as temp, patch.object(forward, "yaml_mapping", forward.json_mapping):
+            root = Path(temp).resolve()
+            name, _, digest, sums, products = make_bundle(root, TARGET_VERSION, forward.TARGET_K0S, target=True)
+            upgrade_binding = binding_for(products, digest, sums)
+            with self.assertRaisesRegex(ValueError, "must not offer upgrade sources"):
+                check_fresh_bundle(root / name, expected_binding=upgrade_binding)
+
+            name, _, digest, sums, products = make_bundle(
+                root, TARGET_VERSION, forward.TARGET_K0S, target=True, upgrade_sources=(),
+            )
+            check_fresh_bundle(root / name, expected_binding=binding_for(products, digest, sums))
+            with self.assertRaisesRegex(ValueError, "digest mismatch"):
+                check_fresh_bundle(root / name, expected_binding=upgrade_binding)
 
 
 if __name__ == "__main__":

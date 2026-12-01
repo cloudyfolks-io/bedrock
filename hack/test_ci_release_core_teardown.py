@@ -33,28 +33,24 @@ class CoreGuestTeardownTest(unittest.TestCase):
         self.nonce = "1234567890abcdef" * 2
         self.attempt = {"nonce": self.nonce, "binding_sha256": sha256(encoded(self.binding))}
         self.guests, self.native, self.leaves = {}, {}, {}
-        self.stages = ("forward", "fresh_install_sqlite", "tenant_workloads")
+        self.stages = ("fresh_install_sqlite", "tenant_workloads")
         for i, stage in enumerate(self.stages, 1):
             token = f"{i:016x}"
             guest = StageGuest(f"br-{token}", Path(f"/var/tmp/brup.{token}"))
             self.guests[stage] = guest
-            self.native[stage] = self.records(stage, guest)
+            self.native[stage] = self.records(guest)
             observations = core_guest_teardown_observations(stage, guest, self.native[stage], **self.attempt)
             self.leaves[stage] = {
                 check: encoded({**self.attempt, "stage": stage, "check": check, "result": "pass", "observed": value})
                 for check, value in observations.items()
             }
 
-    def records(self, stage, guest):
+    def records(self, guest):
         inventory = {"owned_processes": [], "owned_mounts": []}
         cleanup = {
             "guest": guest.name, "lima_home": str(guest.lima_home), "delete_exit": 0, "list_exit": 0,
             "guest_absent": True, "lima_home_absent": True, "owned_disks": [], **inventory,
         }
-        if stage == "forward":
-            return {"forward-native-teardown.json": encoded({
-                "schema": "bedrock-forward-native-teardown/v1", **self.attempt, **cleanup,
-            })}
         return {
             "guest-cleanup.json": encoded({"schema": "bedrock-guest-cleanup/v1", **cleanup, "disk_delete_exit": 0}),
             "host-after-delete.json": encoded({
@@ -93,15 +89,11 @@ class CoreGuestTeardownTest(unittest.TestCase):
 
     def test_requires_all_stages_and_original_attempt(self):
         with self.assertRaisesRegex(ValueError, "unexpected fields in core native teardown records"):
-            self.replay(native={"forward": self.native["forward"]})
+            self.replay(native={"fresh_install_sqlite": self.native["fresh_install_sqlite"]})
         with self.assertRaisesRegex(ValueError, "stage summary does not match the passing attempt"):
             self.replay(expected_nonce="a" * 32)
-        records = self.native["forward"]
-        name = "forward-native-teardown.json"
-        old = json.loads(records[name])
-        records[name] = encoded({**old, "nonce": "a" * 32})
-        with self.assertRaisesRegex(ValueError, "forward native teardown is incomplete"):
-            self.replay()
+        with self.assertRaisesRegex(ValueError, "unexpected fields in core native teardown records"):
+            self.replay(native={**self.native, "forward": {}})
 
     def test_rejects_missing_inventory_residue_and_other_guests(self):
         name = "host-after-removal.json"
