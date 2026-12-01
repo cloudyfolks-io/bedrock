@@ -19,9 +19,11 @@ type importObject struct {
 	offset int64
 }
 
-// ImportVerifiedOCI imports an authenticated Buildx layout by digest. The caller
-// must admit the whole staged artifact first. This slice has no workflow or CLI
-// caller and accepts only an explicit anonymous transport.
+// ImportVerifiedOCI copies an admitted local Buildx layout to a digest-only OCI
+// repository reference. The caller must supply the independently approved index
+// digest and repository in target; this function checks content integrity, not
+// artifact provenance or destination authorization. Current coverage uses an
+// isolated registry transport; there is no CLI, service, or promotion caller.
 func ImportVerifiedOCI(ctx context.Context, source string, target name.Digest, wire http.RoundTripper) error {
 	repo := target.Context()
 	host := (&url.URL{Host: repo.RegistryStr()}).Hostname()

@@ -31,18 +31,22 @@ const importFixtureRepository = "/v2/bedrock/"
 
 func importFixture(t *testing.T, editChild func([]byte) []byte) (layout.Path, name.Digest, v1.IndexManifest) {
 	t.Helper()
-	layer, err := random.Layer(256, types.OCILayer)
+	shared, err := random.Layer(256, types.OCILayer)
 	if err != nil {
 		t.Fatal(err)
 	}
 	index := mutate.IndexMediaType(empty.Index, types.OCIImageIndex)
 	for _, platform := range []v1.Platform{linuxAMD64, linuxARM64} {
+		layer, err := random.Layer(256, types.OCILayer)
+		if err != nil {
+			t.Fatal(err)
+		}
 		cfg := &v1.ConfigFile{OS: platform.OS, Architecture: platform.Architecture, Variant: platform.Variant}
 		image, err := mutate.ConfigFile(empty.Image, cfg)
 		if err != nil {
 			t.Fatal(err)
 		}
-		image, err = mutate.AppendLayers(image, layer)
+		image, err = mutate.AppendLayers(image, shared, layer)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -173,18 +177,38 @@ func TestImportVerifiedOCIExactGraphAndRetry(t *testing.T) {
 	if err := ImportVerifiedOCI(ctx, string(source), target, wire); err != nil {
 		t.Fatal(err)
 	}
-	// Two configs and one shared layer must precede both exact child manifests
-	// and the exact canonical index. The layout wrapper is not an OCI target.
+	// All required blobs must precede both exact child manifests and the exact
+	// canonical index. The layout wrapper is not an OCI target.
 	wantManifests := []string{index.Manifests[0].Digest.String(), index.Manifests[1].Digest.String(), target.DigestStr()}
-	if len(wire.writes) != 6 || len(mapUnique(wire.writes[:3])) != 3 {
-		t.Fatalf("expected three distinct blobs and three manifests, got %v", wire.writes)
+	wantBlobs := map[string]bool{}
+	for _, child := range index.Manifests {
+		raw, err := source.Bytes(child.Digest)
+		if err != nil {
+			t.Fatal(err)
+		}
+		image, err := v1.ParseManifest(bytes.NewReader(raw))
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantBlobs[image.Config.Digest.String()] = true
+		for _, layer := range image.Layers {
+			wantBlobs[layer.Digest.String()] = true
+		}
 	}
-	for _, digest := range wire.writes[:3] {
+	blobCount := len(wantBlobs)
+	if blobCount != 5 || len(wire.writes) != blobCount+len(wantManifests) {
+		t.Fatalf("expected five distinct blobs and three manifests, got %v", wire.writes)
+	}
+	for _, digest := range wire.writes[:blobCount] {
+		if !wantBlobs[digest] {
+			t.Fatalf("unexpected or repeated blob write %s", digest)
+		}
+		delete(wantBlobs, digest)
 		wire.requireStored(t, source, "blobs", digest, "")
 	}
 	for i, digest := range wantManifests {
 		path := importFixtureRepository + "manifests/" + digest
-		if wire.writes[3+i] != path {
+		if wire.writes[blobCount+i] != path {
 			t.Fatalf("digest-only manifest order: %v", wire.writes)
 		}
 		media := types.OCIManifestSchema1
@@ -290,22 +314,18 @@ func (w *importFixtureWire) requireStored(t *testing.T, source layout.Path, kind
 	}
 }
 
-func mapUnique(values []string) map[string]bool {
-	unique := make(map[string]bool, len(values))
-	for _, value := range values {
-		unique[value] = true
-	}
-	return unique
-}
-
 func TestImportVerifiedOCIRejectsUnverifiedOrConflictingBytes(t *testing.T) {
-	for _, scenario := range []string{"local digest mismatch", "local child missing", "conflicting remote retry",
+	for _, scenario := range []string{"local index unapproved", "local digest mismatch", "local child missing",
+		"local arm64 config missing", "local arm64 layer missing", "conflicting remote retry",
 		"unsupported digest-only upload", "foreign upload redirect"} {
 		t.Run(scenario, func(t *testing.T) {
 			source, target, index := importFixture(t, nil)
 			wire := newImportFixtureWire(t)
 			var want string
 			switch scenario {
+			case "local index unapproved":
+				_, target, _ = importFixture(t, nil)
+				want = "does not reference the expected OCI index"
 			case "local digest mismatch":
 				path := filepath.Join(string(source), "blobs", "sha256", target.DigestStr()[len("sha256:"):])
 				raw, err := os.ReadFile(path)
@@ -320,6 +340,23 @@ func TestImportVerifiedOCIRejectsUnverifiedOrConflictingBytes(t *testing.T) {
 			case "local child missing":
 				path := filepath.Join(string(source), "blobs", "sha256", index.Manifests[0].Digest.Hex)
 				if err := os.Remove(path); err != nil {
+					t.Fatal(err)
+				}
+				want = "no such file"
+			case "local arm64 config missing", "local arm64 layer missing":
+				raw, err := source.Bytes(index.Manifests[1].Digest)
+				if err != nil {
+					t.Fatal(err)
+				}
+				image, err := v1.ParseManifest(bytes.NewReader(raw))
+				if err != nil {
+					t.Fatal(err)
+				}
+				missing := image.Config.Digest
+				if scenario == "local arm64 layer missing" {
+					missing = image.Layers[1].Digest
+				}
+				if err := os.Remove(filepath.Join(string(source), "blobs", "sha256", missing.Hex)); err != nil {
 					t.Fatal(err)
 				}
 				want = "no such file"
@@ -565,7 +602,7 @@ func TestImportVerifiedOCIBindsUploadSessionWithoutHEAD(t *testing.T) {
 		}
 		return false
 	}
-	if err := ImportVerifiedOCI(t.Context(), string(source), target, wire); err != nil || len(wire.writes) != 6 {
+	if err := ImportVerifiedOCI(t.Context(), string(source), target, wire); err != nil || len(wire.writes) != 8 {
 		t.Fatalf("expected complete import despite an inconsistent HEAD, writes %v: %v", wire.writes, err)
 	}
 }
