@@ -443,7 +443,7 @@ probe_vm_cleanup() {
     guest_console_log "$name" >&2 || true
     kubectl -n "$NS" get virtualmachine "$name" -o yaml >&2 || true
   fi
-  kubectl -n "$NS" delete virtualmachine "$name" --ignore-not-found || return 1
+  kubectl -n "$NS" delete virtualmachine "$name" --ignore-not-found --wait=false || return 1
   wait_gone 180 virtualmachine "$name" -n "$NS" || return 1
   wait_empty 180 -n "$NS" get pods -l "vm.kubevirt.io/name=$name" || return 1
   wait_gone 180 datavolume "$name-root" -n "$NS"
@@ -907,6 +907,7 @@ apply_guard_legs() {
   local cluster patch run
   cluster=$(guard_unowned_cluster) || return 1
   guard_cluster_uid=$(jq -er '.metadata.uid | select(length > 0)' <<<"$cluster") || return 1
+  guard_setup_version=$(jq -er '.metadata.resourceVersion | strings | select(length > 0)' <<<"$cluster") || return 1
   guard_previous_legs=$(jq -c '.spec.tenantLegs // null' <<<"$cluster") || return 1
   read -r run < /proc/sys/kernel/random/uuid || return 1
   patch=$(jq -ce --argjson legs "$guard_legs" --arg annotation "$guard_run_annotation" \
@@ -924,38 +925,67 @@ apply_guard_legs() {
 }
 
 guard_legs_restored() {
-  jq -e --arg uid "$guard_cluster_uid" --arg annotation "$guard_run_annotation" \
+  jq -e --arg uid "$guard_cluster_uid" --arg version "$guard_setup_version" --arg annotation "$guard_run_annotation" \
     --argjson previous "$guard_previous_legs" '
       .metadata.uid == $uid and .metadata.annotations[$annotation] == null
-      and (.spec.tenantLegs // null) == $previous' >/dev/null <<<"$1"
+      and (.spec.tenantLegs // null) == $previous
+      and (.metadata.resourceVersion | strings | length > 0) and .metadata.resourceVersion != $version' \
+    >/dev/null <<<"$1"
+}
+
+reconcile_guard_legs() {
+  local cluster patch
+  cluster=$(kubectl get cluster cluster -o json) || return 1
+  if guard_legs_restored "$cluster"; then
+    legs_table_absent || return 1
+    return 0
+  fi
+  # With the setup version still current, claim only the marker to fence a late setup patch.
+  patch=$(jq -ce --arg uid "$guard_cluster_uid" --arg version "$guard_setup_version" \
+    --arg annotation "$guard_run_annotation" --arg path "$guard_run_path" --arg run "$guard_run_id" \
+    --argjson legs "$guard_legs" --argjson previous "$guard_previous_legs" '
+      select(.metadata.uid == $uid and (.metadata.resourceVersion | strings | length > 0)) |
+      .metadata.annotations[$annotation] as $owner |
+      (.spec.tenantLegs // null) as $current |
+      [
+        {op:"test", path:"/metadata/uid", value:$uid},
+        {op:"test", path:"/metadata/resourceVersion", value:.metadata.resourceVersion}
+      ] + (
+        if $owner == null and $current == $previous and .metadata.resourceVersion == $version then
+          [if .metadata.annotations == null then
+             {op:"add", path:"/metadata/annotations", value:{($annotation):$run}}
+           else {op:"add", path:$path, value:$run} end]
+        elif $owner == $run and ($current == $previous or $current == $legs) then
+          [{op:"test", path:$path, value:$run}] +
+          (if $current == $legs then [
+             {op:"test", path:"/spec/tenantLegs", value:$legs},
+             (if $previous == null then {op:"remove", path:"/spec/tenantLegs"}
+              else {op:"replace", path:"/spec/tenantLegs", value:$previous} end)
+           ] else [] end) +
+          [{op:"remove", path:$path}]
+        else empty end
+      )' <<<"$cluster") || {
+    echo "Refusing to restore tenant legs: cluster identity, marker, or legs changed" >&2
+    return 2
+  }
+  # A conflict or lost response requires another read; a success also needs verification.
+  kubectl patch cluster cluster --type json -p "$patch" >/dev/null || true
+  return 1
 }
 
 restore_guard_legs() {
-  local cluster patch
-  cluster=$(kubectl get cluster cluster -o json) || return 1
-  if ! guard_legs_restored "$cluster"; then
-    patch=$(jq -ce --arg uid "$guard_cluster_uid" --arg annotation "$guard_run_annotation" \
-      --arg path "$guard_run_path" --arg run "$guard_run_id" --argjson legs "$guard_legs" \
-      --argjson previous "$guard_previous_legs" '
-      select(.metadata.uid == $uid and .metadata.annotations[$annotation] == $run and .spec.tenantLegs == $legs) |
-      [
-        {op:"test", path:"/metadata/uid", value:$uid},
-        {op:"test", path:"/metadata/resourceVersion", value:.metadata.resourceVersion},
-        {op:"test", path:$path, value:$run},
-        {op:"test", path:"/spec/tenantLegs", value:$legs},
-        (if $previous == null then {op:"remove", path:"/spec/tenantLegs"}
-         else {op:"replace", path:"/spec/tenantLegs", value:$previous} end),
-        {op:"remove", path:$path}
-      ]' <<<"$cluster") || {
-      echo "Refusing to restore tenant legs without this run's marker, cluster UID and legs" >&2
-      return 1
-    }
-    if ! kubectl patch cluster cluster --type json -p "$patch"; then
-      cluster=$(kubectl get cluster cluster -o json) || return 1
-      guard_legs_restored "$cluster" || return 1
-    fi
-  fi
-  retry_until 120 legs_table_absent
+  local deadline=$((SECONDS + 120)) status
+  while [ "$SECONDS" -lt "$deadline" ]; do
+    status=0
+    reconcile_guard_legs || status=$?
+    case "$status" in
+      0) return 0 ;;
+      2) return 1 ;;
+    esac
+    sleep 1
+  done
+  echo "Timed out restoring tenant leg guard and verifying nft cleanup" >&2
+  return 1
 }
 
 host_guard_diagnostics() {
@@ -989,15 +1019,15 @@ host_guard_cleanup() {
     guard_cleanup_step ip addr del "$guard_leg_address/24" dev "$guard_leg_interface"
   fi
   if [ "$guard_owns_namespace" = 1 ]; then
-    guard_cleanup_step kubectl delete namespace "$guard_namespace" --ignore-not-found
+    guard_cleanup_step kubectl delete namespace "$guard_namespace" --ignore-not-found --wait=false
     guard_cleanup_step wait_gone 180 namespace "$guard_namespace"
   fi
   if [ "$guard_owns_gateway" = 1 ]; then
-    guard_cleanup_step kubectl -n "$NS" delete internetgateway igw1 --ignore-not-found
+    guard_cleanup_step kubectl -n "$NS" delete internetgateway igw1 --ignore-not-found --wait=false
     guard_cleanup_step wait_gone 180 internetgateway igw1 -n "$NS"
   fi
   if [ "$guard_owns_ip" = 1 ]; then
-    guard_cleanup_step kubectl -n "$NS" delete elasticip igw-ip --ignore-not-found
+    guard_cleanup_step kubectl -n "$NS" delete elasticip igw-ip --ignore-not-found --wait=false
     guard_cleanup_step wait_gone 180 elasticip igw-ip -n "$NS"
   fi
   if [ "$guard_owns_gateway" = 1 ]; then
@@ -1019,7 +1049,7 @@ host_guard_checks() {
   kubectl create namespace "$guard_namespace"
   guard_owns_namespace=1
   guard_backend_manifest | kubectl create -f -
-  kubectl -n "$guard_namespace" wait --for=condition=Ready pod/backend --timeout=300s
+  wait_condition 300 pod backend Ready True -n "$guard_namespace"
   ip addr add "$guard_leg_address/24" dev "$guard_leg_interface"
   guard_owns_address=1
   start_guard_input_listener
@@ -1054,8 +1084,10 @@ host_guard_checks() {
 network_host_guard() {
   (
     local guard_input_fd= guard_input_pid= guard_previous_legs= guard_run_id= guard_cluster_uid=
+    local guard_setup_version=
     local guard_owns_namespace=0 guard_owns_address=0 guard_owns_vm=0
     local guard_owns_gateway=0 guard_owns_ip=0
+    kubectl() { timeout --kill-after=1s 8s kubectl --request-timeout=5s "$@"; }
     host_guard_preflight || return 1
     trap 'host_guard_cleanup "$?"' EXIT
     host_guard_checks
