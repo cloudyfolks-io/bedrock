@@ -106,12 +106,23 @@ func TestCheckRetiredProducts(t *testing.T) {
 	})
 	t.Run("lean-to-lean upgrades leave independent workloads alone", func(t *testing.T) {
 		source := &v1alpha1.Release{
-			ObjectMeta: metav1.ObjectMeta{Name: "v0.6.0"},
+			ObjectMeta: metav1.ObjectMeta{Name: "v0.6.0", Generation: 1},
 			Spec:       v1alpha1.ReleaseSpec{Components: []v1alpha1.ReleaseComponent{{Name: "bedrock"}}},
+			Status: v1alpha1.ReleaseStatus{Conditions: []metav1.Condition{
+				{Type: v1alpha1.ConditionReady, Status: metav1.ConditionTrue, Reason: "Embedded", ObservedGeneration: 1},
+			}},
 		}
-		c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(source, cnpg, nativeCluster).Build()
+		crd := &apiextensionsv1.CustomResourceDefinition{
+			ObjectMeta: metav1.ObjectMeta{Name: "clusters.postgresql.cnpg.io"},
+		}
+		c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(source, crd, nativeCluster).Build()
 		if err := CheckRetiredProducts(context.Background(), c, source.Name, v1alpha1.ReleaseSpec{}); err != nil {
 			t.Fatal(err)
+		}
+		source.Status.Conditions[0].ObservedGeneration = 0
+		c = fake.NewClientBuilder().WithScheme(scheme).WithObjects(source, crd, nativeCluster).Build()
+		if err := CheckRetiredProducts(context.Background(), c, source.Name, v1alpha1.ReleaseSpec{}); err == nil || !strings.Contains(err.Error(), "still has Cluster resources") {
+			t.Fatalf("got %v, want refusal with unverified source inventory", err)
 		}
 	})
 }

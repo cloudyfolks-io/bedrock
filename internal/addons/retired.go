@@ -10,6 +10,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -27,9 +28,11 @@ func CheckRetiredProducts(ctx context.Context, c client.Reader, running string, 
 			return fmt.Errorf("check running release %s: %w", running, err)
 		}
 	}
+	ready := meta.FindStatusCondition(source.Status.Conditions, v1alpha1.ConditionReady)
+	verified := ready != nil && ready.Status == metav1.ConditionTrue && ready.Reason == "Embedded" &&
+		ready.ObservedGeneration == source.Generation && len(source.Spec.Components) != 0
 	retired := func(name string) bool {
-		// Older releases may not record their components. Treat that inventory as unknown.
-		return !hasComponent(target, name) && (len(source.Spec.Components) == 0 || hasComponent(source.Spec, name))
+		return !hasComponent(target, name) && (!verified || hasComponent(source.Spec, name))
 	}
 	for _, name := range []string{CNPG, PerconaPS, Registry} {
 		if !retired(name) {
