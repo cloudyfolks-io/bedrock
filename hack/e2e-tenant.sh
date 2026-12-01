@@ -313,6 +313,7 @@ steps=(
   metering_logs
   metering_reader_policy
   addons_grafana_and_alerts
+  addons_no_legacy_runtime
   network_host_guard
   cascade_project
   cascade_tenant

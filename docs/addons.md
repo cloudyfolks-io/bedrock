@@ -1,14 +1,15 @@
 # Addons, audit and monitoring
 
 An addon is an optional part of Bedrock. An admin turns an addon on or off
-with an `Addon` object. This page describes the addons `kata`, `loki`, `clusters`, `cnpg`, `registry`, `percona-ps` and `descheduler`,
-the API server audit log, the monitoring stack and the metering series.
+with an `Addon` object. This page describes the core addons `kata`, `loki`,
+`clusters` and `descheduler`, the API server audit log, monitoring and metering.
+Core releases exclude managed databases and Harbor. The sections for `cnpg`,
+`percona-ps` and the Harbor `registry` addon apply only to legacy releases.
 
 ## Addons
 
 The `Addon` kind has no namespace. The name of the object is the name of
-the addon. Bedrock creates one `Addon` for each addon it knows: `kata`,
-`loki`, `clusters`, `cnpg`, `registry`, `percona-ps` and `descheduler`.
+the addon. The core release provides `kata`, `loki`, `clusters` and `descheduler`.
 
 List the addons:
 
@@ -28,13 +29,13 @@ Turn an addon off:
 kubectl patch addon loki --type merge -p '{"spec":{"enabled":false}}'
 ```
 
-The Settings `kata.enabled`, `loki.enabled`, `clusters.enabled`, `cnpg.enabled`, `registry.enabled`, `percona-ps.enabled` and `descheduler.enabled` set the first state of the
+The Settings `kata.enabled`, `loki.enabled`, `clusters.enabled` and `descheduler.enabled` set the first state of the
 `Addon` objects when Bedrock creates them. After that, only the `Addon`
 object counts. A change of the Setting does not change a live addon.
 Bedrock never changes `spec.enabled` by itself.
 
-Bedrock applies the addon objects in a namespace. `kata` uses
-`kube-system`. `loki` uses `monitoring`. `cnpg` uses `cnpg`. `registry` uses `bedrock-registry`. `percona-ps` uses `ps-operator`. `descheduler` uses `kube-system`. Bedrock records the objects of
+Bedrock applies the addon objects in a namespace. `kata` and `descheduler` use
+`kube-system`. `loki` uses `monitoring`. `clusters` uses `k0smotron`. Bedrock records the objects of
 each addon in the ConfigMap `bedrock-system/bedrock-addon-<name>-inventory`.
 Do not edit this ConfigMap. Bedrock uses it to remove the objects.
 
@@ -47,9 +48,7 @@ An addon can have values. Put them in `spec.values` as flat keys.
 | `kata` | none | | |
 | `loki` | `persistence.size` | `20Gi` | A positive Kubernetes quantity. |
 | `loki` | `persistence.storage-class` | `block` | A DNS-1123 subdomain. |
-| `cnpg` | none | | |
-| `registry` | none | | |
-| `percona-ps` | none | | |
+| `clusters` | none | | |
 | `descheduler` | none | | |
 
 An unknown key is an error. The condition `Ready` then shows the reason
@@ -73,7 +72,7 @@ when the operator starts, with the first state from the Settings.
 
 ### Conditions
 
-The `Addon` has the condition `Ready`. The addons `kata`, `registry` and `descheduler` also have `Preflight`, and `registry` has `RuntimeReady`. The
+The `Addon` has the condition `Ready`. The addons `kata` and `descheduler` also have `Preflight`. The
 field `status.observedGeneration` shows the last generation that Bedrock
 read.
 
@@ -97,10 +96,6 @@ read.
 | `Passed` | `True` | A workload host has `/dev/kvm`. |
 | `NoKVM` | `False` | No workload host has `/dev/kvm`. |
 | `WaitingForHosts` | `Unknown` | A workload host did not report yet. |
-| `HostNotSet` | `Unknown` | The `registry` addon waits for the Setting `registry.host`. |
-| `CNPGAddonOff` | `Unknown` | The `registry` addon waits for the addon `cnpg`. |
-| `DatabaseDisabled` | `Unknown` | The `registry` addon waits for the Setting `database.enabled`. |
-| `CertManagerNotReady` | `Unknown` | The `registry` addon waits for cert-manager. |
 | `EvictionStrategyNotLiveMigrate` | `False` | The `descheduler` addon needs the Setting `virt.eviction-strategy` set to `LiveMigrate`. |
 
 ## Kata
@@ -167,6 +162,8 @@ The condition `Ready` shows the reason `Pruning` during this time.
 
 ## CloudNativePG
 
+**Legacy releases only.** The core release does not provide `cnpg` or its database engine images.
+
 The addon `cnpg` installs the CloudNativePG operator and the Barman Cloud
 plugin in the namespace `cnpg`. The managed PostgreSQL databases of the
 `Database` kind need it. The addon is off by default. The Setting
@@ -189,6 +186,8 @@ kubectl patch addon cnpg --type merge -p '{"spec":{"enabled":true}}'
 ```
 
 ## Registry
+
+**Legacy releases only.** The core release does not provide the Harbor `registry` addon.
 
 The addon `registry` installs one shared Harbor in the namespace
 `bedrock-registry`. The kinds `Registry` and `RegistryCredential` use it.
@@ -317,6 +316,8 @@ kubectl patch setting letsencrypt.dns01-nameservers --type merge -p '{"spec":{"v
 ```
 
 ## Percona Server for MySQL
+
+**Legacy releases only.** The core release does not provide `percona-ps` or the MySQL and Valkey runtime images.
 
 The addon `percona-ps` installs the Percona Operator for MySQL in the
 namespace `ps-operator`. The managed MySQL databases of the `Database` kind
