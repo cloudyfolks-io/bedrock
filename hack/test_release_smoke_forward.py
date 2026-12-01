@@ -297,29 +297,39 @@ set -eu
 test "$#" -eq 8
 endpoint=unix:///run/k0s/containerd.sock
 test "$1 $2 $3 $4 $5 $6 $7" = "--runtime-endpoint $endpoint --image-endpoint $endpoint inspect --output json"
-cat "$EXACT_WORK/$8"
+cat "$FIXTURE/$8"
 """)
         crictl.chmod(0o700)
         script = r"""
-source "$1"
-export EXACT_WORK=$2 EXACT_FRAME=$2/frame.json PATH="$2:$PATH"
-ctr() {
+export EXACT_WORK=$2 EXACT_FRAME=$2/frame.json PATH="$2:$PATH" FIXTURE=$2
+timeout() {
+    if [[ $3 != /usr/local/bin/k0s ]]; then
+        command timeout "$@"
+        return
+    fi
+    [[ $4 == ctr && $5 == --namespace && $6 == k8s.io ]] || return 99
+    shift 6
     case "$*" in
-        "images ls") cat "$EXACT_WORK/aliases" ;;
-        "content get "*) cat "$EXACT_WORK/$3" ;;
-        "tasks ls") cat "$EXACT_WORK/tasks" ;;
+        "images ls") cat "$FIXTURE/aliases" ;;
+        "content get "*) cat "$FIXTURE/$3" ;;
+        "tasks ls") cat "$FIXTURE/tasks" ;;
         *) return 99 ;;
     esac
 }
 kubectl() {
     case " $* " in
         *" get namespace "*) printf 'same-cluster' ;;
-        *" rollout status "*) return 0 ;;
-        *" -n bedrock-system "*) cat "$EXACT_WORK/bedrock.json" ;;
-        *" -n kube-system "*) cat "$EXACT_WORK/fabric.json" ;;
+        *" rollout status "*) printf 'rollout diagnostic\n' ;;
+        *" -n bedrock-system "*) cat "$FIXTURE/bedrock.json" ;;
+        *" -n kube-system "*) cat "$FIXTURE/fabric.json" ;;
         *) return 99 ;;
     esac
 }
+if [[ $# == 3 ]]; then
+    export -f timeout kubectl
+    exec /bin/bash "$1" --fresh-runtime "$2" "$3"
+fi
+source "$1"
 exact_runtime target
 """
         command = ("bash", "-c", script, "fixture",
@@ -333,6 +343,42 @@ exact_runtime target
         self.assertTrue(all(item["task"]["container_id"] == item["pod"]["container_id"]
                             and item["task"]["pid"] == 1234 and item["task"]["image_config_digest"] == config
                             and item["task"]["cri_digest_field"] == "imageId" for item in observations))
+
+        frame_path = self.root / "core-runtime-inputs.json"
+        identity = {
+            "nonce": "1" * 32, "binding_sha256": "2" * 64, "guest": "br-1234567890abcdef",
+            "lima_home": "/var/tmp/brup.1234567890abcdef",
+        }
+        frame = {"schema": "bedrock-core-release-runtime-inputs/v1", **identity, "target": {
+            role: graph | {"manifest": manifest, "config": config} for role, graph in roles.items()
+        }}
+        for stage, phase in (
+            ("fresh_install_sqlite", "deployed"), ("fresh_install_sqlite", "restored"), ("tenant_workloads", "completed"),
+        ):
+            with self.subTest(stage=stage, phase=phase):
+                frame |= {"stage": stage, "phase": phase}
+                digest = put(frame_path, json.dumps(frame).encode())
+                result = subprocess.run((*command, digest), capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(len(result.stdout.splitlines()), 1)
+                self.assertEqual(json.loads(result.stdout), {
+                    "schema": "bedrock-core-release-runtime/v1", **identity, "stage": stage, "phase": phase,
+                    "observations": [item | {"phase": phase} for item in observations],
+                })
+                self.assertEqual(result.stderr, "rollout diagnostic\n" * 2)
+
+        for name, changes, pin in (
+            ("unapproved bytes", {}, "3" * 64),
+            ("wrong phase", {"phase": "restored"}, None),
+            ("wrong graph", {"target": frame["target"] | {"fabric": frame["target"]["fabric"] | {"config": FABRIC_INDEX}}},
+             None),
+        ):
+            with self.subTest(fresh_failure=name):
+                digest = put(frame_path, json.dumps(frame | changes).encode())
+                result = subprocess.run((*command, pin or digest), capture_output=True, text=True)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(result.stdout, "")
+                self.assertEqual("rollout diagnostic" in result.stderr, name == "wrong graph")
 
         fabric = self.root / "fabric.json"
         original_pod = fabric.read_bytes()

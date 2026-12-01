@@ -97,6 +97,47 @@ read_content() {
   test "sha256:${actual%% *}" = "$digest"
 }
 
+fresh_runtime() {
+  [[ $# == 2 && $1 == /* && $2 =~ ^[0-9a-f]{64}$ ]]
+  local frame=$1/core-runtime-inputs.json EXACT_FRAME
+  [[ -f $frame && ! -L $frame ]]
+  EXACT_WORK=$(mktemp -d)
+  trap 'rm -rf -- "$EXACT_WORK"' EXIT
+  EXACT_FRAME=$EXACT_WORK/core-runtime-inputs.json
+  head -c 4097 -- "$frame" >"$EXACT_FRAME"
+  [[ $(wc -c <"$EXACT_FRAME") -le 4096 ]]
+  printf '%s  %s\n' "$2" "$EXACT_FRAME" | sha256sum --check --status
+  jq -es '
+    def digest: test("^sha256:[0-9a-f]{64}\\z");
+    def image($repository):
+      keys==["config","digest","manifest","ref"]
+      and ([.config,.digest,.manifest] | all(.[]; digest))
+      and ((.ref | split("@")) as [$tag,$index]
+           | ($tag | startswith($repository + ":")) and $index==.digest and .ref==($tag + "@" + $index));
+    length==1 and (.[0] |
+      keys==["binding_sha256","guest","lima_home","nonce","phase","schema","stage","target"]
+      and .schema=="bedrock-core-release-runtime-inputs/v1"
+      and (.nonce | test("^[0-9a-f]{32}\\z"))
+      and (.binding_sha256 | test("^[0-9a-f]{64}\\z"))
+      and (.guest | test("^br-[0-9a-f]{16}\\z"))
+      and .lima_home==("/var/tmp/brup." + .guest[3:])
+      and ((.stage=="fresh_install_sqlite" and (.phase=="deployed" or .phase=="restored"))
+           or (.stage=="tenant_workloads" and .phase=="completed"))
+      and (.target | keys==["bedrock","fabric"]
+           and (.bedrock | image("ghcr.io/cloudyfolks-io/bedrock"))
+           and (.fabric | image("ghcr.io/cloudyfolks-io/fabric"))))' "$EXACT_FRAME" >/dev/null
+
+  local -x KUBECONFIG=/var/lib/k0s/pki/admin.conf
+  exact_runtime target >"$EXACT_WORK/runtime.jsonl"
+  jq -ces --slurpfile input "$EXACT_FRAME" '
+    $input[0] as $frame
+    | select(map(.role)==["bedrock","fabric"] and ([.[].cluster_uid] | unique | length)==1
+      and all(.[]; . as $item | $frame.target[$item.role]=={ref,digest:.index,manifest,config}))
+    | map(.phase=$frame.phase) as $observations
+    | $frame | del(.target) | .schema="bedrock-core-release-runtime/v1" | .observations=$observations
+  ' "$EXACT_WORK/runtime.jsonl"
+}
+
 boot_identity() {
   tr -d '\n-' </proc/sys/kernel/random/boot_id
 }
@@ -185,6 +226,11 @@ journal_receipt() {
 
 if [[ ${BASH_SOURCE[0]} != "$0" ]]; then
   return
+fi
+if [[ ${1-} == --fresh-runtime ]]; then
+  trap 'printf "fresh runtime guest failed at line %s\n" "$LINENO" >&2' ERR
+  fresh_runtime "${@:2}"
+  exit
 fi
 trap 'printf "forward guest failed at line %s\n" "$LINENO" >&2' ERR
 

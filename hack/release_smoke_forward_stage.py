@@ -14,7 +14,7 @@ from release_stage_assets import CHUNK_SIZE, DISK_RESERVE, _file_state, private_
 
 
 GUEST_SCRIPT = "e2e-upgrade-exact-guest.sh"
-GUEST_SCRIPT_SHA256 = "c27b87e3d41271af5f505b9c5ca0640e954b2237f8d134aa4f2bc305a3c2b487"
+GUEST_SCRIPT_SHA256 = "8a31ec74b46f2adbf009ac81abba29ec69d1d9d29fe92a94f03d31cd87b4b4bc"
 # Verify the tag and commit signatures, then rehash the tag, commits, selected
 # trees and blobs before updating these independent Git mode and SHA-256 pins.
 SOURCE_HARNESS = {  # 2a2a3cee0d3b64172c1bfae4905782e3d88c9b1c

@@ -1,19 +1,23 @@
 """Replay fresh-core release identity from native captures made by the protected host.
 
-The missing live adapter must run an approved collector in each admitted
-guest: SQLite after deploy and after restore; tenant workloads after the
-workload checks. Use the forward target's exact_runtime and live_task
-semantics: verify local OCI content, controller ownership and one Ready
-Pod, and match node-local CRI and containerd task identity to that Pod.
-Sample the actual kube-system UID. The host must independently pin that
-UID for the other stage checks and retain hashes of each owned command's
-original log and exit records outside the evidence directory. Never take
-these pins from a stage summary or the collector's JSON.
+The protected adapter must run the approved e2e-upgrade-exact-guest.sh
+with --fresh-runtime <absolute-input-dir> <frame-sha256> through the
+owned shell with label release-identity-<phase>. Run SQLite after deploy
+and after restore; run tenant workloads after the workload checks.
+Provision core-runtime-inputs.json (at most 4096 bytes) in the private
+read-only input mount. The frame uses schema
+bedrock-core-release-runtime-inputs/v1, the nonce, binding_sha256, guest,
+lima_home, stage and phase from the protected attempt, and target set
+to the image graph returned by fresh_bundle_image_graph. Pass the digest
+of those approved bytes independently of the mount.
 
-Run each probe through the owned shell with label release-identity-<phase>.
-The log must contain only one JSON object in the schema below. The runner
-must stop and reap on cancellation or overflow. This verifier has no
-collector, guest access, or authority to qualify the full stage.
+The adapter needs the installed k0s kubectl wrapper and local CRI.
+Retain only stdout in the native log; keep diagnostics on stderr. Pin the
+kube-system UID independently and retain hashes of each owned command's
+original log and exit records outside the evidence directory. Never take
+these pins from a stage summary or the collector's JSON. The runner must
+stop and reap on cancellation or overflow. This verifier has no guest
+access or authority to qualify the full stage.
 """
 
 import hashlib
