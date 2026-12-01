@@ -79,7 +79,7 @@ func (r Resolver) stepPodNetwork(ctx context.Context, cluster v1alpha1.Kubernete
 		Namespace: cluster.Namespace, Subnet: in.Subnet.Name, Address: in.Address,
 		SecurityGroups: cluster.Spec.ControlPlane.SecurityGroups, Class: network.NetworkClassManaged,
 	})
-	if err != nil || !cfg.TenantManagement.Enabled {
+	if err != nil {
 		return in, nil, err
 	}
 	name, err := (container.Resolver{Client: r.Client}).RuntimeClassName(ctx)
@@ -87,7 +87,10 @@ func (r Resolver) stepPodNetwork(ctx context.Context, cluster v1alpha1.Kubernete
 		return in, nil, err
 	}
 	if name == "" {
-		return in, gateOf(ReasonRuntimeUnavailable, "the managed control plane needs a RuntimeClass in the Setting %s", container.RuntimeSetting), nil
+		if cfg.TenantManagement.Enabled {
+			return in, gateOf(ReasonRuntimeUnavailable, "the managed control plane needs a RuntimeClass in the Setting %s", container.RuntimeSetting), nil
+		}
+		return in, nil, nil
 	}
 	err = r.Client.Get(ctx, client.ObjectKey{Name: name}, &nodev1.RuntimeClass{})
 	if apierrors.IsNotFound(err) {
