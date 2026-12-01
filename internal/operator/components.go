@@ -35,6 +35,9 @@ const (
 )
 
 func components(ctx context.Context, env upgradeEnv, cluster v1alpha1.Cluster) (phaseResult, error) {
+	if err := recheckRetiredProducts(ctx, env, cluster); err != nil {
+		return phaseResult{Failure: err.Error()}, nil
+	}
 	vars, err := release.Vars(ctx, env.Client, cluster.Spec.API.VIP)
 	if err != nil {
 		return phaseResult{}, err

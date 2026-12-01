@@ -235,6 +235,28 @@ func TestUpgradeNeedsABundlePerNodeArchitecture(t *testing.T) {
 	}
 }
 
+func TestUpgradeRefusesToRequestRemovalOfAnEnabledAddon(t *testing.T) {
+	withVersion(t, "v0.3.0")
+	ctx := context.Background()
+	c := upgradeClient(t, "v0.2.0", "amd64")
+	addon := &v1alpha1.Addon{ObjectMeta: metav1.ObjectMeta{Name: "registry"}, Spec: v1alpha1.AddonSpec{Enabled: true}}
+	if err := c.Create(ctx, addon); err != nil {
+		t.Fatal(err)
+	}
+	var stdout, stderr bytes.Buffer
+	opts := upgradeOptions{to: "v0.3.0", bundles: []string{writeUpgradeBundle(t, "v0.3.0", "amd64")}, root: t.TempDir(), timeout: time.Second}
+	if code := RunUpgrade(ctx, opts, upgradeDeps(c, ""), &stdout, &stderr); code != 1 || !strings.Contains(stderr.String(), "registry, which is still enabled") {
+		t.Fatalf("exit %d stderr %q stdout %q", code, stderr.String(), stdout.String())
+	}
+	var cluster v1alpha1.Cluster
+	if err := c.Get(ctx, client.ObjectKey{Name: v1alpha1.ClusterName}, &cluster); err != nil {
+		t.Fatal(err)
+	}
+	if cluster.Spec.DesiredVersion != "v0.2.0" {
+		t.Fatalf("desired version changed to %s", cluster.Spec.DesiredVersion)
+	}
+}
+
 func TestUpgradeStagesTheReleaseAndStreams(t *testing.T) {
 	withVersion(t, "v0.3.0")
 	c := upgradeClient(t, "v0.2.0", "amd64")

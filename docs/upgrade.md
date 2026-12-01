@@ -6,6 +6,19 @@ The steps of an upgrade to this release are in the section "Cluster DNS" of `doc
 `bedrock bundle pull` and automatic upgrade downloads require Cosign v3.0.0 or newer to verify the release signature.
 For an offline upgrade, verify the downloaded bundle on a connected host, then pass the verified file with `--bundle`.
 
+## Releases that remove managed databases or Harbor
+
+Before upgrading an existing deployment, migrate these services and verify that
+the replacement can restore their data and serve their clients. Keep the source
+and its backups until the migration is accepted. Do not delete database
+resources, volume claims, or Harbor projects to make the upgrade check pass.
+
+The first release that removes these components must list only source releases
+with the retirement check in `upgradeFrom`. Fence changes to the retired
+products during the final inventory and upgrade. The check stops an upgrade
+when it finds enabled add-ons, an applied inventory, or remaining service
+resources. It does not verify that a migration or restore succeeded.
+
 ## Image archive
 
 A bundle holds one tarball for each image and one tarball of the k0s images (airgap).
