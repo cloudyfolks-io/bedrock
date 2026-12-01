@@ -26,6 +26,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	"github.com/cloudyfolks-io/bedrock/internal/addons"
 	"github.com/cloudyfolks-io/bedrock/internal/depot"
 	"github.com/cloudyfolks-io/bedrock/internal/network"
 	"github.com/cloudyfolks-io/bedrock/internal/release"
@@ -333,6 +334,9 @@ func ensureRelease(ctx context.Context, c client.Client, releaseDir, version str
 	}
 	if bundle.Spec.Version != version {
 		return fmt.Errorf("the bundle release is %s, want %s", bundle.Spec.Version, version)
+	}
+	if err := addons.CheckRetiredProducts(ctx, c, bundle.Spec); err != nil {
+		return err
 	}
 	if err := applyReleaseCRD(ctx, c, bundle, interval); err != nil {
 		return err

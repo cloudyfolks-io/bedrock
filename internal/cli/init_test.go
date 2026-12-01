@@ -406,6 +406,19 @@ func TestRunInitRejectsConfigVersionMismatch(t *testing.T) {
 	}
 }
 
+func TestRunInitRejectsLegacyProductMissingFromRelease(t *testing.T) {
+	configPath := filepath.Join(t.TempDir(), "cluster.yaml")
+	cfg := strings.Replace(initConfig, "spec:\n", "spec:\n  addons:\n    registry: true\n", 1)
+	if err := os.WriteFile(configPath, []byte(cfg), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var out, errOut bytes.Buffer
+	code := RunInit(context.Background(), []string{"-f", configPath, "--release-dir", filepath.Join("..", "release", "testdata", "good")}, InitDeps{}, &out, &errOut)
+	if code != 1 || !strings.Contains(errOut.String(), "config enables add-on registry, which is not included") {
+		t.Fatalf("exit %d\nstdout %s\nstderr %s", code, out.String(), errOut.String())
+	}
+}
+
 func TestRunInitBlockedByPreflight(t *testing.T) {
 	_, newClient := startEnv(t)
 	root, e := fakeHost(t)

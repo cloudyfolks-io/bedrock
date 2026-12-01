@@ -179,6 +179,11 @@ func RunInit(ctx context.Context, args []string, deps InitDeps, stdout, stderr i
 	if cfg.Spec.Version != bundle.Spec.Version {
 		return fail(stderr, fmt.Errorf("config version %s does not match release %s", cfg.Spec.Version, bundle.Spec.Version))
 	}
+	for _, name := range []string{addons.CNPG, addons.PerconaPS, addons.Registry} {
+		if _, included := bundle.Addons[name]; cfg.Spec.Addons[name] && !included {
+			return fail(stderr, fmt.Errorf("config enables add-on %s, which is not included in release %s", name, bundle.Spec.Version))
+		}
+	}
 	usesOVNTLS := release.Uses(bundle, release.VarFabricEnableSSL)
 	if cfg.Spec.Network.Fabric.OVNTLS != nil && !usesOVNTLS {
 		return fail(stderr, fmt.Errorf("this release does not support configuring OVN TLS during init"))
