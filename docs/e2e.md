@@ -13,9 +13,9 @@ Each job starts a real single-node cluster and checks the product from the outsi
 | `e2e-upgrade`, `e2e-upgrade-abort`, `e2e-upgrade-from-release` | The cluster upgrade and its rollback. The backup archives stay sealed. |
 
 The job `e2e-upgrade-from-release` starts from a build of a released Git tag.
-`CI_RELEASE_REF` sets the tag. The default is `v0.5.0`.
-This release writes its upgrade backup as a plain archive.
-The new agent seals this archive after the upgrade, and the job checks it.
+Run it explicitly with `CI_RELEASE_REF` for a developer comparison.
+The job overrides the target's upgrade list for that test.
+It does not qualify an in-place upgrade to the first lean release.
 
 ## Run a job
 
@@ -28,7 +28,7 @@ hack/local-ci.sh e2e-tenant
 The runner builds the release and the bundle, starts a Lima VM, runs `hack/e2e-init.sh` and then the job script.
 The runner deletes the VM at the end.
 
-Without an argument, the runner runs eight jobs in this order.
+Without an argument, the runner runs seven jobs in this order.
 The full run takes about 6 hours.
 
 1. `test`
@@ -38,7 +38,6 @@ The full run takes about 6 hours.
 5. `e2e-upgrade-abort`
 6. `e2e-authn`
 7. `e2e-tenant`
-8. `e2e-upgrade-from-release`
 
 GitHub runs the kind smoke test for code pull requests. Scheduled, manual and
 tagged release runs add sign-in, tenant workloads, upgrade and rollback.

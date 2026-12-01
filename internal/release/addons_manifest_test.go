@@ -248,6 +248,9 @@ func TestCoreReleaseExcludesLegacyDatabaseAndHarbor(t *testing.T) {
 		t.Fatal(err)
 	}
 	bundle, _ := buildRealConfig(t, cfg)
+	if len(bundle.Spec.UpgradeFrom) != 0 {
+		t.Fatalf("first lean release advertises in-place upgrades from %v", bundle.Spec.UpgradeFrom)
+	}
 	for _, name := range []string{"cnpg", "percona-ps", "registry"} {
 		if _, ok := bundle.Addons[name]; ok {
 			t.Errorf("legacy addon %s is in the core release", name)
