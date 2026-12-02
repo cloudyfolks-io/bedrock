@@ -273,6 +273,9 @@ The guest-root broker needs `CAP_SYS_ADMIN` and `CAP_LINUX_IMMUTABLE`
 inside the guest. It must retain the block and mount descriptors, run
 `validate_fresh_log_mount` against `/var/log/pods`, and arm
 `FAN_MARK_FILESYSTEM` for `FAN_OPEN_PERM` on that mount descriptor.
+Initialize the group with `FAN_REPORT_PIDFD` and require exactly one valid
+`FAN_EVENT_INFO_TYPE_PIDFD` record for the held event. Retain the event's
+pidfd through the permission decision and recheck liveness before allowing.
 Pass the returned mount binding to `pin_first_log` and
 `read_original_log`; keep its canonical root descriptor open through
 the closing read. Both reject a log directory outside that mount,
@@ -287,10 +290,35 @@ gets permission events, but cannot supply the canonical event
 descriptor accepted by `pin_first_log`.
 
 The mount check does not prove first-writer history or permission queue
-continuity. The broker still needs independent pre-release CRI, writer
-and open-mode checks; the permission event does not carry the writer's
-open flags. Deny competing pending opens before allowing the pinned
-first writer. Any overflow, event gap, or broker loss invalidates the
+continuity. Before arming, prepare `pinned_crictl` from the approved read-only
+input mount. While holding `FAN_OPEN_PERM`, call `verify_first_log_identity`
+with the event pidfd and independent launcher Pod metadata. It checks root
+`SO_PEERCRED` and matches `SO_PEERPIDFD` to the live event pidfd by pidfs
+device and inode. It requires `PIDFD_GET_INFO` support and uses the same
+pinned socket inode for CRI requests.
+It requires the unique attempt-zero sandbox and `CREATED` sidecar, and
+binds `ContainerStatus.log_path` to the canonical `0.log` and the event
+inode. It does not use the numeric event PID or Kubernetes Pod status.
+
+The helper's two-second budget limits acceptance; it cannot guarantee a
+return within two seconds. The broker must retain exclusive permission
+response custody and enforce its own deadline independently of the helper.
+On expiry, discard late results and deny the event, or fence the owned guest
+if denial cannot be confirmed. This must work even when helper subprocess
+startup, cleanup, or kernel I/O stalls. There is no broker enforcing this
+deadline in the current fixture.
+
+In containerd v2.3.3, `container_create.go` stores `LogPath` before start.
+Non-verbose `ContainerStatus` reads the store and OCI metadata, without
+opening the serial log or waiting for the task. `container_start.go` sets the
+internal starting flag without changing the CRI state, then calls
+`createContainerLoggers`. On Linux, `helpers_linux.go` opens the path with
+`O_CREATE|O_APPEND|O_WRONLY`. `ReopenContainerLog` requires `RUNNING`.
+This relies on the owned guest using the approved k0s build and kubelet
+assigning the serial log path to only this sidecar. The permission event
+does not carry the writer's open flags; the broker still owns that check
+and must deny competing pending opens before allowing the pinned first
+writer. Any overflow, event gap, or broker loss invalidates the
 attempt and requires owned guest teardown. For controlled teardown,
 stop and reap blocked writers before closing the group; close permits
 pending opens. The current QEMU fixture does not provision this disk
