@@ -40,19 +40,21 @@ class MountObserverTest(unittest.TestCase):
     def validate(self):
         return serial.validate_fresh_log_mount(self.root, self.device, str(self.target))
 
-    def watch(self, validate=None, after_armed=None):
+    def watch(self, validate=None, during_notification=None, prepare=None):
         context = multiprocessing.get_context("fork")
         reader, writer = context.Pipe(duplex=False)
         self.addCleanup(reader.close)
 
-        def armed():
-            writer.send("armed")
-            if after_armed is not None:
-                after_armed()
+        def observed():
+            writer.send("observed")
+            if during_notification is not None:
+                during_notification()
 
         def run():
             try:
-                observer.monitor_log_mount(validate or self.validate, armed)
+                if prepare is not None:
+                    prepare()
+                observer.monitor_log_mount(validate or self.validate, observed)
             except Exception as error:
                 writer.send(str(error))
             finally:
@@ -78,7 +80,7 @@ class MountObserverTest(unittest.TestCase):
 
     def test_loss_exposing_tmpfs_ends_observation(self):
         reader = self.watch()
-        self.assertEqual(self.message(reader), "armed")
+        self.assertEqual(self.message(reader), "observed")
         self.assertFalse(reader.poll(0))
         subprocess.run(("umount", "-l", self.target), check=True)
         self.assertTrue(os.path.samestat(self.target.stat(), self.underlying))
@@ -91,22 +93,22 @@ class MountObserverTest(unittest.TestCase):
         self.assertTrue(os.path.samestat(self.target.stat(), os.fstat(self.root)))
         self.assertIn("differs from the retained validated root", self.message(self.watch(lambda: binding)))
 
-    def test_transient_replacement_during_validation_prevents_arming(self):
+    def test_transient_replacement_during_validation_prevents_notification(self):
         def replaced_and_restored():
             binding = self.validate()
             subprocess.run(("mount", "--bind", self.target, self.target), check=True)
             subprocess.run(("umount", self.target), check=True)
             return binding
 
-        self.assertIn("changed during validation", self.message(self.watch(replaced_and_restored)))
+        self.assertIn("namespace changed; confirmed fencing required", self.message(self.watch(replaced_and_restored)))
 
-    def test_transient_replacement_after_arming_before_wait_is_latched(self):
+    def test_transient_replacement_racing_notification_is_latched(self):
         def replaced_and_restored():
             subprocess.run(("mount", "--bind", self.target, self.target), check=True)
             subprocess.run(("umount", self.target), check=True)
 
-        reader = self.watch(after_armed=replaced_and_restored)
-        self.assertEqual(self.message(reader), "armed")
+        reader = self.watch(during_notification=replaced_and_restored)
+        self.assertEqual(self.message(reader), "observed")
         self.assertIn("confirmed fencing required", self.message(reader))
 
     def test_namespace_mismatch_prevents_validation(self):
@@ -115,9 +117,56 @@ class MountObserverTest(unittest.TestCase):
         result = subprocess.run(("unshare", "--mount", "python3", "-c", script),
                                 capture_output=True, text=True, cwd=Path(__file__).parent)
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("requires PID 1's mount namespace", result.stderr)
+        self.assertIn("requires PID 1's pinned mount namespace", result.stderr)
 
-    def test_validator_failure_never_arms(self):
+    def root_alias(self):
+        # Same inode as PID 1's process root, but on a different mount.
+        alias = self.target.parent / "root-alias"
+        alias.mkdir()
+        subprocess.run(("mount", "--bind", "/", alias), check=True)
+        subprocess.run(("mount", "--bind", "/proc", alias / "proc"), check=True)
+        self.assertTrue(os.path.samestat(alias.stat(), os.stat("/")))
+
+        def change_root():
+            os.chroot(alias)
+            os.chdir("/")
+
+        return change_root
+
+    def test_same_inode_wrong_process_root_prevents_validation(self):
+        reader = self.watch(validate=lambda: self.fail("validated with wrong root"), prepare=self.root_alias())
+        self.assertIn("requires PID 1's pinned process root; confirmed fencing required", self.message(reader))
+
+    def test_process_root_changed_at_notification_requires_fencing(self):
+        reader = self.watch(during_notification=self.root_alias())
+        self.assertEqual(self.message(reader), "observed")
+        self.assertIn("requires PID 1's pinned process root; confirmed fencing required", self.message(reader))
+
+    def test_observer_namespace_changed_during_validation(self):
+        def change_namespace():
+            binding = self.validate()
+            os.unshare(os.CLONE_NEWNS)
+            return binding
+
+        self.assertIn("requires PID 1's pinned mount namespace", self.message(self.watch(change_namespace)))
+
+    def test_unavailable_thread_mountinfo_fails_before_validation(self):
+        with patch.object(observer, "open", create=True, side_effect=OSError("thread mountinfo unavailable")) as opened:
+            with self.assertRaisesRegex(OSError, "thread mountinfo unavailable"):
+                observer.monitor_log_mount(lambda: self.fail("validated without subscription"),
+                                           lambda: self.fail("reported without subscription"))
+            opened.assert_called_once_with("/proc/thread-self/mountinfo", "rb", buffering=0)
+
+    def test_unrelated_mount_invalidates_quiet_interval(self):
+        reader = self.watch()
+        self.assertEqual(self.message(reader), "observed")
+        unrelated = self.target.parent / "unrelated"
+        unrelated.mkdir()
+        subprocess.run(("mount", "-t", "tmpfs", "tmpfs", unrelated), check=True)
+        self.assertTrue(os.path.samestat(self.target.stat(), os.fstat(self.root)))
+        self.assertIn("confirmed fencing required", self.message(reader))
+
+    def test_validator_failure_never_reports_observation(self):
         def invalid():
             raise OSError("validation unavailable")
 
