@@ -1,10 +1,13 @@
 """Kernel tests. Set SQLITE_SERIAL_EXT4 to a new private loop-mounted ext4 root."""
 
+from contextlib import ExitStack
 import ctypes
 import fcntl
 import os
 from pathlib import Path
 import select
+import shutil
+import signal
 import stat
 import struct
 import subprocess
@@ -23,8 +26,17 @@ EVENT = struct.Struct("=IBBHQii")
 WRITER = """
 import os, sys
 os.makedirs(os.path.dirname(sys.argv[1]), exist_ok=True)
-fd = os.open(sys.argv[1], os.O_WRONLY | os.O_CREAT | int(sys.argv[2]), 0o640)
-os.write(fd, b'first\\n')
+try:
+    fd = os.open(sys.argv[1], os.O_WRONLY | os.O_CREAT | int(sys.argv[2]), 0o640)
+except PermissionError:
+    sys.exit(13)
+if sys.argv[3] == "held":
+    print("opened", flush=True)
+    data = sys.stdin.buffer.read(6)
+    assert len(data) == 6
+else:
+    data = b'first\\n'
+os.write(fd, data)
 os.close(fd)
 """
 
@@ -44,52 +56,67 @@ class SerialGuestTest(unittest.TestCase):
             raise ValueError("refusing to mark anything except a fresh private ext4 test mount")
 
     def setUp(self):
-        scratch = tempfile.TemporaryDirectory(dir=ROOT)
-        self.addCleanup(scratch.cleanup)
-        self.work = Path(scratch.name)
-        self.path = self.work / "bedrock-e2e-sqlite-source_virt-launcher-sqlite-worker-test_uuid/guest-console-log/0.log"
+        self.resources = ExitStack()
         self.processes = []
-        self.addCleanup(self.stop_writers)
+        self.addCleanup(self.cleanup_fixture)
+        self.work = Path(tempfile.mkdtemp(dir=ROOT))
+        self.resources.callback(shutil.rmtree, self.work)
+        self.path = self.work / "bedrock-e2e-sqlite-source_virt-launcher-sqlite-worker-test_uuid/guest-console-log/0.log"
         libc = ctypes.CDLL(None, use_errno=True)
         self.gate = libc.fanotify_init(0x7, os.O_RDONLY | os.O_CLOEXEC)
         self.assertGreaterEqual(self.gate, 0, ctypes.get_errno())
-        self.addCleanup(os.close, self.gate)
+        self.resources.callback(os.close, self.gate)
         self.assertEqual(libc.fanotify_mark(self.gate, 0x11, ctypes.c_uint64(OPEN_PERMISSION),
                                             -100, os.fsencode(ROOT)), 0, ctypes.get_errno())
 
-    def stop_writers(self):
+    def cleanup_fixture(self):
+        # Closing the mark allows pending opens. Reap all writers before any teardown.
         for writer in self.processes:
             if writer.poll() is None:
                 writer.kill()
-                writer.wait(timeout=5)
+        for writer in self.processes:
+            writer.wait(timeout=5)
+        self.resources.close()
 
-    def pending(self, flags):
-        writer = subprocess.Popen((sys.executable, "-c", WRITER, self.path, str(flags)),
-                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    def start_writer(self, flags, *, held=False):
+        writer = subprocess.Popen(
+            (sys.executable, "-c", WRITER, self.path, str(flags), "held" if held else "write"),
+            stdin=subprocess.PIPE if held else subprocess.DEVNULL,
+            stdout=subprocess.PIPE if held else subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
         self.processes.append(writer)
+        if held:
+            self.resources.enter_context(writer.stdin)
+            self.resources.enter_context(writer.stdout)
+        return writer
+
+    def pending(self, flags, *, held=False):
+        writer = self.start_writer(flags, held=held)
         self.assertTrue(select.select([self.gate], [], [], 5)[0], "no open permission event")
         length, version, reserved, metadata, mask, fd, pid = EVENT.unpack(os.read(self.gate, EVENT.size))
         if fd >= 0:
-            self.addCleanup(os.close, fd)
+            event = self.resources.enter_context(os.fdopen(fd, "rb", buffering=0))
         self.assertEqual((length, version, reserved, metadata, mask, pid),
                          (EVENT.size, 3, 0, EVENT.size, OPEN_PERMISSION, writer.pid))
         self.assertGreaterEqual(fd, 0)
         self.assertIsNone(writer.poll())
-        return fd, writer
+        return event, writer
 
     def directory(self):
         fd = os.open(self.path.parent, os.O_PATH | os.O_DIRECTORY)
-        self.addCleanup(os.close, fd)
+        self.resources.callback(os.close, fd)
         return fd
 
     def respond(self, event, allow):
-        self.assertEqual(os.write(self.gate, RESPONSE.pack(event, 1 if allow else 2)), RESPONSE.size)
+        self.assertEqual(os.write(self.gate, RESPONSE.pack(event.fileno(), 1 if allow else 2)), RESPONSE.size)
 
     def pin(self, directory, event):
         # Restore the scratch inode by descriptor; opening its path would block on the mark.
-        self.addCleanup(fcntl.ioctl, event, serial.SET_FLAGS, serial._flags(event), True)
-        pinned = serial.pin_first_log(directory, event)
-        self.addCleanup(os.close, pinned)
+        restore_fd = os.dup(event.fileno())
+        self.resources.callback(os.close, restore_fd)
+        self.resources.callback(fcntl.ioctl, restore_fd, serial.SET_FLAGS, serial._flags(restore_fd), True)
+        pinned = serial.pin_first_log(directory, event.fileno())
+        self.resources.callback(os.close, pinned)
         return pinned
 
     def test_blocks_first_open_and_denies_an_already_pending_truncating_open(self):
@@ -110,19 +137,62 @@ class SerialGuestTest(unittest.TestCase):
                 change()
         self.assertEqual(serial.read_original_log(directory, pinned), b"first\n")
 
+    def test_cleanup_reaps_blocked_writers_before_restoring_flags_or_closing_gate(self):
+        first, writer = self.pending(os.O_APPEND)
+        pinned = self.pin(self.directory(), first)
+        _, competing = self.pending(os.O_APPEND)
+
+        def verify_teardown_order():
+            self.assertEqual(writer.returncode, -signal.SIGKILL)
+            self.assertEqual(competing.returncode, -signal.SIGKILL)
+            self.assertTrue(serial._flags(pinned)[0] & serial.APPEND_ONLY)
+            fcntl.fcntl(self.gate, fcntl.F_GETFD)
+
+        self.resources.callback(verify_teardown_order)
+        self.cleanup_fixture()
+
+    def test_existing_nonappend_writer_can_overwrite_but_reopen_is_denied(self):
+        earlier, existing = self.pending(0, held=True)
+        self.respond(earlier, True)
+        self.assertTrue(select.select([existing.stdout], [], [], 5)[0], "existing writer did not open")
+        self.assertEqual(existing.stdout.readline(), b"opened\n")
+
+        first, writer = self.pending(os.O_APPEND)
+        directory = self.directory()
+        pinned = self.pin(directory, first)
+        self.respond(first, True)
+        self.assertEqual(writer.wait(timeout=5), 0)
+        self.assertEqual(serial.read_original_log(directory, pinned), b"first\n")
+        self.assertEqual(self.start_writer(0).wait(timeout=5), 13)
+
+        existing.communicate(b"prior\n", timeout=5)
+        self.assertEqual(existing.returncode, 0)
+        self.assertEqual(serial.read_original_log(directory, pinned), b"prior\n")
+
+    def test_reads_from_zero_without_moving_offset_after_event_close(self):
+        first, writer = self.pending(os.O_APPEND)
+        directory = self.directory()
+        pinned = self.pin(directory, first)
+        self.respond(first, True)
+        self.assertEqual(writer.wait(timeout=5), 0)
+        os.lseek(first.fileno(), 3, os.SEEK_SET)
+        first.close()
+        self.assertEqual(serial.read_original_log(directory, pinned), b"first\n")
+        self.assertEqual(os.lseek(pinned, 0, os.SEEK_CUR), 3)
+
     def test_rejects_replaced_name_and_aliases_before_mutation(self):
         first, writer = self.pending(os.O_APPEND)
         directory = self.directory()
         alias = self.path.with_suffix(".alias")
         os.link(self.path, alias)
         with self.assertRaisesRegex(ValueError, "original named inode"):
-            serial.pin_first_log(directory, first)
+            serial.pin_first_log(directory, first.fileno())
         alias.unlink()
         self.path.rename(alias)
         self.path.symlink_to(alias.name)
         with self.assertRaisesRegex(ValueError, "original named inode"):
-            serial.pin_first_log(directory, first)
-        self.assertFalse(serial._flags(first)[0] & serial.APPEND_ONLY)
+            serial.pin_first_log(directory, first.fileno())
+        self.assertFalse(serial._flags(first.fileno())[0] & serial.APPEND_ONLY)
         self.respond(first, False)
         self.assertNotEqual(writer.wait(timeout=5), 0)
 
@@ -132,10 +202,10 @@ class SerialGuestTest(unittest.TestCase):
         alias = self.work / "alias"
         alias.mkdir()
         subprocess.run(("mount", "--bind", self.path.parent, alias), check=True, timeout=5)
-        self.addCleanup(subprocess.run, ("umount", alias), check=True, timeout=5)
+        self.resources.callback(subprocess.run, ("umount", alias), check=True, timeout=5)
         aliased = os.open(alias / "0.log", os.O_RDONLY)
-        self.addCleanup(os.close, aliased)
-        self.assertTrue(os.path.samestat(os.fstat(first), os.fstat(aliased)))
+        self.resources.callback(os.close, aliased)
+        self.assertTrue(os.path.samestat(os.fstat(first.fileno()), os.fstat(aliased)))
         with self.assertRaisesRegex(ValueError, "original named inode"):
             serial.pin_first_log(directory, aliased)
         self.respond(first, False)
@@ -158,6 +228,7 @@ class SerialGuestTest(unittest.TestCase):
         with patch.object(serial.os, "pread", side_effect=append_then_read):
             with self.assertRaisesRegex(ValueError, "changed during the read"):
                 serial.read_original_log(directory, pinned)
+        self.assertEqual(serial.read_original_log(directory, pinned), b"first\nfirst\n")
 
 
 if __name__ == "__main__":

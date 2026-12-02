@@ -1,16 +1,20 @@
 """Pin and read the original SQLite serial inode on Linux amd64.
 
-The owned fixture must arm a loss-checked permission gate before VMI creation,
-then verify the Pod, attempt-zero CRI sidecar and pinned containerd writer while
-its first O_CREAT|O_APPEND|O_WRONLY open is held. Pass that event's read-only
-descriptor and the independently resolved, retained log-directory descriptor.
-Deny every competing open already in flight; closing a fanotify group allows
-pending opens. On failure discard the proof and tear down the owned guest.
+The caller's permission barrier must be armed before VMI creation. It must
+guarantee coverage of the first writer, no alias or mount route around the
+barrier, and no lost permission events. Before releasing the first
+O_CREAT|O_APPEND|O_WRONLY open, verify the Pod, attempt-zero CRI sidecar, and
+pinned containerd writer. Pass the event's read-only descriptor and the
+independently resolved, retained log-directory descriptor. Deny every competing
+open already in flight; closing a fanotify group allows pending opens.
 
-The fixture must reserve the ext4 log mount, exclude mount/ancestor changes
-and other flag setters, and bracket the read with live CRI and domain checks
-and continuous restart/rotation coverage. This module does not arm a gate,
-authorize a writer, clear append-only, or produce an enrollment receipt.
+The inode checks cannot prove those barrier guarantees. An empty inode does
+not rule out a writable descriptor acquired earlier, and a later append
+reopen can use the same inode. The caller must reserve the ext4 log mount,
+exclude mount and ancestor changes and other flag setters, and bracket the
+read with live CRI and domain checks and continuous restart/rotation coverage.
+On failure discard the proof and tear down the owned guest. This module does
+not arm a gate, authorize a writer, clear append-only, or prove enrollment.
 """
 
 import array
