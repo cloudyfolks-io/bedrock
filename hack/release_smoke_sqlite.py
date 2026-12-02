@@ -7,6 +7,7 @@ contract. This module has no cluster, Lima, or credential access of its own.
 
 from calendar import timegm
 from datetime import datetime, timezone
+from functools import partial
 import hashlib
 from ipaddress import IPv4Address
 import json
@@ -17,10 +18,13 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 from time import time_ns
+from types import MappingProxyType
 
+from release_core_runtime import PHASES
 from release_grouped_smoke import write_record_at
-from release_smoke_forward import TARGET_K0S, private_bytes
-from release_smoke_receipt import INDEX, REPOSITORY, SHA256, _check_binding, _matches, _require_fields, _unique
+from release_smoke_forward import TARGET_K0S, checked_file, private_bytes
+from release_smoke_guest import GuestRunner
+from release_smoke_receipt import INDEX, MAX_JSON_BYTES, REPOSITORY, SHA256, _check_binding, _matches, _require_fields, _unique
 
 
 STAGE = "fresh_install_sqlite"
@@ -47,6 +51,8 @@ SOURCE_HANDLES = ("source", "worker")
 RETAINED_HANDLES = (*SOURCE_HANDLES, "reference", "target")
 SERIAL_FIELDS = ("source", "offset", "size_at_open", "watch_before_vmi", "before", "after")
 SQLITE_NATIVE_RECORDS = tuple(f"sqlite-{phase}.json" for phase in ("deployed", "enrolled", "frozen", "copied", "restored"))
+RUNTIME_SCRIPT = "e2e-upgrade-exact-guest.sh"
+RUNTIME_CAPTURE_SECONDS = 600
 
 
 def require(passed, message):
@@ -488,8 +494,8 @@ def validate_phases(request, observer, not_after, load, save):
     }
 
 
-def run_sqlite(run, inputs, *, guest, lima_home, guest_uid, images, assets, observer_dir, collect):
-    """Run each guest phase after validating its predecessor."""
+def run_sqlite(run, inputs, *, guest, lima_home, guest_uid, images, assets, observer_dir, collect, capture_runtime=None):
+    """Run each phase after validation, including optional live captures after deployed and restored saves."""
     request = sqlite_request(run, inputs, guest, lima_home, guest_uid, images, assets)
     observer = read_observer(observer_dir)
 
@@ -508,13 +514,60 @@ def run_sqlite(run, inputs, *, guest, lima_home, guest_uid, images, assets, obse
 
         def save(name, native):
             require(len(json_bytes(native)) + 1 <= LIMIT, "SQLite retained record exceeds its byte cap")
-            return write_record_at(fd, name, native)
+            retained_sha = write_record_at(fd, name, native)
+            if capture_runtime is not None and native["phase"] in PHASES[STAGE]:
+                capture_runtime(native["phase"])
+            return retained_sha
 
         observations = validate_phases(request, observer, run.not_after, load, save)
         require(os.path.samestat(info, run.directory.lstat()), "SQLite evidence directory changed")
         return observations
     finally:
         os.close(fd)
+
+
+def run_fresh_sqlite(run, inputs, *, runner, prepare_frames, guest_uid, assets, observer_dir, collect):
+    """Run live SQLite on the admitted runner and return observations and immutable capture pins.
+
+    Use the frame preparer from prepare_core_release_identity before launch to
+    stage both frames and here to recover their pins independently of the mount.
+    The trusted collector takes the same runner before the usual collect arguments.
+    Keep the returned pins outside the evidence directory. Pass a dict copy
+    of the pins to the separate runtime replay.
+    """
+    require(run.stage == STAGE and isinstance(runner, GuestRunner) and runner.identity == run.guest
+            and runner.evidence == run.directory and runner.not_after == run.not_after
+            and runner.ready and not runner.cleanup_attempted and not runner.reap_unconfirmed
+            and (runner.evidence_info.st_dev, runner.evidence_info.st_ino) == run.directory_identity,
+            "fresh SQLite requires the exact ready, owned stage guest")
+    frame_names = {phase: f"core-runtime-inputs-{phase}.json" for phase in PHASES[STAGE]}
+    frames = prepare_frames(run)
+    require(frames.keys() == set(frame_names.values()), "fresh SQLite requires both prepared runtime frames")
+    require({Path(RUNTIME_SCRIPT), *(Path(name) for name in frame_names.values())} <= runner.input_files,
+            "fresh SQLite requires the runtime script and both prepared frames on the guest mount")
+    runner.check_evidence()
+    runner.check_inputs()
+    for name in frame_names.values():
+        raw, pin = frames[name]
+        checked_file(runner.inputs / name, pin, MAX_JSON_BYTES, size=len(raw))
+
+    target = json.loads(frames[frame_names["deployed"]][0])["target"]
+    images = {role: {key: image[key] for key in ("ref", "manifest", "config")} for role, image in target.items()}
+    capture_pins = {}
+
+    def capture_runtime(phase):
+        _, pin = frames[frame_names[phase]]
+        capture_pins.update(runner.capture_release_identity(
+            RUNTIME_SCRIPT, ("--fresh-runtime", str(runner.inputs), phase, pin),
+            seconds=RUNTIME_CAPTURE_SECONDS, phase=phase,
+        ))
+
+    observations = run_sqlite(
+        run, inputs, guest=run.guest.name, lima_home=str(run.guest.lima_home), guest_uid=guest_uid,
+        images=images, assets=assets, observer_dir=observer_dir, collect=partial(collect, runner),
+        capture_runtime=capture_runtime,
+    )
+    return observations, MappingProxyType(capture_pins)
 
 
 def validate_sqlite_evidence(run, inputs, *, guest, lima_home, guest_uid, images, assets, observer_dir, records, enrollment_bounds):
