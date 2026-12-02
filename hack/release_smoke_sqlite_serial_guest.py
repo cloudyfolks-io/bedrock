@@ -27,6 +27,7 @@ GET_FLAGS = 0x80086601  # FS_IOC_GETFLAGS on Linux amd64
 SET_FLAGS = 0x40086602  # FS_IOC_SETFLAGS on Linux amd64
 APPEND_ONLY = 0x20
 MAX_SERIAL = 2 * 1024 * 1024
+LOG_ANCHOR_SOURCE = b"bedrock-sqlite-cri-anchor"
 
 
 def _flags(fd):
@@ -43,13 +44,14 @@ def _mount(fd):
     raise ValueError("SQLite serial descriptor has no mount identity")
 
 
-def validate_fresh_log_mount(directory, device, mountpoint, *, read_only=False):
+def validate_fresh_log_mount(directory, device, mountpoint, *, read_only=False, anchor_id=None):
     """Check retained mount and block-device descriptors at the expected path.
 
     Pass a readable directory descriptor. The fixture owner must create the
     filesystem, hold it unexposed until the mark is armed, and exclude topology
     changes throughout use. Local mountinfo cannot attest prior opens or
-    mounts in other namespaces.
+    mounts in other namespaces. Pass the pinned anchor ID for the canonical
+    log mount; standalone scratch mounts have no same-target anchor.
     """
     root = os.fstat(directory)
     block = os.fstat(device)
@@ -69,6 +71,16 @@ def validate_fresh_log_mount(directory, device, mountpoint, *, read_only=False):
     row = device_mounts[0]
     separator = row.index(b"-", 6)
     target = row[4]
+    anchor = None
+    if anchor_id is not None:
+        anchors = [other for other in mounts if other[0] == anchor_id.encode("ascii")]
+        if len(anchors) != 1:
+            raise ValueError("SQLite serial mount differs from its owned anchor")
+        anchor = anchors[0]
+        if (row[1] != anchor[0] or anchor[3] != b"/" or anchor[4] != target
+                or anchor[6:9] != [b"-", b"tmpfs", LOG_ANCHOR_SOURCE]
+                or sum(other[2] == anchor[2] for other in mounts) != 1):
+            raise ValueError("SQLite serial mount differs from its private owned anchor")
     access = b"ro" if read_only else b"rw"
     super_options = set(row[9].split(b","))
     if (row[3] != b"/" or target == b"/" or separator != 6 or row[7] != b"ext4"
@@ -76,7 +88,7 @@ def validate_fresh_log_mount(directory, device, mountpoint, *, read_only=False):
             or access not in super_options
             or (read_only and not {b"noload", b"norecovery"} & super_options)
             or any(other[4] == target or other[4].startswith(target + b"/")
-                   for other in mounts if other is not row)):
+                   for other in mounts if other is not row and other is not anchor)):
         raise ValueError("SQLite serial mount must be a private unshadowed ext4 root")
 
     name = os.fspath(mountpoint)
