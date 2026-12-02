@@ -257,6 +257,45 @@ watch event, or unproven origin fails the sample. `kubectl logs`, even with
 `--tail=-1`, can return just the latest file and cannot prove this
 coverage. Do not substitute it.
 
+The dedicated CRI log filesystem is a fixture prerequisite. The launcher
+must own a fresh ext4 disk per outer QEMU smoke guest, separate from the
+boot and Ceph disks. Attach it with virtio serial `bedrock-sqlite-cri`.
+Inside that guest, use `var-log-pods.mount` with
+`What=/dev/disk/by-id/virtio-bedrock-sqlite-cri`, `Where=/var/log/pods`,
+`Type=ext4`, and `Options=rw,nosuid,nodev,noexec`. Set the filesystem root
+to `root:root` mode `0755`, make the mount private, and keep kubelet's
+effective `podLogsDir` at `/var/log/pods`. This is the node that runs
+`virt-launcher`, not the nested SQLite worker. The fixture owner must
+reserve the block device and mount topology and keep them unexposed to
+other writers before arming.
+
+The guest-root broker needs `CAP_SYS_ADMIN` and `CAP_LINUX_IMMUTABLE`
+inside the guest. It must retain the block and mount descriptors, run
+`validate_fresh_log_mount` against `/var/log/pods`, and arm
+`FAN_MARK_FILESYSTEM` for `FAN_OPEN_PERM` on that mount descriptor.
+Pass the returned mount binding to `pin_first_log` and
+`read_original_log`; keep its canonical root descriptor open through
+the closing read. Both reject a log directory outside that mount,
+even when the event descriptor matches the alias directory.
+Use a `Type=notify` service with `RequiresMountsFor=/var/log/pods`
+and signal `READY=1` after arming. Give the fixture's
+`k0scontroller.service` (and `k0sworker.service` if it can host the
+launcher) `BindsTo=`/`After=` the broker service. Install these dependencies
+before k0s starts. Verify containerd uses the same canonical mount
+before creating the worker VM. A bind alias or namespace clone still
+gets permission events, but cannot supply the canonical event
+descriptor accepted by `pin_first_log`.
+
+The mount check does not prove first-writer history or permission queue
+continuity. The broker still needs independent pre-release CRI, writer
+and open-mode checks; the permission event does not carry the writer's
+open flags. Deny competing pending opens before allowing the pinned
+first writer. Any overflow, event gap, or broker loss invalidates the
+attempt and requires owned guest teardown. For controlled teardown,
+stop and reap blocked writers before closing the group; close permits
+pending opens. The current QEMU fixture does not provision this disk
+or run this broker.
+
 Call `release_smoke_sqlite.capture_boot(observer_dir, console, runtime,
 nonce=..., binding_sha256=..., serial=...)` in the trusted collector.
 Pass the bounded original CRI bytes, including timestamps, stream and
