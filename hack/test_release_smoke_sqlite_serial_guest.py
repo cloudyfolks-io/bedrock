@@ -17,15 +17,24 @@ import unittest
 from unittest.mock import patch
 
 import release_smoke_sqlite_serial_guest as serial
+import release_smoke_sqlite_serial_identity as identity
 
 
 ROOT = os.environ.get("SQLITE_SERIAL_EXT4")
 OPEN_PERMISSION = 0x10000
 MARK_FILESYSTEM = 0x101  # FAN_MARK_ADD | FAN_MARK_FILESYSTEM
+REPORT_PIDFD = 0x80  # FAN_REPORT_PIDFD
+INFO_PIDFD = 4  # FAN_EVENT_INFO_TYPE_PIDFD
 RESPONSE = struct.Struct("=iI")
 EVENT = struct.Struct("=IBBHQii")
+PIDFD_INFO = struct.Struct("=BBHi")
 WRITER = """
 import os, sys
+if len(sys.argv) > 4:
+    import socket
+    listener = socket.socket(socket.AF_UNIX)
+    listener.bind(sys.argv[4])
+    listener.listen()
 os.makedirs(os.path.dirname(sys.argv[1]), exist_ok=True)
 try:
     fd = os.open(sys.argv[1], os.O_WRONLY | os.O_CREAT | int(sys.argv[2]), 0o640)
@@ -68,7 +77,7 @@ class SerialGuestTest(unittest.TestCase):
         self.resources.callback(shutil.rmtree, self.work)
         self.path = self.work / "bedrock-e2e-sqlite-source_virt-launcher-sqlite-worker-test_uuid/guest-console-log/0.log"
         libc = ctypes.CDLL(None, use_errno=True)
-        self.gate = libc.fanotify_init(0x7, os.O_RDONLY | os.O_CLOEXEC)
+        self.gate = libc.fanotify_init(0x7 | REPORT_PIDFD, os.O_RDONLY | os.O_CLOEXEC)
         self.assertGreaterEqual(self.gate, 0, ctypes.get_errno())
         self.resources.callback(os.close, self.gate)
         self.assertEqual(libc.fanotify_mark(self.gate, MARK_FILESYSTEM, ctypes.c_uint64(OPEN_PERMISSION),
@@ -83,10 +92,12 @@ class SerialGuestTest(unittest.TestCase):
             writer.wait(timeout=5)
         self.resources.close()
 
-    def start_writer(self, flags, *, held=False, path=None, clone=False):
+    def start_writer(self, flags, *, held=False, path=None, clone=False, endpoint=None):
         prefix = ("unshare", "--mount", "--propagation", "private", "--") if clone else ()
+        endpoint_args = (endpoint,) if endpoint is not None else ()
         writer = subprocess.Popen(
-            (*prefix, sys.executable, "-c", WRITER, path or self.path, str(flags), "held" if held else "write"),
+            (*prefix, sys.executable, "-c", WRITER, path or self.path, str(flags),
+             "held" if held else "write", *endpoint_args),
             stdin=subprocess.PIPE if held else subprocess.DEVNULL,
             stdout=subprocess.PIPE if held else subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         )
@@ -98,15 +109,26 @@ class SerialGuestTest(unittest.TestCase):
 
     def pending(self, flags, **options):
         writer = self.start_writer(flags, **options)
+        event, _ = self.read_permission_event(writer)
+        return event, writer
+
+    def read_permission_event(self, writer):
         self.assertTrue(select.select([self.gate], [], [], 5)[0], "no open permission event")
-        length, version, reserved, metadata, mask, fd, pid = EVENT.unpack(os.read(self.gate, EVENT.size))
+        size = EVENT.size + PIDFD_INFO.size
+        raw = os.read(self.gate, size)
+        length, version, reserved, metadata, mask, fd, pid = EVENT.unpack_from(raw)
         if fd >= 0:
             event = self.resources.enter_context(os.fdopen(fd, "rb", buffering=0))
+        kind, pad, info_length, pidfd = PIDFD_INFO.unpack_from(raw, metadata)
+        if pidfd >= 0:
+            self.resources.callback(os.close, pidfd)
         self.assertEqual((length, version, reserved, metadata, mask, pid),
-                         (EVENT.size, 3, 0, EVENT.size, OPEN_PERMISSION, writer.pid))
+                         (len(raw), 3, 0, EVENT.size, OPEN_PERMISSION, writer.pid))
+        self.assertEqual((length, kind, pad, info_length), (size, INFO_PIDFD, 0, PIDFD_INFO.size))
         self.assertGreaterEqual(fd, 0)
+        self.assertGreaterEqual(pidfd, 0)
         self.assertIsNone(writer.poll())
-        return event, writer
+        return event, pidfd
 
     def directory(self):
         fd = os.open(self.path.parent, os.O_PATH | os.O_DIRECTORY)
@@ -124,6 +146,40 @@ class SerialGuestTest(unittest.TestCase):
         pinned = serial.pin_first_log(self.log_mount, directory, event.fileno())
         self.resources.callback(os.close, pinned)
         return pinned
+
+    def test_requires_the_live_kernel_event_pidfd_for_the_socket_peer(self):
+        pod_name = "virt-launcher-sqlite-worker"
+        namespace = "bedrock-e2e-sqlite-source"
+        pod_uid = "48d25f8a-370b-4ce8-92c7-fc5382124ca3"
+        self.path = self.work / f"{namespace}_{pod_name}_{pod_uid}" / identity.SIDECAR / "0.log"
+        socket_dir = self.resources.enter_context(tempfile.TemporaryDirectory(dir=Path(ROOT).parent))
+        endpoint = str(Path(socket_dir) / "cri.sock")
+        writer = self.start_writer(os.O_APPEND, endpoint=endpoint)
+        event, pidfd = self.read_permission_event(writer)
+        competitor = self.start_writer(os.O_APPEND)
+        other_event, other_pidfd = self.read_permission_event(competitor)
+        directory = self.directory()
+        container_id = "c" * 64
+
+        def verify(writer_pidfd):
+            return identity.verify_first_log_identity(
+                self.log_mount, directory, event.fileno(), event_pidfd=writer_pidfd, pod_name=pod_name,
+                namespace=namespace, pod_uid=pod_uid, crictl_fd=-1)
+
+        with (patch.object(identity, "CRI_SOCKET", endpoint), patch.object(identity, "LOG_ROOT", self.work),
+              patch.object(identity, "_cri_identity", return_value=container_id) as query):
+            with self.assertRaisesRegex(ValueError, "writer is not the local CRI socket peer"):
+                verify(other_pidfd)
+            query.assert_not_called()
+            self.assertEqual(verify(pidfd), container_id)
+            self.assertEqual(select.select([pidfd], [], [], 0)[0], [])
+            self.respond(other_event, False)
+            self.assertEqual(competitor.wait(timeout=5), 13)
+            self.respond(event, False)
+            self.assertEqual(writer.wait(timeout=5), 13)
+            with self.assertRaisesRegex(ValueError, "writer pidfd is dead or invalid"):
+                verify(pidfd)
+            query.assert_called_once()
 
     def test_blocks_first_open_and_denies_an_already_pending_truncating_open(self):
         first, writer = self.pending(os.O_APPEND)

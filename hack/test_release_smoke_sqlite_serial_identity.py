@@ -1,6 +1,6 @@
 """Verify the SQLite pre-release check with local fixtures only."""
 
-from contextlib import contextmanager
+from contextlib import contextmanager, ExitStack
 import copy
 import hashlib
 import json
@@ -108,9 +108,18 @@ class IdentityTest(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, "status does not bind"):
                         self.check_cri_identity()
 
+    def test_requires_an_event_pidfd_before_accessing_cri(self):
+        for missing in (None, -1, -2):
+            with self.subTest(missing=missing), patch.object(identity, "_cri") as query:
+                with self.assertRaisesRegex(ValueError, "missing its writer pidfd"):
+                    identity.verify_first_log_identity(
+                        None, -1, -1, event_pidfd=missing, pod_name=POD, namespace=NAMESPACE,
+                        pod_uid=POD_UID, crictl_fd=-1)
+                query.assert_not_called()
+
     @unittest.skipUnless(sys.platform == "linux" and os.geteuid() == 0, "requires a root Linux socket and log inode")
     def test_checks_local_peer_and_event_inode(self):
-        with tempfile.TemporaryDirectory() as work, socket.socket(socket.AF_UNIX) as listener:
+        with tempfile.TemporaryDirectory() as work, socket.socket(socket.AF_UNIX) as listener, ExitStack() as fds:
             path = str(Path(work) / "cri.sock")
             listener.bind(path)
             listener.listen()
@@ -122,33 +131,44 @@ class IdentityTest(unittest.TestCase):
                   patch.object(identity, "CRI_SOCKET", path), patch.object(identity, "LOG_ROOT", self.log_root),
                   patch.object(identity, "_cri", side_effect=lambda *args: self.query(*args[3:])) as query):
                 directory = os.open(self.log.parent, os.O_PATH | os.O_DIRECTORY)
-                try:
-                    mount = serial._LogMount(directory, serial._mount(directory))
-                    options = dict(pod_name=POD, namespace=NAMESPACE, pod_uid=POD_UID, crictl_fd=-1)
-                    with self.assertRaisesRegex(ValueError, "writer is not the local CRI socket peer"):
-                        identity.verify_first_log_identity(mount, directory, event.fileno(), os.getppid(), **options)
-                    query.assert_not_called()
-                    self.assertEqual(identity.verify_first_log_identity(
-                        mount, directory, event.fileno(), os.getpid(), **options), CONTAINER_ID)
-                    with self.assertRaisesRegex(ValueError, "original named inode"):
-                        identity.verify_first_log_identity(mount, directory, other.fileno(), os.getpid(), **options)
-                    with socket.socket(socket.AF_UNIX) as replacement:
-                        def replace_socket(*args):
-                            if args[3] == "version":
-                                os.unlink(path)
-                                replacement.bind(path)
-                                replacement.listen()
-                                # The held endpoint descriptor still connects to the old listener.
-                                with socket.socket(socket.AF_UNIX) as client:
-                                    client.connect(f"/proc/self/fd/{args[1]}")
-                                self.assertNotEqual(os.fstat(args[1]).st_ino, os.stat(path).st_ino)
-                            return self.query(*args[3:])
+                fds.callback(os.close, directory)
+                mount = serial._LogMount(directory, serial._mount(directory))
+                writer = os.pidfd_open(os.getpid())
+                fds.callback(os.close, writer)
+                unrelated = os.pidfd_open(os.getppid())
+                fds.callback(os.close, unrelated)
 
-                        query.side_effect = replace_socket
-                        with self.assertRaisesRegex(ValueError, "CRI peer changed"):
-                            identity.verify_first_log_identity(mount, directory, event.fileno(), os.getpid(), **options)
-                finally:
-                    os.close(directory)
+                def check(pidfd, event_file=event):
+                    return identity.verify_first_log_identity(
+                        mount, directory, event_file.fileno(), event_pidfd=pidfd, pod_name=POD, namespace=NAMESPACE,
+                        pod_uid=POD_UID, crictl_fd=-1)
+
+                with self.assertRaisesRegex(ValueError, "writer is not the local CRI socket peer"):
+                    check(unrelated)
+                with self.assertRaisesRegex(ValueError, "writer pidfd is dead or invalid"):
+                    check(directory)
+                query.assert_not_called()
+                self.assertEqual(check(writer), CONTAINER_ID)
+                with self.assertRaisesRegex(ValueError, "original named inode"):
+                    check(writer, other)
+                with patch.object(identity.time, "monotonic", side_effect=(0, 0, 3)):
+                    with self.assertRaisesRegex(TimeoutError, "deadline expired"):
+                        check(writer)
+                with socket.socket(socket.AF_UNIX) as replacement:
+                    def replace_socket(*args):
+                        if args[3] == "version":
+                            os.unlink(path)
+                            replacement.bind(path)
+                            replacement.listen()
+                            # The held endpoint descriptor still connects to the old listener.
+                            with socket.socket(socket.AF_UNIX) as client:
+                                client.connect(f"/proc/self/fd/{args[1]}")
+                            self.assertNotEqual(os.fstat(args[1]).st_ino, os.stat(path).st_ino)
+                        return self.query(*args[3:])
+
+                    query.side_effect = replace_socket
+                    with self.assertRaisesRegex(ValueError, "CRI peer changed"):
+                        check(writer)
 
 
 @unittest.skipUnless(sys.platform == "linux", "requires Linux procfd and memfd")
@@ -168,7 +188,7 @@ class LocalProcessTest(unittest.TestCase):
             finally:
                 os.close(fd)
 
-    def test_hard_deadline_kills_stalled_command(self):
+    def test_deadline_rejects_stalled_command(self):
         with tempfile.TemporaryFile() as nonce, tempfile.NamedTemporaryFile() as program:
             program.write(b"#!/bin/sh\nexec /bin/sleep 30\n")
             program.flush()

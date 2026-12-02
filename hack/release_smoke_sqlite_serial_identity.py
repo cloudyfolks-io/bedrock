@@ -24,6 +24,8 @@ SIDECAR = "guest-console-log"
 CHECK_SECONDS = 2
 REPLY_LIMIT = 512 * 1024
 MFD_EXEC = 0x0010  # Linux memfd_create executable flag
+SO_PEERPIDFD = 77  # Linux amd64
+PIDFD_GET_INFO = 0xC040FF0B  # Linux amd64, struct pidfd_info v0 (64 bytes)
 DNS_LABEL = r"[a-z0-9](?:[-a-z0-9]{0,61}[a-z0-9])?"
 UID = r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}"
 CRI_ID = r"[0-9a-f]{64}"
@@ -132,25 +134,34 @@ def _cri_identity(query, pod_name, namespace, pod_uid, log_path):
     return container_id
 
 
-def verify_first_log_identity(log_mount, directory, event_fd, writer_pid, *,
-                              pod_name, namespace, pod_uid, crictl_fd):
+def verify_first_log_identity(log_mount, directory, event_fd, *,
+                              event_pidfd, pod_name, namespace, pod_uid, crictl_fd):
     """Return the full attempt-zero sidecar ID while its open stays held.
 
-    Supply independent launcher Pod metadata and the TGID from FAN_OPEN_PERM
-    (no FAN_REPORT_TID), in the guest PID namespace. Keep the event unanswered
-    and use the descriptor from pinned_crictl(). Any failure invalidates the
-    attempt. The caller still owns queue continuity and the permission response.
+    Pass independent launcher Pod metadata, pinned_crictl(), and the pidfd
+    supplied by FAN_REPORT_PIDFD for this unanswered FAN_OPEN_PERM event.
+    The broker must retain the event pidfd through the permission decision.
+    This deadline limits acceptance only. The broker owns queue continuity
+    and the response. It must deny or fence on its own independent deadline
+    even if this helper is stuck in subprocess or kernel I/O.
     """
     deadline = time.monotonic() + CHECK_SECONDS
-    if (writer_pid <= 0 or len(pod_name) > 253 or not re.fullmatch(rf"{DNS_LABEL}(?:\.{DNS_LABEL})*", pod_name)
+    if (len(pod_name) > 253 or not re.fullmatch(rf"{DNS_LABEL}(?:\.{DNS_LABEL})*", pod_name)
             or not re.fullmatch(DNS_LABEL, namespace) or not re.fullmatch(UID, pod_uid)):
-        raise ValueError("invalid SQLite serial writer or Pod identity")
+        raise ValueError("invalid SQLite serial Pod identity")
+    if type(event_pidfd) is not int or event_pidfd < 0:
+        raise ValueError("SQLite serial permission event is missing its writer pidfd")
+    try:
+        # Require pidfs: legacy anon-inode pidfds do not have per-process inode identities.
+        fcntl.ioctl(event_pidfd, PIDFD_GET_INFO, bytes(64))
+    except OSError as err:
+        raise ValueError("SQLite serial event writer pidfd is dead or invalid") from err
+    exited = select.poll()
+    exited.register(event_pidfd, select.POLLIN)
+    if exited.poll(0):
+        raise ValueError("SQLite serial event writer pidfd is dead or invalid")
     log_path = LOG_ROOT / f"{namespace}_{pod_name}_{pod_uid}" / SIDECAR / "0.log"
     with ExitStack() as stack:
-        writer = os.pidfd_open(writer_pid)
-        stack.callback(os.close, writer)
-        alive = select.poll()
-        alive.register(writer, select.POLLIN)
         socket_fd = os.open(CRI_SOCKET, os.O_PATH | os.O_NOFOLLOW)
         stack.callback(os.close, socket_fd)
         listener = os.fstat(socket_fd)
@@ -161,8 +172,11 @@ def verify_first_log_identity(log_mount, directory, event_fd, writer_pid, *,
             peer.settimeout(_remaining(deadline))
             peer.connect(f"/proc/self/fd/{socket_fd}")
             credentials = struct.Struct("=iII")
-            if credentials.unpack(peer.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, credentials.size)) != (
-                    writer_pid, 0, 0) or alive.poll(0):
+            _, uid, gid = credentials.unpack(peer.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, credentials.size))
+            peer_pidfd, = struct.unpack("=i", peer.getsockopt(socket.SOL_SOCKET, SO_PEERPIDFD, struct.calcsize("=i")))
+            stack.callback(os.close, peer_pidfd)
+            if ((uid, gid) != (0, 0) or exited.poll(0)
+                    or not os.path.samestat(os.fstat(event_pidfd), os.fstat(peer_pidfd))):
                 raise ValueError("SQLite serial writer is not the local CRI socket peer")
 
         def query(*args):
@@ -174,7 +188,9 @@ def verify_first_log_identity(log_mount, directory, event_fd, writer_pid, *,
         if (os.path.realpath(log_path, strict=True) != str(log_path) or _mount(canonical) != log_mount.mount_id
                 or not os.path.samestat(_original(log_mount, directory, event_fd), os.fstat(canonical))):
             raise ValueError("SQLite serial event does not match the canonical CRI log inode")
-        if alive.poll(0) or not os.path.samestat(listener, os.lstat(CRI_SOCKET)):
+        if not os.path.samestat(listener, os.lstat(CRI_SOCKET)):
             raise ValueError("SQLite serial CRI peer changed during identity check")
-        _remaining(deadline)
-        return container_id
+    if exited.poll(0):
+        raise ValueError("SQLite serial writer exited during identity check")
+    _remaining(deadline)
+    return container_id
