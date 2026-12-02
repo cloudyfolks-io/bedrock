@@ -147,7 +147,7 @@ def git_forward(repo, *args):
     )
 
 
-def verify_git(repo):
+def verify_git_signatures(repo, objects):
     # The compiled fingerprint authenticates the public key from the pinned object.
     with tempfile.TemporaryDirectory(prefix="forward-gpg.") as temp:
         keyring = Path(temp) / "trusted.gpg"
@@ -160,7 +160,7 @@ def verify_git(repo):
             encoding="ascii",
         )
         program.chmod(0o700)
-        for action, oid in (("verify-tag", SOURCE_TAG), ("verify-commit", HARNESS)):
+        for action, oid in objects:
             status = git_forward(
                 repo, "-c", "gpg.format=openpgp", "-c", f"gpg.openpgp.program={program}", action, "--raw", oid,
             )
@@ -168,6 +168,10 @@ def verify_git(repo):
                             if line.startswith(b"[GNUPG:] VALIDSIG ")]
             if fingerprints != [SIGNER.encode("ascii")]:
                 raise ValueError(f"unexpected signer for {oid}")
+
+
+def verify_git(repo):
+    verify_git_signatures(repo, (("verify-tag", SOURCE_TAG), ("verify-commit", HARNESS)))
     if git_forward(repo, "rev-parse", "--verify", f"{SOURCE_TAG}^{{commit}}").stdout.strip() != SOURCE_COMMIT.encode("ascii"):
         raise ValueError("the signed published tag does not identify the pinned installer")
 

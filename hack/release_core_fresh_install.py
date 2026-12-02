@@ -55,6 +55,20 @@ def _identity(run):
     return {"schema": SCHEMA, "guest": run.guest.name, "nonce": run.nonce, "binding_sha256": run.binding_sha256}
 
 
+def check_crictl(path, digest):
+    if not _matches(SHA256, digest):
+        raise ValueError("fresh install requires independently pinned crictl")
+    with stable_file(path, CRICTL_LIMIT) as (tool, _):
+        header = tool.read(20)
+        if (header[:7] != b"\x7fELF\x02\x01\x01" or header[7:8] not in (b"\x00", b"\x03")
+                or header[16:18] not in (b"\x02\x00", b"\x03\x00")
+                or header[18:20] != b"\x3e\x00"):
+            raise ValueError("crictl must be a Linux amd64 executable")
+        tool.seek(0)
+        if hashlib.file_digest(tool, "sha256").hexdigest() != digest:
+            raise ValueError("crictl differs from its approval pin")
+
+
 def capture_fresh_install(run, *, runner, inputs, crictl_sha256):
     """Use the offline verifier's paths and SHA256SUMS in the isolated mount.
 
@@ -72,17 +86,9 @@ def capture_fresh_install(run, *, runner, inputs, crictl_sha256):
             or not os.statvfs(runner.inputs).f_flag & os.ST_RDONLY):
         raise ValueError("fresh install requires the owned single-OSD runner and read-only handoff")
     runner.check_inputs()
-    if CRICTL not in runner.input_files or not _matches(SHA256, crictl_sha256):
+    if CRICTL not in runner.input_files:
         raise ValueError("fresh install requires an independently pinned mounted crictl")
-    with stable_file(runner.inputs / CRICTL, CRICTL_LIMIT) as (tool, _):
-        header = tool.read(20)
-        if (header[:7] != b"\x7fELF\x02\x01\x01" or header[7:8] not in (b"\x00", b"\x03")
-                or header[16:18] not in (b"\x02\x00", b"\x03\x00")
-                or header[18:20] != b"\x3e\x00"):
-            raise ValueError("crictl must be a Linux amd64 executable")
-        tool.seek(0)
-        if hashlib.file_digest(tool, "sha256").hexdigest() != crictl_sha256:
-            raise ValueError("crictl differs from its approval pin")
+    check_crictl(runner.inputs / CRICTL, crictl_sha256)
 
     version = binding["tag"]
     archive, binaries = names(version)
