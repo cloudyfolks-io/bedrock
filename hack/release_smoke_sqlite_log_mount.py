@@ -10,7 +10,7 @@ from pathlib import Path
 from tempfile import mkdtemp
 from typing import NamedTuple
 
-from release_smoke_sqlite_serial_guest import _mount as mount_id
+from release_smoke_sqlite_serial_guest import LOG_ANCHOR_SOURCE, _mount as mount_id
 
 
 SERIAL = "bedrock-sqlite-cri"
@@ -69,11 +69,29 @@ def serial(entry):
         return None
 
 
-def check_target():
-    if (TARGET.resolve() != TARGET
-            or any(entry.target.is_relative_to(TARGET) for entry in mount_table().values())
-            or (TARGET.exists() and (not TARGET.is_dir() or any(TARGET.iterdir())))):
-        raise ValueError("the CRI log mountpoint must be canonical, empty and unused")
+def require_anchor():
+    if TARGET.resolve() != TARGET or not TARGET.is_dir():
+        raise ValueError("the launcher must provide a private SQLite CRI tmpfs anchor at /var/log/pods")
+    fd = open_directory(TARGET)
+    try:
+        table = mount_table()
+        anchor = table.get(mount_id(fd))
+        if (anchor is None or anchor.target != TARGET or anchor.root != b"/" or anchor.filesystem != b"tmpfs"
+                or anchor.source != LOG_ANCHOR_SOURCE or anchor.propagation):
+            raise ValueError("the launcher must provide a private SQLite CRI tmpfs anchor at /var/log/pods")
+        info = os.fstat(fd)
+        if (info.st_uid != 0 or info.st_gid != 0 or info.st_mode != (stat.S_IFDIR | 0o700)
+                or by_device(info.st_dev) != anchor.device
+                or any(entry != anchor and (entry.target.is_relative_to(TARGET) or entry.device == anchor.device)
+                       for entry in table.values()) or any(TARGET.iterdir())):
+            raise ValueError("the SQLite CRI anchor must be root:root 0700, empty, unaliased and unshadowed")
+        return anchor
+    finally:
+        os.close(fd)
+
+
+def by_device(device):
+    return f"{os.major(device)}:{os.minor(device)}"
 
 
 def probe_block(fd, *args):
@@ -102,8 +120,7 @@ def admit(expected_uuid):
     fd = os.open(disk, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     try:
         info = os.fstat(fd)
-        major_minor = f"{os.major(info.st_rdev)}:{os.minor(info.st_rdev)}\n"
-        if not stat.S_ISBLK(info.st_mode) or major_minor != (entry / "dev").read_text():
+        if not stat.S_ISBLK(info.st_mode) or by_device(info.st_rdev) + "\n" != (entry / "dev").read_text():
             raise ValueError("the CRI disk differs from the kernel device with the required serial")
         # A block claim rejects devices in use across mount namespaces. Keep the
         # original descriptor after releasing the claim so no mount resolves by-id again.
@@ -139,45 +156,22 @@ def device_source(fd):
     return f"/proc/{os.getpid()}/fd/{fd}"
 
 
-def private_cover(target, directory):
-    table = mount_table()
-    cover = table.get(mount_id(directory))
-    if cover is None or cover.target == target or not target.is_relative_to(cover.target):
-        raise ValueError("the SQLite CRI mount target must have an existing covering mount")
-    if any(entry.target.is_relative_to(target) for entry in table.values()):
-        raise ValueError("the SQLite CRI mount target is already mounted or shadowed")
-    if cover.propagation:
-        # Isolate the covering mount before attachment; post-attach propagation
-        # changes cannot retract a mount copied to a shared peer.
-        fd = open_directory(cover.target)
-        try:
-            if mount_id(fd) != cover.id:
-                raise ValueError("the SQLite CRI covering mount changed")
-            subprocess.run(
-                ("/usr/bin/mount", "--no-canonicalize", "--make-private", f"/proc/self/fd/{fd}"),
-                pass_fds=(fd,), check=True, timeout=15,
-            )
-        finally:
-            os.close(fd)
-    return cover._replace(propagation=())
-
-
-def attached_mount(target, directory, cover, device):
+def attached_mount(target, directory, anchor, device):
     info = os.fstat(device)
-    dev = f"{os.major(info.st_rdev)}:{os.minor(info.st_rdev)}"
     table = mount_table()
-    if table.get(cover.id) != cover or target.resolve(strict=True) != target:
-        raise ValueError("the SQLite CRI private covering mount or target changed")
-    targets = [entry for entry in table.values() if entry.target.is_relative_to(target)]
-    devices = [entry for entry in table.values() if entry.device == dev]
+    if (table.get(anchor.id) != anchor or target.resolve(strict=True) != target
+            or any(entry != anchor and entry.device == anchor.device for entry in table.values())):
+        raise ValueError("the SQLite CRI private anchor or target changed")
+    targets = [entry for entry in table.values() if entry != anchor and entry.target.is_relative_to(target)]
+    devices = [entry for entry in table.values() if entry.device == by_device(info.st_rdev)]
     fd = open_directory(target)
     try:
         visible = mount_id(fd)
-        if not targets and not devices and visible == cover.id and os.path.samestat(os.fstat(fd), os.fstat(directory)):
+        if not targets and not devices and visible == anchor.id and os.path.samestat(os.fstat(fd), os.fstat(directory)):
             return None
         if targets == devices and len(targets) == 1:
             entry = targets[0]
-            if (entry.id == visible and entry.parent == cover.id and entry.target == target and entry.root == b"/"
+            if (entry.id == visible and entry.parent == anchor.id and entry.target == target and entry.root == b"/"
                     and entry.filesystem == b"ext4" and entry.source == os.fsencode(device_source(device))
                     and not entry.propagation and os.fstat(fd).st_dev == info.st_rdev):
                 return entry
@@ -198,47 +192,48 @@ def unmount(target):
     subprocess.run(("/usr/bin/umount", "--no-canonicalize", "--internal-only", "--", target), check=True, timeout=30)
 
 
-def unwind(target, directory, cover, device, expected):
-    observed = attached_mount(target, directory, cover, device)
+def unwind(target, directory, anchor, device, expected):
+    observed = attached_mount(target, directory, anchor, device)
     if expected is not None and expected != observed:
         raise ValueError("the observed SQLite CRI attachment changed before cleanup")
     if observed is not None:
         unmount(target)
-        if attached_mount(target, directory, cover, device) is not None:
+        if attached_mount(target, directory, anchor, device) is not None:
             raise ValueError("the owned SQLite CRI mount did not detach")
 
 
-def check_mount(target, device, *, read_only=False):
+def check_mount(target, device, *, read_only=False, anchor_id=None):
     from release_smoke_sqlite_serial_guest import validate_fresh_log_mount
 
     directory = os.open(target, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
-        validate_fresh_log_mount(directory, device, target, read_only=read_only)
+        validate_fresh_log_mount(directory, device, target, read_only=read_only, anchor_id=anchor_id)
     finally:
         os.close(directory)
 
 
-def attach(target, device, *, read_only=False):
+def attach(target, device, anchor, *, read_only=False):
     directory = open_directory(target)
     try:
-        cover = private_cover(target, directory)
-        if attached_mount(target, directory, cover, device) is not None:
+        if mount_id(directory) != anchor.id:
+            raise ValueError("the SQLite CRI mount target is outside its private anchor")
+        if attached_mount(target, directory, anchor, device) is not None:
             raise ValueError("the SQLite CRI mount target was already attached")
         observed = None
         try:
             mount_device(device, directory, "ro,noload" if read_only else "rw")
-            observed = attached_mount(target, directory, cover, device)
+            observed = attached_mount(target, directory, anchor, device)
             if observed is None:
                 raise ValueError("the SQLite CRI mount did not attach")
-            check_mount(target, device, read_only=read_only)
+            check_mount(target, device, read_only=read_only, anchor_id=None if read_only else anchor.id)
         except BaseException as error:
             try:
-                unwind(target, directory, cover, device, observed)
+                unwind(target, directory, anchor, device, observed)
             except BaseException as cleanup:
                 error.add_note(f"SQLite CRI mount cleanup unconfirmed: {cleanup}")
             raise
         if read_only:
-            unwind(target, directory, cover, device, observed)
+            unwind(target, directory, anchor, device, observed)
     finally:
         os.close(directory)
 
@@ -250,11 +245,11 @@ def require_service_namespace():
 
 def provision(expected_uuid):
     require_service_namespace()
-    check_target()
+    anchor = require_anchor()
     with admit(expected_uuid) as device:
-        temp = Path(mkdtemp(prefix="inspect-", dir=GUARD.parent))
+        temp = Path(mkdtemp(prefix="inspect-", dir=TARGET))
         try:
-            attach(temp, device, read_only=True)
+            attach(temp, device, anchor, read_only=True)
         except BaseException as error:
             try:
                 temp.rmdir()
@@ -263,9 +258,9 @@ def provision(expected_uuid):
             raise
         temp.rmdir()
 
-        check_target()
-        TARGET.mkdir(mode=0o755, exist_ok=True)
-        attach(TARGET, device)
+        if require_anchor() != anchor:
+            raise ValueError("the SQLite CRI private anchor changed before final attachment")
+        attach(TARGET, device, anchor)
 
 
 def unit_files(expected_uuid):

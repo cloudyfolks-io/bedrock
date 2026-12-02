@@ -272,18 +272,28 @@ dependency. After verification the launcher passes the same UUID as
 `sqlite_log_uuid` to its install callback. The OSD-only path keeps the
 original callback and does not provide dedicated CRI disk custody.
 
+The guest bootstrap must also provide an empty, unaliased private tmpfs
+mount at `/var/log/pods` in systemd's mount namespace. Its mount source is
+`bedrock-sqlite-cri-anchor`, and its root is `root:root` mode `0700`. Provide
+it without a static `var-log-pods.mount` fragment that can replace the
+guard. The bootstrap must establish the private boundary before it can copy
+to unowned peers, and preserve the shared guest root and Multus source paths.
+Creating a self-bind under an already-shared parent can propagate the bind
+before it can be made private. The current QEMU seed has no anchor bootstrap;
+do not enable the dedicated CRI disk with that seed.
+
 The sealed fresh install runs `release_smoke_sqlite_log_mount.py` before
 `e2e-init.sh`. It admits the unique whole virtio device with the required
 serial and exact ext4 UUID. It checks the clean, never-mounted superblock
-and verifies the filesystem from a private `ro,noload` scratch mount.
-Before each attachment, the guard makes the mount covering its target
-private without changing propagation on its submounts. This can make the
-outer guest's root mount private. It runs in the guest systemd mount
-namespace so the final private `rw,nosuid,nodev,noexec` mount at
-`/var/log/pods` is visible to k0s. Both attachments use the same retained
-device descriptor. On failure it unmounts only a proven owned attachment;
-discard the guest if ownership or cleanup cannot be confirmed. Both k0s
-services bind to the guard and systemd's observed `var-log-pods.mount`.
+and verifies the filesystem from a private `ro,noload` scratch mount inside
+the anchor. The final private `rw,nosuid,nodev,noexec` mount covers the same
+anchor at `/var/log/pods` in systemd's namespace. The guard checks the anchor
+before touching the disk and does not change propagation on existing mounts.
+Both attachments use the same retained device descriptor. On failure the
+guard unmounts only a proven owned attachment and leaves the anchor in place.
+Discard the guest if ownership or cleanup cannot be confirmed. Both k0s
+services bind to the guard and systemd's observed `var-log-pods.mount`; the
+anchor alone does not satisfy the guard.
 There is no static mount fragment or unchecked remount after a failure.
 Keep kubelet's effective `podLogsDir` at `/var/log/pods`. This is the node that runs
 `virt-launcher`, not the nested SQLite worker. The fixture owner must
@@ -293,7 +303,8 @@ k0s service dependencies before invoking the fresh install.
 
 The guest-root broker needs `CAP_SYS_ADMIN` and `CAP_LINUX_IMMUTABLE`
 inside the guest. It must retain the block and mount descriptors, run
-`validate_fresh_log_mount` against `/var/log/pods`, and arm
+`validate_fresh_log_mount` against `/var/log/pods` with the bootstrap's
+independently retained `anchor_id`, and arm
 `FAN_MARK_FILESYSTEM` for `FAN_OPEN_PERM` on that mount descriptor.
 Pass the returned mount binding to `pin_first_log` and
 `read_original_log`; keep its canonical root descriptor open through
@@ -316,8 +327,8 @@ first writer. Any overflow, event gap, or broker loss invalidates the
 attempt and requires owned guest teardown. For controlled teardown,
 stop and reap blocked writers before closing the group; close permits
 pending opens. The opt-in QEMU fixture provisions the dedicated CRI disk.
-Live use still requires two external components: a protected service to
-sign and verify the disk attachment, and the guest-root broker.
+In addition to the seed's private anchor, live use requires a protected
+service to sign and verify the disk attachment, and the guest-root broker.
 
 Call `release_smoke_sqlite.capture_boot(observer_dir, console, runtime,
 nonce=..., binding_sha256=..., serial=...)` in the trusted collector.

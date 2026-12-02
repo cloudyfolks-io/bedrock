@@ -38,12 +38,15 @@ class SQLiteLogMountTest(unittest.TestCase):
         self.alias = dev / f"virtio-{mount.SERIAL}"
         self.alias.symlink_to(self.disk)
         self.target = root / "pods"
+        self.target.mkdir(mode=0o700)
         self.units = root / "systemd"
         self.guard = root / "scripts/guard.py"
         self.guard.parent.mkdir(mode=0o700)
         self.mountinfo = root / "mountinfo"
         self.root = root
-        self.shared = True
+        self.has_anchor = True
+        self.anchor_propagation = ""
+        self.anchor_copy = False
         self.views = {}
         self.mounts = {}
         self.attachment_id = "20"
@@ -72,33 +75,38 @@ class SQLiteLogMountTest(unittest.TestCase):
         self.command = self.enterContext(patch.object(mount.subprocess, "run", side_effect=self.run_mount))
 
     def write_mountinfo(self):
-        propagation = " shared:9" if self.shared else ""
-        rows = [f"10 1 8:0 / {self.root} rw{propagation} - tmpfs tmpfs rw"]
-        rows.extend(f"{self.attachment_id} 10 {device} / {target} rw - ext4 {self.source} rw"
+        rows = [f"10 1 8:0 / {self.root} rw shared:9 - ext4 root rw"]
+        if self.has_anchor:
+            rows.append(f"11 10 0:7 / {self.target} rw{self.anchor_propagation} - tmpfs "
+                        f"{mount.LOG_ANCHOR_SOURCE.decode()} rw")
+        if self.anchor_copy:
+            rows.append(f"12 10 0:7 / {self.root}/copy rw - tmpfs {mount.LOG_ANCHOR_SOURCE.decode()} rw")
+        rows.extend(f"{self.attachment_id} 11 {device} / {target} rw - ext4 {self.source} rw"
                     for target, device in self.mounts.items())
         self.mountinfo.write_text("\n".join(rows) + "\n")
 
     def open_directory(self, path):
         fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-        self.views[fd] = (path, self.attachment_id if path in self.mounts else "10")
+        cover = "11" if self.has_anchor and path.is_relative_to(self.target) else "10"
+        self.views[fd] = (path, self.attachment_id if path in self.mounts else cover)
         return fd
 
     def stat_fd(self, fd):
-        if fd == self.pinned_fd:
-            return self.device
         info = self.fstat(fd)
+        if fd == self.pinned_fd and stat.S_ISREG(info.st_mode):
+            return self.device
         if self.views.get(fd, (None, None))[1] == self.attachment_id:
             return SimpleNamespace(st_dev=self.device.st_rdev, st_ino=info.st_ino)
+        if self.views.get(fd) == (self.target, "11"):
+            return SimpleNamespace(st_uid=0, st_gid=0, st_mode=stat.S_IFDIR | 0o700,
+                                   st_dev=os.makedev(0, 7), st_ino=info.st_ino)
         return info
 
     def run_mount(self, args, *, pass_fds=(), **_):
-        if "--make-private" in args:
-            (fd,) = pass_fds
-            self.assertEqual(self.views[fd], (self.root, "10"))
-            self.shared = False
-        elif args[0] == "/usr/bin/mount":
+        if args[0] == "/usr/bin/mount":
             fd, directory = pass_fds
-            self.assertFalse(self.shared, "cover still shared at mount")
+            self.assertIn(b"shared:9", mount.mount_table()["10"].propagation)
+            self.assertEqual(mount.mount_table()["11"].propagation, ())
             self.assertEqual(fd, self.pinned_fd)
             target, _ = self.views[directory]
             self.mounts[target] = "252:16"
@@ -167,16 +175,16 @@ class SQLiteLogMountTest(unittest.TestCase):
         self.probe.assert_not_called()
 
     def test_rejects_occupied_target_and_wrong_kernel_device(self):
-        self.target.mkdir()
         occupied = self.target / "preexisting"
         occupied.touch()
-        with self.assertRaisesRegex(ValueError, "canonical, empty and unused"):
+        with self.assertRaisesRegex(ValueError, "empty, unaliased and unshadowed"):
             mount.provision(LOG_UUID)
         occupied.unlink()
-        self.mountinfo.write_text(f"20 10 0:7 / {self.target}/nested rw - tmpfs tmpfs rw\n")
-        with self.assertRaisesRegex(ValueError, "canonical, empty and unused"):
+        with self.mountinfo.open("a") as stream:
+            stream.write(f"20 11 0:9 / {self.target}/nested rw - tmpfs tmpfs rw\n")
+        with self.assertRaisesRegex(ValueError, "empty, unaliased and unshadowed"):
             mount.provision(LOG_UUID)
-        self.mountinfo.write_text("")
+        self.write_mountinfo()
         self.device = SimpleNamespace(st_mode=stat.S_IFBLK, st_rdev=os.makedev(252, 0))
         with self.assertRaisesRegex(ValueError, "kernel device"):
             mount.provision(LOG_UUID)
@@ -202,25 +210,26 @@ class SQLiteLogMountTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "clean and never mounted"):
                 mount.provision(LOG_UUID)
         attach.assert_not_called()
-        self.assertFalse(self.target.exists())
+        self.assertEqual(list(self.target.iterdir()), [])
 
     def test_existing_content_aborts_after_read_only_noload_mount(self):
         with patch.object(mount, "check_mount", side_effect=ValueError("not freshly formatted")) as verify:
             with self.assertRaisesRegex(ValueError, "not freshly formatted"):
                 mount.provision(LOG_UUID)
-        verify.assert_called_once_with(self.command.call_args.args[0][-1], self.pinned_fd, read_only=True)
+        verify.assert_called_once_with(self.command.call_args.args[0][-1], self.pinned_fd,
+                                       read_only=True, anchor_id=None)
         self.assertEqual(self.mounts, {})
-        self.assertFalse(self.target.exists())
+        self.assertEqual(list(self.target.iterdir()), [])
 
-    def test_cover_is_private_before_both_mounts_and_descriptor_stays_pinned(self):
-        def verify(_path, _device, *, read_only=False):
+    def test_anchor_is_private_before_both_mounts_and_descriptor_stays_pinned(self):
+        def verify(_path, _device, *, read_only=False, anchor_id=None):
+            self.assertEqual(anchor_id, None if read_only else "11")
             if read_only:
                 self.alias.unlink()
 
         with patch.object(mount, "check_mount", side_effect=verify):
             mount.provision(LOG_UUID)
-        isolate, read_only, unmount, writable = self.command.call_args_list
-        self.assertIn("--make-private", isolate.args[0])
+        read_only, unmount, writable = self.command.call_args_list
         fd, scratch_fd = read_only.kwargs["pass_fds"]
         self.assertEqual(writable.kwargs["pass_fds"][0], fd)
         self.assertEqual(read_only.args[0][1:8], (
@@ -232,12 +241,26 @@ class SQLiteLogMountTest(unittest.TestCase):
         self.assertEqual(writable.args[0][-3:-1], ("rw,nosuid,nodev,noexec", mount.device_source(fd)))
         self.assertEqual(self.mounts, {self.target: "252:16"})
 
-    def test_no_attach_if_cover_still_shared(self):
-        self.command.side_effect = None
-        with self.assertRaisesRegex(ValueError, "private covering mount"):
+    def test_no_attach_on_shared_root_without_launcher_anchor(self):
+        self.has_anchor = False
+        self.write_mountinfo()
+        with self.assertRaisesRegex(ValueError, "launcher must provide a private"):
             mount.provision(LOG_UUID)
-        self.command.assert_called_once()
-        self.assertIn("--make-private", self.command.call_args.args[0])
+        self.probe.assert_not_called()
+        self.command.assert_not_called()
+
+    def test_no_attach_with_shared_anchor_or_local_anchor_copy(self):
+        self.anchor_propagation = " shared:12"
+        self.write_mountinfo()
+        with self.assertRaisesRegex(ValueError, "launcher must provide a private"):
+            mount.provision(LOG_UUID)
+        self.anchor_propagation = ""
+        self.anchor_copy = True
+        self.write_mountinfo()
+        with self.assertRaisesRegex(ValueError, "empty, unaliased and unshadowed"):
+            mount.provision(LOG_UUID)
+        self.probe.assert_not_called()
+        self.command.assert_not_called()
 
     def test_attach_then_failure_rolls_back_scratch_and_final_preserving_original(self):
         for mode, error in (
@@ -253,7 +276,7 @@ class SQLiteLogMountTest(unittest.TestCase):
                     mount.provision(LOG_UUID)
                 self.assertIs(raised.exception, error)
                 self.assertEqual(self.mounts, {})
-                self.assertEqual(list(self.guard.parent.glob("inspect-*")), [])
+                self.assertEqual(list(self.target.glob("inspect-*")), [])
 
     def test_ambiguous_attach_preserves_original_and_does_not_unmount_foreign_mount(self):
         error = subprocess.TimeoutExpired("mount", 30)
@@ -335,15 +358,22 @@ class SQLiteLogMountKernelTest(unittest.TestCase):
         self.device = os.open(loop, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
         self.addCleanup(os.close, self.device)
 
-        self.primary = root / "primary"
-        self.peer = root / "peer"
-        for path in (self.primary, self.peer):
-            path.mkdir()
-            subprocess.run(("/usr/bin/mount", "--bind", self.primary, path), check=True)
-            self.addCleanup(subprocess.run, ("/usr/bin/umount", "--recursive", "--", path), check=True)
-            if path == self.primary:
-                subprocess.run(("/usr/bin/mount", "--make-shared", self.primary), check=True)
+        self.primary = root / "guest"
+        self.primary.mkdir()
+        subprocess.run(("/usr/bin/mount", "--bind", self.primary, self.primary), check=True)
+        self.addCleanup(subprocess.run, ("/usr/bin/umount", "--recursive", "--", self.primary), check=True)
         self.target = self.primary / "pods"
+        self.target.mkdir()
+        subprocess.run(("/usr/bin/mount", "-t", "tmpfs", "-o", "mode=0700,nosuid,nodev,noexec",
+                        mount.LOG_ANCHOR_SOURCE.decode(), self.target), check=True)
+        self.anchor_device = self.target.stat().st_dev
+        self.cni = self.primary / "opt/cni/bin"
+        self.cni.mkdir(parents=True)
+        subprocess.run(("/usr/bin/mount", "--bind", self.cni, self.cni), check=True)
+        for path in (self.primary, self.cni):
+            subprocess.run(("/usr/bin/mount", "--make-shared", path), check=True)
+        self.multus = (self.propagation(self.primary), self.propagation(self.cni))
+        self.assertTrue(all(flags[0].startswith(b"shared:") for flags in self.multus))
         self.guard = self.primary / "guard.py"
         self.enterContext(patch.multiple(mount, TARGET=self.target, GUARD=self.guard))
         self.enterContext(patch.object(mount, "admit", return_value=nullcontext(self.device)))
@@ -352,7 +382,43 @@ class SQLiteLogMountKernelTest(unittest.TestCase):
         (entry,) = (entry for entry in mount.mount_table().values() if entry.target == path)
         return entry.propagation
 
+    def open_peer(self):
+        self.peer = self.enterContext(subprocess.Popen(
+            ("/usr/bin/unshare", "--mount", "--propagation", "unchanged", "/bin/sh", "-ec",
+             'mount --make-slave "$1"; printf "ready\\n"; exec cat >/dev/null', "peer", self.primary),
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+        ))
+        self.assertEqual(self.peer.stdout.readline(), b"ready\n")
+
+    def in_peer(self, *args):
+        return subprocess.check_output(("/usr/bin/nsenter", f"--mount=/proc/{self.peer.pid}/ns/mnt", "--", *args),
+                                       timeout=15).strip()
+
+    def assert_multus(self):
+        self.assertEqual((self.propagation(self.primary), self.propagation(self.cni)), self.multus)
+
+    def assert_multus_routes_work(self):
+        host_route = self.primary / "host-route"
+        host_route.mkdir()
+        cni_route = self.cni / "cni-route"
+        cni_route.mkdir()
+        subprocess.run(("/usr/bin/mount", "-t", "tmpfs", "host-to-container", host_route), check=True)
+        try:
+            self.assertEqual(self.in_peer("/usr/bin/findmnt", "-rn", "-o", "SOURCE", "--mountpoint", host_route),
+                             b"host-to-container")
+        finally:
+            subprocess.run(("/usr/bin/umount", "--", host_route), check=True)
+        self.in_peer("/usr/bin/mount", "-t", "tmpfs", "cni-bidirectional", cni_route)
+        try:
+            self.assertTrue(any(entry.target == cni_route and entry.source == b"cni-bidirectional"
+                                for entry in mount.mount_table().values()))
+        finally:
+            self.in_peer("/usr/bin/umount", "--", cni_route)
+        self.assert_multus()
+
     def exercise(self, *, fail_mode=None):
+        self.open_peer()
+        self.assert_multus()
         perform_mount = mount.mount_device
         failures = {
             "ro": subprocess.CalledProcessError(32, "mount"),
@@ -361,13 +427,16 @@ class SQLiteLogMountKernelTest(unittest.TestCase):
 
         def attach_then_check(device, target_fd, options):
             self.assertEqual(device, self.device)
-            self.assertEqual(self.propagation(self.primary), ())
-            self.assertTrue(self.propagation(self.peer)[0].startswith(b"shared:"))
+            self.assert_multus()
             perform_mount(device, target_fd, options)
             path = Path(os.readlink(f"/proc/self/fd/{target_fd}"))
-            self.assertEqual(self.propagation(path), ())
-            self.assertFalse(any(entry.target.is_relative_to(self.peer / path.relative_to(self.primary))
-                                 for entry in mount.mount_table().values()))
+            fd = mount.open_directory(path)
+            try:
+                self.assertEqual(mount.mount_table()[mount.mount_id(fd)].propagation, ())
+            finally:
+                os.close(fd)
+            self.assertEqual(int(self.in_peer("/usr/bin/stat", "-c", "%d", path)), self.anchor_device)
+            self.assert_multus()
             if options.split(",")[0] == fail_mode:
                 raise failures[fail_mode]
 
@@ -379,17 +448,31 @@ class SQLiteLogMountKernelTest(unittest.TestCase):
                 with self.assertRaises(type(original)) as raised:
                     mount.provision(LOG_UUID)
                 self.assertIs(raised.exception, original)
-                self.assertFalse(any(entry.target.is_relative_to(self.target)
-                                     for entry in mount.mount_table().values()))
-        self.assertFalse(list(self.primary.glob("inspect-*")))
+                self.assertEqual(mount.require_anchor().target, self.target)
+        self.assertFalse(list(self.target.glob("inspect-*")))
+        self.assert_multus()
+        self.assert_multus_routes_work()
 
-    def test_isolates_shared_parent_and_keeps_final_mount_visible_to_peer_process(self):
+    def test_hides_filesystem_from_peer_namespace_and_keeps_it_visible_in_guest_namespace(self):
+        anchor = mount.require_anchor()
         self.exercise()
         visible = subprocess.check_output(
             (sys.executable, "-c", "import os, sys; print(os.stat(sys.argv[1]).st_dev)", self.target), text=True,
         )
         self.assertEqual(int(visible), os.fstat(self.device).st_rdev)
-        self.assertNotEqual((self.peer / "pods").stat().st_dev, os.fstat(self.device).st_rdev)
+        self.assertEqual(int(self.in_peer("/usr/bin/stat", "-c", "%d", self.target)), self.anchor_device)
+        with self.assertRaisesRegex(ValueError, "differs from its owned anchor"):
+            mount.check_mount(self.target, self.device, anchor_id="0")
+        mount.check_mount(self.target, self.device, anchor_id=anchor.id)
+
+    def test_refuses_shared_root_without_launcher_anchor_and_preserves_multus(self):
+        subprocess.run(("/usr/bin/umount", "--", self.target), check=True)
+        self.open_peer()
+        with (patch.object(mount, "mount_device") as attach,
+              self.assertRaisesRegex(ValueError, "launcher must provide a private")):
+            mount.provision(LOG_UUID)
+        attach.assert_not_called()
+        self.assert_multus_routes_work()
 
     def test_rolls_back_scratch_after_attach_error(self):
         self.exercise(fail_mode="ro")
