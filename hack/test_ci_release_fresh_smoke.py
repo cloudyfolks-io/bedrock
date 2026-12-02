@@ -1,4 +1,5 @@
 import fcntl
+import hashlib
 import json
 import os
 import shutil
@@ -165,7 +166,7 @@ class FreshInstallStageTest(unittest.TestCase):
         runner.start.side_effect = self.start
         runner.cleanup.side_effect = self.cleanup
         runner.capture_fresh_check.side_effect = self.capture_check
-        runner.capture_release_identity.side_effect = self.capture_runtime
+        runner.capture_sqlite_runtime.side_effect = self.capture_runtime
         return runner
 
     def start(self):
@@ -231,7 +232,10 @@ class FreshInstallStageTest(unittest.TestCase):
             self.fail(f"unexpected owned command: {check}")
         return self.command(f"fresh-{check}", native)
 
-    def capture_runtime(self, script, args, *, seconds, phase):
+    def capture_runtime(self, phase, frame_pin, sampler_pin, *, seconds):
+        frame = self.guest_root / f"core-runtime-inputs-{phase}.json"
+        self.assertEqual(frame_pin, hashlib.sha256(frame.read_bytes()).hexdigest())
+        self.assertEqual(sampler_pin, fresh.sqlite.GUEST_SCRIPT_SHA256)
         self.assertTrue((self.run.directory / f"sqlite-{phase}.json").is_file())
         observations = []
         for number, (role, graph) in enumerate(self.images.items(), start=2):
