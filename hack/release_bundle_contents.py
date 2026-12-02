@@ -277,6 +277,16 @@ def amd64(platform):
     return all(platform.get(key) == value for key, value in PLATFORM.items()) and platform.get("variant", "") == ""
 
 
+def amd64_manifest(descriptors, label):
+    if not isinstance(descriptors, list) or not all(isinstance(item, dict) for item in descriptors):
+        raise ValueError(f"invalid OCI manifest list for {label}")
+    children = [item for item in descriptors
+                if isinstance(item.get("platform"), dict) and amd64(item["platform"])]
+    if len(children) != 1:
+        raise ValueError(f"expected one Linux/amd64 manifest for {label}")
+    return children[0]
+
+
 def image_contents(manifest, sizes, json_blobs, label):
     config_digest = checked_descriptor(manifest["config"], sizes, OCI_CONFIG, label)
     if config_digest not in json_blobs:
