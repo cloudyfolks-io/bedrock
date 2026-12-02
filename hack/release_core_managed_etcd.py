@@ -15,14 +15,19 @@ import hashlib
 from ipaddress import IPv4Address
 from pathlib import Path
 
+from release_bundle_contents import (
+    IMAGE_NAME, IMAGE_REF, METADATA_LIMIT, OCI_IMAGE, OCI_INDEX, amd64, amd64_manifest, checked_descriptor,
+    descriptor_json, image_contents, json_mapping, read_oci_layout,
+)
 from release_core_evidence import CORE_STAGE_CHECKS, _attempt_identity, _json_bytes
 from release_grouped_smoke import StageGuest, StageRun, evidence_bytes, pinned_evidence
 from release_smoke_forward import (
-    FORWARD_EXIT_LIMIT, OBJECT_ID, RUNTIME_LIMIT, check_runtime_task, checked_file, clean_guest_command_exit,
-    runtime_pod_image_ids,
+    FORWARD_EXIT_LIMIT, MAX_ARCHIVE_SIZE, OBJECT_ID, RUNTIME_LIMIT, bundle_metadata, bundle_products, check_runtime_task,
+    checked_file, clean_guest_command_exit, private_bytes, runtime_pod_image_ids, stable_file,
 )
 from release_smoke_guest import GuestRunner, RECORD_LIMIT
 from release_smoke_receipt import INDEX, SHA256, _matches, _require_fields
+from release_stage_assets import _digest
 
 
 STAGE = "fresh_install_sqlite"
@@ -42,6 +47,62 @@ IMAGES = {"controller": "quay.io/k0sproject/k0s:v1.36.3-k0s.1", "etcd": "quay.io
 POD_FIELDS = ("statefulset", "statefulset_uid", "pod", "pod_uid", "image_id", "container_id", "restart_count")
 MEMBER_FIELDS = ("cluster_id", "member_id", "peer_url", "endpoint", "version", "committed_revision",
                  "raft_term", "raft_index", "raft_applied_index")
+
+
+def _supplemental_etcd_graph(archive, archive_sha256, upstream_index, upstream_index_sha256):
+    tagged = IMAGES["etcd"]
+    raw = private_bytes(upstream_index, METADATA_LIMIT)
+    if hashlib.sha256(raw).hexdigest() != upstream_index_sha256:
+        raise ValueError("upstream etcd index differs from its approval pin")
+    upstream = json_mapping(raw)
+    if (type(upstream.get("schemaVersion")) is not int or upstream["schemaVersion"] != 2
+            or upstream.get("mediaType") not in OCI_INDEX):
+        raise ValueError("invalid upstream etcd image index")
+    child = amd64_manifest(upstream.get("manifests"), tagged)
+    with stable_file(archive, MAX_ARCHIVE_SIZE) as (stream, _):
+        if _digest(stream) != archive_sha256:
+            raise ValueError("supplemental etcd archive differs from its approval pin")
+        stream.seek(0)
+        metadata, sizes, blobs = read_oci_layout(stream, tagged)
+    manifest = checked_descriptor(child, sizes, OCI_IMAGE, tagged)
+    layout = metadata.get("index.json", {})
+    aliases = layout.get("manifests")
+    if (metadata.get("oci-layout") != {"imageLayoutVersion": "1.0.0"}
+            or type(layout.get("schemaVersion")) is not int or layout["schemaVersion"] != 2
+            or not isinstance(aliases, list) or len(aliases) != 1):
+        raise ValueError("etcd archive must contain one OCI manifest alias")
+    alias, = aliases
+    expected_alias = f"{tagged.rsplit(':', 1)[0]}@{manifest}"
+    if (checked_descriptor(alias, sizes, OCI_IMAGE, tagged) != manifest or alias["mediaType"] != child["mediaType"]
+            or not isinstance(annotations := alias.get("annotations"), dict)
+            or annotations.get(IMAGE_REF) != expected_alias or annotations.get(IMAGE_NAME, expected_alias) != expected_alias):
+        raise ValueError("etcd archive alias differs from the upstream Linux/amd64 manifest")
+    document = descriptor_json(manifest, blobs, child["mediaType"], tagged)
+    config, image_blobs = image_contents(document, sizes, blobs, tagged)
+    if not amd64(config) or set(sizes) != {manifest, *image_blobs}:
+        raise ValueError("etcd archive differs from the complete Linux/amd64 image")
+    # The supplemental layout contains only the platform manifest. The
+    # offline tag must point there, not to the absent multi-arch index.
+    return {"ref": tagged, "digest": manifest, "manifest": manifest, "config": document["config"]["digest"],
+            "archive_sha256": archive_sha256}
+
+
+def prepare_managed_etcd_image_pins(bundle, *, bundle_sha256, etcd_archive, etcd_archive_sha256,
+                                    etcd_upstream_index, etcd_upstream_index_sha256):
+    """Derive capture pins from caller-approved file hashes without importing images."""
+    controller = IMAGES["controller"]
+    repositories = {"controller": controller.rsplit(":", 1)[0]}
+    (metadata, release), graphs = bundle_metadata(bundle, bundle_sha256, additional_products=repositories)
+    image = bundle_products(metadata, repositories=repositories)["controller"]
+    ref, digest = image["ref"], image["digest"]
+    inventory = release.get("images")
+    if (metadata.get("arch") != "amd64" or ref not in (controller, f"{controller}@{digest}")
+            or not isinstance(inventory, list) or inventory.count(ref) != 1):
+        raise ValueError("bundle does not declare the exact Linux/amd64 managed etcd controller image")
+    return {
+        "controller": {"ref": ref, "digest": digest, **graphs["controller"], "archive_sha256": bundle_sha256},
+        "etcd": _supplemental_etcd_graph(etcd_archive, etcd_archive_sha256, etcd_upstream_index, etcd_upstream_index_sha256),
+    }
 
 
 def _uid(value):

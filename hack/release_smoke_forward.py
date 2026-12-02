@@ -17,7 +17,7 @@ from pathlib import Path
 
 from release_bundle_contents import (
     BoundedBundleReader, BundleTarMember, IMAGE_NAME, IMAGE_REF, OCI_CONFIG, OCI_IMAGE, OCI_INDEX, amd64,
-    checked_descriptor, descriptor_json, image_file, json_mapping, read_oci_layout, small_member,
+    amd64_manifest, checked_descriptor, descriptor_json, image_contents, image_file, json_mapping, read_oci_layout, small_member,
     tar_entries, yaml_mapping,
 )
 from release_smoke_receipt import INDEX, REPOSITORY, SHA256, _check_binding, _matches, _require_fields
@@ -189,9 +189,9 @@ def require_forward_lock(path, fd):
         raise ValueError("forward lock is not held exclusively on the inherited descriptor")
 
 
-def bundle_products(bundle):
+def bundle_products(bundle, *, repositories=PRODUCTS):
     products = {}
-    for role, repository in PRODUCTS.items():
+    for role, repository in repositories.items():
         images = [entry for entry in bundle["images"]
                   if entry["ref"].split("@", 1)[0].rsplit(":", 1)[0] == repository]
         if len(images) != 1 or not _matches(INDEX, images[0]["digest"]):
@@ -200,7 +200,7 @@ def bundle_products(bundle):
     return products
 
 
-def platform_identity(stream, image):
+def platform_identity(stream, image, *, complete=False):
     ref, index = image["ref"], image["digest"]
     metadata, sizes, blobs = read_oci_layout(stream, ref)
     layout = metadata["index.json"]
@@ -226,20 +226,26 @@ def platform_identity(stream, image):
     manifest = index
     document = descriptor_json(index, blobs, media_type, ref)
     if media_type in OCI_INDEX:
-        children = [child for child in document["manifests"] if isinstance(child.get("platform"), dict)
-                    and amd64(child["platform"])]
-        if len(children) != 1:
-            raise ValueError(f"expected one Linux/amd64 manifest for {ref}")
-        child = children[0]
+        child = amd64_manifest(document.get("manifests"), ref)
         manifest = checked_descriptor(child, sizes, OCI_IMAGE, ref)
         document = descriptor_json(manifest, blobs, child["mediaType"], ref)
     config = checked_descriptor(document["config"], sizes, OCI_CONFIG, ref)
-    if config not in blobs or not amd64(json_mapping(blobs[config])):
+    if complete:
+        image_config, image_blobs = image_contents(document, sizes, blobs, ref)
+        if set(sizes) != {index, manifest, *image_blobs}:
+            raise ValueError(f"unexpected OCI layout blobs for {ref}")
+    else:
+        image_config = json_mapping(blobs[config]) if config in blobs else {}
+    if not amd64(image_config):
         raise ValueError(f"invalid Linux/amd64 config for {ref}")
     return {"manifest": manifest, "config": config}
 
 
-def bundle_metadata(path, expected, *, size=None):
+def bundle_metadata(path, expected, *, size=None, additional_products=()):
+    additional_products = dict(additional_products)
+    if PRODUCTS.keys() & additional_products.keys():
+        raise ValueError("additional bundle products cannot replace Bedrock or Fabric")
+    repositories = PRODUCTS | additional_products
     # Parse the authenticated archive from the same stable descriptor we hashed.
     with stable_file(path, MAX_ARCHIVE_SIZE, size=size) as (bundle, _):
         if not _matches(SHA256, expected) or _digest(bundle) != expected:
@@ -254,7 +260,7 @@ def bundle_metadata(path, expected, *, size=None):
                         if member.name in METADATA:
                             metadata[member.name] = yaml_mapping(small_member(archive, member))
                             if member.name == "bundle.yaml":
-                                for role, image in bundle_products(metadata[member.name]).items():
+                                for role, image in bundle_products(metadata[member.name], repositories=repositories).items():
                                     name = image_file(image["ref"])
                                     if image["file"] != name or f"images/{name}" in images:
                                         raise ValueError("invalid bundled product image path")
@@ -262,8 +268,8 @@ def bundle_metadata(path, expected, *, size=None):
                         elif member.name in images and member.isfile():
                             role, image = images[member.name]
                             with archive.extractfile(member) as payload:
-                                platforms[role] = platform_identity(payload, image)
-                if metadata.keys() != METADATA or platforms.keys() != PRODUCTS.keys() or decoded.wait(timeout=10):
+                                    platforms[role] = platform_identity(payload, image, complete=role in additional_products)
+                if metadata.keys() != METADATA or platforms.keys() != repositories.keys() or decoded.wait(timeout=10):
                     raise ValueError(f"missing or unreadable metadata or image graph in {path}")
             finally:
                 if decoded.poll() is None:
