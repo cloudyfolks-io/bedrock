@@ -50,7 +50,6 @@ MEMBER_FIELDS = ("cluster_id", "member_id", "peer_url", "endpoint", "version", "
 
 
 def _supplemental_etcd_graph(archive, archive_sha256, upstream_index, upstream_index_sha256):
-    tagged = IMAGES["etcd"]
     raw = private_bytes(upstream_index, METADATA_LIMIT)
     if hashlib.sha256(raw).hexdigest() != upstream_index_sha256:
         raise ValueError("upstream etcd index differs from its approval pin")
@@ -58,13 +57,20 @@ def _supplemental_etcd_graph(archive, archive_sha256, upstream_index, upstream_i
     if (type(upstream.get("schemaVersion")) is not int or upstream["schemaVersion"] != 2
             or upstream.get("mediaType") not in OCI_INDEX):
         raise ValueError("invalid upstream etcd image index")
-    child = amd64_manifest(upstream.get("manifests"), tagged)
+    child = amd64_manifest(upstream.get("manifests"), IMAGES["etcd"])
+    return supplemental_etcd_archive_graph(archive, archive_sha256, child.get("digest"), upstream=child)
+
+
+def supplemental_etcd_archive_graph(archive, archive_sha256, manifest, *, upstream=None):
+    """Recheck the sealed OCI tar against the exact, independently selected manifest."""
+    tagged = IMAGES["etcd"]
     with stable_file(archive, MAX_ARCHIVE_SIZE) as (stream, _):
         if _digest(stream) != archive_sha256:
             raise ValueError("supplemental etcd archive differs from its approval pin")
         stream.seek(0)
         metadata, sizes, blobs = read_oci_layout(stream, tagged)
-    manifest = checked_descriptor(child, sizes, OCI_IMAGE, tagged)
+    if upstream is not None:
+        checked_descriptor(upstream, sizes, OCI_IMAGE, tagged)
     layout = metadata.get("index.json", {})
     aliases = layout.get("manifests")
     if (metadata.get("oci-layout") != {"imageLayoutVersion": "1.0.0"}
@@ -73,11 +79,12 @@ def _supplemental_etcd_graph(archive, archive_sha256, upstream_index, upstream_i
         raise ValueError("etcd archive must contain one OCI manifest alias")
     alias, = aliases
     expected_alias = f"{tagged.rsplit(':', 1)[0]}@{manifest}"
-    if (checked_descriptor(alias, sizes, OCI_IMAGE, tagged) != manifest or alias["mediaType"] != child["mediaType"]
+    if (checked_descriptor(alias, sizes, OCI_IMAGE, tagged) != manifest
+            or (upstream is not None and alias["mediaType"] != upstream["mediaType"])
             or not isinstance(annotations := alias.get("annotations"), dict)
             or annotations.get(IMAGE_REF) != expected_alias or annotations.get(IMAGE_NAME, expected_alias) != expected_alias):
         raise ValueError("etcd archive alias differs from the upstream Linux/amd64 manifest")
-    document = descriptor_json(manifest, blobs, child["mediaType"], tagged)
+    document = descriptor_json(manifest, blobs, alias["mediaType"], tagged)
     config, image_blobs = image_contents(document, sizes, blobs, tagged)
     if not amd64(config) or set(sizes) != {manifest, *image_blobs}:
         raise ValueError("etcd archive differs from the complete Linux/amd64 image")

@@ -639,7 +639,7 @@ class GuestRunner:
 
     def capture_fresh_check(self, script, args, *, seconds, check):
         """Return replay pins for a native fresh install check."""
-        if check not in ("install", "ceph-osd", "managed-etcd", "panel-fixture", "panel"):
+        if check not in ("install", "ceph-osd", "etcd-preload", "managed-etcd", "panel-fixture", "panel"):
             raise ValueError("invalid fresh guest capture check")
         if self.reap_unconfirmed:
             raise ValueError("guest command process group cleanup is unconfirmed")

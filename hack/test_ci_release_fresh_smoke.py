@@ -21,7 +21,8 @@ from release_grouped_smoke import LockPin, SlotDirectoryPin
 from release_smoke_forward import PRODUCTS, TARGET_K0S
 from release_smoke_guest import GuestRunner
 from test_ci_release_core_managed_etcd import source_fixture
-from test_release_smoke_forward import TARGET_VERSION, binding_for, forward, make_bundle
+from test_ci_release_core_managed_etcd_images import fixture_image
+from test_release_smoke_forward import TARGET_VERSION, binding_for, forward, make_bundle, sha, tar_bytes
 
 
 @unittest.skipUnless(sys.platform == "linux" and shutil.which("zstd"), "requires Linux guest paths and zstd")
@@ -67,6 +68,9 @@ class FreshInstallStageTest(unittest.TestCase):
             for role, ref, digit in (("controller", fresh.etcd.IMAGES["controller"], "a"),
                                      ("etcd", fresh.etcd.IMAGES["etcd"], "b"))
         }
+        etcd, files, _ = fixture_image(fresh.etcd.IMAGES["etcd"], bundled=False)
+        supplement = tar_bytes(files)
+        self.etcd_images["etcd"] = etcd | {"archive_sha256": sha(supplement)}
         self.phase_fixture = sqlite_fixture.SQLiteAdapter()
         self.addCleanup(self.phase_fixture.doCleanups)
         self.phase_fixture.setUp()
@@ -77,10 +81,13 @@ class FreshInstallStageTest(unittest.TestCase):
             for name in (fresh.sqlite.RUNTIME_SCRIPT, fresh.ceph.SCRIPT, fresh.panel.SCRIPT, fresh.panel.TEST_BIN,
                          *fresh.etcd.INPUT_FILES)
         }
+        self.fixture_bytes[fresh.etcd_preload.ARCHIVE] = supplement
+        self.fixture_bytes[fresh.etcd_preload.SCRIPT] = fresh.etcd_preload.preload_script()
+        self.fixture_bytes[fresh.etcd_preload.BINARY] = b"reviewed etcd loader fixture"
         self.pins = fresh.FreshProofPins(
             self.pin(fresh.sqlite.RUNTIME_SCRIPT), self.pin(fresh.ceph.SCRIPT), self.pin(fresh.panel.SCRIPT),
             self.pin(fresh.panel.TEST_BIN), {name: self.pin(name) for name in fresh.etcd.INPUT_FILES},
-            self.etcd_images, self.phase_fixture.assets, self.root,
+            self.etcd_images, self.pin(fresh.etcd_preload.BINARY), self.phase_fixture.assets, self.root,
         )
         self.calls = []
         self.start_error = None
@@ -226,6 +233,16 @@ class FreshInstallStageTest(unittest.TestCase):
                 "streaming": {"protocol": "bedrock.stream.v1", "event": "MODIFIED", "setting": "loki.retention-days",
                               "value": "5", "refusal": "resource_not_allowed", "foreign_origin": 403},
             }
+        elif check == "etcd-preload":
+            image = self.etcd_images["etcd"]
+            ref, manifest, archive_sha = image["ref"], image["manifest"], image["archive_sha256"]
+            self.assertEqual(script, fresh.etcd_preload.SCRIPT)
+            binary_sha = self.pins.etcd_preload_binary_sha256
+            self.assertEqual(args, (run.guest.name, run.nonce, run.binding_sha256, self.guest_uid, archive_sha, manifest,
+                                    image["config"], binary_sha))
+            native = {"schema": fresh.etcd_preload.SCHEMA, **identity, "archive_sha256": archive_sha, "tag": ref,
+                      "binary_sha256": binary_sha,
+                      "source": ref.rsplit(":", 1)[0] + "@" + manifest, "source_digest": manifest, "tag_digest": manifest}
         elif check == "managed-etcd":
             native = source_fixture(self.etcd_images) | {"guest_uid": self.guest_uid}
         else:
@@ -302,7 +319,8 @@ class FreshInstallStageTest(unittest.TestCase):
     def test_runs_and_replays_every_canonical_check_before_reporting_stage_evidence(self):
         result = self.launch()
         self.assertEqual(self.calls, [
-            "handoff", "start", "install", "fresh-ceph-osd", "panel-setup", "fresh-panel", "fresh-managed-etcd",
+            "handoff", "start", "install", "fresh-ceph-osd", "panel-setup", "fresh-panel",
+            "fresh-etcd-preload", "fresh-managed-etcd",
             "deployed", "release-identity-deployed", "enrolled", "frozen", "copied", "restored",
             "release-identity-restored", "cleanup", "unmount",
         ])
@@ -330,6 +348,41 @@ class FreshInstallStageTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Ceph OSD record differs"):
             self.launch()
         self.assertEqual(self.calls[-2:], ["cleanup", "unmount"])
+        self.assert_no_stage_completion()
+
+    def test_rejects_wrong_supplement_before_the_owned_preload_or_managed_probe(self):
+        self.fixture_bytes[fresh.etcd_preload.ARCHIVE] = b"unapproved supplemental tar"
+        with self.assertRaisesRegex(ValueError, "digest mismatch: .*supplemental-etcd.tar"):
+            self.launch()
+        self.assertNotIn("start", self.calls)
+        self.assertNotIn("fresh-etcd-preload", self.calls)
+        self.assertNotIn("fresh-managed-etcd", self.calls)
+        self.assertEqual(self.calls[-2:], ["cleanup", "unmount"])
+        self.assert_no_stage_completion()
+
+    def test_rejects_missing_supplement_before_guest_start(self):
+        del self.fixture_bytes[fresh.etcd_preload.ARCHIVE]
+        with self.assertRaisesRegex(ValueError, "sealed supplemental etcd inputs"):
+            self.launch()
+        self.assertNotIn("start", self.calls)
+        self.assert_no_stage_completion()
+
+    def test_rejects_an_approved_hash_with_the_wrong_image_graph_before_preload(self):
+        self.etcd_images["etcd"]["config"] = "sha256:" + "f" * 64
+        with self.assertRaisesRegex(ValueError, "mounted supplemental etcd graph differs"):
+            self.launch()
+        self.assertNotIn("fresh-etcd-preload", self.calls)
+        self.assertNotIn("fresh-managed-etcd", self.calls)
+        self.assert_no_stage_completion()
+
+    def test_rejects_replaced_preload_evidence_after_cleanup(self):
+        def replace_preload():
+            path = self.run.directory / fresh.etcd_preload.LOG
+            path.write_bytes(path.read_bytes() + b"\n")
+
+        self.after_handoff = replace_preload
+        with self.assertRaisesRegex(ValueError, "etcd preload record differs"):
+            self.launch()
         self.assert_no_stage_completion()
 
     def test_partial_start_still_cleans_the_guest_before_removing_handoff(self):

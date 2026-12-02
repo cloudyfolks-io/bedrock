@@ -11,6 +11,7 @@ from types import MappingProxyType
 from uuid import uuid4
 
 import release_core_ceph_osd as ceph
+import release_core_etcd_preload as etcd_preload
 import release_core_managed_etcd as etcd
 import release_core_panel as panel
 import release_smoke_sqlite as sqlite
@@ -49,6 +50,7 @@ class FreshProofPins:
     panel_test_sha256: str
     managed_etcd_files: dict
     managed_etcd_images: dict
+    etcd_preload_binary_sha256: str
     sqlite_assets: dict
     sqlite_observer: Path
 
@@ -85,7 +87,8 @@ def launch_fresh_install_stage(*, prepared, artifact_root, prove_artifact_isolat
     pins come from the trusted service, outside the candidate checkout.
 
     `open_guest_handoff(run, inputs, frames)` assembles the exact verified assets
-    at their original relative paths and seals the runtime frames on
+    at their original relative paths, the approved supplemental etcd tar and
+    preload script, and seals the runtime frames on
     `guest_root`. It yields a FreshGuestHandoff and removes the mount and reaps
     helpers on exit, including on partial setup. Entry must enforce
     `run.not_after` independently: stage signals are deferred until cleanup
@@ -122,6 +125,7 @@ def launch_fresh_install_stage(*, prepared, artifact_root, prove_artifact_isolat
         raise ValueError("fresh smoke guest, artifact, evidence and slot directories must be separate")
     if not all(_matches(SHA256, digest) for digest in (
         pins.runtime_script_sha256, pins.ceph_script_sha256, pins.panel_script_sha256, pins.panel_test_sha256,
+        pins.etcd_preload_binary_sha256,
     )):
         raise ValueError("approved fresh proof script and binary digests are required")
     sqlite_assets = dict(pins.sqlite_assets)
@@ -239,6 +243,10 @@ def launch_fresh_install_stage(*, prepared, artifact_root, prove_artifact_isolat
             check_inputs()
             if not {path.relative_to(guest_root) for path in (guest_bundle, guest_binary)} <= runner.input_files:
                 raise ValueError("fresh guest bundle and binary must be in the sealed input tree")
+            if not etcd_preload.INPUTS <= runner.input_files:
+                raise ValueError("fresh guest requires the sealed supplemental etcd inputs")
+            checked_file(guest_root / etcd_preload.ARCHIVE, etcd_images["etcd"]["archive_sha256"], MAX_ARCHIVE_SIZE)
+            checked_file(guest_root / etcd_preload.BINARY, pins.etcd_preload_binary_sha256, etcd_preload.BINARY_LIMIT)
             checked_file(guest_bundle, signed_sums[archive], MAX_ARCHIVE_SIZE)
             checked_file(guest_binary, signed_sums[binaries[0]], MAX_ARCHIVE_SIZE)
             checked_file(guest_root / sqlite.RUNTIME_SCRIPT, pins.runtime_script_sha256, 128 * 1024)
@@ -261,6 +269,10 @@ def launch_fresh_install_stage(*, prepared, artifact_root, prove_artifact_isolat
             capture_etcd, replay_etcd = etcd.prepare_core_managed_etcd(
                 expected_binding=binding, expected_guest_uid=guest_uid, expected_input_sha256=etcd_files,
                 expected_images=etcd_images,
+            )
+            preload_pins = etcd_preload.capture_etcd_preload(
+                run, runner, expected_guest_uid=guest_uid, expected_image=etcd_images["etcd"],
+                binary_sha256=pins.etcd_preload_binary_sha256,
             )
             _, etcd_pins = capture_etcd(run, runner, seconds=3600)
             sqlite_live, runtime_pins = sqlite.run_fresh_sqlite(
@@ -294,7 +306,14 @@ def launch_fresh_install_stage(*, prepared, artifact_root, prove_artifact_isolat
                             run, expected_guest_uid=guest_uid, expected_vm_uid=vm_uid, test_sha256=pins.panel_test_sha256,
                             records=read(panel.LIMITS), capture_sha256=panel_pins,
                         ),
-                        "managed_etcd": replay_etcd(run, read(etcd.RECORDS), capture=etcd_pins),
+                        "managed_etcd": {
+                            **replay_etcd(run, read(etcd.RECORDS), capture=etcd_pins),
+                            "preload": etcd_preload.replay_etcd_preload(
+                                run, expected_guest_uid=guest_uid, expected_image=etcd_images["etcd"],
+                                binary_sha256=pins.etcd_preload_binary_sha256,
+                                records=read(etcd_preload.LIMITS), capture_sha256=preload_pins,
+                            ),
+                        },
                     }
 
         def verify_stage():
