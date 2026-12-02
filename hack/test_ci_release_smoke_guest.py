@@ -454,6 +454,28 @@ class GuestRunnerTest(unittest.TestCase):
         self.assertEqual(len(expected), 2)
         self.assertEqual(pins, expected)
 
+    def test_fresh_checks_use_distinct_owned_structured_captures(self):
+        runner = self.runner()
+        runner.start()
+        self.addCleanup(runner.cleanup)
+        raw = b'{"observation":1}\n'
+        args = ("capture", raw.hex(), "success")
+        for check in ("ceph-osd", "managed-etcd", "panel"):
+            with self.subTest(check=check):
+                pins = runner.capture_fresh_check(self.script.name, args, seconds=10, check=check)
+                log = self.evidence / f"work-fresh-{check}.log"
+                exit_record = self.evidence / f"work-fresh-{check}-exit.json"
+                self.assertEqual(log.read_bytes(), raw)
+                self.assertEqual(pins, {
+                    path.name: hashlib.sha256(path.read_bytes()).hexdigest() for path in (log, exit_record)
+                })
+        with patch.object(guest.subprocess, "Popen") as spawn:
+            with self.assertRaisesRegex(ValueError, "invalid fresh guest capture check"):
+                runner.capture_fresh_check(self.script.name, args, seconds=10, check="../panel")
+            with self.assertRaisesRegex(ValueError, "capture phase already attempted"):
+                runner.capture_fresh_check(self.script.name, args, seconds=10, check="panel")
+            spawn.assert_not_called()
+
     def test_release_identity_rejects_invalid_structured_stdout(self):
         invalid = (b"", b"\xff", b"[]", b"{}\n{}", b'{"value":NaN}', b'{"value":{"key":1,"key":2}}')
         for index, raw in enumerate(invalid):
