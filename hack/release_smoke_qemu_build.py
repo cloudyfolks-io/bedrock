@@ -9,13 +9,14 @@ import re
 import zipfile
 from pathlib import Path
 
-from release_smoke_qemu_fixture import IMAGE_POLICY, SCHEMA, TOOLS, json_object, private_dir
+from release_smoke_qemu_fixture import IMAGE_POLICY, SCHEMA, SQLITE_RUNTIME_GUEST, TOOLS, json_object, private_dir
 
 
 SOURCES = {
     "__main__.py": "release_smoke_qemu_fixture.py",
     "release_smoke_qemu_image.py": "release_smoke_qemu_image.py",
     "release_smoke_qemu_seed.py": "release_smoke_qemu_seed.py",
+    SQLITE_RUNTIME_GUEST: SQLITE_RUNTIME_GUEST,
 }
 
 

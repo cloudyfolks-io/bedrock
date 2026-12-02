@@ -169,9 +169,26 @@ class OwnedResources(unittest.TestCase):
 
     def test_dispatch_never_accepts_another_name_or_arbitrary_disk_size(self):
         for argv in (["delete", "other"], ["disk-create", self.backend.osd, "300GiB"],
+                     ["sqlite-runtime", "other", "--", "deployed", "1" * 64, "2" * 64, "60"],
                      ["shell", "other", "--", "id"]):
             with self.subTest(argv=argv), self.assertRaisesRegex(ValueError, "unsupported"):
                 self.backend.dispatch(argv)
+
+    def test_sqlite_runtime_bootstraps_from_the_pinned_fixture(self):
+        with (patch.object(self.backend, "request", return_value=(None, None, None, self.backend.home, None)),
+              patch.object(fixture.zipfile, "ZipFile") as zipapp,
+              patch.object(self.backend, "exec_guest") as remote):
+            zipapp.return_value.__enter__.return_value.read.return_value = b"print('bundled bootstrap')"
+            args = ["sqlite-runtime", self.backend.guest, "--", "deployed", "1" * 64, "2" * 64]
+            with self.assertRaisesRegex(ValueError, "invalid SQLite"):
+                self.backend.dispatch([*args, "581"])
+            remote.assert_not_called()
+            self.backend.dispatch([*args, "60"])
+            zipapp.return_value.__enter__.return_value.read.assert_called_once_with(fixture.SQLITE_RUNTIME_GUEST)
+            (command,), _ = remote.call_args
+            self.assertIn("--property=ExitType=cgroup", command)
+            self.assertEqual(command[-6:],
+                             ("-c", "print('bundled bootstrap')", str(self.backend.home), "deployed", "1" * 64, "2" * 64))
 
     def test_sparse_osd_deletion_requires_guest_scope_absence(self):
         with patch.object(fixture, "GIB", 1):

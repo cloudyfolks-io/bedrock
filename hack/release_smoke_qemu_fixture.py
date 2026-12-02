@@ -27,6 +27,7 @@ MACHINE = "pc-q35-10.2"
 MAC = "52:54:00:12:34:56"
 PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 LIMIT = 65536
+SQLITE_RUNTIME_GUEST = "release_smoke_sqlite_runtime_guest.py"
 GIB = 1024**3
 RUNTIME_DIRS = tuple(Path(path) for path in ("/usr", "/etc", "/lib", "/lib64", "/bin", "/sbin"))
 
@@ -413,11 +414,35 @@ class Fixture:
         raise ValueError("owned QEMU did not prove private SSH and read-only guest inputs")
 
     def shell(self, argv):
-        require_private_network(self.profile)
         _, _, _, inputs, _ = self.request(self.control / "guest.json")
         if (argv[:5] != ["sudo", "/usr/bin/env", "-i", f"PATH={PATH}", "/bin/bash"]
                 or len(argv) < 6 or not canonical(Path(argv[5])).is_relative_to(inputs)):
             raise ValueError("fixture shell requires an approved mounted script")
+        return self.exec_guest(argv)
+
+    def sqlite_runtime(self, argv):
+        if len(argv) != 4:
+            raise ValueError("invalid SQLite runtime capture arguments")
+        phase, frame_pin, sampler_pin, seconds = argv
+        if (phase not in ("deployed", "restored") or not re.fullmatch(r"[0-9a-f]{64}", frame_pin)
+                or not re.fullmatch(r"[0-9a-f]{64}", sampler_pin)
+                or not re.fullmatch(r"[1-9][0-9]{0,2}", seconds) or int(seconds) > 580):
+            raise ValueError("invalid SQLite runtime capture arguments")
+        _, _, _, inputs, _ = self.request(self.control / "guest.json")
+        # Bootstrap over the owned SSH channel, outside the mount it verifies.
+        with zipfile.ZipFile(sys.argv[0]) as archive:
+            program = archive.read(SQLITE_RUNTIME_GUEST).decode("utf-8")
+        return self.exec_guest((
+            "sudo", "/usr/bin/systemd-run", "--quiet", "--wait", "--pipe", "--collect",
+            "--property=Type=exec",
+            "--property=ExitType=cgroup", "--property=KillMode=control-group",
+            f"--property=RuntimeMaxSec={seconds}s", "--property=TimeoutStartSec=5s", "--property=TimeoutStopSec=5s",
+            "/usr/bin/env", "-i", f"PATH={PATH}", "LC_ALL=C", "/usr/bin/python3", "-IB",
+            "-c", program, str(inputs), phase, frame_pin, sampler_pin,
+        ))
+
+    def exec_guest(self, argv):
+        require_private_network(self.profile)
         tools = check_runtime(self.profile)
         self.require_owned_qemu(tools["qemu"])
         self.check_endpoint()
@@ -454,6 +479,8 @@ class Fixture:
             return self.delete()
         if argv[:3] == ["shell", self.guest, "--"]:
             return self.shell(argv[3:])
+        if argv[:3] == ["sqlite-runtime", self.guest, "--"]:
+            return self.sqlite_runtime(argv[3:])
         if len(argv) == 2 and argv[0] in ("check-image", "start"):
             path = Path(argv[1])
             if argv[0] == "start":

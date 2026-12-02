@@ -31,6 +31,84 @@ the coordinator nonce and binding. It checks the mounts before worker
 installation, with no mount repair. The older launcher and diagnostic
 worker are not entry points for this stage.
 
+## Sealed input layout
+
+Paths are relative to the single, read-only `GuestRunner.inputs` mount, at
+the same absolute path on the host and in the guest. The directory modes
+on the host are `0700`. Seal data files and Bash-sourced scripts at `0400`;
+seal executables at `0500`.
+
+| Path | Approved bytes |
+| --- | --- |
+| `e2e-upgrade-exact-guest.sh` | Existing pinned runtime sampler |
+| `core-runtime-inputs-deployed.json`, `core-runtime-inputs-restored.json` | Both frames from `prepare_core_release_identity` |
+| `source-harness/hack/e2e-grouped-sqlite-fixture.sh` | Signed phase adapter |
+| `source-harness/hack/e2e-managed-sqlite-{source,worker,worker-confirm,recovery,copy}.sh` | Signed fixture commands |
+| `source-harness/hack/e2e/{grouped-sqlite-boot,grouped-sqlite-custody,lib}.sh`, `source-harness/hack/e2e/tenant/clusters.sh` | Signed helper scripts; share the existing `source-harness/hack/e2e/lib.sh` |
+| `sqlite/observer/{boot_checkpoint,coldboot_evidence,sqlite_boot_observe}.py` | Exact retained files pinned in `OBSERVER` |
+| `sqlite/assets/k0s`, `sqlite/assets/k0s-airgap.tar` | Exact `k0s/k0s` and `images/k0s-airgap.tar` from the approved offline bundle |
+| `sqlite/assets/busybox.tar` | Independently approved import archive for `docker.io/library/busybox:1.37.0` |
+| `sqlite/assets/assets.json` | Exact six-field asset pin object from the protected service |
+| `sqlite/bin/bedrock-migrate` | Independently pinned Linux amd64 migration executable |
+
+`release_smoke_sqlite_collector.sqlite_mount_files(repo, source_sha, observer_dir)`
+supplies the small fixture bytes and executable flags. The assembler verifies
+the bound source commit and its signature first. Supply the dynamic asset
+files and frames from the protected service. Obtain `ubuntu_digest` from the
+approved Ubuntu 24.04 amd64 container disk; enrollment verifies the live CDI
+source against it. Include that disk's image and the fixture images in the
+verified offline install inventory. The mounting check binds archive bytes
+to the approved hashes; the signed worker checks the BusyBox import alias
+against `busybox_digest`.
+
+The mutating collector needs a guest-local
+`/var/tmp/bedrock-grouped-sqlite.<guest>.<nonce>` directory, owned by root
+with mode `0700`. Within it use `request.json` (`0600`), `proof/` (empty
+before enrollment), `assets/`, `observer/` and `bin/`, all directories at
+`0700`. Copy the pinned files from `sqlite/` into those directories. In
+`assets/`, use `0600` for `assets.json` and `0444` for `k0s`,
+`k0s-airgap.tar` and `busybox.tar` so the enrolled HTTP Pod can read its
+three file mounts. Recheck the copied digests before use. Point the fixture
+at `observer/boot_checkpoint.py`; use guest-local `bin/bedrock-migrate`
+at `0500` with `BEDROCK_MIGRATE` and its independent `BEDROCK_MIGRATE_SHA256`.
+
+### Implemented deployment member
+
+`release_smoke_sqlite_collector.deployed_collector(run, inputs, *,
+prepare_frames, guest_uid, assets, migrate_sha256)` returns a callback for
+the `deployed` phase. Bind it using the independently captured install UID
+and the same approved frame preparer and assets passed to `run_fresh_sqlite`.
+It verifies the owned runner, sealed inputs and frame. The approved QEMU
+fixture must include its `sqlite-runtime` operation and packaged
+`release_smoke_sqlite_runtime_guest.py` bootstrap. The fixture sends the
+bootstrap over the owned SSH channel without loading code from the mount.
+The bootstrap rejects nested mounts, bind aliases and mount replacements.
+It checks the sampler and frame hashes on descriptors from the approved
+9p mount, executes the sampler from a sealed memory file, and supplies
+the verified frame from a private guest directory.
+
+Both host pipes are bounded at 64 KiB. A guest-local systemd service waits
+for its command cgroup and applies a runtime limit. SSH disconnect,
+timeout, output overflow or other capture failure fences the attempt and
+requires exact owned guest teardown before returning failure. If teardown
+cannot confirm absence, leave the attempt fenced. The enclosing stage
+reuses the verified absence only after an independent recheck.
+
+The two records consumed by this projection are
+`work-fresh-sqlite-deployed.log` and `work-fresh-sqlite-deployed-exit.json`.
+The runner also retains `work-fresh-sqlite-deployed.stderr`. The collector
+verifies the captured hashes and clean exit before projecting the existing
+`deployed` envelope. `run_fresh_sqlite` saves it as `sqlite-deployed.json`
+and still makes its separate post-save `work-release-identity-deployed`
+capture for runtime replay. Both post-save samples use the same guarded
+`sqlite-runtime` operation.
+
+The deployment member fails closed for the other four phases. Completing
+the collector still requires the guest-local request and fixture transport,
+abort/reap confirmation, the unrotated original CRI watcher and inner
+domain sampler feeding `capture_boot`, and the bracketed worker-local CRI
+and child API sampler. No mutating phase runs through this member.
+
 ## Private collector protocol
 
 `collect(phase, request_bytes, *, max_bytes, deadline) -> bytes` is trusted

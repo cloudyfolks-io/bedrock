@@ -1,20 +1,25 @@
 from copy import deepcopy
 from dataclasses import replace
+import fcntl
 import json
 import os
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import subprocess
 import tempfile
+import sys
 from time import time_ns
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
 import release_core_runtime as runtime
-from release_grouped_smoke import CHECKS, StageGuest, StageRun
+from release_grouped_smoke import CHECKS, StageGuest, StageRun, write_record
 from release_smoke_guest import GuestRunner
+from release_smoke_forward import runtime_pod_image_ids
 import release_smoke_sqlite as sqlite
+import release_smoke_sqlite_collector as collector
+import release_smoke_sqlite_runtime_guest as runtime_guest
 
 
 def uid(number):
@@ -225,16 +230,15 @@ class SQLiteAdapter(unittest.TestCase):
             path.write_bytes(payload)
             path.chmod(0o400)
         self.enterContext(patch.object(runner, "check_inputs"))
-        self.capture = self.enterContext(patch.object(runner, "capture_release_identity", side_effect=self.capture_runtime))
+        self.capture = self.enterContext(patch.object(runner, "capture_sqlite_runtime", side_effect=self.capture_runtime))
         self.runner = runner
 
-    def capture_runtime(self, script, args, *, seconds, phase):
+    def capture_runtime(self, phase, frame_pin, sampler_pin, *, seconds):
         self.calls.append(f"capture-{phase}")
         saved = self.directory / f"sqlite-{phase}.json"
         self.assertEqual(sqlite.read_json(saved.read_bytes())["phase"], phase)
-        self.assertEqual(script, sqlite.RUNTIME_SCRIPT)
-        self.assertEqual(args, ("--fresh-runtime", str(self.runner.inputs), phase,
-                                self.frames[f"core-runtime-inputs-{phase}.json"][1]))
+        self.assertEqual(frame_pin, self.frames[f"core-runtime-inputs-{phase}.json"][1])
+        self.assertEqual(sampler_pin, sqlite.GUEST_SCRIPT_SHA256)
         self.assertEqual(seconds, sqlite.RUNTIME_CAPTURE_SECONDS)
         return {f"work-release-identity-{phase}.log": "1" * 64, f"work-release-identity-{phase}-exit.json": "2" * 64}
 
@@ -248,6 +252,95 @@ class SQLiteAdapter(unittest.TestCase):
                 self.run, {"binding": self.binding}, runner=self.runner, prepare_frames=self.prepare_frames,
                 guest_uid=self.guest_uid, assets=self.assets, observer_dir=self.directory, collect=collect,
             )
+
+    def test_deployed_collector_projects_owned_runtime_without_inventing_later_phases(self):
+        self.prepare_fresh()
+        frame_raw, frame_pin = self.frames[collector.DEPLOY_FRAME.name]
+        frame = sqlite.read_json(frame_raw)
+        target = frame.pop("target")
+        observed_uid = self.guest_uid
+        projection = self.identity
+        evidence = {
+            **frame, "schema": runtime.SCHEMA, "observations": [
+                {"phase": "deployed", "role": role, "cluster_uid": observed_uid,
+                 "ref": image["ref"], "index": image["digest"], "config": image["config"],
+                 "manifest": image["manifest"],
+                 "pod": {**{key: projection[role][key] for key in ("deployment_uid", "pod_uid", "container_id")},
+                         "node": "install-node", "image_id": runtime_pod_image_ids(image["ref"].split(":")[0], image)[0]},
+                 "task": {"container_id": projection[role]["container_id"], "pid": 42, "state": "RUNNING",
+                          "image_config_digest": image["config"], "cri_digest_field": "imageId"}}
+                for role, image in target.items()
+            ],
+        }
+
+        def capture(phase, runtime_frame_pin, sampler_pin, *, seconds, deployment):
+            self.assertTrue(deployment)
+            self.assertEqual((phase, runtime_frame_pin, sampler_pin), ("deployed", frame_pin, sqlite.GUEST_SCRIPT_SHA256))
+            self.assertEqual(seconds, sqlite.RUNTIME_CAPTURE_SECONDS)
+            return {
+                collector.DEPLOY_LOG: write_record(self.directory / collector.DEPLOY_LOG, evidence),
+                collector.DEPLOY_EXIT: write_record(self.directory / collector.DEPLOY_EXIT, {
+                    "exit": 0, "interrupted": False, "process_group": 42, "group_empty": True,
+                }),
+            }
+
+        request = sqlite.sqlite_request(self.run, {"binding": self.binding}, self.guest, self.lima_home,
+                                        self.guest_uid, self.images, self.assets)
+        options = {"max_bytes": sqlite.LIMIT, "deadline": self.run.not_after}
+        run_collect = collector.deployed_collector(
+            self.run, {"binding": self.binding}, prepare_frames=self.prepare_frames, guest_uid=self.guest_uid,
+            assets=self.assets, migrate_sha256="b" * 64,
+        )
+        with (patch.object(collector, "check_sqlite_mount") as layout,
+              patch.object(self.runner, "capture_sqlite_runtime", side_effect=capture) as command):
+            actual = run_collect(self.runner, "deployed", sqlite.json_bytes(request), **options)
+            self.assertEqual(sqlite.read_json(actual), {
+                **{key: request[key] for key in collector.COMMON}, "phase": "deployed", "evidence": self.identity,
+            })
+            layout.assert_called_once_with(self.runner, self.assets, "b" * 64)
+            with self.assertRaisesRegex(ValueError, "already attempted"):
+                run_collect(self.runner, "deployed", sqlite.json_bytes(request), **options)
+            with self.assertRaisesRegex(ValueError, "only supports deployed"):
+                run_collect(self.runner, "enrolled", sqlite.json_bytes(request), **options)
+            command.assert_called_once()
+
+    def test_sqlite_layout_rejects_writable_or_replaced_inputs(self):
+        self.prepare_fresh()
+        root = self.runner.inputs
+        self.runner.input_files |= collector.SQLITE_FILES
+
+        def fixture(path, content, mode=0o400):
+            target = root / path
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(content)
+            target.chmod(mode)
+            return sqlite.digest(content)
+
+        source = Path(__file__).parent
+        observer_paths = {collector.OBSERVER_DIR / name for name in sqlite.OBSERVER}
+        observer_pins = {path: fixture(path, path.name.encode()) for path in observer_paths}
+        for path, digest in collector.STATIC_PINS.items():
+            if path in observer_paths:
+                continue
+            if path.is_relative_to(collector.HARNESS_ROOT):
+                original = Path(__file__).parents[1] / path.relative_to(collector.HARNESS_ROOT)
+            else:
+                original = source / path.name
+            self.assertEqual(fixture(path, original.read_bytes()), digest)
+        for name, field in collector.ASSET_HASHES.items():
+            self.assets[field] = fixture(collector.ASSETS / name, name.encode())
+        fixture(collector.ASSETS / "assets.json", sqlite.json_bytes(self.assets))
+        migrate = fixture(collector.MIGRATE, b"test migration fixture", mode=0o500)
+        with self.assertRaisesRegex(ValueError, "read-only handoff"):
+            collector.check_sqlite_mount(self.runner, self.assets, migrate)
+        with (patch.object(collector.os, "statvfs", return_value=SimpleNamespace(f_flag=os.ST_RDONLY)),
+              patch.dict(collector.STATIC_PINS, observer_pins)):
+            collector.check_sqlite_mount(self.runner, self.assets, migrate)
+            busybox = root / collector.ASSETS / "busybox.tar"
+            busybox.unlink()
+            fixture(collector.ASSETS / "busybox.tar", b"different fixture")
+            with self.assertRaisesRegex(ValueError, "digest mismatch"):
+                collector.check_sqlite_mount(self.runner, self.assets, migrate)
 
     def test_fresh_runtime_captures_after_validated_saves_and_replay_stays_read_only(self):
         self.prepare_fresh()
@@ -619,6 +712,65 @@ class GuestCustody(unittest.TestCase):
             result = self.helper(command, gone, raw(detached), raw(final), near, lost, *args)
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("watch lost identity or continuity", result.stderr)
+
+
+class SQLiteRuntimeGuest(unittest.TestCase):
+    def test_guest_mount_rejects_root_overmount_nested_mounts_and_aliases(self):
+        inputs = "/var/tmp/input"
+        mount = f"31 20 0:44 / {inputs} ro,relatime - 9p brinputs ro\n"
+        self.assertEqual(runtime_guest.input_mount(inputs, mount), "31")
+        for extra in (
+            f"32 31 0:45 / {inputs} ro - tmpfs tmpfs ro\n",
+            f"32 31 0:51 / {inputs}/sqlite ro - tmpfs tmpfs ro\n",
+            f"32 31 0:51 / {inputs}/{runtime_guest.SAMPLER} ro - tmpfs tmpfs ro\n",
+            "32 20 0:44 / /var/tmp/alias ro - 9p brinputs ro\n",
+            "32 20 0:57 / /var/tmp/alias rw - 9p brinputs rw\n",
+        ):
+            with self.subTest(extra=extra), self.assertRaises(ValueError):
+                runtime_guest.input_mount(inputs, mount + extra)
+        with self.assertRaises(ValueError):
+            runtime_guest.input_mount(inputs, mount.replace("44 / ", "44 /some/bind/ "))
+
+    @unittest.skipUnless(sys.platform == "linux", "requires Linux sealed memory files")
+    def test_sampler_and_frame_are_pinned_to_original_mount_and_bytes(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        inputs = root / "input"
+        inputs.mkdir(mode=0o700)
+        sampler = inputs / runtime_guest.SAMPLER
+        frame = inputs / collector.DEPLOY_FRAME
+        sampler_bytes = b'test "$(<"$2/core-runtime-inputs-deployed.json")" = original\n'
+        sampler.write_bytes(sampler_bytes)
+        frame.write_bytes(b"original")
+        frame_pin, sampler_pin = sqlite.digest(b"original"), sqlite.digest(sampler_bytes)
+        fd = os.open(inputs, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            mount_id = next(line.split()[1] for line in Path(f"/proc/self/fdinfo/{fd}").read_text().splitlines()
+                            if line.startswith("mnt_id:"))
+            with self.assertRaisesRegex(ValueError, "descriptor differs"):
+                runtime_guest.require_mount(fd, "0")
+        finally:
+            os.close(fd)
+        mountinfo = root / "mountinfo"
+        mountinfo.write_text(f"{mount_id} 20 0:44 / {inputs} ro - 9p brinputs ro\n")
+        execute = subprocess.run
+        scratch = tempfile.TemporaryDirectory
+
+        def replace_before_exec(argv, **kwargs):
+            (sealed,) = kwargs["pass_fds"]
+            self.assertTrue(fcntl.fcntl(sealed, fcntl.F_GET_SEALS) & fcntl.F_SEAL_WRITE)
+            self.assertEqual(os.pread(sealed, len(sampler_bytes), 0), sampler_bytes)
+            sampler.write_bytes(b"exit 97\n")
+            frame.write_bytes(b"changed")
+            return execute(argv, **kwargs)
+
+        with (patch.object(runtime_guest, "MOUNTINFO", mountinfo),
+              patch.object(runtime_guest.tempfile, "TemporaryDirectory", side_effect=lambda **opts: scratch(dir=root)),
+              patch.object(runtime_guest.subprocess, "run", side_effect=replace_before_exec) as run):
+            with self.assertRaisesRegex(ValueError, "approval pin"):
+                runtime_guest.run(str(inputs), "deployed", frame_pin, "0" * 64)
+            run.assert_not_called()
+            self.assertEqual(runtime_guest.run(str(inputs), "deployed", frame_pin, sampler_pin), 0)
+            run.assert_called_once()
 
 
 @unittest.skipUnless(os.environ.get("RETAINED_SQLITE"), "requires the pinned retained observer and evidence")

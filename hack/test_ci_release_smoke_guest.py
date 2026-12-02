@@ -100,6 +100,14 @@ elif op == "delete":
         sys.exit(8)
     if MODE == "delete-diagnostics":
         sys.stdout.write("x" * 200000)
+elif op == "sqlite-runtime":
+    if MODE in ("sqlite-disconnect", "delete-failure"):
+        sys.exit(255)
+    if MODE == "output-overflow":
+        sys.stdout.write("x" * 200000)
+    if MODE == "command-timeout":
+        time.sleep(60)
+    print("{}")
 elif op == "shell":
     if MODE == "command-timeout":
         subprocess.Popen(["/usr/bin/sleep", "60"])
@@ -475,6 +483,41 @@ class GuestRunnerTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "capture phase already attempted"):
                 runner.capture_fresh_check(self.script.name, args, seconds=10, check="panel")
             spawn.assert_not_called()
+
+    def test_sqlite_transport_failure_confirms_guest_teardown_before_raising(self):
+        for mode, error in (("sqlite-disconnect", subprocess.CalledProcessError),
+                            ("output-overflow", ValueError), ("command-timeout", subprocess.TimeoutExpired)):
+            with self.subTest(mode=mode):
+                evidence = self.root / mode
+                evidence.mkdir(mode=0o700)
+                self.approve_backend(mode)
+                runner = self.runner(identity=guest.new_guest_identity(), evidence=evidence, osd=True)
+                runner.start()
+                capture = runner._capture_command
+                limit = 0.2 if mode == "command-timeout" else 4
+                with patch.object(runner, "_capture_command", side_effect=lambda argv, _, label: capture(argv, limit, label)):
+                    with self.assertRaises(error):
+                        runner.capture_sqlite_runtime("deployed", "1" * 64, "2" * 64, seconds=30, deployment=True)
+                self.assertFalse(runner.ready)
+                self.assertFalse(runner.home.exists())
+                self.assertEqual(json.loads((evidence / "guest-cleanup.json").read_bytes())["delete_exit"], 0)
+                with self.assertRaisesRegex(ValueError, "not ready"):
+                    runner.capture_sqlite_runtime("restored", "1" * 64, "2" * 64, seconds=30)
+                self.assertTrue(runner.cleanup()["guest_absent"])
+                with self.assertRaisesRegex(ValueError, "already attempted"):
+                    runner.cleanup()
+
+    def test_sqlite_transport_failure_fences_guest_if_teardown_is_unconfirmed(self):
+        self.approve_backend("delete-failure")
+        runner = self.runner()
+        runner.start()
+        with self.assertRaisesRegex(ValueError, "owned guest teardown is unconfirmed"):
+            runner.capture_sqlite_runtime("deployed", "1" * 64, "2" * 64, seconds=30)
+        self.assertFalse(runner.ready)
+        self.assertTrue(runner.home.exists())
+        self.assertFalse((self.evidence / "guest-cleanup.json").exists())
+        with self.assertRaisesRegex(ValueError, "already attempted"):
+            runner.cleanup()
 
     def test_release_identity_rejects_invalid_structured_stdout(self):
         invalid = (b"", b"\xff", b"[]", b"{}\n{}", b'{"value":NaN}', b'{"value":{"key":1,"key":2}}')
