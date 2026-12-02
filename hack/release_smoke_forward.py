@@ -385,51 +385,56 @@ def _frame_bytes(frame, run):
     return json.dumps(frame, sort_keys=True).encode() + b"\n"
 
 
-def _runtime_images(observations, frame):
-    if not isinstance(observations, list) or len(observations) != 4:
-        raise ValueError("forward runtime requires four image observations")
-    pending = {(phase, role) for phase in ("source", "target") for role in PRODUCTS}
+def check_runtime_images(observations, phases):
+    """Verify one Bedrock and Fabric runtime per phase; only legacy source omits the task."""
+    pending = {(phase, role) for phase in phases for role in PRODUCTS}
+    if not isinstance(observations, list) or len(observations) != len(pending):
+        raise ValueError("runtime requires one observation per phase and product")
     cluster_uids = set()
     identities = set()
     for item in observations:
         _require_fields(item, ("phase", "role", "cluster_uid", "ref", "index", "manifest", "config", "pod", "task"),
-                        "forward image observation")
+                        "runtime image observation")
         phase, role = item["phase"], item["role"]
-        if not _matches(r"source|target", phase) or not _matches(r"bedrock|fabric", role) or (phase, role) not in pending:
-            raise ValueError("unexpected or repeated forward image observation")
+        if not isinstance(phase, str) or not isinstance(role, str) or (phase, role) not in pending:
+            raise ValueError("unexpected or repeated runtime image observation")
         pending.remove((phase, role))
-        image = frame[phase][role]
+        image = phases[phase][role]
         if (item["ref"], item["index"], item["manifest"], item["config"]) != (
                 image["ref"], image["digest"], image["manifest"], image["config"]):
-            raise ValueError(f"forward {phase} {role} runtime does not match the checked OCI graph")
+            raise ValueError(f"{phase} {role} runtime does not match the checked OCI graph")
         pod = item["pod"]
-        _require_fields(pod, ("deployment_uid", "pod_uid", "node", "image_id", "container_id"), "forward Pod")
+        _require_fields(pod, ("deployment_uid", "pod_uid", "node", "image_id", "container_id"), "runtime Pod")
+        # Kubelet publishes CRI ImageRef in Pod status; CRI ImageId is checked on the task.
+        repository = PRODUCTS[role]
+        image_ids = (
+            f"{repository}@{image['digest']}", f"{repository}@{image['manifest']}",
+            image["config"], f"containerd://{image['config']}",
+        )
         if (not all(_matches(OBJECT_ID, uid) for uid in (item["cluster_uid"], pod["deployment_uid"], pod["pod_uid"]))
                 or not _matches(r"[a-z0-9][a-z0-9.-]{0,252}", pod["node"])
                 or not _matches(r"containerd://" + SHA256, pod["container_id"])
-                or not isinstance(pod["image_id"], str)):
-            raise ValueError(f"invalid forward {phase} {role} Pod identity")
+                or pod["image_id"] not in image_ids):
+            raise ValueError(f"invalid {phase} {role} Pod identity")
         cluster_uids.add(item["cluster_uid"])
         for field in ("deployment_uid", "pod_uid", "container_id"):
             identity = (phase, pod[field])
             if identity in identities:
-                raise ValueError("repeated forward workload identity")
+                raise ValueError("repeated workload identity")
             identities.add(identity)
         task = item["task"]
         if phase == "source":
-            image_id = pod["image_id"].removeprefix("containerd://").removeprefix(f"{PRODUCTS[role]}@")
-            if task is not None or image_id not in (image["digest"], image["manifest"], image["config"]):
+            if task is not None:
                 raise ValueError(f"invalid source {role} runtime image")
             continue
         _require_fields(task, ("container_id", "pid", "state", "image_config_digest", "cri_digest_field"),
-                        "forward running task")
+                        "running task")
         if (task["container_id"] != pod["container_id"] or not _positive_int(task["pid"])
                 or task["state"] != "RUNNING" or task["image_config_digest"] != image["config"]
-                or task["cri_digest_field"] not in ("imageId", "imageRef")
-                or pod["image_id"].removeprefix("containerd://") != image["config"]):
-            raise ValueError(f"invalid target {role} task identity")
+                or task["cri_digest_field"] not in ("imageId", "imageRef")):
+            raise ValueError(f"invalid {phase} {role} task identity")
     if len(cluster_uids) != 1:
-        raise ValueError("forward source and target do not identify the same cluster")
+        raise ValueError("runtime observations do not identify the same cluster")
     return cluster_uids.pop()
 
 
@@ -499,7 +504,7 @@ def forward_runtime_proof(raw, *, run, frame, exit_code):
     _require_fields(runtime, ("schema", "observations", "journal"), "forward runtime")
     if runtime["schema"] != RUNTIME_SCHEMA:
         raise ValueError("unexpected terminal forward runtime schema")
-    cluster_uid = _runtime_images(runtime["observations"], frame)
+    cluster_uid = check_runtime_images(runtime["observations"], {phase: frame[phase] for phase in ("source", "target")})
     journal = runtime["journal"]
     _check_journal(journal)
     common = {
@@ -525,20 +530,28 @@ def verify_forward_log(run, frame, exit_code, raw):
     return forward_runtime_proof(raw, run=run, frame=frame, exit_code=exit_code)
 
 
+def clean_guest_command_exit(raw):
+    """Check the runner's exact exit schema for a successful, reaped command."""
+    if type(raw) is not bytes or not 0 < len(raw) <= FORWARD_EXIT_LIMIT:
+        raise ValueError("invalid guest exit record size or type")
+    try:
+        status = json_mapping(raw.decode("utf-8"))
+    except (ValueError, RecursionError) as exc:
+        raise ValueError("invalid guest exit JSON") from exc
+    _require_fields(status, ("exit", "interrupted", "process_group", "group_empty"), "guest exit")
+    if status["interrupted"] is not False or status["group_empty"] is not True or not _positive_int(status["process_group"]):
+        raise ValueError("guest exit does not prove clean command completion")
+    if type(status["exit"]) is not int or status["exit"] != 0:
+        raise ValueError("guest did not exit successfully")
+    return status["exit"]
+
+
 def replay_forward_evidence(run, frame, records):
     """Rebuild observations from the exact native runner log and exit record."""
     _require_fields(records, (FORWARD_LOG, FORWARD_EXIT), "forward runner evidence")
     exit_raw = records[FORWARD_EXIT]
-    if type(exit_raw) is not bytes or not 0 < len(exit_raw) <= FORWARD_EXIT_LIMIT:
-        raise ValueError("invalid forward guest exit record size or type")
-    try:
-        status = json_mapping(exit_raw.decode("utf-8"))
-    except (ValueError, RecursionError) as exc:
-        raise ValueError("invalid forward guest exit JSON") from exc
-    _require_fields(status, ("exit", "interrupted", "process_group", "group_empty"), "forward guest exit")
-    if status["interrupted"] is not False or status["group_empty"] is not True or not _positive_int(status["process_group"]):
-        raise ValueError("forward guest exit does not prove clean command completion")
-    observations = forward_runtime_proof(records[FORWARD_LOG], run=run, frame=frame, exit_code=status["exit"])
+    exit_code = clean_guest_command_exit(exit_raw)
+    observations = forward_runtime_proof(records[FORWARD_LOG], run=run, frame=frame, exit_code=exit_code)
     observations["forward_upgrade"]["guest_exit_sha256"] = hashlib.sha256(exit_raw).hexdigest()
     return observations
 

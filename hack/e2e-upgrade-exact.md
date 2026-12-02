@@ -139,10 +139,12 @@ actual containerd index, its Linux amd64 manifest and config, and the owned
 ready Pod UID, node, image ID and container ID. Each target observation also
 requires the matching CRI container ID, name, Pod UID, and running state
 from `crictl inspect --output json`, and a `RUNNING` containerd task with a
-nonzero PID. The Pod status and CRI status must agree with the platform
-config digest from the admitted OCI graph. Use `status.imageId` when supplied;
-legacy `status.imageRef` qualifies only if it reports that bare config
-digest. A missing proof, tag, or repository/index digest alone fails.
+nonzero PID. Kubernetes 1.36.3 exposes CRI `ImageRef` as Pod `imageID`.
+Accept only the approved repository with its exact index or Linux/amd64
+manifest digest, or the exact config digest in its bare or `containerd://`
+form. The task must separately prove the exact config via CRI `status.imageId`.
+Legacy `status.imageRef` qualifies as task config proof only if `imageId` is
+absent or empty and it reports that bare config digest.
 The task records `image_config_digest` and `cri_digest_field`. Source
 observations carry `task: null`.
 
