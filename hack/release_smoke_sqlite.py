@@ -23,6 +23,7 @@ from types import MappingProxyType
 from release_core_runtime import PHASES
 from release_grouped_smoke import write_record_at
 from release_smoke_forward import TARGET_K0S, checked_file, private_bytes
+from release_smoke_forward_stage import GUEST_SCRIPT_SHA256
 from release_smoke_guest import GuestRunner
 from release_smoke_receipt import INDEX, MAX_JSON_BYTES, REPOSITORY, SHA256, _check_binding, _matches, _require_fields, _unique
 
@@ -526,6 +527,16 @@ def run_sqlite(run, inputs, *, guest, lima_home, guest_uid, images, assets, obse
         os.close(fd)
 
 
+def check_fresh_runner(run, runner):
+    require(run.stage == STAGE and isinstance(runner, GuestRunner) and runner.identity == run.guest
+             and runner.evidence == run.directory and runner.not_after == run.not_after
+             and runner.ready and not runner.cleanup_attempted and not runner.reap_unconfirmed
+             and (runner.evidence_info.st_dev, runner.evidence_info.st_ino) == run.directory_identity,
+            "fresh SQLite requires the exact ready, owned stage guest")
+    runner.check_evidence()
+    runner.check_inputs()
+
+
 def run_fresh_sqlite(run, inputs, *, runner, prepare_frames, guest_uid, assets, observer_dir, collect):
     """Run live SQLite on the admitted runner and return observations and immutable capture pins.
 
@@ -535,18 +546,12 @@ def run_fresh_sqlite(run, inputs, *, runner, prepare_frames, guest_uid, assets, 
     Keep the returned pins outside the evidence directory. Pass a dict copy
     of the pins to the separate runtime replay.
     """
-    require(run.stage == STAGE and isinstance(runner, GuestRunner) and runner.identity == run.guest
-            and runner.evidence == run.directory and runner.not_after == run.not_after
-            and runner.ready and not runner.cleanup_attempted and not runner.reap_unconfirmed
-            and (runner.evidence_info.st_dev, runner.evidence_info.st_ino) == run.directory_identity,
-            "fresh SQLite requires the exact ready, owned stage guest")
+    check_fresh_runner(run, runner)
     frame_names = {phase: f"core-runtime-inputs-{phase}.json" for phase in PHASES[STAGE]}
     frames = prepare_frames(run)
     require(frames.keys() == set(frame_names.values()), "fresh SQLite requires both prepared runtime frames")
     require({Path(RUNTIME_SCRIPT), *(Path(name) for name in frame_names.values())} <= runner.input_files,
             "fresh SQLite requires the runtime script and both prepared frames on the guest mount")
-    runner.check_evidence()
-    runner.check_inputs()
     for name in frame_names.values():
         raw, pin = frames[name]
         checked_file(runner.inputs / name, pin, MAX_JSON_BYTES, size=len(raw))
@@ -557,9 +562,8 @@ def run_fresh_sqlite(run, inputs, *, runner, prepare_frames, guest_uid, assets, 
 
     def capture_runtime(phase):
         _, pin = frames[frame_names[phase]]
-        capture_pins.update(runner.capture_release_identity(
-            RUNTIME_SCRIPT, ("--fresh-runtime", str(runner.inputs), phase, pin),
-            seconds=RUNTIME_CAPTURE_SECONDS, phase=phase,
+        capture_pins.update(runner.capture_sqlite_runtime(
+            phase, pin, GUEST_SCRIPT_SHA256, seconds=RUNTIME_CAPTURE_SECONDS,
         ))
 
     observations = run_sqlite(

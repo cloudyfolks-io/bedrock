@@ -379,6 +379,7 @@ class GuestRunner:
         self.ready = False
         self.reap_unconfirmed = False
         self.cleanup_attempted = False
+        self._aborted_cleanup = None
         self.disk_cleanup_digests = None
         self.forward_digests = None
         self._capture_attempts = set()
@@ -644,6 +645,38 @@ class GuestRunner:
             raise ValueError("guest command process group cleanup is unconfirmed")
         return self._shell(script, args, seconds=seconds, label=f"work-fresh-{check}", structured=True)
 
+    def capture_sqlite_runtime(self, phase, frame_pin, sampler_pin, *, seconds, deployment=False):
+        """Use the mount-independent backend bootstrap for a SQLite runtime sample."""
+        if not self.ready or self.cleanup_attempted or self.reap_unconfirmed:
+            raise ValueError("disposable guest is not ready for SQLite runtime capture")
+        if (phase not in PHASES["fresh_install_sqlite"] or (deployment and phase != "deployed")
+                or not all(isinstance(pin, str) and re.fullmatch(SHA256, pin) for pin in (frame_pin, sampler_pin))
+                or type(seconds) is not int or not 20 < seconds <= 600):
+            raise ValueError("invalid SQLite runtime capture")
+        seconds = min(seconds, int((self.not_after - datetime.now(timezone.utc)).total_seconds()))
+        if seconds <= 20:
+            raise ValueError("SQLite approval has insufficient time for capture")
+        self.check_inputs()
+        label = "work-fresh-sqlite-deployed" if deployment else f"work-release-identity-{phase}"
+        try:
+            return self._capture_command(
+                ("sqlite-runtime", self.identity.name, "--", phase, frame_pin, sampler_pin, str(seconds - 20)),
+                seconds, label,
+            )
+        except BaseException as error:
+            # A local pipe or SSH failure cannot establish guest command absence.
+            with defer_signals():
+                self.ready = False
+                try:
+                    result = self.cleanup()
+                    if result is None:
+                        raise ValueError("SQLite abort did not verify guest absence")
+                    self._aborted_cleanup = MappingProxyType(result)
+                except Exception as cleanup_error:
+                    cleanup_error.add_note(f"SQLite runtime capture failure: {error}")
+                    raise ValueError("SQLite runtime capture failed and owned guest teardown is unconfirmed") from cleanup_error
+            raise
+
     def _capture_command(self, argv, seconds, label):
         if label in self._capture_attempts:
             raise ValueError("structured guest capture phase already attempted")
@@ -710,6 +743,14 @@ class GuestRunner:
     def cleanup(self):
         """Attempt deletion and attest absence. A failed cleanup is never reusable."""
         if self.cleanup_attempted:
+            if self._aborted_cleanup is not None:
+                # The outer stage still owns teardown. Reuse its once-only proof
+                # after independently checking that the aborted guest stayed absent.
+                proof = self._aborted_cleanup
+                self._aborted_cleanup = None
+                if self.home_info is not None or not absent(self.home) or any(host_inventory(self.token).values()):
+                    raise ValueError("aborted SQLite guest resources reappeared")
+                return dict(proof)
             raise ValueError("guest cleanup already attempted")
         self.cleanup_attempted = True
         self.check_home()
