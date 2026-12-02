@@ -118,6 +118,10 @@ def replay_tenant_workloads(summary, signature, records, *, expected_binding, ex
                             guest_uid, pins, challenges, ceph_uid, ceph_fsid, pvc_uids, payload_sha256):
     """Replay the four native tenant workload and storage leaves as one signed unit.
 
+    The VM claim pin identifies the disposable data disk used for persistence.
+    That disk and the declared VMI boot order cannot identify the mounted guest
+    root. This replay cannot satisfy a boot-root or consumed CDI source gate.
+
     The protected caller pins the collector signer/keyring independently of
     the tag signer, the core-index summary digest,
     fixture namespace and guest UIDs, created workload UIDs, fixture image

@@ -210,6 +210,19 @@ class TenantWorkloadReplayTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "differs from the approved guest or namespace"):
             self.replay()
 
+    def test_signed_vm_leaf_cannot_claim_boot_root_from_data_disk_or_vmi_spec(self):
+        observed = self.leaves["tenant_vm"]["observed"]
+        for label, projection in (
+            ("disposable data disk", observed["write"]["vmi"]["disk"]),
+            ("static VMI spec", {
+                "domain": {"devices": {"disks": [{"name": "rootdisk", "bootOrder": 1}]}},
+                "volumes": [{"name": "rootdisk", "dataVolume": {"name": "tenant-vm-root"}}],
+            }),
+        ):
+            with self.subTest(projection=label), self.assertRaisesRegex(ValueError, "unexpected fields in tenant_vm"):
+                observed["boot_root"] = projection
+                self.replay()
+
     def test_requires_bracketed_probes_and_ordered_replacement(self):
         original = deepcopy(self.leaves)
         for path, invalid, reason in (
