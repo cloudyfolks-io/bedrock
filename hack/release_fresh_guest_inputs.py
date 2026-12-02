@@ -11,6 +11,7 @@ from pathlib import Path
 from types import MappingProxyType
 
 import release_core_ceph_osd as ceph
+import release_core_etcd_preload as etcd_preload
 import release_core_fresh_install as install
 import release_core_managed_etcd as etcd
 import release_core_panel as panel
@@ -91,7 +92,8 @@ def _prepared_frames(run, frames, identity):
     return frames
 
 
-def assemble_fresh_guest_inputs(source, *, run, inputs, frames, repo, crictl, crictl_sha256, fixtures):
+def assemble_fresh_guest_inputs(source, *, run, inputs, frames, repo, crictl, crictl_sha256, fixtures,
+                                supplemental_etcd=None):
     """Populate an empty source owned by the service; discard partial trees on failure.
 
     Pass check_smoke_inputs's output from the protected artifact view and the
@@ -101,6 +103,8 @@ def assemble_fresh_guest_inputs(source, *, run, inputs, frames, repo, crictl, cr
     the panel test binary built from the approved harness. The service
     separately approves the base, proves the read-only handoff, and verifies
     the mounted view before constructing a FreshGuestHandoff.
+    For managed etcd, supply supplemental_etcd=(private archive path, approved
+    SHA-256 from the verified supplemental graph).
     """
     install._identity(run)
     binding = dict(inputs["binding"])
@@ -183,6 +187,13 @@ def assemble_fresh_guest_inputs(source, *, run, inputs, frames, repo, crictl, cr
             output.write(raw)
     for name, (path, digest) in sorted(fixtures.items()):
         copy_file(name, path, digest, FIXTURE_LIMITS[name])
+    if supplemental_etcd is not None:
+        path, digest = supplemental_etcd
+        script = etcd_preload.preload_script()
+        with write_file(etcd_preload.SCRIPT, etcd_preload.SCRIPT_SHA256) as output:
+            output.write(script)
+        executables |= {etcd_preload.SCRIPT}
+        copy_file(etcd_preload.ARCHIVE, path, digest, MAX_ARCHIVE_SIZE)
     copy_file(install.CRICTL, crictl, crictl_sha256, install.CRICTL_LIMIT)
     install.check_crictl(source / install.CRICTL, crictl_sha256)
     copy_file(relative_assets / SUMS, assets / SUMS, binding["sha256sums_sha256"], 64 * 1024)
