@@ -24,7 +24,7 @@ from release_grouped_smoke import (
 from release_smoke_forward import (
     FORWARD_EXIT_LIMIT, MAX_ARCHIVE_SIZE, OBJECT_ID, RUNTIME_LIMIT, SUMS, checked_file, checked_sums, names,
 )
-from release_smoke_guest import GuestRunner, LIMA_ROOT, defer_signals
+from release_smoke_guest import GuestRunner, LIMA_ROOT, SQLITE_CRI_UUID_FILE, defer_signals, sqlite_cri_uuid_bytes
 from release_smoke_host import (
     approved_slot_locks, check_core_guest_teardown, check_host_capacity, check_protected_host,
     check_readonly_handoff, pinned_slot, record_core_guest_teardown, record_exists, write_observations,
@@ -78,7 +78,7 @@ def _overlap(first, second):
 def launch_fresh_install_stage(*, prepared, artifact_root, prove_artifact_isolation,
                                batch, not_after, locks, slot_directory, guest, fixture, pins,
                                authorize, check_idle, guest_root, open_guest_handoff, prove_guest_isolation,
-                               install, setup_panel, collect_sqlite):
+                               install, setup_panel, collect_sqlite, sqlite_cri_disk=False):
     """Run only the canonical fresh install stage under the shared quarantine.
 
     The protected service owns `prepared` and its checked, isolated artifact
@@ -88,8 +88,8 @@ def launch_fresh_install_stage(*, prepared, artifact_root, prove_artifact_isolat
 
     `open_guest_handoff(run, inputs, frames)` assembles the exact verified assets
     at their original relative paths, the approved supplemental etcd tar and
-    preload script, and seals the runtime frames on
-    `guest_root`. It yields a FreshGuestHandoff and removes the mount and reaps
+    preload script, and seals the runtime frames and optional SQLite CRI disk
+    UUID on `guest_root`. It yields a FreshGuestHandoff, removes the mount and reaps
     helpers on exit, including on partial setup. Entry must enforce
     `run.not_after` independently: stage signals are deferred until cleanup
     is registered. Keep the launcher single-threaded and its handlers intact.
@@ -97,7 +97,9 @@ def launch_fresh_install_stage(*, prepared, artifact_root, prove_artifact_isolat
     approved base. Never pass controlling FDs to children.
     `install(run, runner, inputs)` installs the exact offline release on the
     owned runner using the rebased guest paths and returns its observed
-    kube-system UID. `setup_panel(run, runner, guest_uid)` prepares the panel
+    kube-system UID. Enable `sqlite_cri_disk` only with the approved install
+    that mounts the dedicated disk before either k0s service can start.
+    `setup_panel(run, runner, guest_uid)` prepares the panel
     fixture and returns its observed VM UID. `collect_sqlite` implements
     run_fresh_sqlite's owned collector contract.
 
@@ -106,7 +108,9 @@ def launch_fresh_install_stage(*, prepared, artifact_root, prove_artifact_isolat
     artifact mount. This entry point has no batch completion or signing path.
     """
     require_single_threaded_launcher()
-    check_protected_host(fixture)
+    if type(sqlite_cri_disk) is not bool:
+        raise ValueError("fresh smoke requires an explicit SQLite CRI disk policy")
+    check_protected_host(fixture, sqlite_cri_disk=sqlite_cri_disk)
     locks = approved_slot_locks(locks, slot_directory)
     if (not isinstance(guest, StageGuest) or not _matches(r"br-[0-9a-f]{16}", guest.name)
             or guest.lima_home != LIMA_ROOT / f"brup.{guest.name[3:]}"):
@@ -204,6 +208,10 @@ def launch_fresh_install_stage(*, prepared, artifact_root, prove_artifact_isolat
 
         frames = prepare_frames(run)
         target = json.loads(frames["core-runtime-inputs-deployed.json"][0])["target"]
+        sqlite_cri_uuid = str(uuid4()) if sqlite_cri_disk else None
+        if sqlite_cri_uuid is not None:
+            raw = sqlite_cri_uuid_bytes(sqlite_cri_uuid)
+            frames = MappingProxyType({**frames, SQLITE_CRI_UUID_FILE: (raw, hashlib.sha256(raw).hexdigest())})
         sqlite_images = {role: {key: image[key] for key in ("ref", "manifest", "config")} for role, image in target.items()}
         runner = None
         teardown_sha256 = None
@@ -239,6 +247,7 @@ def launch_fresh_install_stage(*, prepared, artifact_root, prove_artifact_isolat
             runner = GuestRunner(
                 identity=guest, evidence=directory, inputs=guest_root, input_files=handoff.input_files,
                 base=handoff.base, base_sha256=handoff.base_sha256, fixture=fixture, not_after=deadline, osd=True,
+                sqlite_cri_uuid=sqlite_cri_uuid,
             )
             check_inputs()
             if not {path.relative_to(guest_root) for path in (guest_bundle, guest_binary)} <= runner.input_files:

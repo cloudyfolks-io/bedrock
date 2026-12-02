@@ -1,6 +1,7 @@
 import hashlib
 import io
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -12,6 +13,9 @@ from unittest.mock import patch
 
 import release_smoke_qemu_build as build
 import release_smoke_qemu_fixture as fixture
+
+
+FS_UUID = "4ced942c-b266-44cf-86a6-6d241fc091ad"
 
 
 class IsolationProfile(unittest.TestCase):
@@ -38,6 +42,17 @@ class IsolationProfile(unittest.TestCase):
         self.assertEqual(values("-display") + values("-monitor") + values("-serial"), ["none"] * 3)
         self.assertNotIn("-nic", argv)
         self.assertNotIn("-incoming", argv)
+
+    def test_sqlite_disk_only_adds_a_separate_serial_device(self):
+        home = Path("/var/tmp/brup.0123456789abcdef")
+        args = (Path("/usr/bin/qemu"), home, "br-0123456789abcdef", Path("/private/inputs"),
+                Path("/usr/share/OVMF/code.fd"), "osd-0123456789abcdef")
+        legacy = fixture.qemu_args(*args)
+        name = "sqlite-cri-0123456789abcdef"
+        self.assertEqual(fixture.qemu_args(*args, name), legacy + [
+            "-drive", f"if=none,id=sqlite-cri,format=raw,file={home}/_disks/{name}/data.raw",
+            "-device", "virtio-blk-pci,drive=sqlite-cri,serial=bedrock-sqlite-cri,romfile=",
+        ])
 
     @unittest.skipUnless(sys.platform == "linux", "requires Linux namespace identities")
     def test_preflight_refuses_a_network_interface_before_tools(self):
@@ -88,6 +103,21 @@ class IsolationProfile(unittest.TestCase):
                 fixture.check_runtime({})
         tool.assert_not_called()
 
+    def test_ext4_tool_uses_immutable_config_and_dependency_closure(self):
+        tool_paths = {name: Path(f"/approved/{name}") for name in (*fixture.TOOLS, fixture.EXT4_TOOL)}
+        profile = {"tools": tool_paths, "runtime": []}
+        deps = {tool_paths["loader"], tool_paths["libslirp"]}
+        with (patch.object(fixture, "required_runtime_files", side_effect=lambda: ({}, set())),
+              patch.object(fixture, "pinned_tool", side_effect=lambda _pins, name: tool_paths[name]),
+              patch.object(fixture, "pinned_file", side_effect=lambda pin, **_: pin),
+              patch.object(fixture, "resolved_libraries", return_value=deps) as resolve):
+            profile["runtime"] = [Path("/etc/other.conf")]
+            with self.assertRaisesRegex(ValueError, "approved runtime closure"):
+                fixture.check_runtime(profile)
+            profile["runtime"].append(fixture.EXT4_CONFIG)
+            self.assertEqual(fixture.check_runtime(profile), tool_paths)
+            resolve.assert_any_call(tool_paths["loader"], tool_paths[fixture.EXT4_TOOL])
+
     def test_writable_submount_under_library_path_is_rejected(self):
         mountinfo = (
             "21 19 0:34 / / ro - squashfs /dev/loop1 ro\n"
@@ -128,6 +158,13 @@ class IsolationProfile(unittest.TestCase):
         with zipfile.ZipFile(io.BytesIO(fixture_bytes)) as archive:
             self.assertEqual(set(archive.namelist()), {*build.SOURCES, "tool-pins.json"})
             self.assertEqual(json.loads(archive.read("tool-pins.json")), pins)
+        self.assertNotIn("sqlite_cri_disk", json.loads(contract))
+        pins["tools"][fixture.EXT4_TOOL] = {"path": "/usr/sbin/mke2fs", "sha256": "6" * 64}
+        with self.assertRaisesRegex(ValueError, "approved ext4 configuration"):
+            build.package(build.json_bytes(pins), "qcow2")
+        pins["runtime"].append({"path": str(fixture.EXT4_CONFIG), "sha256": "5" * 64})
+        _, contract = build.package(build.json_bytes(pins), "qcow2")
+        self.assertEqual(json.loads(contract)["sqlite_cri_disk"], fixture.SQLITE_CRI_SERIAL)
         pins["tools"]["ssh"]["sha256"] = ""
         with self.assertRaisesRegex(ValueError, "independent SHA-256"):
             build.package(build.json_bytes(pins), "qcow2")
@@ -159,13 +196,16 @@ class OwnedResources(unittest.TestCase):
         self.backend.control.mkdir(mode=0o700)
         self.backend.guest = "br-0123456789abcdef"
         self.backend.osd = "osd-0123456789abcdef"
+        self.backend.sqlite_cri = "sqlite-cri-0123456789abcdef"
         self.backend.instance = root / self.backend.guest
         self.backend.pidfile = self.backend.instance / "qemu.pid"
         self.backend.endpoint = self.backend.control / "ssh.sock"
         self.backend.disk_root = root / "_disks"
-        self.backend.disk = self.backend.disk_root / self.backend.osd
+        self.osd = self.backend.disk_root / self.backend.osd
+        self.cri = self.backend.disk_root / self.backend.sqlite_cri
         self.backend.scope = root / "cgroup"
         self.backend.tools = {}
+        self.backend.profile = {"tools": self.backend.tools}
 
     def test_dispatch_never_accepts_another_name_or_arbitrary_disk_size(self):
         for argv in (["delete", "other"], ["disk-create", self.backend.osd, "300GiB"],
@@ -176,7 +216,7 @@ class OwnedResources(unittest.TestCase):
                 self.backend.dispatch(argv)
 
     def test_sqlite_runtime_bootstraps_from_the_pinned_fixture(self):
-        with (patch.object(self.backend, "request", return_value=(None, None, None, self.backend.home, None)),
+        with (patch.object(self.backend, "request", return_value=(None, None, None, self.backend.home, None, None)),
               patch.object(fixture.zipfile, "ZipFile") as zipapp,
               patch.object(self.backend, "exec_guest") as remote):
             zipapp.return_value.__enter__.return_value.read.return_value = b"print('bundled bootstrap')"
@@ -204,31 +244,116 @@ class OwnedResources(unittest.TestCase):
 
     def test_sparse_osd_deletion_requires_guest_scope_absence(self):
         with patch.object(fixture, "GIB", 1):
-            self.backend.disk_create()
+            self.backend.disk_create(self.backend.osd)
         self.assertEqual(self.backend.disk_list(), [self.backend.osd])
-        self.assertEqual((self.backend.disk / "data.raw").stat().st_size, 60)
+        self.assertEqual((self.osd / "data.raw").stat().st_size, 60)
         self.backend.instance.mkdir(mode=0o700)
         with self.assertRaisesRegex(ValueError, "guest absence"):
-            self.backend.disk_delete()
+            self.backend.disk_delete(self.backend.osd)
         self.backend.delete()
-        self.backend.disk_delete()
+        self.backend.disk_delete(self.backend.osd)
         self.assertEqual(self.backend.disk_list(), [])
 
     def test_scope_fences_osd_even_without_guest_directory(self):
         with patch.object(fixture, "GIB", 1):
-            self.backend.disk_create()
+            self.backend.disk_create(self.backend.osd)
         self.backend.create_scope()
         with self.assertRaisesRegex(ValueError, "guest absence"):
-            self.backend.disk_delete()
+            self.backend.disk_delete(self.backend.osd)
         with patch.object(self.backend, "scope_populated", return_value=False):
             self.backend.delete()
-        self.backend.disk_delete()
+        self.backend.disk_delete(self.backend.osd)
+
+    def test_failed_ext4_preparation_is_reapable_and_never_promoted(self):
+        with (patch.object(self.backend, "request", return_value=(None,) * 5 + (FS_UUID,)),
+              patch.object(fixture, "check_runtime", return_value={fixture.EXT4_TOOL: Path("/pinned/mke2fs")}),
+              patch.object(fixture, "GIB", 1),
+              patch.object(fixture.subprocess, "run", side_effect=subprocess.CalledProcessError(1, "mkfs")) as run):
+            with self.assertRaises(subprocess.CalledProcessError):
+                self.backend.dispatch(["disk-create", self.backend.sqlite_cri, f"{fixture.SQLITE_CRI_GIB}GiB"])
+        self.assertEqual(run.call_args.args[0][-5:-3], ("-U", FS_UUID))
+        self.assertTrue((self.cri / "data.pending").is_file())
+        self.assertFalse((self.cri / "data.raw").exists())
+        self.assertEqual(self.backend.disk_list(), [self.backend.sqlite_cri])
+        self.backend.disk_delete(self.backend.sqlite_cri)
+        self.assertEqual(self.backend.disk_list(), [])
+
+    @unittest.skipUnless(sys.platform == "linux" and Path("/usr/sbin/mkfs.ext4").is_file(),
+                         "requires desktop ext4 formatter")
+    def test_real_formatter_creates_fresh_ext4_on_only_the_owned_image(self):
+        with (patch.object(self.backend, "request", return_value=(None,) * 5 + (FS_UUID,)),
+              patch.object(fixture, "check_runtime", return_value={fixture.EXT4_TOOL: Path("/usr/sbin/mkfs.ext4")}),
+              patch.object(fixture, "GIB", 8 * 1024**2)):
+            self.backend.disk_create(self.backend.osd)
+            self.backend.disk_create(self.backend.sqlite_cri)
+        image = self.cri / "data.raw"
+        fixture.check_fresh_ext4(image, fixture.owned_disk_file(image), FS_UUID)
+        with self.assertRaisesRegex(ValueError, "approved filesystem UUID"):
+            fixture.check_fresh_ext4(image, image.stat(), FS_UUID.replace("4ced", "0ced"))
+        with image.open("r+b") as output:
+            output.seek(1024 + 0x34)
+            output.write(b"\x01")
+        with self.assertRaisesRegex(ValueError, "not fresh"):
+            fixture.check_fresh_ext4(image, image.stat(), FS_UUID)
+        with (self.osd / "data.raw").open("rb") as source:
+            self.assertEqual(source.read(2048), bytes(2048))
+        self.assertEqual(self.backend.disk_list(), [self.backend.osd, self.backend.sqlite_cri])
+        self.backend.disk_delete(self.backend.sqlite_cri)
+        self.backend.disk_delete(self.backend.osd)
+
+    def test_request_binds_uuid_serial_and_layout_to_readonly_handoff(self):
+        inputs = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        record = inputs / fixture.SQLITE_CRI_UUID_FILE
+        record.write_text(json.dumps({"filesystem_uuid": FS_UUID}))
+        record.chmod(0o400)
+        osd = {"name": self.backend.osd, "format": False}
+        cri = {"name": self.backend.sqlite_cri, "format": False, "serial": fixture.SQLITE_CRI_SERIAL,
+               "filesystem_uuid": FS_UUID}
+        config = {
+            "schema": fixture.SCHEMA, "guest": self.backend.guest, "vmType": "qemu", "arch": "x86_64",
+            "cpus": 24, "memory": "32GiB", "disk": "175GiB", "additionalDisks": [osd, cri],
+            "mounts": [{"location": str(inputs), "mountPoint": str(inputs), "writable": False}],
+            "images": [{"location": "/var/tmp/base.img", "arch": "x86_64",
+                        "digest": "sha256:" + "a" * 64, "format": "qcow2"}],
+            "containerd": {"system": False, "user": False}, "isolation": "isolated-control-only",
+            "image_policy": fixture.IMAGE_POLICY, "fixture_log_limit_bytes": 64 * 1024**2,
+            "fixture_contract_sha256": "1" * 64,
+        }
+        request = self.backend.control / "guest.json"
+        request.touch(mode=0o600)
+        with patch.object(fixture.os, "statvfs", return_value=SimpleNamespace(f_flag=os.ST_RDONLY)):
+            request.write_text(json.dumps(config))
+            with self.assertRaisesRegex(ValueError, "approved owned disk layout"):
+                self.backend.request(request)
+            self.backend.tools[fixture.EXT4_TOOL] = {}
+            self.assertEqual(self.backend.request(request)[-2:], (self.backend.osd, FS_UUID))
+            for field, value in (("filesystem_uuid", FS_UUID.replace("4ced", "0ced")), ("serial", "other")):
+                request.write_text(json.dumps(config | {"additionalDisks": [osd, cri | {field: value}]}))
+                with self.assertRaises(ValueError):
+                    self.backend.request(request)
+            request.write_text(json.dumps(config | {"additionalDisks": [cri]}))
+            with self.assertRaisesRegex(ValueError, "approved owned disk layout"):
+                self.backend.request(request)
 
     def test_cleanup_retains_an_unpinned_scope_even_if_empty(self):
         self.backend.scope.mkdir()
         with self.assertRaises(FileNotFoundError):
             self.backend.delete()
         self.assertTrue(self.backend.scope.is_dir())
+
+    def test_disk_inventory_and_delete_refuse_foreign_files(self):
+        with patch.object(fixture, "GIB", 1):
+            self.backend.disk_create(self.backend.osd)
+        raw = self.osd / "data.raw"
+        alias = self.backend.home / "alias"
+        os.link(raw, alias)
+        with self.assertRaisesRegex(ValueError, "owned private regular file"):
+            self.backend.disk_delete(self.backend.osd)
+        self.assertTrue(raw.is_file())
+        alias.unlink()
+        self.cri.symlink_to(self.osd)
+        with self.assertRaises(ValueError):
+            self.backend.disk_list()
 
     def test_scope_inode_replacement_is_never_killed(self):
         self.backend.create_scope()

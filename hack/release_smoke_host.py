@@ -116,12 +116,12 @@ def record_exists(directory, name):
     return True
 
 
-def check_protected_host(fixture):
+def check_protected_host(fixture, *, sqlite_cri_disk=False):
     if sys.platform != "linux":
         raise ValueError("grouped smoke host launcher requires Linux")
     if [name for _, name in socket.if_nameindex()] != ["lo"]:
         raise ValueError("grouped smoke requires a loopback-only network namespace")
-    executable, _ = fixture_bytes(fixture)
+    executable, _ = fixture_bytes(fixture, sqlite_cri_disk=sqlite_cri_disk)
     fixture_preflight(executable)
 
 

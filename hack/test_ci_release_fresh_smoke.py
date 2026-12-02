@@ -316,8 +316,25 @@ class FreshInstallStageTest(unittest.TestCase):
         self.assertFalse((self.batch / "smoke-receipt.json").exists())
         self.assertFalse((self.batch / "run" / fresh.STAGE / "stage.json").exists())
 
+    def test_trusted_opt_in_seals_the_generated_uuid_before_start(self):
+        install = self.install
+
+        def verify_uuid(run, runner, inputs):
+            allocated = runner.sqlite_cri_uuid
+            self.assertRegex(allocated, r"^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab]")
+            frame = self.guest_root / fresh.SQLITE_CRI_UUID_FILE
+            raw = frame.read_bytes()
+            self.assertIn(frame.relative_to(self.guest_root), runner.input_files)
+            self.assertEqual(json.loads(raw), {"filesystem_uuid": allocated})
+            self.assertEqual(self.frames[frame.name], (raw, hashlib.sha256(raw).hexdigest()))
+            return install(run, runner, inputs)
+
+        self.launch(sqlite_cri_disk=True, install=verify_uuid)
+
     def test_runs_and_replays_every_canonical_check_before_reporting_stage_evidence(self):
         result = self.launch()
+        self.assertIsNone(self.runner.sqlite_cri_uuid)
+        self.assertNotIn(fresh.SQLITE_CRI_UUID_FILE, self.frames)
         self.assertEqual(self.calls, [
             "handoff", "start", "install", "fresh-ceph-osd", "panel-setup", "fresh-panel",
             "fresh-etcd-preload", "fresh-managed-etcd",

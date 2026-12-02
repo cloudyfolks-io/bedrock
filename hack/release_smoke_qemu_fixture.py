@@ -24,6 +24,12 @@ SCHEMA = "bedrock-offline-single-qemu-guest/v3"
 IMAGE_POLICY = "pinned-format-no-backing-or-external-data"
 PROGRAMS = ("qemu", "qemu-img", "ssh", "ssh-keygen", "nc", "xorriso")
 TOOLS = (*PROGRAMS, "loader", "firmware-code", "firmware-vars", "libslirp")
+EXT4_TOOL = "mkfs.ext4"
+EXT4_CONFIG = Path("/etc/mke2fs.conf")
+SQLITE_CRI_SERIAL = "bedrock-sqlite-cri"
+SQLITE_CRI_GIB = 8
+SQLITE_CRI_UUID_FILE = "sqlite-cri-disk.json"
+SQLITE_CRI_UUID = r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}"
 MACHINE = "pc-q35-10.2"
 MAC = "52:54:00:12:34:56"
 PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
@@ -60,6 +66,28 @@ def private_dir(path):
     if not stat.S_ISDIR(info.st_mode) or stat.S_IMODE(info.st_mode) != 0o700 or info.st_uid != os.getuid():
         raise ValueError("fixture directory must be private and owned")
     return path
+
+
+def owned_disk_file(path):
+    info = path.lstat()
+    if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_uid != os.getuid()
+            or stat.S_IMODE(info.st_mode) != 0o600):
+        raise ValueError("fixture disk image must be an owned private regular file")
+    return info
+
+
+def check_fresh_ext4(path, info, uuid):
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:
+        if not os.path.samestat(info, os.fstat(stream.fileno())):
+            raise ValueError("fixture SQLite disk changed before verification")
+        stream.seek(1024)
+        superblock = stream.read(1024)
+    if (superblock[0x38:0x3c] != b"\x53\xef\x01\x00"  # ext magic, clean filesystem
+            or superblock[0x2c:0x30] != bytes(4) or superblock[0x34:0x36] != bytes(2)  # mount time/count
+            or not int.from_bytes(superblock[0x5c:0x60], "little") & 0x4  # journal
+            or not int.from_bytes(superblock[0x60:0x64], "little") & 0x40  # extents
+            or superblock[0x68:0x78] != bytes.fromhex(uuid.replace("-", ""))):
+        raise ValueError("fixture SQLite disk is not fresh ext4 with the approved filesystem UUID")
 
 
 def private_record(path, fields):
@@ -168,12 +196,18 @@ def check_runtime(profile):
     interpreters, required = required_runtime_files()
     if not isinstance(profile["runtime"], list) or not profile["runtime"]:
         raise ValueError("independently pinned fixture runtime dependencies are required")
-    tools = {name: pinned_tool(profile["tools"], name) for name in TOOLS}
+    programs = PROGRAMS
+    names = TOOLS
+    if EXT4_TOOL in profile["tools"]:
+        programs = (*programs, EXT4_TOOL)
+        names = (*names, EXT4_TOOL)
+        required.add(EXT4_CONFIG)
+    tools = {name: pinned_tool(profile["tools"], name) for name in names}
     approved = {pinned_file(pin, executable=False) for pin in profile["runtime"]} | set(tools.values())
     if not required <= approved:
         raise ValueError("fixture interpreter, shell or loader cache is outside the approved runtime closure")
-    programs = {name: tools[name] for name in PROGRAMS} | interpreters
-    for name, program in programs.items():
+    executables = {name: tools[name] for name in programs} | interpreters
+    for name, program in executables.items():
         resolved = resolved_libraries(tools["loader"], program)
         if not resolved <= approved or tools["loader"] not in resolved:
             raise ValueError(f"fixture executable resolved outside the approved runtime closure: {name}")
@@ -191,7 +225,7 @@ def preflight(profile):
     return {"profile": SCHEMA, "network": "private-loopback-restricted-user"}
 
 
-def qemu_args(qemu, home, guest, inputs, firmware, osd):
+def qemu_args(qemu, home, guest, inputs, firmware, osd, sqlite_cri=None):
     instance = home / guest
     control = home / ".runner"
     argv = [
@@ -213,6 +247,10 @@ def qemu_args(qemu, home, guest, inputs, firmware, osd):
     if osd is not None:
         argv.extend(("-drive", f"if=none,id=osd,format=raw,file={home / '_disks' / osd / 'data.raw'}",
                      "-device", "virtio-blk-pci,drive=osd,romfile="))
+    if sqlite_cri is not None:
+        disk = home / "_disks" / sqlite_cri / "data.raw"
+        argv.extend(("-drive", f"if=none,id=sqlite-cri,format=raw,file={disk}",
+                     "-device", f"virtio-blk-pci,drive=sqlite-cri,serial={SQLITE_CRI_SERIAL},romfile="))
     return argv
 
 
@@ -236,10 +274,10 @@ class Fixture:
             raise ValueError("fixture requires a generated unprivileged private home")
         self.guest = f"br-{tag[1]}"
         self.osd = f"osd-{tag[1]}"
+        self.sqlite_cri = f"sqlite-cri-{tag[1]}"
         self.control = private_dir(home / ".runner")
         self.instance = home / self.guest
         self.disk_root = home / "_disks"
-        self.disk = self.disk_root / self.osd
         self.pidfile = self.instance / "qemu.pid"
         self.endpoint = self.control / "ssh.sock"
         self.profile = profile
@@ -254,9 +292,17 @@ class Fixture:
             "additionalDisks", "isolation", "image_policy", "fixture_log_limit_bytes", "fixture_contract_sha256",
         ))
         images, mounts, disks = (req[key] for key in ("images", "mounts", "additionalDisks"))
+        osd = {"name": self.osd, "format": False}
+        sqlite_uuid = None
+        if type(disks) is list and len(disks) == 2 and type(disks[1]) is dict:
+            sqlite_uuid = disks[1].get("filesystem_uuid")
+        sqlite_cri = {"name": self.sqlite_cri, "format": False, "serial": SQLITE_CRI_SERIAL,
+                      "filesystem_uuid": sqlite_uuid}
         if (not isinstance(images, list) or len(images) != 1 or not isinstance(mounts, list) or len(mounts) != 1
-                or disks not in ([], [{"name": self.osd, "format": False}])):
-            raise ValueError("fixture requires one base, one input mount, and at most its owned OSD")
+                or disks not in ([], [osd], [osd, sqlite_cri])
+                or (len(disks) == 2 and (EXT4_TOOL not in self.tools or type(sqlite_uuid) is not str
+                                        or not re.fullmatch(SQLITE_CRI_UUID, sqlite_uuid)))):
+            raise ValueError("fixture requires one base, one input mount, and an approved owned disk layout")
         image, mount = images[0], mounts[0]
         if (type(image) is not dict or image.keys() != {"location", "arch", "digest", "format"}
                 or type(mount) is not dict or mount.keys() != {"location", "mountPoint", "writable"}):
@@ -269,7 +315,7 @@ class Fixture:
         }
         if (any(type(req[key]) is not type(value) or req[key] != value for key, value in expected.items())
                 or any(value is not False for value in req["containerd"].values())
-                or (disks and disks[0]["format"] is not False)
+                or any(disk["format"] is not False for disk in disks)
                 or not re.fullmatch(r"[0-9a-f]{64}", req["fixture_contract_sha256"])
                 or image["arch"] != "x86_64" or image["format"] not in ("raw", "qcow2")
                 or not re.fullmatch(r"sha256:[0-9a-f]{64}", image["digest"])
@@ -280,10 +326,15 @@ class Fixture:
         if (inputs.is_relative_to(self.home) or self.home.is_relative_to(inputs)
                 or base.is_relative_to(self.home) or base.is_relative_to(inputs)):
             raise ValueError("fixture inputs and base must be separate from owned runtime state")
-        return base, image["format"], image["digest"][7:], inputs, self.osd if disks else None
+        if sqlite_uuid is not None and (
+            not os.statvfs(inputs).f_flag & os.ST_RDONLY
+            or private_record(inputs / SQLITE_CRI_UUID_FILE, ("filesystem_uuid",)) != {"filesystem_uuid": sqlite_uuid}
+        ):
+            raise ValueError("fixture SQLite disk UUID differs from its sealed launch data")
+        return base, image["format"], image["digest"][7:], inputs, self.osd if disks else None, sqlite_uuid
 
     def owned_pids(self):
-        if not self.scope.exists():
+        if not os.path.lexists(self.scope):
             return []
         self.check_scope()
         return [int(line) for line in (self.scope / "cgroup.procs").read_text().splitlines()]
@@ -314,7 +365,7 @@ class Fixture:
         self.check_scope()
 
     def scope_populated(self):
-        if not self.scope.exists():
+        if not os.path.lexists(self.scope):
             return False
         self.check_scope()
         events = dict(line.split() for line in (self.scope / "cgroup.events").read_text().splitlines())
@@ -326,47 +377,76 @@ class Fixture:
         # The fixture is single-threaded. Enter before exec, including before QEMU forks.
         (self.scope / "cgroup.procs").write_text(str(os.getpid()))
 
-    def disk_create(self):
-        if self.instance.exists() or self.scope.exists():
+    def disk_create(self, name):
+        if os.path.lexists(self.instance) or os.path.lexists(self.scope):
             raise ValueError("disk creation requires an unused guest scope")
+        sqlite_cri = name == self.sqlite_cri
+        if sqlite_cri:
+            sqlite_uuid = self.request(self.control / "guest.json")[-1]
+            if sqlite_uuid is None:
+                raise ValueError("fixture SQLite disk requires an exact approved request")
+            formatter = check_runtime(self.profile)[EXT4_TOOL]
         self.disk_root.mkdir(mode=0o700, exist_ok=True)
         private_dir(self.disk_root)
-        self.disk.mkdir(mode=0o700)
-        fd = os.open(self.disk / "data.raw", os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        disk = self.disk_root / name
+        disk.mkdir(mode=0o700)
+        pending = disk / "data.pending"
+        fd = os.open(pending, os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
         try:
-            os.ftruncate(fd, 60 * GIB)
+            os.ftruncate(fd, (SQLITE_CRI_GIB if sqlite_cri else 60) * GIB)
+            if sqlite_cri:
+                # Only format the just-created inode. Never open a host device by name.
+                subprocess.run(
+                    (str(formatter), "-q", "-t", "ext4", "-F", "-O", "has_journal,extent", "-U", sqlite_uuid,
+                     "-E", "nodiscard,root_owner=0:0,root_perms=0755", f"/proc/self/fd/{fd}"),
+                    env={"PATH": "/usr/bin:/bin", "LC_ALL": "C", "MKE2FS_CONFIG": str(EXT4_CONFIG)},
+                    pass_fds=(fd,), stdin=subprocess.DEVNULL, check=True, timeout=60,
+                )
+                os.fsync(fd)
         finally:
             os.close(fd)
+        # A failed or interrupted preparation must never be attached.
+        pending.rename(disk / "data.raw")
 
     def disk_list(self):
-        if not self.disk_root.exists():
+        if not os.path.lexists(self.disk_root):
             return []
-        entries = sorted(p.name for p in private_dir(self.disk_root).iterdir())
-        if entries not in ([], [self.osd]):
+        entries = sorted(private_dir(self.disk_root).iterdir())
+        if any(path.name not in (self.osd, self.sqlite_cri) for path in entries):
             raise ValueError("unexpected fixture disk inventory")
-        return entries
+        return [private_dir(path).name for path in entries]
 
-    def disk_delete(self):
-        if self.instance.exists() or self.scope.exists():
-            raise ValueError("guest absence is required before deleting its OSD")
-        if self.osd in self.disk_list():
-            private_dir(self.disk)
-            (self.disk / "data.raw").unlink(missing_ok=True)
-            self.disk.rmdir()
+    def disk_delete(self, name):
+        if os.path.lexists(self.instance) or os.path.lexists(self.scope):
+            raise ValueError("guest absence is required before deleting its disks")
+        if name in self.disk_list():
+            disk = self.disk_root / name
+            entries = tuple(disk.iterdir())
+            if len(entries) > 1 or any(path.name not in ("data.pending", "data.raw") for path in entries):
+                raise ValueError("unexpected files in the owned fixture disk")
+            for path in entries:
+                owned_disk_file(path)
+                path.unlink()
+            disk.rmdir()
 
     def start(self, path):
         require_private_network(self.profile)
-        base, fmt, digest, inputs, osd = self.request(path)
+        base, fmt, digest, inputs, osd, sqlite_uuid = self.request(path)
         if not all(os.statvfs(item).f_flag & os.ST_RDONLY for item in (inputs, base)):
             raise ValueError("QEMU base and input export require read-only host views")
         check_image(base, fmt, digest)
         tools = check_runtime(self.profile)
-        if osd is not None:
-            private_dir(self.disk)
-            info = (self.disk / "data.raw").lstat()
-            if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_uid != os.getuid()
-                    or info.st_size != 60 * GIB):
-                raise ValueError("fixture OSD differs from the owned blank disk")
+        sqlite_cri = self.sqlite_cri if sqlite_uuid is not None else None
+        disks = {name: size for name, size in ((osd, 60), (sqlite_cri, SQLITE_CRI_GIB)) if name is not None}
+        if self.disk_list() != sorted(disks):
+            raise ValueError("fixture disk inventory differs from the approved request")
+        for name, size in disks.items():
+            raw = self.disk_root / name / "data.raw"
+            info = owned_disk_file(raw)
+            if set(raw.parent.iterdir()) != {raw} or info.st_size != size * GIB:
+                raise ValueError(f"fixture disk is unprepared or differs from its owned image: {name}")
+            if name == sqlite_cri:
+                check_fresh_ext4(raw, info, sqlite_uuid)
         self.create_scope()
         self.instance.mkdir(mode=0o700)
         shutil.copyfile(tools["firmware-vars"], self.instance / "vars.fd")
@@ -377,7 +457,7 @@ class Fixture:
         make_seed(self.control, inputs, self.guest, ssh_keygen=tools["ssh-keygen"], iso_tool=tools["xorriso"])
         qemu = tools["qemu"]
         require_private_network(self.profile)
-        subprocess.run(qemu_args(qemu, self.home, self.guest, inputs, tools["firmware-code"], osd),
+        subprocess.run(qemu_args(qemu, self.home, self.guest, inputs, tools["firmware-code"], osd, sqlite_cri),
                        stdin=subprocess.DEVNULL, check=True, timeout=60, preexec_fn=self.enter_scope)
         self.wait_ready(qemu, tools["ssh"], tools["nc"], inputs)
 
@@ -415,7 +495,7 @@ class Fixture:
         raise ValueError("owned QEMU did not prove private SSH and read-only guest inputs")
 
     def shell(self, argv):
-        _, _, _, inputs, _ = self.request(self.control / "guest.json")
+        _, _, _, inputs, _, _ = self.request(self.control / "guest.json")
         if (argv[:5] != ["sudo", "/usr/bin/env", "-i", f"PATH={PATH}", "/bin/bash"]
                 or len(argv) < 6 or not canonical(Path(argv[5])).is_relative_to(inputs)):
             raise ValueError("fixture shell requires an approved mounted script")
@@ -443,7 +523,7 @@ class Fixture:
         return self.exec_sqlite(seconds, (phase, frame_pin, sampler_pin))
 
     def exec_sqlite(self, seconds, args):
-        _, _, _, inputs, _ = self.request(self.control / "guest.json")
+        _, _, _, inputs, _, _ = self.request(self.control / "guest.json")
         # Bootstrap over the owned SSH channel, outside the mount it verifies.
         with zipfile.ZipFile(sys.argv[0]) as archive:
             program = archive.read(SQLITE_RUNTIME_GUEST).decode("utf-8")
@@ -465,7 +545,7 @@ class Fixture:
         os.execve(ssh, ssh_args(ssh, nc, self.control, self.endpoint, argv), dict(os.environ, SHELL="/bin/sh"))
 
     def delete(self):
-        if self.scope.exists():
+        if os.path.lexists(self.scope):
             if self.scope_populated():
                 (self.scope / "cgroup.kill").write_text("1")
             deadline = time.monotonic() + 15
@@ -474,7 +554,7 @@ class Fixture:
                     raise ValueError("owned QEMU cgroup did not drain")
                 time.sleep(0.1)
             self.scope.rmdir()
-        if self.instance.exists():
+        if os.path.lexists(self.instance):
             private_dir(self.instance)
             for name in ("root.qcow2", "vars.fd", "qemu.pid"):
                 (self.instance / name).unlink(missing_ok=True)
@@ -487,9 +567,11 @@ class Fixture:
         if argv == ["disk-list"]:
             return self.disk_list()
         if argv == ["disk-create", self.osd, "60GiB"]:
-            return self.disk_create()
-        if argv == ["disk-delete", self.osd]:
-            return self.disk_delete()
+            return self.disk_create(self.osd)
+        if argv == ["disk-create", self.sqlite_cri, f"{SQLITE_CRI_GIB}GiB"]:
+            return self.disk_create(self.sqlite_cri)
+        if len(argv) == 2 and argv[0] == "disk-delete" and argv[1] in (self.osd, self.sqlite_cri):
+            return self.disk_delete(argv[1])
         if argv == ["delete", self.guest]:
             return self.delete()
         if argv[:3] == ["shell", self.guest, "--"]:
@@ -502,7 +584,7 @@ class Fixture:
             path = Path(argv[1])
             if argv[0] == "start":
                 return self.start(path)
-            base, fmt, digest, _, _ = self.request(path)
+            base, fmt, digest, _, _, _ = self.request(path)
             return check_image(base, fmt, digest)
         raise ValueError("unsupported fixture operation")
 
@@ -512,7 +594,7 @@ def main():
     try:
         with zipfile.ZipFile(sys.argv[0]) as archive:
             profile = json_object(archive.read("tool-pins.json"), ("tools", "runtime", "launcher_unit", "host_netns_inode"))
-        if type(profile["tools"]) is not dict or profile["tools"].keys() != set(TOOLS):
+        if type(profile["tools"]) is not dict or profile["tools"].keys() not in (set(TOOLS), {*TOOLS, EXT4_TOOL}):
             raise ValueError("fixture tool pins differ from the approved profile")
         argv = sys.argv[1:]
         if argv == ["preflight"]:
