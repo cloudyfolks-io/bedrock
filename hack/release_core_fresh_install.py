@@ -8,6 +8,7 @@ from release_core_evidence import CORE_STAGE_CHECKS, NONCE, _attempt_identity, _
 from release_grouped_smoke import StageGuest, StageRun
 from release_smoke_forward import (
     FORWARD_EXIT_LIMIT, OBJECT_ID, SUMS, checked_file, checked_sums, clean_guest_command_exit, names, private_bytes,
+    stable_file,
 )
 from release_smoke_forward_stage import harness_files
 from release_smoke_guest import GuestRunner, safe_path
@@ -18,7 +19,9 @@ STAGE = "fresh_install_sqlite"
 SCHEMA = "bedrock-fresh-install/v1"
 CHECK = "install"
 SCRIPT = Path("e2e-fresh-install-guest.sh")
-SCRIPT_SHA256 = "42e44da0ed9c7662c29fef400ca6a5039a8ced55e10dc2d0065457edbb97d544"
+SCRIPT_SHA256 = "5927e6d86cc359e982bd786d998a1a75b83a4ea22c3cbce627dddae9f39a6008"
+CRICTL = Path("crictl")
+CRICTL_LIMIT = 128 * 1024**2
 HARNESS_ROOT = Path("source-harness")
 # Git modes and SHA-256 from the reviewed signed c6685466 source.
 HARNESS = {
@@ -52,9 +55,10 @@ def _identity(run):
     return {"schema": SCHEMA, "guest": run.guest.name, "nonce": run.nonce, "binding_sha256": run.binding_sha256}
 
 
-def capture_fresh_install(run, *, runner, inputs):
+def capture_fresh_install(run, *, runner, inputs, crictl_sha256):
     """Use the offline verifier's paths and SHA256SUMS in the isolated mount.
 
+    The launcher supplies the independent digest of the mounted amd64 crictl binary.
     The launcher owns the runner, its mount isolation proof, and cleanup.
     Retain the returned UID and native pins for subsequent checks and replay.
     """
@@ -68,6 +72,17 @@ def capture_fresh_install(run, *, runner, inputs):
             or not os.statvfs(runner.inputs).f_flag & os.ST_RDONLY):
         raise ValueError("fresh install requires the owned single-OSD runner and read-only handoff")
     runner.check_inputs()
+    if CRICTL not in runner.input_files or not _matches(SHA256, crictl_sha256):
+        raise ValueError("fresh install requires an independently pinned mounted crictl")
+    with stable_file(runner.inputs / CRICTL, CRICTL_LIMIT) as (tool, _):
+        header = tool.read(20)
+        if (header[:7] != b"\x7fELF\x02\x01\x01" or header[7:8] not in (b"\x00", b"\x03")
+                or header[16:18] not in (b"\x02\x00", b"\x03\x00")
+                or header[18:20] != b"\x3e\x00"):
+            raise ValueError("crictl must be a Linux amd64 executable")
+        tool.seek(0)
+        if hashlib.file_digest(tool, "sha256").hexdigest() != crictl_sha256:
+            raise ValueError("crictl differs from its approval pin")
 
     version = binding["tag"]
     archive, binaries = names(version)
@@ -88,7 +103,7 @@ def capture_fresh_install(run, *, runner, inputs):
         checked_file(runner.inputs / path, digest, 64 * 1024)
     pins = runner.capture_fresh_check(
         SCRIPT, (str(assets), version, sums[archive], sums[binaries[0]],
-                 identity["guest"], identity["nonce"], identity["binding_sha256"]),
+                 identity["guest"], identity["nonce"], identity["binding_sha256"], crictl_sha256),
         seconds=120 * 60, check=CHECK,
     )
     records = {name: private_bytes(run.directory / name, limit) for name, limit in LIMITS.items()}

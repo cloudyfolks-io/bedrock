@@ -1,6 +1,7 @@
 import hashlib
 import json
 import os
+import subprocess
 import unittest
 from datetime import datetime, timezone
 from pathlib import Path
@@ -42,6 +43,11 @@ class FreshInstallTest(unittest.TestCase):
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(original.read_bytes())
             path.chmod(0o400)
+        self.crictl = mount / install.CRICTL
+        self.crictl_bytes = b"\x7fELF\x02\x01\x01" + bytes(9) + b"\x02\x00\x3e\x00" + b"fixture"
+        self.crictl.write_bytes(self.crictl_bytes)
+        self.crictl.chmod(0o400)
+        self.crictl_sha256 = digest(self.crictl_bytes)
         info = root.stat()
         guest = StageGuest("br-1234567890abcdef", Path("/var/tmp/brup.1234567890abcdef"))
         nonce = "5" * 32
@@ -50,7 +56,7 @@ class FreshInstallTest(unittest.TestCase):
                                   datetime.now(timezone.utc), guest, None)
         self.runner = Mock(
             spec=GuestRunner, identity=guest, evidence=root, evidence_info=info, inputs=mount,
-            input_files={*harness, *(path.relative_to(mount) for path in
+            input_files={*harness, install.CRICTL, *(path.relative_to(mount) for path in
                                      (sums_path, self.inputs["bundle"], assets / binaries[0]))},
             not_after=self.run_state.not_after, disk="osd", ready=True, cleanup_attempted=False,
             reap_unconfirmed=False,
@@ -83,18 +89,23 @@ class FreshInstallTest(unittest.TestCase):
             path.chmod(0o600)
         (run.directory / "work-fresh-install.stderr").write_bytes(b"not evidence")
         self.runner._capture_command.return_value = pins
-        self.assertEqual(install.capture_fresh_install(run, runner=self.runner, inputs=self.inputs), (self.uid, pins))
+        self.assertEqual(
+            install.capture_fresh_install(run, runner=self.runner, inputs=self.inputs, crictl_sha256=self.crictl_sha256),
+            (self.uid, pins),
+        )
         args = (
             "shell", run.guest.name, "--", "sudo", "/usr/bin/env", "-i", f"PATH={PATH}", "/bin/bash",
             str(self.runner.inputs / install.SCRIPT), str(self.inputs["asset_directory"]), TARGET_VERSION,
-            "1" * 64, "2" * 64, run.guest.name, run.nonce, run.binding_sha256,
+            "1" * 64, "2" * 64, run.guest.name, run.nonce, run.binding_sha256, self.crictl_sha256,
         )
         self.runner._capture_command.assert_called_once_with(args, 120 * 60, "work-fresh-install")
         with self.assertRaisesRegex(ValueError, "verified artifact handoff"):
-            install.capture_fresh_install(run, runner=self.runner, inputs=self.inputs | {"bundle": Path("/foreign")})
+            install.capture_fresh_install(run, runner=self.runner, inputs=self.inputs | {"bundle": Path("/foreign")},
+                                          crictl_sha256=self.crictl_sha256)
         with self.assertRaisesRegex(ValueError, "unsupported guest runner path"):
             install.capture_fresh_install(run, runner=self.runner,
-                                          inputs=self.inputs | {"asset_directory": self.runner.inputs / "bad;path"})
+                                          inputs=self.inputs | {"asset_directory": self.runner.inputs / "bad;path"},
+                                          crictl_sha256=self.crictl_sha256)
         self.runner._capture_command.assert_called_once()
 
         with self.assertRaisesRegex(ValueError, "owned guest command"):
@@ -103,6 +114,49 @@ class FreshInstallTest(unittest.TestCase):
         records[install.LOG] = json.dumps(native | {"admin_password": "must stay in guest"}).encode()
         with self.assertRaisesRegex(ValueError, "unexpected fields"):
             install.replay_fresh_install(run, records=records, capture_sha256={k: digest(v) for k, v in records.items()})
+
+    def test_requires_independent_pin_and_mounted_amd64_bytes(self):
+        for pin, error in ((None, "independently pinned"), ("a" * 64, "approval pin")):
+            with self.subTest(pin=pin), self.assertRaisesRegex(ValueError, error):
+                install.capture_fresh_install(self.run_state, runner=self.runner, inputs=self.inputs, crictl_sha256=pin)
+        arm64 = self.crictl_bytes[:18] + b"\xb7\x00" + self.crictl_bytes[20:]
+        self.crictl.unlink()
+        self.crictl.write_bytes(arm64)
+        self.crictl.chmod(0o400)
+        with self.assertRaisesRegex(ValueError, "Linux amd64 executable"):
+            install.capture_fresh_install(self.run_state, runner=self.runner, inputs=self.inputs,
+                                          crictl_sha256=digest(arm64))
+        self.runner.input_files.remove(install.CRICTL)
+        with self.assertRaisesRegex(ValueError, "independently pinned"):
+            install.capture_fresh_install(self.run_state, runner=self.runner, inputs=self.inputs,
+                                          crictl_sha256=self.crictl_sha256)
+        self.runner._capture_command.assert_not_called()
+
+    def test_guest_phase_failures_keep_raw_output_private_and_preserve_exit(self):
+        script = Path(__file__).with_name(install.SCRIPT.name).read_text()
+        fail = script[script.index("fail() {"):].split("\n}\n", 1)[0] + "\n}"
+        log = self.run_state.directory / "guest-install.log"
+        messages = (
+            "bundle or binary checksum failed",
+            "bundle release metadata extraction failed",
+            "e2e-init harness failed",
+            "kube-system UID query failed",
+        )
+        for status, message in enumerate(messages, 21):
+            with self.subTest(message=message):
+                invocation = f"fail '{message}' \"$?\""
+                self.assertIn(invocation, script)
+                command = f"""set -euo pipefail
+{fail}
+exec 3>&1 4>&2 >"$1" 2>&1
+(printf '%s\\n' 'fixture credential'; printf '%s\\n' 'raw diagnostic' >&2; exit "$2") 3>&- 4>&- ||
+  {invocation}
+"""
+                result = subprocess.run(("bash", "-c", command, "guest", str(log), str(status)), capture_output=True)
+                self.assertEqual(result.returncode, status)
+                self.assertEqual(result.stdout, b"")
+                self.assertEqual(result.stderr, f"fresh install: {message}\n".encode())
+                self.assertEqual(log.read_bytes(), b"fixture credential\nraw diagnostic\n")
 
 
 if __name__ == "__main__":
