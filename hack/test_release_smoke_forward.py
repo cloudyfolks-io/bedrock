@@ -71,7 +71,7 @@ def image_layout(tagged, *, indexed=True, pinned=True, architecture="amd64"):
     return {"ref": ref, "digest": root["digest"], "manifest": manifest["digest"], "config": config["digest"]}, tar_bytes(files)
 
 
-def make_bundle(directory, version, k0s, *, target):
+def make_bundle(directory, version, k0s, *, target, upgrade_sources=(forward.SOURCE_VERSION,)):
     archive, binaries = forward.names(version)
     binary_sha = put(directory / binaries[0], version.encode())
     bedrock, bedrock_tar = image_layout(f"{BEDROCK}:{version}", indexed=target, pinned=target)
@@ -82,7 +82,7 @@ def make_bundle(directory, version, k0s, *, target):
                   images=[dict(ref=p["ref"], digest=p["digest"], file=forward.image_file(p["ref"]))
                           for p in (bedrock, fabric)])
     release = dict(version=version, k0sVersion=k0s, image=image, images=[fabric["ref"]],
-                   upgradeFrom=[forward.SOURCE_VERSION], bedrockChecksums={"amd64": f"sha256:{binary_sha}"})
+                   upgradeFrom=list(upgrade_sources), bedrockChecksums={"amd64": f"sha256:{binary_sha}"})
     raw = tar_bytes({
         "bundle.yaml": json.dumps(bundle).encode(),
         **{f"images/{name}": data for name, data in files.items()},
@@ -237,7 +237,7 @@ class ForwardContractTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "file changed during verification"):
                 forward.checked_sums(path, digest, ["archive"])
 
-    def test_guest_runtime_checks_owned_ready_pod_and_containerd_target(self):
+    def test_guest_runtime_checks_kubernetes_136_containerd_233_image_ref_and_config(self):
         def content(value):
             raw = json.dumps(value).encode()
             digest = f"sha256:{sha(raw)}"
@@ -257,6 +257,8 @@ class ForwardContractTest(unittest.TestCase):
         ):
             tagged = f"{repository}:v1.0.0"
             ref = f"{tagged}@{index}"
+            # Pod status reports CRI ImageRef, while CRI ImageId is the local config.
+            image_ref = f"{repository}@{index if role == 'bedrock' else manifest}"
             roles[role] = {"ref": ref, "digest": index}
             container_id = str(4 + len(tasks)) * 64
             tasks.append(f"{container_id} 1234 RUNNING")
@@ -269,7 +271,7 @@ class ForwardContractTest(unittest.TestCase):
                 ]},
                 "spec": {**workload, "nodeName": "node"},
                 "status": {"phase": "Running", "containerStatuses": [
-                    {"name": container, "ready": True, "state": {"running": {}}, "imageID": config,
+                    {"name": container, "ready": True, "state": {"running": {}}, "imageID": image_ref,
                      "containerID": f"containerd://{container_id}"},
                 ]},
             }
@@ -282,7 +284,7 @@ class ForwardContractTest(unittest.TestCase):
                 pod,
             ]}
             put(self.root / f"{role}.json", json.dumps(objects).encode())
-            statuses[role] = {"id": container_id, "imageId": config, "imageRef": f"{repository}@{index}",
+            statuses[role] = {"id": container_id, "imageId": config, "imageRef": image_ref,
                               "state": "CONTAINER_RUNNING", "metadata": {"name": container},
                               "labels": {"io.kubernetes.pod.uid": f"{role}-pod"}}
             put(self.root / container_id, json.dumps({"status": statuses[role]}).encode())
@@ -295,29 +297,39 @@ set -eu
 test "$#" -eq 8
 endpoint=unix:///run/k0s/containerd.sock
 test "$1 $2 $3 $4 $5 $6 $7" = "--runtime-endpoint $endpoint --image-endpoint $endpoint inspect --output json"
-cat "$EXACT_WORK/$8"
+cat "$FIXTURE/$8"
 """)
         crictl.chmod(0o700)
         script = r"""
-source "$1"
-export EXACT_WORK=$2 EXACT_FRAME=$2/frame.json PATH="$2:$PATH"
-ctr() {
+export EXACT_WORK=$2 EXACT_FRAME=$2/frame.json PATH="$2:$PATH" FIXTURE=$2
+timeout() {
+    if [[ $3 != /usr/local/bin/k0s ]]; then
+        command timeout "$@"
+        return
+    fi
+    [[ $4 == ctr && $5 == --namespace && $6 == k8s.io ]] || return 99
+    shift 6
     case "$*" in
-        "images ls") cat "$EXACT_WORK/aliases" ;;
-        "content get "*) cat "$EXACT_WORK/$3" ;;
-        "tasks ls") cat "$EXACT_WORK/tasks" ;;
+        "images ls") cat "$FIXTURE/aliases" ;;
+        "content get "*) cat "$FIXTURE/$3" ;;
+        "tasks ls") cat "$FIXTURE/tasks" ;;
         *) return 99 ;;
     esac
 }
 kubectl() {
     case " $* " in
         *" get namespace "*) printf 'same-cluster' ;;
-        *" rollout status "*) return 0 ;;
-        *" -n bedrock-system "*) cat "$EXACT_WORK/bedrock.json" ;;
-        *" -n kube-system "*) cat "$EXACT_WORK/fabric.json" ;;
+        *" rollout status "*) printf 'rollout diagnostic\n' ;;
+        *" -n bedrock-system "*) cat "$FIXTURE/bedrock.json" ;;
+        *" -n kube-system "*) cat "$FIXTURE/fabric.json" ;;
         *) return 99 ;;
     esac
 }
+if [[ $# == 5 ]]; then
+    export -f timeout kubectl
+    exec /bin/bash "$1" --fresh-runtime "$3" "$4" "$5"
+fi
+source "$1"
 exact_runtime target
 """
         command = ("bash", "-c", script, "fixture",
@@ -327,25 +339,89 @@ exact_runtime target
         observations = [json.loads(line) for line in result.stdout.splitlines()]
         self.assertEqual([item["role"] for item in observations], ["bedrock", "fabric"])
         self.assertEqual({item["cluster_uid"] for item in observations}, {"same-cluster"})
-        self.assertEqual({item["pod"]["image_id"] for item in observations}, {config})
+        self.assertEqual([item["pod"]["image_id"] for item in observations], [f"{BEDROCK}@{index}", f"{FABRIC}@{manifest}"])
         self.assertTrue(all(item["task"]["container_id"] == item["pod"]["container_id"]
                             and item["task"]["pid"] == 1234 and item["task"]["image_config_digest"] == config
                             and item["task"]["cri_digest_field"] == "imageId" for item in observations))
 
+        identity = {
+            "nonce": "1" * 32, "binding_sha256": "2" * 64, "guest": "br-1234567890abcdef",
+            "lima_home": "/var/tmp/brup.1234567890abcdef",
+        }
+        frame = {"schema": "bedrock-core-release-runtime-inputs/v1", **identity, "target": {
+            role: graph | {"manifest": manifest, "config": config} for role, graph in roles.items()
+        }}
+        sqlite, tenant = self.root / "sqlite", self.root / "tenant"
+        for directory, stage, phases in (
+            (sqlite, "fresh_install_sqlite", ("deployed", "restored")),
+            (tenant, "tenant_workloads", ("completed",)),
+        ):
+            directory.mkdir()
+            captures = {}
+            for phase in phases:
+                path = directory / f"core-runtime-inputs-{phase}.json"
+                raw = json.dumps(frame | {"stage": stage, "phase": phase}).encode()
+                captures[phase] = put(path, raw)
+                path.chmod(0o400)
+            directory.chmod(0o500)
+            for phase, digest in captures.items():
+                with self.subTest(stage=stage, phase=phase):
+                    result = subprocess.run((*command, str(directory), phase, digest), capture_output=True, text=True)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(len(result.stdout.splitlines()), 1)
+                    self.assertEqual(json.loads(result.stdout), {
+                        "schema": "bedrock-core-release-runtime/v1", **identity, "stage": stage, "phase": phase,
+                        "observations": [item | {"phase": phase} for item in observations],
+                    })
+                    self.assertEqual(result.stderr, "rollout diagnostic\n" * 2)
+            self.assertEqual({
+                path.name: sha(path.read_bytes()) for path in directory.iterdir()
+            }, {f"core-runtime-inputs-{phase}.json": digest for phase, digest in captures.items()})
+
+        invalid = self.root / "invalid"
+        invalid.mkdir()
+        deployed = sqlite / "core-runtime-inputs-deployed.json"
+        restored = sqlite / "core-runtime-inputs-restored.json"
+        for name, phase, raw, pin in (
+            ("unapproved bytes", "deployed", deployed.read_bytes(), "3" * 64),
+            ("swapped frame with its own digest", "deployed", restored.read_bytes(), None),
+            ("unapproved phase argument", "../deployed", b"", "3" * 64),
+            ("phase disallowed for stage", "restored", json.dumps(frame | {
+                "stage": "tenant_workloads", "phase": "restored",
+            }).encode(), None),
+            ("wrong graph", "completed", json.dumps(frame | {
+                "stage": "tenant_workloads", "phase": "completed",
+                "target": frame["target"] | {"fabric": frame["target"]["fabric"] | {"config": FABRIC_INDEX}},
+            }).encode(), None),
+        ):
+            with self.subTest(fresh_failure=name):
+                if raw:
+                    pin = pin or sha(raw)
+                    put(invalid / f"core-runtime-inputs-{phase}.json", raw)
+                result = subprocess.run((*command, str(invalid), phase, pin), capture_output=True, text=True)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(result.stdout, "")
+                self.assertEqual("rollout diagnostic" in result.stderr, name == "wrong graph")
+
         fabric = self.root / "fabric.json"
         original_pod = fabric.read_bytes()
-        objects["items"][-1]["status"]["containerStatuses"][0]["imageID"] = FABRIC_INDEX
-        put(fabric, json.dumps(objects).encode())
-        self.assertNotEqual(subprocess.run(command, capture_output=True).returncode, 0)
-        put(fabric, original_pod)
+        pod_status = objects["items"][-1]["status"]["containerStatuses"][0]
+        for image_ref in (f"{BEDROCK}@{manifest}", f"{FABRIC}@{FABRIC_INDEX}", manifest, f"{FABRIC}:v1.0.0@{manifest}"):
+            with self.subTest(pod_image_id=image_ref):
+                pod_status["imageID"] = image_ref
+                put(fabric, json.dumps(objects).encode())
+                self.assertNotEqual(subprocess.run(command, capture_output=True).returncode, 0)
 
         status = statuses["fabric"]
         inspect = self.root / status["id"]
         legacy = {key: value for key, value in status.items() if key != "imageId"}
+        pod_status["imageID"] = f"containerd://{config}"
+        put(fabric, json.dumps(objects).encode())
         put(inspect, json.dumps({"status": {**legacy, "imageRef": config}}).encode())
         result = subprocess.run(command, capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(json.loads(result.stdout.splitlines()[-1])["task"]["cri_digest_field"], "imageRef")
+        put(fabric, original_pod)
         for name, changed in (
             ("wrong digest despite admitted index", {**status, "imageId": FABRIC_INDEX}),
             ("wrong imageId cannot fall back", {**status, "imageId": FABRIC_INDEX, "imageRef": config}),
@@ -555,15 +631,16 @@ class ForwardRuntimeTest(unittest.TestCase):
                 item = self.frame[phase][role]
                 number = len(self.runtime["observations"]) + 1
                 container_id = f"containerd://{str(number) * 64}"
+                image_digest = item["manifest"] if phase == "target" and role == "fabric" else item["digest"]
                 pod = {
                     "deployment_uid": f"11111111-1111-1111-1111-11111111111{number}",
                     "pod_uid": f"22222222-2222-2222-2222-22222222222{number}",
                     "node": "forward-fixture", "container_id": container_id,
-                    "image_id": item["config"] if phase == "target" else f"{forward.PRODUCTS[role]}@{item['digest']}",
+                    "image_id": f"{forward.PRODUCTS[role]}@{image_digest}",
                 }
                 task = None if phase == "source" else {
                     "container_id": container_id, "state": "RUNNING", "pid": 100 + number,
-                    "image_config_digest": item["config"], "cri_digest_field": "imageId" if role == "bedrock" else "imageRef",
+                    "image_config_digest": item["config"], "cri_digest_field": "imageId",
                 }
                 self.runtime["observations"].append({
                     "phase": phase, "role": role, "cluster_uid": "33333333-3333-3333-3333-333333333333",
@@ -676,8 +753,10 @@ class ForwardRuntimeTest(unittest.TestCase):
             modified["observations"][index][key] = value
             with self.subTest(index=index, key=key), self.assertRaises(ValueError):
                 self.proof(self.raw(modified))
+        fabric_manifest = self.frame["target"]["fabric"]["manifest"]
         for part, key, value in (
-            ("pod", "pod_uid", ""), ("pod", "image_id", FABRIC_INDEX),
+            ("pod", "pod_uid", ""), ("pod", "image_id", FABRIC_INDEX), ("pod", "image_id", fabric_manifest),
+            ("pod", "image_id", f"{BEDROCK}@{fabric_manifest}"), ("pod", "image_id", f"{FABRIC}:latest@{fabric_manifest}"),
             ("task", "container_id", "containerd://" + "e" * 64),
             ("task", "image_config_digest", FABRIC_INDEX), ("task", "cri_digest_field", "image"),
             ("task", "state", "EXITED"), ("task", "pid", 0), ("task", "pid", True),
@@ -691,6 +770,14 @@ class ForwardRuntimeTest(unittest.TestCase):
         task["config"] = task["task"]["image_config_digest"] = task["pod"]["image_id"] = FABRIC_INDEX
         with self.assertRaisesRegex(ValueError, "does not match the checked OCI graph"):
             self.proof(self.raw(modified))
+
+    def test_replays_legacy_config_pod_image_ids_with_exact_task(self):
+        runtime = deepcopy(self.runtime)
+        bedrock, fabric = runtime["observations"][-2:]
+        bedrock["pod"]["image_id"] = bedrock["config"]
+        fabric["pod"]["image_id"] = f"containerd://{fabric['config']}"
+        fabric["task"]["cri_digest_field"] = "imageRef"
+        self.proof(self.raw(runtime))
 
     def test_rejects_journal_from_wrong_boot_repeated_or_out_of_window_epochs(self):
         for field, value in (("entries", 4), ("source_entries", False), ("upgraded_entries", 0),

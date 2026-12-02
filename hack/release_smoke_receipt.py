@@ -63,8 +63,8 @@ def _unique(items):
     return result
 
 
-def _load_json(data):
-    if not 0 < len(data) <= MAX_JSON_BYTES:
+def _load_json(data, *, limit=MAX_JSON_BYTES):
+    if not 0 < len(data) <= limit:
         raise ValueError("JSON size out of range")
     try:
         return json.loads(data.decode("utf-8"), object_pairs_hook=_unique)
