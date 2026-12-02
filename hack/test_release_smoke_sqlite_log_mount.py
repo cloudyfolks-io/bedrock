@@ -1,7 +1,10 @@
 import errno
 import os
 import stat
+import subprocess
+import sys
 import unittest
+from contextlib import nullcontext
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -39,7 +42,14 @@ class SQLiteLogMountTest(unittest.TestCase):
         self.guard = root / "scripts/guard.py"
         self.guard.parent.mkdir(mode=0o700)
         self.mountinfo = root / "mountinfo"
-        self.mountinfo.touch()
+        self.root = root
+        self.shared = True
+        self.views = {}
+        self.mounts = {}
+        self.attachment_id = "20"
+        self.source = "unowned"
+        self.fail_attach = {}
+        self.write_mountinfo()
         self.enterContext(patch.multiple(mount, DEV=dev, SYS_BLOCK=system, VIRTIO_DRIVER=driver,
                                          BY_ID=self.alias, TARGET=self.target, MOUNTINFO=self.mountinfo,
                                          UNITS=self.units, GUARD=self.guard))
@@ -48,14 +58,60 @@ class SQLiteLogMountTest(unittest.TestCase):
         self.enterContext(patch.object(Path, "lstat", lambda path: block if path == self.disk else lstat(path)))
         self.pinned_fd = None
         self.device = block
-        fstat = os.fstat
-        self.enterContext(patch.object(mount.os, "fstat", lambda fd: self.device if fd == self.pinned_fd else fstat(fd)))
+        self.fstat = os.fstat
+        self.enterContext(patch.object(mount.os, "fstat", side_effect=self.stat_fd))
         self.signature = f"TYPE=ext4\nUSAGE=filesystem\nUUID={LOG_UUID}\n".encode()
         self.header = FRESH_HEADER
         self.probe = self.enterContext(patch.object(mount.subprocess, "check_output", side_effect=self.probe_disk))
         self.open_file = os.open
         self.claim = Mock(side_effect=os.dup)
         self.enterContext(patch.object(mount.os, "open", side_effect=self.open_disk))
+        self.enterContext(patch.object(mount, "require_service_namespace"))
+        self.enterContext(patch.object(mount, "mount_id", side_effect=lambda fd: self.views[fd][1]))
+        self.enterContext(patch.object(mount, "open_directory", side_effect=self.open_directory))
+        self.command = self.enterContext(patch.object(mount.subprocess, "run", side_effect=self.run_mount))
+
+    def write_mountinfo(self):
+        propagation = " shared:9" if self.shared else ""
+        rows = [f"10 1 8:0 / {self.root} rw{propagation} - tmpfs tmpfs rw"]
+        rows.extend(f"{self.attachment_id} 10 {device} / {target} rw - ext4 {self.source} rw"
+                    for target, device in self.mounts.items())
+        self.mountinfo.write_text("\n".join(rows) + "\n")
+
+    def open_directory(self, path):
+        fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        self.views[fd] = (path, self.attachment_id if path in self.mounts else "10")
+        return fd
+
+    def stat_fd(self, fd):
+        if fd == self.pinned_fd:
+            return self.device
+        info = self.fstat(fd)
+        if self.views.get(fd, (None, None))[1] == self.attachment_id:
+            return SimpleNamespace(st_dev=self.device.st_rdev, st_ino=info.st_ino)
+        return info
+
+    def run_mount(self, args, *, pass_fds=(), **_):
+        if "--make-private" in args:
+            (fd,) = pass_fds
+            self.assertEqual(self.views[fd], (self.root, "10"))
+            self.shared = False
+        elif args[0] == "/usr/bin/mount":
+            fd, directory = pass_fds
+            self.assertFalse(self.shared, "cover still shared at mount")
+            self.assertEqual(fd, self.pinned_fd)
+            target, _ = self.views[directory]
+            self.mounts[target] = "252:16"
+            self.source = args[-2]
+            self.write_mountinfo()
+            options = args[args.index("-o") + 1]
+            failure = self.fail_attach.get(options.split(",")[0])
+            if failure is not None:
+                failure(target)
+        else:
+            self.assertEqual(args[0], "/usr/bin/umount")
+            del self.mounts[args[-1]]
+        self.write_mountinfo()
 
     def open_disk(self, path, flags, *args, **kwargs):
         if isinstance(path, str) and path.startswith("/proc/self/fd/"):
@@ -149,33 +205,85 @@ class SQLiteLogMountTest(unittest.TestCase):
         self.assertFalse(self.target.exists())
 
     def test_existing_content_aborts_after_read_only_noload_mount(self):
-        with (patch.object(mount, "mount_device") as attach, patch.object(mount, "unmount") as unmount,
-              patch.object(mount, "check_mount", side_effect=ValueError("not freshly formatted")) as verify):
+        with patch.object(mount, "check_mount", side_effect=ValueError("not freshly formatted")) as verify:
             with self.assertRaisesRegex(ValueError, "not freshly formatted"):
                 mount.provision(LOG_UUID)
-        attach.assert_called_once()
-        device, inspection, options = attach.call_args.args
-        self.assertEqual(options, "ro,noload")
-        verify.assert_called_once_with(inspection, device, read_only=True)
-        unmount.assert_called_once_with(inspection)
+        verify.assert_called_once_with(self.command.call_args.args[0][-1], self.pinned_fd, read_only=True)
+        self.assertEqual(self.mounts, {})
         self.assertFalse(self.target.exists())
 
-    def test_both_mounts_use_the_same_descriptor_even_if_by_id_changes(self):
+    def test_cover_is_private_before_both_mounts_and_descriptor_stays_pinned(self):
         def verify(_path, _device, *, read_only=False):
             if read_only:
                 self.alias.unlink()
 
-        with patch.object(mount, "check_mount", side_effect=verify), patch.object(mount.subprocess, "run") as run:
+        with patch.object(mount, "check_mount", side_effect=verify):
             mount.provision(LOG_UUID)
-        read_only, unmount, writable = run.call_args_list
-        (fd,) = read_only.kwargs["pass_fds"]
-        self.assertEqual(writable.kwargs["pass_fds"], (fd,))
+        isolate, read_only, unmount, writable = self.command.call_args_list
+        self.assertIn("--make-private", isolate.args[0])
+        fd, scratch_fd = read_only.kwargs["pass_fds"]
+        self.assertEqual(writable.kwargs["pass_fds"][0], fd)
         self.assertEqual(read_only.args[0][1:8], (
             "--no-canonicalize", "--internal-only", "-t", "ext4", "-o",
-            "ro,noload,nosuid,nodev,noexec,private", f"/proc/self/fd/{fd}",
+            "ro,noload,nosuid,nodev,noexec", mount.device_source(fd),
         ))
-        self.assertEqual(unmount.args[0], ("/usr/bin/umount", "--", read_only.args[0][-1]))
-        self.assertEqual(writable.args[0][-3:], ("rw,nosuid,nodev,noexec,private", f"/proc/self/fd/{fd}", self.target))
+        self.assertEqual(read_only.args[0][-1], f"/proc/self/fd/{scratch_fd}")
+        self.assertEqual(unmount.args[0][0], "/usr/bin/umount")
+        self.assertEqual(writable.args[0][-3:-1], ("rw,nosuid,nodev,noexec", mount.device_source(fd)))
+        self.assertEqual(self.mounts, {self.target: "252:16"})
+
+    def test_no_attach_if_cover_still_shared(self):
+        self.command.side_effect = None
+        with self.assertRaisesRegex(ValueError, "private covering mount"):
+            mount.provision(LOG_UUID)
+        self.command.assert_called_once()
+        self.assertIn("--make-private", self.command.call_args.args[0])
+
+    def test_attach_then_failure_rolls_back_scratch_and_final_preserving_original(self):
+        for mode, error in (
+            ("ro", subprocess.CalledProcessError(32, "mount")),
+            ("rw", subprocess.TimeoutExpired("mount", 30)),
+        ):
+            with self.subTest(mode=mode), patch.object(mount, "check_mount"):
+                def fail_after_attach(_target):
+                    raise error
+
+                self.fail_attach = {mode: fail_after_attach}
+                with self.assertRaises(type(error)) as raised:
+                    mount.provision(LOG_UUID)
+                self.assertIs(raised.exception, error)
+                self.assertEqual(self.mounts, {})
+                self.assertEqual(list(self.guard.parent.glob("inspect-*")), [])
+
+    def test_ambiguous_attach_preserves_original_and_does_not_unmount_foreign_mount(self):
+        error = subprocess.TimeoutExpired("mount", 30)
+
+        def replace_then_fail(_target):
+            self.source = "foreign"
+            self.write_mountinfo()
+            raise error
+
+        self.fail_attach = {"ro": replace_then_fail}
+        with self.assertRaises(subprocess.TimeoutExpired) as raised:
+            mount.provision(LOG_UUID)
+        self.assertIs(raised.exception, error)
+        self.assertIn("cleanup unconfirmed", error.__notes__[0])
+        self.assertEqual(list(self.mounts.values()), ["252:16"])
+        self.assertFalse(any(call.args[0][0] == "/usr/bin/umount" for call in self.command.call_args_list))
+
+    def test_verification_failure_never_unmounts_a_replacement_with_the_same_device(self):
+        error = ValueError("verification failed")
+
+        def verify(*_, **__):
+            self.attachment_id = "21"
+            self.write_mountinfo()
+            raise error
+
+        with patch.object(mount, "check_mount", side_effect=verify), self.assertRaises(ValueError) as raised:
+            mount.provision(LOG_UUID)
+        self.assertIs(raised.exception, error)
+        self.assertIn("attachment changed before cleanup", error.__notes__[0])
+        self.assertFalse(any(call.args[0][0] == "/usr/bin/umount" for call in self.command.call_args_list))
 
     def test_unsafe_ancestor_guard_directory_and_existing_guard_are_rejected(self):
         path_info = Path.lstat
@@ -209,6 +317,85 @@ class SQLiteLogMountTest(unittest.TestCase):
             dropin = files[self.units / f"k0s{role}.service.d/20-bedrock-sqlite-cri-mount.conf"]
             units = f"{mount.ADMIT_UNIT} {mount.MOUNT_UNIT}"
             self.assertIn(f"BindsTo={units}\nAfter={units}\n", dropin)
+
+
+@unittest.skipUnless(os.environ.get("BEDROCK_REQUIRE_SQLITE_MOUNT_KERNEL") == "1",
+                     "requires root in an isolated PID and mount namespace")
+class SQLiteLogMountKernelTest(unittest.TestCase):
+    def setUp(self):
+        self.assertEqual(os.getpid(), 1, "run with unshare --mount --pid --fork --mount-proc")
+        self.assertEqual(os.geteuid(), 0)
+        root = Path(self.enterContext(TemporaryDirectory(prefix="bedrock-cri-mount-kernel."))).resolve()
+        image = root / "log.raw"
+        with image.open("xb") as stream:
+            stream.truncate(64 * 1024**2)
+        subprocess.run(("/usr/sbin/mkfs.ext4", "-q", "-F", "-U", LOG_UUID, image), check=True)
+        loop = subprocess.check_output(("/usr/sbin/losetup", "--find", "--show", image), text=True).strip()
+        self.addCleanup(subprocess.run, ("/usr/sbin/losetup", "-d", loop), check=True)
+        self.device = os.open(loop, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+        self.addCleanup(os.close, self.device)
+
+        self.primary = root / "primary"
+        self.peer = root / "peer"
+        for path in (self.primary, self.peer):
+            path.mkdir()
+            subprocess.run(("/usr/bin/mount", "--bind", self.primary, path), check=True)
+            self.addCleanup(subprocess.run, ("/usr/bin/umount", "--recursive", "--", path), check=True)
+            if path == self.primary:
+                subprocess.run(("/usr/bin/mount", "--make-shared", self.primary), check=True)
+        self.target = self.primary / "pods"
+        self.guard = self.primary / "guard.py"
+        self.enterContext(patch.multiple(mount, TARGET=self.target, GUARD=self.guard))
+        self.enterContext(patch.object(mount, "admit", return_value=nullcontext(self.device)))
+
+    def propagation(self, path):
+        (entry,) = (entry for entry in mount.mount_table().values() if entry.target == path)
+        return entry.propagation
+
+    def exercise(self, *, fail_mode=None):
+        perform_mount = mount.mount_device
+        failures = {
+            "ro": subprocess.CalledProcessError(32, "mount"),
+            "rw": subprocess.TimeoutExpired("mount", 30),
+        }
+
+        def attach_then_check(device, target_fd, options):
+            self.assertEqual(device, self.device)
+            self.assertEqual(self.propagation(self.primary), ())
+            self.assertTrue(self.propagation(self.peer)[0].startswith(b"shared:"))
+            perform_mount(device, target_fd, options)
+            path = Path(os.readlink(f"/proc/self/fd/{target_fd}"))
+            self.assertEqual(self.propagation(path), ())
+            self.assertFalse(any(entry.target.is_relative_to(self.peer / path.relative_to(self.primary))
+                                 for entry in mount.mount_table().values()))
+            if options.split(",")[0] == fail_mode:
+                raise failures[fail_mode]
+
+        with patch.object(mount, "mount_device", side_effect=attach_then_check):
+            if fail_mode is None:
+                mount.provision(LOG_UUID)
+            else:
+                original = failures[fail_mode]
+                with self.assertRaises(type(original)) as raised:
+                    mount.provision(LOG_UUID)
+                self.assertIs(raised.exception, original)
+                self.assertFalse(any(entry.target.is_relative_to(self.target)
+                                     for entry in mount.mount_table().values()))
+        self.assertFalse(list(self.primary.glob("inspect-*")))
+
+    def test_isolates_shared_parent_and_keeps_final_mount_visible_to_peer_process(self):
+        self.exercise()
+        visible = subprocess.check_output(
+            (sys.executable, "-c", "import os, sys; print(os.stat(sys.argv[1]).st_dev)", self.target), text=True,
+        )
+        self.assertEqual(int(visible), os.fstat(self.device).st_rdev)
+        self.assertNotEqual((self.peer / "pods").stat().st_dev, os.fstat(self.device).st_rdev)
+
+    def test_rolls_back_scratch_after_attach_error(self):
+        self.exercise(fail_mode="ro")
+
+    def test_rolls_back_final_after_attach_timeout(self):
+        self.exercise(fail_mode="rw")
 
 
 if __name__ == "__main__":
