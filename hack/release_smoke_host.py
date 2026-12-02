@@ -116,7 +116,25 @@ def record_exists(directory, name):
     return True
 
 
-def write_observations(run, record, required, observations, *, forward_digests=None):
+def check_protected_host(fixture):
+    if sys.platform != "linux":
+        raise ValueError("grouped smoke host launcher requires Linux")
+    if [name for _, name in socket.if_nameindex()] != ["lo"]:
+        raise ValueError("grouped smoke requires a loopback-only network namespace")
+    executable, _ = fixture_bytes(fixture)
+    fixture_preflight(executable)
+
+
+def approved_slot_locks(locks, slot_directory):
+    locks = tuple(locks)
+    if len(locks) != 4 or {pin.path.name for pin in locks} != LOCK_NAMES:
+        raise ValueError("the four approved desktop lock names are required")
+    if not any(pin.path == slot_directory.path / ".bedrock-exact-upgrade.lock" for pin in locks):
+        raise ValueError("the slot directory must contain the approved forward lock")
+    return locks
+
+
+def write_observations(run, record, required, observations, *, forward_digests=None, before_link=None):
     """Write evidence only when every required check has observations."""
     if not isinstance(observations, Mapping):
         raise ValueError(f"completed {record} observations must be a mapping")
@@ -139,7 +157,7 @@ def write_observations(run, record, required, observations, *, forward_digests=N
         checks = {}
         for check, value in observations.items():
             checks[check] = write_record_at(fd, f"{record}-{check}.json", {**binding, "check": check, "observed": value})
-        return write_record_at(fd, f"{record}.json", {**binding, "checks": checks})
+        return write_record_at(fd, f"{record}.json", {**binding, "checks": checks}, before_link=before_link)
     finally:
         os.close(fd)
 
@@ -262,12 +280,7 @@ def launch_grouped_smoke(*, archive, scratch, approval, stage_evidence, trusted_
     including failure to establish it. The signer consumes the returned bytes
     from that service; it must not sign files found on disk directly.
     """
-    if sys.platform != "linux":
-        raise ValueError("grouped smoke host launcher requires Linux")
-    if [name for _, name in socket.if_nameindex()] != ["lo"]:
-        raise ValueError("grouped smoke requires a loopback-only network namespace")
-    executable, _ = fixture_bytes(fixture)
-    fixture_preflight(executable)
+    check_protected_host(fixture)
     stages = dict(stages)
     replays = dict(replays)
     if forward is not None:
@@ -279,11 +292,7 @@ def launch_grouped_smoke(*, archive, scratch, approval, stage_evidence, trusted_
         _require_fields(stages, STAGES[:-1], "approved smoke adapters")
         approved_replays(replays)
     guests = approved_guests(guests)
-    locks = tuple(locks)
-    if len(locks) != 4 or {pin.path.name for pin in locks} != LOCK_NAMES:
-        raise ValueError("the four approved desktop lock names are required")
-    if not any(pin.path == slot_directory.path / ".bedrock-exact-upgrade.lock" for pin in locks):
-        raise ValueError("the slot directory must contain the approved forward lock")
+    locks = approved_slot_locks(locks, slot_directory)
     if not_after.utcoffset() is None or datetime.now(timezone.utc) >= not_after:
         raise ValueError("a current absolute slot approval expiry is required")
     for directory in (scratch, batch, handoff_root):
