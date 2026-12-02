@@ -434,24 +434,31 @@ def sqlite_request(run, inputs, guest, lima_home, guest_uid, images, assets):
             "binding": binding, "images": images, "assets": assets}
 
 
+def phase_record(name, fields, raw, request):
+    native = read_json(raw)
+    expected = {key: request[key] for key in
+                ("schema", "stage", "nonce", "binding_sha256", "guest", "lima_home", "guest_uid")}
+    expected["phase"] = name
+    _require_fields(native, (*expected, "evidence"), "SQLite phase")
+    facts(native, expected, f"{name} collection")
+    evidence = native["evidence"]
+    _require_fields(evidence, fields, f"SQLite {name} evidence")
+    return native, evidence
+
+
+ENROLLMENT_FIELDS = ("source", "assets", "prejoin", "worker", "boot", "live", "service_uid")
+
+
 def validate_phases(request, observer, not_after, load, save):
     def phase(name, fields):
         raw, bounds = load(name, json_bytes(request))
-        native = read_json(raw)
-        expected = {key: request[key] for key in
-                    ("schema", "stage", "nonce", "binding_sha256", "guest", "lima_home", "guest_uid")}
-        expected["phase"] = name
-        _require_fields(native, (*expected, "evidence"), "SQLite phase")
-        facts(native, expected, f"{name} collection")
-        evidence = native["evidence"]
-        _require_fields(evidence, fields, f"SQLite {name} evidence")
-        return native, evidence, bounds
+        return (*phase_record(name, fields, raw, request), bounds)
 
     native, identity, _ = phase("deployed", ("guest_uid", "bedrock", "fabric"))
     check_deployed(identity, request)
     deployed_sha = save("sqlite-deployed.json", native)
 
-    native, evidence, bounds = phase("enrolled", ("source", "assets", "prejoin", "worker", "boot", "live", "service_uid"))
+    native, evidence, bounds = phase("enrolled", ENROLLMENT_FIELDS)
     expiry = timegm(not_after.utctimetuple()) * 10**9 + not_after.microsecond * 1000
     require(isinstance(bounds, (tuple, list)) and len(bounds) == 2 and all(type(n) is int for n in bounds)
             and 0 < bounds[0] <= bounds[1] <= expiry, "invalid trusted SQLite enrollment sampling bounds")

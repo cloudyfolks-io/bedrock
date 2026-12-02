@@ -1,9 +1,10 @@
-"""Verify the SQLite handoff and collect the owned native deployment phase."""
+"""Collect owned SQLite deployment and retained-disk custody phases."""
 
 import os
 import stat
 from datetime import datetime, timezone
 from pathlib import Path
+from time import time_ns
 
 from release_core_fresh_install import HARNESS_ROOT
 from release_core_runtime import FRAME_SCHEMA, SCHEMA as RUNTIME_SCHEMA
@@ -15,9 +16,11 @@ from release_smoke_forward import (
 from release_smoke_forward_stage import GUEST_SCRIPT_SHA256, harness_files
 from release_smoke_receipt import MAX_JSON_BYTES, SHA256, _matches, _require_fields
 from release_smoke_sqlite import (
-    LIMIT, OBSERVER, RUNTIME_CAPTURE_SECONDS, RUNTIME_SCRIPT, check_deployed, check_fresh_runner,
-    digest, facts, json_bytes, read_json, read_observer, require, sqlite_request,
+    ENROLLMENT_FIELDS, LIMIT, OBSERVER, RUNTIME_CAPTURE_SECONDS, RUNTIME_SCRIPT, check_copy,
+    check_deployed, check_enrolled, check_fresh_runner, check_frozen, digest, facts, json_bytes,
+    lease_time, phase_record, read_json, read_observer, receipt, require, sqlite_request,
 )
+from release_smoke_sqlite_runtime_guest import CUSTODY_RECEIPTS, CUSTODY_SCRIPTS, REQUEST_LIMIT
 
 ASSETS = Path("sqlite/assets")
 ASSET_HASHES = {"k0s": "k0s_sha256", "k0s-airgap.tar": "airgap_sha256", "busybox.tar": "busybox_tar_sha256"}
@@ -83,6 +86,16 @@ def check_sqlite_mount(runner, assets, migrate_sha256):
         checked_file(root / ASSETS / name, assets[field], MAX_ARCHIVE_SIZE)
 
 
+def owned_output(run, limits, pins):
+    pins = dict(pins)
+    _require_fields(pins, limits, "owned SQLite capture pins")
+    with pinned_evidence(run) as directory:
+        records = {name: evidence_bytes(name, directory, limit=limit) for name, limit in limits.items()}
+    require(all(digest(raw) == pins[name] for name, raw in records.items()),
+            "SQLite evidence differs from the owned capture")
+    return records
+
+
 def deployed_collector(run, inputs, *, prepare_frames, guest_uid, assets, migrate_sha256):
     """Return the single-use deployed member of run_fresh_sqlite's collector.
 
@@ -119,14 +132,10 @@ def deployed_collector(run, inputs, *, prepare_frames, guest_uid, assets, migrat
         require(DEPLOY_FRAME in runner.input_files and digest(frame_raw) == frame_pin,
                 "SQLite requires the independently pinned deployment frame")
         checked_file(runner.inputs / DEPLOY_FRAME, frame_pin, MAX_JSON_BYTES, size=len(frame_raw))
-        pins = dict(runner.capture_sqlite_runtime(
+        pins = runner.capture_sqlite_runtime(
             phase, frame_pin, GUEST_SCRIPT_SHA256, seconds=RUNTIME_CAPTURE_SECONDS, deployment=True,
-        ))
-        _require_fields(pins, DEPLOY_LIMITS, "owned SQLite deployment capture pins")
-        with pinned_evidence(run) as directory:
-            records = {name: evidence_bytes(name, directory, limit=limit) for name, limit in DEPLOY_LIMITS.items()}
-        require(all(digest(raw) == pins[name] for name, raw in records.items()),
-                "SQLite deployment evidence differs from the owned capture")
+        )
+        records = owned_output(run, DEPLOY_LIMITS, pins)
         clean_guest_command_exit(records[DEPLOY_EXIT])
         runtime = read_json(records[DEPLOY_LOG])
         _require_fields(runtime, (*expected_runtime, "observations"), "SQLite deployment runtime")
@@ -148,3 +157,89 @@ def deployed_collector(run, inputs, *, prepare_frames, guest_uid, assets, migrat
         return raw
 
     return collect
+
+
+def custody_collector(run, inputs, *, prepare_frames, guest_uid, assets, observer_dir, migrate_sha256, collect):
+    """Return a run_fresh_sqlite collector; collect supplies only live enrolled/restored.
+
+    The deployed member authenticates the immutable request and mounted pins.
+    Before mutation, this member matches the saved predecessor to the capture
+    from this invocation and checks it with the original stage validators.
+    """
+    deployed = deployed_collector(run, inputs, prepare_frames=prepare_frames, guest_uid=guest_uid,
+                                  assets=assets, migrate_sha256=migrate_sha256)
+    observer = read_observer(observer_dir)
+    manifest = json_bytes({name: STATIC_PINS[HARNESS_ROOT / "hack" / name] for name in CUSTODY_SCRIPTS})
+    phases = iter(("deployed", "enrolled", "frozen", "copied", "restored"))
+    next_phase = next(phases)
+    owned_runner = expected_request = enrolled_raw = enrollment_bounds = enrolled = live = frozen_raw = None
+
+    def require_saved(phase, raw):
+        with pinned_evidence(run) as directory:
+            retained = evidence_bytes(f"sqlite-{phase}.json", directory, limit=LIMIT)
+        require(retained == json_bytes(read_json(raw)) + b"\n",
+                f"SQLite {phase} predecessor was not saved from this capture")
+
+    def capture(runner, phase, payload, *, max_bytes, deadline):
+        nonlocal next_phase, owned_runner, expected_request, enrolled_raw, enrollment_bounds, enrolled, live, frozen_raw
+        require(next_phase is not None and phase == next_phase, "SQLite custody phase is out of order or already attempted")
+        next_phase = None
+        check_fresh_runner(run, runner)
+        require(owned_runner is None or runner is owned_runner, "SQLite custody runner changed")
+        require(type(max_bytes) is int and RUNTIME_LIMIT <= max_bytes <= LIMIT and deadline == run.not_after
+                and datetime.now(timezone.utc) < deadline, "invalid SQLite custody capture bounds")
+        options = {"max_bytes": max_bytes, "deadline": deadline}
+        if phase == "deployed":
+            native = deployed(runner, phase, payload, **options)
+            owned_runner = runner
+            expected_request = read_json(payload)
+        elif phase == "enrolled":
+            require(payload == json_bytes(expected_request), "SQLite custody enrollment request changed")
+            before = time_ns()
+            native = enrolled_raw = collect(runner, phase, payload, **options)
+            enrollment_bounds = (before, time_ns())
+        else:
+            if phase == "frozen":
+                require_saved("enrolled", enrolled_raw)
+                _, enrollment = phase_record("enrolled", ENROLLMENT_FIELDS, enrolled_raw, expected_request)
+                enrolled = check_enrolled(enrollment, expected_request, observer, *enrollment_bounds)
+                _, source_sha, _, worker_sha, _ = enrolled
+                live = enrollment["live"]
+                expected_request.update(service_uid=enrollment["service_uid"], source_receipt_sha256=source_sha,
+                                        worker_receipt_sha256=worker_sha, lease=live["lease"], handles=live["handles"])
+            elif phase == "copied":
+                require_saved("frozen", frozen_raw)
+            require(payload == json_bytes(expected_request), "SQLite custody request differs from validated predecessor")
+            if phase in CUSTODY_RECEIPTS:
+                require(len(payload) <= REQUEST_LIMIT, "SQLite custody request exceeds its byte cap")
+                label = f"work-fresh-sqlite-{phase}"
+                log, exit_record = f"{label}.log", f"{label}-exit.json"
+                pins = runner.capture_sqlite_custody(phase, payload, manifest, migrate_sha256)
+                records = owned_output(run, {log: RUNTIME_LIMIT, exit_record: FORWARD_EXIT_LIMIT}, pins)
+                clean_guest_command_exit(records[exit_record])
+                response = read_json(records[log])
+                _require_fields(response, ("phase", "request_sha256", "receipt"), "owned SQLite custody response")
+                facts(response, {"phase": phase, "request_sha256": digest(payload)}, "custody response")
+                doc, receipt_sha = receipt(response["receipt"])
+                native = json_bytes({**{key: expected_request[key] for key in COMMON},
+                                     "phase": phase, "evidence": {"receipt": response["receipt"]}})
+                if phase == "frozen":
+                    frozen_lease = check_frozen(doc, expected_request, enrolled)
+                    require(frozen_lease >= lease_time(live["after"]["lease_renew_time"]),
+                            "SQLite freeze Lease predates live enrollment")
+                    expected_request["frozen_receipt_sha256"] = receipt_sha
+                    frozen_raw = native
+                else:
+                    source, _, worker, _, _ = enrolled
+                    expected_request["retained_handles"] = check_copy(
+                        doc, expected_request["frozen_receipt_sha256"], source, worker, live["handles"],
+                    )
+                    expected_request["retained_copy_sha256"] = receipt_sha
+            else:
+                native = collect(runner, phase, payload, **options)
+        require(type(native) is bytes and 0 < len(native) <= max_bytes and datetime.now(timezone.utc) < deadline,
+                "SQLite custody response exceeded its bounds")
+        next_phase = next(phases, None)
+        return native
+
+    return capture

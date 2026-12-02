@@ -169,6 +169,7 @@ class OwnedResources(unittest.TestCase):
 
     def test_dispatch_never_accepts_another_name_or_arbitrary_disk_size(self):
         for argv in (["delete", "other"], ["disk-create", self.backend.osd, "300GiB"],
+                     ["sqlite-custody", "other", "--", "frozen", "e30=", "e30=", "1" * 64, "60"],
                      ["sqlite-runtime", "other", "--", "deployed", "1" * 64, "2" * 64, "60"],
                      ["shell", "other", "--", "id"]):
             with self.subTest(argv=argv), self.assertRaisesRegex(ValueError, "unsupported"):
@@ -189,6 +190,17 @@ class OwnedResources(unittest.TestCase):
             self.assertIn("--property=ExitType=cgroup", command)
             self.assertEqual(command[-6:],
                              ("-c", "print('bundled bootstrap')", str(self.backend.home), "deployed", "1" * 64, "2" * 64))
+
+    def test_sqlite_custody_binds_bounded_request_to_fixture_guest(self):
+        prefix = ["sqlite-custody", self.backend.guest, "--"]
+        with patch.object(self.backend, "exec_sqlite") as remote:
+            for phase, payload in (("enrolled", "e30="), ("copied", "e30=" * 2000), ("copied", "invalid")):
+                with self.assertRaises(ValueError):
+                    self.backend.dispatch([*prefix, phase, payload, "e30=", "1" * 64, "60"])
+            remote.assert_not_called()
+            self.backend.dispatch([*prefix, "copied", "e30=", "e30=", "1" * 64, "60"])
+            remote.assert_called_once_with("60", ("copied", self.backend.guest, str(self.backend.home),
+                                                   "e30=", "e30=", "1" * 64))
 
     def test_sparse_osd_deletion_requires_guest_scope_absence(self):
         with patch.object(fixture, "GIB", 1):

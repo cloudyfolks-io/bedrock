@@ -17,6 +17,7 @@ from pathlib import Path
 
 from release_smoke_qemu_image import check_image
 from release_smoke_qemu_seed import make_seed
+from release_smoke_sqlite_runtime_guest import CUSTODY_RECEIPTS, CUSTODY_SECONDS, REQUEST_LIMIT, encoded_bytes
 
 
 SCHEMA = "bedrock-offline-single-qemu-guest/v3"
@@ -420,6 +421,17 @@ class Fixture:
             raise ValueError("fixture shell requires an approved mounted script")
         return self.exec_guest(argv)
 
+    def sqlite_custody(self, argv):
+        if len(argv) != 5:
+            raise ValueError("invalid SQLite custody capture arguments")
+        phase, payload, manifest, migrate_pin, seconds = argv
+        if (phase not in CUSTODY_RECEIPTS or not re.fullmatch(r"[0-9a-f]{64}", migrate_pin)
+                or not re.fullmatch(r"[1-9][0-9]{0,3}", seconds) or int(seconds) > CUSTODY_SECONDS - 20):
+            raise ValueError("invalid SQLite custody capture arguments")
+        for frame in (payload, manifest):
+            encoded_bytes(frame, REQUEST_LIMIT)
+        return self.exec_sqlite(seconds, (phase, self.guest, str(self.home), payload, manifest, migrate_pin))
+
     def sqlite_runtime(self, argv):
         if len(argv) != 4:
             raise ValueError("invalid SQLite runtime capture arguments")
@@ -428,6 +440,9 @@ class Fixture:
                 or not re.fullmatch(r"[0-9a-f]{64}", sampler_pin)
                 or not re.fullmatch(r"[1-9][0-9]{0,2}", seconds) or int(seconds) > 580):
             raise ValueError("invalid SQLite runtime capture arguments")
+        return self.exec_sqlite(seconds, (phase, frame_pin, sampler_pin))
+
+    def exec_sqlite(self, seconds, args):
         _, _, _, inputs, _ = self.request(self.control / "guest.json")
         # Bootstrap over the owned SSH channel, outside the mount it verifies.
         with zipfile.ZipFile(sys.argv[0]) as archive:
@@ -438,7 +453,7 @@ class Fixture:
             "--property=ExitType=cgroup", "--property=KillMode=control-group",
             f"--property=RuntimeMaxSec={seconds}s", "--property=TimeoutStartSec=5s", "--property=TimeoutStopSec=5s",
             "/usr/bin/env", "-i", f"PATH={PATH}", "LC_ALL=C", "/usr/bin/python3", "-IB",
-            "-c", program, str(inputs), phase, frame_pin, sampler_pin,
+            "-c", program, str(inputs), *args,
         ))
 
     def exec_guest(self, argv):
@@ -481,6 +496,8 @@ class Fixture:
             return self.shell(argv[3:])
         if argv[:3] == ["sqlite-runtime", self.guest, "--"]:
             return self.sqlite_runtime(argv[3:])
+        if argv[:3] == ["sqlite-custody", self.guest, "--"]:
+            return self.sqlite_custody(argv[3:])
         if len(argv) == 2 and argv[0] in ("check-image", "start"):
             path = Path(argv[1])
             if argv[0] == "start":

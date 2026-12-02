@@ -18,6 +18,7 @@ import test_release_smoke_sqlite as sqlite_fixture
 from release_core_runtime import SCHEMA
 from release_grouped_smoke import LockPin, SlotDirectoryPin
 from release_smoke_forward import PRODUCTS, TARGET_K0S
+from release_smoke_forward_stage import GUEST_SCRIPT_SHA256
 from release_smoke_guest import GuestRunner
 from test_ci_release_core_managed_etcd import source_fixture
 from test_release_smoke_forward import TARGET_VERSION, binding_for, forward, make_bundle
@@ -165,7 +166,7 @@ class FreshInstallStageTest(unittest.TestCase):
         runner.start.side_effect = self.start
         runner.cleanup.side_effect = self.cleanup
         runner.capture_fresh_check.side_effect = self.capture_check
-        runner.capture_release_identity.side_effect = self.capture_runtime
+        runner.capture_sqlite_runtime.side_effect = self.capture_runtime
         return runner
 
     def start(self):
@@ -231,7 +232,9 @@ class FreshInstallStageTest(unittest.TestCase):
             self.fail(f"unexpected owned command: {check}")
         return self.command(f"fresh-{check}", native)
 
-    def capture_runtime(self, script, args, *, seconds, phase):
+    def capture_runtime(self, phase, frame_pin, sampler_pin, *, seconds):
+        self.assertEqual(frame_pin, self.frames[f"core-runtime-inputs-{phase}.json"][1])
+        self.assertEqual(sampler_pin, GUEST_SCRIPT_SHA256)
         self.assertTrue((self.run.directory / f"sqlite-{phase}.json").is_file())
         observations = []
         for number, (role, graph) in enumerate(self.images.items(), start=2):

@@ -1,5 +1,6 @@
 """Run one disposable Linux guest for the trusted grouped smoke launcher."""
 
+import base64
 import hashlib
 import json
 import os
@@ -28,6 +29,7 @@ from release_smoke_forward import (
     private_bytes, private_path,
 )
 from release_smoke_receipt import SHA256, _unique
+from release_smoke_sqlite_runtime_guest import CUSTODY_RECEIPTS, CUSTODY_SECONDS, REQUEST_LIMIT
 from release_stage_assets import _file_state
 
 LIMA_ROOT = Path("/var/tmp")
@@ -647,20 +649,31 @@ class GuestRunner:
 
     def capture_sqlite_runtime(self, phase, frame_pin, sampler_pin, *, seconds, deployment=False):
         """Use the mount-independent backend bootstrap for a SQLite runtime sample."""
-        if not self.ready or self.cleanup_attempted or self.reap_unconfirmed:
-            raise ValueError("disposable guest is not ready for SQLite runtime capture")
         if (phase not in PHASES["fresh_install_sqlite"] or (deployment and phase != "deployed")
                 or not all(isinstance(pin, str) and re.fullmatch(SHA256, pin) for pin in (frame_pin, sampler_pin))
                 or type(seconds) is not int or not 20 < seconds <= 600):
             raise ValueError("invalid SQLite runtime capture")
+        label = "work-fresh-sqlite-deployed" if deployment else f"work-release-identity-{phase}"
+        return self._capture_sqlite("sqlite-runtime", (phase, frame_pin, sampler_pin), seconds, label)
+
+    def capture_sqlite_custody(self, phase, payload, manifest, migrate_pin):
+        """Transport a bounded, non-secret request and capture only its signed fixture receipt."""
+        if (phase not in CUSTODY_RECEIPTS or not isinstance(migrate_pin, str) or not re.fullmatch(SHA256, migrate_pin)
+                or not all(type(raw) is bytes and 0 < len(raw) <= REQUEST_LIMIT for raw in (payload, manifest))):
+            raise ValueError("invalid SQLite custody capture")
+        args = (phase, base64.b64encode(payload).decode("ascii"), base64.b64encode(manifest).decode("ascii"), migrate_pin)
+        return self._capture_sqlite("sqlite-custody", args, CUSTODY_SECONDS, f"work-fresh-sqlite-{phase}")
+
+    def _capture_sqlite(self, operation, args, seconds, label):
+        if not self.ready or self.cleanup_attempted or self.reap_unconfirmed:
+            raise ValueError("disposable guest is not ready for SQLite capture")
         seconds = min(seconds, int((self.not_after - datetime.now(timezone.utc)).total_seconds()))
         if seconds <= 20:
             raise ValueError("SQLite approval has insufficient time for capture")
         self.check_inputs()
-        label = "work-fresh-sqlite-deployed" if deployment else f"work-release-identity-{phase}"
         try:
             return self._capture_command(
-                ("sqlite-runtime", self.identity.name, "--", phase, frame_pin, sampler_pin, str(seconds - 20)),
+                (operation, self.identity.name, "--", *args, str(seconds - 20)),
                 seconds, label,
             )
         except BaseException as error:
@@ -673,8 +686,8 @@ class GuestRunner:
                         raise ValueError("SQLite abort did not verify guest absence")
                     self._aborted_cleanup = MappingProxyType(result)
                 except Exception as cleanup_error:
-                    cleanup_error.add_note(f"SQLite runtime capture failure: {error}")
-                    raise ValueError("SQLite runtime capture failed and owned guest teardown is unconfirmed") from cleanup_error
+                    cleanup_error.add_note(f"SQLite capture failure: {type(error).__name__}")
+                    raise ValueError("SQLite capture failed and owned guest teardown is unconfirmed") from cleanup_error
             raise
 
     def _capture_command(self, argv, seconds, label):

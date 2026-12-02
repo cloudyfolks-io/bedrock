@@ -100,7 +100,7 @@ elif op == "delete":
         sys.exit(8)
     if MODE == "delete-diagnostics":
         sys.stdout.write("x" * 200000)
-elif op == "sqlite-runtime":
+elif op in ("sqlite-runtime", "sqlite-custody"):
     if MODE in ("sqlite-disconnect", "delete-failure"):
         sys.exit(255)
     if MODE == "output-overflow":
@@ -497,7 +497,7 @@ class GuestRunnerTest(unittest.TestCase):
                 limit = 0.2 if mode == "command-timeout" else 4
                 with patch.object(runner, "_capture_command", side_effect=lambda argv, _, label: capture(argv, limit, label)):
                     with self.assertRaises(error):
-                        runner.capture_sqlite_runtime("deployed", "1" * 64, "2" * 64, seconds=30, deployment=True)
+                        runner.capture_sqlite_custody("frozen", b"{}", b"{}", "2" * 64)
                 self.assertFalse(runner.ready)
                 self.assertFalse(runner.home.exists())
                 self.assertEqual(json.loads((evidence / "guest-cleanup.json").read_bytes())["delete_exit"], 0)
