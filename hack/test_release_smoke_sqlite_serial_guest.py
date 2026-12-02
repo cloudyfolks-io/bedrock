@@ -63,7 +63,7 @@ class SerialGuestTest(unittest.TestCase):
         self.resources.callback(os.close, self.root_fd)
         self.device_fd = os.open(self.device, os.O_PATH | os.O_NOFOLLOW)
         self.resources.callback(os.close, self.device_fd)
-        serial.validate_fresh_log_mount(self.root_fd, self.device_fd, ROOT)
+        self.log_mount = serial.validate_fresh_log_mount(self.root_fd, self.device_fd, ROOT)
         self.work = Path(tempfile.mkdtemp(dir=ROOT))
         self.resources.callback(shutil.rmtree, self.work)
         self.path = self.work / "bedrock-e2e-sqlite-source_virt-launcher-sqlite-worker-test_uuid/guest-console-log/0.log"
@@ -121,7 +121,7 @@ class SerialGuestTest(unittest.TestCase):
         restore_fd = os.dup(event.fileno())
         self.resources.callback(os.close, restore_fd)
         self.resources.callback(fcntl.ioctl, restore_fd, serial.SET_FLAGS, serial._flags(restore_fd), True)
-        pinned = serial.pin_first_log(directory, event.fileno())
+        pinned = serial.pin_first_log(self.log_mount, directory, event.fileno())
         self.resources.callback(os.close, pinned)
         return pinned
 
@@ -135,13 +135,13 @@ class SerialGuestTest(unittest.TestCase):
         self.assertEqual(other.wait(timeout=5), 13)
         self.respond(first, True)
         self.assertEqual(writer.wait(timeout=5), 0)
-        self.assertEqual(serial.read_original_log(directory, pinned), b"first\n")
+        self.assertEqual(serial.read_original_log(self.log_mount, directory, pinned), b"first\n")
         for change in (lambda: os.truncate(self.path, 0),
                        lambda: self.path.rename(self.path.with_suffix(".1")),
                        lambda: self.path.unlink()):
             with self.assertRaises(PermissionError):
                 change()
-        self.assertEqual(serial.read_original_log(directory, pinned), b"first\n")
+        self.assertEqual(serial.read_original_log(self.log_mount, directory, pinned), b"first\n")
 
     def test_cleanup_reaps_blocked_writers_before_restoring_flags_or_closing_gate(self):
         first, writer = self.pending(os.O_APPEND)
@@ -168,12 +168,12 @@ class SerialGuestTest(unittest.TestCase):
         pinned = self.pin(directory, first)
         self.respond(first, True)
         self.assertEqual(writer.wait(timeout=5), 0)
-        self.assertEqual(serial.read_original_log(directory, pinned), b"first\n")
+        self.assertEqual(serial.read_original_log(self.log_mount, directory, pinned), b"first\n")
         self.assertEqual(self.start_writer(0).wait(timeout=5), 13)
 
         existing.communicate(b"prior\n", timeout=5)
         self.assertEqual(existing.returncode, 0)
-        self.assertEqual(serial.read_original_log(directory, pinned), b"prior\n")
+        self.assertEqual(serial.read_original_log(self.log_mount, directory, pinned), b"prior\n")
 
     def test_reads_from_zero_without_moving_offset_after_event_close(self):
         first, writer = self.pending(os.O_APPEND)
@@ -183,7 +183,7 @@ class SerialGuestTest(unittest.TestCase):
         self.assertEqual(writer.wait(timeout=5), 0)
         os.lseek(first.fileno(), 3, os.SEEK_SET)
         first.close()
-        self.assertEqual(serial.read_original_log(directory, pinned), b"first\n")
+        self.assertEqual(serial.read_original_log(self.log_mount, directory, pinned), b"first\n")
         self.assertEqual(os.lseek(pinned, 0, os.SEEK_CUR), 3)
 
     def test_rejects_replaced_name_and_aliases_before_mutation(self):
@@ -192,12 +192,12 @@ class SerialGuestTest(unittest.TestCase):
         alias = self.path.with_suffix(".alias")
         os.link(self.path, alias)
         with self.assertRaisesRegex(ValueError, "original named inode"):
-            serial.pin_first_log(directory, first.fileno())
+            serial.pin_first_log(self.log_mount, directory, first.fileno())
         alias.unlink()
         self.path.rename(alias)
         self.path.symlink_to(alias.name)
         with self.assertRaisesRegex(ValueError, "original named inode"):
-            serial.pin_first_log(directory, first.fileno())
+            serial.pin_first_log(self.log_mount, directory, first.fileno())
         self.assertFalse(serial._flags(first.fileno())[0] & serial.APPEND_ONLY)
         self.respond(first, False)
         self.assertNotEqual(writer.wait(timeout=5), 0)
@@ -209,13 +209,20 @@ class SerialGuestTest(unittest.TestCase):
         alias.mkdir()
         subprocess.run(("mount", "--bind", self.path.parent, alias), check=True, timeout=5)
         self.resources.callback(subprocess.run, ("umount", alias), check=True, timeout=5)
+        alias_directory = os.open(alias, os.O_PATH | os.O_DIRECTORY)
+        self.resources.callback(os.close, alias_directory)
         for path, clone in ((alias / "0.log", False), (self.path, True), (alias / "0.log", True)):
             self.assertFalse(self.path.exists())
             event, writer = self.pending(os.O_APPEND, path=path, clone=clone)
             self.assertTrue(os.path.samestat(self.path.stat(), os.fstat(event.fileno())))
             self.assertEqual(os.fstat(event.fileno()).st_size, 0)
             with self.assertRaisesRegex(ValueError, "original named inode"):
-                serial.pin_first_log(directory, event.fileno())
+                serial.pin_first_log(self.log_mount, directory, event.fileno())
+            if not clone:
+                self.assertEqual(serial._mount(alias_directory), serial._mount(event.fileno()))
+            with self.assertRaisesRegex(ValueError, "outside the validated log mount"):
+                serial.pin_first_log(self.log_mount, alias_directory, event.fileno())
+            self.assertFalse(serial._flags(event.fileno())[0] & serial.APPEND_ONLY)
             self.respond(event, False)
             self.assertEqual(writer.wait(timeout=5), 13)
             self.assertEqual(self.path.stat().st_size, 0)
@@ -235,6 +242,31 @@ class SerialGuestTest(unittest.TestCase):
         subprocess.run(("mount", "--bind", ROOT, alias), check=True, timeout=5)
         self.resources.callback(subprocess.run, ("umount", alias), check=True, timeout=5)
         with self.assertRaisesRegex(ValueError, "aliased or detached"):
+            serial.validate_fresh_log_mount(self.root_fd, self.device_fd, ROOT)
+
+    def test_mount_validation_rejects_foreign_block_device_and_submount(self):
+        private = self.resources.enter_context(tempfile.TemporaryDirectory(dir=Path(ROOT).parent))
+        image = Path(private) / "foreign.ext4"
+        with image.open("xb") as stream:
+            stream.truncate(32 * 1024 * 1024)
+        subprocess.run(("mkfs.ext4", "-q", "-F", image), check=True, timeout=5)
+        device = subprocess.check_output(("losetup", "--find", "--show", image), text=True, timeout=5).strip()
+        self.resources.callback(subprocess.run, ("losetup", "--detach", device), check=True, timeout=5)
+        foreign = os.open(device, os.O_PATH | os.O_NOFOLLOW)
+        self.resources.callback(os.close, foreign)
+        info = os.fstat(foreign)
+        self.assertTrue(stat.S_ISBLK(info.st_mode))
+        self.assertNotEqual(info.st_rdev, os.fstat(self.device_fd).st_rdev)
+        with self.assertRaisesRegex(ValueError, "owned device"):
+            serial.validate_fresh_log_mount(self.root_fd, foreign, ROOT)
+
+        submount = self.work / "foreign"
+        submount.mkdir()
+        subprocess.run(("mount", "-t", "ext4", "-o", "nodev,nosuid,noexec", device, submount),
+                       check=True, timeout=5)
+        self.resources.callback(subprocess.run, ("umount", submount), check=True, timeout=5)
+        self.assertEqual(submount.stat().st_dev, info.st_rdev)
+        with self.assertRaisesRegex(ValueError, "private unshadowed ext4 root"):
             serial.validate_fresh_log_mount(self.root_fd, self.device_fd, ROOT)
 
     def test_mount_validation_rejects_shared_propagation(self):
@@ -259,8 +291,8 @@ class SerialGuestTest(unittest.TestCase):
 
         with patch.object(serial.os, "pread", side_effect=append_then_read):
             with self.assertRaisesRegex(ValueError, "changed during the read"):
-                serial.read_original_log(directory, pinned)
-        self.assertEqual(serial.read_original_log(directory, pinned), b"first\nfirst\n")
+                serial.read_original_log(self.log_mount, directory, pinned)
+        self.assertEqual(serial.read_original_log(self.log_mount, directory, pinned), b"first\nfirst\n")
 
 
 if __name__ == "__main__":

@@ -273,6 +273,10 @@ The guest-root broker needs `CAP_SYS_ADMIN` and `CAP_LINUX_IMMUTABLE`
 inside the guest. It must retain the block and mount descriptors, run
 `validate_fresh_log_mount` against `/var/log/pods`, and arm
 `FAN_MARK_FILESYSTEM` for `FAN_OPEN_PERM` on that mount descriptor.
+Pass the returned mount binding to `pin_first_log` and
+`read_original_log`; keep its canonical root descriptor open through
+the closing read. Both reject a log directory outside that mount,
+even when the event descriptor matches the alias directory.
 Use a `Type=notify` service with `RequiresMountsFor=/var/log/pods`
 and signal `READY=1` after arming. Give the fixture's
 `k0scontroller.service` (and `k0sworker.service` if it can host the
