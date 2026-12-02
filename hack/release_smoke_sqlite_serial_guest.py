@@ -43,6 +43,60 @@ def _mount(fd):
     raise ValueError("SQLite serial descriptor has no mount identity")
 
 
+def validate_fresh_log_mount(directory, device, mountpoint):
+    """Check retained mount and block-device descriptors at the expected path.
+
+    Pass a readable directory descriptor. The fixture owner must create the
+    filesystem, hold it unexposed until the mark is armed, and exclude topology
+    changes throughout use. Local mountinfo cannot attest prior opens or
+    mounts in other namespaces.
+    """
+    root = os.fstat(directory)
+    block = os.fstat(device)
+    # ext4 reserves inode 2 for the filesystem root.
+    if (not stat.S_ISBLK(block.st_mode) or root.st_dev != block.st_rdev
+            or root.st_ino != 2 or root.st_uid != 0 or root.st_gid != 0
+            or root.st_mode != (stat.S_IFDIR | 0o755)):
+        raise ValueError("SQLite serial mount is not the root of its owned device")
+
+    identity = f"{os.major(root.st_dev)}:{os.minor(root.st_dev)}".encode("ascii")
+    mount_id = _mount(directory)
+    with open("/proc/self/mountinfo", "rb") as info:
+        mounts = [line.split() for line in info]
+    device_mounts = [row for row in mounts if row[2] == identity]
+    if len(device_mounts) != 1 or device_mounts[0][0] != mount_id.encode("ascii"):
+        raise ValueError("SQLite serial device has an aliased or detached mount")
+    row = device_mounts[0]
+    separator = row.index(b"-", 6)
+    target = row[4]
+    if (row[3] != b"/" or target == b"/" or separator != 6 or row[7] != b"ext4"
+            or not {b"rw", b"nosuid", b"nodev", b"noexec"} <= set(row[5].split(b","))
+            or b"rw" not in row[9].split(b",")
+            or any(other[4] == target or other[4].startswith(target + b"/")
+                   for other in mounts if other is not row)):
+        raise ValueError("SQLite serial mount must be a private unshadowed ext4 root")
+
+    name = os.fspath(mountpoint)
+    visible = os.open(name, os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        if (os.path.realpath(name, strict=True) != name or _mount(visible) != mount_id
+                or not os.path.samestat(root, os.fstat(visible))):
+            raise ValueError("SQLite serial mount differs from the expected path")
+    finally:
+        os.close(visible)
+
+    if os.listdir(directory) != ["lost+found"]:
+        raise ValueError("SQLite serial mount is not freshly formatted")
+    recovery = os.open("lost+found", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=directory)
+    try:
+        info = os.fstat(recovery)
+        if (info.st_uid != 0 or info.st_gid != 0 or stat.S_IMODE(info.st_mode) != 0o700
+                or _mount(recovery) != mount_id or os.listdir(recovery)):
+            raise ValueError("SQLite serial mount has an invalid recovery directory")
+    finally:
+        os.close(recovery)
+
+
 def _original(directory, fd):
     original = os.fstat(fd)
     # O_PATH checks the name without requesting another permission event.
