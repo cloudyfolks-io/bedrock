@@ -124,6 +124,11 @@ approved `{ "path": "...", "sha256": "..." }` entries. Use canonical paths
 under root-owned parents. `runtime` lists the other approved loader and
 package dependencies in the same entry shape. The pinned loader checks
 that the actual resolved libraries are in that closure before QEMU runs.
+For the optional fresh SQLite CRI disk, also pin `mkfs.ext4` (the canonical
+`mke2fs` executable), its resolved libraries, and `/etc/mke2fs.conf` in
+`runtime`. The emitted contract advertises this capability with
+`"sqlite_cri_disk":"bedrock-sqlite-cri"`. A profile without the formatter keeps
+the original disk contract.
 Include the real Python interpreter, `/bin/sh` target and loader cache
 (when present) in the approved runtime list. Provision these files in
 the service's independently attested immutable runtime snapshot, including
@@ -172,6 +177,11 @@ defaults. The backend accepts only:
   `guest-config.json` is a fixture request, with no stock Lima fallback.
 - `disk-create <name> 60GiB`: create the single requested raw OSD in
   `$LIMA_HOME/_disks/<name>` with no format or mount.
+- `disk-create <name> 8GiB`: available only for the fresh SQLite CRI disk
+  named `sqlite-cri-<guest token>` in a request that also includes the OSD.
+  The fixture formats a newly allocated owner-only regular image as ext4.
+  Before QEMU attaches the image, the fixture verifies its fresh filesystem
+  metadata and UUID. It never mounts a disk on the host.
 - `list` and `disk-list`: query the owned QEMU cgroup and disk inventory.
   Print one JSON array of names on stdout;
   diagnostics go to stderr.
@@ -189,9 +199,19 @@ the runner UID. Any durable helper must carry the unique home token in its
 observable argv until it exits. Durable helpers may outlive the start command
 as separate, tracked processes; only the reviewed lifecycle may create them.
 QEMU daemonizes inside its owned cgroup. The fixture has no outer guest
-serial, monitor, or graphical console output. Transient commands stay in the
-runner's owned process group. Cleanup drains the exact scoped cgroup before
-it removes the instance or OSD; missing or mismatched ownership fails closed.
+serial console, monitor, or graphical output. Transient commands stay in
+the runner's owned process group. Cleanup drains the exact scoped cgroup
+before it removes the instance and attached disks. The runner independently
+checks host process and mount inventory before deleting its disks.
+
+The trusted `launch_fresh_install_stage` caller can enable `sqlite_cri_disk`
+only with the approved guest mount admission. The coordinator generates the
+per-guest UUID and adds `sqlite-cri-disk.json` to the sealed inputs, containing
+`guest`, `disk`, `serial` and `filesystem_uuid`. The runner checks this allocation
+against the protected service's verified signed attachment for the prepared image
+before boot. QEMU attaches the preformatted disk with virtio serial
+`bedrock-sqlite-cri`, separate from the boot disk and Ceph OSD. The guest
+must admit the exact serial and filesystem UUID before mounting it writable.
 
 ## Fresh panel and streaming evidence
 

@@ -9,7 +9,10 @@ import re
 import zipfile
 from pathlib import Path
 
-from release_smoke_qemu_fixture import IMAGE_POLICY, SCHEMA, SQLITE_RUNTIME_GUEST, TOOLS, json_object, private_dir
+from release_smoke_qemu_fixture import (
+    EXT4_CONFIG, EXT4_TOOL, IMAGE_POLICY, SCHEMA, SQLITE_CRI_SERIAL, SQLITE_RUNTIME_GUEST,
+    TOOLS, json_object, private_dir,
+)
 
 
 SOURCES = {
@@ -29,7 +32,8 @@ def package(pins, image_format):
         raise ValueError("independently approved base image format is required")
     profile = json_object(pins, ("tools", "runtime", "launcher_unit", "host_netns_inode"))
     tool_pins, runtime = profile["tools"], profile["runtime"]
-    if (type(tool_pins) is not dict or tool_pins.keys() != set(TOOLS) or type(runtime) is not list or not runtime
+    if (type(tool_pins) is not dict or tool_pins.keys() not in (set(TOOLS), {*TOOLS, EXT4_TOOL})
+            or type(runtime) is not list or not runtime
             or type(profile["host_netns_inode"]) is not int or profile["host_netns_inode"] <= 0
             or not re.fullmatch(r"[a-zA-Z0-9_.-]+[.]service", profile["launcher_unit"])):
         raise ValueError("fixture requires the independently approved service, host namespace and runtime closure")
@@ -42,6 +46,8 @@ def package(pins, image_format):
                 or pin["path"] in paths):
             raise ValueError("fixture tools require an absolute path and independent SHA-256 pin")
         paths.add(pin["path"])
+    if EXT4_TOOL in tool_pins and not any(pin["path"] == str(EXT4_CONFIG) for pin in runtime):
+        raise ValueError("the SQLite CRI disk requires the approved ext4 configuration")
     source = Path(__file__).resolve().parent
     out = io.BytesIO()
     out.write(b"#!/usr/bin/python3 -IB\n")
@@ -56,6 +62,8 @@ def package(pins, image_format):
         "process_scope": "same-uid-private-home-token", "image_policy": IMAGE_POLICY, "image_format": image_format,
         "fixture_log_limit_bytes": 64 * 1024**2, "executable_sha256": hashlib.sha256(fixture).hexdigest(),
     }
+    if EXT4_TOOL in tool_pins:
+        contract["sqlite_cri_disk"] = SQLITE_CRI_SERIAL
     return fixture, json_bytes(contract)
 
 

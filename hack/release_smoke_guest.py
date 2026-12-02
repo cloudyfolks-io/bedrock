@@ -28,6 +28,9 @@ from release_smoke_forward import (
     FORWARD_NATIVE_TEARDOWN, MAX_ARCHIVE_SIZE, checked_file, native_teardown_proof,
     private_bytes, private_path,
 )
+from release_smoke_qemu_fixture import (
+    SQLITE_CRI_GIB, SQLITE_CRI_SERIAL, SQLITE_CRI_UUID, SQLITE_CRI_UUID_FILE, owned_disk_file, sqlite_cri_manifest,
+)
 from release_smoke_receipt import SHA256, _unique
 from release_smoke_sqlite_runtime_guest import CUSTODY_RECEIPTS, CUSTODY_SECONDS, REQUEST_LIMIT
 from release_stage_assets import _file_state
@@ -72,7 +75,7 @@ class FixturePin:
     executable: Path
 
 
-def fixture_bytes(pin):
+def fixture_bytes(pin, *, sqlite_cri_disk=False):
     if not isinstance(pin, FixturePin):
         raise ValueError("an independently reviewed offline guest fixture is required")
     for path in (pin.contract, pin.executable):
@@ -93,6 +96,8 @@ def fixture_bytes(pin):
         "fixture_log_limit_bytes": FIXTURE_LOG_LIMIT,
         "executable_sha256": record.get("executable_sha256"),
     }
+    if sqlite_cri_disk or "sqlite_cri_disk" in record:
+        expected["sqlite_cri_disk"] = SQLITE_CRI_SERIAL
     if (record != expected or type(record["guest_limit"]) is not int
             or type(record["fixture_log_limit_bytes"]) is not int or record["image_format"] not in ("raw", "qcow2")
             or not isinstance(expected["executable_sha256"], str)):
@@ -101,6 +106,10 @@ def fixture_bytes(pin):
     if hashlib.sha256(executable).hexdigest() != expected["executable_sha256"]:
         raise ValueError("offline guest fixture executable differs from its approval pin")
     return executable, record["image_format"]
+
+
+def sqlite_cri_uuid_bytes(guest, uuid):
+    return (json.dumps(sqlite_cri_manifest(guest, uuid), separators=(",", ":")) + "\n").encode()
 
 
 def absent(path, *, dir_fd=None):
@@ -353,12 +362,15 @@ def fixture_preflight(executable):
 class GuestRunner:
     """One attempt. The launcher owns admission, stage proofs, and retry fencing."""
 
-    def __init__(self, *, identity, evidence, inputs, input_files, base, base_sha256, fixture, not_after, osd=False):
+    def __init__(self, *, identity, evidence, inputs, input_files, base, base_sha256, fixture, not_after,
+                 osd=False, sqlite_cri_uuid=None):
         check_host_runtime()
         match = re.fullmatch(r"br-([0-9a-f]{16})", identity.name)
         if not match or identity.lima_home != LIMA_ROOT / f"brup.{match[1]}":
             raise ValueError("invalid generated guest identity")
-        if not_after.utcoffset() is None or type(osd) is not bool:
+        if (not_after.utcoffset() is None or type(osd) is not bool
+                or (sqlite_cri_uuid is not None and (not osd or not isinstance(sqlite_cri_uuid, str)
+                                                    or not re.fullmatch(SQLITE_CRI_UUID, sqlite_cri_uuid)))):
             raise ValueError("guest runner requires an absolute expiry and explicit disk policy")
         self.identity = identity
         self.token = match[1]
@@ -367,6 +379,8 @@ class GuestRunner:
         self.program = self.control / "fixture"
         self.config = self.control / "guest.json"
         self.disk = f"osd-{self.token}" if osd else None
+        self.sqlite_cri_uuid = sqlite_cri_uuid
+        self.sqlite_cri_disk = f"sqlite-cri-{self.token}" if sqlite_cri_uuid is not None else None
         self.evidence = evidence
         self.inputs = inputs
         self.input_files = frozenset(Path(path) for path in input_files)
@@ -377,7 +391,7 @@ class GuestRunner:
         self.home_info = None
         self.program_info = None
         self.start_attempted = False
-        self.disk_attempted = False
+        self.disks_attempted = {}
         self.ready = False
         self.reap_unconfirmed = False
         self.cleanup_attempted = False
@@ -387,7 +401,7 @@ class GuestRunner:
         self._capture_attempts = set()
 
         # Verify the reviewed contract before creating private state or running any command.
-        self.executable, self.image_format = fixture_bytes(fixture)
+        self.executable, self.image_format = fixture_bytes(fixture, sqlite_cri_disk=sqlite_cri_uuid is not None)
         for path in (self.home, evidence, inputs, base):
             safe_path(path)
         if not self.input_files or any(
@@ -397,6 +411,13 @@ class GuestRunner:
             raise ValueError("the guest input mount must contain only separate approved assets")
         self.evidence_info = private_path(evidence, directory=True)
         self.input_info = input_tree(inputs, self.input_files)
+        if sqlite_cri_uuid is not None:
+            if Path(SQLITE_CRI_UUID_FILE) not in self.input_files:
+                raise ValueError("SQLite CRI disk requires sealed UUID launch data")
+            raw = sqlite_cri_uuid_bytes(identity.name, sqlite_cri_uuid)
+            checked_file(inputs / SQLITE_CRI_UUID_FILE, hashlib.sha256(raw).hexdigest(), len(raw), size=len(raw))
+        elif Path(SQLITE_CRI_UUID_FILE) in self.input_files:
+            raise ValueError("unallocated SQLite CRI disk manifest")
         private_path(base.parent, directory=True)
         if stat.S_IMODE(private_path(base).st_mode) != 0o400:
             raise ValueError("base image must be an owner read-only local file")
@@ -554,8 +575,9 @@ class GuestRunner:
         if status != 0:
             raise subprocess.CalledProcessError(status, operation)
         entries = json.loads(raw)
-        expected = self.identity.name if operation == "list" else self.disk
-        if entries != [] and (expected is None or entries != [expected]):
+        expected = (self.identity.name,) if operation == "list" else tuple(self.disks_attempted)
+        if (type(entries) is not list or any(entry not in expected for entry in entries)
+                or entries != sorted(set(entries))):
             raise ValueError(f"unexpected {operation} inventory in the private Lima home")
         return entries
 
@@ -583,13 +605,27 @@ class GuestRunner:
             "fixture_log_limit_bytes": FIXTURE_LOG_LIMIT,
             "fixture_contract_sha256": self.fixture.contract_sha256,
         }
+        if self.sqlite_cri_disk is not None:
+            config["additionalDisks"].append({
+                "name": self.sqlite_cri_disk, "format": False, "serial": SQLITE_CRI_SERIAL,
+                "filesystem_uuid": self.sqlite_cri_uuid,
+            })
         self.record("guest-config.json", config)
         self.config_sha256 = write_record(self.config, config)
         self.config.chmod(0o400)
 
-    def start(self):
+    def start(self, *, verify_signed_attachment=None):
+        """For an allocated CRI disk, require a protected verifier before QEMU starts.
+
+        verify_signed_attachment(identity, image) authenticates the attachment under
+        the service's independent signing policy, checks it binds this backing image,
+        and returns the signed guest, disk, serial and filesystem_uuid fields.
+        The service and fixture must exclude other writers until attachment.
+        """
         if self.home_info is not None or self.cleanup_attempted:
             raise ValueError("guest runner is single-use")
+        if self.sqlite_cri_disk is not None and not callable(verify_signed_attachment):
+            raise ValueError("fresh SQLite CRI disk requires a signed attachment verifier")
         if datetime.now(timezone.utc) >= self.not_after:
             raise ValueError("guest approval expired")
         self.check_evidence()
@@ -607,11 +643,21 @@ class GuestRunner:
         if json_mapping(bytes(raw)) != {"format": self.image_format, "sha256": self.base_sha256,
                                         "backing": None, "external_data": None}:
             raise ValueError("fixture did not verify the pinned standalone base image")
-        if self.disk is not None:
-            self.disk_attempted = True
-            status, _ = self.command(("disk-create", self.disk, "60GiB"), 300, "disk-create")
+        for disk, size, label in ((self.disk, "60GiB", "disk"),
+                                  (self.sqlite_cri_disk, f"{SQLITE_CRI_GIB}GiB", "sqlite-cri-disk")):
+            if disk is None:
+                continue
+            self.disks_attempted[disk] = label
+            status, _ = self.command(("disk-create", disk, size), 300, f"{label}-create")
             if status != 0:
                 raise subprocess.CalledProcessError(status, "disk-create")
+        if self.sqlite_cri_disk is not None:
+            image = self.home / "_disks" / self.sqlite_cri_disk / "data.raw"
+            before = _file_state(owned_disk_file(image))
+            signed = verify_signed_attachment(self.identity, image)
+            if (signed != sqlite_cri_manifest(self.identity.name, self.sqlite_cri_uuid)
+                    or _file_state(owned_disk_file(image)) != before):
+                raise ValueError("signed attachment differs from the allocated SQLite CRI disk")
         self.check_inputs()
         checked_file(self.config, self.config_sha256, RECORD_LIMIT)
         self.start_attempted = True
@@ -619,11 +665,14 @@ class GuestRunner:
         if status != 0:
             raise subprocess.CalledProcessError(status, "start")
         self.check_inputs()
+        expected_disks = sorted(self.disks_attempted)
         if (self.inventory("list", "guests-started") != [self.identity.name]
-                or self.inventory("disk-list", "disks-started") != ([self.disk] if self.disk else [])
-                or not (self.home / self.identity.name).is_dir()
-                or (self.disk and not (self.home / "_disks" / self.disk).is_dir())):
-            raise ValueError("fixture did not start the exact single guest and disk")
+                or self.inventory("disk-list", "disks-started") != expected_disks
+                or private_entries(self.home / "_disks") != expected_disks):
+            raise ValueError("fixture did not start the exact single guest and requested disks")
+        private_path(self.home / self.identity.name, directory=True)
+        for disk in expected_disks:
+            private_path(self.home / "_disks" / disk, directory=True)
         self.ready = True
 
     def shell(self, script, args, *, seconds, label):
@@ -784,26 +833,31 @@ class GuestRunner:
         guest_path = self.home / self.identity.name
         disks_path = self.home / "_disks"
         before = attempt(host_inventory, self.token)
-        guest_before = attempt(private_entries, guest_path)
         disks_before = attempt(private_entries, disks_path)
         if before is not None:
             attempt(self.record, "host-before-delete.json", {
                 **before, "guest_path_present": not absent(guest_path), "disk_entries": disks_before,
             })
-        if self.start_attempted and guest_before is not None:
+        if self.start_attempted:
             result = attempt(self.command, ("delete", self.identity.name), CLEANUP_SECONDS, "guest-delete",
                              cleanup_errors=failures)
             if result is not None:
                 delete, _ = result
-        if self.start_attempted or self.disk_attempted:
+        if self.start_attempted or self.disks_attempted:
             guests = attempt(self.inventory, "list", "guests-deleted", cleanup_errors=failures)
-            if self.disk_attempted and guests == [] and absent(guest_path):
-                if (attempt(private_entries, disks_path) is not None
-                        and attempt(private_entries, disks_path / self.disk) is not None):
-                    result = attempt(self.command, ("disk-delete", self.disk), CLEANUP_SECONDS, "disk-delete",
-                                     cleanup_errors=failures)
-                    if result is not None:
-                        disk_delete, _ = result
+            if (self.disks_attempted and guests == [] and absent(guest_path) and not self.reap_unconfirmed
+                    and attempt(host_inventory, self.token) == {"owned_processes": [], "owned_mounts": []}
+                    and attempt(private_entries, disks_path) is not None):
+                exits = []
+                for disk, label in reversed(self.disks_attempted.items()):
+                    if attempt(private_entries, disks_path / disk) is not None:
+                        result = attempt(self.command, ("disk-delete", disk), CLEANUP_SECONDS, f"{label}-delete",
+                                         cleanup_errors=failures)
+                        exits.append(result[0] if result is not None else None)
+                    else:
+                        exits.append(None)
+                # The existing proof's zero denotes success for every attempted disk.
+                disk_delete = next((status for status in exits if status != 0), 0)
             disks = attempt(self.inventory, "disk-list", "disks-deleted", cleanup_errors=failures)
         else:
             guests = disks = []
@@ -818,7 +872,7 @@ class GuestRunner:
         })
         if (failures or residue or not guest_absent or not disks_absent or observation is None or any(observation.values())
                 or self.reap_unconfirmed or (self.start_attempted and delete != 0)
-                or (self.disk_attempted and disk_delete != 0)):
+                or (self.disks_attempted and disk_delete != 0)):
             raise ValueError("disposable guest cleanup unconfirmed; retained private Lima home")
         if not shutil.rmtree.avoids_symlink_attacks:
             raise ValueError("safe private Lima home removal is unavailable")
@@ -837,7 +891,7 @@ class GuestRunner:
             cleanup = self.record("guest-cleanup.json", {"schema": "bedrock-guest-cleanup/v1", **result,
                                                         "delete_exit": delete, "disk_delete_exit": disk_delete,
                                                         "list_exit": 0})
-            if self.disk_attempted:
+            if self.disks_attempted:
                 self.disk_cleanup_digests = MappingProxyType({
                     "guest-cleanup.json": cleanup,
                     "host-after-delete.json": after_delete,

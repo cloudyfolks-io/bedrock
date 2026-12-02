@@ -21,7 +21,7 @@ from release_core_runtime import FRAME_SCHEMA, PHASES
 from release_smoke_forward import (
     MAX_ARCHIVE_SIZE, SUMS, checked_sums, git_forward, names, private_path, stable_file, verify_git_signatures,
 )
-from release_smoke_guest import RECORD_LIMIT, safe_path
+from release_smoke_guest import RECORD_LIMIT, SQLITE_CRI_UUID, SQLITE_CRI_UUID_FILE, safe_path, sqlite_cri_uuid_bytes
 from release_smoke_inputs import _owned_directory, _snapshot
 from release_smoke_receipt import SHA256, _matches, _require_fields
 from release_smoke_sqlite import RUNTIME_SCRIPT
@@ -73,7 +73,17 @@ def own_fresh_guest_source(scratch, teardown_handoff):
 def _prepared_frames(run, frames, identity):
     frames = dict(frames)
     phases = {f"core-runtime-inputs-{phase}.json": phase for phase in PHASES[run.stage]}
-    _require_fields(frames, phases, "prepared fresh runtime frames")
+    expected_names = set(phases)
+    if SQLITE_CRI_UUID_FILE in frames:
+        expected_names.add(SQLITE_CRI_UUID_FILE)
+        raw, digest = frames[SQLITE_CRI_UUID_FILE]
+        record = _json_bytes(raw, limit=RECORD_LIMIT)
+        _require_fields(record, ("guest", "disk", "serial", "filesystem_uuid"), SQLITE_CRI_UUID_FILE)
+        uuid = record["filesystem_uuid"]
+        if (not _matches(SQLITE_CRI_UUID, uuid) or raw != sqlite_cri_uuid_bytes(run.guest.name, uuid)
+                or hashlib.sha256(raw).hexdigest() != digest):
+            raise ValueError("fresh SQLite CRI disk UUID launch data differs from its pin")
+    _require_fields(frames, expected_names, "prepared fresh runtime frames")
     targets = []
     for name, phase in phases.items():
         raw, digest = frames[name]
@@ -97,7 +107,8 @@ def assemble_fresh_guest_inputs(source, *, run, inputs, frames, repo, crictl, cr
     """Populate an empty source owned by the service; discard partial trees on failure.
 
     Pass check_smoke_inputs's output from the protected artifact view and the
-    runtime preparer's frames for this run. The trusted service supplies `repo`,
+    coordinator's frames for this run, including its optional per-guest disk UUID.
+    The trusted service supplies `repo`,
     an independent raw crictl pin, and `fixtures` (relative name to private host
     path and SHA-256). Supply `release/images.txt` from the exact bundle and
     the panel test binary built from the approved harness. The service

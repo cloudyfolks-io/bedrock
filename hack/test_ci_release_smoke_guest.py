@@ -84,12 +84,17 @@ elif op == "disk-list":
         sys.stderr.write("x" * 200000)
     print(json.dumps(names))
 elif op == "disk-create":
-    disks.mkdir()
+    disks.mkdir(exist_ok=True)
     (disks / args[0]).mkdir()
+    if MODE == "ext4-failure" and args[0].startswith("sqlite-cri-"):
+        sys.exit(6)
+    if args[0].startswith("sqlite-cri-"):
+        (disks / args[0] / "data.raw").touch(mode=0o600)
 elif op == "disk-delete":
     if MODE == "disk-residue":
         (home / ".runner" / "disk-deleted").touch()
     else:
+        (disks / args[0] / "data.raw").unlink(missing_ok=True)
         (disks / args[0]).rmdir()
 elif op == "delete":
     if MODE == "guest-residue":
@@ -181,20 +186,23 @@ class GuestRunnerTest(unittest.TestCase):
         self.identity = guest.new_guest_identity()
         self.approve_backend()
 
-    def approve_backend(self, mode="pass"):
+    def approve_backend(self, mode="pass", *, sqlite_cri_disk=False):
         self.backend.unlink(missing_ok=True)
         self.contract.unlink(missing_ok=True)
         first, rest = BACKEND.split("\n", 1)
         self.backend.write_text(f"{first}\nMODE = {mode!r}\n{rest}")
         self.backend.chmod(0o500)
-        self.contract.write_text(json.dumps({
+        contract = {
             "schema": guest.FIXTURE_SCOPE, "host": "linux-amd64", "guest_limit": 1,
             "network": "private-loopback-restricted-user", "host_mounts": "one-read-only-input",
             "process_scope": "same-uid-private-home-token",
             "image_policy": guest.IMAGE_POLICY, "image_format": "qcow2",
             "fixture_log_limit_bytes": guest.FIXTURE_LOG_LIMIT,
             "executable_sha256": hashlib.sha256(self.backend.read_bytes()).hexdigest(),
-        }))
+        }
+        if sqlite_cri_disk:
+            contract["sqlite_cri_disk"] = guest.SQLITE_CRI_SERIAL
+        self.contract.write_text(json.dumps(contract))
         self.contract.chmod(0o400)
         self.fixture = guest.FixturePin(self.contract, hashlib.sha256(self.contract.read_bytes()).hexdigest(),
                                         self.backend)
@@ -204,6 +212,111 @@ class GuestRunnerTest(unittest.TestCase):
                          input_files=[self.script.name], base=self.base, base_sha256=self.digest,
                          fixture=self.fixture, not_after=datetime.now(timezone.utc) + timedelta(minutes=1))
         return guest.GuestRunner(**(arguments | overrides))
+
+    def sqlite_cri_runner(self, mode="pass"):
+        self.approve_backend(mode, sqlite_cri_disk=True)
+        uuid = "4ced942c-b266-44cf-86a6-6d241fc091ad"
+        uuid_file = self.inputs / guest.SQLITE_CRI_UUID_FILE
+        uuid_file.write_bytes(guest.sqlite_cri_uuid_bytes(self.identity.name, uuid))
+        uuid_file.chmod(0o400)
+        return self.runner(osd=True, sqlite_cri_uuid=uuid, input_files=[self.script.name, uuid_file.name])
+
+    def verified_attachment_fixture(self, identity, image):
+        self.assertEqual(identity, self.identity)
+        name = f"sqlite-cri-{identity.name[3:]}"
+        self.assertEqual(image, identity.lima_home / "_disks" / name / "data.raw")
+        self.assertTrue(image.is_file())
+        self.assertFalse((identity.lima_home / identity.name).exists())
+        return {"guest": identity.name, "disk": name, "serial": guest.SQLITE_CRI_SERIAL,
+                "filesystem_uuid": "4ced942c-b266-44cf-86a6-6d241fc091ad"}
+
+    def test_sqlite_cri_start_and_cleanup_bind_both_owned_disks(self):
+        runner = self.sqlite_cri_runner()
+        runner.start(verify_signed_attachment=self.verified_attachment_fixture)
+        config = json.loads((self.evidence / "guest-config.json").read_bytes())
+        self.assertEqual(config["additionalDisks"], [
+            {"name": runner.disk, "format": False},
+            {"name": runner.sqlite_cri_disk, "format": False, "serial": guest.SQLITE_CRI_SERIAL,
+             "filesystem_uuid": runner.sqlite_cri_uuid},
+        ])
+        self.assertEqual(json.loads((self.evidence / "disks-started.log").read_bytes()),
+                         [runner.disk, runner.sqlite_cri_disk])
+        self.assertEqual(runner.cleanup()["owned_disks"], [])
+        self.assertTrue((self.evidence / "sqlite-cri-disk-delete-exit.json").exists())
+        self.assertTrue((self.evidence / "disk-delete-exit.json").exists())
+
+    def test_sqlite_cri_partial_preparation_and_start_clean_up_both_attempted_disks(self):
+        for mode, status in (("ext4-failure", 6), ("start-failure", 7)):
+            with self.subTest(mode=mode):
+                self.evidence = self.root / mode
+                self.evidence.mkdir(mode=0o700)
+                runner = self.sqlite_cri_runner(mode)
+                with self.assertRaises(subprocess.CalledProcessError) as error:
+                    runner.start(verify_signed_attachment=self.verified_attachment_fixture)
+                self.assertEqual(error.exception.returncode, status)
+                self.assertEqual(runner.start_attempted, mode == "start-failure")
+                runner.cleanup()
+                self.assertFalse(runner.home.exists())
+                self.assertTrue((self.evidence / "sqlite-cri-disk-delete-exit.json").exists())
+                self.assertTrue((self.evidence / "disk-delete-exit.json").exists())
+                (self.inputs / guest.SQLITE_CRI_UUID_FILE).unlink()
+
+    def test_sqlite_cri_requires_explicit_fixture_capability_and_exact_sealed_uuid(self):
+        uuid = "4ced942c-b266-44cf-86a6-6d241fc091ad"
+        with self.assertRaisesRegex(ValueError, "explicit disk policy"):
+            self.runner(sqlite_cri_uuid=uuid)
+        with self.assertRaisesRegex(ValueError, "fixture contract"):
+            self.runner(osd=True, sqlite_cri_uuid=uuid)
+        self.approve_backend(sqlite_cri_disk=True)
+        with self.assertRaisesRegex(ValueError, "sealed UUID"):
+            self.runner(osd=True, sqlite_cri_uuid=uuid)
+        file = self.inputs / guest.SQLITE_CRI_UUID_FILE
+        file.write_bytes(guest.sqlite_cri_uuid_bytes(self.identity.name, uuid.replace("4ced", "0ced")))
+        file.chmod(0o400)
+        with self.assertRaisesRegex(ValueError, "digest mismatch"):
+            self.runner(osd=True, sqlite_cri_uuid=uuid, input_files=[self.script.name, file.name])
+
+    def test_sqlite_cri_signed_attachment_required_before_boot(self):
+        runner = self.sqlite_cri_runner()
+        with self.assertRaisesRegex(ValueError, "signed attachment verifier"):
+            runner.start()
+        self.assertFalse(runner.home.exists())
+
+        def foreign(identity, image):
+            return self.verified_attachment_fixture(identity, image) | {"guest": "br-0000000000000000"}
+
+        with self.assertRaisesRegex(ValueError, "signed attachment differs"):
+            runner.start(verify_signed_attachment=foreign)
+        self.assertFalse(runner.start_attempted)
+        runner.cleanup()
+        self.assertFalse(runner.home.exists())
+
+    @unittest.skipUnless(Path("/usr/bin/qemu-system-x86_64").is_file(), "requires desktop QEMU")
+    def test_cleanup_fences_both_disks_while_a_marked_qmp_child_is_alive(self):
+        runner = self.sqlite_cri_runner()
+        runner.start(verify_signed_attachment=self.verified_attachment_fixture)
+        with subprocess.Popen(
+            ("/usr/bin/qemu-system-x86_64", "-machine", "none", "-nodefaults", "-display", "none",
+             "-name", runner.identity.name, "-qmp", "stdio"),
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True,
+        ) as child:
+            try:
+                with self.assertRaisesRegex(ValueError, "cleanup unconfirmed"):
+                    runner.cleanup()
+                record = json.loads((self.evidence / "host-after-delete.json").read_bytes())
+                self.assertEqual([process["pid"] for process in record["host"]["owned_processes"]], [child.pid])
+                self.assertEqual(sorted(path.name for path in (runner.home / "_disks").iterdir()),
+                                 [runner.disk, runner.sqlite_cri_disk])
+                self.assertFalse((self.evidence / "guest-cleanup.json").exists())
+            finally:
+                try:
+                    out, _ = child.communicate(b'{"execute":"qmp_capabilities"}\n{"execute":"quit"}\n', timeout=5)
+                except subprocess.TimeoutExpired:
+                    child.kill()
+                    child.communicate(timeout=5)
+                    raise
+            self.assertIn(b'"QMP"', out)
+            self.assertEqual(child.returncode, 0)
 
     def capture_identity(self, runner, *, phase="deployed", raw=b'{"observation":1}\n', behavior="success", seconds=10):
         return runner.capture_release_identity(
@@ -673,7 +786,7 @@ class GuestRunnerTest(unittest.TestCase):
                     runner.start()
                 self.assertIsNone(runner.cleanup())
                 self.assertFalse(runner.start_attempted)
-                self.assertFalse(runner.disk_attempted)
+                self.assertFalse(runner.disks_attempted)
                 self.assertFalse(self.identity.lima_home.exists())
                 self.assertLessEqual((self.evidence / "base-image-check.log").stat().st_size, guest.RECORD_LIMIT)
 

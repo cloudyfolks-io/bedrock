@@ -12,10 +12,10 @@ from unittest.mock import patch
 
 import release_fresh_guest_inputs as assembly
 from release_core_evidence import CORE_STAGE_CHECKS, _attempt_identity
-from release_core_fresh_install import CRICTL, HARNESS, HARNESS_ROOT, SCRIPT, SCRIPT_SHA256, STAGE
+from release_core_fresh_install import CRICTL, GUEST_FILES, HARNESS, HARNESS_ROOT, SCRIPT, STAGE
 from release_core_runtime import prepare_core_release_identity
 from release_grouped_smoke import StageGuest, StageRun
-from release_smoke_guest import input_tree
+from release_smoke_guest import SQLITE_CRI_UUID_FILE, input_tree, sqlite_cri_uuid_bytes
 from release_smoke_inputs import PreparedSmokeInputs, _snapshot, check_smoke_inputs
 from test_release_smoke_forward import TARGET_VERSION, binding_for, forward, make_bundle, put, sha
 
@@ -73,7 +73,7 @@ class FreshGuestInputTest(unittest.TestCase):
             tree = self.assemble(source)
             self.assertEqual(tree.source, source)
             harness = {HARNESS_ROOT / name: digest for name, (_, digest) in HARNESS.items()}
-            wanted = self.asset_files | self.fixtures.keys() | harness.keys() | {SCRIPT, CRICTL}
+            wanted = self.asset_files | self.fixtures.keys() | harness.keys() | GUEST_FILES.keys() | {CRICTL}
             wanted |= {Path(name) for name in self.frames}
             self.assertEqual(tree.input_files, tuple(sorted(wanted)))
             input_tree(source, wanted)
@@ -82,7 +82,7 @@ class FreshGuestInputTest(unittest.TestCase):
                 self.assertEqual(sha((source / name).read_bytes()), digest)
                 self.assertEqual(stat.S_IMODE((source / name).stat().st_mode),
                                  0o500 if name in assembly.FIXTURE_EXECUTABLES else 0o400)
-            for name, digest in (harness | {CRICTL: self.crictl_sha, SCRIPT: SCRIPT_SHA256}).items():
+            for name, digest in (harness | GUEST_FILES | {CRICTL: self.crictl_sha}).items():
                 self.assertEqual(sha((source / name).read_bytes()), digest)
                 self.assertEqual(stat.S_IMODE((source / name).stat().st_mode),
                                  0o500 if name.name == "e2e-init.sh" or name in (SCRIPT, CRICTL) else 0o400)
@@ -117,6 +117,21 @@ class FreshGuestInputTest(unittest.TestCase):
             expired = replace(self.run_state, not_after=self.expiry - timedelta(minutes=10))
             with self.assertRaisesRegex(ValueError, "assembly expired"):
                 self.assemble(source, run=expired)
+
+    def test_exact_coordinator_disk_uuid_is_sealed_read_only(self):
+        raw = sqlite_cri_uuid_bytes(self.run_state.guest.name, "4ced942c-b266-44cf-86a6-6d241fc091ad")
+        with assembly.own_fresh_guest_source(self.root, lambda _: True) as source:
+            frames = dict(self.frames) | {SQLITE_CRI_UUID_FILE: (raw, "2" * 64)}
+            with self.assertRaisesRegex(ValueError, "UUID launch data differs from its pin"):
+                self.assemble(source, frames=frames)
+            self.assertEqual(list(source.iterdir()), [])
+            frames[SQLITE_CRI_UUID_FILE] = (raw, sha(raw))
+            tree = self.assemble(source, frames=frames)
+            path = source / SQLITE_CRI_UUID_FILE
+            self.assertIn(path.relative_to(source), tree.input_files)
+            self.assertEqual(path.read_bytes(), raw)
+            self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o400)
+            tree.verify(source)
 
     def test_explicit_supplement_uses_fixed_read_only_path_and_checks_its_pin(self):
         archive = self.root / "private-etcd.tar"

@@ -2,7 +2,7 @@
 set -euo pipefail
 umask 077
 
-[[ $# == 8 && $EUID == 0 && $(uname -sm) == 'Linux x86_64' && -c /dev/kvm && -w /dev/kvm ]]
+[[ ( $# == 8 || $# == 9 ) && $EUID == 0 && $(uname -sm) == 'Linux x86_64' && -c /dev/kvm && -w /dev/kvm ]]
 inputs=${BASH_SOURCE[0]%/*}
 assets=$1 version=$2 archive_sha=$3 binary_sha=$4 guest=$5 nonce=$6 binding_sha=$7 crictl_sha=$8
 [[ $inputs == /* && ( $assets == "$inputs" || $assets == "$inputs/"* ) ]]
@@ -43,6 +43,13 @@ mkdir -- "$work/release" || fail 'could not prepare release metadata directory' 
 tar --zstd -xOf "$bundle" release/release.yaml >"$work/release/release.yaml" ||
   fail 'bundle release metadata extraction failed' "$?"
 [[ -s $work/release/release.yaml ]] || fail 'bundle release metadata is empty'
+
+if [[ $# == 9 ]]; then
+  python3 -BEsS "$inputs/release_smoke_sqlite_log_mount.py" "$9" 3>&- 4>&- ||
+    fail 'dedicated SQLite CRI log mount setup failed' "$?"
+elif [[ -e $inputs/sqlite-cri-disk.json || -L $inputs/sqlite-cri-disk.json ]]; then
+  fail 'missing dedicated SQLite CRI disk UUID'
+fi
 
 [[ $(realpath -e /usr/local/bin) == /usr/local/bin ]] || fail 'noncanonical guest binary directory'
 python3 - "$inputs/crictl" "$crictl_sha" 3>&- 4>&- <<'PY' || fail 'crictl verification or installation failed' "$?"

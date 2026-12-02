@@ -11,15 +11,21 @@ from release_smoke_forward import (
     stable_file,
 )
 from release_smoke_forward_stage import harness_files
-from release_smoke_guest import GuestRunner, safe_path
+from release_smoke_guest import GuestRunner, SQLITE_CRI_UUID_FILE, safe_path, sqlite_cri_uuid_bytes
 from release_smoke_receipt import SHA256, _check_binding, _matches, _require_fields
+from release_smoke_sqlite_log_mount import require_log_uuid
 
 
 STAGE = "fresh_install_sqlite"
 SCHEMA = "bedrock-fresh-install/v1"
 CHECK = "install"
 SCRIPT = Path("e2e-fresh-install-guest.sh")
-SCRIPT_SHA256 = "5927e6d86cc359e982bd786d998a1a75b83a4ea22c3cbce627dddae9f39a6008"
+SCRIPT_SHA256 = "ffb0c416cd1b5991aaebf8d02a627ba412c6163c66d20d3d6810452e15b80bfe"
+GUEST_FILES = {
+    SCRIPT: SCRIPT_SHA256,
+    Path("release_smoke_sqlite_log_mount.py"): "2dad1ec38bf744a2464a84c27d15484b79c49fe675659852fc1dcea5e57a8926",
+    Path("release_smoke_sqlite_serial_guest.py"): "6f52b3716ddc7c94ce71538fa4fd35da9711337840aba9764732f09297cd7dc1",
+}
 CRICTL = Path("crictl")
 CRICTL_LIMIT = 128 * 1024**2
 HARNESS_ROOT = Path("source-harness")
@@ -37,11 +43,14 @@ LIMITS = {LOG: 4096, EXIT: FORWARD_EXIT_LIMIT}
 def fresh_install_files(repo, binding):
     """Return exact harness files to seal with the verified assets before starting the guest."""
     _check_binding(binding)
-    script = Path(__file__).with_name(SCRIPT.name).read_bytes()
-    if hashlib.sha256(script).hexdigest() != SCRIPT_SHA256:
-        raise ValueError("installed fresh guest script differs from the reviewed bytes")
+    files = {}
+    for path, digest in GUEST_FILES.items():
+        raw = Path(__file__).with_name(path.name).read_bytes()
+        if hashlib.sha256(raw).hexdigest() != digest:
+            raise ValueError(f"installed fresh guest script differs from the reviewed bytes: {path}")
+        files[path] = (raw, path == SCRIPT)
     return {
-        SCRIPT: (script, True),
+        **files,
         **harness_files(repo, binding["source_sha"], HARNESS_ROOT, HARNESS, HARNESS),
     }
 
@@ -69,10 +78,11 @@ def check_crictl(path, digest):
             raise ValueError("crictl differs from its approval pin")
 
 
-def capture_fresh_install(run, *, runner, inputs, crictl_sha256):
+def capture_fresh_install(run, *, runner, inputs, crictl_sha256, sqlite_log_uuid=None):
     """Use the offline verifier's paths and SHA256SUMS in the isolated mount.
 
     The launcher supplies the independent digest of the mounted amd64 crictl binary.
+    It supplies the UUIDv4 from the independently pinned host-owned disk attachment.
     The launcher owns the runner, its mount isolation proof, and cleanup.
     Retain the returned UID and native pins for subsequent checks and replay.
     """
@@ -86,6 +96,18 @@ def capture_fresh_install(run, *, runner, inputs, crictl_sha256):
             or not os.statvfs(runner.inputs).f_flag & os.ST_RDONLY):
         raise ValueError("fresh install requires the owned single-OSD runner and read-only handoff")
     runner.check_inputs()
+    disk_args = ()
+    if runner.sqlite_cri_disk is not None:
+        require_log_uuid(sqlite_log_uuid)
+        if (runner.sqlite_cri_uuid != sqlite_log_uuid or runner.sqlite_cri_disk != f"sqlite-cri-{run.guest.name[3:]}"
+                or Path(SQLITE_CRI_UUID_FILE) not in runner.input_files):
+            raise ValueError("fresh install UUID or disk differs from the guest allocation")
+        raw = sqlite_cri_uuid_bytes(run.guest.name, sqlite_log_uuid)
+        checked_file(runner.inputs / SQLITE_CRI_UUID_FILE, hashlib.sha256(raw).hexdigest(), len(raw), size=len(raw))
+        disk_args = (sqlite_log_uuid,)
+    elif (sqlite_log_uuid is not None or runner.sqlite_cri_uuid is not None
+          or Path(SQLITE_CRI_UUID_FILE) in runner.input_files):
+        raise ValueError("fresh install received an unallocated SQLite CRI disk")
     if CRICTL not in runner.input_files:
         raise ValueError("fresh install requires an independently pinned mounted crictl")
     check_crictl(runner.inputs / CRICTL, crictl_sha256)
@@ -103,13 +125,13 @@ def capture_fresh_install(run, *, runner, inputs, crictl_sha256):
     if sums[archive] != binding["bundle_sha256"]:
         raise ValueError("signed checksums differ from the approved fresh bundle")
     harness = {HARNESS_ROOT / name: digest for name, (_, digest) in HARNESS.items()}
-    for path, digest in {SCRIPT: SCRIPT_SHA256, **harness}.items():
+    for path, digest in (GUEST_FILES | harness).items():
         if path not in runner.input_files:
             raise ValueError("fresh install requires the reviewed mounted harness")
         checked_file(runner.inputs / path, digest, 64 * 1024)
     pins = runner.capture_fresh_check(
         SCRIPT, (str(assets), version, sums[archive], sums[binaries[0]],
-                 identity["guest"], identity["nonce"], identity["binding_sha256"], crictl_sha256),
+                 identity["guest"], identity["nonce"], identity["binding_sha256"], crictl_sha256, *disk_args),
         seconds=120 * 60, check=CHECK,
     )
     records = {name: private_bytes(run.directory / name, limit) for name, limit in LIMITS.items()}

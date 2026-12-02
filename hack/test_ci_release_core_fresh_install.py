@@ -17,6 +17,9 @@ from release_smoke_inputs import FABRIC_REF
 from test_release_smoke_forward import TARGET_VERSION, binding_for, forward
 
 
+LOG_UUID = "4ac3a985-04e4-4a43-9c2d-b5de52d014bb"
+
+
 def digest(raw):
     return hashlib.sha256(raw).hexdigest()
 
@@ -37,7 +40,7 @@ class FreshInstallTest(unittest.TestCase):
         self.inputs = {"binding": binding, "asset_directory": assets, "bundle": assets / archive,
                        "linux_binaries": {"amd64": assets / binaries[0]}}
         harness = {install.HARNESS_ROOT / name: Path(__file__).parent.parent / name for name in install.HARNESS}
-        harness[install.SCRIPT] = Path(__file__).with_name(install.SCRIPT.name)
+        harness.update({path: Path(__file__).with_name(path.name) for path in install.GUEST_FILES})
         for path, original in harness.items():
             path = mount / path
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -62,6 +65,12 @@ class FreshInstallTest(unittest.TestCase):
             reap_unconfirmed=False,
         )
         self.runner.capture_fresh_check = GuestRunner.capture_fresh_check.__get__(self.runner)
+        self.runner.sqlite_cri_disk = f"sqlite-cri-{guest.name[3:]}"
+        self.runner.sqlite_cri_uuid = LOG_UUID
+        self.manifest = mount / install.SQLITE_CRI_UUID_FILE
+        self.manifest.write_bytes(install.sqlite_cri_uuid_bytes(guest.name, LOG_UUID))
+        self.manifest.chmod(0o400)
+        self.runner.input_files.add(Path(self.manifest.name))
         self.runner._shell = GuestRunner._shell.__get__(self.runner)
         self.enterContext(patch.object(install.os, "statvfs", return_value=SimpleNamespace(f_flag=os.ST_RDONLY)))
         self.uid = "10000000-0000-0000-0000-000000000001"
@@ -72,9 +81,10 @@ class FreshInstallTest(unittest.TestCase):
             files = install.fresh_install_files(self.runner.inputs, binding)
         harness_files.assert_called_once_with(self.runner.inputs, binding["source_sha"],
                                              install.HARNESS_ROOT, install.HARNESS, install.HARNESS)
-        raw, executable = files[install.SCRIPT]
-        self.assertEqual(digest(raw), install.SCRIPT_SHA256)
-        self.assertIs(executable, True)
+        self.assertEqual(files.keys(), install.GUEST_FILES.keys())
+        for path, (raw, executable) in files.items():
+            self.assertEqual(digest(raw), install.GUEST_FILES[path])
+            self.assertEqual(executable, path == install.SCRIPT)
 
     def test_exact_arguments_and_native_data_custody(self):
         run = self.run_state
@@ -90,23 +100,32 @@ class FreshInstallTest(unittest.TestCase):
         (run.directory / "work-fresh-install.stderr").write_bytes(b"not evidence")
         self.runner._capture_command.return_value = pins
         self.assertEqual(
-            install.capture_fresh_install(run, runner=self.runner, inputs=self.inputs, crictl_sha256=self.crictl_sha256),
+            install.capture_fresh_install(run, runner=self.runner, inputs=self.inputs,
+                                          crictl_sha256=self.crictl_sha256, sqlite_log_uuid=LOG_UUID),
             (self.uid, pins),
         )
         args = (
             "shell", run.guest.name, "--", "sudo", "/usr/bin/env", "-i", f"PATH={PATH}", "/bin/bash",
             str(self.runner.inputs / install.SCRIPT), str(self.inputs["asset_directory"]), TARGET_VERSION,
-            "1" * 64, "2" * 64, run.guest.name, run.nonce, run.binding_sha256, self.crictl_sha256,
+            "1" * 64, "2" * 64, run.guest.name, run.nonce, run.binding_sha256, self.crictl_sha256, LOG_UUID,
         )
         self.runner._capture_command.assert_called_once_with(args, 120 * 60, "work-fresh-install")
         with self.assertRaisesRegex(ValueError, "verified artifact handoff"):
             install.capture_fresh_install(run, runner=self.runner, inputs=self.inputs | {"bundle": Path("/foreign")},
-                                          crictl_sha256=self.crictl_sha256)
+                                          crictl_sha256=self.crictl_sha256, sqlite_log_uuid=LOG_UUID)
         with self.assertRaisesRegex(ValueError, "unsupported guest runner path"):
             install.capture_fresh_install(run, runner=self.runner,
                                           inputs=self.inputs | {"asset_directory": self.runner.inputs / "bad;path"},
-                                          crictl_sha256=self.crictl_sha256)
+                                          crictl_sha256=self.crictl_sha256, sqlite_log_uuid=LOG_UUID)
         self.runner._capture_command.assert_called_once()
+
+        self.runner.sqlite_cri_disk = self.runner.sqlite_cri_uuid = None
+        self.runner.input_files.remove(Path(self.manifest.name))
+        self.manifest.unlink()
+        self.runner._capture_command.reset_mock()
+        self.assertEqual(install.capture_fresh_install(run, runner=self.runner, inputs=self.inputs,
+                                                      crictl_sha256=self.crictl_sha256), (self.uid, pins))
+        self.runner._capture_command.assert_called_once_with(args[:-1], 120 * 60, "work-fresh-install")
 
         with self.assertRaisesRegex(ValueError, "owned guest command"):
             install.replay_fresh_install(run, records=records | {install.EXIT: records[install.EXIT] + b"\n"},
@@ -116,20 +135,40 @@ class FreshInstallTest(unittest.TestCase):
             install.replay_fresh_install(run, records=records, capture_sha256={k: digest(v) for k, v in records.items()})
 
     def test_requires_independent_pin_and_mounted_amd64_bytes(self):
+        with self.assertRaisesRegex(ValueError, "launcher must supply"):
+            install.capture_fresh_install(self.run_state, runner=self.runner, inputs=self.inputs,
+                                          crictl_sha256=self.crictl_sha256, sqlite_log_uuid=None)
         for pin, error in ((None, "independently pinned"), ("a" * 64, "approval pin")):
             with self.subTest(pin=pin), self.assertRaisesRegex(ValueError, error):
-                install.capture_fresh_install(self.run_state, runner=self.runner, inputs=self.inputs, crictl_sha256=pin)
+                install.capture_fresh_install(self.run_state, runner=self.runner, inputs=self.inputs,
+                                              crictl_sha256=pin, sqlite_log_uuid=LOG_UUID)
         arm64 = self.crictl_bytes[:18] + b"\xb7\x00" + self.crictl_bytes[20:]
         self.crictl.unlink()
         self.crictl.write_bytes(arm64)
         self.crictl.chmod(0o400)
         with self.assertRaisesRegex(ValueError, "Linux amd64 executable"):
             install.capture_fresh_install(self.run_state, runner=self.runner, inputs=self.inputs,
-                                          crictl_sha256=digest(arm64))
+                                          crictl_sha256=digest(arm64), sqlite_log_uuid=LOG_UUID)
         self.runner.input_files.remove(install.CRICTL)
         with self.assertRaisesRegex(ValueError, "independently pinned"):
             install.capture_fresh_install(self.run_state, runner=self.runner, inputs=self.inputs,
-                                          crictl_sha256=self.crictl_sha256)
+                                          crictl_sha256=self.crictl_sha256, sqlite_log_uuid=LOG_UUID)
+        self.runner._capture_command.assert_not_called()
+
+    def test_refuses_foreign_uuid_and_rebound_manifest_before_guest_command(self):
+        def capture(uuid):
+            return install.capture_fresh_install(self.run_state, runner=self.runner, inputs=self.inputs,
+                                                 crictl_sha256=self.crictl_sha256, sqlite_log_uuid=uuid)
+        with self.assertRaisesRegex(ValueError, "guest allocation"):
+            capture(LOG_UUID.replace("4ac3", "0ac3"))
+        self.manifest.unlink()
+        self.manifest.write_bytes(install.sqlite_cri_uuid_bytes("br-0000000000000000", LOG_UUID))
+        self.manifest.chmod(0o400)
+        with self.assertRaisesRegex(ValueError, "digest mismatch"):
+            capture(LOG_UUID)
+        self.runner.sqlite_cri_disk = self.runner.sqlite_cri_uuid = None
+        with self.assertRaisesRegex(ValueError, "unallocated"):
+            capture(None)
         self.runner._capture_command.assert_not_called()
 
     def test_guest_phase_failures_keep_raw_output_private_and_preserve_exit(self):
@@ -139,6 +178,7 @@ class FreshInstallTest(unittest.TestCase):
         messages = (
             "bundle or binary checksum failed",
             "bundle release metadata extraction failed",
+            "dedicated SQLite CRI log mount setup failed",
             "e2e-init harness failed",
             "kube-system UID query failed",
         )
