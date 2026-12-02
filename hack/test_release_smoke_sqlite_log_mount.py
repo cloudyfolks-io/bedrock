@@ -474,6 +474,21 @@ class SQLiteLogMountKernelTest(unittest.TestCase):
         attach.assert_not_called()
         self.assert_multus_routes_work()
 
+    def test_late_tmpfs_then_private_leaves_an_anchor_copy_in_peer(self):
+        subprocess.run(("/usr/bin/umount", "--", self.target), check=True)
+        self.open_peer()
+        subprocess.run(("/usr/bin/mount", "-t", "tmpfs", "-o", "mode=0700",
+                        mount.LOG_ANCHOR_SOURCE.decode(), self.target), check=True)
+        self.assertEqual(self.in_peer("/usr/bin/findmnt", "-rn", "-o", "SOURCE", "--mountpoint", self.target),
+                         mount.LOG_ANCHOR_SOURCE)
+        subprocess.run(("/usr/bin/mount", "--make-private", self.target), check=True)
+
+        # Local validation cannot establish that the seed owned the topology before publication.
+        anchor = mount.require_anchor()
+        self.assertEqual(self.in_peer("/usr/bin/findmnt", "-rn", "-o", "MAJ:MIN", "--mountpoint", self.target),
+                         anchor.device.encode())
+        self.assert_multus_routes_work()
+
     def test_rolls_back_scratch_after_attach_error(self):
         self.exercise(fail_mode="ro")
 
