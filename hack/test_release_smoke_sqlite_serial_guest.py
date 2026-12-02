@@ -13,9 +13,11 @@ import struct
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
+import release_smoke_sqlite_serial_broker as broker
 import release_smoke_sqlite_serial_guest as serial
 import release_smoke_sqlite_serial_identity as identity
 
@@ -25,7 +27,6 @@ OPEN_PERMISSION = 0x10000
 MARK_FILESYSTEM = 0x101  # FAN_MARK_ADD | FAN_MARK_FILESYSTEM
 REPORT_PIDFD = 0x80  # FAN_REPORT_PIDFD
 INFO_PIDFD = 4  # FAN_EVENT_INFO_TYPE_PIDFD
-RESPONSE = struct.Struct("=iI")
 EVENT = struct.Struct("=IBBHQii")
 PIDFD_INFO = struct.Struct("=BBHi")
 WRITER = """
@@ -136,7 +137,8 @@ class SerialGuestTest(unittest.TestCase):
         return fd
 
     def respond(self, event, allow):
-        self.assertEqual(os.write(self.gate, RESPONSE.pack(event.fileno(), 1 if allow else 2)), RESPONSE.size)
+        response = broker.RESPONSE.pack(event.fileno(), 1 if allow else broker.FAN_DENY)
+        self.assertEqual(os.write(self.gate, response), len(response))
 
     def pin(self, directory, event):
         # Restore the scratch inode by descriptor; opening its path would block on the mark.
@@ -146,6 +148,101 @@ class SerialGuestTest(unittest.TestCase):
         pinned = serial.pin_first_log(self.log_mount, directory, event.fileno())
         self.resources.callback(os.close, pinned)
         return pinned
+
+    def result_helper(self):
+        # No group, event, pidfd, filesystem argument or root credentials.
+        helper = subprocess.Popen(
+            (sys.executable, "-I", "-c",
+             "import os; assert os.getuid() == 65534; os.write(1, os.read(0, 64))"),
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, close_fds=True,
+            cwd="/", env={}, user=65534, group=65534, extra_groups=(),
+        )
+        self.processes.append(helper)
+        self.resources.enter_context(helper.stdin)
+        self.resources.enter_context(helper.stdout)
+        os.set_blocking(helper.stdout.fileno(), False)
+        return helper
+
+    def test_deadline_denies_before_stalled_helper_returns(self):
+        helper = self.result_helper()
+        writer = self.start_writer(os.O_APPEND)
+        event, pidfd = self.read_permission_event(writer)
+        start = time.monotonic_ns()
+        budget = 100_000_000
+        reason = broker.deny_held_open(self.gate, event.fileno(), pidfd, helper.stdout.fileno(),
+                                       deadline_ns=start + budget)
+        elapsed = time.monotonic_ns() - start
+        self.assertEqual(reason, "deadline expired")
+        self.assertGreaterEqual(elapsed, budget)
+        self.assertLess(elapsed, 1_000_000_000)
+        self.assertEqual(writer.wait(timeout=1), 13)
+        self.assertIsNone(helper.poll())
+        helper.stdin.write(broker.VERIFIED)
+        helper.stdin.flush()
+        self.assertEqual(helper.wait(timeout=2), 0)
+        self.assertEqual(helper.stdout.read(), broker.VERIFIED)
+        self.assertEqual(os.fstat(event.fileno()).st_size, 0)
+
+    def test_only_exact_timely_reply_reaches_integration_boundary(self):
+        for reply, budget, reason in (
+                (b"", broker.DECISION_NS, "missing or invalid result"),
+                (broker.VERIFIED * 2, broker.DECISION_NS, "missing or invalid result"),
+                (broker.VERIFIED, -1, "deadline expired"),
+                (broker.VERIFIED, broker.DECISION_NS, "verified reply requires integrated fence and queue owner")):
+            with self.subTest(reply=reply, budget=budget):
+                helper = self.result_helper()
+                writer = self.start_writer(os.O_APPEND)
+                event, pidfd = self.read_permission_event(writer)
+                deadline = time.monotonic_ns() + budget
+                helper.stdin.write(reply)
+                helper.stdin.close()
+                reason_seen = broker.deny_held_open(self.gate, event.fileno(), pidfd, helper.stdout.fileno(),
+                                                    deadline_ns=deadline)
+                self.assertEqual(reason_seen, reason)
+                self.assertEqual(writer.wait(timeout=2), 13)
+                self.assertEqual(helper.wait(timeout=2), 0)
+
+    def test_unread_competitor_remains_blocked_until_fixture_fence(self):
+        helper = self.result_helper()
+        writer = self.start_writer(os.O_APPEND)
+        event, pidfd = self.read_permission_event(writer)
+        competitor = self.start_writer(os.O_APPEND)
+        self.assertTrue(select.select([self.gate], [], [], 5)[0])
+        reason = broker.deny_held_open(self.gate, event.fileno(), pidfd, helper.stdout.fileno(),
+                                       deadline_ns=time.monotonic_ns() + broker.DECISION_NS)
+        self.assertEqual(reason, "queue changed or writer lost")
+        self.assertEqual(writer.wait(timeout=2), 13)
+        self.assertIsNone(competitor.poll())
+        self.assertEqual(os.fstat(event.fileno()).st_size, 0)
+        self.cleanup_fixture()
+        self.assertEqual(competitor.returncode, -signal.SIGKILL)
+
+    def test_response_failure_retains_the_original_event_and_mark(self):
+        helper = self.result_helper()
+        writer = self.start_writer(os.O_APPEND)
+        event, pidfd = self.read_permission_event(writer)
+        with patch.object(broker.os, "write", side_effect=OSError("response failed")):
+            with self.assertRaisesRegex(OSError, "response failed"):
+                broker.deny_held_open(self.gate, event.fileno(), pidfd, helper.stdout.fileno(),
+                                      deadline_ns=time.monotonic_ns())
+        self.assertIsNone(writer.poll())
+        self.respond(event, False)
+        self.assertEqual(writer.wait(timeout=2), 13)
+
+    def test_dead_event_writer_invalidates_a_complete_result(self):
+        helper = self.result_helper()
+        writer = self.start_writer(os.O_APPEND)
+        event, pidfd = self.read_permission_event(writer)
+        helper.stdin.write(broker.VERIFIED)
+        helper.stdin.close()
+        self.assertEqual(helper.wait(timeout=2), 0)
+        writer.kill()
+        self.assertEqual(writer.wait(timeout=2), -signal.SIGKILL)
+        # The kernel can cancel the dead writer's event before a response.
+        self.assertEqual(broker._check_reply(self.gate, pidfd, helper.stdout.fileno(),
+                                             time.monotonic_ns() + broker.DECISION_NS),
+                         "queue changed or writer lost")
+        self.assertEqual(os.fstat(event.fileno()).st_size, 0)
 
     def test_requires_the_live_kernel_event_pidfd_for_the_socket_peer(self):
         pod_name = "virt-launcher-sqlite-worker"
