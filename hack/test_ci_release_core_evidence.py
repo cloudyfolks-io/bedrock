@@ -5,6 +5,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
+import release_promotion as promotion
 from release_core_evidence import check_core_evidence_index, check_fresh_bundle
 from release_smoke_receipt import parse_receipt
 from test_ci_smoke_receipt import fixture, sha256
@@ -88,6 +89,35 @@ class CoreEvidenceIndexTest(unittest.TestCase):
         del legacy["stages"]["forward"]
         with self.assertRaisesRegex(ValueError, "unexpected fields in stages"):
             parse_receipt(encoded(legacy))
+
+    def test_promotion_rejects_core_index_before_staging_or_writing_outputs(self):
+        index = self.index(self.teardown())
+        self.check(raw=index)
+        core = json.loads(index)
+        relabeled = encoded({
+            "schema": 1,
+            "binding": self.binding,
+            "stages": {
+                name: {"result": "pass", "evidence_sha256": digest}
+                for name, digest in {**core["stages"], "teardown": core["teardown_sha256"]}.items()
+            },
+        })
+        signer = "A" * 40
+        with TemporaryDirectory() as temp:
+            scratch = Path(temp)
+            output = scratch / "github-output"
+            for raw, error in ((index, "unexpected fields in receipt"), (relabeled, "unexpected fields in stages")):
+                # Start after tag authentication to test the promotion boundary independently.
+                admitted = ("b" * 40, self.binding["source_sha"], raw, sha256(raw), signer, (signer,), {})
+                with (
+                    self.subTest(error=error),
+                    patch.object(promotion, "admission", return_value=admitted),
+                    patch.object(promotion, "staged_attempt") as stage,
+                    self.assertRaisesRegex(ValueError, error),
+                ):
+                    promotion.write_promotion_outputs({"GITHUB_OUTPUT": output}, scratch)
+                stage.assert_not_called()
+                self.assertFalse(output.exists())
 
     def test_requires_fresh_profile_and_no_offered_sources_in_exact_bundle(self):
         baseline = json.loads(self.index(self.teardown()))
