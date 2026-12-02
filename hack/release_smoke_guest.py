@@ -636,6 +636,14 @@ class GuestRunner:
             raise ValueError("guest command process group cleanup is unconfirmed")
         return self._shell(script, args, seconds=seconds, label=f"work-release-identity-{phase}", structured=True)
 
+    def capture_fresh_check(self, script, args, *, seconds, check):
+        """Return replay pins for a native fresh install check."""
+        if check not in ("ceph-osd", "managed-etcd", "panel"):
+            raise ValueError("invalid fresh guest capture check")
+        if self.reap_unconfirmed:
+            raise ValueError("guest command process group cleanup is unconfirmed")
+        return self._shell(script, args, seconds=seconds, label=f"work-fresh-{check}", structured=True)
+
     def _capture_command(self, argv, seconds, label):
         if label in self._capture_attempts:
             raise ValueError("structured guest capture phase already attempted")
