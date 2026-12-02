@@ -273,9 +273,14 @@ The sealed fresh install runs `release_smoke_sqlite_log_mount.py` before
 `e2e-init.sh`. It admits the unique whole virtio device with the required
 serial and exact ext4 UUID. It checks the clean, never-mounted superblock
 and verifies the filesystem from a private `ro,noload` scratch mount.
-The guard mounts `/var/log/pods` with `rw,nosuid,nodev,noexec,private`,
-using the same retained device descriptor. Both k0s services bind to
-the guard and the mount observed by systemd as `var-log-pods.mount`.
+Before each attachment, the guard makes the mount covering its target
+private without changing propagation on its submounts. This can make the
+outer guest's root mount private. It runs in the guest systemd mount
+namespace so the final private `rw,nosuid,nodev,noexec` mount at
+`/var/log/pods` is visible to k0s. Both attachments use the same retained
+device descriptor. On failure it unmounts only a proven owned attachment;
+discard the guest if ownership or cleanup cannot be confirmed. Both k0s
+services bind to the guard and systemd's observed `var-log-pods.mount`.
 There is no static mount fragment or unchecked remount after a failure.
 Keep kubelet's effective `podLogsDir` at `/var/log/pods`. This is the node that runs
 `virt-launcher`, not the nested SQLite worker. The fixture owner must

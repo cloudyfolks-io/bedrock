@@ -23,7 +23,7 @@ SCRIPT = Path("e2e-fresh-install-guest.sh")
 SCRIPT_SHA256 = "c75ec4c1472e45dc322b27d2d363e3bdc17242b9daa5414ef74f3121fd1cdc6a"
 GUEST_FILES = {
     SCRIPT: SCRIPT_SHA256,
-    Path("release_smoke_sqlite_log_mount.py"): "0976026ea5004db819279d356552629394db71bde97c6b4ca7bdd43de02ab5a2",
+    Path("release_smoke_sqlite_log_mount.py"): "f81f5cb26b820cdf4d3f029893da26ccd8dbfa0336efc6aae7f763241df5d046",
     Path("release_smoke_sqlite_serial_guest.py"): "6191dff8b26f923dbafff2ae70a8fbb9c8138377a470c8fa89655189c93a675e",
 }
 CRICTL = Path("crictl")
