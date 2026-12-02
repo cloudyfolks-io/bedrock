@@ -460,7 +460,7 @@ class GuestRunnerTest(unittest.TestCase):
         self.addCleanup(runner.cleanup)
         raw = b'{"observation":1}\n'
         args = ("capture", raw.hex(), "success")
-        for check in ("ceph-osd", "managed-etcd", "panel"):
+        for check in ("ceph-osd", "managed-etcd", "panel-fixture", "panel"):
             with self.subTest(check=check):
                 pins = runner.capture_fresh_check(self.script.name, args, seconds=10, check=check)
                 log = self.evidence / f"work-fresh-{check}.log"
