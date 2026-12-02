@@ -119,7 +119,7 @@ func TestUnsupportedKindMessage(t *testing.T) {
 func TestInternalRulesOnePerListener(t *testing.T) {
 	in := InternalInput{Namespace: "ns", Name: "lb", Vip: "10.0.0.200", Labels: map[string]string{"l": "v"}, Annotations: map[string]string{"a": "v"}, Listeners: []Listener{
 		{Port: 80, Protocol: "TCP", TargetPort: 8080, Endpoints: []string{"10.0.0.9", "10.0.0.10"}},
-		{Port: 53, Protocol: "UDP", TargetPort: 5353, Endpoints: []string{"10.0.0.2"}},
+		{Port: 81, Protocol: "TCP", TargetPort: 8081, Endpoints: []string{"10.0.0.2"}, HealthCheck: true},
 	}}
 	rules := InternalRules(in)
 	if len(rules) != 2 || rules[0].GetKind() != "SwitchLBRule" || rules[0].GetName() != ListenerRuleName("ns", "lb", 80, "TCP") {
@@ -132,6 +132,15 @@ func TestInternalRulesOnePerListener(t *testing.T) {
 	}
 	if rules[0].GetLabels()["l"] != "v" || rules[0].GetAnnotations()["a"] != "v" {
 		t.Fatal("labels and annotations must be carried")
+	}
+	if got := rules[0].GetAnnotations()[fabric.AnnotationServiceHealthCheck]; got != "false" {
+		t.Fatalf("omitted healthCheck: annotation = %q, want false", got)
+	}
+	if _, found := rules[1].GetAnnotations()[fabric.AnnotationServiceHealthCheck]; found {
+		t.Fatal("opted-in listener must use Fabric's default health checks")
+	}
+	if _, found := in.Annotations[fabric.AnnotationServiceHealthCheck]; found {
+		t.Fatal("caller annotations must not be changed")
 	}
 }
 

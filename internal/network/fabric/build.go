@@ -252,13 +252,16 @@ func RouterLBRule(m Meta, eip, vpc, namespace string, endpoints []string, ports 
 }
 
 func RouterLBRuleWithoutHealthCheck(m Meta, eip, vpc, namespace string, endpoints []string, ports []RouterLBPort) *unstructured.Unstructured {
-	silenced := m
-	silenced.Annotations = maps.Clone(m.Annotations)
-	if silenced.Annotations == nil {
-		silenced.Annotations = map[string]string{}
+	return RouterLBRule(withoutHealthCheck(m), eip, vpc, namespace, endpoints, ports)
+}
+
+func withoutHealthCheck(m Meta) Meta {
+	m.Annotations = maps.Clone(m.Annotations)
+	if m.Annotations == nil {
+		m.Annotations = map[string]string{}
 	}
-	silenced.Annotations[AnnotationServiceHealthCheck] = "false"
-	return routerLBRule(silenced, eip, vpc, namespace, endpoints, ports)
+	m.Annotations[AnnotationServiceHealthCheck] = "false"
+	return m
 }
 
 func Vip(m Meta, namespace, subnet string) *unstructured.Unstructured {
@@ -272,6 +275,10 @@ func SwitchLBRule(m Meta, vip, namespace string, endpoints []string, ports []Rou
 	}
 	spec := map[string]any{"vip": vip, "namespace": namespace, "selector": anys(nil), "endpoints": anys(endpoints), "ports": rendered}
 	return object(SwitchLBRuleGVK, m, spec)
+}
+
+func SwitchLBRuleWithoutHealthCheck(m Meta, vip, namespace string, endpoints []string, ports []RouterLBPort) *unstructured.Unstructured {
+	return SwitchLBRule(withoutHealthCheck(m), vip, namespace, endpoints, ports)
 }
 
 func DNSZone(m Meta, vpc string, records []DNSRecord) *unstructured.Unstructured {
