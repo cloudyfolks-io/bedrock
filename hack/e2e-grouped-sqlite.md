@@ -279,8 +279,20 @@ it without a static `var-log-pods.mount` fragment that can replace the
 guard. The bootstrap must establish the private boundary before it can copy
 to unowned peers, and preserve the shared guest root and Multus source paths.
 Creating a self-bind under an already-shared parent can propagate the bind
-before it can be made private. The current QEMU seed has no anchor bootstrap;
-do not enable the dedicated CRI disk with that seed.
+before it can be made private. Mounting a new tmpfs there and then making
+it private also leaves the original tmpfs visible in an existing peer.
+The guard's mount table cannot detect a copy in another namespace.
+
+The current QEMU seed supplies NoCloud data, not an initramfs or pre-systemd
+hook. Its `runcmd` verifies the 9p inputs before enabling SSH. Even
+`bootcmd` runs under cloud-init after systemd starts. Neither proves
+that `/var/log/pods` has a nonpropagating parent before the first mount,
+or that the fixture owns all namespaces that could receive it. Running
+earlier than the SSH-driven disk guard alone is insufficient. The seed
+builder also receives no approved fresh-only request discriminator.
+Do not enable the dedicated CRI disk until a separately approved fresh boot path
+establishes and preserves the private boundary before peers can receive
+the mount, and verifies it in PID 1's namespace before disk admission.
 
 The sealed fresh install runs `release_smoke_sqlite_log_mount.py` before
 `e2e-init.sh`. It admits the unique whole virtio device with the required
