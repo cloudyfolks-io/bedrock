@@ -205,17 +205,29 @@ digests as `script_sha256` and `test_sha256`. The host verifies the mounted
 approval deadline as the stage and provide the structured
 `capture_fresh_check(..., check="panel")` API.
 
-Run this after deployment and fixture preparation. The fresh adapter still
-needs to retain the guest's independently established `kube-system` UID and
-the fixture VM UID. It must prepare the existing `acme-web` / `web` / `vm1`
-inventory and the `carol` project viewer in that guest. Reuse
-`hack/e2e/tenant/tenancy.sh` to issue the `admin` and `carol` fixture tokens
-inside the guest. Keep them at `/var/lib/bedrock/e2e-panel-tokens/{admin,carol}`
-in a root-owned `0700` directory, with root-owned `0600` files. The collector
-uses the guest's `/var/lib/bedrock/e2e-admin-password`, k0s admin kubeconfig,
-platform CA and the console/API/SSO host mappings from install. Never put
-credential files in the input mount. The panel collector does not install
-fixtures, issue credentials, or change host mappings.
+After deployment, call `release_core_panel_fixture.prepare_panel_fixture`
+with the same owned runner and the independently established `kube-system`
+UID. Include every file in `release_core_panel_fixture.INPUTS` in the
+sealed input tree and pass its independently approved SHA-256 using the
+relative `Path` as the key. Source `release/images.txt` from the exact
+release bundle. The fixture uses a separate `panel-fixture` structured
+capture; the adapter must allowlist it alongside `panel`.
+
+The fixture checks the guest UID before mutation and requires the pinned
+Cirros image to be present in local containerd. It prepares the
+`acme-web` / `web` / `vm1` inventory and the `carol` project viewer. It
+retains the `admin` and `carol` tokens at
+`/var/lib/bedrock/e2e-panel-tokens/{admin,carol}` in a root-owned `0700`
+directory, with root-owned `0600` files. It strips inherited POSIX ACLs
+from the working directory before issuing credentials. Keep the fixture's
+returned VM UID and capture digests outside the evidence directory. Pass
+that UID to `capture_core_panel` as `expected_vm_uid`.
+
+The install must provide `/var/lib/bedrock/e2e-admin-password` as a
+root-owned `0600` file, the local IPv4 API VIP, k0s admin kubeconfig,
+platform CA, and the console/API/SSO host mappings. Never put credential
+files in the input mount. Use a new disposable guest after a failed fixture
+attempt.
 
 Keep the returned log and exit digests plus the original cluster, VM and
 binary pins outside the evidence directory. `replay_core_panel` checks

@@ -39,12 +39,18 @@ TOKEN
 token_authenticates() {
   local user=$1 token
   token=$(cat "$TOKEN_DIR/$user")
-  [ "$(kubectl --kubeconfig /dev/null --server "https://$VIP:6443" --certificate-authority /var/lib/k0s/pki/ca.crt --token "$token" auth whoami -o jsonpath='{.status.userInfo.username}')" = "bedrock:$user" ]
+  # Keep the bearer out of kubectl's process arguments.
+  [ "$(kubectl --kubeconfig <(printf '{"apiVersion":"v1","kind":"Config","users":[{"name":"fixture","user":{"token":"%s"}}]}\n' "$token") \
+    --user fixture --server "https://$VIP:6443" --certificate-authority /var/lib/k0s/pki/ca.crt \
+    auth whoami -o jsonpath='{.status.userInfo.username}')" = "bedrock:$user" ]
 }
 
 issue_tokens() {
   local user
-  for user in alice bob carol dana erin admin; do
+  if [ "$#" -eq 0 ]; then
+    set -- alice bob carol dana erin admin
+  fi
+  for user; do
     create_token "$user"
     retry_until 120 token_authenticates "$user"
   done
@@ -68,7 +74,7 @@ metadata:
 spec:
   members: [dana]
 GROUP
-  issue_tokens
+  issue_tokens "$@"
 }
 
 tenancy_tenant() {
