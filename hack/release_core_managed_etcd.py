@@ -1,0 +1,158 @@
+"""Capture and replay the managed-etcd source fixture for the fresh SQLite stage.
+
+The protected adapter stages the three approved inputs at their relative
+paths in the sealed guest mount and pins their digests from reviewed source.
+It supplies an independently observed kube-system UID after installation.
+Keep the returned capture pins outside the evidence directory. Replay reads
+only the retained native stdout and exit record against those pins.
+
+This checks a running, single-member managed etcd child with separate RBD
+volumes and a committed child API marker. It does not check recovery.
+"""
+
+import hashlib
+import re
+from ipaddress import IPv4Address
+from pathlib import Path
+
+from release_core_evidence import CORE_STAGE_CHECKS, _attempt_identity, _json_bytes
+from release_grouped_smoke import StageGuest, StageRun, evidence_bytes, pinned_evidence
+from release_smoke_forward import FORWARD_EXIT_LIMIT, OBJECT_ID, RUNTIME_LIMIT, checked_file, clean_guest_command_exit
+from release_smoke_guest import GuestRunner, RECORD_LIMIT
+from release_smoke_receipt import SHA256, _matches, _require_fields
+
+
+STAGE = "fresh_install_sqlite"
+CAPTURE_CHECK = "managed-etcd"
+SCRIPT = "e2e-managed-etcd-source.sh"
+INPUT_FILES = (SCRIPT, "e2e/lib.sh", "e2e/tenant/clusters.sh")
+LOG = f"work-fresh-{CAPTURE_CHECK}.log"
+EXIT = f"work-fresh-{CAPTURE_CHECK}-exit.json"
+RECORDS = {LOG: RUNTIME_LIMIT, EXIT: FORWARD_EXIT_LIMIT}
+SCHEMA = "bedrock-core-managed-etcd-proof/v1"
+CONTROLLER = "kmc-etcd-source"
+ETCD = CONTROLLER + "-etcd"
+
+
+def _uid(value):
+    return _matches(OBJECT_ID, value) and value != "00000000-0000-0000-0000-000000000000"
+
+
+def _decimal(value):
+    if not _matches(r"[1-9][0-9]{0,19}", value) or int(value) >= 2**64:
+        raise ValueError("invalid managed etcd revision or Raft counter")
+    return int(value)
+
+
+def _workload(value, *, statefulset, claim, extra=()):
+    _require_fields(value, ("statefulset", "statefulset_uid", "pod", "pod_uid", "image_id", "disk", *extra),
+                    f"native {statefulset}")
+    disk = value["disk"]
+    _require_fields(disk, ("claim", "claim_uid", "volume", "volume_uid", "handle_sha256"), f"native {claim}")
+    if (value["statefulset"] != statefulset or value["pod"] != statefulset + "-0" or disk["claim"] != claim
+            or not isinstance(value["image_id"], str) or not re.search(r"sha256:" + SHA256 + r"\Z", value["image_id"])
+            or not _matches(r"[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?", disk["volume"])
+            or not _matches(SHA256, disk["handle_sha256"])):
+        raise ValueError(f"invalid managed etcd source workload: {statefulset}")
+    return (value["statefulset_uid"], value["pod_uid"], disk["claim_uid"], disk["volume_uid"])
+
+
+def _check_source(source, guest_uid):
+    # Replay the source receipt's fixture identity, disk separation and marker
+    # checks used by e2e-managed-etcd-freeze.sh, with the exact emitted fields.
+    _require_fields(source, ("version", "guest_uid", "namespace", "namespace_uid", "cluster", "cluster_uid",
+                             "k0s_version", "api_endpoint", "konnectivity_endpoint", "api_service",
+                             "controller", "etcd", "marker"), "native managed etcd source")
+    api, controller, etcd, marker = (source[key] for key in ("api_service", "controller", "etcd", "marker"))
+    _require_fields(api, ("name", "uid", "address"), "native child API service")
+    _require_fields(marker, ("name", "uid", "revision"), "native child marker")
+    controller_ids = _workload(controller, statefulset=CONTROLLER, claim=f"{CONTROLLER}-{CONTROLLER}-0")
+    etcd_ids = _workload(etcd, statefulset=ETCD, claim=f"etcd-data-{ETCD}-0", extra=("service", "status"))
+    service, status = etcd["service"], etcd["status"]
+    _require_fields(service, ("name", "uid"), "native managed etcd service")
+    _require_fields(status, ("cluster_id", "member_id", "peer_url", "endpoint", "version", "committed_revision",
+                             "raft_term", "raft_index", "raft_applied_index"), "native managed etcd member")
+    uids = (guest_uid, source["namespace_uid"], source["cluster_uid"], api["uid"], service["uid"], marker["uid"],
+            *controller_ids, *etcd_ids)
+    if not all(_uid(uid) for uid in uids) or len(set(uids)) != len(uids):
+        raise ValueError("managed etcd source object UIDs must be distinct and nonzero")
+    address = api["address"]
+    if (not isinstance(address, str) or IPv4Address(address).is_unspecified
+            or type(source["version"]) is not int or source["version"] != 1 or source["guest_uid"] != guest_uid
+            or source["namespace"] != "bedrock-e2e-etcd-source" or source["cluster"] != "etcd-source"
+            or source["k0s_version"] != "v1.36.3+k0s.1" or api["name"] != "etcd-endpoint"
+            or source["api_endpoint"] != f"https://{address}:6443"
+            or source["konnectivity_endpoint"] != f"{address}:8132" or marker["name"] != "bedrock-etcd-continuity"
+            or service["name"] != ETCD or status["version"] != "3.7.1"
+            or status["endpoint"] != f"https://{ETCD}:2379" or status["peer_url"] != f"https://{ETCD}-0.{ETCD}:2380"):
+        raise ValueError("native managed etcd source differs from the isolated fixture")
+    if any(controller["disk"][key] == etcd["disk"][key] for key in ("volume", "handle_sha256")):
+        raise ValueError("managed etcd and its controller must have distinct disks")
+    _decimal(status["raft_term"])
+    if (not all(_matches(r"[0-9a-f]{16}", status[key]) and int(status[key], 16) > 0
+                for key in ("cluster_id", "member_id"))
+            or _decimal(status["committed_revision"]) < _decimal(marker["revision"])
+            or _decimal(status["raft_index"]) < _decimal(status["raft_applied_index"])):
+        raise ValueError("managed etcd member does not cover the committed marker")
+
+
+def prepare_core_managed_etcd(*, expected_binding, expected_guest_uid, expected_input_sha256):
+    """Return capture and replay functions for an approved fresh managed-etcd check."""
+    binding = dict(expected_binding)
+    inputs = dict(expected_input_sha256)
+    _require_fields(inputs, INPUT_FILES, "approved managed etcd guest inputs")
+    if not _uid(expected_guest_uid) or not all(_matches(SHA256, digest) for digest in inputs.values()):
+        raise ValueError("invalid managed etcd guest UID or input digest pins")
+
+    def attempt(run):
+        if not isinstance(run, StageRun) or run.stage != STAGE or run.checks != CORE_STAGE_CHECKS[STAGE]:
+            raise ValueError("managed etcd capture requires the approved fresh SQLite stage")
+        identity = _attempt_identity(binding, run.nonce)
+        if run.binding_sha256 != identity["binding_sha256"]:
+            raise ValueError("managed etcd attempt differs from the approved artifact")
+        guest = run.guest
+        if (not isinstance(guest, StageGuest) or not _matches(r"br-[0-9a-f]{16}", guest.name)
+                or guest.lima_home != Path("/var/tmp") / f"brup.{guest.name[3:]}"):
+            raise ValueError("managed etcd capture requires the approved core guest")
+        return {**identity, "stage": STAGE, "guest": guest.name, "lima_home": str(guest.lima_home),
+                "guest_uid": expected_guest_uid, "input_sha256": dict(inputs)}
+
+    def replay(run, records, *, capture):
+        pinned = attempt(run)
+        _require_fields(records, RECORDS, "native managed etcd records")
+        _require_fields(capture, (*pinned, "native_sha256"), "owned managed etcd capture")
+        if any(capture[key] != value for key, value in pinned.items()):
+            raise ValueError("managed etcd capture differs from the approved attempt, guest or inputs")
+        native_pins = capture["native_sha256"]
+        _require_fields(native_pins, RECORDS, "owned managed etcd capture pins")
+        for name, limit in RECORDS.items():
+            raw = records[name]
+            if (type(raw) is not bytes or not 0 < len(raw) <= limit
+                    or hashlib.sha256(raw).hexdigest() != native_pins[name]):
+                raise ValueError(f"managed etcd record differs from the owned command capture: {name}")
+
+        clean_guest_command_exit(records[EXIT])
+        source = _json_bytes(records[LOG], limit=RUNTIME_LIMIT)
+        _check_source(source, expected_guest_uid)
+        return {"schema": SCHEMA, **pinned, "native_sha256": dict(native_pins),
+                "cluster_uid": source["cluster_uid"], "etcd_member_id": source["etcd"]["status"]["member_id"]}
+
+    def capture(run, runner, *, seconds):
+        """Return the validated managed_etcd observation and the host-owned replay pins."""
+        pinned = attempt(run)
+        if (not isinstance(runner, GuestRunner) or runner.identity != run.guest or runner.evidence != run.directory
+                or (runner.evidence_info.st_dev, runner.evidence_info.st_ino) != run.directory_identity):
+            raise ValueError("managed etcd capture requires the exact owned guest runner")
+        if not all(Path(name) in runner.input_files for name in inputs):
+            raise ValueError("managed etcd inputs are missing from the owned guest mount")
+        for name, digest in inputs.items():
+            checked_file(runner.inputs / name, digest, RECORD_LIMIT)
+        digests = runner.capture_fresh_check(
+            SCRIPT, ("--fresh-smoke", expected_guest_uid), seconds=seconds, check=CAPTURE_CHECK,
+        )
+        pins = {**pinned, "native_sha256": dict(digests)}
+        with pinned_evidence(run) as directory:
+            records = {name: evidence_bytes(name, directory, limit=limit) for name, limit in RECORDS.items()}
+        return replay(run, records, capture=pins), pins
+
+    return capture, replay

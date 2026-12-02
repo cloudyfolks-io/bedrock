@@ -1,8 +1,14 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+if [[ $# == 2 && $1 == --fresh-smoke ]]; then
+  # The protected runner clears the guest environment.
+  E2E_MANAGED_ETCD_SOURCE=1
+  shift
+fi
 if [[ ${E2E_MANAGED_ETCD_SOURCE:-} != 1 || $# != 1 || ! ${1:-} =~ ^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$ ]]; then
   printf '%s\n' 'Usage: E2E_MANAGED_ETCD_SOURCE=1 bash hack/e2e-managed-etcd-source.sh <isolated-guest-kube-system-uid>' >&2
+  printf '%s\n' '       bash hack/e2e-managed-etcd-source.sh --fresh-smoke <isolated-guest-kube-system-uid>' >&2
   exit 2
 fi
 
