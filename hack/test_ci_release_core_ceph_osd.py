@@ -28,10 +28,11 @@ class CoreCephOSDTest(unittest.TestCase):
         self.run_state = StageRun("1" * 32, "2" * 64, STAGE, self.root, (info.st_dev, info.st_ino),
                                   CORE_STAGE_CHECKS[STAGE], (), due, guest, None)
         self.args = (GUEST_UID, guest.name, self.run_state.nonce, self.run_state.binding_sha256)
+        cluster = {"uid": CEPH_UID, "deleting": None, "phase": "Ready", "fsid": FSID}
         self.log = {
             "schema": SCHEMA, "guest_uid": GUEST_UID, "guest": guest.name, "nonce": self.run_state.nonce,
             "binding_sha256": self.run_state.binding_sha256,
-            "cluster": {"uid": CEPH_UID, "deleting": None, "phase": "Ready", "fsid": FSID},
+            "before": cluster, "after": dict(cluster),
             "osds": {"fsid": FSID, "total": 1, "up": 1, "in": 1},
         }
         self.exit = {"exit": 0, "interrupted": False, "process_group": 10, "group_empty": True}
@@ -49,11 +50,11 @@ class CoreCephOSDTest(unittest.TestCase):
         kubectl.write_text(f"""#!/usr/bin/env bash
 set -eu
 case "$*" in
-  *'get namespace kube-system '*) printf '%s' '{GUEST_UID}' ;;
-  *'get cephclusters.ceph.rook.io rook-ceph '*) printf '%s' '{json.dumps({
+  *'get namespace kube-system '*) echo uid >>"$COMMAND_LOG"; printf '%s' '{GUEST_UID}' ;;
+  *'get cephclusters.ceph.rook.io rook-ceph '*) echo cluster >>"$COMMAND_LOG"; printf '%s' '{json.dumps({
       "metadata": {"uid": CEPH_UID}, "status": {"phase": "Ready", "ceph": {"fsid": FSID}},
   })}' ;;
-  *'exec deploy/rook-ceph-operator -- ceph '*'status -f json') printf '%s' '{json.dumps({
+  *'exec deploy/rook-ceph-operator -- ceph '*'status -f json') echo status >>"$COMMAND_LOG"; printf '%s' '{json.dumps({
       "fsid": FSID, "osdmap": {"num_osds": 1, "num_up_osds": 1, "num_in_osds": 1},
   })}' ;;
   *) exit 3 ;;
@@ -61,8 +62,10 @@ esac
 """)
         kubectl.chmod(0o700)
         script = Path(__file__).with_name(SCRIPT.name)
-        env = {**os.environ, "PATH": f"{self.root}:{os.environ['PATH']}"}
+        command_log = self.root / "commands"
+        env = {**os.environ, "PATH": f"{self.root}:{os.environ['PATH']}", "COMMAND_LOG": str(command_log)}
         raw = subprocess.check_output(("bash", script, *self.args), env=env)
+        self.assertEqual(command_log.read_text().splitlines(), ["uid", "cluster", "status", "cluster", "uid"])
         self.assertEqual(json.loads(raw), self.log)
         self.assertEqual(self.replay(self.records() | {f"{CAPTURE}.log": raw})["fsid"], FSID)
         foreign = subprocess.run(("bash", script, CEPH_UID, *self.args[1:]), env=env, capture_output=True)
@@ -109,3 +112,12 @@ esac
         self.exit["group_empty"] = False
         with self.assertRaisesRegex(ValueError, "clean command completion"):
             self.replay(self.records())
+
+    def test_replay_rejects_deletion_or_replacement_during_monitor_sample(self):
+        for field, value in (("deleting", "2026-12-02T12:00:00Z"), ("uid", GUEST_UID), ("phase", "Progressing")):
+            with self.subTest(field=field):
+                original = self.log["after"][field]
+                self.log["after"][field] = value
+                with self.assertRaisesRegex(ValueError, "CephCluster changed"):
+                    self.replay(self.records())
+                self.log["after"][field] = original

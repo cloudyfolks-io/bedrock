@@ -16,7 +16,7 @@ STAGE = "fresh_install_sqlite"
 SCHEMA = "bedrock-fresh-ceph-osd/v1"
 CHECK = "ceph-osd"
 SCRIPT = Path("e2e-fresh-ceph-osd.sh")
-CAPTURE = "work-fresh-ceph-osd"
+CAPTURE = f"work-fresh-{CHECK}"
 LIMITS = {f"{CAPTURE}.log": 4096, f"{CAPTURE}-exit.json": FORWARD_EXIT_LIMIT}
 
 
@@ -65,10 +65,10 @@ def replay_ceph_osd(run, *, expected_guest_uid, records, capture_sha256):
 
     clean_guest_command_exit(records[f"{CAPTURE}-exit.json"])
     native = _json_bytes(records[f"{CAPTURE}.log"], limit=LIMITS[f"{CAPTURE}.log"])
-    _require_fields(native, (*identity, "cluster", "osds"), "native Ceph OSD record")
+    _require_fields(native, (*identity, "before", "osds", "after"), "native Ceph OSD record")
     if any(native[key] != value for key, value in identity.items()):
         raise ValueError("Ceph OSD record differs from the approved attempt")
-    cluster, osds = native["cluster"], native["osds"]
+    cluster, osds = native["before"], native["osds"]
     _require_fields(cluster, ("uid", "deleting", "phase", "fsid"), "fresh CephCluster")
     _require_fields(osds, ("fsid", "total", "up", "in"), "Ceph monitor OSD map")
     if (not _matches(UID, cluster["uid"]) or not _matches(UID, cluster["fsid"])
@@ -76,4 +76,6 @@ def replay_ceph_osd(run, *, expected_guest_uid, records, capture_sha256):
             or osds["fsid"] != cluster["fsid"]
             or any(type(osds[key]) is not int or osds[key] != 1 for key in ("total", "up", "in"))):
         raise ValueError("fresh CephCluster lacks one active OSD on the same backend")
+    if native["after"] != cluster:
+        raise ValueError("CephCluster changed during the monitor sample")
     return {**identity, "cluster_uid": cluster["uid"], "fsid": cluster["fsid"], "native_sha256": dict(capture_sha256)}
