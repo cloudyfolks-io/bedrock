@@ -287,10 +287,25 @@ gets permission events, but cannot supply the canonical event
 descriptor accepted by `pin_first_log`.
 
 The mount check does not prove first-writer history or permission queue
-continuity. The broker still needs independent pre-release CRI, writer
-and open-mode checks; the permission event does not carry the writer's
-open flags. Deny competing pending opens before allowing the pinned
-first writer. Any overflow, event gap, or broker loss invalidates the
+continuity. Before arming, prepare `pinned_crictl` from the approved read-only
+input mount. While holding `FAN_OPEN_PERM`, call `verify_first_log_identity`
+with the event TGID and independent launcher Pod metadata. It checks
+`SO_PEERCRED` and uses the same pinned socket inode for CRI requests, with a
+two-second total budget. It requires the unique attempt-zero sandbox and
+`CREATED` sidecar, and binds `ContainerStatus.log_path` to the canonical
+`0.log` and the event inode. It does not use Kubernetes Pod status.
+
+In containerd v2.3.3, `container_create.go` stores `LogPath` before start.
+Non-verbose `ContainerStatus` reads the store and OCI metadata, without
+opening the serial log or waiting for the task. `container_start.go` sets the
+internal starting flag without changing the CRI state, then calls
+`createContainerLoggers`. On Linux, `helpers_linux.go` opens the path with
+`O_CREATE|O_APPEND|O_WRONLY`. `ReopenContainerLog` requires `RUNNING`.
+This relies on the owned guest using the approved k0s build and kubelet
+assigning the serial log path to only this sidecar. The permission event
+does not carry the writer's open flags; the broker still owns that check
+and must deny competing pending opens before allowing the pinned first
+writer. Any overflow, event gap, or broker loss invalidates the
 attempt and requires owned guest teardown. For controlled teardown,
 stop and reap blocked writers before closing the group; close permits
 pending opens. The current QEMU fixture does not provision this disk
