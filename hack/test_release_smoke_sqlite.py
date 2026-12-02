@@ -1,5 +1,6 @@
 from copy import deepcopy
 from dataclasses import replace
+import base64
 import fcntl
 import json
 import os
@@ -242,7 +243,7 @@ class SQLiteAdapter(unittest.TestCase):
         self.assertEqual(seconds, sqlite.RUNTIME_CAPTURE_SECONDS)
         return {f"work-release-identity-{phase}.log": "1" * 64, f"work-release-identity-{phase}-exit.json": "2" * 64}
 
-    def fresh_adapter(self):
+    def fresh_adapter(self, collect_phase=None):
         def collect(runner, *args, **kwargs):
             self.assertIs(runner, self.runner)
             return self.collect(*args, **kwargs)
@@ -250,7 +251,7 @@ class SQLiteAdapter(unittest.TestCase):
         with patch.object(sqlite, "read_observer"), patch.object(sqlite, "check_observer"):
             return sqlite.run_fresh_sqlite(
                 self.run, {"binding": self.binding}, runner=self.runner, prepare_frames=self.prepare_frames,
-                guest_uid=self.guest_uid, assets=self.assets, observer_dir=self.directory, collect=collect,
+                guest_uid=self.guest_uid, assets=self.assets, observer_dir=self.directory, collect=collect_phase or collect,
             )
 
     def test_deployed_collector_projects_owned_runtime_without_inventing_later_phases(self):
@@ -341,6 +342,64 @@ class SQLiteAdapter(unittest.TestCase):
             fixture(collector.ASSETS / "busybox.tar", b"different fixture")
             with self.assertRaisesRegex(ValueError, "digest mismatch"):
                 collector.check_sqlite_mount(self.runner, self.assets, migrate)
+
+    def prepare_custody(self):
+        self.prepare_fresh()
+
+        def delegated(runner, phase, payload, **options):
+            self.assertIs(runner, self.runner)
+            return self.collect(phase, payload, **options)
+
+        def capture(phase, payload, manifest, migrate_pin):
+            self.assertEqual(set(sqlite.read_json(manifest)), set(runtime_guest.CUSTODY_SCRIPTS))
+            self.assertEqual(migrate_pin, "b" * 64)
+            self.assertTrue((self.directory / "sqlite-enrolled.json").is_file())
+            synthetic = sqlite.read_json(self.collect(phase, payload, max_bytes=sqlite.LIMIT, deadline=self.run.not_after))
+            label = f"work-fresh-sqlite-{phase}"
+            return {
+                f"{label}.log": write_record(self.directory / f"{label}.log", {
+                    "phase": phase, "request_sha256": sqlite.digest(payload), "receipt": synthetic["evidence"]["receipt"],
+                }),
+                f"{label}-exit.json": write_record(self.directory / f"{label}-exit.json", {
+                    "exit": 0, "interrupted": False, "process_group": 42, "group_empty": True,
+                }),
+            }
+
+        self.custody_capture = self.enterContext(patch.object(self.runner, "capture_sqlite_custody", side_effect=capture))
+        with (patch.object(collector, "read_observer"),
+              patch.object(collector, "deployed_collector", return_value=delegated)):
+            return collector.custody_collector(
+                self.run, {"binding": self.binding}, prepare_frames=self.prepare_frames, guest_uid=self.guest_uid,
+                assets=self.assets, observer_dir=self.directory, migrate_sha256="b" * 64, collect=delegated,
+            )
+
+    def test_owned_custody_integrates_with_unchanged_native_validators(self):
+        capture = self.prepare_custody()
+        observed, _ = self.fresh_adapter(capture)
+        records = {name: (self.directory / name).read_bytes() for name in sqlite.SQLITE_NATIVE_RECORDS}
+        self.assertEqual(observed, self.replay(records, observed["cold_boot"]["enrollment_bounds_utc_ns"]))
+        self.assertEqual([call.args[0] for call in self.custody_capture.call_args_list], ["frozen", "copied"])
+
+    def test_owned_custody_rejects_unvalidated_enrollment_before_mutation(self):
+        capture = self.prepare_custody()
+        self.live["node_ready"] = False
+        with self.assertRaisesRegex(ValueError, "live Node, agent, and workload"):
+            self.fresh_adapter(capture)
+        self.custody_capture.assert_not_called()
+
+    def test_owned_custody_rejects_substituted_frozen_predecessor_before_copy(self):
+        capture = self.prepare_custody()
+        save = sqlite.write_record_at
+
+        def replace_frozen(directory, name, record):
+            if name == "sqlite-frozen.json":
+                record = {**record, "evidence": {"receipt": "{}"}}
+            return save(directory, name, record)
+
+        with (patch.object(sqlite, "write_record_at", side_effect=replace_frozen),
+              self.assertRaisesRegex(ValueError, "frozen predecessor was not saved from this capture")):
+            self.fresh_adapter(capture)
+        self.custody_capture.assert_called_once()
 
     def test_fresh_runtime_captures_after_validated_saves_and_replay_stays_read_only(self):
         self.prepare_fresh()
@@ -771,6 +830,107 @@ class SQLiteRuntimeGuest(unittest.TestCase):
             run.assert_not_called()
             self.assertEqual(runtime_guest.run(str(inputs), "deployed", frame_pin, sampler_pin), 0)
             run.assert_called_once()
+
+    @unittest.skipUnless(sys.platform == "linux", "requires Linux mount identity")
+    def test_custody_executes_outside_noexec_state_and_exports_only_exact_receipt(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        run_state, exec_scratch = root / "run", root / "var-lib"
+        for directory in (run_state, exec_scratch):
+            directory.mkdir(mode=0o700)
+        guest, nonce = "br-1234567890abcdef", "1" * 32
+        home = "/var/tmp/brup.1234567890abcdef"
+        state = root / f"bedrock-grouped-sqlite.{guest}.{nonce}"
+        state.mkdir(mode=0o700)
+        (state / "assets").mkdir(mode=0o700)
+        proof = state / "proof"
+        proof.mkdir(mode=0o700)
+        for name in ("source", "worker", "frozen"):
+            path = proof / f"{name}.json"
+            path.write_bytes(name.encode())
+            path.chmod(0o600)
+        (proof / "original.kubeconfig").write_text("private fixture material")
+        request = {
+            "schema": "bedrock-grouped-sqlite/v1", "stage": "fresh_install_sqlite", "guest": guest, "lima_home": home,
+            "nonce": nonce, "binding": {}, "binding_sha256": sqlite.digest(b"{}"),
+            **{f"{name}_receipt_sha256": sqlite.digest(name.encode()) for name in ("source", "worker", "frozen")},
+        }
+        pins = {name: sqlite.digest(name.encode()) for name in runtime_guest.CUSTODY_SCRIPTS}
+        raw_request = sqlite.json_bytes(request)
+        fixture_output = '{ "test_fixture": true }\n'
+        migrate_bytes = b"synthetic pinned migration binary"
+        migrate_pin = sqlite.digest(migrate_bytes)
+        deny_exec = False
+        scratch = tempfile.TemporaryDirectory
+
+        def make_scratch(*, dir, **options):
+            parent = {"/run": run_state, Path("/var/lib"): exec_scratch}[dir]
+            return scratch(dir=parent, **options)
+
+        def flags(path):
+            return os.ST_NOEXEC if path.is_relative_to(run_state) or deny_exec else 0
+
+        def filesystem(fd):
+            return SimpleNamespace(f_flag=flags(Path(f"/proc/self/fd/{fd}").readlink()))
+
+        def mounted_input(_dir, _mount, name, pin, _limit):
+            if name == "sqlite/bin/bedrock-migrate":
+                data = migrate_bytes
+            else:
+                data = Path(name).relative_to("source-harness/hack").as_posix().encode()
+            self.assertEqual(sqlite.digest(data), pin)
+            return data
+
+        def execute(argv, **kwargs):
+            self.assertEqual(Path(argv[1]).name, "e2e-grouped-sqlite-fixture.sh")
+            self.assertEqual(argv[2], "copied")
+            request_file = Path(argv[3])
+            self.assertEqual(request_file.read_bytes(), raw_request)
+            self.assertEqual(request_file.stat().st_mode & 0o777, 0o600)
+            self.assertEqual(flags(request_file), os.ST_NOEXEC)
+            migrate = Path(kwargs["env"]["BEDROCK_MIGRATE"])
+            self.assertTrue(migrate.is_relative_to(exec_scratch))
+            self.assertEqual(flags(migrate), 0)
+            self.assertEqual(migrate.parent.stat().st_mode & 0o777, 0o700)
+            self.assertEqual(migrate.stat().st_mode & 0o777, 0o500)
+            self.assertEqual(sqlite.digest(migrate.read_bytes()), kwargs["env"]["BEDROCK_MIGRATE_SHA256"])
+            self.assertEqual(Path(argv[4]), proof)
+            self.assertEqual(kwargs["stderr"], subprocess.DEVNULL)
+            self.assertEqual(kwargs["stdout"], subprocess.DEVNULL)
+            receipt = proof / "retained-copy.json"
+            receipt.write_text(fixture_output)
+            receipt.chmod(0o600)
+
+        payload = base64.b64encode(raw_request).decode()
+        manifest = base64.b64encode(sqlite.json_bytes(pins)).decode()
+        with (patch.object(runtime_guest, "PROOF_PARENT", root),
+              patch.object(runtime_guest, "pinned_mount") as mount,
+              patch.object(runtime_guest, "pinned_member", side_effect=mounted_input),
+              patch.object(runtime_guest.tempfile, "TemporaryDirectory", side_effect=make_scratch),
+              patch.object(runtime_guest.os, "fstatvfs", side_effect=filesystem),
+              patch.object(runtime_guest.subprocess, "run", side_effect=execute) as command,
+              patch("builtins.print") as output):
+            mount.return_value.__enter__.return_value = (1, "2")
+            (proof / "frozen.json").write_bytes(b"substituted")
+            with self.assertRaisesRegex(ValueError, "validated prerequisite"):
+                runtime_guest.custody(str(root), "copied", guest, home, payload, manifest, migrate_pin)
+            command.assert_not_called()
+            (proof / "frozen.json").write_bytes(b"frozen")
+            deny_exec = True
+            with self.assertRaisesRegex(ValueError, "scratch does not permit execution"):
+                runtime_guest.custody(str(root), "copied", guest, home, payload, manifest, migrate_pin)
+            command.assert_not_called()
+            self.assertEqual(list(exec_scratch.iterdir()), [])
+            self.assertEqual(list(run_state.iterdir()), [])
+            deny_exec = False
+            runtime_guest.custody(str(root), "copied", guest, home, payload, manifest, migrate_pin)
+            command.assert_called_once()
+            self.assertEqual(list(exec_scratch.iterdir()), [])
+            self.assertEqual(list(run_state.iterdir()), [])
+            (native,), _ = output.call_args
+            self.assertEqual(json.loads(native), {
+                "phase": "copied", "request_sha256": sqlite.digest(raw_request), "receipt": fixture_output,
+            })
+            self.assertEqual((proof / "original.kubeconfig").read_text(), "private fixture material")
 
 
 @unittest.skipUnless(os.environ.get("RETAINED_SQLITE"), "requires the pinned retained observer and evidence")

@@ -72,7 +72,7 @@ three file mounts. Recheck the copied digests before use. Point the fixture
 at `observer/boot_checkpoint.py`; use guest-local `bin/bedrock-migrate`
 at `0500` with `BEDROCK_MIGRATE` and its independent `BEDROCK_MIGRATE_SHA256`.
 
-### Implemented deployment member
+### Owned deployment and custody transport
 
 `release_smoke_sqlite_collector.deployed_collector(run, inputs, *,
 prepare_frames, guest_uid, assets, migrate_sha256)` returns a callback for
@@ -103,11 +103,38 @@ and still makes its separate post-save `work-release-identity-deployed`
 capture for runtime replay. Both post-save samples use the same guarded
 `sqlite-runtime` operation.
 
-The deployment member fails closed for the other four phases. Completing
-the collector still requires the guest-local request and fixture transport,
-abort/reap confirmation, the unrotated original CRI watcher and inner
-domain sampler feeding `capture_boot`, and the bracketed worker-local CRI
-and child API sampler. No mutating phase runs through this member.
+Use `release_smoke_sqlite_collector.custody_collector` as the protected
+`collect_sqlite` callback. Bind it to the same run, inputs, frame preparer,
+install UID, observer directory and asset pins before calling
+`run_fresh_sqlite`. Supply the independent migration binary checksum
+and a trusted callback for `enrolled` and `restored`. The combined
+collector owns `deployed`, `frozen` and `copied`. It accepts a phase
+only once, on the same runner. It requires the saved enrollment from
+that capture and rechecks it against the retained observer and trusted
+capture times before freezing. Copy requires the exact saved, validated
+freeze. The standard adapter still validates all five replies.
+
+The approved QEMU executable also needs the `sqlite-custody` operation.
+It sends only the canonical non-secret request (at most 4 KiB), script
+pins and migration pin over the same bounded guest transport. The
+bootstrap writes an owner-only per-command request under `/run` and verifies
+the signed fixture scripts and migration binary on the read-only mount.
+The verified migration binary runs from a private temporary directory
+under `/var/lib`. The bootstrap rejects a `noexec` filesystem for that copy.
+The original guest `proof/` directory
+stays in place. The bootstrap first matches its source and worker
+receipt bytes and, for copy, `frozen.json` against the request pins.
+It exports only the exact receipt text and the request digest. It does
+not export fixture output, inventories, kubeconfigs or datastore and PKI
+extracts. Host capture labels are `work-fresh-sqlite-frozen` and
+`work-fresh-sqlite-copied`; the native records remain `sqlite-frozen.json`
+and `sqlite-copied.json`. Failure uses the same owned teardown as the
+runtime captures.
+
+Enrollment and restore still need the trusted live collectors. These
+include the original CRI log watcher and inner domain sampler feeding
+`capture_boot`, the bracketed worker-local CRI and child API sampler,
+and the owned fixture transport for those two phases.
 
 ## Private collector protocol
 
