@@ -310,8 +310,9 @@ open flags. Deny competing pending opens before allowing the pinned
 first writer. Any overflow, event gap, or broker loss invalidates the
 attempt and requires owned guest teardown. For controlled teardown,
 stop and reap blocked writers before closing the group; close permits
-pending opens. The current QEMU fixture does not provision this disk
-or run this broker.
+pending opens. The opt-in QEMU fixture provisions the dedicated CRI disk.
+Live use still requires two external components: a protected service to
+sign and verify the disk attachment, and the guest-root broker.
 
 Call `release_smoke_sqlite.capture_boot(observer_dir, console, runtime,
 nonce=..., binding_sha256=..., serial=...)` in the trusted collector.
