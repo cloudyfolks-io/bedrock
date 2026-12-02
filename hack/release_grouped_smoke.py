@@ -312,7 +312,7 @@ def check_held_slot(held):
             os.close(probe)
 
 
-def run_stage(run, adapter, teardown, stage_hashes, teardown_hashes):
+def run_owned_stage(run, adapter, teardown, verify_stage, verify_teardown):
     signals = (*STOP_SIGNALS, signal.SIGALRM)
     previous = {item: signal.getsignal(item) for item in signals}
     if any(signal.getitimer(signal.ITIMER_REAL)):
@@ -345,7 +345,7 @@ def run_stage(run, adapter, teardown, stage_hashes, teardown_hashes):
                 adapter(run)
                 if interrupted:
                     raise InterruptedError("smoke adapter ignored cancellation")
-                stage_hashes[run.stage] = read_evidence(run, "stage", run.checks)
+                verify_stage()
             finally:
                 stopping = True
         finally:
@@ -355,12 +355,22 @@ def run_stage(run, adapter, teardown, stage_hashes, teardown_hashes):
             finally:
                 # A lost lock bars further stages and signing, not cleanup of the exact owned guest.
                 teardown(run)
-            teardown_hashes[run.stage] = read_evidence(run, "teardown", CHECKS["teardown"])
+            verify_teardown()
             if cleanup_interrupted:
                 raise InterruptedError("smoke interrupted during teardown")
     finally:
         for item, handler in previous.items():
             signal.signal(item, handler)
+
+
+def run_stage(run, adapter, teardown, stage_hashes, teardown_hashes):
+    def verify_stage():
+        stage_hashes[run.stage] = read_evidence(run, "stage", run.checks)
+
+    def verify_teardown():
+        teardown_hashes[run.stage] = read_evidence(run, "teardown", CHECKS["teardown"])
+
+    run_owned_stage(run, adapter, teardown, verify_stage, verify_teardown)
 
 
 def run_grouped_smoke(*, batch, binding, not_after, locks, slot_directory, guests,
