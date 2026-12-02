@@ -1,4 +1,5 @@
 from copy import deepcopy
+from dataclasses import replace
 import json
 import os
 from datetime import datetime, timedelta, timezone
@@ -10,7 +11,9 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from release_grouped_smoke import CHECKS
+import release_core_runtime as runtime
+from release_grouped_smoke import CHECKS, StageGuest, StageRun
+from release_smoke_guest import GuestRunner
 import release_smoke_sqlite as sqlite
 
 
@@ -195,6 +198,112 @@ class SQLiteAdapter(unittest.TestCase):
                 lima_home=self.lima_home, images=self.images, assets=self.assets, observer_dir=self.directory, records=records,
                 enrollment_bounds=bounds,
             )
+
+    def prepare_fresh(self):
+        self.guest = "br-1234567890abcdef"
+        self.lima_home = "/var/tmp/brup.1234567890abcdef"
+        self.run.guest = StageGuest(self.guest, Path(self.lima_home))
+        self.run.replay = None
+        self.run = StageRun(**vars(self.run))
+        target = {role: image | {"digest": image["ref"].split("@")[1]} for role, image in self.images.items()}
+        with patch.object(runtime, "fresh_bundle_image_graph", return_value=target):
+            self.prepare_frames, _ = runtime.prepare_core_release_identity(
+                None, expected_binding=self.binding, expected_k0s=sqlite.TARGET_K0S,
+            )
+        self.frames = self.prepare_frames(self.run)
+        runner = object.__new__(GuestRunner)
+        runner.ready = True
+        runner.cleanup_attempted = runner.reap_unconfirmed = False
+        runner.identity = self.run.guest
+        runner.evidence = self.directory
+        runner.evidence_info = self.directory.stat()
+        runner.not_after = self.run.not_after
+        runner.inputs = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        runner.input_files = frozenset(Path(name) for name in (sqlite.RUNTIME_SCRIPT, *self.frames))
+        for name, (payload, _) in self.frames.items():
+            path = runner.inputs / name
+            path.write_bytes(payload)
+            path.chmod(0o400)
+        self.enterContext(patch.object(runner, "check_inputs"))
+        self.capture = self.enterContext(patch.object(runner, "capture_release_identity", side_effect=self.capture_runtime))
+        self.runner = runner
+
+    def capture_runtime(self, script, args, *, seconds, phase):
+        self.calls.append(f"capture-{phase}")
+        saved = self.directory / f"sqlite-{phase}.json"
+        self.assertEqual(sqlite.read_json(saved.read_bytes())["phase"], phase)
+        self.assertEqual(script, sqlite.RUNTIME_SCRIPT)
+        self.assertEqual(args, ("--fresh-runtime", str(self.runner.inputs), phase,
+                                self.frames[f"core-runtime-inputs-{phase}.json"][1]))
+        self.assertEqual(seconds, sqlite.RUNTIME_CAPTURE_SECONDS)
+        return {f"work-release-identity-{phase}.log": "1" * 64, f"work-release-identity-{phase}-exit.json": "2" * 64}
+
+    def fresh_adapter(self):
+        def collect(runner, *args, **kwargs):
+            self.assertIs(runner, self.runner)
+            return self.collect(*args, **kwargs)
+
+        with patch.object(sqlite, "read_observer"), patch.object(sqlite, "check_observer"):
+            return sqlite.run_fresh_sqlite(
+                self.run, {"binding": self.binding}, runner=self.runner, prepare_frames=self.prepare_frames,
+                guest_uid=self.guest_uid, assets=self.assets, observer_dir=self.directory, collect=collect,
+            )
+
+    def test_fresh_runtime_captures_after_validated_saves_and_replay_stays_read_only(self):
+        self.prepare_fresh()
+        observed, pins = self.fresh_adapter()
+        self.assertEqual(self.calls, ["deployed", "capture-deployed", "enrolled", "frozen", "copied",
+                                      "restored", "capture-restored"])
+        self.assertEqual(pins, {f"work-release-identity-{phase}{suffix}": digit * 64
+                                for phase in ("deployed", "restored")
+                                for suffix, digit in ((".log", "1"), ("-exit.json", "2"))})
+        with self.assertRaises(TypeError):
+            pins["extra"] = "0" * 64
+        records = {name: (self.directory / name).read_bytes() for name in sqlite.SQLITE_NATIVE_RECORDS}
+        self.assertEqual(self.replay(records, observed["cold_boot"]["enrollment_bounds_utc_ns"]), observed)
+        self.assertEqual(self.capture.call_count, 2)
+
+    def test_fresh_runtime_stops_before_capture_on_invalid_restore(self):
+        self.prepare_fresh()
+        self.final_live["node_uid"] = uid(45)
+        with self.assertRaisesRegex(ValueError, "live Node, agent, and workload"):
+            self.fresh_adapter()
+        self.assertEqual(self.calls, ["deployed", "capture-deployed", "enrolled", "frozen", "copied", "restored"])
+        self.assertFalse((self.directory / "sqlite-restored.json").exists())
+
+    def test_fresh_runtime_waits_for_save_and_capture_before_advancing(self):
+        self.prepare_fresh()
+        with patch.dict(self.identity["fabric"], {"runtime_config": "sha256:" + "a" * 64}):
+            with self.assertRaisesRegex(ValueError, "fabric deployment pin"):
+                self.fresh_adapter()
+        self.assertEqual(self.calls, ["deployed"])
+        self.capture.assert_not_called()
+        self.calls.clear()
+        with patch.object(sqlite, "write_record_at", side_effect=OSError("save failed")):
+            with self.assertRaisesRegex(OSError, "save failed"):
+                self.fresh_adapter()
+        self.assertEqual(self.calls, ["deployed"])
+        self.capture.assert_not_called()
+        self.calls.clear()
+        self.capture.side_effect = ValueError("capture failed")
+        with self.assertRaisesRegex(ValueError, "capture failed"):
+            self.fresh_adapter()
+        self.assertEqual(self.calls, ["deployed"])
+        self.assertTrue((self.directory / "sqlite-deployed.json").is_file())
+
+    def test_fresh_runtime_rejects_foreign_runner_and_swapped_frame_before_collecting(self):
+        self.prepare_fresh()
+        with patch.object(self.runner, "identity", replace(self.run.guest, name="br-0000000000000000")):
+            with self.assertRaisesRegex(ValueError, "exact ready, owned stage guest"):
+                self.fresh_adapter()
+        deployed, restored = self.frames
+        restored_frame = self.runner.inputs / restored
+        restored_frame.chmod(0o600)
+        restored_frame.write_bytes(self.frames[deployed][0])
+        restored_frame.chmod(0o400)
+        with self.assertRaisesRegex(ValueError, "digest mismatch"):
+            self.fresh_adapter()
+        self.assertEqual(self.calls, [])
 
     def test_runs_five_gates_and_retains_bound_observations(self):
         got = self.adapter()
