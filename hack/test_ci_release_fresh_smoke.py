@@ -82,10 +82,11 @@ class FreshInstallStageTest(unittest.TestCase):
         }
         self.fixture_bytes[fresh.etcd_preload.ARCHIVE] = supplement
         self.fixture_bytes[fresh.etcd_preload.SCRIPT] = fresh.etcd_preload.preload_script()
+        self.fixture_bytes[fresh.etcd_preload.BINARY] = b"reviewed etcd loader fixture"
         self.pins = fresh.FreshProofPins(
             self.pin(fresh.sqlite.RUNTIME_SCRIPT), self.pin(fresh.ceph.SCRIPT), self.pin(fresh.panel.SCRIPT),
             self.pin(fresh.panel.TEST_BIN), {name: self.pin(name) for name in fresh.etcd.INPUT_FILES},
-            self.etcd_images, self.phase_fixture.assets, self.root,
+            self.etcd_images, self.pin(fresh.etcd_preload.BINARY), self.phase_fixture.assets, self.root,
         )
         self.calls = []
         self.start_error = None
@@ -235,8 +236,11 @@ class FreshInstallStageTest(unittest.TestCase):
             image = self.etcd_images["etcd"]
             ref, manifest, archive_sha = image["ref"], image["manifest"], image["archive_sha256"]
             self.assertEqual(script, fresh.etcd_preload.SCRIPT)
-            self.assertEqual(args, (run.guest.name, run.nonce, run.binding_sha256, self.guest_uid, archive_sha, manifest))
+            binary_sha = self.pins.etcd_preload_binary_sha256
+            self.assertEqual(args, (run.guest.name, run.nonce, run.binding_sha256, self.guest_uid, archive_sha, manifest,
+                                    image["config"], binary_sha))
             native = {"schema": fresh.etcd_preload.SCHEMA, **identity, "archive_sha256": archive_sha, "tag": ref,
+                      "binary_sha256": binary_sha,
                       "source": ref.rsplit(":", 1)[0] + "@" + manifest, "source_digest": manifest, "tag_digest": manifest}
         elif check == "managed-etcd":
             native = source_fixture(self.etcd_images) | {"guest_uid": self.guest_uid}

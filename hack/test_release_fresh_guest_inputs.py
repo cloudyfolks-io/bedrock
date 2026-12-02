@@ -122,16 +122,24 @@ class FreshGuestInputTest(unittest.TestCase):
         archive = self.root / "private-etcd.tar"
         digest = put(archive, b"approved supplemental fixture")
         preload = assembly.etcd_preload
+        loader = self.root / "private-loader"
+        loader_digest = put(loader, b"approved preload executable fixture")
+        loader_pin = (loader, loader_digest)
         with assembly.own_fresh_guest_source(self.root, lambda _: True) as source:
-            tree = self.assemble(source, supplemental_etcd=(archive, digest))
+            tree = self.assemble(source, supplemental_etcd=(archive, digest), etcd_preload_binary=loader_pin)
             self.assertTrue(preload.INPUTS <= set(tree.input_files))
             tree.verify(source)
             self.assertEqual((source / preload.ARCHIVE).read_bytes(), archive.read_bytes())
             self.assertEqual(stat.S_IMODE((source / preload.ARCHIVE).stat().st_mode), 0o400)
             self.assertEqual(sha((source / preload.SCRIPT).read_bytes()), preload.SCRIPT_SHA256)
+            self.assertEqual(stat.S_IMODE((source / preload.BINARY).stat().st_mode), 0o500)
+            self.assertEqual(sha((source / preload.BINARY).read_bytes()), loader_digest)
         with assembly.own_fresh_guest_source(self.root, lambda _: True) as source:
             with self.assertRaisesRegex(ValueError, "input digest or size mismatch: supplemental-etcd.tar"):
-                self.assemble(source, supplemental_etcd=(archive, "2" * 64))
+                self.assemble(source, supplemental_etcd=(archive, "2" * 64), etcd_preload_binary=loader_pin)
+        with assembly.own_fresh_guest_source(self.root, lambda _: True) as source:
+            with self.assertRaisesRegex(ValueError, "requires both approved etcd tar and loader"):
+                self.assemble(source, supplemental_etcd=(archive, digest))
 
     def test_changed_binary_does_not_yield_and_failed_teardown_retains_source(self):
         binary = self.inputs["linux_binaries"]["amd64"]
