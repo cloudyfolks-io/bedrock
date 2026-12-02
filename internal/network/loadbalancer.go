@@ -103,7 +103,12 @@ func InternalRules(in InternalInput) []*unstructured.Unstructured {
 	for i, l := range in.Listeners {
 		meta := fabric.Meta{Name: ListenerRuleName(in.Namespace, in.Name, l.Port, l.Protocol), Labels: maps.Clone(in.Labels), Annotations: maps.Clone(in.Annotations)}
 		ports := []fabric.RouterLBPort{{Name: strings.ToLower(l.Protocol) + "-" + fmt.Sprint(l.Port), Port: l.Port, TargetPort: l.TargetPort, Protocol: l.Protocol}}
-		rules[i] = fabric.SwitchLBRule(meta, in.Vip, in.Namespace, slices.Sorted(slices.Values(l.Endpoints)), ports)
+		endpoints := slices.Sorted(slices.Values(l.Endpoints))
+		if l.HealthCheck {
+			rules[i] = fabric.SwitchLBRule(meta, in.Vip, in.Namespace, endpoints, ports)
+		} else {
+			rules[i] = fabric.SwitchLBRuleWithoutHealthCheck(meta, in.Vip, in.Namespace, endpoints, ports)
+		}
 	}
 	return rules
 }

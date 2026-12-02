@@ -537,6 +537,7 @@ When a Container has no ready pod, the operator keeps the rule with no endpoint 
 One listener can hold VMs and Containers.
 When `healthCheck` is set, Fabric health checks are on.
 When it is not set, they are off.
+This setting applies to both public and internal rules for the listener.
 The other health check fields are not used.
 
 A LoadBalancer with `elasticIPRef` also keeps an internal address.
@@ -1103,7 +1104,6 @@ Then take the action in the table.
 - A health check is on or off. The other health check fields are not used.
 - L2 mode has one default route, to the first `tenant` provider network by name.
 - You cannot change the elastic IP mode on a cluster that has ElasticIPs.
-- An internal LoadBalancer has no health checks.
 
 ## Upgrade notes
 
