@@ -207,8 +207,9 @@ checks host process and mount inventory before deleting its disks.
 The trusted `launch_fresh_install_stage` caller can enable `sqlite_cri_disk`
 only with the approved guest mount admission. The coordinator generates the
 per-guest UUID and adds `sqlite-cri-disk.json` to the sealed inputs, containing
-one `filesystem_uuid` field. The runner records that same value in the
-fixture request. QEMU attaches the preformatted disk with virtio serial
+`guest`, `disk`, `serial` and `filesystem_uuid`. The runner checks this allocation
+against the protected service's verified signed attachment for the prepared image
+before boot. QEMU attaches the preformatted disk with virtio serial
 `bedrock-sqlite-cri`, separate from the boot disk and Ceph OSD. The guest
 must admit the exact serial and filesystem UUID before mounting it writable.
 

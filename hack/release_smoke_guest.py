@@ -28,7 +28,9 @@ from release_smoke_forward import (
     FORWARD_NATIVE_TEARDOWN, MAX_ARCHIVE_SIZE, checked_file, native_teardown_proof,
     private_bytes, private_path,
 )
-from release_smoke_qemu_fixture import SQLITE_CRI_GIB, SQLITE_CRI_SERIAL, SQLITE_CRI_UUID, SQLITE_CRI_UUID_FILE
+from release_smoke_qemu_fixture import (
+    SQLITE_CRI_GIB, SQLITE_CRI_SERIAL, SQLITE_CRI_UUID, SQLITE_CRI_UUID_FILE, owned_disk_file, sqlite_cri_manifest,
+)
 from release_smoke_receipt import SHA256, _unique
 from release_smoke_sqlite_runtime_guest import CUSTODY_RECEIPTS, CUSTODY_SECONDS, REQUEST_LIMIT
 from release_stage_assets import _file_state
@@ -106,8 +108,8 @@ def fixture_bytes(pin, *, sqlite_cri_disk=False):
     return executable, record["image_format"]
 
 
-def sqlite_cri_uuid_bytes(uuid):
-    return (json.dumps({"filesystem_uuid": uuid}, separators=(",", ":")) + "\n").encode()
+def sqlite_cri_uuid_bytes(guest, uuid):
+    return (json.dumps(sqlite_cri_manifest(guest, uuid), separators=(",", ":")) + "\n").encode()
 
 
 def absent(path, *, dir_fd=None):
@@ -412,8 +414,10 @@ class GuestRunner:
         if sqlite_cri_uuid is not None:
             if Path(SQLITE_CRI_UUID_FILE) not in self.input_files:
                 raise ValueError("SQLite CRI disk requires sealed UUID launch data")
-            raw = sqlite_cri_uuid_bytes(sqlite_cri_uuid)
+            raw = sqlite_cri_uuid_bytes(identity.name, sqlite_cri_uuid)
             checked_file(inputs / SQLITE_CRI_UUID_FILE, hashlib.sha256(raw).hexdigest(), len(raw), size=len(raw))
+        elif Path(SQLITE_CRI_UUID_FILE) in self.input_files:
+            raise ValueError("unallocated SQLite CRI disk manifest")
         private_path(base.parent, directory=True)
         if stat.S_IMODE(private_path(base).st_mode) != 0o400:
             raise ValueError("base image must be an owner read-only local file")
@@ -610,9 +614,18 @@ class GuestRunner:
         self.config_sha256 = write_record(self.config, config)
         self.config.chmod(0o400)
 
-    def start(self):
+    def start(self, *, verify_signed_attachment=None):
+        """For an allocated CRI disk, require a protected verifier before QEMU starts.
+
+        verify_signed_attachment(identity, image) authenticates the attachment under
+        the service's independent signing policy, checks it binds this backing image,
+        and returns the signed guest, disk, serial and filesystem_uuid fields.
+        The service and fixture must exclude other writers until attachment.
+        """
         if self.home_info is not None or self.cleanup_attempted:
             raise ValueError("guest runner is single-use")
+        if self.sqlite_cri_disk is not None and not callable(verify_signed_attachment):
+            raise ValueError("fresh SQLite CRI disk requires a signed attachment verifier")
         if datetime.now(timezone.utc) >= self.not_after:
             raise ValueError("guest approval expired")
         self.check_evidence()
@@ -638,6 +651,13 @@ class GuestRunner:
             status, _ = self.command(("disk-create", disk, size), 300, f"{label}-create")
             if status != 0:
                 raise subprocess.CalledProcessError(status, "disk-create")
+        if self.sqlite_cri_disk is not None:
+            image = self.home / "_disks" / self.sqlite_cri_disk / "data.raw"
+            before = _file_state(owned_disk_file(image))
+            signed = verify_signed_attachment(self.identity, image)
+            if (signed != sqlite_cri_manifest(self.identity.name, self.sqlite_cri_uuid)
+                    or _file_state(owned_disk_file(image)) != before):
+                raise ValueError("signed attachment differs from the allocated SQLite CRI disk")
         self.check_inputs()
         checked_file(self.config, self.config_sha256, RECORD_LIMIT)
         self.start_attempted = True

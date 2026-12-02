@@ -77,10 +77,10 @@ def _prepared_frames(run, frames, identity):
     if SQLITE_CRI_UUID_FILE in frames:
         expected_names.add(SQLITE_CRI_UUID_FILE)
         raw, digest = frames[SQLITE_CRI_UUID_FILE]
-        record = _json_bytes(raw, limit=64)
-        _require_fields(record, ("filesystem_uuid",), SQLITE_CRI_UUID_FILE)
+        record = _json_bytes(raw, limit=RECORD_LIMIT)
+        _require_fields(record, ("guest", "disk", "serial", "filesystem_uuid"), SQLITE_CRI_UUID_FILE)
         uuid = record["filesystem_uuid"]
-        if (not _matches(SQLITE_CRI_UUID, uuid) or raw != sqlite_cri_uuid_bytes(uuid)
+        if (not _matches(SQLITE_CRI_UUID, uuid) or raw != sqlite_cri_uuid_bytes(run.guest.name, uuid)
                 or hashlib.sha256(raw).hexdigest() != digest):
             raise ValueError("fresh SQLite CRI disk UUID launch data differs from its pin")
     _require_fields(frames, expected_names, "prepared fresh runtime frames")

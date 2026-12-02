@@ -88,10 +88,13 @@ elif op == "disk-create":
     (disks / args[0]).mkdir()
     if MODE == "ext4-failure" and args[0].startswith("sqlite-cri-"):
         sys.exit(6)
+    if args[0].startswith("sqlite-cri-"):
+        (disks / args[0] / "data.raw").touch(mode=0o600)
 elif op == "disk-delete":
     if MODE == "disk-residue":
         (home / ".runner" / "disk-deleted").touch()
     else:
+        (disks / args[0] / "data.raw").unlink(missing_ok=True)
         (disks / args[0]).rmdir()
 elif op == "delete":
     if MODE == "guest-residue":
@@ -214,13 +217,22 @@ class GuestRunnerTest(unittest.TestCase):
         self.approve_backend(mode, sqlite_cri_disk=True)
         uuid = "4ced942c-b266-44cf-86a6-6d241fc091ad"
         uuid_file = self.inputs / guest.SQLITE_CRI_UUID_FILE
-        uuid_file.write_bytes(guest.sqlite_cri_uuid_bytes(uuid))
+        uuid_file.write_bytes(guest.sqlite_cri_uuid_bytes(self.identity.name, uuid))
         uuid_file.chmod(0o400)
         return self.runner(osd=True, sqlite_cri_uuid=uuid, input_files=[self.script.name, uuid_file.name])
 
+    def verified_attachment_fixture(self, identity, image):
+        self.assertEqual(identity, self.identity)
+        name = f"sqlite-cri-{identity.name[3:]}"
+        self.assertEqual(image, identity.lima_home / "_disks" / name / "data.raw")
+        self.assertTrue(image.is_file())
+        self.assertFalse((identity.lima_home / identity.name).exists())
+        return {"guest": identity.name, "disk": name, "serial": guest.SQLITE_CRI_SERIAL,
+                "filesystem_uuid": "4ced942c-b266-44cf-86a6-6d241fc091ad"}
+
     def test_sqlite_cri_start_and_cleanup_bind_both_owned_disks(self):
         runner = self.sqlite_cri_runner()
-        runner.start()
+        runner.start(verify_signed_attachment=self.verified_attachment_fixture)
         config = json.loads((self.evidence / "guest-config.json").read_bytes())
         self.assertEqual(config["additionalDisks"], [
             {"name": runner.disk, "format": False},
@@ -240,7 +252,7 @@ class GuestRunnerTest(unittest.TestCase):
                 self.evidence.mkdir(mode=0o700)
                 runner = self.sqlite_cri_runner(mode)
                 with self.assertRaises(subprocess.CalledProcessError) as error:
-                    runner.start()
+                    runner.start(verify_signed_attachment=self.verified_attachment_fixture)
                 self.assertEqual(error.exception.returncode, status)
                 self.assertEqual(runner.start_attempted, mode == "start-failure")
                 runner.cleanup()
@@ -259,15 +271,30 @@ class GuestRunnerTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "sealed UUID"):
             self.runner(osd=True, sqlite_cri_uuid=uuid)
         file = self.inputs / guest.SQLITE_CRI_UUID_FILE
-        file.write_bytes(guest.sqlite_cri_uuid_bytes(uuid.replace("4ced", "0ced")))
+        file.write_bytes(guest.sqlite_cri_uuid_bytes(self.identity.name, uuid.replace("4ced", "0ced")))
         file.chmod(0o400)
         with self.assertRaisesRegex(ValueError, "digest mismatch"):
             self.runner(osd=True, sqlite_cri_uuid=uuid, input_files=[self.script.name, file.name])
 
+    def test_sqlite_cri_signed_attachment_required_before_boot(self):
+        runner = self.sqlite_cri_runner()
+        with self.assertRaisesRegex(ValueError, "signed attachment verifier"):
+            runner.start()
+        self.assertFalse(runner.home.exists())
+
+        def foreign(identity, image):
+            return self.verified_attachment_fixture(identity, image) | {"guest": "br-0000000000000000"}
+
+        with self.assertRaisesRegex(ValueError, "signed attachment differs"):
+            runner.start(verify_signed_attachment=foreign)
+        self.assertFalse(runner.start_attempted)
+        runner.cleanup()
+        self.assertFalse(runner.home.exists())
+
     @unittest.skipUnless(Path("/usr/bin/qemu-system-x86_64").is_file(), "requires desktop QEMU")
     def test_cleanup_fences_both_disks_while_a_marked_qmp_child_is_alive(self):
         runner = self.sqlite_cri_runner()
-        runner.start()
+        runner.start(verify_signed_attachment=self.verified_attachment_fixture)
         with subprocess.Popen(
             ("/usr/bin/qemu-system-x86_64", "-machine", "none", "-nodefaults", "-display", "none",
              "-name", runner.identity.name, "-qmp", "stdio"),

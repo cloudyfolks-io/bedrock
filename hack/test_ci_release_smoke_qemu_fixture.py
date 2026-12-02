@@ -304,7 +304,8 @@ class OwnedResources(unittest.TestCase):
     def test_request_binds_uuid_serial_and_layout_to_readonly_handoff(self):
         inputs = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         record = inputs / fixture.SQLITE_CRI_UUID_FILE
-        record.write_text(json.dumps({"filesystem_uuid": FS_UUID}))
+        manifest = fixture.sqlite_cri_manifest(self.backend.guest, FS_UUID)
+        record.write_text(json.dumps(manifest))
         record.chmod(0o400)
         osd = {"name": self.backend.osd, "format": False}
         cri = {"name": self.backend.sqlite_cri, "format": False, "serial": fixture.SQLITE_CRI_SERIAL,
@@ -327,6 +328,15 @@ class OwnedResources(unittest.TestCase):
                 self.backend.request(request)
             self.backend.tools[fixture.EXT4_TOOL] = {}
             self.assertEqual(self.backend.request(request)[-2:], (self.backend.osd, FS_UUID))
+            for field in ("guest", "disk", "serial"):
+                record.unlink()
+                record.write_text(json.dumps(manifest | {field: "foreign"}))
+                record.chmod(0o400)
+                with self.assertRaisesRegex(ValueError, "sealed launch data"):
+                    self.backend.request(request)
+            record.unlink()
+            record.write_text(json.dumps(manifest))
+            record.chmod(0o400)
             for field, value in (("filesystem_uuid", FS_UUID.replace("4ced", "0ced")), ("serial", "other")):
                 request.write_text(json.dumps(config | {"additionalDisks": [osd, cri | {field: value}]}))
                 with self.assertRaises(ValueError):

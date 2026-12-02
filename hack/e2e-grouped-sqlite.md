@@ -260,14 +260,31 @@ coverage. Do not substitute it.
 The dedicated CRI log filesystem is a fixture prerequisite. The launcher
 must own a fresh ext4 disk per outer QEMU smoke guest, separate from the
 boot and Ceph disks. Attach it with virtio serial `bedrock-sqlite-cri`.
-Inside that guest, use `var-log-pods.mount` with
-`What=/dev/disk/by-id/virtio-bedrock-sqlite-cri`, `Where=/var/log/pods`,
-`Type=ext4`, and `Options=rw,nosuid,nodev,noexec`. Set the filesystem root
-to `root:root` mode `0755`, make the mount private, and keep kubelet's
-effective `podLogsDir` at `/var/log/pods`. This is the node that runs
+The opt-in QEMU contract tracks the OSD and the separately owned ext4 image.
+The coordinator generates a UUIDv4 per guest and seals the guest name, disk
+name, virtio serial and UUID in `sqlite-cri-disk.json`. After disk creation
+and before boot, the protected service's `verify_signed_attachment(identity,
+image)` must independently authenticate the signed attachment and bind it to
+that exact backing image. It returns the signed fields for comparison with
+the allocation. The sealed input is not a signature. No attachment signer
+or verifier is provided here; dedicated-disk launches require this external
+dependency. After verification the launcher passes the same UUID as
+`sqlite_log_uuid` to its install callback. The OSD-only path keeps the
+original callback and does not provide dedicated CRI disk custody.
+
+The sealed fresh install runs `release_smoke_sqlite_log_mount.py` before
+`e2e-init.sh`. It admits the unique whole virtio device with the required
+serial and exact ext4 UUID. It checks the clean, never-mounted superblock
+and verifies the filesystem from a private `ro,noload` scratch mount.
+The guard mounts `/var/log/pods` with `rw,nosuid,nodev,noexec,private`,
+using the same retained device descriptor. Both k0s services bind to
+the guard and the mount observed by systemd as `var-log-pods.mount`.
+There is no static mount fragment or unchecked remount after a failure.
+Keep kubelet's effective `podLogsDir` at `/var/log/pods`. This is the node that runs
 `virt-launcher`, not the nested SQLite worker. The fixture owner must
-reserve the block device and mount topology and keep them unexposed to
-other writers before arming.
+reserve the block device and mount topology from admission onward and keep
+them unexposed to other writers before arming. Provision the broker and its
+k0s service dependencies before invoking the fresh install.
 
 The guest-root broker needs `CAP_SYS_ADMIN` and `CAP_LINUX_IMMUTABLE`
 inside the guest. It must retain the block and mount descriptors, run

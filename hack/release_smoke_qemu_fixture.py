@@ -39,6 +39,10 @@ GIB = 1024**3
 RUNTIME_DIRS = tuple(Path(path) for path in ("/usr", "/etc", "/lib", "/lib64", "/bin", "/sbin"))
 
 
+def sqlite_cri_manifest(guest, uuid):
+    return {"guest": guest, "disk": f"sqlite-cri-{guest[3:]}", "serial": SQLITE_CRI_SERIAL, "filesystem_uuid": uuid}
+
+
 def unique(items):
     result = dict(items)
     if len(result) != len(items):
@@ -326,11 +330,14 @@ class Fixture:
         if (inputs.is_relative_to(self.home) or self.home.is_relative_to(inputs)
                 or base.is_relative_to(self.home) or base.is_relative_to(inputs)):
             raise ValueError("fixture inputs and base must be separate from owned runtime state")
-        if sqlite_uuid is not None and (
-            not os.statvfs(inputs).f_flag & os.ST_RDONLY
-            or private_record(inputs / SQLITE_CRI_UUID_FILE, ("filesystem_uuid",)) != {"filesystem_uuid": sqlite_uuid}
-        ):
-            raise ValueError("fixture SQLite disk UUID differs from its sealed launch data")
+        manifest_path = inputs / SQLITE_CRI_UUID_FILE
+        if sqlite_uuid is not None:
+            expected_manifest = sqlite_cri_manifest(self.guest, sqlite_uuid)
+            if (not os.statvfs(inputs).f_flag & os.ST_RDONLY
+                    or private_record(manifest_path, expected_manifest) != expected_manifest):
+                raise ValueError("fixture SQLite disk differs from its sealed launch data")
+        elif os.path.lexists(manifest_path):
+            raise ValueError("unallocated SQLite CRI disk manifest")
         return base, image["format"], image["digest"][7:], inputs, self.osd if disks else None, sqlite_uuid
 
     def owned_pids(self):

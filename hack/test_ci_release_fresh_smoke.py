@@ -176,8 +176,10 @@ class FreshInstallStageTest(unittest.TestCase):
         runner.capture_sqlite_runtime.side_effect = self.capture_runtime
         return runner
 
-    def start(self):
+    def start(self, *, verify_signed_attachment=None):
         self.assert_locks()
+        if self.runner.sqlite_cri_uuid is not None:
+            self.assertIs(verify_signed_attachment, self.verifier)
         self.calls.append("start")
         if self.start_error:
             raise self.start_error
@@ -310,6 +312,11 @@ class FreshInstallStageTest(unittest.TestCase):
         )
         return fresh.launch_fresh_install_stage(**(options | override))
 
+    def test_refuses_missing_signed_attachment_verifier_before_start_or_handoff(self):
+        with self.assertRaisesRegex(ValueError, "signed attachment verifier"):
+            self.launch(sqlite_cri_disk=True)
+        self.assertEqual(self.calls, [])
+
     def assert_no_stage_completion(self):
         self.assertTrue((self.slot / fresh.SLOT_MARKER).exists())
         self.assertFalse((self.slot / fresh.SLOT_COMPLETION).exists())
@@ -319,17 +326,22 @@ class FreshInstallStageTest(unittest.TestCase):
     def test_trusted_opt_in_seals_the_generated_uuid_before_start(self):
         install = self.install
 
-        def verify_uuid(run, runner, inputs):
+        def verify_uuid(run, runner, inputs, *, sqlite_log_uuid):
             allocated = runner.sqlite_cri_uuid
+            self.assertEqual(sqlite_log_uuid, allocated)
             self.assertRegex(allocated, r"^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab]")
             frame = self.guest_root / fresh.SQLITE_CRI_UUID_FILE
             raw = frame.read_bytes()
             self.assertIn(frame.relative_to(self.guest_root), runner.input_files)
-            self.assertEqual(json.loads(raw), {"filesystem_uuid": allocated})
+            self.assertEqual(json.loads(raw), {
+                "guest": run.guest.name, "disk": f"sqlite-cri-{run.guest.name[3:]}",
+                "serial": "bedrock-sqlite-cri", "filesystem_uuid": allocated,
+            })
             self.assertEqual(self.frames[frame.name], (raw, hashlib.sha256(raw).hexdigest()))
             return install(run, runner, inputs)
 
-        self.launch(sqlite_cri_disk=True, install=verify_uuid)
+        self.verifier = Mock()
+        self.launch(sqlite_cri_disk=True, verify_signed_attachment=self.verifier, install=verify_uuid)
 
     def test_runs_and_replays_every_canonical_check_before_reporting_stage_evidence(self):
         result = self.launch()

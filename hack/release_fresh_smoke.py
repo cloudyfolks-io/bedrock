@@ -78,7 +78,8 @@ def _overlap(first, second):
 def launch_fresh_install_stage(*, prepared, artifact_root, prove_artifact_isolation,
                                batch, not_after, locks, slot_directory, guest, fixture, pins,
                                authorize, check_idle, guest_root, open_guest_handoff, prove_guest_isolation,
-                               install, setup_panel, collect_sqlite, sqlite_cri_disk=False):
+                               install, setup_panel, collect_sqlite, sqlite_cri_disk=False,
+                               verify_signed_attachment=None):
     """Run only the canonical fresh install stage under the shared quarantine.
 
     The protected service owns `prepared` and its checked, isolated artifact
@@ -95,6 +96,9 @@ def launch_fresh_install_stage(*, prepared, artifact_root, prove_artifact_isolat
     is registered. Keep the launcher single-threaded and its handlers intact.
     The isolation proof covers writable aliases, mount privileges, and the
     approved base. Never pass controlling FDs to children.
+    For the dedicated disk the service must supply GuestRunner.start's protected
+    signed attachment verifier. Only then pass the coordinator's allocation
+    to `install` as `sqlite_log_uuid`. Never source the pin from the guest.
     `install(run, runner, inputs)` installs the exact offline release on the
     owned runner using the rebased guest paths and returns its observed
     kube-system UID. Enable `sqlite_cri_disk` only with the approved install
@@ -110,6 +114,8 @@ def launch_fresh_install_stage(*, prepared, artifact_root, prove_artifact_isolat
     require_single_threaded_launcher()
     if type(sqlite_cri_disk) is not bool:
         raise ValueError("fresh smoke requires an explicit SQLite CRI disk policy")
+    if sqlite_cri_disk and not callable(verify_signed_attachment):
+        raise ValueError("fresh SQLite CRI disk requires a signed attachment verifier")
     check_protected_host(fixture, sqlite_cri_disk=sqlite_cri_disk)
     locks = approved_slot_locks(locks, slot_directory)
     if (not isinstance(guest, StageGuest) or not _matches(r"br-[0-9a-f]{16}", guest.name)
@@ -210,7 +216,7 @@ def launch_fresh_install_stage(*, prepared, artifact_root, prove_artifact_isolat
         target = json.loads(frames["core-runtime-inputs-deployed.json"][0])["target"]
         sqlite_cri_uuid = str(uuid4()) if sqlite_cri_disk else None
         if sqlite_cri_uuid is not None:
-            raw = sqlite_cri_uuid_bytes(sqlite_cri_uuid)
+            raw = sqlite_cri_uuid_bytes(guest.name, sqlite_cri_uuid)
             frames = MappingProxyType({**frames, SQLITE_CRI_UUID_FILE: (raw, hashlib.sha256(raw).hexdigest())})
         sqlite_images = {role: {key: image[key] for key in ("ref", "manifest", "config")} for role, image in target.items()}
         runner = None
@@ -263,8 +269,12 @@ def launch_fresh_install_stage(*, prepared, artifact_root, prove_artifact_isolat
             require_current()
             check_quarantine(slot)
             check_held_slot(held)
-            runner.start()
-            guest_uid = install(run, runner, guest_inputs)
+            if sqlite_cri_disk:
+                runner.start(verify_signed_attachment=verify_signed_attachment)
+                guest_uid = install(run, runner, guest_inputs, sqlite_log_uuid=sqlite_cri_uuid)
+            else:
+                runner.start()
+                guest_uid = install(run, runner, guest_inputs)
             if not _matches(OBJECT_ID, guest_uid) or guest_uid == "00000000-0000-0000-0000-000000000000":
                 raise ValueError("fresh install did not identify the owned cluster")
             ceph_pins = ceph.capture_ceph_osd(
