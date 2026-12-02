@@ -479,3 +479,45 @@ class FreshInstallStageTest(unittest.TestCase):
         self.assertEqual(self.calls[-2:], ["cleanup", "unmount"])
         self.assertTrue((self.run.directory / "stage-release_identity.json").exists())
         self.assert_no_stage_completion()
+
+    def test_stage_summary_cannot_publish_if_replay_replaces_the_marker(self):
+        replay = fresh.sqlite.validate_sqlite_evidence
+
+        def replace_marker(*args, **kwargs):
+            if self.calls[-1] == "unmount":
+                marker = self.slot / fresh.SLOT_MARKER
+                original = self.slot / "original-marker"
+                marker.rename(original)
+                marker.write_bytes(original.read_bytes())
+                marker.chmod(0o600)
+            return replay(*args, **kwargs)
+
+        with patch.object(fresh.sqlite, "validate_sqlite_evidence", side_effect=replace_marker):
+            with self.assertRaisesRegex(ValueError, "quarantine or evidence directory changed"):
+                self.launch()
+        self.assertTrue((self.run.directory / "stage-release_identity.json").exists())
+        self.assert_no_stage_completion()
+
+    def test_stage_summary_cannot_publish_if_reacquired_lock_is_lost_during_write(self):
+        hold_slot = fresh.hold_slot
+        write_record_at = host.write_record_at
+        held = ()
+
+        @contextmanager
+        def remember_locks(locks):
+            nonlocal held
+            with hold_slot(locks) as held:
+                yield held
+
+        def release_lock_before_summary_link(fd, name, value, **kwargs):
+            if name == "stage.json":
+                self.unlocked, lock_fd = held[-1]
+                fcntl.flock(lock_fd, fcntl.LOCK_UN)
+            return write_record_at(fd, name, value, **kwargs)
+
+        with (patch.object(fresh, "hold_slot", remember_locks),
+              patch.object(host, "write_record_at", side_effect=release_lock_before_summary_link)):
+            with self.assertRaisesRegex(ValueError, "lost a desktop slot lock"):
+                self.launch()
+        self.assertTrue((self.run.directory / "stage-release_identity.json").exists())
+        self.assert_no_stage_completion()

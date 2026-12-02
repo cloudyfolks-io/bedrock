@@ -179,13 +179,15 @@ def launch_fresh_install_stage(*, prepared, artifact_root, prove_artifact_isolat
                 or not os.path.samestat(os.fstat(slot), slot_directory.path.lstat())):
             raise ValueError("fresh smoke admission directories changed")
         marker_digest = write_record_at(slot, SLOT_MARKER, {**identity, "batch": str(batch)})
+        marker_info = os.stat(SLOT_MARKER, dir_fd=slot, follow_symlinks=False)
 
         def check_quarantine(slot_fd):
             if (not os.path.samestat(os.fstat(slot_fd), slot_directory.path.lstat())
                     or not os.path.samestat(batch_info, batch.lstat())
                     or record_exists(slot_fd, SLOT_COMPLETION)
                     or not record_exists(slot_fd, SLOT_MARKER)
-                    or hashlib.sha256(evidence_bytes(SLOT_MARKER, slot_fd)).hexdigest() != marker_digest):
+                    or hashlib.sha256(evidence_bytes(SLOT_MARKER, slot_fd)).hexdigest() != marker_digest
+                    or not os.path.samestat(marker_info, os.stat(SLOT_MARKER, dir_fd=slot_fd, follow_symlinks=False))):
                 raise ValueError("fresh stage quarantine or evidence directory changed")
 
         write_record(batch / "started.json", {"nonce": identity["nonce"], "binding": binding})
@@ -328,5 +330,11 @@ def launch_fresh_install_stage(*, prepared, artifact_root, prove_artifact_isolat
             raise ValueError("retained fresh stage evidence changed during cleanup")
         check_held_slot(held)
         require_current()
-        stage_sha256 = write_observations(run, "stage", run.checks, observations, before_link=require_current)
+
+        def before_link():
+            check_quarantine(slot)
+            check_held_slot(held)
+            require_current()
+
+        stage_sha256 = write_observations(run, "stage", run.checks, observations, before_link=before_link)
     return FreshInstallStageEvidence(directory, run.nonce, stage_sha256, teardown_sha256)
