@@ -8,6 +8,7 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
+	nodev1 "k8s.io/api/node/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -390,4 +391,48 @@ func TestSystemIdentitiesKeepTheirExemption(t *testing.T) {
 		mustCreate(t, w.admin, editorIn("acme-shop", user))
 		mustCreate(t, actingAs(t, w.cfg, user), plainPod("exempt-"+strings.ReplaceAll(strings.TrimPrefix(user, "system:serviceaccount:"), ":", "-"), "acme-shop", hostNetwork))
 	}
+}
+
+func TestTenantWorkloadsMustUseTheConfiguredRuntimeClass(t *testing.T) {
+	w := newWorkloadWorld(t)
+	rules := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: RuntimeRulesConfigMapName, Namespace: "bedrock-system"}, Data: map[string]string{"runtimeClass": "kata"}}
+	mustCreate(t, w.admin, namespaceNamed("bedrock-system", nil), &nodev1.RuntimeClass{ObjectMeta: metav1.ObjectMeta{Name: "kata"}, Handler: "kata"}, &nodev1.RuntimeClass{ObjectMeta: metav1.ObjectMeta{Name: "runc"}, Handler: "runc"}, rules)
+	for _, obj := range workloadsWith("runc", keep) {
+		requireDenied(t, eventuallyForbidden(t, denyCreate(w.admin, w.root, obj)), "runtimeClassName must be kata")
+	}
+	requireDenied(t, w.eddie.Create(context.Background(), deploymentWith("runc", "acme-shop", keep)), "runtimeClassName must be kata")
+	other := func(s *corev1.PodSpec) { s.RuntimeClassName = ptr.To("runc") }
+	requireDenied(t, w.eddie.Create(context.Background(), plainPod("other", "acme-shop", other)), "runtimeClassName must be kata")
+	mustCreate(t, w.root, workloadsWith("kata", func(s *corev1.PodSpec) { s.RuntimeClassName = ptr.To("kata") })...)
+
+	// Submit the precomputed control plane StatefulSet as its shipped author.
+	const manager = "system:serviceaccount:k0smotron:k0smotron-controller-manager"
+	role := metav1.ObjectMeta{Name: "control-plane-author", Namespace: "acme-shop"}
+	mustCreate(t, w.admin,
+		&rbacv1.Role{ObjectMeta: role, Rules: []rbacv1.PolicyRule{{APIGroups: []string{"apps"}, Resources: []string{"statefulsets"}, Verbs: []string{"create"}}}},
+		&rbacv1.RoleBinding{
+			ObjectMeta: role,
+			RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: role.Name},
+			Subjects:   []rbacv1.Subject{{Kind: "ServiceAccount", Namespace: "k0smotron", Name: "k0smotron-controller-manager"}},
+		},
+	)
+	author := actingAs(t, w.cfg, manager, "system:serviceaccounts", "system:serviceaccounts:k0smotron", "system:authenticated")
+	template := deploymentWith("kmc-hosted", "acme-shop", keep)
+	controlPlane := &appsv1.StatefulSet{
+		ObjectMeta: template.ObjectMeta,
+		Spec: appsv1.StatefulSetSpec{
+			ServiceName: "kmc-hosted",
+			Selector:    template.Spec.Selector,
+			Template:    template.Spec.Template,
+		},
+	}
+	requireDenied(t, author.Create(context.Background(), controlPlane, client.DryRunAll), "runtimeClassName must be kata")
+	controlPlane.Spec.Template.Spec.RuntimeClassName = ptr.To("kata")
+	mustCreate(t, author, controlPlane)
+
+	rules.Data["runtimeClass"] = RequiredRuntimeClass("none")
+	if err := w.admin.Update(context.Background(), rules); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, func() bool { return denyCreate(w.admin, w.eddie, plainPod("runc-again", "acme-shop", keep))() == nil })
 }

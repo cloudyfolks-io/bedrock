@@ -19,6 +19,9 @@ func controlPlaneFlow() nodeFlow {
 }
 
 func controlPlane(ctx context.Context, env upgradeEnv, cluster v1alpha1.Cluster) (phaseResult, error) {
+	if err := recheckRetiredProducts(ctx, env, cluster); err != nil {
+		return phaseResult{Failure: err.Error()}, nil
+	}
 	return walkNodes(ctx, env, cluster, controlPlaneFlow())
 }
 

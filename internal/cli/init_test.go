@@ -406,6 +406,19 @@ func TestRunInitRejectsConfigVersionMismatch(t *testing.T) {
 	}
 }
 
+func TestRunInitRejectsLegacyProductMissingFromRelease(t *testing.T) {
+	configPath := filepath.Join(t.TempDir(), "cluster.yaml")
+	cfg := strings.Replace(initConfig, "spec:\n", "spec:\n  addons:\n    registry: true\n", 1)
+	if err := os.WriteFile(configPath, []byte(cfg), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var out, errOut bytes.Buffer
+	code := RunInit(context.Background(), []string{"-f", configPath, "--release-dir", filepath.Join("..", "release", "testdata", "good")}, InitDeps{}, &out, &errOut)
+	if code != 1 || !strings.Contains(errOut.String(), "config enables add-on registry, which is not included") {
+		t.Fatalf("exit %d\nstdout %s\nstderr %s", code, out.String(), errOut.String())
+	}
+}
+
 func TestRunInitBlockedByPreflight(t *testing.T) {
 	_, newClient := startEnv(t)
 	root, e := fakeHost(t)
@@ -1306,6 +1319,28 @@ func TestRunInitRerunKeepsTheGeneratedKey(t *testing.T) {
 		t.Fatalf("a re-run replaced the key: %q", got)
 	}
 	assertEncryptionSecret(t, run, []byte(first))
+}
+
+func TestRunInitRejectsChangingTheVersionOfARunningCluster(t *testing.T) {
+	run := prepareInit(t)
+	runPreparedInit(t, run)
+	markRunning(run)
+	ctx := context.Background()
+	var cluster v1alpha1.Cluster
+	if err := run.c.Get(ctx, client.ObjectKey{Name: v1alpha1.ClusterName}, &cluster); err != nil {
+		t.Fatal(err)
+	}
+	cluster.Status.Version = "v0.5.0"
+	if err := run.c.Status().Update(ctx, &cluster); err != nil {
+		t.Fatal(err)
+	}
+	var out, errOut bytes.Buffer
+	if code := RunInit(ctx, run.args, run.deps, &out, &errOut); code != 1 || !strings.Contains(errOut.String(), "init cannot apply release v0.1.0-test to a cluster at v0.5.0") {
+		t.Fatalf("exit %d stderr %s", code, errOut.String())
+	}
+	if strings.Contains(out.String(), "installing release") {
+		t.Fatalf("init reached release installation: %s", out.String())
+	}
 }
 
 func TestRunInitRunningWithoutEncryption(t *testing.T) {

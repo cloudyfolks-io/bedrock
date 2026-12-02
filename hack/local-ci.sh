@@ -18,12 +18,13 @@ base_images=(golang:1.27 gcr.io/distroless/static:nonroot registry:3 node:24-boo
 version_a=v0.0.0-e2e.1
 version_b=v0.0.0-e2e.2
 upgrade_env="REGISTRY=localhost:$port ARCH=$arch VERSION_A=$version_a VERSION_B=$version_b K0S_A=v1.36.2+k0s.0 K0S_B=v1.36.3+k0s.1"
-release_ref=${CI_RELEASE_REF:-v0.5.0}
-known_jobs=(test e2e-kind e2e-bundle e2e-upgrade e2e-upgrade-abort e2e-authn e2e-tenant e2e-upgrade-from-release)
+release_ref=${CI_RELEASE_REF:-}
+default_jobs=(test e2e-kind e2e-bundle e2e-upgrade e2e-upgrade-abort e2e-authn e2e-tenant)
+known_jobs=("${default_jobs[@]}" e2e-upgrade-from-release)
 vm_path=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 
 if [ "$#" -eq 0 ]; then
-  set -- "${known_jobs[@]}"
+  set -- "${default_jobs[@]}"
 fi
 
 is_known_job() {
@@ -39,6 +40,10 @@ is_known_job() {
 for job in "$@"; do
   if ! is_known_job "$job"; then
     echo "unknown job: $job" >&2
+    exit 1
+  fi
+  if [ "$job" = e2e-upgrade-from-release ] && [ -z "$release_ref" ]; then
+    echo "e2e-upgrade-from-release requires an explicit CI_RELEASE_REF" >&2
     exit 1
   fi
 done
@@ -311,7 +316,7 @@ run_e2e_tenant() {
   vm_osd=1 vm_up
   in_vm "" "command -v jq >/dev/null || { apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 update -qq && apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 install -y -qq jq; }"
   in_vm "KUBECONFIG=/var/lib/k0s/pki/admin.conf BUNDLE=dist/bedrock-dev-bundle-$arch.tar.zst IMAGE=localhost:$port/bedrock:dev BIN=dist/bedrock-dev-linux-$arch ARCH=$arch EMULATION=$(emulation_flag) E2E_OVN_TLS=true E2E_OSD_DEVICE=blank E2E_PROVIDER_NETWORK=public" hack/e2e-init.sh
-  in_vm "BEDROCK_BIN=dist/bedrock-dev-linux-$arch E2E_TEST=dist/e2e-tenant-$arch.test E2E_DATABASE_VIP_RANGE=203.0.113.128/26" hack/e2e-tenant.sh
+  in_vm "BEDROCK_BIN=dist/bedrock-dev-linux-$arch E2E_TEST=dist/e2e-tenant-$arch.test" hack/e2e-tenant.sh
   rm -f "dist/bedrock-dev-bundle-$arch.tar.zst"
   vm_down
 }
@@ -333,7 +338,7 @@ run_upgrade() {
   vm_down
 }
 
-run_e2e_upgrade() { run_upgrade "" ""; }
+run_e2e_upgrade() { run_upgrade "" E2E_UPGRADE_ETCD_WATCH=1; }
 run_e2e_upgrade_abort() { run_upgrade "" ABORT_IN=ControlPlane; }
 run_e2e_upgrade_from_release() {
   run_upgrade "VERSION_A_REF=$release_ref" "INIT_A=dist/e2e-init-$version_a.sh ASSERT_AUTHN=1 VERSION_A_ARCHIVES=0"

@@ -1,0 +1,124 @@
+# Run 46262203863 bounds the no-storage platform at 2800m before sizing
+# (2500m assignable plus 300m for the pending CDI and Rook operators).
+# Add 200m for Prometheus and 100m for the NMState handler. At 50m each,
+# five Ceph daemons add 250m instead of 3500m, and seven Fabric pods drop
+# from 1200m to 350m. With Loki and Alloy, that models 2650m steady,
+# leaving 1150m for tenant workloads and transient pods out of 3800m.
+# Cap database requests at 25m and Kata CPU overhead at 50m so paired
+# database engines, gates, endpoints and probe guests fit that reserve.
+# Cap memory requests for the single-runner fixture while retaining
+# existing container limits, Ceph memory targets, Kata memory overhead,
+# replica counts and runtime isolation. With lab kubelet reservations
+# the smaller recorded runner has 13909Mi allocatable. The platform
+# models 9622Mi including the five Ceph daemons and Loki/Alloy.
+# The two-database probe phase adds about 4032Mi: 2240Mi for engines,
+# gates and endpoints (including Kata overhead), plus two 896Mi guests.
+apiVersion: admissionregistration.k8s.io/v1
+kind: MutatingAdmissionPolicy
+metadata:
+  name: e2e-tenant-pod-cpu
+spec:
+  failurePolicy: Fail
+  reinvocationPolicy: Never
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: [v1]
+        operations: [CREATE]
+        resources: [pods]
+  matchConditions:
+    - name: fixture-workloads
+      expression: >-
+        request.namespace == 'bedrock-dbaas' || (
+          has(object.metadata.labels) && (
+            (request.namespace == 'rook-ceph' &&
+              object.metadata.labels[?'app'].orValue('') in [
+                'rook-ceph-mon', 'rook-ceph-mgr', 'rook-ceph-mds',
+                'rook-ceph-osd', 'rook-ceph-osd-prepare', 'rook-ceph-rgw'
+              ]) ||
+            (request.namespace == 'kube-system' &&
+              object.metadata.labels[?'app.kubernetes.io/name'].orValue('') in [
+                'fabric-cni', 'fabric-frr', 'kube-ovn-ovs', 'fabric-pinger',
+                'ovn-central', 'fabric-controller', 'fabric-monitor'
+              ]) ||
+            (request.namespace == 'kubevirt' &&
+              object.metadata.labels[?'kubevirt.io'].orValue('') in [
+                'virt-api', 'virt-controller', 'virt-handler', 'virt-operator'
+              ]) ||
+            (object.metadata.labels[?'app.kubernetes.io/managed-by'].orValue('') == 'bedrock' &&
+              object.metadata.labels[?'app.kubernetes.io/instance'].orValue('').startsWith('db-') &&
+              object.metadata.labels[?'app.kubernetes.io/component'].orValue('') == 'endpoint')
+          )
+        )
+  variables:
+    - name: caps
+      expression: >-
+        request.namespace == 'rook-ceph' ? {
+          'cpu': '50m',
+          'memory': object.metadata.labels['app'] in ['rook-ceph-osd', 'rook-ceph-osd-prepare'] ? '2Gi' :
+            object.metadata.labels['app'] == 'rook-ceph-mon' ? '1Gi' : '512Mi'
+        } :
+        request.namespace == 'kube-system' ? {'cpu': '50m', 'memory': '64Mi'} :
+        request.namespace == 'kubevirt' ? {'memory': '128Mi'} :
+        request.namespace == 'bedrock-dbaas' &&
+          (!has(object.metadata.labels) ||
+            object.metadata.labels[?'app.kubernetes.io/component'].orValue('') != 'gate') ?
+          {'cpu': '25m', 'memory': '384Mi'} :
+        {'cpu': '25m', 'memory': '64Mi'}
+  mutations:
+    - patchType: ApplyConfiguration
+      applyConfiguration:
+        expression: >-
+          Object{spec: Object.spec{containers: object.spec.containers.filter(c,
+            has(c.resources) && has(c.resources.requests)
+          ).map(c, Object.spec.containers{name: c.name, resources: Object.spec.containers.resources{
+            requests: variables.caps.transformMap(k, cap,
+              k in c.resources.requests && quantity(c.resources.requests[k]).isGreaterThan(quantity(cap)), cap
+            )}})}}
+    - patchType: ApplyConfiguration
+      applyConfiguration:
+        expression: >-
+          Object{spec: Object.spec{initContainers: !has(object.spec.initContainers) ? [] : object.spec.initContainers.filter(c,
+            has(c.resources) && has(c.resources.requests)
+          ).map(c, Object.spec.initContainers{name: c.name, resources: Object.spec.initContainers.resources{
+            requests: variables.caps.transformMap(k, cap,
+              k in c.resources.requests && quantity(c.resources.requests[k]).isGreaterThan(quantity(cap)), cap
+            )}})}}
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: MutatingAdmissionPolicyBinding
+metadata:
+  name: e2e-tenant-pod-cpu
+spec:
+  policyName: e2e-tenant-pod-cpu
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: MutatingAdmissionPolicy
+metadata:
+  name: e2e-tenant-kata-cpu
+spec:
+  failurePolicy: Fail
+  reinvocationPolicy: Never
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [node.k8s.io]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE]
+        resources: [runtimeclasses]
+  matchConditions:
+    - name: kata-cpu-overhead
+      expression: >-
+        object.metadata.name == 'kata' && has(object.overhead) &&
+        has(object.overhead.podFixed) && 'cpu' in object.overhead.podFixed &&
+        quantity(object.overhead.podFixed['cpu']).isGreaterThan(quantity('50m'))
+  mutations:
+    - patchType: ApplyConfiguration
+      applyConfiguration:
+        expression: "Object{overhead: Object.overhead{podFixed: {'cpu': '50m'}}}"
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: MutatingAdmissionPolicyBinding
+metadata:
+  name: e2e-tenant-kata-cpu
+spec:
+  policyName: e2e-tenant-kata-cpu

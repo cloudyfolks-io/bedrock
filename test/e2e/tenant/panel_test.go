@@ -53,6 +53,9 @@ type streamFrame struct {
 		Metadata struct {
 			Name string `json:"name"`
 		} `json:"metadata"`
+		Spec struct {
+			Value string `json:"value"`
+		} `json:"spec"`
 	} `json:"object"`
 }
 
@@ -203,9 +206,12 @@ func (c *loginClient) dialStream(e env, origin string) (*websocket.Conn, *http.R
 	return dialer.Dial("wss://console."+e.host+"/proxy/v1/stream", http.Header{"Origin": {origin}})
 }
 
-func readFrame(t *testing.T, conn *websocket.Conn, timeout time.Duration) streamFrame {
+func readFrame(t *testing.T, conn *websocket.Conn, deadline time.Time) streamFrame {
 	t.Helper()
-	_ = conn.SetReadDeadline(time.Now().Add(timeout))
+	if !time.Now().Before(deadline) {
+		t.Fatal("deadline reached before reading the expected stream frame")
+	}
+	_ = conn.SetReadDeadline(deadline)
 	_, data, err := conn.ReadMessage()
 	if err != nil {
 		t.Fatalf("read stream frame: %v", err)
@@ -235,31 +241,39 @@ func requireStreamEvent(t *testing.T, e env, c *loginClient, previous string) {
 		t.Fatalf("stream handshake: %v (status %d)", err, statusOf(resp))
 	}
 	defer conn.Close()
-	if hello := readFrame(t, conn, eventTimeout); hello.Type != "hello" {
+	if hello := readFrame(t, conn, time.Now().Add(eventTimeout)); hello.Type != "hello" {
 		t.Fatalf("first stream frame is %q, want hello", hello.Type)
 	}
 	subscribe := subscribeFrame{Op: "subscribe", ID: "s1", Group: "bedrock.cloudyfolks.io", Version: "v1alpha1", Resource: "settings", ResourceVersion: listResourceVersion(t, e, c)}
 	if err := conn.WriteJSON(subscribe); err != nil {
 		t.Fatalf("subscribe: %v", err)
 	}
-	if frame := readFrame(t, conn, eventTimeout); frame.Type != "subscribed" || frame.ID != "s1" {
+	if frame := readFrame(t, conn, time.Now().Add(eventTimeout)); frame.Type != "subscribed" || frame.ID != "s1" {
 		t.Fatalf("answer to subscribe = %+v, want subscribed s1", frame)
 	}
 	next := "5"
 	if previous == next {
 		next = "6"
 	}
+	t.Cleanup(func() { e.patchSetting(t, previous) })
 	e.patchSetting(t, next)
-	frame := readFrame(t, conn, eventTimeout)
-	if frame.Type != "event" || frame.Event != "MODIFIED" || frame.Object.Metadata.Name != settingName {
-		t.Fatalf("frame after the patch = %+v, want a MODIFIED event of %s", frame, settingName)
+	deadline := time.Now().Add(eventTimeout)
+	for {
+		frame := readFrame(t, conn, deadline)
+		if frame.Type == "error" {
+			t.Fatalf("settings stream returned an error: %+v", frame)
+		}
+		if frame.Type == "event" && frame.ID == "s1" && frame.Event == "MODIFIED" &&
+			frame.Object.Metadata.Name == settingName && frame.Object.Spec.Value == next {
+			break
+		}
 	}
-	e.patchSetting(t, previous)
 	if err := conn.WriteJSON(subscribeFrame{Op: "subscribe", ID: "s2", Group: "", Version: "v1", Resource: "secrets", ResourceVersion: "1"}); err != nil {
 		t.Fatalf("subscribe to secrets: %v", err)
 	}
+	deadline = time.Now().Add(eventTimeout)
 	for {
-		refused := readFrame(t, conn, eventTimeout)
+		refused := readFrame(t, conn, deadline)
 		if refused.ID == "s2" {
 			if refused.Type != "error" || refused.Code != "resource_not_allowed" {
 				t.Fatalf("answer to the secrets subscription = %+v, want error resource_not_allowed", refused)

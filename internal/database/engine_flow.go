@@ -187,7 +187,7 @@ func (r *Reconciler) operationFacts(ctx context.Context, in *flow) (OperationFac
 	if err != nil {
 		return facts, err
 	}
-	backups, err := ListBackups(ctx, r.Live, db)
+	backups, err := r.listBackups(ctx, in)
 	if err != nil {
 		return facts, err
 	}

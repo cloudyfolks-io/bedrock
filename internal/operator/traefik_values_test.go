@@ -9,7 +9,6 @@ import (
 	sigyaml "sigs.k8s.io/yaml"
 
 	"github.com/cloudyfolks-io/bedrock/internal/objectstorage"
-	"github.com/cloudyfolks-io/bedrock/internal/registry"
 )
 
 func TestTraefikAllowsLongUploads(t *testing.T) {
@@ -72,7 +71,6 @@ func TestTraefikReadsOnlyTheNamespacesOfBedrockRoutes(t *testing.T) {
 		proxyIngressRoute("example.com").GetNamespace(),
 		uploadIngressRoute("example.com").GetNamespace(),
 		objectstorage.StoreNamespace,
-		registry.Namespace,
 	}
 	for name, got := range map[string][]string{"kubernetesCRD": values.Providers.KubernetesCRD.Namespaces, "kubernetesIngress": values.Providers.KubernetesIngress.Namespaces} {
 		for _, namespace := range routed {

@@ -2,7 +2,7 @@ build_push_secret=build-push
 build_git_secret=build-git
 
 build_manifest() {
-  local name=$1 type=$2 push=$3
+  local name=$1 type=$2 push=$3 size=${4:-}
   cat <<BUILD
 apiVersion: bedrock.cloudyfolks.io/v1alpha1
 kind: Build
@@ -10,6 +10,7 @@ metadata:
   name: $name
 spec:
   type: $type
+${size:+  size: $size}
   source:
     git:
       url: https://git.example.test/acme/shop.git
@@ -84,12 +85,38 @@ build_logs_contain() {
   [[ "$(build_logs_through_proxy "$1")" == *"$2"* ]]
 }
 
+build_logs_scheduling_failure() {
+  local pod uid
+  local -a kube=(kubectl --request-timeout=5s -n "$NS")
+  pod=$("${kube[@]}" get pods -l "$1" -o json | jq -c '
+    first(.items[] | select(any(.metadata.ownerReferences[]?;
+      .controller and .kind == "Job" and .name == "logs-probe"))) // null') || return 1
+  if [[ "$pod" == null ]]; then
+    echo "No Pod owned by Job/logs-probe found"
+    return
+  fi
+  jq -c '{pod: .metadata.name, PodScheduled: (first(.status.conditions[]? |
+    select(.type == "PodScheduled") | {status, reason, message: (.message // "" | .[:768])}) // null)}' <<<"$pod"
+  uid=$(jq -er '.metadata.uid' <<<"$pod") || return 1
+  "${kube[@]}" get events --field-selector "involvedObject.kind=Pod,involvedObject.uid=$uid,reason=FailedScheduling" -o json |
+    jq -cr '.items | if length == 0 then "No FailedScheduling events for logs-probe Pod"
+      else sort_by(.series.lastObservedTime // .lastTimestamp // .eventTime // .metadata.creationTimestamp) |
+        reverse | .[:5][] | {reason, message: (.message // "" | .[:768])} end'
+}
+
 build_logs() {
   if build_kata_ready; then
-    build_manifest logs-probe dockerfile "$build_push_secret" | kubectl -n "$NS" apply -f -
-    wait_not_empty 600 -n "$NS" get pods -l "bedrock.cloudyfolks.io/kind=Build,bedrock.cloudyfolks.io/name=logs-probe" -o jsonpath='{.items[0].metadata.name}'
+    local selector=bedrock.cloudyfolks.io/kind=Build,bedrock.cloudyfolks.io/name=logs-probe
+    # The hosted runner shares CPU with the platform and vm1; the probe only needs git-clone.
+    build_manifest logs-probe dockerfile "$build_push_secret" s | kubectl -n "$NS" apply -f -
+    if ! retry_until 120 jsonpath_equals True --request-timeout=5s -n "$NS" get pods -l "$selector" \
+      -o jsonpath='{.items[0].status.conditions[?(@.type=="PodScheduled")].status}'; then
+      echo "logs-probe Pod in $NS did not reach PodScheduled=True" >&2
+      build_logs_scheduling_failure "$selector" >&2 || true
+      return 1
+    fi
     retry_until 900 build_logs_contain logs-probe "==> git-clone <=="
-    return 0
+    return
   fi
   retry_until 60 build_logs_contain gated "the build has no pod yet"
 }

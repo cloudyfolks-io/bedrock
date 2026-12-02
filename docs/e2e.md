@@ -13,9 +13,9 @@ Each job starts a real single-node cluster and checks the product from the outsi
 | `e2e-upgrade`, `e2e-upgrade-abort`, `e2e-upgrade-from-release` | The cluster upgrade and its rollback. The backup archives stay sealed. |
 
 The job `e2e-upgrade-from-release` starts from a build of a released Git tag.
-`CI_RELEASE_REF` sets the tag. The default is `v0.5.0`.
-This release writes its upgrade backup as a plain archive.
-The new agent seals this archive after the upgrade, and the job checks it.
+Run it explicitly with `CI_RELEASE_REF` for a developer comparison.
+The job overrides the target's upgrade list for that test.
+It does not qualify an in-place upgrade to the first lean release.
 
 ## Run a job
 
@@ -28,7 +28,7 @@ hack/local-ci.sh e2e-tenant
 The runner builds the release and the bundle, starts a Lima VM, runs `hack/e2e-init.sh` and then the job script.
 The runner deletes the VM at the end.
 
-Without an argument, the runner runs eight jobs in this order.
+Without an argument, the runner runs seven jobs in this order.
 The full run takes about 6 hours.
 
 1. `test`
@@ -38,7 +38,6 @@ The full run takes about 6 hours.
 5. `e2e-upgrade-abort`
 6. `e2e-authn`
 7. `e2e-tenant`
-8. `e2e-upgrade-from-release`
 
 GitHub runs the kind smoke test for code pull requests. Scheduled, manual and
 tagged release runs add sign-in, tenant workloads, upgrade and rollback.
@@ -296,8 +295,9 @@ Then `hack/e2e-init.sh` creates this underlay before it starts the cluster.
 | veth pair | `bdrpub0` (host side) and `bdrpub0p` (peer side) |
 | network namespace | `bdrext`, holds `bdrpub0p` with the address `192.0.2.250/24` |
 | provider network | `192.0.2.0/24`, gateway `192.0.2.1`, interface `bdrpub0` |
-| services veth pair | `bdrsvc0` (host side) and `bdrsvc0p` (peer side, in `bdrext` with the address `203.0.113.250/24`) |
-| services provider network | `203.0.113.0/24`, gateway `203.0.113.1`, interface `bdrsvc0`, role `services`, `excludeIPs` `203.0.113.240..203.0.113.254` |
+| services veth pair | `bdrsvc0` (host side) and `bdrsvc0p` (peer side, in `bdrext` with the address `203.0.112.250/22`) |
+| services provider network | `203.0.112.0/22`, gateway `203.0.112.1`, interface `bdrsvc0`, role `services` |
+| services IPAM exclusions | `203.0.112.1` for the gateway, `203.0.112.249..203.0.112.250` for the bridge and external peer, `203.0.113.0..203.0.113.255` for database VIPs, and `203.0.115.240..203.0.115.254` for the services identities |
 
 The services provider network has no effect until the step `network_services_identity` sets the three services Settings.
 
@@ -343,7 +343,7 @@ If a name changes in an area, change it in that file only.
 | Area file | Steps |
 | --- | --- |
 | `encryption.sh` | The fetch of the encryption file with a control-plane token. This step runs first. |
-| `addons.sh` | Seeded addons. `kata` is blocked by the preflight when no KVM exists. `loki` is off, then on, then refuses wrong values. Grafana dashboards and the Alertmanager webhook. |
+| `addons.sh` | Seeded addons. `kata` is blocked by the preflight when no KVM exists. `loki` is off, then on, then refuses wrong values. Grafana dashboards and the Alertmanager webhook. The core install has no managed database or Harbor runtime. |
 | `tenancy.sh` | The users and tokens. The tenant `acme` with its Network and owner role. The projects `web` and `data` with quota, the AAQ limit of five VMs, roles and policies. Workload and role checks. Quota edges. |
 | `images.sh` | The ClusterImage `cirros` from the bundle. An image upload through the proxy. |
 | `compute.sh` | An SSH key, a Volume, the SecurityGroup `web` and the VM `vm1`. Hot-plug and expand. A volume snapshot. A custom-size VM with a hot-plugged Volume that the guest reads. A VM that boots from a Volume. The access mode of a block Volume. The proxy actions and the console, which the Go test runs. |
@@ -352,8 +352,6 @@ If a name changes in an area, change it in that file only.
 | `build.sh` | The project roles on `builds` and `builds/logs`. A Build with a missing push Secret and a Build with a push Secret of the wrong type, with no Job. A Build in a cluster with no Kata, with no Job. The immutable spec. The deletion of every Build, with no child object and no Secret left. |
 | `clusters.sh` | The proof of the control plane: a hand-made k0smotron `Cluster` with the fields of the `KubernetesCluster` kind. Then the kind itself: the addon off, a cluster, a refused address, suspend and the ordered delete. |
 | `objectstorage.sh` | The object store, two users and one bucket. A put and a get from inside the cluster. A denied read by the other user. |
-| `database.sh` | The database area, which needs `E2E_DATABASE_VIP_RANGE`: a PostgreSQL database with its proxy address, a probe from a VM in the subnet, a user and a logical database, a point-in-time restore into a second database, the role checks for `bedrock-dbaas`, and the cleanup that leaves only the tombstones. |
-| `registry.sh` | The `registry` addon with a host and an alias. A Registry, its quota, retention and name rules. A `pushPull` and a `manage` credential, a token request and a push with the robot login. The two spikes: a new robot secret with `PATCH /robots/{id}` and a `manage` robot that lists and deletes a repository. A forced delete that removes the Harbor project. The addon goes off at the end. |
 | `backup.sh` | The SeaweedFS target. A VM backup with one entry. A restore with `replace: true`. A restore of a missing backup. |
 | `panel.sh` | The panel at `console.<host>`, the redirect from the apex, the API host and the Go test for the login and the watch stream. |
 | `metering.sh` | `Project.status.usage` and `Tenant.status.usage`. The AAQ count of used VMs against the VMs in the project. The metering series in Prometheus with the labels `tenant` and `project`. The proxy route `/proxy/v1/metrics/range`, which returns points for the query `vm.cpu`. The serial console lines in Loki. |
@@ -500,10 +498,10 @@ The steps `network_underlay`, `network_frr_agent`, `network_guest_parity`, `netw
 | `network_elastic_ip_pool_choice` | An ElasticIP with an empty `spec` is `Reserved`, has `status.providerNetwork` set to `public`, and has an address of the pool. |
 | `network_elastic_ip_quota` | The script sets `quota.elasticIPs` to the number of ElasticIPs of the tenant plus one. The first new ElasticIP is `Reserved`. The second has `QuotaExceeded`, no `status.providerNetwork` and no Fabric `OvnEip`. When the first is deleted, the second becomes `Reserved`. The script then sets the quota to its old value. |
 | `network_internet_gateway` | An ElasticIP with the target `InternetGateway` is `Attached`, and the InternetGateway is `Programmed` with one `OvnSnatRule` for the one range of the Network. The NAT table of the Vpc holds the address. A VM `igw-probe` has no ElasticIP, and its guest pings `192.0.2.250` in `bdrext`. The reply can only come back through the shared source address. |
-| `network_host_guard` | The script gives the host the address `192.0.2.249/24` on `br-public` and starts a NodePort Service `30180` with a busybox pod in the namespace `guard-e2e`. A VM `guard-probe` reaches the internet through the InternetGateway. Its guest tries TCP to `192.0.2.249` on ports 22, 6443 and 30180 in a loop and pings `192.0.2.250`. Before the guard, the guest reaches port 22. Then the script sets `spec.tenantLegs` of the Cluster to `br-public` and `br-services` and sets `spec.managementCIDR` if it is empty. The script enables management on the host first and waits for `ManagementApplied`, because host management applies the guard. `TenantLegsGuarded` and `NodePortsScoped` become `True`, and `nft list table inet bedrock_legs` on the host lists both interfaces. After that the three connects fail in two checked rounds, the ping still works, the drop counters of `leg_input` and `prerouting` are above zero, and the NodePort still answers on the management address of the host. The step runs after `addons_grafana_and_alerts`, before the cascade steps, because the guard changes the host. At the end, it removes `spec.tenantLegs` and waits until the table is gone. Management stays enabled. |
+| `network_host_guard` | The script first checks that the fixture address and tenant leg guard are unused. It gives the host the address `192.0.2.249/24` on `br-public` and starts a NodePort Service `30180` with a busybox pod in the namespace `guard-e2e`. It binds a fixed HTTP responder on port `18022` to both the fixture address and `br-public`. A VM `guard-probe` reaches the internet through the InternetGateway. Its guest tries TCP to `192.0.2.249` on ports 18022, 6443 and 30180 in a loop and pings `192.0.2.250`. Before the guard, the guest receives the fixed HTTP response. The script sets `spec.managementCIDR` if it is empty, then enables management on the host and waits for `ManagementApplied`. It atomically sets a unique run annotation and `spec.tenantLegs` for `br-public` and `br-services` on the Cluster. `TenantLegsGuarded` and `NodePortsScoped` become `True`, and `nft list table inet bedrock_legs` on the host lists both interfaces. After that none of the three TCP connections can be established in two checked rounds. The fixture socket remains listening, and the ping still works. The drop counters of `leg_input` and `prerouting` are above zero, and the NodePort still answers on the management address of the host. The step runs after `addons_grafana_and_alerts`, before the cascade steps, because the guard changes the host. At the end, it closes the responder's control pipe. Cleanup uses the run annotation to distinguish owned changes. If the Cluster still has the setup resource version, it writes only its annotation to prevent a delayed setup patch from committing. It verifies the original legs, removal of its annotation, and absence of the nft table before succeeding. It removes only fixtures created by this run and fails if cleanup fails. Management stays enabled. |
 | `network_peering` | The step makes the Network `peer` with the range `10.101.0.0/16` and a Subnet, and a `NetworkPeering` of the two Networks. The peering is `Programmed` with a connect network from `169.254.0.0/16`. Both Vpcs list each other, and the tenant Vpc has the route to `10.101.0.0/16`. A VM `peer-probe` on the peer Network pings `vm1` across the peering. After the peering is deleted, both Vpcs have no `vpcPeerings` and no `staticRoutes`. |
 | `network_internal_load_balancer` | A LoadBalancer without an ElasticIP is `Programmed`. Its `status.address` is a `Vip` of the plane Subnet `acme-lb` (`100.69.0.0/24`, gateway `100.69.0.1`), the `Vip` has no type `switch_lb_vip`, and OVN holds the address with port 8080. |
-| `network_services_identity` | The step sets `network.services.provider-network` to `services`, `network.services.identity-range` to `203.0.113.240/29` and `network.services.resolver`. The Network `acme` gets `status.servicesIdentity` from the range. The Fabric `OvnEip` `acme-services-snat` has the same address, three `OvnSnatRule` objects exist, and the Vpc lists `provider-services`. The step keeps the three Settings: a Network that has recorded an identity stays `ExternalReady` only while they are set, and every later step runs with the services plane on. |
+| `network_services_identity` | The step sets `network.services.provider-network` to `services`, `network.services.identity-range` to `203.0.115.240/29` and `network.services.resolver`. The Network `acme` gets `status.servicesIdentity` from the range. The Fabric `OvnEip` `acme-services-snat` has the same address, three `OvnSnatRule` objects exist, and the Vpc lists `provider-services`. The step keeps the three Settings: a Network that has recorded an identity stays `ExternalReady` only while they are set, and every later step runs with the services plane on. |
 
 The test VM `vm2` has no SSH key.
 Its user data is a shell script, and cirros runs it at boot.
@@ -540,12 +538,17 @@ The tenant job does not check these items.
 - The migration of a VM to a second node, and a full control-plane join of a second node. The [multi-node lab](#multi-node-lab) checks both.
 - The catalog download of the ClusterImage list.
 
-## Database steps
+## Legacy database and Harbor steps
+
+The default tenant E2E suite excludes the managed database and Harbor. The core release does not provide their runtimes.
+The historical cases remain available for lab clusters installed from a legacy release.
+Set `E2E_LEGACY_SERVICES=1` to include them in a full run, or select a `database_*` or `registry_*` case explicitly.
+
+The Harbor cases cover naming, quotas, retention, robot credentials, an image push, and forced project deletion.
 
 The steps of `hack/e2e/tenant/database.sh` need the services plane and a kube-vip range.
-Set `E2E_DATABASE_VIP_RANGE` to an IPv4 network inside the services network `203.0.113.0/24`, for example `203.0.113.128/26`.
-The range must not overlap `203.0.113.240/29`. `local-ci.sh` and the CI workflow set it.
-Without the variable, `database_prepare` fails.
+Set `E2E_DATABASE_VIP_RANGE` to an IPv4 CIDR inside the reserved `203.0.113.0/24` pool, for example `203.0.113.128/26`. The prefix must be `/29` or shorter.
+`database_prepare` checks the live IPAM exclusions before assigning `203.0.112.249/22` to `br-services`.
 
 | Step | Check |
 | --- | --- |

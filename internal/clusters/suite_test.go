@@ -70,6 +70,7 @@ func fixtureObjects() []client.Object {
 	return []client.Object{
 		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: fixtureNamespace, Labels: map[string]string{v1alpha1.LabelTenant: "acme", v1alpha1.LabelProject: "web"}}},
 		&v1alpha1.Addon{ObjectMeta: metav1.ObjectMeta{Name: "clusters"}, Spec: v1alpha1.AddonSpec{Enabled: true}},
+		&nodev1.RuntimeClass{ObjectMeta: metav1.ObjectMeta{Name: "kata"}, Handler: "kata"},
 		&v1alpha1.Network{
 			ObjectMeta: metav1.ObjectMeta{Name: fixtureNetwork},
 			Spec:       v1alpha1.NetworkSpec{EnableExternal: true},

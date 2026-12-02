@@ -112,7 +112,7 @@ Bedrock refuses a bucket name in these cases.
 |---|---|
 | `NameInvalid` | The name does not follow the S3 rules. |
 | `NameReserved` | The name is reserved. See the Settings below. |
-| `NameTaken` | Another project, or another bucket of this project, has the name. |
+| `NameTaken` | Another project, or another bucket of this project, has the name. A bucket that is being deleted keeps its name until Bedrock removes it. |
 | `BucketLimit` | The project already holds `objectstorage.max-buckets` buckets. |
 
 The quota applies after create and when you change it.

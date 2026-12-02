@@ -1,5 +1,7 @@
 # Registry
 
+This guide applies to legacy releases. The core release does not ship Harbor.
+
 ## What you get
 
 Bedrock can run one shared Harbor for the whole cluster.
@@ -47,13 +49,13 @@ spec:
 | Field | Meaning |
 |---|---|
 | `name` | The name of the Harbor project. Optional. The default is `metadata.name`. It has 3 to 30 letters (lowercase), digits and dashes. It starts and ends with a letter or a digit. You cannot change it. |
-| `quotaGB` | The storage quota in GB. `0` means no limit. The default is the Setting `registry.default-quota-gb`, which is `5`. |
+| `quotaGB` | The storage quota in GB, from `1` to the Setting `registry.max-quota-gb`, which is `100`. A larger value gives the reason `QuotaInvalid`. The default is the Setting `registry.default-quota-gb`, which is `5`. `0` in that Setting means no limit. |
 | `retention.keepLastN` | Keep the newest N tags. From 1 to 1000. |
 | `retention.retainDays` | Keep the tags that were pushed in the last N days. From 1 to 3650. |
 | `retention.tagPattern` | The tags that the rules apply to. The default is every tag. |
 | `retention.retainUntagged` | Apply the rules to untagged artifacts. |
 | `retention.schedule` | `off`, `hourly` or `daily`. |
-| `webhook.url` | Harbor sends the events `PUSH_ARTIFACT` and `DELETE_ARTIFACT` to this URL. The policy is named `platform-events`. |
+| `webhook.url` | An `https` URL. Harbor sends the events `PUSH_ARTIFACT` and `DELETE_ARTIFACT` to this URL. The policy is named `platform-events`. |
 | `webhook.authHeaderSecretRef` | A Secret and a key in the same namespace. The value is the `Authorization` header of the call. |
 | `forceDestroy` | Delete the images with the object. The default is `false`. |
 
@@ -67,6 +69,18 @@ A `retention` in the spec always wins over the policy in Harbor.
 If you remove `webhook`, Bedrock deletes the policy `platform-events`.
 
 The webhook cannot target a service in the cluster.
+The cluster DNS search domains complete a short name inside Harbor, so Bedrock refuses these hosts:
+
+- A host with no dot, such as `harbor-core`.
+- A host with two labels whose second label is a Namespace in the cluster, such as `kubernetes.default`.
+- A host whose last label is `localhost`, `local`, `internal`, `svc` or `pod`.
+- A host whose last label does not start with a letter, such as `127.1` or `0x7f000001`. A resolver reads such a host as an IPv4 address.
+- A host with an empty label, such as `hooks.example.com..`.
+- A private, shared (`100.64.0.0/10`), loopback, link-local or unspecified address. This includes such an IPv4 address inside an IPv6 address of the form `::a.b.c.d`, `::ffff:a.b.c.d` or `64:ff9b::a.b.c.d`.
+
+Such a URL gives the reason `WebhookURLInvalid`.
+If Bedrock made the project, it deletes the policy `platform-events` and changes nothing else in Harbor.
+Bedrock checks the URL before `quotaGB`.
 Harbor sends the call from the jobservice pods in `bedrock-registry`.
 A NetworkPolicy named `harbor-jobservice-egress` limits their egress.
 They can reach DNS, the Harbor pods in the namespace and addresses outside the blocked ranges.
@@ -216,6 +230,8 @@ Both kinds report the condition `Ready`.
 | `RegistryNotAvailable` | both | The addon is off, the Secret `harbor-admin` is missing, or Harbor does not answer. |
 | `InvalidSettings` | `Registry` | A Setting of the registry has a wrong value. |
 | `NameInvalid` | `Registry` | The project name does not follow the rules. |
+| `QuotaInvalid` | `Registry` | `quotaGB` is below `1` or above the Setting `registry.max-quota-gb`. |
+| `WebhookURLInvalid` | `Registry` | `webhook.url` is not `https` or names a host in the cluster or a private address. |
 | `NameReserved` | `Registry` | The name or its prefix is reserved and the object has no approval. |
 | `NameTaken` | both | The project or the robot exists and the object does not own it. |
 | `PasswordKept` | `RegistryCredential` | The reason of the condition `SecretKept`. The adopted robot keeps its password, and the Secret has no password. |

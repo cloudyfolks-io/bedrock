@@ -60,7 +60,7 @@ spec:
                 type: string
               quotaGB:
                 format: int64
-                minimum: 0
+                minimum: 1
                 type: integer
               retention:
                 properties:
@@ -104,7 +104,7 @@ spec:
                     type: object
                   url:
                     maxLength: 2048
-                    pattern: ^https?://[^\s]+$
+                    pattern: ^https://[^\s]+$
                     type: string
                 required:
                 - url

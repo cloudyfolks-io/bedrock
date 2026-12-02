@@ -238,6 +238,58 @@ func TestLoadBalancerWithoutElasticIPRefProgramsAnInternalVip(t *testing.T) {
 	requireLB(t, f.c, f.namespace, "lb1", metav1.ConditionTrue, ReasonProgrammed)
 }
 
+func TestLoadBalancerReconcilesOptionalListenerHealthCheck(t *testing.T) {
+	for _, mode := range []struct {
+		name    string
+		fixture func(*testing.T) externalFixture
+		kinds   []schema.GroupVersionKind
+	}{
+		{"internal", newInternalFixture, []schema.GroupVersionKind{fabric.SwitchLBRuleGVK}},
+		{"public", newLBFixture, []schema.GroupVersionKind{fabric.SwitchLBRuleGVK, fabric.RouterLBRuleGVK}},
+	} {
+		t.Run(mode.name, func(t *testing.T) {
+			f := mode.fixture(t)
+			ctx := context.Background()
+			lbKey := client.ObjectKey{Namespace: f.namespace, Name: "lb1"}
+			ruleName := ListenerRuleName(f.namespace, lbKey.Name, 80, "TCP")
+			reconcileLoadBalancer(t, f.c, f.namespace, lbKey.Name, knowsEverything)
+			if err := fabrictest.MarkVipAllocated(ctx, f.c, InternalVipName(f.namespace, lbKey.Name), "100.69.0.2"); err != nil {
+				t.Fatal(err)
+			}
+			checkRules := func(want string, wantAnnotation bool) {
+				t.Helper()
+				reconcileLoadBalancer(t, f.c, f.namespace, lbKey.Name, knowsEverything)
+				for _, gvk := range mode.kinds {
+					rule, err := getObject(ctx, f.c, gvk, ruleName)
+					if err != nil {
+						t.Fatal(err)
+					}
+					got, found := rule.GetAnnotations()[fabric.AnnotationServiceHealthCheck]
+					if got != want || found != wantAnnotation {
+						t.Fatalf("%s health-check annotation = %q (present: %t), want %q (present: %t)", gvk.Kind, got, found, want, wantAnnotation)
+					}
+				}
+			}
+			setHealthCheck := func(check *v1alpha1.LoadBalancerHealthCheck) {
+				t.Helper()
+				var lb v1alpha1.LoadBalancer
+				if err := f.c.Get(ctx, lbKey, &lb); err != nil {
+					t.Fatal(err)
+				}
+				lb.Spec.Listeners[0].HealthCheck = check
+				if err := f.c.Update(ctx, &lb); err != nil {
+					t.Fatal(err)
+				}
+			}
+			checkRules("false", true)
+			setHealthCheck(&v1alpha1.LoadBalancerHealthCheck{})
+			checkRules("", false)
+			setHealthCheck(nil)
+			checkRules("false", true)
+		})
+	}
+}
+
 func vipsOf(t *testing.T, c client.Client) []*unstructured.Unstructured {
 	t.Helper()
 	vips, err := listObjects(context.Background(), c, fabric.VipGVK)

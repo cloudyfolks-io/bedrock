@@ -32,6 +32,11 @@ func buildRealWithValues(t *testing.T, name, values string, more ...string) (Bun
 		}
 	}
 	cfg.Components = selected
+	return buildRealConfig(t, cfg)
+}
+
+func buildRealConfig(t *testing.T, cfg BuildConfig) (Bundle, string) {
+	t.Helper()
 	out := t.TempDir()
 	opts := BuildOptions{Version: "v9.9.9", Image: "ghcr.io/cloudyfolks-io/bedrock:v9.9.9", Out: out, Helm: "helm", Root: filepath.Join("..", ".."), CacheDir: t.TempDir()}
 	if err := Build(cfg, opts); err != nil {
@@ -198,172 +203,6 @@ func TestClustersAddonShipsTheK0smotronOperator(t *testing.T) {
 	}
 }
 
-func TestCNPGComponentRendersTheOperatorAndThePlugin(t *testing.T) {
-	bundle, _ := buildReal(t, "cnpg")
-	objects := bundle.Addons["cnpg"]
-	want := map[string]string{
-		"Namespace":  "cnpg",
-		"Deployment": "barman-cloud",
-		"Issuer":     "selfsigned-issuer",
-	}
-	for kind, name := range want {
-		if objectNamed(objects, kind, name) == nil {
-			t.Errorf("missing %s %s", kind, name)
-		}
-	}
-	operator := 0
-	for _, obj := range objects {
-		if obj.GetKind() == "Deployment" && obj.GetNamespace() == "cnpg" {
-			operator++
-		}
-		if obj.GetNamespace() == "cnpg-system" {
-			t.Errorf("%s %s is in cnpg-system", obj.GetKind(), obj.GetName())
-		}
-	}
-	if operator != 2 {
-		t.Errorf("deployments in cnpg: %d", operator)
-	}
-}
-
-func TestCNPGComponentPutsCRDsInTheBaseGroup(t *testing.T) {
-	bundle, _ := buildReal(t, "cnpg")
-	for _, obj := range bundle.Addons["cnpg"] {
-		if obj.GetKind() == "CustomResourceDefinition" {
-			t.Errorf("addon holds CRD %s", obj.GetName())
-		}
-	}
-	var crds []string
-	for _, group := range bundle.Groups {
-		if group.Name != "crds" {
-			continue
-		}
-		for _, obj := range group.Objects {
-			crds = append(crds, obj.GetName())
-		}
-	}
-	for _, name := range []string{"clusters.postgresql.cnpg.io", "scheduledbackups.postgresql.cnpg.io", "backups.postgresql.cnpg.io", "objectstores.barmancloud.cnpg.io"} {
-		if !slices.Contains(crds, name) {
-			t.Errorf("missing CRD %s", name)
-		}
-	}
-}
-
-func TestCNPGComponentHasNoHooks(t *testing.T) {
-	bundle, _ := buildReal(t, "cnpg")
-	for _, obj := range bundle.Addons["cnpg"] {
-		for key := range obj.GetAnnotations() {
-			if strings.HasPrefix(key, "helm.sh/hook") {
-				t.Errorf("%s %s has %s", obj.GetKind(), obj.GetName(), key)
-			}
-		}
-	}
-}
-
-func TestCNPGImagesAreInTheImageList(t *testing.T) {
-	bundle, out := buildReal(t, "cnpg")
-	raw, err := os.ReadFile(filepath.Join(out, "images.txt"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, image := range []string{
-		"ghcr.io/cloudnative-pg/cloudnative-pg:1.30.1",
-		"ghcr.io/cloudnative-pg/plugin-barman-cloud:v0.13.0",
-		"ghcr.io/cloudnative-pg/plugin-barman-cloud-sidecar:v0.13.0",
-	} {
-		if !contains(string(raw), image) || !slices.Contains(bundle.Images, image) {
-			t.Errorf("image %s missing from %v", image, bundle.Images)
-		}
-	}
-	found := false
-	for _, image := range bundle.Images {
-		found = found || strings.HasPrefix(image, "docker.io/library/haproxy:") && strings.Contains(image, "@sha256:")
-	}
-	if !found {
-		t.Errorf("no digest-pinned HAProxy image in %v", bundle.Images)
-	}
-	for _, major := range []string{"16", "17", "18"} {
-		found := false
-		for _, image := range bundle.Images {
-			found = found || strings.HasPrefix(image, "ghcr.io/cloudnative-pg/postgresql:"+major+".") && strings.Contains(image, "@sha256:")
-		}
-		if !found {
-			t.Errorf("no digest-pinned PostgreSQL %s image in %v", major, bundle.Images)
-		}
-	}
-}
-
-func TestCNPGComponentHoldsTheDatabaseCA(t *testing.T) {
-	bundle, _ := buildReal(t, "cnpg")
-	objects := bundle.Addons["cnpg"]
-	if objectNamed(objects, "ClusterIssuer", "bedrock-database-selfsigned") == nil {
-		t.Error("missing the self-signed issuer")
-	}
-	ca := objectNamed(objects, "Certificate", "bedrock-database-ca")
-	if ca == nil || ca.GetNamespace() != "cert-manager" {
-		t.Fatalf("CA certificate %v", ca)
-	}
-	if isCA, _, _ := unstructured.NestedBool(ca.Object, "spec", "isCA"); !isCA {
-		t.Error("the CA certificate is not a CA")
-	}
-	issuer := objectNamed(objects, "ClusterIssuer", "bedrock-database-ca")
-	if issuer == nil {
-		t.Fatal("missing the CA issuer")
-	}
-	if name, _, _ := unstructured.NestedString(issuer.Object, "spec", "ca", "secretName"); name != "bedrock-database-ca" {
-		t.Errorf("the CA issuer reads the secret %q", name)
-	}
-}
-
-func TestRegistryComponentRendersHarborWithoutHooksOrCRDs(t *testing.T) {
-	bundle, _ := buildReal(t, "registry")
-	objects := bundle.Addons["registry"]
-	for _, name := range []string{"harbor-core", "harbor-registry", "harbor-jobservice", "harbor-portal", "harbor-exporter"} {
-		if objectNamed(objects, "Deployment", name) == nil {
-			t.Errorf("missing Deployment %s", name)
-		}
-	}
-	if objectNamed(objects, "StatefulSet", "harbor-redis") == nil {
-		t.Error("missing StatefulSet harbor-redis")
-	}
-	for _, obj := range objects {
-		if obj.GetKind() == "CustomResourceDefinition" {
-			t.Errorf("addon holds CRD %s", obj.GetName())
-		}
-		if obj.GetKind() != "Namespace" && obj.GetNamespace() != "bedrock-registry" {
-			t.Errorf("%s %s is in %q", obj.GetKind(), obj.GetName(), obj.GetNamespace())
-		}
-		for key := range obj.GetAnnotations() {
-			if strings.HasPrefix(key, "helm.sh/hook") {
-				t.Errorf("%s %s has %s", obj.GetKind(), obj.GetName(), key)
-			}
-		}
-	}
-	for _, name := range []string{"harbor-database", "harbor-trivy"} {
-		if objectNamed(objects, "StatefulSet", name) != nil {
-			t.Errorf("the addon runs %s", name)
-		}
-	}
-}
-
-func TestRegistryImagesAreInTheImageList(t *testing.T) {
-	bundle, out := buildReal(t, "registry")
-	raw, err := os.ReadFile(filepath.Join(out, "images.txt"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, name := range []string{"harbor-core", "harbor-portal", "harbor-jobservice", "harbor-registryctl", "harbor-exporter", "registry-photon", "redis-photon", "nginx-photon"} {
-		image := "goharbor/" + name + ":v2.14.4"
-		if !contains(string(raw), image) || !slices.Contains(bundle.Images, image) {
-			t.Errorf("image %s missing from %v", image, bundle.Images)
-		}
-	}
-	for _, image := range bundle.Images {
-		if strings.Contains(image, "harbor-db") || strings.Contains(image, "trivy") {
-			t.Errorf("unused image %s is in the list", image)
-		}
-	}
-}
-
 func TestDeschedulerComponentRendersTheLegacyPolicy(t *testing.T) {
 	bundle, _ := buildReal(t, "descheduler")
 	objects := bundle.Addons["descheduler"]
@@ -403,91 +242,37 @@ func TestDeschedulerImageIsInTheImageList(t *testing.T) {
 	}
 }
 
-func TestPerconaComponentRendersTheOperator(t *testing.T) {
-	bundle, _ := buildReal(t, "percona-ps")
-	objects := bundle.Addons["percona-ps"]
-	for kind, name := range map[string]string{"Namespace": "ps-operator", "Deployment": "percona-ps-ps-operator"} {
-		if objectNamed(objects, kind, name) == nil {
-			t.Errorf("missing %s %s", kind, name)
+func TestCoreReleaseExcludesLegacyDatabaseAndHarbor(t *testing.T) {
+	cfg, err := LoadBuildConfig(filepath.Join("..", "..", "release", "components.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	bundle, _ := buildRealConfig(t, cfg)
+	if len(bundle.Spec.UpgradeFrom) != 0 {
+		t.Fatalf("first lean release advertises in-place upgrades from %v", bundle.Spec.UpgradeFrom)
+	}
+	for _, name := range []string{"cnpg", "percona-ps", "registry"} {
+		if _, ok := bundle.Addons[name]; ok {
+			t.Errorf("legacy addon %s is in the core release", name)
 		}
 	}
-	for _, obj := range objects {
-		if obj.GetKind() == "CustomResourceDefinition" {
-			t.Errorf("addon holds CRD %s", obj.GetName())
-		}
-		for key := range obj.GetAnnotations() {
-			if strings.HasPrefix(key, "helm.sh/hook") {
-				t.Errorf("%s %s has %s", obj.GetKind(), obj.GetName(), key)
+	for _, group := range bundle.Groups {
+		for _, obj := range group.Objects {
+			if obj.GetKind() == "DatabaseVersion" ||
+				strings.HasSuffix(obj.GetName(), ".cnpg.io") ||
+				strings.HasSuffix(obj.GetName(), ".percona.com") {
+				t.Errorf("legacy object %s %s is in group %s", obj.GetKind(), obj.GetName(), group.Name)
 			}
 		}
 	}
-	deployment := objectNamed(objects, "Deployment", "percona-ps-ps-operator")
-	if deployment == nil {
-		return
-	}
-	containers, _, _ := unstructured.NestedSlice(deployment.Object, "spec", "template", "spec", "containers")
-	env, _, _ := unstructured.NestedSlice(containers[0].(map[string]any), "env")
-	for _, item := range env {
-		entry := item.(map[string]any)
-		if entry["name"] == "WATCH_NAMESPACE" && entry["value"] != "bedrock-dbaas" {
-			t.Errorf("WATCH_NAMESPACE is %v", entry["value"])
-		}
-	}
-}
-
-func TestPerconaComponentPutsCRDsInTheBaseGroup(t *testing.T) {
-	bundle, _ := buildReal(t, "percona-ps")
-	var crds []string
-	for _, group := range bundle.Groups {
-		if group.Name != "crds" {
-			continue
-		}
-		for _, obj := range group.Objects {
-			crds = append(crds, obj.GetName())
-		}
-	}
-	for _, name := range []string{"perconaservermysqls.ps.percona.com", "perconaservermysqlbackups.ps.percona.com", "perconaservermysqlrestores.ps.percona.com"} {
-		if !slices.Contains(crds, name) {
-			t.Errorf("missing CRD %s", name)
-		}
-	}
-}
-
-func TestPerconaImagesAreInTheImageList(t *testing.T) {
-	bundle, out := buildReal(t, "percona-ps")
-	raw, err := os.ReadFile(filepath.Join(out, "images.txt"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, image := range []string{
-		"docker.io/percona/percona-server-mysql-operator:1.2.0@sha256:28bfc38c1d4b642e860fda46aa7a964fc2de11a93a6dd05fcd7de4fd782982c8",
-		"docker.io/percona/percona-server:8.4.10-10.1@sha256:01cf1439241e11c5d49312db1b18ee01a5947869c1a1dec18417d88ffaeb5717",
-		"docker.io/percona/percona-server:9.7.2-2.1@sha256:ad263f3a9b964131492485d06b8663de343d58c68063abd40a3da07fbf8f3359",
-		"docker.io/percona/percona-xtrabackup:8.4.0-6.1@sha256:f4fc511cca67d1ba0aef6752c53bdd25383235cb58f1d28e570adbc4bb67d374",
-		"docker.io/percona/percona-xtrabackup:9.7.1@sha256:41bd1636340a436012411b82b98c9d70a54fe600c29424d75749c53ca2e721c7",
-		"docker.io/percona/haproxy:2.8.18-1@sha256:726b65930d86f7342eb6bce97a38b9af934c935345e4524afda6b65c2b3213b3",
-		"docker.io/percona/percona-toolkit:3.7.1-4@sha256:9ed7a2025946ed326fb26fbfa45b49c81658be5bfe87a0ba5c34441df05e8dde",
-	} {
-		if !contains(string(raw), image) || !slices.Contains(bundle.Images, image) {
-			t.Errorf("image %s missing from %v", image, bundle.Images)
-		}
-	}
-}
-
-func TestValkeyImagesAreInTheImageList(t *testing.T) {
-	bundle, out := buildReal(t, "bedrock")
-	raw, err := os.ReadFile(filepath.Join(out, "images.txt"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, image := range []string{
-		"docker.io/valkey/valkey:8.1.10@sha256:640c5e62cea04b6d6f2084232651d0cc70362d31f4f805e7be94dbed6855e8f2",
-		"docker.io/valkey/valkey:9.0.6@sha256:63346cb24a61221e76bdf41acce99b3968a9fa83d8122144deab45394b27b4f2",
-		"docker.io/valkey/valkey:9.1.2@sha256:418652cfb58ef879d4978c33553735d7147016032d5aefaa14c828e611eb9dfd",
-		"docker.io/oliver006/redis_exporter:v1.94.0@sha256:0842ef7110e62b40bbde2d5c11f38c6fbd99f7100c75e3866637c1b335a1eff7",
-	} {
-		if !contains(string(raw), image) || !slices.Contains(bundle.Images, image) {
-			t.Errorf("image %s missing from %v", image, bundle.Images)
+	for _, image := range bundle.Images {
+		for _, legacy := range []string{
+			"cloudnative-pg/", "goharbor/", "percona/", "valkey/",
+			"redis_exporter:", "rclone/rclone:", "library/haproxy:",
+		} {
+			if strings.Contains(image, legacy) {
+				t.Errorf("legacy image %s is in the core release", image)
+			}
 		}
 	}
 }

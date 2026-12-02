@@ -37,6 +37,9 @@ PROBE
 }
 
 container_proof_pod_spec() {
+  if [ -n "${2:-}" ]; then
+    printf 'runtimeClassName: %s\n' "$2"
+  fi
   cat <<SPEC
 enableServiceLinks: false
 automountServiceAccountToken: false
@@ -89,7 +92,7 @@ spec:
       annotations:
 $(container_proof_annotations | sed 's/^/        /')
     spec:
-$(container_proof_pod_spec "$2" | sed 's/^/      /')
+$(container_proof_pod_spec "$2" "${3:-}" | sed 's/^/      /')
 DEPLOYMENT
 }
 
@@ -260,7 +263,7 @@ container_proof_runtime_checks() {
 }
 
 container_proof_tenant_refusal() {
-  container_proof_deployment proof-denied "$(container_proof_exec_probe)" |
+  container_proof_deployment proof-denied "$(container_proof_exec_probe)" kata |
     expect_refused "only the platform may set network selection annotations" as_user e2e-user --as-group=system:masters -n "$NS" apply -f -
 }
 
@@ -446,8 +449,17 @@ container_state_kept() {
   [ "$(kubectl -n "$NS" exec deploy/stateful -- cat /data/state 2>/dev/null | wc -l)" -ge 2 ]
 }
 
+container_lb_has_vip() {
+  local balancers
+  balancers=$(kubectl --request-timeout=8s -n kube-system exec deployment/ovn-central -- ovn-nbctl list Load_Balancer) || return 1
+  [[ "$balancers" == *"\"$1:8080\""* ]]
+}
+
 container_load_balancer() {
-  local address
+  local address internal subnet
+  subnet=$(fabric_by_label subnets Subnet default -o jsonpath='{.items[0].metadata.name}')
+  test -n "$subnet"
+  wait_gone 10 vips.fabric.cloudyfolks.io "$subnet"
   kubectl -n "$NS" apply -f - <<BALANCER
 apiVersion: bedrock.cloudyfolks.io/v1alpha1
 kind: LoadBalancer
@@ -478,6 +490,11 @@ BALANCER
   for pod_address in $(container_pod_addresses web); do
     expect_contains "$(kubectl -n kube-system exec deployment/ovn-central -- ovn-nbctl list Load_Balancer)" "$pod_address:8080" "container load balancer endpoint"
   done
+  wait_not_empty 180 -n "$NS" get loadbalancer clb -o jsonpath='{.status.internalAddress}'
+  internal=$(kubectl -n "$NS" get loadbalancer clb -o jsonpath='{.status.internalAddress}')
+  retry_until 180 container_lb_has_vip "$internal"
+  expect_equal false "$(fabric_by_label switch-lb-rules LoadBalancer clb -o jsonpath='{.items[*].metadata.annotations.fabric\.cloudyfolks\.io/service_health_check}')" "internal companion health checks"
+  wait_gone 10 vips.fabric.cloudyfolks.io "$subnet"
 }
 
 container_lb_has_endpoints() {

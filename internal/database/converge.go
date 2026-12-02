@@ -14,6 +14,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/database/engine"
@@ -58,6 +59,8 @@ type flow struct {
 	exists      bool
 	plan        Result
 	preBackups  []*unstructured.Unstructured
+	backups     []*unstructured.Unstructured
+	haveBackups bool
 	image       string
 	dest        string
 	cluster     *unstructured.Unstructured
@@ -390,7 +393,19 @@ func (r *Reconciler) requestUpgradeBackup(ctx context.Context, in *flow) error {
 			return err
 		}
 	}
+	in.haveBackups = false
 	return ApplyPlan(ctx, r.Client, in.db.Spec.Engine, r.specOf(in), Result{RequestBackup: true}, r.now())
+}
+
+func (r *Reconciler) listBackups(ctx context.Context, in *flow) ([]*unstructured.Unstructured, error) {
+	if !in.haveBackups {
+		backups, err := ListBackups(ctx, r.Live, *in.db)
+		if err != nil {
+			return nil, err
+		}
+		in.backups, in.haveBackups = backups, true
+	}
+	return in.backups, nil
 }
 
 func (r *Reconciler) apply(ctx context.Context, in *flow) (*Refusal, error) {
@@ -562,7 +577,7 @@ func (r *Reconciler) applyProxy(ctx context.Context, in *flow, vip string) (*Ref
 	case errors.Is(err, network.ErrNoFreeAddress):
 		return refusal(ReasonAddressUnavailable, "the subnet %s has no free address", in.subnet.Name), nil
 	case errors.Is(err, ErrEndpointAddressTaken):
-		return refusal(ReasonEndpointAddressTaken, "the endpoint address %s is in use in the subnet %s", PinnedAddress(*in.db), in.subnet.Name), nil
+		return refusal(ReasonEndpointAddressTaken, "the endpoint address %s is in use in the subnet %s", address, in.subnet.Name), nil
 	case err != nil:
 		return nil, fmt.Errorf("allocate the proxy address: %w", err)
 	}
@@ -760,7 +775,7 @@ func engineStepReason(err error) string {
 
 func (r *Reconciler) observeBackup(ctx context.Context, in *flow, ready bool) *v1alpha1.DatabaseBackupStatus {
 	db := *in.db
-	backups, err := ListBackups(ctx, r.Live, db)
+	backups, err := r.listBackups(ctx, in)
 	if err != nil {
 		if db.Status.Backup != nil {
 			status := *db.Status.Backup
@@ -776,6 +791,7 @@ func (r *Reconciler) observeBackup(ctx context.Context, in *flow, ready bool) *v
 		}
 		return &v1alpha1.DatabaseBackupStatus{Request: request}
 	}
+	r.pruneMySQLBackups(ctx, in, backups)
 	size, sampledAt := int64(0), (*metav1.Time)(nil)
 	if db.Status.Backup != nil {
 		size, sampledAt = db.Status.Backup.SizeBytes, db.Status.Backup.SizeSampledAt
@@ -788,6 +804,24 @@ func (r *Reconciler) observeBackup(ctx context.Context, in *flow, ready bool) *v
 	spec := BackupSpecOf(in.cfg, r.Store, db.Spec.Backup)
 	status.PITRFrom, status.PITRTo = nativeRecoveryWindow(ctx, r.Live, db, in.project, spec, status.LastAt, r.now())
 	return status
+}
+
+func (r *Reconciler) pruneMySQLBackups(ctx context.Context, in *flow, backups []*unstructured.Unstructured) {
+	retention := BackupSpecOf(in.cfg, r.Store, in.db.Spec.Backup).RetentionDays
+	if in.db.Spec.Engine != v1alpha1.DatabaseEngineMySQL || retention <= 0 {
+		return
+	}
+	// An upgrade can still count a pre-upgrade backup younger than database.upgrade.backup-max-age.
+	keep := max(time.Duration(retention)*24*time.Hour, in.cfg.BackupMaxAge)
+	for _, backup := range expiredMySQLBackups(Name(in.db.UID), backups, r.now().Add(-keep)) {
+		before := backup.DeepCopy()
+		if controllerutil.AddFinalizer(backup, mysql.FinalizerDeleteBackup) {
+			if err := r.Client.Patch(ctx, backup, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}), client.FieldOwner(v1alpha1.DatabaseFieldManager)); err != nil {
+				continue
+			}
+		}
+		_ = r.Client.Delete(ctx, backup)
+	}
 }
 
 func (r *Reconciler) startRequestedBackup(ctx context.Context, in *flow, plan BackupRequestPlan) *v1alpha1.DatabaseBackupRequest {

@@ -3,6 +3,26 @@
 This page describes how the agent keeps images on a host, what an upgrade changes in cluster DNS, and what `bedrock upgrade abort` leaves behind.
 The steps of an upgrade to this release are in the section "Cluster DNS" of `docs/network.md`.
 
+`bedrock bundle pull` and automatic upgrade downloads require Cosign v3.0.0 or newer to verify the release signature.
+For an offline upgrade, verify the downloaded bundle on a connected host, then pass the verified file with `--bundle`.
+
+## Releases that remove managed databases or Harbor
+
+The first lean release supports fresh installs and a separately qualified
+adoption from the legacy Ansible deployment. Its `upgradeFrom` list is empty.
+It does not support in-place upgrades from older Go Bedrock releases.
+
+Before upgrading an existing deployment, migrate these services and verify that
+the replacement can restore their data and serve their clients. Keep the source
+and its backups until the migration is accepted. Do not delete database
+resources, volume claims, or Harbor projects to make the upgrade check pass.
+
+The first release that removes these components must list only source releases
+with the retirement check in `upgradeFrom`. Fence changes to the retired
+products during the final inventory and upgrade. The check stops an upgrade
+when it finds enabled add-ons, an applied inventory, or remaining service
+resources. It does not verify that a migration or restore succeeded.
+
 ## Image archive
 
 A bundle holds one tarball for each image and one tarball of the k0s images (airgap).
@@ -29,6 +49,30 @@ Every `k0s ctr` call has a time limit of 30 seconds.
 
 The agent never removes the last copy of a tarball.
 If the archive of the version to keep does not exist, it removes nothing.
+
+The depot serves the bundle over plain HTTP, so the agent checks what it downloads in the step Preload against the Release object of the target version.
+The agent stops the step if `bundle.yaml` names another version, or an image that is not in the release image list.
+It also stops the step if the file of an image is not the name that Bedrock derives from the image reference.
+Before the import, it reads the `index.json` and `manifest.json` of each image tarball, and stops the step if the tarball names another image than the image of the file.
+The release records the SHA-256 of the k0s airgap tarball for each architecture in `spec.k0sAirgapChecksums`.
+The agent checks the airgap tarball against it before the import, and stops the step if the release has no checksum for the architecture of the host.
+An image reference with a digest is checked after the import. An image reference with only a tag is not checked.
+
+On an upgrade from a release that has no `spec.k0sAirgapChecksums`, the agent of the old release runs the step Preload, and does not check the airgap tarball.
+`bedrock upgrade` applies the Release CRD of the target release, and waits until it is established, before it creates the Release object.
+The API server then keeps every field of the new release.
+After it creates the Release object, `bedrock upgrade` reads it back. If a field is missing, it deletes the object and stops with an error that names the field.
+If a Release object of the target version exists with another spec, `bedrock upgrade` stops with an error that names the fields that differ.
+
+An earlier `bedrock upgrade` created the Release object before the CRD, so the API server removed `spec.k0sAirgapChecksums`.
+Such a Release object has the condition `Ready` with the status `False` and the reason `SpecMismatch`, and `bedrock upgrade` stops with the error `release <version> exists with a different spec (k0sAirgapChecksums)`.
+The object cannot change. To recover when the upgrade is blocked, aborted, or not started, delete the object, and then run `bedrock upgrade` again.
+The operator of a running version creates its own Release object again if it is missing.
+
+```sh
+kubectl delete release <version>
+bedrock upgrade --to <version>
+```
 
 The restore scripts of [Backup](backup.md#etcd-snapshots) do the same link step on a host with no containerd store.
 The link names have the form `<version>-<file>`.
@@ -115,7 +159,6 @@ The OSD, mon, mgr, mds and rgw pods are not part of the reservation. They have t
 The agent writes the values as `--system-reserved`, `--kube-reserved`, `--eviction-hard` and, when set, `--max-pods` and `--resolv-conf` in `--kubelet-extra-args` of the k0s unit. `bedrock init` and `bedrock join` write them on a new host. Use `--kubelet-setting` to pass the supported Settings as `key=value` pairs during installation. Bedrock checks that a configured resolver file exists before it writes the flag.
 An existing host gets them in the `K0sReconfigure` step of the Workers phase. The step reads the settings of the cluster, changes the unit, runs `systemctl daemon-reload` and restarts k0s one node at a time, after the drain. Flags that an administrator added to `--kubelet-extra-args` stay.
 
-## Upgrade from v0.5.0
+## Release image pin
 
-The release `upgradeFrom` list names the versions that a release can replace. The 1.0 line lists `v0.5.0`. `hack/check-release.sh` fails when this list is empty.
 The release workflow pushes the Bedrock image, then runs `bedrock release pin-image` with the digest of the image. The files `release.yaml`, `images.txt` and the manifests in the bundle then name the image as `<tag>@sha256:<digest>`. The release directory inside the image keeps the tag, because the digest of an image cannot be part of the image.

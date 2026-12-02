@@ -42,18 +42,11 @@ func (r *VolumeReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 	if err := r.Client.Get(ctx, req.NamespacedName, &volume); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
-	var vms v1alpha1.VirtualMachineList
-	if err := r.Client.List(ctx, &vms, client.InNamespace(volume.Namespace)); err != nil {
-		return ctrl.Result{}, err
-	}
-	var containers v1alpha1.ContainerList
-	if err := r.Client.List(ctx, &containers, client.InNamespace(volume.Namespace)); err != nil {
-		return ctrl.Result{}, err
-	}
-	owner, err := OwnerOf(ctx, r.Client, vms.Items, containers.Items, volume.Namespace, volume.Name)
+	holders, err := listVolumeHolders(ctx, r.Client, volume.Namespace)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
+	owner := holders.owner(volume.Name)
 	if !volume.DeletionTimestamp.IsZero() {
 		return ctrl.Result{}, r.release(ctx, volume, owner)
 	}
@@ -79,12 +72,31 @@ func (r *VolumeReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 	return ctrl.Result{}, r.writeStatus(ctx, volume, done)
 }
 
-func OwnerOf(ctx context.Context, c client.Reader, vms []v1alpha1.VirtualMachine, containers []v1alpha1.Container, namespace, volume string) (string, error) {
-	mounted, err := container.MountingInstance(ctx, c, namespace, volume)
-	if err != nil || mounted != "" {
-		return mounted, err
+// volumeHolders is one read of everything that can hold a volume in a namespace.
+type volumeHolders struct {
+	vms        []v1alpha1.VirtualMachine
+	containers []v1alpha1.Container
+	instances  []unstructured.Unstructured
+}
+
+func listVolumeHolders(ctx context.Context, c client.Reader, namespace string) (volumeHolders, error) {
+	var vms v1alpha1.VirtualMachineList
+	if err := c.List(ctx, &vms, client.InNamespace(namespace)); err != nil {
+		return volumeHolders{}, err
 	}
-	return VolumeConsumer(vms, containers, volume), nil
+	var containers v1alpha1.ContainerList
+	if err := c.List(ctx, &containers, client.InNamespace(namespace)); err != nil {
+		return volumeHolders{}, err
+	}
+	instances, err := container.ListInstances(ctx, c, namespace)
+	return volumeHolders{vms: vms.Items, containers: containers.Items, instances: instances}, err
+}
+
+func (h volumeHolders) owner(volume string) string {
+	if mounted := container.InstanceMounting(h.instances, volume); mounted != "" {
+		return mounted
+	}
+	return VolumeConsumer(h.vms, h.containers, volume)
 }
 
 func (r *VolumeReconciler) addFinalizer(ctx context.Context, volume v1alpha1.Volume) (v1alpha1.Volume, error) {

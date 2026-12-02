@@ -4,11 +4,14 @@ import (
 	"context"
 	"testing"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	"github.com/cloudyfolks-io/bedrock/internal/release"
 )
 
 func resetAddonsAndSettings(t *testing.T, c client.Client) {
@@ -54,7 +57,7 @@ func setSetting(t *testing.T, c client.Client, key, value string) {
 
 func TestSeedCreatesKnownAddons(t *testing.T) {
 	c := newSeedClient(t)
-	if err := Seed(context.Background(), c); err != nil {
+	if err := Seed(context.Background(), c, release.Bundle{}); err != nil {
 		t.Fatal(err)
 	}
 	if !getAddon(t, c, "kata").Spec.Enabled || getAddon(t, c, "loki").Spec.Enabled || getAddon(t, c, "clusters").Spec.Enabled {
@@ -65,11 +68,27 @@ func TestSeedCreatesKnownAddons(t *testing.T) {
 	}
 }
 
+func TestSeedOnlyExposesPackagedLegacyProductAddons(t *testing.T) {
+	c := newSeedClient(t)
+	ctx := context.Background()
+	bundle := release.Bundle{Addons: map[string][]*unstructured.Unstructured{CNPG: nil}}
+	if err := Seed(ctx, c, bundle); err != nil {
+		t.Fatal(err)
+	}
+	getAddon(t, c, CNPG)
+	for _, name := range []string{PerconaPS, Registry} {
+		var addon v1alpha1.Addon
+		if err := c.Get(ctx, client.ObjectKey{Name: name}, &addon); !apierrors.IsNotFound(err) {
+			t.Fatalf("read %s: got %v, want NotFound", name, err)
+		}
+	}
+}
+
 func TestSeedReadsTheInstallSettings(t *testing.T) {
 	c := newSeedClient(t)
 	setSetting(t, c, "kata.enabled", "false")
 	setSetting(t, c, "loki.enabled", "true")
-	if err := Seed(context.Background(), c); err != nil {
+	if err := Seed(context.Background(), c, release.Bundle{}); err != nil {
 		t.Fatal(err)
 	}
 	if getAddon(t, c, "kata").Spec.Enabled || !getAddon(t, c, "loki").Spec.Enabled {
@@ -87,7 +106,7 @@ func TestSeedNeverOverwritesUserValues(t *testing.T) {
 	}
 	before := getAddon(t, c, "loki")
 	for range 2 {
-		if err := Seed(ctx, c); err != nil {
+		if err := Seed(ctx, c, release.Bundle{}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -102,7 +121,7 @@ func TestSeedKeepsADisabledKata(t *testing.T) {
 	if err := c.Create(context.Background(), &v1alpha1.Addon{ObjectMeta: metav1.ObjectMeta{Name: "kata"}}); err != nil {
 		t.Fatal(err)
 	}
-	if err := Seed(context.Background(), c); err != nil {
+	if err := Seed(context.Background(), c, release.Bundle{}); err != nil {
 		t.Fatal(err)
 	}
 	if getAddon(t, c, "kata").Spec.Enabled {

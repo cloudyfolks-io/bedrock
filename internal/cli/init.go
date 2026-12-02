@@ -19,6 +19,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
@@ -179,6 +180,11 @@ func RunInit(ctx context.Context, args []string, deps InitDeps, stdout, stderr i
 	if cfg.Spec.Version != bundle.Spec.Version {
 		return fail(stderr, fmt.Errorf("config version %s does not match release %s", cfg.Spec.Version, bundle.Spec.Version))
 	}
+	for _, name := range []string{addons.CNPG, addons.PerconaPS, addons.Registry} {
+		if _, included := bundle.Addons[name]; cfg.Spec.Addons[name] && !included {
+			return fail(stderr, fmt.Errorf("config enables add-on %s, which is not included in release %s", name, bundle.Spec.Version))
+		}
+	}
 	usesOVNTLS := release.Uses(bundle, release.VarFabricEnableSSL)
 	if cfg.Spec.Network.Fabric.OVNTLS != nil && !usesOVNTLS {
 		return fail(stderr, fmt.Errorf("this release does not support configuring OVN TLS during init"))
@@ -199,19 +205,20 @@ func RunInit(ctx context.Context, args []string, deps InitDeps, stdout, stderr i
 		return fail(stderr, fmt.Errorf("preflight failed"))
 	}
 
+	bootstrapDir := filepath.Join(deps.Root, authnBootstrapDir)
+	running := k0sClient.Running(ctx)
+	if running {
+		if err := checkRunningInit(ctx, k0sClient, deps.NewClient, o.dataDir, bootstrapDir, bundle.Spec.Version); err != nil {
+			return fail(stderr, err)
+		}
+	}
+
 	step(stdout, "k0s %s", bundle.Spec.K0sVersion)
 	if err := ensureK0s(ctx, k0sClient, o, bundle, facts.Arch); err != nil {
 		return fail(stderr, err)
 	}
 
 	step(stdout, "authn bootstrap")
-	bootstrapDir := filepath.Join(deps.Root, authnBootstrapDir)
-	running := k0sClient.Running(ctx)
-	if running {
-		if err := checkRunningAuthn(ctx, k0sClient, deps.NewClient, o.dataDir, bootstrapDir); err != nil {
-			return fail(stderr, err)
-		}
-	}
 	authnInputs, caKey, err := loadOrBootstrapAuthn(bootstrapDir, rand.Reader, time.Now(), cfg.Spec.Platform.Host)
 	if err != nil {
 		return fail(stderr, err)
@@ -323,15 +330,19 @@ func RunInit(ctx context.Context, args []string, deps InitDeps, stdout, stderr i
 		return fail(stderr, err)
 	}
 
+	c, err := deps.NewClient(filepath.Join(o.dataDir, "pki", "admin.conf"))
+	if err != nil {
+		return fail(stderr, err)
+	}
+	if err := checkInitVersion(ctx, c, bundle.Spec.Version); err != nil {
+		return fail(stderr, err)
+	}
+
 	step(stdout, "agent unit")
 	if err := installAgent(ctx, deps, o.dataDir); err != nil {
 		return fail(stderr, err)
 	}
 
-	c, err := deps.NewClient(filepath.Join(o.dataDir, "pki", "admin.conf"))
-	if err != nil {
-		return fail(stderr, err)
-	}
 	step(stdout, "configuring kube-vip")
 	if err := applyKubeVIPConfig(ctx, c, cfg.Spec.API.VIP, cfg.Spec.Network.ManagementInterface); err != nil {
 		return fail(stderr, err)
@@ -857,7 +868,7 @@ func compareAuthnSecrets(ctx context.Context, c client.Client, desired []*corev1
 	return nil
 }
 
-func checkRunningAuthn(ctx context.Context, k0sClient k0s.Client, newClient func(string) (client.Client, error), dataDir, dir string) error {
+func checkRunningInit(ctx context.Context, k0sClient k0s.Client, newClient func(string) (client.Client, error), dataDir, dir, version string) error {
 	readyCtx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 	defer cancel()
 	if err := k0sClient.WaitReady(readyCtx); err != nil {
@@ -867,7 +878,24 @@ func checkRunningAuthn(ctx context.Context, k0sClient k0s.Client, newClient func
 	if err != nil {
 		return err
 	}
+	if err := checkInitVersion(readyCtx, c, version); err != nil {
+		return err
+	}
 	return syncAuthnBootstrap(ctx, c, dir)
+}
+
+func checkInitVersion(ctx context.Context, c client.Client, version string) error {
+	var cluster v1alpha1.Cluster
+	err := c.Get(ctx, client.ObjectKey{Name: v1alpha1.ClusterName}, &cluster)
+	if err := client.IgnoreNotFound(err); err != nil && !meta.IsNoMatchError(err) {
+		return err
+	}
+	for _, current := range []string{cluster.Status.Version, cluster.Spec.DesiredVersion} {
+		if current != "" && current != version {
+			return fmt.Errorf("init cannot apply release %s to a cluster at %s; use bedrock upgrade", version, current)
+		}
+	}
+	return nil
 }
 
 func syncAuthnBootstrap(ctx context.Context, c client.Client, dir string) error {

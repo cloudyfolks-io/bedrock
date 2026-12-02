@@ -147,7 +147,7 @@ The check fails in these cases:
 - The address is not in the CIDR of the Subnet.
 - The address is the gateway, the network address, the broadcast address or an address in `excludeIPs`.
 - Another NIC holds the address.
-  This is the pinned address of an older VM, or an address that Fabric gave to another VM or pod of the Subnet.
+  This is the pinned address of an older VM, the address of a Database in `status.addresses` or `status.proxyAddress`, or an address that Fabric gave to another VM or pod of the Subnet.
 
 When a check fails, the VM does not start.
 The conditions `Ready` and `NetworkReady` show the reason.
@@ -410,7 +410,7 @@ Run `kubectl describe virtualmachine <name>` and read the condition `Ready`.
 | `SubnetNotReady` | A Subnet is missing or not ready. | Check the Subnet condition. |
 | `AddressOutsideSubnet` | The `address` of a network is not in the CIDR of its Subnet. | Use an address in the CIDR. |
 | `AddressReserved` | The `address` of a network is the gateway, the network address, the broadcast address or an excluded address. | Use another address. |
-| `AddressInUse` | Another VM pins the `address`, or Fabric gave it to another NIC of the Subnet. | Use another address, or free the address. The operator checks again in 30 seconds. |
+| `AddressInUse` | Another VM pins the `address`, a Database of the Subnet has it, or Fabric gave it to another NIC of the Subnet. | Use another address, or free the address. The operator checks again in 30 seconds. |
 | `SecurityGroupNotReady` | A security group is missing or not ready. | Check the security group condition. |
 | `SSHKeyNotReady` | An SSHKey is missing or not valid. | Check the SSHKey condition. |
 | `VolumeNotFound` | A Volume does not exist. | Create the Volume. |
