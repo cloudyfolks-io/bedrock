@@ -199,8 +199,10 @@ The protected fresh SQLite adapter calls `release_core_panel.capture_core_panel`
 with its owned `GuestRunner`. Put the approved `hack/e2e/tenant/panel.sh` and
 Linux/amd64 `dist/e2e-tenant.test` in the sealed guest input tree. Build the
 test binary from the same signed harness with `CGO_ENABLED=0 go test -c -tags
-e2e -o dist/e2e-tenant.test ./test/e2e/tenant`. Pin the binary digest in the
-protected input assembly. The runner needs the structured
+e2e -o dist/e2e-tenant.test ./test/e2e/tenant`. Pass independently approved
+digests as `script_sha256` and `test_sha256`. The host verifies the mounted
+`panel.sh` against its pin before invocation. The runner must have the same
+approval deadline as the stage and provide the structured
 `capture_fresh_check(..., check="panel")` API.
 
 Run this after deployment and fixture preparation. The fresh adapter still

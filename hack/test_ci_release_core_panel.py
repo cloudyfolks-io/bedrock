@@ -5,7 +5,7 @@ import subprocess
 import sys
 import unittest
 from dataclasses import replace
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import Mock, patch
@@ -106,29 +106,52 @@ class PanelReplayTest(unittest.TestCase):
             with self.subTest(status=status), self.assertRaises(ValueError):
                 self.replay(records=self.records | {panel.EXIT: encoded(self.status | status)})
 
+    def owned_runner(self):
+        inputs = Path(self.enterContext(TemporaryDirectory())).resolve()
+        script = inputs / panel.SCRIPT
+        script.parent.mkdir(parents=True)
+        shutil.copyfile(Path(__file__).parent.parent / panel.SCRIPT, script)
+        script.chmod(0o400)
+        runner = Mock(
+            identity=GUEST, evidence=self.run.directory, evidence_info=self.run.directory.stat(),
+            not_after=self.run.not_after, inputs=inputs, input_files={panel.SCRIPT, panel.TEST_BIN},
+        )
+        runner.capture_fresh_check.return_value = pins_for(self.records)
+        return runner, self.pins | {"script_sha256": hashlib.sha256(script.read_bytes()).hexdigest()}
+
     def test_owned_runner_calls_exact_command_and_checks_retained_bytes(self):
         for name, raw in self.records.items():
             path = self.run.directory / name
             path.write_bytes(raw)
             path.chmod(0o600)
-        runner = Mock(
-            identity=GUEST, evidence=self.run.directory, evidence_info=self.run.directory.stat(),
-            input_files={panel.SCRIPT, panel.TEST_BIN},
-        )
-        runner.capture_fresh_check.return_value = pins_for(self.records)
+        runner, pins = self.owned_runner()
         with patch.object(panel, "GuestRunner", type(runner)):
-            proof, pins = panel.capture_core_panel(self.run, runner, **self.pins)
-            self.assertEqual((proof, pins), (self.replay(), pins_for(self.records)))
+            proof, capture_sha256 = panel.capture_core_panel(self.run, runner, **pins)
+            self.assertEqual((proof, capture_sha256), (self.replay(), pins_for(self.records)))
             runner.capture_fresh_check.assert_called_once_with(
                 panel.SCRIPT, ("--fresh-evidence", NONCE, BINDING, GUEST.name, GUEST_UID, VM_UID, TEST_SHA),
                 seconds=660, check="panel",
             )
             (self.run.directory / panel.LOG).write_bytes(b"edited")
             with self.assertRaisesRegex(ValueError, "differs from the owned command"):
-                panel.capture_core_panel(self.run, runner, **self.pins)
+                panel.capture_core_panel(self.run, runner, **pins)
             runner.input_files.remove(panel.TEST_BIN)
             with self.assertRaisesRegex(ValueError, "requires the exact owned guest"):
-                panel.capture_core_panel(self.run, runner, **self.pins)
+                panel.capture_core_panel(self.run, runner, **pins)
+
+    def test_rejects_wrong_script_digest_before_capture(self):
+        runner, pins = self.owned_runner()
+        with patch.object(panel, "GuestRunner", type(runner)), self.assertRaisesRegex(ValueError, "digest mismatch"):
+            panel.capture_core_panel(self.run, runner, **(pins | {"script_sha256": "4" * 64}))
+        runner.capture_fresh_check.assert_not_called()
+
+    def test_rejects_runner_with_different_deadline_before_capture(self):
+        runner, pins = self.owned_runner()
+        runner.not_after += timedelta(seconds=1)
+        with (patch.object(panel, "GuestRunner", type(runner)),
+              self.assertRaisesRegex(ValueError, "requires the exact owned guest")):
+            panel.capture_core_panel(self.run, runner, **pins)
+        runner.capture_fresh_check.assert_not_called()
 
 
 @unittest.skipUnless(sys.platform == "linux" and shutil.which("jq"), "requires GNU file tools and jq")

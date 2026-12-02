@@ -6,7 +6,7 @@ from pathlib import Path
 
 from release_core_evidence import CORE_STAGE_CHECKS, NONCE, _json_bytes
 from release_grouped_smoke import StageGuest, StageRun, evidence_bytes, pinned_evidence
-from release_smoke_forward import FORWARD_EXIT_LIMIT, OBJECT_ID, clean_guest_command_exit
+from release_smoke_forward import FORWARD_EXIT_LIMIT, OBJECT_ID, checked_file, clean_guest_command_exit
 from release_smoke_guest import GuestRunner
 from release_smoke_receipt import SHA256, _matches, _require_fields
 
@@ -75,16 +75,20 @@ def replay_core_panel(run, *, expected_guest_uid, expected_vm_uid, test_sha256, 
     }
 
 
-def capture_core_panel(run, runner, *, expected_guest_uid, expected_vm_uid, test_sha256):
+def capture_core_panel(run, runner, *, expected_guest_uid, expected_vm_uid, script_sha256, test_sha256):
     """Run the exact approved guest command, then replay its retained native records.
 
     Save the returned capture pins outside the evidence directory for later replay.
     """
     identity = _identity(run, expected_guest_uid, expected_vm_uid, test_sha256)
     if (not isinstance(runner, GuestRunner) or runner.identity != run.guest or runner.evidence != run.directory
+            or runner.not_after != run.not_after
+            or not _matches(SHA256, script_sha256)
             or (runner.evidence_info.st_dev, runner.evidence_info.st_ino) != run.directory_identity
             or not {SCRIPT, TEST_BIN} <= runner.input_files):
         raise ValueError("panel capture requires the exact owned guest and approved inputs")
+    runner.check_inputs()
+    checked_file(runner.inputs / SCRIPT, script_sha256, 16 * 1024)
     pins = runner.capture_fresh_check(
         SCRIPT,
         ("--fresh-evidence", run.nonce, run.binding_sha256, identity["guest"], expected_guest_uid,
