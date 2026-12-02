@@ -1,6 +1,9 @@
+import errno
 import hashlib
 import json
+import os
 import shutil
+import struct
 import subprocess
 import sys
 import unittest
@@ -126,9 +129,11 @@ class GuestPanelFixtureTest(unittest.TestCase):
         for name, overrides in {
             "tenancy": """
 tenancy_users() {
-    [[ $* == 'admin carol' ]] && [[ $(command stat -c %a "$TOKEN_DIR") == 700 ]]
+    [[ $* == 'admin carol' ]]
+    [[ $(command stat -c %a "$workdir") == 700 && $(command stat -c %a "$TOKEN_DIR") == 700 ]]
     mark users
     for user; do
+        [[ -f $TOKEN_DIR/$user && $(command stat -c %a "$TOKEN_DIR/$user") == 600 ]]
         printf '%s' "private-$user" >"$TOKEN_DIR/$user"
         printf '%s\\n' "private-$user" >&2
     done
@@ -141,7 +146,11 @@ images_cluster_image() { [[ $(cirros_reference "$1") == "$CIRROS" ]]; mark image
 """,
             "compute": """
 compute_prepare() { mark compute_prepare; }
-compute_vm() { mark compute_vm; [[ $MODE != vm_failed ]]; }
+compute_vm() {
+    mark compute_vm
+    if [[ $MODE == unsafe_token ]]; then chmod 0644 "$TOKEN_DIR/carol"; fi
+    [[ $MODE != vm_failed ]]
+}
 """,
         }.items():
             with (self.script.parent / f"{name}.sh").open("a") as source:
@@ -195,7 +204,7 @@ panel_fresh_fixture "$STATE" "$GUEST_UID" "$@"
             capture_output=True, timeout=10,
         )
 
-    def test_keeps_only_root_private_credentials_and_allowlisted_identity(self):
+    def assert_private_fixture(self):
         result = self.invoke()
         self.assertEqual(result.returncode, 0)
         self.assertEqual(result.stderr, b"")
@@ -208,6 +217,9 @@ panel_fresh_fixture "$STATE" "$GUEST_UID" "$@"
                          ["users", "tenant", "projects", "images", "compute_prepare", "compute_vm"])
         self.assertEqual(set(self.state.iterdir()), {self.password, self.tokens})
 
+    def test_keeps_only_root_private_credentials_and_allowlisted_identity(self):
+        self.assert_private_fixture()
+
     def test_fails_before_mutation_if_guest_or_local_prerequisites_are_wrong(self):
         for mode in ("wrong_uid", "foreign_vip", "missing_image", "occupied", "lookup_failed"):
             with self.subTest(mode=mode):
@@ -219,8 +231,30 @@ panel_fresh_fixture "$STATE" "$GUEST_UID" "$@"
         self.assertNotEqual(self.invoke().returncode, 0)
         self.assertFalse(self.audit.exists())
 
+    def test_strips_inherited_acl_before_creating_credentials(self):
+        acl_name = "system.posix_acl_default"
+        # Linux ACL xattr v2: user::rwx, user:65534:rwx, group::rwx, mask::rwx, other::rwx.
+        entries = ((1, 0xffffffff), (2, 65534), (4, 0xffffffff), (16, 0xffffffff), (32, 0xffffffff))
+        acl = struct.pack("<I", 2) + b"".join(struct.pack("<HHI", tag, 7, entry_id) for tag, entry_id in entries)
+        try:
+            os.setxattr(self.state, acl_name, acl)
+        except OSError as error:
+            if error.errno == errno.EOPNOTSUPP:
+                self.skipTest("test filesystem does not support POSIX ACLs")
+            raise
+
+        probe = self.state / "probe"
+        probe.mkdir(mode=0o700)
+        self.assertIn(acl_name, os.listxattr(probe))
+        self.assertIn("system.posix_acl_access", os.listxattr(probe))
+        probe.rmdir()
+        self.assert_private_fixture()
+        for path in (self.tokens, *self.tokens.iterdir()):
+            self.assertFalse(any(name.startswith("system.posix_acl_") for name in os.listxattr(path)))
+        self.assertEqual(os.getxattr(self.state, acl_name), acl)
+
     def test_does_not_publish_credentials_on_late_failure(self):
-        for mode in ("vm_failed", "replaced"):
+        for mode in ("vm_failed", "replaced", "unsafe_token"):
             with self.subTest(mode=mode):
                 result = self.invoke(mode)
                 self.assertNotEqual(result.returncode, 0)

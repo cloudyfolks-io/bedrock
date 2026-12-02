@@ -1,5 +1,31 @@
 #!/usr/bin/env bash
 
+panel_fixture_acls() {
+  python3 - "$@" <<'PY'
+import os
+import sys
+
+operation, *paths = sys.argv[1:]
+acl_names = {"system.posix_acl_access", "system.posix_acl_default"}
+for path in paths:
+    if operation == "strip":
+        for name in acl_names.intersection(os.listxattr(path, follow_symlinks=False)):
+            os.removexattr(path, name, follow_symlinks=False)
+    if acl_names.intersection(os.listxattr(path, follow_symlinks=False)):
+        raise SystemExit(1)
+PY
+}
+
+panel_fixture_private() {
+  local dir=$1 file
+  shift
+  [[ -d $dir && ! -L $dir && $(stat -c '%u:%a' -- "$dir") == 0:700 ]] || return 1
+  for file; do
+    [[ -f $file && ! -L $file && $(stat -c '%u:%a:%h' -- "$file") == 0:600:1 ]] || return 1
+  done
+  panel_fixture_acls check "$dir" "$@"
+}
+
 panel_fresh_fixture() (
   set +x
   set -euo pipefail
@@ -57,8 +83,15 @@ panel_fresh_fixture() (
   local workdir vm_uid
   workdir=$(mktemp -d -- "$state/.e2e-panel.XXXXXXXX")
   trap 'rm -rf -- "$workdir"' EXIT
+  # A default ACL survives mkdir mode 0700 and overrides umask for new children.
+  panel_fixture_acls strip "$workdir" 3>&-
+  chmod 0700 -- "$workdir"
+  panel_fixture_private "$workdir" 3>&-
   TOKEN_DIR=$workdir/tokens
-  mkdir -- "$TOKEN_DIR"
+  mkdir -m 0700 -- "$TOKEN_DIR"
+  install -m 0600 -- /dev/null "$TOKEN_DIR/admin"
+  install -m 0600 -- /dev/null "$TOKEN_DIR/carol"
+  panel_fixture_private "$TOKEN_DIR" "$TOKEN_DIR/admin" "$TOKEN_DIR/carol" 3>&-
   tenancy_users admin carol 3>&-
   tenancy_tenant 3>&-
   tenancy_projects 3>&-
@@ -69,8 +102,10 @@ panel_fresh_fixture() (
   [[ $vm_uid =~ $uid_pattern ]]
   [[ $("${api[@]}" get namespace kube-system -o jsonpath='{.metadata.uid}') == "$guest_uid" ]]
   [[ -s $TOKEN_DIR/admin && -s $TOKEN_DIR/carol ]]
-  mv -T --no-clobber -- "$TOKEN_DIR" "$tokens"
-  [[ ! -e $TOKEN_DIR ]]
+  panel_fixture_private "$TOKEN_DIR" "$TOKEN_DIR/admin" "$TOKEN_DIR/carol" 3>&-
+  mv -T --no-clobber --no-copy -- "$TOKEN_DIR" "$tokens"
+  [[ ! -e $TOKEN_DIR && ! -L $TOKEN_DIR ]]
+  panel_fixture_private "$tokens" "$tokens/admin" "$tokens/carol" 3>&-
   printf '{"schema":"bedrock-fresh-panel-fixture/v1","guest_uid":"%s","guest":"%s","nonce":"%s","binding_sha256":"%s","vm_uid":"%s"}\n' \
     "$guest_uid" "$guest" "$nonce" "$binding" "$vm_uid" >&3
 )

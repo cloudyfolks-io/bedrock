@@ -218,9 +218,10 @@ Cirros image to be present in local containerd. It prepares the
 `acme-web` / `web` / `vm1` inventory and the `carol` project viewer. It
 retains the `admin` and `carol` tokens at
 `/var/lib/bedrock/e2e-panel-tokens/{admin,carol}` in a root-owned `0700`
-directory, with root-owned `0600` files. Keep the fixture's returned VM UID
-and capture digests outside the evidence directory. Pass that UID to
-`capture_core_panel` as `expected_vm_uid`.
+directory, with root-owned `0600` files. It strips inherited POSIX ACLs
+from the working directory before issuing credentials. Keep the fixture's
+returned VM UID and capture digests outside the evidence directory. Pass
+that UID to `capture_core_panel` as `expected_vm_uid`.
 
 The install must provide `/var/lib/bedrock/e2e-admin-password` as a
 root-owned `0600` file, the local IPv4 API VIP, k0s admin kubeconfig,
