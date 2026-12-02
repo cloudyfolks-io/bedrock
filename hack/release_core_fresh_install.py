@@ -13,17 +13,18 @@ from release_smoke_forward import (
 from release_smoke_forward_stage import harness_files
 from release_smoke_guest import GuestRunner, safe_path
 from release_smoke_receipt import SHA256, _check_binding, _matches, _require_fields
+from release_smoke_sqlite_log_mount import require_log_uuid
 
 
 STAGE = "fresh_install_sqlite"
 SCHEMA = "bedrock-fresh-install/v1"
 CHECK = "install"
 SCRIPT = Path("e2e-fresh-install-guest.sh")
-SCRIPT_SHA256 = "996834ce91d143f8ce3ff7394ffcf6ee17adb8952683107785a75e4bd5bdbbba"
+SCRIPT_SHA256 = "c75ec4c1472e45dc322b27d2d363e3bdc17242b9daa5414ef74f3121fd1cdc6a"
 GUEST_FILES = {
     SCRIPT: SCRIPT_SHA256,
-    Path("release_smoke_sqlite_log_mount.py"): "b0db23eb8f0b293d017f33eba82b8249b800ca089c2284ff539d961c5976690b",
-    Path("release_smoke_sqlite_serial_guest.py"): "d46f7a90f168e65974eca3f3e1e1ce4557ec56da03b600d684606c502d81f82e",
+    Path("release_smoke_sqlite_log_mount.py"): "0976026ea5004db819279d356552629394db71bde97c6b4ca7bdd43de02ab5a2",
+    Path("release_smoke_sqlite_serial_guest.py"): "6191dff8b26f923dbafff2ae70a8fbb9c8138377a470c8fa89655189c93a675e",
 }
 CRICTL = Path("crictl")
 CRICTL_LIMIT = 128 * 1024**2
@@ -77,13 +78,15 @@ def check_crictl(path, digest):
             raise ValueError("crictl differs from its approval pin")
 
 
-def capture_fresh_install(run, *, runner, inputs, crictl_sha256):
+def capture_fresh_install(run, *, runner, inputs, crictl_sha256, sqlite_log_uuid):
     """Use the offline verifier's paths and SHA256SUMS in the isolated mount.
 
     The launcher supplies the independent digest of the mounted amd64 crictl binary.
+    It supplies the UUIDv4 from the independently pinned host-owned disk attachment.
     The launcher owns the runner, its mount isolation proof, and cleanup.
     Retain the returned UID and native pins for subsequent checks and replay.
     """
+    require_log_uuid(sqlite_log_uuid)
     identity = _identity(run)
     binding = inputs["binding"]
     if (_attempt_identity(binding, run.nonce)["binding_sha256"] != run.binding_sha256
@@ -117,7 +120,7 @@ def capture_fresh_install(run, *, runner, inputs, crictl_sha256):
         checked_file(runner.inputs / path, digest, 64 * 1024)
     pins = runner.capture_fresh_check(
         SCRIPT, (str(assets), version, sums[archive], sums[binaries[0]],
-                 identity["guest"], identity["nonce"], identity["binding_sha256"], crictl_sha256),
+                 identity["guest"], identity["nonce"], identity["binding_sha256"], crictl_sha256, sqlite_log_uuid),
         seconds=120 * 60, check=CHECK,
     )
     records = {name: private_bytes(run.directory / name, limit) for name, limit in LIMITS.items()}

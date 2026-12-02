@@ -17,6 +17,9 @@ from release_smoke_inputs import FABRIC_REF
 from test_release_smoke_forward import TARGET_VERSION, binding_for, forward
 
 
+LOG_UUID = "4ac3a985-04e4-4a43-9c2d-b5de52d014bb"
+
+
 def digest(raw):
     return hashlib.sha256(raw).hexdigest()
 
@@ -91,22 +94,23 @@ class FreshInstallTest(unittest.TestCase):
         (run.directory / "work-fresh-install.stderr").write_bytes(b"not evidence")
         self.runner._capture_command.return_value = pins
         self.assertEqual(
-            install.capture_fresh_install(run, runner=self.runner, inputs=self.inputs, crictl_sha256=self.crictl_sha256),
+            install.capture_fresh_install(run, runner=self.runner, inputs=self.inputs,
+                                          crictl_sha256=self.crictl_sha256, sqlite_log_uuid=LOG_UUID),
             (self.uid, pins),
         )
         args = (
             "shell", run.guest.name, "--", "sudo", "/usr/bin/env", "-i", f"PATH={PATH}", "/bin/bash",
             str(self.runner.inputs / install.SCRIPT), str(self.inputs["asset_directory"]), TARGET_VERSION,
-            "1" * 64, "2" * 64, run.guest.name, run.nonce, run.binding_sha256, self.crictl_sha256,
+            "1" * 64, "2" * 64, run.guest.name, run.nonce, run.binding_sha256, self.crictl_sha256, LOG_UUID,
         )
         self.runner._capture_command.assert_called_once_with(args, 120 * 60, "work-fresh-install")
         with self.assertRaisesRegex(ValueError, "verified artifact handoff"):
             install.capture_fresh_install(run, runner=self.runner, inputs=self.inputs | {"bundle": Path("/foreign")},
-                                          crictl_sha256=self.crictl_sha256)
+                                          crictl_sha256=self.crictl_sha256, sqlite_log_uuid=LOG_UUID)
         with self.assertRaisesRegex(ValueError, "unsupported guest runner path"):
             install.capture_fresh_install(run, runner=self.runner,
                                           inputs=self.inputs | {"asset_directory": self.runner.inputs / "bad;path"},
-                                          crictl_sha256=self.crictl_sha256)
+                                          crictl_sha256=self.crictl_sha256, sqlite_log_uuid=LOG_UUID)
         self.runner._capture_command.assert_called_once()
 
         with self.assertRaisesRegex(ValueError, "owned guest command"):
@@ -117,20 +121,24 @@ class FreshInstallTest(unittest.TestCase):
             install.replay_fresh_install(run, records=records, capture_sha256={k: digest(v) for k, v in records.items()})
 
     def test_requires_independent_pin_and_mounted_amd64_bytes(self):
+        with self.assertRaisesRegex(ValueError, "launcher must supply"):
+            install.capture_fresh_install(self.run_state, runner=self.runner, inputs=self.inputs,
+                                          crictl_sha256=self.crictl_sha256, sqlite_log_uuid=None)
         for pin, error in ((None, "independently pinned"), ("a" * 64, "approval pin")):
             with self.subTest(pin=pin), self.assertRaisesRegex(ValueError, error):
-                install.capture_fresh_install(self.run_state, runner=self.runner, inputs=self.inputs, crictl_sha256=pin)
+                install.capture_fresh_install(self.run_state, runner=self.runner, inputs=self.inputs,
+                                              crictl_sha256=pin, sqlite_log_uuid=LOG_UUID)
         arm64 = self.crictl_bytes[:18] + b"\xb7\x00" + self.crictl_bytes[20:]
         self.crictl.unlink()
         self.crictl.write_bytes(arm64)
         self.crictl.chmod(0o400)
         with self.assertRaisesRegex(ValueError, "Linux amd64 executable"):
             install.capture_fresh_install(self.run_state, runner=self.runner, inputs=self.inputs,
-                                          crictl_sha256=digest(arm64))
+                                          crictl_sha256=digest(arm64), sqlite_log_uuid=LOG_UUID)
         self.runner.input_files.remove(install.CRICTL)
         with self.assertRaisesRegex(ValueError, "independently pinned"):
             install.capture_fresh_install(self.run_state, runner=self.runner, inputs=self.inputs,
-                                          crictl_sha256=self.crictl_sha256)
+                                          crictl_sha256=self.crictl_sha256, sqlite_log_uuid=LOG_UUID)
         self.runner._capture_command.assert_not_called()
 
     def test_guest_phase_failures_keep_raw_output_private_and_preserve_exit(self):

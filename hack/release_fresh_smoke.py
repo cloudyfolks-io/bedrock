@@ -31,6 +31,7 @@ from release_smoke_host import (
 )
 from release_smoke_inputs import check_smoke_inputs, require_single_threaded_launcher
 from release_smoke_receipt import SHA256, _matches
+from release_smoke_sqlite_log_mount import require_log_uuid
 from release_stage_assets import private_scratch
 
 
@@ -78,7 +79,7 @@ def _overlap(first, second):
 def launch_fresh_install_stage(*, prepared, artifact_root, prove_artifact_isolation,
                                batch, not_after, locks, slot_directory, guest, fixture, pins,
                                authorize, check_idle, guest_root, open_guest_handoff, prove_guest_isolation,
-                               install, setup_panel, collect_sqlite):
+                               install, setup_panel, collect_sqlite, sqlite_log_uuid):
     """Run only the canonical fresh install stage under the shared quarantine.
 
     The protected service owns `prepared` and its checked, isolated artifact
@@ -95,7 +96,9 @@ def launch_fresh_install_stage(*, prepared, artifact_root, prove_artifact_isolat
     is registered. Keep the launcher single-threaded and its handlers intact.
     The isolation proof covers writable aliases, mount privileges, and the
     approved base. Never pass controlling FDs to children.
-    `install(run, runner, inputs)` installs the exact offline release on the
+    The protected launcher supplies `sqlite_log_uuid` from the signed host-owned
+    attachment for this exact guest. Never source the pin from the guest.
+    `install(run, runner, inputs, sqlite_log_uuid=...)` installs the exact offline release on the
     owned runner using the rebased guest paths and returns its observed
     kube-system UID. `setup_panel(run, runner, guest_uid)` prepares the panel
     fixture and returns its observed VM UID. `collect_sqlite` implements
@@ -105,6 +108,7 @@ def launch_fresh_install_stage(*, prepared, artifact_root, prove_artifact_isolat
     persists for independent reconciliation; the service still owns the
     artifact mount. This entry point has no batch completion or signing path.
     """
+    require_log_uuid(sqlite_log_uuid)
     require_single_threaded_launcher()
     check_protected_host(fixture)
     locks = approved_slot_locks(locks, slot_directory)
@@ -255,7 +259,7 @@ def launch_fresh_install_stage(*, prepared, artifact_root, prove_artifact_isolat
             check_quarantine(slot)
             check_held_slot(held)
             runner.start()
-            guest_uid = install(run, runner, guest_inputs)
+            guest_uid = install(run, runner, guest_inputs, sqlite_log_uuid=sqlite_log_uuid)
             if not _matches(OBJECT_ID, guest_uid) or guest_uid == "00000000-0000-0000-0000-000000000000":
                 raise ValueError("fresh install did not identify the owned cluster")
             ceph_pins = ceph.capture_ceph_osd(

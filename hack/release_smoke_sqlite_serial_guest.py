@@ -43,7 +43,7 @@ def _mount(fd):
     raise ValueError("SQLite serial descriptor has no mount identity")
 
 
-def validate_fresh_log_mount(directory, device, mountpoint):
+def validate_fresh_log_mount(directory, device, mountpoint, *, read_only=False):
     """Check retained mount and block-device descriptors at the expected path.
 
     Pass a readable directory descriptor. The fixture owner must create the
@@ -69,9 +69,12 @@ def validate_fresh_log_mount(directory, device, mountpoint):
     row = device_mounts[0]
     separator = row.index(b"-", 6)
     target = row[4]
+    access = b"ro" if read_only else b"rw"
+    super_options = set(row[9].split(b","))
     if (row[3] != b"/" or target == b"/" or separator != 6 or row[7] != b"ext4"
-            or not {b"rw", b"nosuid", b"nodev", b"noexec"} <= set(row[5].split(b","))
-            or b"rw" not in row[9].split(b",")
+            or not {access, b"nosuid", b"nodev", b"noexec"} <= set(row[5].split(b","))
+            or access not in super_options
+            or (read_only and not {b"noload", b"norecovery"} & super_options)
             or any(other[4] == target or other[4].startswith(target + b"/")
                    for other in mounts if other is not row)):
         raise ValueError("SQLite serial mount must be a private unshadowed ext4 root")

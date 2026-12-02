@@ -2,9 +2,10 @@
 set -euo pipefail
 umask 077
 
-[[ $# == 8 && $EUID == 0 && $(uname -sm) == 'Linux x86_64' && -c /dev/kvm && -w /dev/kvm ]]
+[[ $# == 9 && $EUID == 0 && $(uname -sm) == 'Linux x86_64' && -c /dev/kvm && -w /dev/kvm ]]
 inputs=${BASH_SOURCE[0]%/*}
 assets=$1 version=$2 archive_sha=$3 binary_sha=$4 guest=$5 nonce=$6 binding_sha=$7 crictl_sha=$8
+sqlite_log_uuid=$9
 [[ $inputs == /* && ( $assets == "$inputs" || $assets == "$inputs/"* ) ]]
 [[ $version =~ ^v[0-9][0-9A-Za-z_.-]{0,126}$ && $guest =~ ^br-[0-9a-f]{16}$ &&
    $nonce =~ ^[0-9a-f]{32}$ && $binding_sha =~ ^[0-9a-f]{64}$ &&
@@ -44,7 +45,7 @@ tar --zstd -xOf "$bundle" release/release.yaml >"$work/release/release.yaml" ||
   fail 'bundle release metadata extraction failed' "$?"
 [[ -s $work/release/release.yaml ]] || fail 'bundle release metadata is empty'
 
-python3 -BEs "$inputs/release_smoke_sqlite_log_mount.py" 3>&- 4>&- ||
+python3 -BEsS "$inputs/release_smoke_sqlite_log_mount.py" "$sqlite_log_uuid" 3>&- 4>&- ||
   fail 'dedicated SQLite CRI log mount setup failed' "$?"
 
 [[ $(realpath -e /usr/local/bin) == /usr/local/bin ]] || fail 'noncanonical guest binary directory'

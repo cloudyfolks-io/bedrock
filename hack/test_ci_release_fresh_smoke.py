@@ -283,10 +283,13 @@ class FreshInstallStageTest(unittest.TestCase):
         self.assertEqual((batch, binding, guests), (self.batch, self.binding, {fresh.STAGE: self.guest}))
         return True
 
-    def install(self, run, runner, inputs):
+    log_uuid = "4ac3a985-04e4-4a43-9c2d-b5de52d014bb"
+
+    def install(self, run, runner, inputs, *, sqlite_log_uuid):
         self.assertIs(runner, self.runner)
         self.assertIs(run, self.run)
         self.assertTrue(runner.ready)
+        self.assertEqual(sqlite_log_uuid, self.log_uuid)
         self.assertEqual(inputs["binding"], self.binding)
         self.assertEqual(inputs["asset_directory"], self.guest_root / self.artifact_assets.relative_to(self.artifact))
         self.assertEqual(inputs["bundle"], self.guest_root / self.bundle.relative_to(self.artifact))
@@ -307,8 +310,14 @@ class FreshInstallStageTest(unittest.TestCase):
             guest=self.guest, fixture=object(), pins=self.pins, authorize=self.authorize, check_idle=lambda: True,
             guest_root=self.guest_root, open_guest_handoff=self.open_handoff, prove_guest_isolation=lambda *_: True,
             install=self.install, setup_panel=self.setup_panel, collect_sqlite=self.collect_sqlite,
+            sqlite_log_uuid=self.log_uuid,
         )
         return fresh.launch_fresh_install_stage(**(options | override))
+
+    def test_refuses_missing_uuid_before_start_or_handoff(self):
+        with self.assertRaisesRegex(ValueError, "launcher must supply"):
+            self.launch(sqlite_log_uuid=None)
+        self.assertEqual(self.calls, [])
 
     def assert_no_stage_completion(self):
         self.assertTrue((self.slot / fresh.SLOT_MARKER).exists())

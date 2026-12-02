@@ -263,17 +263,21 @@ boot and Ceph disks. Attach it with virtio serial `bedrock-sqlite-cri`.
 The current QEMU contract only attaches the OSD. Live use requires a new
 approved GuestRunner/QEMU disk request and inventory/teardown contract for
 both the unchanged OSD and a second, separately owned, preformatted ext4
-image. Do not start the fresh stage with the current OSD-only fixture.
+image. Generate a fresh random UUIDv4 per guest, format the image with that
+UUID, and bind it to the guest and backing image in the signed attachment.
+Pass the UUID from the verified attachment as `sqlite_log_uuid` to both
+the fresh launcher and its install callback. Never learn it from an in-guest
+probe. Do not start the fresh stage with the current OSD-only fixture.
 
 The sealed fresh install runs `release_smoke_sqlite_log_mount.py` before
 `e2e-init.sh`. It admits the unique whole virtio device with the required
-serial and a preformatted ext4 filesystem. It never formats a device.
-Admission rejects an in-use disk and an occupied mountpoint. It installs
-`var-log-pods.mount` with
-`What=/dev/disk/by-id/virtio-bedrock-sqlite-cri`, `Where=/var/log/pods`,
-`Type=ext4`, and `Options=rw,nosuid,nodev,noexec,private`. The mount must
-pass `validate_fresh_log_mount`, and both k0s services bind to it. Keep
-kubelet's effective `podLogsDir` at `/var/log/pods`. This is the node that runs
+serial and exact ext4 UUID. It checks the clean, never-mounted superblock
+and verifies the filesystem from a private `ro,noload` scratch mount.
+The guard mounts `/var/log/pods` with `rw,nosuid,nodev,noexec,private`,
+using the same retained device descriptor. Both k0s services bind to
+the guard and the mount observed by systemd as `var-log-pods.mount`.
+There is no static mount fragment or unchecked remount after a failure.
+Keep kubelet's effective `podLogsDir` at `/var/log/pods`. This is the node that runs
 `virt-launcher`, not the nested SQLite worker. The fixture owner must
 reserve the block device and mount topology from admission onward and keep
 them unexposed to other writers before arming. Provision the broker and its
