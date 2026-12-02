@@ -2,6 +2,7 @@ import fcntl
 import json
 import os
 import shutil
+import signal
 import sys
 import unittest
 from contextlib import contextmanager
@@ -29,6 +30,7 @@ class FreshInstallStageTest(unittest.TestCase):
         self.slot = self.directory("slot")
         self.batch = self.directory("batch")
         self.artifact = self.directory("artifact")
+        self.artifact_assets = self.directory("artifact/assets")
         self.source = self.directory("artifact-source")
         self.guest_root = self.directory("guest-inputs")
         self.guest_source = self.directory("guest-inputs-source")
@@ -48,14 +50,15 @@ class FreshInstallStageTest(unittest.TestCase):
 
         self.enterContext(patch.object(forward, "yaml_mapping", forward.json_mapping))
         name, _, digest, sums, self.images = make_bundle(
-            self.artifact, TARGET_VERSION, TARGET_K0S, target=True, upgrade_sources=(),
+            self.artifact_assets, TARGET_VERSION, TARGET_K0S, target=True, upgrade_sources=(),
         )
-        self.bundle = self.artifact / name
+        self.bundle = self.artifact_assets / name
+        self.amd64 = self.artifact_assets / forward.names(TARGET_VERSION)[1][0]
         self.binding = binding_for(self.images, digest, sums)
         self.prepared = SimpleNamespace(directory=self.source, binding=self.binding, expires_at=self.deadline)
         self.inputs = {
-            "binding": self.binding, "asset_directory": self.artifact, "bundle": self.bundle,
-            "linux_binaries": {"amd64": self.artifact / "bedrock-amd64"},
+            "binding": self.binding, "asset_directory": self.artifact_assets, "bundle": self.bundle,
+            "linux_binaries": {"amd64": self.amd64},
         }
         self.etcd_images = {
             role: {"ref": ref, "digest": f"sha256:{digit * 64}", "manifest": f"sha256:{digit * 64}",
@@ -80,6 +83,8 @@ class FreshInstallStageTest(unittest.TestCase):
         )
         self.calls = []
         self.start_error = None
+        self.unlocked = None
+        self.before_handoff = lambda: None
         self.after_handoff = lambda: None
         self.enterContext(patch.object(fresh, "check_protected_host"))
         self.enterContext(patch.object(fresh, "check_host_capacity"))
@@ -100,6 +105,8 @@ class FreshInstallStageTest(unittest.TestCase):
 
     def assert_locks(self):
         for pin in self.locks:
+            if pin == self.unlocked:
+                continue
             with pin.path.open("rb") as probe, self.assertRaises(BlockingIOError):
                 fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
 
@@ -126,12 +133,15 @@ class FreshInstallStageTest(unittest.TestCase):
         self.phase_fixture.guest = run.guest.name
         self.phase_fixture.lima_home = str(run.guest.lima_home)
         files = self.fixture_bytes | {Path(name): raw for name, (raw, _) in frames.items()}
+        for asset in (self.bundle, self.amd64, self.artifact_assets / forward.SUMS):
+            files[asset.relative_to(self.artifact)] = asset.read_bytes()
         for path, raw in files.items():
             destination = self.guest_root / path
             destination.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
             destination.write_bytes(raw)
             destination.chmod(0o400)
         try:
+            self.before_handoff()
             yield fresh.FreshGuestHandoff(self.guest_source, tuple(files), self.base, "a" * 64)
         finally:
             self.assert_locks()
@@ -257,9 +267,9 @@ class FreshInstallStageTest(unittest.TestCase):
         self.assertIs(run, self.run)
         self.assertTrue(runner.ready)
         self.assertEqual(inputs["binding"], self.binding)
-        self.assertEqual(inputs["asset_directory"], self.guest_root)
-        self.assertEqual(inputs["bundle"], self.guest_root / self.bundle.name)
-        self.assertEqual(inputs["linux_binaries"]["amd64"], self.guest_root / "bedrock-amd64")
+        self.assertEqual(inputs["asset_directory"], self.guest_root / self.artifact_assets.relative_to(self.artifact))
+        self.assertEqual(inputs["bundle"], self.guest_root / self.bundle.relative_to(self.artifact))
+        self.assertEqual(inputs["linux_binaries"]["amd64"], self.guest_root / self.amd64.relative_to(self.artifact))
         self.calls.append("install")
         return self.guest_uid
 
@@ -352,4 +362,120 @@ class FreshInstallStageTest(unittest.TestCase):
         self.after_handoff = retain_lock
         with self.assertRaises(BlockingIOError):
             self.launch()
+        self.assert_no_stage_completion()
+
+    def interrupt_handoff_registration(self, signum):
+        created = []
+        push_exit = fresh.ExitStack._push_cm_exit
+
+        def open_handoff(*args):
+            context = self.open_handoff(*args)
+            created.append(context)  # Keep the context alive even if ExitStack never registers it.
+            return context
+
+        def interrupt(stack, context, exit_method):
+            if created and context is created[-1]:
+                signal.raise_signal(signum)
+            return push_exit(stack, context, exit_method)
+
+        with patch.object(fresh.ExitStack, "_push_cm_exit", interrupt):
+            self.launch(open_guest_handoff=open_handoff)
+
+    def test_abort_after_handoff_entry_still_removes_it_before_unlock(self):
+        with self.assertRaisesRegex(InterruptedError, "smoke stage interrupted"):
+            self.interrupt_handoff_registration(signal.SIGTERM)
+        self.assertEqual(self.calls, ["handoff", "unmount"])
+        self.assert_no_stage_completion()
+
+    def test_alarm_after_handoff_entry_still_removes_it_before_unlock(self):
+        with self.assertRaisesRegex(ValueError, "smoke stage exceeded its deadline"):
+            self.interrupt_handoff_registration(signal.SIGALRM)
+        self.assertEqual(self.calls, ["handoff", "unmount"])
+        self.assert_no_stage_completion()
+
+    def assert_rejects_replaced_asset(self, asset):
+        def replace_asset():
+            path = self.guest_root / asset.relative_to(self.artifact)
+            path.chmod(0o600)
+            path.write_bytes(b"substituted release bytes")
+            path.chmod(0o400)
+
+        self.before_handoff = replace_asset
+        with self.assertRaisesRegex(ValueError, f"digest mismatch: .*{asset.name}"):
+            self.launch()
+        self.assertEqual(self.calls, ["handoff", "cleanup", "unmount"])
+        self.assert_no_stage_completion()
+
+    def test_rejects_substituted_guest_bundle_before_start(self):
+        self.assert_rejects_replaced_asset(self.bundle)
+
+    def test_rejects_substituted_guest_binary_before_start(self):
+        self.assert_rejects_replaced_asset(self.amd64)
+
+    def test_rejects_guest_binary_alias_to_verified_bytes_outside_mount(self):
+        def alias_binary():
+            path = self.guest_root / self.amd64.relative_to(self.artifact)
+            path.unlink()
+            path.symlink_to(self.amd64)
+
+        self.before_handoff = alias_binary
+        with self.assertRaisesRegex(ValueError, "expected an absolute canonical path"):
+            self.launch()
+        self.assertEqual(self.calls, ["handoff", "cleanup", "unmount"])
+        self.assert_no_stage_completion()
+
+    def test_rechecks_all_locks_after_final_input_check_before_start(self):
+        def release_lock():
+            self.unlocked, fd = self.run.lock_fds[-1]
+            fcntl.flock(fd, fcntl.LOCK_UN)
+
+        def make_runner(**kwargs):
+            runner = self.make_runner(**kwargs)
+
+            def recheck_inputs():
+                if runner.check_inputs.call_count == 2:
+                    release_lock()
+
+            runner.check_inputs.side_effect = recheck_inputs
+            return runner
+
+        with patch.object(fresh, "GuestRunner", side_effect=make_runner):
+            with self.assertRaisesRegex(ValueError, "lost a desktop slot lock"):
+                self.launch()
+        self.assertEqual(self.calls, ["handoff", "cleanup", "unmount"])
+        self.assert_no_stage_completion()
+
+    def test_rechecks_quarantine_after_final_input_check_before_start(self):
+        def make_runner(**kwargs):
+            runner = self.make_runner(**kwargs)
+
+            def recheck_inputs():
+                if runner.check_inputs.call_count == 2:
+                    (self.slot / fresh.SLOT_MARKER).write_text("{}")
+
+            runner.check_inputs.side_effect = recheck_inputs
+            return runner
+
+        with patch.object(fresh, "GuestRunner", side_effect=make_runner):
+            with self.assertRaisesRegex(ValueError, "quarantine or evidence directory changed"):
+                self.launch()
+        self.assertEqual(self.calls, ["handoff", "cleanup", "unmount"])
+        self.assert_no_stage_completion()
+
+    def test_stage_summary_cannot_publish_after_deadline_during_write(self):
+        write_record_at = host.write_record_at
+
+        with patch.object(fresh, "datetime", wraps=datetime) as clock:
+            clock.now.return_value = self.deadline - timedelta(minutes=4)
+
+            def expire_before_summary_link(fd, name, value, **kwargs):
+                if name == "stage.json":
+                    clock.now.return_value = self.deadline
+                return write_record_at(fd, name, value, **kwargs)
+
+            with patch.object(host, "write_record_at", side_effect=expire_before_summary_link):
+                with self.assertRaisesRegex(ValueError, "fresh smoke approval or artifact expired"):
+                    self.launch()
+        self.assertEqual(self.calls[-2:], ["cleanup", "unmount"])
+        self.assertTrue((self.run.directory / "stage-release_identity.json").exists())
         self.assert_no_stage_completion()

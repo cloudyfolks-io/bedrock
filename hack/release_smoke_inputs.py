@@ -76,11 +76,15 @@ def _interruption(signum):
     return InterruptedError(f"smoke inputs interrupted by {signal.Signals(signum).name}")
 
 
-@contextmanager
-def _owned_directory(parent, teardown_handoff):
+def require_single_threaded_launcher():
     if (threading.current_thread() is not threading.main_thread() or threading.active_count() != 1
             or (sys.platform == "linux" and len(os.listdir("/proc/self/task")) != 1)):
         raise ValueError("smoke inputs require a single-threaded main launcher")
+
+
+@contextmanager
+def _owned_directory(parent, teardown_handoff):
+    require_single_threaded_launcher()
     directory = None
     owner_fd = None
     armed = False

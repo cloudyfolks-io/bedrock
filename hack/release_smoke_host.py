@@ -134,7 +134,7 @@ def approved_slot_locks(locks, slot_directory):
     return locks
 
 
-def write_observations(run, record, required, observations, *, forward_digests=None):
+def write_observations(run, record, required, observations, *, forward_digests=None, before_link=None):
     """Write evidence only when every required check has observations."""
     if not isinstance(observations, Mapping):
         raise ValueError(f"completed {record} observations must be a mapping")
@@ -157,7 +157,7 @@ def write_observations(run, record, required, observations, *, forward_digests=N
         checks = {}
         for check, value in observations.items():
             checks[check] = write_record_at(fd, f"{record}-{check}.json", {**binding, "check": check, "observed": value})
-        return write_record_at(fd, f"{record}.json", {**binding, "checks": checks})
+        return write_record_at(fd, f"{record}.json", {**binding, "checks": checks}, before_link=before_link)
     finally:
         os.close(fd)
 

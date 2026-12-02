@@ -20,13 +20,15 @@ from release_grouped_smoke import (
     SLOT_COMPLETION, SLOT_MARKER, StageGuest, StageRun, check_held_slot, evidence_bytes, hold_slot,
     pinned_evidence, run_owned_stage, write_record, write_record_at,
 )
-from release_smoke_forward import FORWARD_EXIT_LIMIT, OBJECT_ID, RUNTIME_LIMIT, checked_file
-from release_smoke_guest import GuestRunner, LIMA_ROOT
+from release_smoke_forward import (
+    FORWARD_EXIT_LIMIT, MAX_ARCHIVE_SIZE, OBJECT_ID, RUNTIME_LIMIT, SUMS, checked_file, checked_sums, names,
+)
+from release_smoke_guest import GuestRunner, LIMA_ROOT, defer_signals
 from release_smoke_host import (
     approved_slot_locks, check_core_guest_teardown, check_host_capacity, check_protected_host,
     check_readonly_handoff, pinned_slot, record_core_guest_teardown, record_exists, write_observations,
 )
-from release_smoke_inputs import check_smoke_inputs
+from release_smoke_inputs import check_smoke_inputs, require_single_threaded_launcher
 from release_smoke_receipt import SHA256, _matches
 from release_stage_assets import private_scratch
 
@@ -85,9 +87,11 @@ def launch_fresh_install_stage(*, prepared, artifact_root, prove_artifact_isolat
     `open_guest_handoff(run, inputs, frames)` assembles the exact verified assets
     at their original relative paths and seals the runtime frames on
     `guest_root`. It yields a FreshGuestHandoff and removes the mount and reaps
-    helpers on exit, including on partial setup. The isolation proof covers
-    writable aliases, mount privileges, and the approved base. Never pass
-    controlling FDs to children.
+    helpers on exit, including on partial setup. Entry must enforce
+    `run.not_after` independently: stage signals are deferred until cleanup
+    is registered. Keep the launcher single-threaded and its handlers intact.
+    The isolation proof covers writable aliases, mount privileges, and the
+    approved base. Never pass controlling FDs to children.
     `install(run, runner, inputs)` installs the exact offline release on the
     owned runner using the rebased guest paths and returns its observed
     kube-system UID. `setup_panel(run, runner, guest_uid)` prepares the panel
@@ -98,6 +102,7 @@ def launch_fresh_install_stage(*, prepared, artifact_root, prove_artifact_isolat
     persists for independent reconciliation; the service still owns the
     artifact mount. This entry point has no batch completion or signing path.
     """
+    require_single_threaded_launcher()
     check_protected_host(fixture)
     locks = approved_slot_locks(locks, slot_directory)
     if (not isinstance(guest, StageGuest) or not _matches(r"br-[0-9a-f]{16}", guest.name)
@@ -148,6 +153,12 @@ def launch_fresh_install_stage(*, prepared, artifact_root, prove_artifact_isolat
         prepare_frames, replay_runtime = prepare_core_release_identity(
             inputs["bundle"], expected_binding=binding, expected_k0s=sqlite_assets["k0s_version"],
         )
+        archive, binaries = names(binding["tag"])
+        signed_sums = checked_sums(
+            inputs["asset_directory"] / SUMS, binding["sha256sums_sha256"], (archive, *binaries),
+        )
+        if signed_sums[archive] != binding["bundle_sha256"]:
+            raise ValueError("signed checksums differ from the approved fresh bundle")
         guest_inputs = MappingProxyType({
             "binding": inputs["binding"],
             "asset_directory": guest_root / inputs["asset_directory"].relative_to(artifact_root),
@@ -156,6 +167,10 @@ def launch_fresh_install_stage(*, prepared, artifact_root, prove_artifact_isolat
                 arch: guest_root / path.relative_to(artifact_root) for arch, path in inputs["linux_binaries"].items()
             }),
         })
+        guest_bundle, guest_binary = guest_inputs["bundle"], guest_inputs["linux_binaries"]["amd64"]
+        if (guest_bundle != guest_inputs["asset_directory"] / archive
+                or guest_binary != guest_inputs["asset_directory"] / binaries[0]):
+            raise ValueError("fresh guest asset paths differ from the verified artifact")
         identity = _attempt_identity(binding, uuid4().hex)
         require_current()
         check_held_slot(held)
@@ -164,6 +179,15 @@ def launch_fresh_install_stage(*, prepared, artifact_root, prove_artifact_isolat
                 or not os.path.samestat(os.fstat(slot), slot_directory.path.lstat())):
             raise ValueError("fresh smoke admission directories changed")
         marker_digest = write_record_at(slot, SLOT_MARKER, {**identity, "batch": str(batch)})
+
+        def check_quarantine(slot_fd):
+            if (not os.path.samestat(os.fstat(slot_fd), slot_directory.path.lstat())
+                    or not os.path.samestat(batch_info, batch.lstat())
+                    or record_exists(slot_fd, SLOT_COMPLETION)
+                    or not record_exists(slot_fd, SLOT_MARKER)
+                    or hashlib.sha256(evidence_bytes(SLOT_MARKER, slot_fd)).hexdigest() != marker_digest):
+                raise ValueError("fresh stage quarantine or evidence directory changed")
+
         write_record(batch / "started.json", {"nonce": identity["nonce"], "binding": binding})
         directory = batch / "run" / STAGE
         directory.parent.mkdir(mode=0o700)
@@ -184,7 +208,10 @@ def launch_fresh_install_stage(*, prepared, artifact_root, prove_artifact_isolat
 
         def capture(_run):
             nonlocal runner, replay_stage, check_inputs
-            handoff = handoff_stack.enter_context(open_guest_handoff(run, inputs, frames))
+            # A signal after __enter__ yields must wait for ExitStack to own __exit__.
+            with defer_signals():
+                handoff = handoff_stack.enter_context(open_guest_handoff(run, inputs, frames))
+            require_current()
             if not isinstance(handoff, FreshGuestHandoff) or _overlap(handoff.source, guest_root):
                 raise ValueError("fresh guest requires an isolated, approved handoff")
 
@@ -208,7 +235,15 @@ def launch_fresh_install_stage(*, prepared, artifact_root, prove_artifact_isolat
                 base=handoff.base, base_sha256=handoff.base_sha256, fixture=fixture, not_after=deadline, osd=True,
             )
             check_inputs()
+            if not {path.relative_to(guest_root) for path in (guest_bundle, guest_binary)} <= runner.input_files:
+                raise ValueError("fresh guest bundle and binary must be in the sealed input tree")
+            checked_file(guest_bundle, signed_sums[archive], MAX_ARCHIVE_SIZE)
+            checked_file(guest_binary, signed_sums[binaries[0]], MAX_ARCHIVE_SIZE)
             checked_file(guest_root / sqlite.RUNTIME_SCRIPT, pins.runtime_script_sha256, 128 * 1024)
+            check_inputs()
+            require_current()
+            check_quarantine(slot)
+            check_held_slot(held)
             runner.start()
             guest_uid = install(run, runner, guest_inputs)
             if not _matches(OBJECT_ID, guest_uid) or guest_uid == "00000000-0000-0000-0000-000000000000":
@@ -286,15 +321,12 @@ def launch_fresh_install_stage(*, prepared, artifact_root, prove_artifact_isolat
 
     # Reacquisition proves that no child kept a controlling descriptor.
     with hold_slot(locks) as held, pinned_slot(slot_directory) as slot:
-        if (hashlib.sha256(evidence_bytes(SLOT_MARKER, slot)).hexdigest() != marker_digest
-                or record_exists(slot, SLOT_COMPLETION)
-                or not os.path.samestat(batch_info, batch.lstat())):
-            raise ValueError("fresh stage quarantine or evidence directory changed")
+        check_quarantine(slot)
         verify_teardown()
         observations = replay_stage()
         if observations != live_observations:
             raise ValueError("retained fresh stage evidence changed during cleanup")
         check_held_slot(held)
         require_current()
-        stage_sha256 = write_observations(run, "stage", run.checks, observations)
+        stage_sha256 = write_observations(run, "stage", run.checks, observations, before_link=require_current)
     return FreshInstallStageEvidence(directory, run.nonce, stage_sha256, teardown_sha256)
