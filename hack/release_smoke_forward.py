@@ -385,6 +385,22 @@ def _frame_bytes(frame, run):
     return json.dumps(frame, sort_keys=True).encode() + b"\n"
 
 
+def runtime_pod_image_ids(repository, image):
+    """Return kubelet ImageRef spellings for a verified OCI image graph."""
+    return (f"{repository}@{image['digest']}", f"{repository}@{image['manifest']}",
+            image["config"], f"containerd://{image['config']}")
+
+
+def check_runtime_task(task, container_id, config, *, label):
+    """Bind the running task to the observed Pod container and platform config."""
+    _require_fields(task, ("container_id", "pid", "state", "image_config_digest", "cri_digest_field"),
+                    "running task")
+    if (task["container_id"] != container_id or not _positive_int(task["pid"])
+            or task["state"] != "RUNNING" or task["image_config_digest"] != config
+            or task["cri_digest_field"] not in ("imageId", "imageRef")):
+        raise ValueError(f"invalid {label} task identity")
+
+
 def check_runtime_images(observations, phases):
     """Verify one Bedrock and Fabric runtime per phase; only legacy source omits the task."""
     pending = {(phase, role) for phase in phases for role in PRODUCTS}
@@ -406,15 +422,10 @@ def check_runtime_images(observations, phases):
         pod = item["pod"]
         _require_fields(pod, ("deployment_uid", "pod_uid", "node", "image_id", "container_id"), "runtime Pod")
         # Kubelet publishes CRI ImageRef in Pod status; CRI ImageId is checked on the task.
-        repository = PRODUCTS[role]
-        image_ids = (
-            f"{repository}@{image['digest']}", f"{repository}@{image['manifest']}",
-            image["config"], f"containerd://{image['config']}",
-        )
         if (not all(_matches(OBJECT_ID, uid) for uid in (item["cluster_uid"], pod["deployment_uid"], pod["pod_uid"]))
                 or not _matches(r"[a-z0-9][a-z0-9.-]{0,252}", pod["node"])
                 or not _matches(r"containerd://" + SHA256, pod["container_id"])
-                or pod["image_id"] not in image_ids):
+                or pod["image_id"] not in runtime_pod_image_ids(PRODUCTS[role], image)):
             raise ValueError(f"invalid {phase} {role} Pod identity")
         cluster_uids.add(item["cluster_uid"])
         for field in ("deployment_uid", "pod_uid", "container_id"):
@@ -427,12 +438,7 @@ def check_runtime_images(observations, phases):
             if task is not None:
                 raise ValueError(f"invalid source {role} runtime image")
             continue
-        _require_fields(task, ("container_id", "pid", "state", "image_config_digest", "cri_digest_field"),
-                        "running task")
-        if (task["container_id"] != pod["container_id"] or not _positive_int(task["pid"])
-                or task["state"] != "RUNNING" or task["image_config_digest"] != image["config"]
-                or task["cri_digest_field"] not in ("imageId", "imageRef")):
-            raise ValueError(f"invalid {phase} {role} task identity")
+        check_runtime_task(task, pod["container_id"], image["config"], label=f"{phase} {role}")
     if len(cluster_uids) != 1:
         raise ValueError("runtime observations do not identify the same cluster")
     return cluster_uids.pop()
