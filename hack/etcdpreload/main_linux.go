@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -130,7 +131,8 @@ func checkUID(ctx context.Context, uid string) error {
 
 func run(ctx context.Context, path, archiveHash string, manifest, config digest.Digest, uid string) error {
 	if os.Geteuid() != 0 || manifest.Validate() != nil || manifest.Algorithm() != digest.SHA256 ||
-		config.Validate() != nil || config.Algorithm() != digest.SHA256 {
+		config.Validate() != nil || config.Algorithm() != digest.SHA256 || !filepath.IsAbs(path) ||
+		filepath.Clean(path) != path || filepath.Base(path) != "supplemental-etcd.tar" {
 		return errors.New("invalid supplemental guest or image pins")
 	}
 	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
@@ -140,16 +142,20 @@ func run(ctx context.Context, path, archiveHash string, manifest, config digest.
 	file := os.NewFile(uintptr(fd), path)
 	defer file.Close()
 	info, err := file.Stat()
-	var mount unix.Statfs_t
-	if err != nil || !info.Mode().IsRegular() || info.Size() <= 0 || info.Size() > 16*1024*1024*1024 ||
-		unix.Fstatfs(fd, &mount) != nil || mount.Type != unix.V9FS_MAGIC || mount.Flags&unix.ST_RDONLY == 0 {
-		return errors.New("supplemental archive is not on the read-only guest input mount")
+	if err != nil || !info.Mode().IsRegular() || info.Size() <= 0 || info.Size() > 16*1024*1024*1024 {
+		return errors.New("supplemental archive is not a bounded regular file")
+	}
+	if err := archiveMount(file); err != nil {
+		return err
 	}
 	hash := sha256.New()
 	if _, err := io.Copy(hash, file); err != nil || fmt.Sprintf("%x", hash.Sum(nil)) != archiveHash {
 		return errors.New("supplemental archive differs from its approval pin")
 	}
 	if _, err := file.Seek(0, io.SeekStart); err != nil {
+		return err
+	}
+	if err := archiveMount(file); err != nil {
 		return err
 	}
 	if err := checkUID(ctx, uid); err != nil {
