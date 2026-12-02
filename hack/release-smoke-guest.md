@@ -193,6 +193,37 @@ serial, monitor, or graphical console output. Transient commands stay in the
 runner's owned process group. Cleanup drains the exact scoped cgroup before
 it removes the instance or OSD; missing or mismatched ownership fails closed.
 
+## Fresh panel and streaming evidence
+
+The protected fresh SQLite adapter calls `release_core_panel.capture_core_panel`
+with its owned `GuestRunner`. Put the approved `hack/e2e/tenant/panel.sh` and
+Linux/amd64 `dist/e2e-tenant.test` in the sealed guest input tree. Build the
+test binary from the same signed harness with `CGO_ENABLED=0 go test -c -tags
+e2e -o dist/e2e-tenant.test ./test/e2e/tenant`. Pin the binary digest in the
+protected input assembly. The runner needs the structured
+`capture_fresh_check(..., check="panel")` API.
+
+Run this after deployment and fixture preparation. The fresh adapter still
+needs to retain the guest's independently established `kube-system` UID and
+the fixture VM UID. It must prepare the existing `acme-web` / `web` / `vm1`
+inventory and the `carol` project viewer in that guest. Reuse
+`hack/e2e/tenant/tenancy.sh` to issue the `admin` and `carol` fixture tokens
+inside the guest. Keep them at `/var/lib/bedrock/e2e-panel-tokens/{admin,carol}`
+in a root-owned `0700` directory, with root-owned `0600` files. The collector
+uses the guest's `/var/lib/bedrock/e2e-admin-password`, k0s admin kubeconfig,
+platform CA and the console/API/SSO host mappings from install. Never put
+credential files in the input mount. The panel collector does not install
+fixtures, issue credentials, or change host mappings.
+
+Keep the returned log and exit digests plus the original cluster, VM and
+binary pins outside the evidence directory. `replay_core_panel` checks
+`work-fresh-panel.log` and `work-fresh-panel-exit.json` against those pins
+and derives the separate `panel_login` and `streaming` observations. Require
+both observations to match their stage leaves on replay. The guest suppresses
+all raw test and fixture diagnostics; the native JSON contains only the
+selected test, attempt, fixture identity, and allowlisted assertions. The
+hosted tenant suite continues using the same test in verbose mode.
+
 ## Cleanup evidence
 
 Commands get monotonic deadlines, capped by approval expiry except for
