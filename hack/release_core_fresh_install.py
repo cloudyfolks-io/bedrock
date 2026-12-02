@@ -19,7 +19,12 @@ STAGE = "fresh_install_sqlite"
 SCHEMA = "bedrock-fresh-install/v1"
 CHECK = "install"
 SCRIPT = Path("e2e-fresh-install-guest.sh")
-SCRIPT_SHA256 = "5927e6d86cc359e982bd786d998a1a75b83a4ea22c3cbce627dddae9f39a6008"
+SCRIPT_SHA256 = "996834ce91d143f8ce3ff7394ffcf6ee17adb8952683107785a75e4bd5bdbbba"
+GUEST_FILES = {
+    SCRIPT: SCRIPT_SHA256,
+    Path("release_smoke_sqlite_log_mount.py"): "b0db23eb8f0b293d017f33eba82b8249b800ca089c2284ff539d961c5976690b",
+    Path("release_smoke_sqlite_serial_guest.py"): "d46f7a90f168e65974eca3f3e1e1ce4557ec56da03b600d684606c502d81f82e",
+}
 CRICTL = Path("crictl")
 CRICTL_LIMIT = 128 * 1024**2
 HARNESS_ROOT = Path("source-harness")
@@ -37,11 +42,14 @@ LIMITS = {LOG: 4096, EXIT: FORWARD_EXIT_LIMIT}
 def fresh_install_files(repo, binding):
     """Return exact harness files to seal with the verified assets before starting the guest."""
     _check_binding(binding)
-    script = Path(__file__).with_name(SCRIPT.name).read_bytes()
-    if hashlib.sha256(script).hexdigest() != SCRIPT_SHA256:
-        raise ValueError("installed fresh guest script differs from the reviewed bytes")
+    files = {}
+    for path, digest in GUEST_FILES.items():
+        raw = Path(__file__).with_name(path.name).read_bytes()
+        if hashlib.sha256(raw).hexdigest() != digest:
+            raise ValueError(f"installed fresh guest script differs from the reviewed bytes: {path}")
+        files[path] = (raw, path == SCRIPT)
     return {
-        SCRIPT: (script, True),
+        **files,
         **harness_files(repo, binding["source_sha"], HARNESS_ROOT, HARNESS, HARNESS),
     }
 
@@ -103,7 +111,7 @@ def capture_fresh_install(run, *, runner, inputs, crictl_sha256):
     if sums[archive] != binding["bundle_sha256"]:
         raise ValueError("signed checksums differ from the approved fresh bundle")
     harness = {HARNESS_ROOT / name: digest for name, (_, digest) in HARNESS.items()}
-    for path, digest in {SCRIPT: SCRIPT_SHA256, **harness}.items():
+    for path, digest in (GUEST_FILES | harness).items():
         if path not in runner.input_files:
             raise ValueError("fresh install requires the reviewed mounted harness")
         checked_file(runner.inputs / path, digest, 64 * 1024)

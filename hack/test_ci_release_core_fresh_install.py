@@ -37,7 +37,7 @@ class FreshInstallTest(unittest.TestCase):
         self.inputs = {"binding": binding, "asset_directory": assets, "bundle": assets / archive,
                        "linux_binaries": {"amd64": assets / binaries[0]}}
         harness = {install.HARNESS_ROOT / name: Path(__file__).parent.parent / name for name in install.HARNESS}
-        harness[install.SCRIPT] = Path(__file__).with_name(install.SCRIPT.name)
+        harness.update({path: Path(__file__).with_name(path.name) for path in install.GUEST_FILES})
         for path, original in harness.items():
             path = mount / path
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -72,9 +72,10 @@ class FreshInstallTest(unittest.TestCase):
             files = install.fresh_install_files(self.runner.inputs, binding)
         harness_files.assert_called_once_with(self.runner.inputs, binding["source_sha"],
                                              install.HARNESS_ROOT, install.HARNESS, install.HARNESS)
-        raw, executable = files[install.SCRIPT]
-        self.assertEqual(digest(raw), install.SCRIPT_SHA256)
-        self.assertIs(executable, True)
+        self.assertEqual(files.keys(), install.GUEST_FILES.keys())
+        for path, (raw, executable) in files.items():
+            self.assertEqual(digest(raw), install.GUEST_FILES[path])
+            self.assertEqual(executable, path == install.SCRIPT)
 
     def test_exact_arguments_and_native_data_custody(self):
         run = self.run_state
@@ -139,6 +140,7 @@ class FreshInstallTest(unittest.TestCase):
         messages = (
             "bundle or binary checksum failed",
             "bundle release metadata extraction failed",
+            "dedicated SQLite CRI log mount setup failed",
             "e2e-init harness failed",
             "kube-system UID query failed",
         )

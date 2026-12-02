@@ -260,14 +260,24 @@ coverage. Do not substitute it.
 The dedicated CRI log filesystem is a fixture prerequisite. The launcher
 must own a fresh ext4 disk per outer QEMU smoke guest, separate from the
 boot and Ceph disks. Attach it with virtio serial `bedrock-sqlite-cri`.
-Inside that guest, use `var-log-pods.mount` with
+The current QEMU contract only attaches the OSD. Live use requires a new
+approved GuestRunner/QEMU disk request and inventory/teardown contract for
+both the unchanged OSD and a second, separately owned, preformatted ext4
+image. Do not start the fresh stage with the current OSD-only fixture.
+
+The sealed fresh install runs `release_smoke_sqlite_log_mount.py` before
+`e2e-init.sh`. It admits the unique whole virtio device with the required
+serial and a preformatted ext4 filesystem. It never formats a device.
+Admission rejects an in-use disk and an occupied mountpoint. It installs
+`var-log-pods.mount` with
 `What=/dev/disk/by-id/virtio-bedrock-sqlite-cri`, `Where=/var/log/pods`,
-`Type=ext4`, and `Options=rw,nosuid,nodev,noexec`. Set the filesystem root
-to `root:root` mode `0755`, make the mount private, and keep kubelet's
-effective `podLogsDir` at `/var/log/pods`. This is the node that runs
+`Type=ext4`, and `Options=rw,nosuid,nodev,noexec,private`. The mount must
+pass `validate_fresh_log_mount`, and both k0s services bind to it. Keep
+kubelet's effective `podLogsDir` at `/var/log/pods`. This is the node that runs
 `virt-launcher`, not the nested SQLite worker. The fixture owner must
-reserve the block device and mount topology and keep them unexposed to
-other writers before arming.
+reserve the block device and mount topology from admission onward and keep
+them unexposed to other writers before arming. Provision the broker and its
+k0s service dependencies before invoking the fresh install.
 
 The guest-root broker needs `CAP_SYS_ADMIN` and `CAP_LINUX_IMMUTABLE`
 inside the guest. It must retain the block and mount descriptors, run

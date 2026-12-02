@@ -44,6 +44,9 @@ tar --zstd -xOf "$bundle" release/release.yaml >"$work/release/release.yaml" ||
   fail 'bundle release metadata extraction failed' "$?"
 [[ -s $work/release/release.yaml ]] || fail 'bundle release metadata is empty'
 
+python3 -BEs "$inputs/release_smoke_sqlite_log_mount.py" 3>&- 4>&- ||
+  fail 'dedicated SQLite CRI log mount setup failed' "$?"
+
 [[ $(realpath -e /usr/local/bin) == /usr/local/bin ]] || fail 'noncanonical guest binary directory'
 python3 - "$inputs/crictl" "$crictl_sha" 3>&- 4>&- <<'PY' || fail 'crictl verification or installation failed' "$?"
 import hashlib
