@@ -176,12 +176,17 @@ components:
     crdsToGroup: crds
     extraImages:
       - quay.io/k0sproject/k0s:v1.36.3-k0s.1
-  - name: bedrock
-    order: 90
-    dirs: [manifests/90-bedrock]
+  # The optional Build product. It has no manifests of its own: the component
+  # carries the build images, and the operator starts the Build controllers
+  # only when a release lists it. Delete this entry for a release without Build.
+  - name: build
+    addon: true
     extraImages:
       - alpine/git:v2.54.0
       - moby/buildkit:v0.31.2
+  - name: bedrock
+    order: 90
+    dirs: [manifests/90-bedrock]
   - name: catalog
     order: 92
     dirs: [manifests/92-catalog]
