@@ -95,6 +95,7 @@ func TestRunJoinInstallsWhenNotRunning(t *testing.T) {
 	}
 	assertAgentInstalled(t, root, dataDir, executable)
 	assertDeviceOwnership(t, root)
+	assertContainerdAppArmorBeforeK0s(t, root, e)
 }
 
 func TestRunJoinAcceptsAVIPThatAnswersPing(t *testing.T) {

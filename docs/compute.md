@@ -383,6 +383,24 @@ The operator keeps this catalog on.
 The role `bedrock-instancetype-reader` lets all signed-in users read the catalog.
 The role does not give any other right.
 
+## Container AppArmor profile
+
+containerd confines each container with its AppArmor profile `cri-containerd.apparmor.d`.
+Ubuntu 26.04 sets `kernel.apparmor_restrict_unprivileged_unconfined = 1`.
+With this setting the container processes get the stacked label `cri-containerd.apparmor.d//&unconfined`.
+The profile of containerd allows signals and ptrace only for the label `cri-containerd.apparmor.d`.
+QEMU then cannot signal its own vCPU threads, and every VM stops with `qemu:cpus_kick_thread: Permission denied`.
+
+`bedrock init` and `bedrock join` therefore install the profile before k0s starts, when AppArmor is enabled on the host.
+The profile is the default profile of the containerd that k0s ships, plus two rules.
+The rules allow `signal` and `ptrace` for the peer `cri-containerd.apparmor.d//&unconfined`.
+The file is `/etc/apparmor.d/bedrock-cri-containerd`.
+`apparmor.service` loads it at boot, before k0s.
+containerd does not generate its own profile when a profile of that name is loaded.
+The agent installs the profile again with the HostConfig step `containerdAppArmor`.
+On a host without AppArmor the step is `Skipped`.
+Bedrock does not change the sysctl, and pods stay confined.
+
 ## Limits
 
 - A VM with `cpu.dedicated` needs the static CPU manager policy of the kubelet. Without it the VM has the phase `Failed`.

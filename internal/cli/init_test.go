@@ -111,6 +111,10 @@ func fakeHost(t *testing.T) (string, *host.FakeExec) {
 	_ = os.WriteFile(filepath.Join(root, "etc", "os-release"), []byte("ID=ubuntu\nVERSION_ID=\"24.04\"\n"), 0o644)
 	_ = os.WriteFile(filepath.Join(root, "sys", "fs", "cgroup", "cgroup.controllers"), []byte("cpu\n"), 0o644)
 	_ = os.WriteFile(filepath.Join(root, "dev", "kvm"), nil, 0o600)
+	for _, path := range []string{"sys/kernel/security/apparmor/profiles", "sbin/apparmor_parser", "sys/module/apparmor/parameters/enabled"} {
+		_ = os.MkdirAll(filepath.Join(root, filepath.Dir(path)), 0o755)
+		_ = os.WriteFile(filepath.Join(root, path), []byte("Y\n"), 0o644)
+	}
 	e := &host.FakeExec{Responses: map[string]string{
 		"ip -json route show default":                 `[{"dst":"default","dev":"bond0.10"}]`,
 		"ip -json -4 addr show dev bond0.10":          `[{"addr_info":[{"family":"inet","local":"10.0.10.11","prefixlen":24}]}]`,
@@ -126,6 +130,7 @@ func fakeHost(t *testing.T) (string, *host.FakeExec) {
 		"/usr/local/bin/k0s start":                     "",
 		"/usr/local/bin/k0s kubectl get --raw=/readyz": "ok",
 		"sysctl -p " + filepath.Join(root, "etc", "sysctl.d", "80-bedrock-base.conf"): "",
+		"apparmor_parser -r " + filepath.Join(root, host.ContainerdAppArmorFile):      "",
 	}, Errors: map[string]error{
 		"blkid -p -o value -s TYPE /dev/sdb": &host.ExitError{Code: 2},
 		"ping -c 1 -W 1 10.0.10.10":          &host.ExitError{Code: 1},
@@ -283,6 +288,7 @@ func TestRunInitHappyPath(t *testing.T) {
 	}
 	assertAgentInstalled(t, root, dataDir, executable)
 	assertDeviceOwnership(t, root)
+	assertContainerdAppArmorBeforeK0s(t, root, e)
 }
 
 func assertDeviceOwnership(t *testing.T, root string) {
@@ -290,6 +296,27 @@ func assertDeviceOwnership(t *testing.T, root string) {
 	dropIn, err := os.ReadFile(filepath.Join(root, "etc", "k0s", "containerd.d", "cri-devices.toml"))
 	if err != nil || !strings.Contains(string(dropIn), "device_ownership_from_security_context = true") {
 		t.Fatalf("containerd device ownership drop-in %q %v", dropIn, err)
+	}
+}
+
+func assertContainerdAppArmorBeforeK0s(t *testing.T, root string, e *host.FakeExec) {
+	t.Helper()
+	path := filepath.Join(root, host.ContainerdAppArmorFile)
+	profile, err := os.ReadFile(path)
+	if err != nil || !strings.Contains(string(profile), "signal (send,receive) peer=cri-containerd.apparmor.d//&unconfined,") {
+		t.Fatalf("containerd apparmor profile %q %v", profile, err)
+	}
+	loaded, installed := -1, -1
+	for i, call := range e.Calls {
+		if call == "apparmor_parser -r "+path && loaded < 0 {
+			loaded = i
+		}
+		if strings.HasPrefix(call, "/usr/local/bin/k0s install ") && installed < 0 {
+			installed = i
+		}
+	}
+	if loaded < 0 || installed < 0 || loaded > installed {
+		t.Fatalf("apparmor profile loaded at call %d, k0s installed at call %d", loaded, installed)
 	}
 }
 
