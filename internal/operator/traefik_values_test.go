@@ -8,6 +8,7 @@ import (
 
 	sigyaml "sigs.k8s.io/yaml"
 
+	"github.com/cloudyfolks-io/bedrock/internal/addons"
 	"github.com/cloudyfolks-io/bedrock/internal/objectstorage"
 )
 
@@ -71,6 +72,9 @@ func TestTraefikReadsOnlyTheNamespacesOfBedrockRoutes(t *testing.T) {
 		proxyIngressRoute("example.com").GetNamespace(),
 		uploadIngressRoute("example.com").GetNamespace(),
 		objectstorage.StoreNamespace,
+		// The optional native registry routes here. The namespace is absent,
+		// and the list entry idle, in a release without that product.
+		addons.RegistryNativeNamespace,
 	}
 	for name, got := range map[string][]string{"kubernetesCRD": values.Providers.KubernetesCRD.Namespaces, "kubernetesIngress": values.Providers.KubernetesIngress.Namespaces} {
 		for _, namespace := range routed {

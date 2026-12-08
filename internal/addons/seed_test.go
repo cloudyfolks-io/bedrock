@@ -76,7 +76,7 @@ func TestSeedOnlyExposesPackagedLegacyProductAddons(t *testing.T) {
 		t.Fatal(err)
 	}
 	getAddon(t, c, CNPG)
-	for _, name := range []string{PerconaPS, Registry} {
+	for _, name := range []string{PerconaPS, Registry, RegistryNative} {
 		var addon v1alpha1.Addon
 		if err := c.Get(ctx, client.ObjectKey{Name: name}, &addon); !apierrors.IsNotFound(err) {
 			t.Fatalf("read %s: got %v, want NotFound", name, err)
