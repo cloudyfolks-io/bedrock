@@ -270,6 +270,24 @@ The condition `RuntimeReady` shows the state of these objects.
 | `database.enabled` | `false` | Turns on the database platform. |
 | `database.backup.bucket` | `bedrock-database-backups` | Bucket of the platform database backups. |
 
+## Native registry
+
+**Optional component.** The core release does not ship the addon `registry-native`.
+A release that was built with `release/optional/registry-native.yaml` has it.
+
+The addon installs CNCF Distribution with the Bedrock object store as its
+storage, a token service and an optional pull-through cache, in the namespace
+`bedrock-oci-registry`. It serves the kinds `Registry` and
+`RegistryCredential` without Harbor. The addon is off by default. The Setting
+`registry-native.enabled` sets the first state.
+
+The preflight waits for the Setting `registry-native.host` (`HostNotSet`),
+for the addon `registry` to be off (`HarborEnabled`) and for cert-manager
+(`CertManagerNotReady`).
+
+See `docs/registry-native.md` for the Settings, the logins, the seed command,
+the cache and the key rotation.
+
 ## Egress proxy
 
 Some upstream services are reachable only through an HTTP proxy.

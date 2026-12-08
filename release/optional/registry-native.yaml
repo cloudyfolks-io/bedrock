@@ -1,0 +1,7 @@
+# The native OCI registry is optional. The core release does not load this
+# file: build with `make release RELEASE_OPTIONAL=release/optional/registry-native.yaml`.
+components:
+  - name: registry-native
+    addon: true
+    version: 3.1.2
+    dirs: [manifests/addons/registry-native]

@@ -1,0 +1,67 @@
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: registry-public
+  namespace: bedrock-oci-registry
+spec:
+  secretName: registry-public-tls
+  dnsNames:
+    - ${BEDROCK_REGISTRY_NATIVE_HOST}
+  issuerRef:
+    group: cert-manager.io
+    kind: ClusterIssuer
+    name: ${BEDROCK_REGISTRY_NATIVE_ISSUER}
+---
+apiVersion: traefik.io/v1alpha1
+kind: IngressRoute
+metadata:
+  name: registry
+  namespace: bedrock-oci-registry
+spec:
+  entryPoints: [websecure]
+  routes:
+    - match: Host(`${BEDROCK_REGISTRY_NATIVE_HOST}`) && PathPrefix(`/v2/`)
+      kind: Rule
+      priority: 20
+      services:
+        - name: registry
+          port: 5000
+    - match: Host(`${BEDROCK_REGISTRY_NATIVE_HOST}`) && Path(`/token`)
+      kind: Rule
+      priority: 30
+      services:
+        - name: registry-token
+          port: 8080
+  tls:
+    secretName: registry-public-tls
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: registry-cache-public
+  namespace: bedrock-oci-registry
+spec:
+  secretName: registry-cache-public-tls
+  dnsNames:
+    - ${BEDROCK_REGISTRY_NATIVE_CACHE_HOST}
+  issuerRef:
+    group: cert-manager.io
+    kind: ClusterIssuer
+    name: ${BEDROCK_REGISTRY_NATIVE_ISSUER}
+---
+apiVersion: traefik.io/v1alpha1
+kind: IngressRoute
+metadata:
+  name: registry-cache
+  namespace: bedrock-oci-registry
+spec:
+  entryPoints: [websecure]
+  routes:
+    - match: Host(`${BEDROCK_REGISTRY_NATIVE_CACHE_HOST}`) && PathPrefix(`/v2/`)
+      kind: Rule
+      priority: 20
+      services:
+        - name: registry-cache
+          port: 5000
+  tls:
+    secretName: registry-cache-public-tls

@@ -82,6 +82,39 @@ func LoadBuildConfig(path string) (BuildConfig, error) {
 	return cfg, nil
 }
 
+// WithOptional adds the components of optional product files to a build
+// configuration. An optional file lists add-ons only: it cannot change the
+// core groups, the k0s version or the supported systems.
+func WithOptional(cfg BuildConfig, paths ...string) (BuildConfig, error) {
+	out := cfg
+	out.Components = slices.Clone(cfg.Components)
+	for _, path := range paths {
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			return BuildConfig{}, err
+		}
+		var optional struct {
+			Components []ComponentConfig `json:"components"`
+		}
+		if err := sigyaml.UnmarshalStrict(raw, &optional); err != nil {
+			return BuildConfig{}, fmt.Errorf("parse %s: %w", path, err)
+		}
+		if len(optional.Components) == 0 {
+			return BuildConfig{}, fmt.Errorf("%s lists no components", path)
+		}
+		for _, component := range optional.Components {
+			if !component.Addon || !validComponentName(component) || component.CRDsToGroup != "" {
+				return BuildConfig{}, fmt.Errorf("%s: optional component %q must be an addon that adds no CRDs to a core group", path, component.Name)
+			}
+			if slices.ContainsFunc(out.Components, func(known ComponentConfig) bool { return known.Name == component.Name }) {
+				return BuildConfig{}, fmt.Errorf("%s: component %q is listed twice", path, component.Name)
+			}
+			out.Components = append(out.Components, component)
+		}
+	}
+	return out, nil
+}
+
 func validComponentName(component ComponentConfig) bool {
 	if component.Addon {
 		return AddonNamePattern.MatchString(component.Name)

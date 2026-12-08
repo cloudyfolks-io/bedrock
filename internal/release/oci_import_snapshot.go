@@ -21,6 +21,14 @@ const (
 )
 
 func snapshotImport(source string, expected v1.Hash) ([]importObject, *os.File, error) {
+	return snapshotWith(source, func(root *os.Root, spool io.Writer) ([]importObject, error) {
+		return snapshotImportObjects(root, spool, expected)
+	})
+}
+
+// snapshotWith copies the blobs that walk selects into a private file and
+// returns a read-only handle to it after the file has lost its name.
+func snapshotWith(source string, walk func(*os.Root, io.Writer) ([]importObject, error)) ([]importObject, *os.File, error) {
 	root, err := os.OpenRoot(source)
 	if err != nil {
 		return nil, nil, err
@@ -36,7 +44,7 @@ func snapshotImport(source string, expected v1.Hash) ([]importObject, *os.File, 
 		return nil, nil, err
 	}
 	defer spool.Close()
-	objects, err := snapshotImportObjects(root, spool, expected)
+	objects, err := walk(root, spool)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -178,7 +186,8 @@ func openImportFile(root *os.Root, path string, cap int64) (*os.File, error) {
 	return file, nil
 }
 
-func importJSON(root *os.Root, path string, desc *v1.Descriptor, out any) ([]byte, error) {
+// readImportJSON returns bounded metadata bytes that match desc, if given.
+func readImportJSON(root *os.Root, path string, desc *v1.Descriptor) ([]byte, error) {
 	file, err := openImportFile(root, path, importMetadataLimit)
 	if err != nil {
 		return nil, err
@@ -193,6 +202,14 @@ func importJSON(root *os.Root, path string, desc *v1.Descriptor, out any) ([]byt
 		if err != nil || digest != desc.Digest || size != desc.Size {
 			return nil, fmt.Errorf("OCI manifest digest or size mismatch: %s", desc.Digest)
 		}
+	}
+	return raw, nil
+}
+
+func importJSON(root *os.Root, path string, desc *v1.Descriptor, out any) ([]byte, error) {
+	raw, err := readImportJSON(root, path, desc)
+	if err != nil {
+		return nil, err
 	}
 	// json/v2 matches struct keys case-sensitively and rejects duplicate names.
 	// Reject unknown members so aliases such as "Layers" cannot reach a registry.

@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 
 	"github.com/google/go-containerregistry/pkg/name"
@@ -19,9 +20,15 @@ type importObject struct {
 	offset int64
 }
 
-// ImportVerifiedOCI imports an authenticated Buildx layout by digest. The caller
-// must admit the whole staged artifact first. This slice has no workflow or CLI
-// caller and accepts only an explicit anonymous transport.
+var importRepositoryComponent = regexp.MustCompile(`^[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*$`)
+
+// ImportVerifiedOCI copies an admitted local Buildx image graph to a
+// digest-only OCI repository reference. It does not import signatures,
+// referrers, or signed release bytes. The caller must supply the independently
+// approved index digest and repository in target. This function checks image
+// content integrity; it does not verify provenance or destination authorization.
+// Current coverage uses an isolated registry transport; there is no CLI,
+// service, or promotion caller.
 func ImportVerifiedOCI(ctx context.Context, source string, target name.Digest, wire http.RoundTripper) error {
 	repo := target.Context()
 	host := (&url.URL{Host: repo.RegistryStr()}).Hostname()
@@ -32,12 +39,28 @@ func ImportVerifiedOCI(ctx context.Context, source string, target name.Digest, w
 	if err != nil || expected.Algorithm != "sha256" || wire == nil {
 		return fmt.Errorf("OCI import requires a SHA-256 destination and an explicit transport")
 	}
+	if repo.RegistryStr() == "" {
+		return fmt.Errorf("OCI import requires an explicit destination registry")
+	}
+	repository := repo.RepositoryStr()
+	// name.Repository permits dot and empty components that proxies can normalize.
+	for component := range strings.SplitSeq(repository, "/") {
+		if !importRepositoryComponent.MatchString(component) {
+			return fmt.Errorf("OCI import requires a canonical destination repository path")
+		}
+	}
 	objects, snapshot, err := snapshotImport(source, expected)
 	if err != nil {
 		return err
 	}
 	defer snapshot.Close()
+	_, err = pushImport(ctx, repo, objects, snapshot, wire)
+	return err
+}
 
+// pushImport uploads what the destination lacks, blobs first and the root
+// manifest last, and reads every object back. It returns the upload count.
+func pushImport(ctx context.Context, repo name.Repository, objects []importObject, snapshot io.ReaderAt, wire http.RoundTripper) (int, error) {
 	registry := importRegistry{
 		origin: url.URL{Scheme: repo.Scheme(), Host: repo.RegistryStr()},
 		path:   "/v2/" + repo.RepositoryStr(),
@@ -47,25 +70,25 @@ func ImportVerifiedOCI(ctx context.Context, source string, target name.Digest, w
 	for _, object := range objects {
 		found, err := registry.readBack(ctx, object)
 		if err != nil {
-			return fmt.Errorf("check OCI destination %s: %w", object.desc.Digest, err)
+			return 0, fmt.Errorf("check OCI destination %s: %w", object.desc.Digest, err)
 		}
 		if !found {
 			missing = append(missing, object)
 		}
 	}
-	for _, object := range missing {
+	for done, object := range missing {
 		if err := registry.upload(ctx, object, snapshot); err != nil {
-			return fmt.Errorf("upload OCI object %s: %w", object.desc.Digest, err)
+			return done, fmt.Errorf("upload OCI object %s: %w", object.desc.Digest, err)
 		}
 		found, err := registry.readBack(ctx, object)
 		if err != nil {
-			return fmt.Errorf("verify uploaded OCI object %s: %w", object.desc.Digest, err)
+			return done, fmt.Errorf("verify uploaded OCI object %s: %w", object.desc.Digest, err)
 		}
 		if !found {
-			return fmt.Errorf("uploaded OCI object %s is missing", object.desc.Digest)
+			return done, fmt.Errorf("uploaded OCI object %s is missing", object.desc.Digest)
 		}
 	}
-	return nil
+	return len(missing), nil
 }
 
 type importRegistry struct {

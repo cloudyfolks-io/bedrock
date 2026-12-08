@@ -1,0 +1,648 @@
+//go:build registryintegration
+
+package native
+
+import (
+	"bytes"
+	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/google/go-containerregistry/pkg/name"
+	v1 "github.com/google/go-containerregistry/pkg/v1"
+	"github.com/google/go-containerregistry/pkg/v1/empty"
+	"github.com/google/go-containerregistry/pkg/v1/layout"
+	"github.com/google/go-containerregistry/pkg/v1/mutate"
+	"github.com/google/go-containerregistry/pkg/v1/random"
+	"github.com/google/go-containerregistry/pkg/v1/types"
+	authenticationv1 "k8s.io/api/authentication/v1"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	ktypes "k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	"github.com/cloudyfolks-io/bedrock/internal/addons"
+	"github.com/cloudyfolks-io/bedrock/internal/objectstorage"
+	"github.com/cloudyfolks-io/bedrock/internal/objectstorage/s3"
+	"github.com/cloudyfolks-io/bedrock/internal/registry/seed"
+	"github.com/cloudyfolks-io/bedrock/internal/registry/token"
+	"github.com/cloudyfolks-io/bedrock/internal/registry/tokenserver"
+	"github.com/cloudyfolks-io/bedrock/internal/release"
+)
+
+// The test runs the shipped registry configuration on real Distribution
+// containers with an S3 store. Run it with:
+//
+//	REGTEST_REGISTRY_IMAGE=<distribution image> REGTEST_S3_IMAGE=<seaweedfs image> \
+//	REGTEST_DOCKER="sudo -n docker" go test -tags registryintegration -run Integration ./internal/registry/native
+//
+// It starts only containers and one network named regtest-<id>-* and removes them.
+
+const (
+	integrationHost     = "registry.example.com"
+	integrationUpstream = "https://upstream.example.com"
+	integrationBucket   = "bedrock-oci-registry"
+	integrationCacheTTL = "20s"
+)
+
+type docker struct {
+	t      *testing.T
+	prefix string
+	argv   []string
+}
+
+func (d docker) run(args ...string) string {
+	d.t.Helper()
+	out, err := d.try(args...)
+	if err != nil {
+		d.t.Fatalf("docker %s: %v\n%s", strings.Join(args, " "), err, out)
+	}
+	return strings.TrimSpace(out)
+}
+
+func (d docker) try(args ...string) (string, error) {
+	command := exec.Command(d.argv[0], append(append([]string{}, d.argv[1:]...), args...)...)
+	out, err := command.CombinedOutput()
+	return string(out), err
+}
+
+// start runs a detached container on the test network and returns the
+// loopback address of its published port.
+func (d docker) start(name string, port int, args ...string) string {
+	d.t.Helper()
+	full := d.prefix + "-" + name
+	d.t.Cleanup(func() {
+		if d.t.Failed() {
+			logs, _ := d.try("logs", "--tail", "60", full)
+			d.t.Logf("logs of %s:\n%s", full, logs)
+		}
+		_, _ = d.try("rm", "-f", "-v", full)
+	})
+	base := []string{"run", "-d", "--name", full, "--network", d.prefix, "--network-alias", name, "-p", fmt.Sprintf("127.0.0.1::%d", port)}
+	d.run(append(base, args...)...)
+	published := d.run("port", full, fmt.Sprintf("%d/tcp", port))
+	return strings.TrimSpace(strings.Split(published, "\n")[0])
+}
+
+func eventually(t *testing.T, what string, within time.Duration, check func() error) {
+	t.Helper()
+	deadline := time.Now().Add(within)
+	for {
+		err := check()
+		if err == nil {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("%s: %v", what, err)
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
+}
+
+type integration struct {
+	t       *testing.T
+	cluster client.Client
+	realm   string
+	signer  ed25519.PrivateKey
+	hosted  string
+	cache   string
+	store   func(prefix string) []string
+	images  layout.Path
+	index   v1.Hash
+	blob    v1.Hash
+}
+
+func writeFile(t *testing.T, dir, name, body string) string {
+	t.Helper()
+	path := filepath.Join(dir, name)
+	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func (i *integration) password(namespace, credential string) string {
+	i.t.Helper()
+	var secret corev1.Secret
+	if err := i.cluster.Get(i.t.Context(), client.ObjectKey{Namespace: namespace, Name: credential + "-docker"}, &secret); err != nil {
+		i.t.Fatal(err)
+	}
+	return string(secret.Data["password"])
+}
+
+// bearer asks the token service like a client would.
+func (i *integration) bearer(service, username, password string, scopes ...string) (string, int) {
+	i.t.Helper()
+	query := url.Values{"service": {service}, "scope": scopes}
+	req, err := http.NewRequestWithContext(i.t.Context(), http.MethodGet, i.realm+"?"+query.Encode(), nil)
+	if err != nil {
+		i.t.Fatal(err)
+	}
+	if username != "" {
+		req.SetBasicAuth(username, password)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		i.t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var body struct {
+		Token string `json:"token"`
+	}
+	_ = json.NewDecoder(resp.Body).Decode(&body)
+	return body.Token, resp.StatusCode
+}
+
+func (i *integration) call(method, address, path, bearer string, headers map[string]string, body []byte) (int, http.Header, []byte) {
+	i.t.Helper()
+	req, err := http.NewRequestWithContext(i.t.Context(), method, "http://"+address+path, bytes.NewReader(body))
+	if err != nil {
+		i.t.Fatal(err)
+	}
+	if bearer != "" {
+		req.Header.Set("Authorization", "Bearer "+bearer)
+	}
+	for key, value := range headers {
+		req.Header.Set(key, value)
+	}
+	resp, err := (&http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}).Do(req)
+	if err != nil {
+		i.t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(resp.Body)
+	return resp.StatusCode, resp.Header, raw
+}
+
+func (i *integration) seedTo(address, repository, username, password string, digest v1.Hash) (release.SeedReport, error) {
+	i.t.Helper()
+	target, err := name.NewDigest(address+"/"+repository+"@"+digest.String(), name.StrictValidation, name.Insecure)
+	if err != nil {
+		i.t.Fatal(err)
+	}
+	if username == "" {
+		return release.SeedVerifiedOCI(i.t.Context(), string(i.images), target, http.DefaultTransport, release.SeedOptions{})
+	}
+	wire := &seed.Transport{
+		Base: http.DefaultTransport, Registry: url.URL{Scheme: "http", Host: address}, Repository: repository,
+		Username: username, Password: password, Realm: i.realm,
+	}
+	report, err := release.SeedVerifiedOCI(i.t.Context(), string(i.images), target, wire, release.SeedOptions{})
+	if cause := wire.Err(); err != nil && cause != nil {
+		err = cause
+	}
+	return report, err
+}
+
+func integrationImages(t *testing.T) (layout.Path, v1.Hash, v1.Hash) {
+	t.Helper()
+	dir, err := layout.Write(t.TempDir(), empty.Index)
+	if err != nil {
+		t.Fatal(err)
+	}
+	index := mutate.IndexMediaType(empty.Index, types.OCIImageIndex)
+	var blob v1.Hash
+	for _, arch := range []string{"amd64", "arm64"} {
+		layer, err := random.Layer(1<<20, types.OCILayer)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if blob, err = layer.Digest(); err != nil {
+			t.Fatal(err)
+		}
+		image, err := mutate.ConfigFile(empty.Image, &v1.ConfigFile{OS: "linux", Architecture: arch})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if image, err = mutate.AppendLayers(image, layer); err != nil {
+			t.Fatal(err)
+		}
+		image = mutate.MediaType(image, types.OCIManifestSchema1)
+		index = mutate.AppendManifests(index, mutate.IndexAddendum{Add: image, Descriptor: v1.Descriptor{Platform: &v1.Platform{OS: "linux", Architecture: arch}}})
+	}
+	if err := dir.AppendIndex(index); err != nil {
+		t.Fatal(err)
+	}
+	digest, err := index.Digest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return dir, digest, blob
+}
+
+func newIntegration(t *testing.T) *integration {
+	t.Helper()
+	registryImage, storeImage := os.Getenv("REGTEST_REGISTRY_IMAGE"), os.Getenv("REGTEST_S3_IMAGE")
+	if registryImage == "" || storeImage == "" {
+		t.Skip("set REGTEST_REGISTRY_IMAGE and REGTEST_S3_IMAGE to run against real containers")
+	}
+	argv := strings.Fields(os.Getenv("REGTEST_DOCKER"))
+	if len(argv) == 0 {
+		argv = []string{"docker"}
+	}
+	suffix := make([]byte, 4)
+	if _, err := rand.Read(suffix); err != nil {
+		t.Fatal(err)
+	}
+	d := docker{t: t, prefix: fmt.Sprintf("regtest-%x", suffix), argv: argv}
+	d.run("network", "create", d.prefix)
+	t.Cleanup(func() { _, _ = d.try("network", "rm", d.prefix) })
+	work := t.TempDir()
+	if err := os.Chmod(work, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	i := &integration{t: t}
+	i.images, i.index, i.blob = integrationImages(t)
+
+	// The cluster side: real reconcilers and the real directory on a fake API.
+	access := &reviews{
+		tokens: map[string]authenticationv1.UserInfo{"token-admin": {Username: "root"}, "token-viewer": {Username: "vic"}},
+		allowed: map[string][]string{
+			"root": {"update addons /" + addons.RegistryNative},
+			"vic":  {"get registries acme/images"},
+		},
+	}
+	credential := func(ns, credentialName, permission string) *v1alpha1.RegistryCredential {
+		return &v1alpha1.RegistryCredential{
+			ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: credentialName, UID: ktypes.UID("cred-" + ns + "-" + credentialName), Generation: 1},
+			Spec:       v1alpha1.RegistryCredentialSpec{RegistryRef: v1alpha1.RegistryReference{Name: "images"}, Permission: permission},
+		}
+	}
+	i.cluster = fakeCluster(t, access, namespace("acme", "ns-a"), namespace("globex", "ns-g"),
+		registry("acme", "images", "reg-a", "ns-a"), registry("globex", "images", "reg-g", "ns-g"),
+		credential("acme", "ci", "pushPull"), credential("acme", "reader", "pull"), credential("acme", "owner", "manage"), credential("globex", "ci", "pushPull"),
+		addon(true), setting(hostSetting, integrationHost))
+	for _, key := range [][2]string{{"acme", "ci"}, {"acme", "reader"}, {"acme", "owner"}, {"globex", "ci"}} {
+		reconcileCredential(t, i.cluster, nil, key[0], key[1])
+	}
+
+	// Keys as the platform reconciler makes them. The token service signs
+	// with "current"; the registries also trust "next".
+	keys, _, err := rotateKeys(nil, "", "", rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	jwks, err := trustOf(keys)
+	if err != nil {
+		t.Fatal(err)
+	}
+	i.signer = ed25519.NewKeyFromSeed(keys[KeyNext])
+	keyFile := writeFile(t, work, "current", string(keys[KeyCurrent]))
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewUnstartedServer(&tokenserver.Handler{
+		Auth:     &Directory{Reader: i.cluster, Reviews: i.cluster},
+		Services: &tokenserver.KeyFile{Path: keyFile, Issuer: TokenIssuer, Names: map[string]bool{Service: false, CacheService: true}},
+	})
+	server.Listener = listener
+	server.Start()
+	t.Cleanup(server.Close)
+	i.realm = server.URL + tokenserver.Path
+
+	// The store, with real signature checks and path-style addressing.
+	credentials := s3.Credentials{AccessKey: "regtestaccess", SecretKey: "regtest-secret-key-not-in-any-config"}
+	identities := fmt.Sprintf(`{"identities":[{"name":"registry","credentials":[{"accessKey":%q,"secretKey":%q}],"actions":["Admin","Read","Write","List","Tagging"]}]}`,
+		credentials.AccessKey, credentials.SecretKey)
+	storeAddress := d.start("s3", 8333, "-v", writeFile(t, work, "s3.json", identities)+":/etc/seaweedfs/s3.json:ro", storeImage,
+		"server", "-dir=/data", "-s3", "-s3.port=8333", "-s3.config=/etc/seaweedfs/s3.json", "-master.volumeSizeLimitMB=64", "-volume.max=40")
+	store := &s3.Client{}
+	eventually(t, "create the bucket", 90*time.Second, func() error {
+		err := store.CreateBucket(context.Background(), "http://"+storeAddress, objectstorage.Region, credentials, integrationBucket)
+		if s3.IsCode(err, s3.BucketAlreadyOwnedByYou) || s3.IsCode(err, s3.BucketAlreadyExists) {
+			return nil
+		}
+		return err
+	})
+	i.store = func(prefix string) []string {
+		t.Helper()
+		var keys []string
+		next := ""
+		for {
+			page, err := store.ListObjectsV2(context.Background(), "http://"+storeAddress, objectstorage.Region, credentials, integrationBucket, prefix, next)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, object := range page.Objects {
+				keys = append(keys, object.Key)
+			}
+			if !page.Truncated {
+				return keys
+			}
+			next = page.NextToken
+		}
+	}
+
+	// An upstream without credentials stands in for a public registry.
+	upstream := d.start("upstream", 5000, registryImage)
+	eventually(t, "upstream registry", 60*time.Second, func() error {
+		resp, err := http.Get("http://" + upstream + "/v2/")
+		if err != nil {
+			return err
+		}
+		resp.Body.Close()
+		return nil
+	})
+	if _, err := i.seedTo(upstream, "library/app", "", "", i.index); err != nil {
+		t.Fatalf("fill the upstream: %v", err)
+	}
+
+	// The shipped configuration, with only the addresses of this test changed.
+	objects := rendered(t, builtAddon(t), map[string]string{
+		hostSetting: integrationHost, "registry-native.cache-upstream": integrationUpstream, "registry-native.cache-ttl": "1h",
+	})
+	trust := writeFile(t, work, JWKSFile, string(jwks))
+	start := func(configMap string) string {
+		raw, _, _ := unstructured.NestedString(named(t, objects, "ConfigMap", configMap).Object, "data", "config.yml")
+		for from, to := range map[string]string{
+			"https://" + integrationHost + "/token": i.realm,
+			objectstorage.Endpoint:                  "http://s3:8333",
+			integrationUpstream:                     "http://upstream:5000",
+			"ttl: 1h":                               "ttl: " + integrationCacheTTL,
+		} {
+			raw = strings.ReplaceAll(raw, from, to)
+		}
+		if strings.Contains(raw, credentials.SecretKey) || strings.Contains(raw, credentials.AccessKey) {
+			t.Fatal("the registry configuration holds store credentials")
+		}
+		config := writeFile(t, work, configMap+".yml", raw)
+		// The same identity and root file system as the Deployment.
+		address := d.start(configMap, 5000, "--user", "10000:10000", "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
+			"-v", config+":/etc/registry/config/config.yml:ro", "-v", trust+":/etc/registry/trust/"+JWKSFile+":ro",
+			"-e", "OTEL_TRACES_EXPORTER=none", "-e", HTTPSecretKey+"=regtest-http-secret",
+			"-e", StoreAccessKey+"="+credentials.AccessKey, "-e", StoreSecretKey+"="+credentials.SecretKey,
+			"--entrypoint", "registry", registryImage, "serve", "/etc/registry/config/config.yml")
+		eventually(t, configMap+" registry", 60*time.Second, func() error {
+			resp, err := http.Get("http://" + address + "/v2/")
+			if err != nil {
+				return err
+			}
+			resp.Body.Close()
+			if resp.StatusCode != http.StatusUnauthorized {
+				return fmt.Errorf("HTTP %d", resp.StatusCode)
+			}
+			return nil
+		})
+		return address
+	}
+	i.hosted, i.cache = start("registry"), start("registry-cache")
+	return i
+}
+
+func TestIntegrationDistributionWithTokensSeedsAndCache(t *testing.T) {
+	i := newIntegration(t)
+	acme := token.Binding{ProjectUID: "ns-a", RegistryUID: "reg-a"}.RepositoryNamespace()
+	globex := token.Binding{ProjectUID: "ns-g", RegistryUID: "reg-g"}.RepositoryNamespace()
+	manifest := "/manifests/" + i.index.String()
+	accept := map[string]string{"Accept": string(types.OCIImageIndex)}
+	robot := func(ns, credential string) (string, string) {
+		return RobotUsername(ns, credential), i.password(ns, credential)
+	}
+	ciUser, ciPassword := robot("acme", "ci")
+	readerUser, readerPassword := robot("acme", "reader")
+	ownerUser, ownerPassword := robot("acme", "owner")
+	foreignUser, foreignPassword := robot("globex", "ci")
+	scope := func(repository, actions string) string { return "repository:" + repository + ":" + actions }
+
+	t.Run("anonymous access is refused", func(t *testing.T) {
+		status, header, _ := i.call(http.MethodGet, i.hosted, "/v2/", "", nil, nil)
+		challenge := header.Get("WWW-Authenticate")
+		if status != http.StatusUnauthorized || !strings.Contains(challenge, `realm="`+i.realm+`"`) || !strings.Contains(challenge, `service="`+Service+`"`) {
+			t.Fatalf("HTTP %d, challenge %q", status, challenge)
+		}
+		if _, status := i.bearer(Service, "", "", scope(acme+"/app", "pull")); status != http.StatusUnauthorized {
+			t.Fatalf("anonymous token: HTTP %d", status)
+		}
+		if _, status := i.bearer(Service, ciUser, "wrong", scope(acme+"/app", "pull")); status != http.StatusUnauthorized {
+			t.Fatalf("wrong password: HTTP %d", status)
+		}
+		if status, _, _ := i.call(http.MethodGet, i.hosted, "/v2/"+acme+"/app"+manifest, "", accept, nil); status != http.StatusUnauthorized {
+			t.Fatalf("anonymous pull: HTTP %d", status)
+		}
+	})
+
+	t.Run("a project seeds by digest and a repeat uploads nothing", func(t *testing.T) {
+		report, err := i.seedTo(i.hosted, acme+"/app", ciUser, ciPassword, i.index)
+		if err != nil || report.Uploaded != report.Blobs+report.Manifests || report.Manifests != 3 || report.Blobs != 4 {
+			t.Fatalf("first seed %+v: %v", report, err)
+		}
+		report, err = i.seedTo(i.hosted, acme+"/app", ciUser, ciPassword, i.index)
+		if err != nil || report.Uploaded != 0 {
+			t.Fatalf("second seed %+v: %v", report, err)
+		}
+		// The blob is in the bucket under the hosted root, by path-style address.
+		want := "hosted/docker/registry/v2/blobs/sha256/" + i.blob.Hex[:2] + "/" + i.blob.Hex + "/data"
+		if keys := i.store("hosted/docker/registry/v2/blobs/sha256/" + i.blob.Hex[:2] + "/"); len(keys) != 1 || keys[0] != want {
+			t.Fatalf("store keys %v, want %s", keys, want)
+		}
+	})
+
+	t.Run("pull and push follow the permission of the credential", func(t *testing.T) {
+		pull, _ := i.bearer(Service, readerUser, readerPassword, scope(acme+"/app", "pull,push,delete"))
+		status, _, raw := i.call(http.MethodGet, i.hosted, "/v2/"+acme+"/app"+manifest, pull, accept, nil)
+		if digest, _, _ := v1.SHA256(bytes.NewReader(raw)); status != http.StatusOK || digest != i.index {
+			t.Fatalf("pull with a pull credential: HTTP %d", status)
+		}
+		if status, _, _ := i.call(http.MethodPost, i.hosted, "/v2/"+acme+"/app/blobs/uploads/", pull, nil, nil); status != http.StatusUnauthorized {
+			t.Fatalf("push with a pull credential: HTTP %d", status)
+		}
+		if _, err := i.seedTo(i.hosted, acme+"/app2", readerUser, readerPassword, i.index); err == nil || !strings.Contains(err.Error(), "may not push") {
+			t.Fatalf("seed with a pull credential: %v", err)
+		}
+		push, _ := i.bearer(Service, ciUser, ciPassword, scope(acme+"/app", "pull,push,delete"))
+		if status, _, _ := i.call(http.MethodDelete, i.hosted, "/v2/"+acme+"/app"+manifest, push, nil, nil); status != http.StatusUnauthorized {
+			t.Fatalf("delete with a pushPull credential: HTTP %d", status)
+		}
+		for _, catalog := range []string{pull, push} {
+			if status, _, _ := i.call(http.MethodGet, i.hosted, "/v2/_catalog", catalog, nil, nil); status != http.StatusUnauthorized {
+				t.Fatalf("catalog: HTTP %d", status)
+			}
+		}
+		// A Bedrock user who may only read the Registry object may only pull.
+		viewer, status := i.bearer(Service, "vic", "token-viewer", scope(acme+"/app", "pull,push"))
+		if status != http.StatusOK {
+			t.Fatalf("viewer token: HTTP %d", status)
+		}
+		if status, _, _ := i.call(http.MethodGet, i.hosted, "/v2/"+acme+"/app"+manifest, viewer, accept, nil); status != http.StatusOK {
+			t.Fatalf("viewer pull: HTTP %d", status)
+		}
+		if status, _, _ := i.call(http.MethodPost, i.hosted, "/v2/"+acme+"/app/blobs/uploads/", viewer, nil, nil); status != http.StatusUnauthorized {
+			t.Fatalf("viewer push: HTTP %d", status)
+		}
+	})
+
+	t.Run("another project cannot read, write or mount", func(t *testing.T) {
+		foreign, status := i.bearer(Service, foreignUser, foreignPassword, scope(globex+"/app", "pull,push"), scope(acme+"/app", "pull,push"))
+		if status != http.StatusOK {
+			t.Fatalf("token: HTTP %d", status)
+		}
+		if status, _, _ := i.call(http.MethodGet, i.hosted, "/v2/"+acme+"/app"+manifest, foreign, accept, nil); status != http.StatusUnauthorized {
+			t.Fatalf("cross-project pull: HTTP %d", status)
+		}
+		if status, _, _ := i.call(http.MethodPost, i.hosted, "/v2/"+acme+"/app/blobs/uploads/", foreign, nil, nil); status != http.StatusUnauthorized {
+			t.Fatalf("cross-project push: HTTP %d", status)
+		}
+		// Distribution wants pull on the source of a mount. Without it the
+		// request is refused; the client then uploads the blob itself.
+		mount := "/v2/" + globex + "/app/blobs/uploads/?mount=" + i.blob.String() + "&from=" + acme + "/app"
+		if status, _, _ := i.call(http.MethodPost, i.hosted, mount, foreign, nil, nil); status == http.StatusCreated {
+			t.Fatal("a blob was mounted from another project")
+		}
+		if status, _, _ := i.call(http.MethodGet, i.hosted, "/v2/"+globex+"/app/blobs/"+i.blob.String(), foreign, nil, nil); status != http.StatusNotFound {
+			t.Fatalf("the foreign blob is readable after the refused mount: HTTP %d", status)
+		}
+		if status, _, _ := i.call(http.MethodPost, i.hosted, "/v2/"+globex+"/app/blobs/uploads/", foreign, nil, nil); status != http.StatusAccepted {
+			t.Fatalf("the destination push must still work: HTTP %d", status)
+		}
+		// Inside one Registry the mount works.
+		own, _ := i.bearer(Service, ciUser, ciPassword, scope(acme+"/copy", "pull,push"), scope(acme+"/app", "pull"))
+		ownMount := "/v2/" + acme + "/copy/blobs/uploads/?mount=" + i.blob.String() + "&from=" + acme + "/app"
+		if status, _, _ := i.call(http.MethodPost, i.hosted, ownMount, own, nil, nil); status != http.StatusCreated {
+			t.Fatalf("mount inside the Registry: HTTP %d", status)
+		}
+	})
+
+	t.Run("the registry trusts only its own service and keys", func(t *testing.T) {
+		wrongAudience, _ := i.bearer(CacheService, ciUser, ciPassword, scope(acme+"/app", "pull"))
+		if status, _, _ := i.call(http.MethodGet, i.hosted, "/v2/"+acme+"/app"+manifest, wrongAudience, accept, nil); status != http.StatusUnauthorized {
+			t.Fatalf("a cache token on the hosted registry: HTTP %d", status)
+		}
+		sign := func(issuerName string, key ed25519.PrivateKey) string {
+			issuer, err := token.NewIssuer(issuerName, Service, key)
+			if err != nil {
+				t.Fatal(err)
+			}
+			response, err := issuer.Issue("forger", Service, []string{scope(acme+"/app", "pull")}, func(string) (string, error) { return token.PermissionManage, nil })
+			if err != nil {
+				t.Fatal(err)
+			}
+			return response.Token
+		}
+		_, unknown, err := ed25519.GenerateKey(rand.Reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for name, forged := range map[string]string{"unknown key": sign(TokenIssuer, unknown), "wrong issuer": sign("someone-else", i.signer)} {
+			if status, _, _ := i.call(http.MethodGet, i.hosted, "/v2/"+acme+"/app"+manifest, forged, accept, nil); status != http.StatusUnauthorized {
+				t.Fatalf("%s: HTTP %d", name, status)
+			}
+		}
+		// The next key is already trusted, so a rotation rejects no token.
+		if status, _, _ := i.call(http.MethodGet, i.hosted, "/v2/"+acme+"/app"+manifest, sign(TokenIssuer, i.signer), accept, nil); status != http.StatusOK {
+			t.Fatalf("a token of the next key: HTTP %d", status)
+		}
+	})
+
+	t.Run("an administrator seeds shared images that everyone pulls", func(t *testing.T) {
+		if _, err := i.seedTo(i.hosted, SeedNamespace+"/library/app", ciUser, ciPassword, i.index); err == nil || !strings.Contains(err.Error(), "may not push") {
+			t.Fatalf("a project seeded the shared namespace: %v", err)
+		}
+		if _, err := i.seedTo(i.hosted, SeedNamespace+"/library/app", "vic", "token-viewer", i.index); err == nil || !strings.Contains(err.Error(), "may not push") {
+			t.Fatalf("a viewer seeded the shared namespace: %v", err)
+		}
+		report, err := i.seedTo(i.hosted, SeedNamespace+"/library/app", "root", "token-admin", i.index)
+		if err != nil || report.Manifests != 3 {
+			t.Fatalf("admin seed %+v: %v", report, err)
+		}
+		shared, _ := i.bearer(Service, foreignUser, foreignPassword, scope(SeedNamespace+"/library/app", "pull,push"))
+		if status, _, _ := i.call(http.MethodGet, i.hosted, "/v2/"+SeedNamespace+"/library/app"+manifest, shared, accept, nil); status != http.StatusOK {
+			t.Fatalf("pull of a shared image: HTTP %d", status)
+		}
+		if status, _, _ := i.call(http.MethodPost, i.hosted, "/v2/"+SeedNamespace+"/library/app/blobs/uploads/", shared, nil, nil); status != http.StatusUnauthorized {
+			t.Fatalf("a project pushed to the shared namespace: HTTP %d", status)
+		}
+	})
+
+	t.Run("the cache pulls through, evicts, and leaves seeded images alone", func(t *testing.T) {
+		if status, _, _ := i.call(http.MethodGet, i.cache, "/v2/library/app"+manifest, "", accept, nil); status != http.StatusUnauthorized {
+			t.Fatalf("anonymous cache pull: HTTP %d", status)
+		}
+		cached, status := i.bearer(CacheService, readerUser, readerPassword, scope("library/app", "pull,push"))
+		if status != http.StatusOK {
+			t.Fatalf("cache token: HTTP %d", status)
+		}
+		status, _, raw := i.call(http.MethodGet, i.cache, "/v2/library/app"+manifest, cached, accept, nil)
+		if digest, _, _ := v1.SHA256(bytes.NewReader(raw)); status != http.StatusOK || digest != i.index {
+			t.Fatalf("pull-through manifest: HTTP %d", status)
+		}
+		status, _, raw = i.call(http.MethodGet, i.cache, "/v2/library/app/blobs/"+i.blob.String(), cached, nil, nil)
+		if digest, _, _ := v1.SHA256(bytes.NewReader(raw)); status != http.StatusOK || digest != i.blob {
+			t.Fatalf("pull-through blob: HTTP %d", status)
+		}
+		if status, _, _ := i.call(http.MethodPost, i.cache, "/v2/library/app/blobs/uploads/", cached, nil, nil); status < 400 {
+			t.Fatalf("a push to the cache: HTTP %d", status)
+		}
+		// The same digest now exists under both roots.
+		cacheKey := "cache/docker/registry/v2/blobs/sha256/" + i.blob.Hex[:2] + "/" + i.blob.Hex + "/data"
+		hostedKey := "hosted/docker/registry/v2/blobs/sha256/" + i.blob.Hex[:2] + "/" + i.blob.Hex + "/data"
+		eventually(t, "the cached blob in the store", 30*time.Second, func() error {
+			if keys := i.store(cacheKey); len(keys) != 1 {
+				return fmt.Errorf("keys %v", keys)
+			}
+			return nil
+		})
+		for _, key := range i.store("") {
+			if !strings.HasPrefix(key, "hosted/") && !strings.HasPrefix(key, "cache/") {
+				t.Fatalf("an object outside the two roots: %s", key)
+			}
+		}
+		// The cache drops its copy after the TTL. The hosted copy stays.
+		eventually(t, "eviction of the cached blob", 90*time.Second, func() error {
+			if keys := i.store(cacheKey); len(keys) != 0 {
+				return fmt.Errorf("still cached: %v", keys)
+			}
+			return nil
+		})
+		if keys := i.store(hostedKey); len(keys) != 1 {
+			t.Fatalf("the eviction removed the seeded blob: %v", keys)
+		}
+		pull, _ := i.bearer(Service, readerUser, readerPassword, scope(acme+"/app", "pull"))
+		status, _, raw = i.call(http.MethodGet, i.hosted, "/v2/"+acme+"/app/blobs/"+i.blob.String(), pull, nil, nil)
+		if digest, _, _ := v1.SHA256(bytes.NewReader(raw)); status != http.StatusOK || digest != i.blob {
+			t.Fatalf("the seeded blob after the eviction: HTTP %d", status)
+		}
+		if status, _, _ := i.call(http.MethodGet, i.hosted, "/v2/"+acme+"/app"+manifest, pull, accept, nil); status != http.StatusOK {
+			t.Fatalf("the seeded image after the eviction: HTTP %d", status)
+		}
+	})
+
+	t.Run("a manage credential deletes and a deleted credential stops", func(t *testing.T) {
+		manage, _ := i.bearer(Service, ownerUser, ownerPassword, scope(acme+"/copy", "pull,push,delete"))
+		if _, err := i.seedTo(i.hosted, acme+"/copy", ownerUser, ownerPassword, i.index); err != nil {
+			t.Fatal(err)
+		}
+		if status, _, _ := i.call(http.MethodDelete, i.hosted, "/v2/"+acme+"/copy"+manifest, manage, nil, nil); status != http.StatusAccepted {
+			t.Fatalf("delete with a manage credential: HTTP %d", status)
+		}
+		if status, _, _ := i.call(http.MethodGet, i.hosted, "/v2/"+acme+"/copy"+manifest, manage, accept, nil); status != http.StatusNotFound {
+			t.Fatalf("the deleted manifest: HTTP %d", status)
+		}
+		var credential v1alpha1.RegistryCredential
+		if err := i.cluster.Get(t.Context(), client.ObjectKey{Namespace: "acme", Name: "ci"}, &credential); err != nil {
+			t.Fatal(err)
+		}
+		if err := i.cluster.Delete(t.Context(), &credential); err != nil {
+			t.Fatal(err)
+		}
+		reconcileCredential(t, i.cluster, nil, "acme", "ci")
+		if _, status := i.bearer(Service, ciUser, ciPassword, scope(acme+"/app", "pull")); status != http.StatusUnauthorized {
+			t.Fatalf("a deleted credential got a token: HTTP %d", status)
+		}
+	})
+}

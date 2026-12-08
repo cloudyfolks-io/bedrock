@@ -251,9 +251,9 @@ func TestCoreReleaseExcludesLegacyDatabaseAndHarbor(t *testing.T) {
 	if len(bundle.Spec.UpgradeFrom) != 0 {
 		t.Fatalf("first lean release advertises in-place upgrades from %v", bundle.Spec.UpgradeFrom)
 	}
-	for _, name := range []string{"cnpg", "percona-ps", "registry"} {
+	for _, name := range []string{"cnpg", "percona-ps", "registry", "registry-native"} {
 		if _, ok := bundle.Addons[name]; ok {
-			t.Errorf("legacy addon %s is in the core release", name)
+			t.Errorf("legacy or optional addon %s is in the core release", name)
 		}
 	}
 	for _, group := range bundle.Groups {
@@ -267,7 +267,7 @@ func TestCoreReleaseExcludesLegacyDatabaseAndHarbor(t *testing.T) {
 	}
 	for _, image := range bundle.Images {
 		for _, legacy := range []string{
-			"cloudnative-pg/", "goharbor/", "percona/", "valkey/",
+			"cloudnative-pg/", "goharbor/", "percona/", "valkey/", "library/registry:",
 			"redis_exporter:", "rclone/rclone:", "library/haproxy:",
 		} {
 			if strings.Contains(image, legacy) {

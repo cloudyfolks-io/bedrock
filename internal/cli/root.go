@@ -29,6 +29,7 @@ func Commands() map[string]Command {
 		"login":             loginCommand,
 		"proxy":             proxyCommand,
 		"backup":            backupCommand,
+		"registry":          registryCommand,
 	}
 }
 
