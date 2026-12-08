@@ -258,6 +258,7 @@ The script starts a registry and a git server as Containers of the project, with
 The git server serves two bare repositories as plain files.
 The script adds the lab CA to the git, BuildKit and builder images and loads them on the node.
 It sets the Settings `build.git-image`, `build.buildkit-image` and `build.builder-image` to these images until the stage `down`.
+It sets the Setting `build.enabled` to `true` until the stage `down`. The release must list the component `build`.
 The registry, git and busybox images are loaded on the node too.
 The builds need a route to the internet for the base images, the buildpacks and the run image.
 
@@ -265,8 +266,8 @@ The builds need a route to the internet for the base images, the buildpacks and 
 | --- | --- |
 | `prepare` | The lab CA, the images and the repositories. |
 | `serve` | The registry and the git server are `Running`. |
-| `dockerfile` | A Dockerfile build is `Succeeded`. The BuildKit container does not hold the git token and has the push credential. The logs start with the clone. The registry holds the image and the cache tag. |
-| `buildpacks` | A buildpacks build is `Succeeded` and the registry holds the image. |
+| `dockerfile` | A Dockerfile build is `Succeeded`. The BuildKit container does not hold the git token and has the push credential. The logs start with the clone. The registry holds the image and the cache tag. The status holds the commit and a digest that the registry serves. |
+| `buildpacks` | A buildpacks build is `Succeeded` and the registry holds the image. The status holds the commit and a digest that the registry serves. |
 | `cancel` | A running build is deleted, and its Job, pod and ConfigMap are gone. No Secret is left. |
 | `down` | The lab objects are removed and the Settings are reset. |
 
@@ -419,7 +420,7 @@ The lab script `hack/lab-build.sh` proves the builds that run.
 | Step | Check |
 | --- | --- |
 | `build_roles` | A viewer reads `builds` and `builds/logs` and cannot create a Build. An owner creates a Build and reads its logs. A stranger cannot read the logs. |
-| `build_missing_secret` | A Build with a missing push Secret has `Ready=False` with the reason `SecretNotFound`. A push Secret of the wrong type gives `SecretTypeInvalid`. Neither Build has a Job. The step sets `network.dns-servers`, because a Build with no DNS server waits with `NoDNSServers`. `build_cleanup` empties the Setting. |
+| `build_missing_secret` | A Build with a missing push Secret has `Ready=False` with the reason `SecretNotFound`. A push Secret of the wrong type gives `SecretTypeInvalid`. Neither Build has a Job. The step sets `network.dns-servers`, because a Build with no DNS server waits with `NoDNSServers`. The step also sets `build.enabled` to `true`, because a Build waits with `BuildDisabled` without it. `build_cleanup` empties both Settings. |
 | `build_kata_gate` | With no Kata, a Build of each type has the reason `KataUnavailable` and no Job. The step skips this check when the Addon `kata` is `Ready`. |
 | `build_logs` | The owner reads the logs of a Build through the proxy API. With Kata ready, a Build with a pod returns the `git-clone` header. Without Kata, the gated Build returns the answer `the build has no pod yet`. |
 | `build_immutable` | A change of the spec of a Build is refused. |

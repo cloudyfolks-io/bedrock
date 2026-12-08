@@ -20,7 +20,18 @@ const (
 	cnbRestorerName = "restorer"
 	cnbBuilderName  = "builder"
 	cnbCacheFlag    = "-cache-image="
+	cnbReportFile   = layersDir + "/report.toml"
 )
+
+// cnbExporterScript runs the exporter and, only after a successful export,
+// writes the image digest of its report to the termination message.
+const cnbExporterScript = `set -eu
+` + cnbLifecycleDir + cnbExporterName + ` "$@"
+digest=$(sed -n 's/^[[:space:]]*digest[[:space:]]*=[[:space:]]*"\(sha256:[0-9a-f]\{64\}\)".*/\1/p' "${CNB_REPORT_FILE:-` + cnbReportFile + `}" | head -n 1) || digest=
+if [ -n "$digest" ]; then
+  printf '%s' "$digest" > "${TERMINATION_LOG:-` + terminationLog + `}" || true
+fi
+`
 
 type cnbPhase struct {
 	name string
@@ -85,7 +96,7 @@ func cnbContainer(in BuildInput, phase cnbPhase) corev1.Container {
 	return corev1.Container{
 		Name:            phase.name,
 		Image:           in.BuilderImage,
-		Command:         []string{cnbLifecycleDir + phase.name},
+		Command:         cnbCommand(phase),
 		Args:            phase.args(in),
 		WorkingDir:      workspaceDir,
 		Env:             env,
@@ -97,13 +108,20 @@ func cnbContainer(in BuildInput, phase cnbPhase) corev1.Container {
 	}
 }
 
+func cnbCommand(phase cnbPhase) []string {
+	if phase.name == cnbExporterName {
+		return []string{"sh", "-c", cnbExporterScript, cnbExporterName}
+	}
+	return []string{cnbLifecycleDir + phase.name}
+}
+
 func buildpacksVolumes(in BuildInput) []corev1.Volume {
 	tier := tierOf(in.Build.Spec.Size)
-	return []corev1.Volume{
+	return append([]corev1.Volume{
 		scratchVolume(workspaceVolume, tier),
 		scratchVolume(layersVolume, tier),
 		pushSecretVolumeOf(in),
-	}
+	}, gitCAVolumes(in)...)
 }
 
 func renderBuildpacksBuild(in BuildInput) (Rendered, error) {

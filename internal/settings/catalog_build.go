@@ -35,8 +35,9 @@ type RegistryMirror struct {
 
 func buildDefinitions() []Definition {
 	return []Definition{
+		{"build.enabled", "false", "Turns the optional Build product on. When false, the operator makes no Job and a Build shows the reason BuildDisabled.", boolean},
 		{"build.git-image", DefaultBuildGitImage, "Image of the git-clone step of a Build. It must hold git and sh, and run as user 1001.", imageReference},
-		{"build.buildkit-image", DefaultBuildBuildKitImage, "Image that runs BuildKit for a Build of type dockerfile. It must be the image without the rootless suffix: the build pod is privileged inside a Kata microVM.", imageReference},
+		{"build.buildkit-image", DefaultBuildBuildKitImage, "Image that runs BuildKit for a Build of type dockerfile. It must be the image without the rootless suffix: the build pod is privileged inside a Kata microVM. It must hold sh, tr and sed.", imageReference},
 		{"build.builder-image", DefaultBuildBuilderImage, "Cloud Native Buildpacks builder image for a Build of type buildpacks. It is not in the offline bundle: serve it from a registry mirror on an air-gapped cluster.", imageReference},
 		{"build.run-image", DefaultBuildRunImage, "Cloud Native Buildpacks run image for a Build of type buildpacks. It is not in the offline bundle: serve it from a registry mirror on an air-gapped cluster.", imageReference},
 		{"build.default-timeout", DefaultBuildTimeout, "Time limit of a Build that sets no spec.timeout. From 1m to 24h.", wholeSecondsBetween(minBuildDuration, maxBuildDuration)},

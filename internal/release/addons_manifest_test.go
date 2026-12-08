@@ -276,3 +276,32 @@ func TestCoreReleaseExcludesLegacyDatabaseAndHarbor(t *testing.T) {
 		}
 	}
 }
+
+func TestBuildProductIsASeparateComponentWithItsOwnImages(t *testing.T) {
+	buildImages := []string{"alpine/git:v2.54.0", "moby/buildkit:v0.31.2"}
+	with, _ := buildReal(t, "build", "bedrock")
+	if !Includes(with, "build") {
+		t.Fatal("the release does not list the build component")
+	}
+	for _, image := range buildImages {
+		if !slices.Contains(with.Images, image) {
+			t.Errorf("the release with the build component lacks the image %s: %v", image, with.Images)
+		}
+	}
+	if objects := with.Addons["build"]; len(objects) != 0 {
+		t.Errorf("the build component installs no object, got %d", len(objects))
+	}
+
+	without, _ := buildReal(t, "bedrock")
+	if Includes(without, "build") {
+		t.Fatal("a release without the build component must not list it")
+	}
+	for _, image := range without.Images {
+		if strings.Contains(image, "alpine/git") || strings.Contains(image, "buildkit") {
+			t.Errorf("the release without the build component carries the build image %s", image)
+		}
+	}
+	if len(without.Groups) == 0 || len(with.Groups) != len(without.Groups) {
+		t.Errorf("the build component must not change the ordered groups: %d and %d", len(with.Groups), len(without.Groups))
+	}
+}

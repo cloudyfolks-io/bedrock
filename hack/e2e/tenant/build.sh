@@ -32,7 +32,12 @@ build_dns_setting() {
   kubectl patch setting network.dns-servers --type merge -p "{\"spec\":{\"value\":\"$1\"}}"
 }
 
+build_enabled_setting() {
+  kubectl patch setting build.enabled --type merge -p "{\"spec\":{\"value\":\"$1\"}}"
+}
+
 build_prepare_secrets() {
+  build_enabled_setting true
   build_dns_setting 198.51.100.53
   kubectl -n "$NS" create secret docker-registry "$build_push_secret" --docker-server=registry.example.test --docker-username=robot --docker-password=pushword --dry-run=client -o yaml | kubectl apply -f -
   kubectl -n "$NS" create secret generic "$build_git_secret" --from-literal=username=robot --from-literal=token=build-e2e-token --dry-run=client -o yaml | kubectl apply -f -
@@ -133,4 +138,5 @@ build_cleanup() {
   kubectl -n "$NS" get secret "$build_push_secret" "$build_git_secret" build-wrong-type
   kubectl -n "$NS" delete secret "$build_push_secret" "$build_git_secret" build-wrong-type
   build_dns_setting ""
+  build_enabled_setting ""
 }

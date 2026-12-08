@@ -1,8 +1,12 @@
 package container
 
 import (
+	"bytes"
 	"context"
+	"crypto/x509"
+	"encoding/pem"
 	"fmt"
+	"strconv"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -17,6 +21,7 @@ import (
 )
 
 const (
+	SettingBuildEnabled        = "build.enabled"
 	SettingBuildGitImage       = "build.git-image"
 	SettingBuildBuildKitImage  = "build.buildkit-image"
 	SettingBuildBuilderImage   = "build.builder-image"
@@ -36,7 +41,7 @@ type buildStep func(ctx context.Context, b v1alpha1.Build, in BuildInput) (Build
 
 func (r BuildResolver) Resolve(ctx context.Context, b v1alpha1.Build, labels map[string]string) (BuildInput, *Gate, error) {
 	in := BuildInput{Build: b, Labels: labels}
-	steps := []buildStep{r.stepSettings, r.stepTimeout, r.stepSubnet, r.stepDefaultGroup, r.stepSecrets, r.stepKata}
+	steps := []buildStep{r.stepEnabled, r.stepSettings, r.stepTimeout, r.stepSubnet, r.stepDefaultGroup, r.stepSecrets, r.stepKata}
 	for _, step := range steps {
 		next, gate, err := step(ctx, b, in)
 		if err != nil || gate != nil {
@@ -74,6 +79,19 @@ func (r BuildResolver) durationSetting(ctx context.Context, key string) (time.Du
 		return 0, gateOf(ReasonInvalidSpec, "the Setting %s is not a valid duration", key), nil
 	}
 	return parsed, nil, nil
+}
+
+// stepEnabled keeps the optional Build product off until an administrator
+// turns it on. A disabled cluster creates no Job and reads no Secret.
+func (r BuildResolver) stepEnabled(ctx context.Context, _ v1alpha1.Build, in BuildInput) (BuildInput, *Gate, error) {
+	value, err := r.settingValue(ctx, SettingBuildEnabled)
+	if err != nil {
+		return in, nil, err
+	}
+	if enabled, parseErr := strconv.ParseBool(value); parseErr != nil || !enabled {
+		return in, gateOf(ReasonBuildDisabled, "the Setting %s is not true: ask an administrator to turn the Build product on", SettingBuildEnabled), nil
+	}
+	return in, nil, nil
 }
 
 func (r BuildResolver) stepSettings(ctx context.Context, _ v1alpha1.Build, in BuildInput) (BuildInput, *Gate, error) {
@@ -174,10 +192,36 @@ func (r BuildResolver) stepSecrets(ctx context.Context, b v1alpha1.Build, in Bui
 	if err != nil || gate != nil {
 		return in, gate, err
 	}
-	if len(gitSecret.Data[gitUsernameKey]) == 0 || len(gitSecret.Data[gitTokenKey]) == 0 {
-		return in, gateOf(ReasonSecretTypeInvalid, "the git secret %q must have the keys %s and %s", git, gitUsernameKey, gitTokenKey), nil
+	hasUser, hasToken := len(gitSecret.Data[gitUsernameKey]) != 0, len(gitSecret.Data[gitTokenKey]) != 0
+	ca := gitSecret.Data[gitCAKey]
+	if hasUser != hasToken || (!hasToken && len(ca) == 0) {
+		return in, gateOf(ReasonSecretTypeInvalid, "the git secret %q must have the keys %s and %s, or the key %s, or all three", git, gitUsernameKey, gitTokenKey, gitCAKey), nil
 	}
+	if len(ca) != 0 && !validCABundle(ca) {
+		return in, gateOf(ReasonSecretTypeInvalid, "the key %s of the git secret %q must hold only PEM certificates", gitCAKey, git), nil
+	}
+	in.GitAuth, in.GitCA = hasToken, len(ca) != 0
 	return in, nil, nil
+}
+
+// validCABundle accepts only a list of parseable PEM certificates, so a
+// private key or a token pasted in the CA key never reaches the build pod.
+func validCABundle(raw []byte) bool {
+	rest := bytes.TrimSpace(raw)
+	count := 0
+	for len(rest) > 0 {
+		var block *pem.Block
+		block, rest = pem.Decode(rest)
+		if block == nil || block.Type != "CERTIFICATE" {
+			return false
+		}
+		if _, err := x509.ParseCertificate(block.Bytes); err != nil {
+			return false
+		}
+		count++
+		rest = bytes.TrimSpace(rest)
+	}
+	return count > 0
 }
 
 func (r BuildResolver) secret(ctx context.Context, namespace, name, purpose string) (corev1.Secret, *Gate, error) {

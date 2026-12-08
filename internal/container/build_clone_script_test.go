@@ -121,3 +121,32 @@ func TestCloneScriptWithoutATokenSetsNoHeader(t *testing.T) {
 		t.Fatalf("header set without a token:\n%s", raw)
 	}
 }
+
+func TestCloneScriptReportsTheResolvedCommitOnlyOnSuccess(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git is not installed")
+	}
+	source := t.TempDir()
+	runGit(t, source, "init", "-q")
+	must(t, os.WriteFile(filepath.Join(source, "a"), []byte("a"), 0o644))
+	runGit(t, source, "add", ".")
+	runGit(t, source, "-c", "commit.gpgsign=false", "commit", "-q", "-m", "a")
+	head := runGit(t, source, "rev-parse", "HEAD")
+	path := os.Getenv("PATH")
+
+	log := filepath.Join(t.TempDir(), "termination-log")
+	if out, err := runCloneScript(t, t.TempDir(), path, "GIT_URL="+source, "GIT_REVISION=main", "TERMINATION_LOG="+log); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	if raw, _ := os.ReadFile(log); string(raw) != head || !commitPattern.MatchString(string(raw)) {
+		t.Fatalf("termination message %q, want the commit %s", raw, head)
+	}
+
+	failed := filepath.Join(t.TempDir(), "termination-log")
+	if out, err := runCloneScript(t, t.TempDir(), path, "GIT_URL="+source, "GIT_REVISION=no-such-revision", "TERMINATION_LOG="+failed); err == nil {
+		t.Fatalf("a missing revision must fail:\n%s", out)
+	}
+	if raw, err := os.ReadFile(failed); err == nil {
+		t.Fatalf("a failed clone must leave the termination message to the log: %q", raw)
+	}
+}

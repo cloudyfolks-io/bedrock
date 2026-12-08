@@ -2,6 +2,7 @@ package container
 
 import (
 	"fmt"
+	"regexp"
 	"strings"
 	"time"
 
@@ -36,6 +37,8 @@ type BuildDecision struct {
 	Message    string
 	StartedAt  *time.Time
 	FinishedAt *time.Time
+	Digest     string
+	Commit     string
 }
 
 func IsTerminalBuildPhase(phase string) bool {
@@ -57,7 +60,7 @@ func DecideBuild(obs BuildObservation) BuildDecision {
 		}
 		switch condition.Type {
 		case batchv1.JobComplete:
-			return BuildDecision{Phase: v1alpha1.BuildPhaseSucceeded, Reason: ReasonSucceeded, Message: "the image is pushed", StartedAt: started, FinishedAt: firstTime(obs.Job.Status.CompletionTime, condition.LastTransitionTime)}
+			return BuildDecision{Phase: v1alpha1.BuildPhaseSucceeded, Reason: ReasonSucceeded, Message: "the image is pushed", StartedAt: started, FinishedAt: firstTime(obs.Job.Status.CompletionTime, condition.LastTransitionTime), Digest: ReportedDigest(obs.Pods), Commit: ReportedCommit(obs.Pods)}
 		case batchv1.JobFailed:
 			reason, message := failureOf(condition, obs.Pods)
 			return BuildDecision{Phase: v1alpha1.BuildPhaseFailed, Reason: reason, Message: message, StartedAt: started, FinishedAt: firstTime(nil, condition.LastTransitionTime)}
@@ -70,6 +73,46 @@ func DecideBuild(obs BuildObservation) BuildDecision {
 		return BuildDecision{Phase: v1alpha1.BuildPhaseRunning, Reason: ReasonRunning, Message: "the build is running", StartedAt: started}
 	}
 	return BuildDecision{Phase: v1alpha1.BuildPhasePending, Reason: ReasonStarting, Message: "the build waits for its pod"}
+}
+
+var (
+	digestPattern = regexp.MustCompile(`^sha256:[a-f0-9]{64}$`)
+	commitPattern = regexp.MustCompile(`^[a-f0-9]{40,64}$`)
+)
+
+// ReportedDigest reads the image digest that the main container wrote to its
+// termination message after a successful push. The build pod runs tenant code,
+// so the value is accepted only when it is exactly a sha256 digest.
+func ReportedDigest(pods []corev1.Pod) string {
+	for _, pod := range pods {
+		for _, status := range pod.Status.ContainerStatuses {
+			if value, ok := reportedValue(status, digestPattern); ok {
+				return value
+			}
+		}
+	}
+	return ""
+}
+
+// ReportedCommit reads the commit that the git-clone container resolved.
+func ReportedCommit(pods []corev1.Pod) string {
+	for _, pod := range pods {
+		if status, found := containerStatus(pod.Status.InitContainerStatuses, gitCloneContainerName); found {
+			if value, ok := reportedValue(status, commitPattern); ok {
+				return value
+			}
+		}
+	}
+	return ""
+}
+
+func reportedValue(status corev1.ContainerStatus, pattern *regexp.Regexp) (string, bool) {
+	terminated := status.State.Terminated
+	if terminated == nil || terminated.ExitCode != 0 {
+		return "", false
+	}
+	value := strings.TrimSpace(terminated.Message)
+	return value, pattern.MatchString(value)
 }
 
 func decideMissingJob(obs BuildObservation) BuildDecision {
@@ -274,6 +317,8 @@ func BuildStatusOf(b v1alpha1.Build, gate *Gate, decision BuildDecision, jobName
 	}
 	if gate == nil && decision.Phase == v1alpha1.BuildPhaseSucceeded {
 		status.Image = b.Spec.Output.Image
+		status.Digest = decision.Digest
+		status.Commit = decision.Commit
 	}
 	return status
 }

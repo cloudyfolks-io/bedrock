@@ -15,11 +15,21 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	"github.com/cloudyfolks-io/bedrock/internal/kinds"
 )
 
+// SetupBuildsWithManager registers the controllers of the optional Build
+// product. The operator calls it only for a release that includes the product.
 func SetupBuildsWithManager(mgr ctrl.Manager) error {
+	return kinds.SetupWhenServed(mgr, "build", requiredKinds, setupBuildControllers)
+}
+
+func setupBuildControllers(mgr ctrl.Manager) error {
 	r := &BuildReconciler{Client: mgr.GetClient(), Secrets: mgr.GetAPIReader(), Scheme: mgr.GetScheme(), Now: time.Now}
-	return r.SetupWithManager(mgr)
+	if err := r.SetupWithManager(mgr); err != nil {
+		return err
+	}
+	return (&BuildConfigReconciler{Client: mgr.GetClient()}).SetupWithManager(mgr)
 }
 
 func (r *BuildReconciler) SetupWithManager(mgr ctrl.Manager) error {
@@ -31,7 +41,7 @@ func (r *BuildReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Watches(&v1alpha1.Subnet{}, handler.EnqueueRequestsFromMapFunc(r.buildsOfSubnet)).
 		Watches(&v1alpha1.Cluster{}, handler.EnqueueRequestsFromMapFunc(r.pendingBuilds)).
 		Watches(&v1alpha1.Setting{}, handler.EnqueueRequestsFromMapFunc(r.pendingBuilds), builder.WithPredicates(predicate.NewPredicateFuncs(func(obj client.Object) bool {
-			return strings.HasPrefix(obj.GetName(), "network.")
+			return strings.HasPrefix(obj.GetName(), "network.") || obj.GetName() == SettingBuildEnabled
 		}))).
 		Complete(r)
 }
