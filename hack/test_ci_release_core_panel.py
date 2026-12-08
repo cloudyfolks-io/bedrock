@@ -84,6 +84,22 @@ class PanelReplayTest(unittest.TestCase):
             {"expected_guest_uid": VM_UID},
             {"expected_vm_uid": GUEST_UID},
             {"test_sha256": "4" * 64},
+        ):
+            with self.subTest(kwargs=kwargs), self.assertRaises(ValueError):
+                self.replay(**kwargs)
+
+    def test_rejects_nil_or_shared_guest_and_vm_uids_even_with_matching_capture(self):
+        nil = "00000000-0000-0000-0000-000000000000"
+        for guest_uid, vm_uid in ((nil, VM_UID), (GUEST_UID, nil), (nil, nil), (GUEST_UID, GUEST_UID)):
+            record = captured_record()
+            record["guest_uid"] = guest_uid
+            record["panel_login"] = record["panel_login"] | {"vm_uid": vm_uid}
+            records = self.records | {panel.LOG: encoded(record)}
+            with self.subTest(guest_uid=guest_uid, vm_uid=vm_uid), self.assertRaisesRegex(ValueError, "exact guest"):
+                self.replay(records=records, expected_guest_uid=guest_uid, expected_vm_uid=vm_uid)
+
+    def test_rejects_edited_bytes(self):
+        for kwargs in (
             {"records": self.records | {panel.LOG: self.records[panel.LOG] + b"\n"},
              "capture_sha256": pins_for(self.records)},
         ):

@@ -7,7 +7,7 @@ from pathlib import Path
 from release_core_evidence import CORE_STAGE_CHECKS, NONCE, _attempt_identity, _json_bytes
 from release_grouped_smoke import StageGuest, StageRun
 from release_smoke_forward import (
-    FORWARD_EXIT_LIMIT, OBJECT_ID, SUMS, checked_file, checked_sums, clean_guest_command_exit, names, private_bytes,
+    FORWARD_EXIT_LIMIT, LIVE_OBJECT_ID, SUMS, checked_file, checked_sums, clean_guest_command_exit, names, private_bytes,
     stable_file,
 )
 from release_smoke_forward_stage import harness_files
@@ -151,6 +151,6 @@ def replay_fresh_install(run, *, records, capture_sha256):
     clean_guest_command_exit(records[EXIT])
     record = _json_bytes(records[LOG], limit=LIMITS[LOG])
     _require_fields(record, (*identity, "guest_uid"), "native fresh install UID")
-    if any(record[key] != value for key, value in identity.items()) or not _matches(OBJECT_ID, record["guest_uid"]):
+    if any(record[key] != value for key, value in identity.items()) or not _matches(LIVE_OBJECT_ID, record["guest_uid"]):
         raise ValueError("fresh install UID record differs from the approved attempt")
     return record["guest_uid"]

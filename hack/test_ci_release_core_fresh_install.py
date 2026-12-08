@@ -130,6 +130,9 @@ class FreshInstallTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "owned guest command"):
             install.replay_fresh_install(run, records=records | {install.EXIT: records[install.EXIT] + b"\n"},
                                          capture_sha256=pins)
+        nil = {**records, install.LOG: json.dumps(native | {"guest_uid": "00000000-0000-0000-0000-000000000000"}).encode()}
+        with self.assertRaisesRegex(ValueError, "approved attempt"):
+            install.replay_fresh_install(run, records=nil, capture_sha256={k: digest(v) for k, v in nil.items()})
         records[install.LOG] = json.dumps(native | {"admin_password": "must stay in guest"}).encode()
         with self.assertRaisesRegex(ValueError, "unexpected fields"):
             install.replay_fresh_install(run, records=records, capture_sha256={k: digest(v) for k, v in records.items()})
