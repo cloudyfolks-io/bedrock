@@ -20,6 +20,7 @@ func steps() []step {
 		{name: "tenantLegs", run: legsStep},
 		{name: "containerdMirrors", run: mirrorsStep},
 		{name: "containerdDevices", run: devicesStep},
+		{name: "containerdAppArmor", run: appArmorStep},
 	}
 }
 
