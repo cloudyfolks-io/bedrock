@@ -68,6 +68,7 @@ Read `docs/authn.md` for users, groups, LDAP and OIDC, API tokens,
 - [Storage keys](docs/storage.md): the cephx key type, its kernel rule and the rotation stages.
 - [Object storage](docs/object-storage.md): S3 users and buckets on the shared Ceph object store.
 - [Legacy managed databases](docs/database.md): reference for older bundles and migration.
+- [Native registry](docs/registry-native.md): the optional OCI registry on CNCF Distribution, image seeding and the pull-through cache.
 - [Legacy Harbor registry](docs/registry.md): reference for older bundles and migration.
 - [Proxy and panel API](docs/proxy.md): the edge service for the panel and the API.
 - [Panel](docs/panel.md): the web console.
