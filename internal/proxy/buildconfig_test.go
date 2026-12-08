@@ -13,6 +13,7 @@ import (
 	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
@@ -51,19 +52,33 @@ func TestServerInstantiatesBuildConfig(t *testing.T) {
 		APIGroups: []string{group}, Resources: []string{"builds"}, Verbs: []string{"create"},
 	})
 	grant(restricted, recipeRead, instantiate)
-	spec := v1alpha1.BuildSpec{
+	spec := v1alpha1.BuildConfigSpec{BuildSpec: v1alpha1.BuildSpec{
 		Source: v1alpha1.BuildSource{Git: v1alpha1.BuildGitSource{
 			URL: "https://git.test/acme/shop.git", Revision: "main", SecretRef: "git-credentials",
 		}},
 		Output:  v1alpha1.BuildOutput{Image: "registry.test/acme/shop:1", PushSecretRef: "registry-credentials"},
 		Network: v1alpha1.BuildNetwork{SubnetRef: "default"},
-	}
+	}}
 	config := &v1alpha1.BuildConfig{ObjectMeta: metav1.ObjectMeta{Name: "shop", Namespace: namespace}, Spec: spec}
 	if err := c.Create(t.Context(), config); err != nil {
 		t.Fatal(err)
 	}
-	if config.Spec.Type != v1alpha1.BuildTypeDockerfile || config.Spec.Size != "m" || config.Spec.DockerfilePath != "Dockerfile" {
+	if config.Spec.Type != v1alpha1.BuildTypeDockerfile || config.Spec.Size != "m" || config.Spec.DockerfilePath != "Dockerfile" ||
+		config.Spec.SuccessfulBuildsHistoryLimit == nil || *config.Spec.SuccessfulBuildsHistoryLimit != 5 ||
+		config.Spec.FailedBuildsHistoryLimit == nil || *config.Spec.FailedBuildsHistoryLimit != 5 {
 		t.Fatalf("recipe defaults: %+v", config.Spec)
+	}
+	for name, invalid := range map[string]func(*v1alpha1.BuildConfig){
+		strings.Repeat("n", 64): func(*v1alpha1.BuildConfig) {},
+		"dotted.name":           func(*v1alpha1.BuildConfig) {},
+		"negative-history":      func(c *v1alpha1.BuildConfig) { c.Spec.FailedBuildsHistoryLimit = ptr.To(int32(-1)) },
+		"huge-history":          func(c *v1alpha1.BuildConfig) { c.Spec.SuccessfulBuildsHistoryLimit = ptr.To(int32(101)) },
+	} {
+		bad := &v1alpha1.BuildConfig{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace}, Spec: spec}
+		invalid(bad)
+		if err := c.Create(t.Context(), bad); !apierrors.IsInvalid(err) {
+			t.Fatalf("BuildConfig %s must be refused: %v", name, err)
+		}
 	}
 	createIfMissing(t,
 		&v1alpha1.BuildConfig{ObjectMeta: metav1.ObjectMeta{Name: "denied", Namespace: namespace}, Spec: spec},
@@ -136,8 +151,10 @@ func TestServerInstantiatesBuildConfig(t *testing.T) {
 	}
 	if first.APIVersion != v1alpha1.GroupVersion.String() || first.Kind != "Build" ||
 		first.Name != "shop-1" || first.Namespace != namespace || first.UID == "" ||
-		!reflect.DeepEqual(first.Spec, config.Spec) || len(first.OwnerReferences) != 0 ||
-		first.Annotations["bedrock.cloudyfolks.io/build-config-uid"] != string(config.UID) {
+		!reflect.DeepEqual(first.Spec, config.Spec.BuildSpec) || len(first.OwnerReferences) != 0 ||
+		first.Labels[v1alpha1.LabelBuildConfig] != "shop" ||
+		first.Annotations[v1alpha1.AnnotationBuildConfigUID] != string(config.UID) ||
+		first.Annotations[v1alpha1.AnnotationBuildConfigGeneration] != "1" {
 		t.Fatalf("incorrect recipe snapshot: %s", result)
 	}
 	post(configPath+"/instantiate", "shop-1", http.StatusConflict)
@@ -162,6 +179,25 @@ func TestServerInstantiatesBuildConfig(t *testing.T) {
 	if counts[http.StatusCreated] != 1 || counts[http.StatusConflict] != 1 {
 		t.Fatalf("concurrent starts returned %v, want one 201 and one 409", counts)
 	}
+	generated := map[string]bool{}
+	for range 3 {
+		var run v1alpha1.Build
+		if err := json.Unmarshal([]byte(post(configPath+"/instantiate", "", http.StatusCreated)), &run); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.HasPrefix(run.Name, "shop-") || len(run.Name) != len("shop-")+5 || generated[run.Name] || run.Labels[v1alpha1.LabelBuildConfig] != "shop" {
+			t.Fatalf("generated Build name %q after %v", run.Name, generated)
+		}
+		generated[run.Name] = true
+	}
+	var stored v1alpha1.Build
+	if err := c.Get(t.Context(), client.ObjectKey{Namespace: namespace, Name: "shop-1"}, &stored); err != nil {
+		t.Fatal(err)
+	}
+	stored.Spec.Source.Git.Revision = "tampered"
+	if err := c.Update(t.Context(), &stored); !apierrors.IsInvalid(err) || !strings.Contains(err.Error(), "a build is immutable") {
+		t.Fatalf("the spec of an instantiated Build must be immutable: %v", err)
+	}
 	config.Spec.Source.Git.Revision = "next"
 	if err := c.Update(t.Context(), config); err != nil {
 		t.Fatalf("update reusable recipe: %v", err)
@@ -176,5 +212,26 @@ func TestServerInstantiatesBuildConfig(t *testing.T) {
 		if err := c.Get(t.Context(), client.ObjectKey{Namespace: namespace, Name: name}, &run); err != nil || run.Spec.Source.Git.Revision != revision {
 			t.Fatalf("Build %s after recipe update and deletion: %+v, %v", name, run.Spec, err)
 		}
+	}
+}
+
+func TestBuildFromConfigKeepsGeneratedNamesInsideTheBuildNameLimit(t *testing.T) {
+	for _, name := range []string{"shop", strings.Repeat("a", 46), strings.Repeat("a", 45) + "-b", strings.Repeat("a", 63)} {
+		config := v1alpha1.BuildConfig{ObjectMeta: metav1.ObjectMeta{Namespace: "acme", Name: name, UID: "uid-1", Generation: 3}}
+		config.Spec.Timeout = &metav1.Duration{Duration: 60}
+		build := BuildFromConfig(config, "")
+		if build.Name != "" || len(build.GenerateName)+generatedSuffixLength > maxBuildNameLength || !strings.HasSuffix(build.GenerateName, "-") || strings.HasSuffix(build.GenerateName, "--") {
+			t.Errorf("%s: generateName %q", name, build.GenerateName)
+		}
+		if build.Namespace != "acme" || build.Labels[v1alpha1.LabelBuildConfig] != name || build.Annotations[v1alpha1.AnnotationBuildConfigUID] != "uid-1" || build.Annotations[v1alpha1.AnnotationBuildConfigGeneration] != "3" {
+			t.Errorf("%s: provenance %v %v", name, build.Labels, build.Annotations)
+		}
+		build.Spec.Timeout.Duration = 1
+		if config.Spec.Timeout.Duration != 60 {
+			t.Errorf("%s: the Build shares the timeout pointer of the BuildConfig", name)
+		}
+	}
+	if named := BuildFromConfig(v1alpha1.BuildConfig{ObjectMeta: metav1.ObjectMeta{Name: "shop"}}, "shop-7"); named.Name != "shop-7" || named.GenerateName != "" {
+		t.Errorf("named Build %q %q", named.Name, named.GenerateName)
 	}
 }

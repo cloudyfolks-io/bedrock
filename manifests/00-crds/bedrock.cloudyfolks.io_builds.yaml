@@ -145,6 +145,11 @@ spec:
               rule: self == oldSelf
           status:
             properties:
+              commit:
+                description: Commit is the git commit that the clone resolved the
+                  revision to.
+                pattern: ^[a-f0-9]{40,64}$
+                type: string
               conditions:
                 items:
                   description: Condition contains details for one aspect of the current
@@ -204,6 +209,11 @@ spec:
                 x-kubernetes-list-map-keys:
                 - type
                 x-kubernetes-list-type: map
+              digest:
+                description: Digest is the digest of the pushed image, as the build
+                  tool reported it.
+                pattern: ^sha256:[a-f0-9]{64}$
+                type: string
               finishedAt:
                 format: date-time
                 type: string

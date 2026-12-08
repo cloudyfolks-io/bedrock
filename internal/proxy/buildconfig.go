@@ -3,6 +3,7 @@ package proxy
 import (
 	"context"
 	"errors"
+	"io"
 	"net/http"
 	"strconv"
 	"strings"
@@ -14,6 +15,11 @@ import (
 
 	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/authn/httpjson"
+)
+
+const (
+	maxBuildNameLength    = 52
+	generatedSuffixLength = 5
 )
 
 func isBuildConfigInstantiate(plural, subresource string) bool {
@@ -47,11 +53,11 @@ func instantiateBuildConfig(upstream *Upstream) SubresourceHandler {
 		request, err := httpjson.Decode[struct {
 			Name string `json:"name"`
 		}](w, r)
-		if err != nil {
+		if err != nil && !errors.Is(err, io.EOF) {
 			httpjson.WriteDecodeError(w, err)
 			return
 		}
-		if len(request.Name) > 52 || len(validation.IsDNS1123Label(request.Name)) != 0 {
+		if request.Name != "" && (len(request.Name) > maxBuildNameLength || len(validation.IsDNS1123Label(request.Name)) != 0) {
 			httpjson.WriteError(w, http.StatusBadRequest, "invalid_build_name")
 			return
 		}
@@ -71,18 +77,7 @@ func instantiateBuildConfig(upstream *Upstream) SubresourceHandler {
 			httpjson.WriteError(w, http.StatusConflict, "build_config_deleting")
 			return
 		}
-		build := &v1alpha1.Build{
-			ObjectMeta: metav1.ObjectMeta{
-				Namespace: key.Namespace,
-				Name:      request.Name,
-				Annotations: map[string]string{
-					"bedrock.cloudyfolks.io/build-config":            config.Name,
-					"bedrock.cloudyfolks.io/build-config-uid":        string(config.UID),
-					"bedrock.cloudyfolks.io/build-config-generation": strconv.FormatInt(config.Generation, 10),
-				},
-			},
-			Spec: config.Spec,
-		}
+		build := BuildFromConfig(config, request.Name)
 		if err := c.Create(ctx, build); err != nil {
 			writeBuildConfigError(w, r, err)
 			return
@@ -90,6 +85,37 @@ func instantiateBuildConfig(upstream *Upstream) SubresourceHandler {
 		build.SetGroupVersionKind(v1alpha1.GroupVersion.WithKind("Build"))
 		httpjson.Write(w, http.StatusCreated, build)
 	}
+}
+
+// BuildFromConfig snapshots the recipe into a new Build. With no name the API
+// server picks one from the name of the BuildConfig, so two starts at the same
+// time never collide.
+func BuildFromConfig(config v1alpha1.BuildConfig, name string) *v1alpha1.Build {
+	build := &v1alpha1.Build{
+		ObjectMeta: metav1.ObjectMeta{
+			Namespace: config.Namespace,
+			Name:      name,
+			Labels:    map[string]string{v1alpha1.LabelBuildConfig: config.Name},
+			Annotations: map[string]string{
+				v1alpha1.LabelBuildConfig:                config.Name,
+				v1alpha1.AnnotationBuildConfigUID:        string(config.UID),
+				v1alpha1.AnnotationBuildConfigGeneration: strconv.FormatInt(config.Generation, 10),
+			},
+		},
+		Spec: *config.Spec.BuildSpec.DeepCopy(),
+	}
+	if name == "" {
+		build.GenerateName = generatedBuildPrefix(config.Name)
+	}
+	return build
+}
+
+func generatedBuildPrefix(config string) string {
+	const room = maxBuildNameLength - generatedSuffixLength - 1
+	if len(config) > room {
+		config = strings.TrimRight(config[:room], "-.")
+	}
+	return config + "-"
 }
 
 func writeBuildConfigError(w http.ResponseWriter, r *http.Request, err error) {
