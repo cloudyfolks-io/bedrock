@@ -121,6 +121,7 @@ START
 
 stage_prepare() {
   local entry base target setting
+  set_setting build.enabled true
   log "making the lab CA and the git repositories"
   make_certificates
   write_repositories
@@ -225,6 +226,24 @@ expect_image_pushed() {
   expect_contains "$(registry_get "$1/manifests/$2")" '"layers"' "manifest of $1:$2"
 }
 
+expect_digest_recorded() {
+  local build=$1 repository=$2 digest commit
+  digest=$(kubectl -n "$ns" get build "$build" -o jsonpath='{.status.digest}')
+  commit=$(kubectl -n "$ns" get build "$build" -o jsonpath='{.status.commit}')
+  if [[ ! "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]; then
+    echo "the build $build has no digest in the status: '$digest'" >&2
+    return 1
+  fi
+  if [[ ! "$commit" =~ ^[a-f0-9]{40,64}$ ]]; then
+    echo "the build $build has no commit in the status: '$commit'" >&2
+    return 1
+  fi
+  if [ -z "$(registry_get "$repository/manifests/$digest")" ]; then
+    echo "the registry has no manifest $digest in $repository" >&2
+    return 1
+  fi
+}
+
 expect_token_hidden() {
   local pod=$1 token seen
   token=$(cat "$git_token_file")
@@ -268,6 +287,7 @@ stage_dockerfile() {
   expect_equal "$registry_ref/lab/docker:1" "$(kubectl -n "$ns" get build lab-docker -o jsonpath='{.status.image}')" "image in the status"
   expect_image_pushed lab/docker 1
   expect_image_pushed lab/docker cache
+  expect_digest_recorded lab-docker lab/docker
   expect_logs lab-docker "exporting to image"
 }
 
@@ -275,6 +295,7 @@ stage_buildpacks() {
   build_manifest lab-pack buildpacks pack Dockerfile lab/pack:1 | kubectl -n "$ns" apply -f -
   wait_jsonpath 2400 Succeeded -n "$ns" get build lab-pack -o jsonpath='{.status.phase}'
   expect_image_pushed lab/pack 1
+  expect_digest_recorded lab-pack lab/pack
   expect_logs lab-pack "Paketo"
 }
 
@@ -300,7 +321,7 @@ stage_down() {
   kubectl -n "$ns" delete build --all --ignore-not-found
   kubectl -n "$ns" delete container lab-registry lab-git --ignore-not-found
   kubectl -n "$ns" delete secret lab-serve lab-push lab-git --ignore-not-found
-  for setting in build.git-image build.buildkit-image build.builder-image build.registry-mirrors; do
+  for setting in build.git-image build.buildkit-image build.builder-image build.registry-mirrors build.enabled; do
     set_setting "$setting" ""
   done
   rm -rf "$work"
