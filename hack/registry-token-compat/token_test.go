@@ -27,8 +27,12 @@ func TestDistributionAuthorization(t *testing.T) {
 		t.Fatal("Distribution cannot compute the Ed25519 key ID")
 	}
 
+	retiredSeed := make([]byte, ed25519.SeedSize)
+	retiredSeed[0] = 1
+	retired := ed25519.NewKeyFromSeed(retiredSeed).Public().(ed25519.PublicKey)
+
 	binding := token.Binding{ProjectUID: "project-a", RegistryUID: "registry-a"}
-	credential := token.Credential{Subject: "credential-uid", Binding: binding, Permission: "pushPull"}
+	const subject = "credential-uid"
 	destination := binding.RepositoryNamespace() + "/app"
 	localSource := binding.RepositoryNamespace() + "/base"
 	foreignSource := token.Binding{ProjectUID: "project-b", RegistryUID: "registry-b"}.RepositoryNamespace() + "/base"
@@ -49,11 +53,18 @@ func TestDistributionAuthorization(t *testing.T) {
 		{name: "public key under wrong ID is not trusted", source: localSource, lookupKeyID: "different-key-id"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			jwks, err := json.Marshal(jose.JSONWebKeySet{
-				Keys: []jose.JSONWebKey{{Key: publicKey, KeyID: tt.lookupKeyID}},
-			})
+			// The retired key stands first: Distribution must find the signer by ID.
+			jwks, err := token.JWKS(retired, publicKey.(ed25519.PublicKey))
 			if err != nil {
 				t.Fatal(err)
+			}
+			if tt.lookupKeyID != keyID {
+				jwks, err = json.Marshal(jose.JSONWebKeySet{
+					Keys: []jose.JSONWebKey{{Key: publicKey, KeyID: tt.lookupKeyID}},
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
 			}
 			path := filepath.Join(t.TempDir(), "jwks.json")
 			if err := os.WriteFile(path, jwks, 0600); err != nil {
@@ -66,10 +77,10 @@ func TestDistributionAuthorization(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			response, err := issuer.Issue(credential, binding, service, []string{
+			response, err := issuer.Issue(subject, service, []string{
 				"repository:" + destination + ":pull,push",
 				"repository:" + tt.source + ":pull",
-			})
+			}, token.Only(binding, token.PermissionPushPull))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -85,8 +96,8 @@ func TestDistributionAuthorization(t *testing.T) {
 			if (err == nil) != tt.wantPush {
 				t.Fatalf("destination push authorization: want allowed=%t, got error %v", tt.wantPush, err)
 			}
-			if tt.wantPush && grant.User.Name != credential.Subject {
-				t.Fatalf("authorized subject = %q; want %q", grant.User.Name, credential.Subject)
+			if tt.wantPush && grant.User.Name != subject {
+				t.Fatalf("authorized subject = %q; want %q", grant.User.Name, subject)
 			}
 		})
 	}
