@@ -8,9 +8,11 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+	"sigs.k8s.io/controller-runtime/pkg/source"
 
 	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/settings"
@@ -63,9 +65,14 @@ func (r *RuntimeRulesReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	ours := predicate.NewPredicateFuncs(func(obj client.Object) bool {
 		return obj.GetNamespace() == systemNamespace && obj.GetName() == RuntimeRulesConfigMapName
 	})
+	// The policies allow every pod while the ConfigMap is missing, and a fresh cluster has neither the
+	// Setting nor the ConfigMap, so no watch event would ever write it: reconcile once at start.
+	start := make(chan event.GenericEvent, 1)
+	start <- event.GenericEvent{Object: &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: systemNamespace, Name: RuntimeRulesConfigMapName}}}
 	return ctrl.NewControllerManagedBy(mgr).
 		Named("tenancy-runtime-rules").
 		Watches(&v1alpha1.Setting{}, handler.EnqueueRequestsFromMapFunc(toRuntimeRules), builder.WithPredicates(setting)).
 		Watches(&corev1.ConfigMap{}, handler.EnqueueRequestsFromMapFunc(toRuntimeRules), builder.WithPredicates(ours)).
+		WatchesRawSource(source.Channel(start, handler.EnqueueRequestsFromMapFunc(toRuntimeRules))).
 		Complete(r)
 }
