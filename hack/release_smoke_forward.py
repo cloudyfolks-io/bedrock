@@ -48,6 +48,8 @@ RUNTIME_SCHEMA = "bedrock-forward-runtime/v1"
 HARNESS_MARKER = "e2e-upgrade passed"
 ID128 = r"(?!0{32}$)[0-9a-f]{32}"
 OBJECT_ID = r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"
+# Kubernetes never assigns the nil UUID; evidence must not accept it as an object identity.
+LIVE_OBJECT_ID = r"(?!00000000-0000-0000-0000-000000000000$)" + OBJECT_ID
 FORWARD_NATIVE_TEARDOWN = "forward-native-teardown.json"
 
 

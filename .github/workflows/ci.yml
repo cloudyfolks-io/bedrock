@@ -108,6 +108,16 @@ jobs:
           go build -trimpath -o "$verifier" ./hack/testdata/release-fabric-verifier
           chmod 755 "$verifier"
           PROMOTION_TEST_FABRIC_VERIFIER="$verifier" /usr/bin/python3 -m unittest discover -s hack -p 'test_ci_*.py'
+      - name: Run offline release primitive tests outside the test_ci_ prefix
+        run: |
+          # test_release_smoke_forward needs the signed published tags; run it on the desktop.
+          (cd hack && /usr/bin/python3 -m unittest -v \
+            test_managed_sqlite_worker_confirm test_release_fresh_guest_inputs \
+            test_release_smoke_sqlite test_release_smoke_sqlite_log_mount \
+            test_release_smoke_sqlite_mount_observer test_release_smoke_sqlite_serial_guest \
+            test_release_smoke_sqlite_serial_identity)
+          (cd hack/release-tag-broker && /usr/bin/python3 -m unittest -v test_tag_broker)
+          (cd hack/etcdpreload && go vet ./... && go test -count=1 ./...)
       - run: make test-unit
       - run: make release VERSION=ci
       - run: hack/check-release.sh

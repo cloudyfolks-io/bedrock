@@ -6,7 +6,7 @@ from pathlib import Path
 
 from release_core_evidence import CORE_STAGE_CHECKS, NONCE, _json_bytes
 from release_grouped_smoke import StageGuest, StageRun, evidence_bytes, pinned_evidence
-from release_smoke_forward import FORWARD_EXIT_LIMIT, OBJECT_ID, checked_file, clean_guest_command_exit
+from release_smoke_forward import FORWARD_EXIT_LIMIT, LIVE_OBJECT_ID, checked_file, clean_guest_command_exit
 from release_smoke_guest import GuestRunner
 from release_smoke_receipt import SHA256, _matches, _require_fields
 
@@ -28,7 +28,8 @@ def _identity(run, expected_guest_uid, expected_vm_uid, test_sha256):
             or guest.lima_home != Path("/var/tmp") / f"brup.{guest.name[3:]}"
             or not _matches(NONCE, run.nonce) or not _matches(SHA256, run.binding_sha256)
             or not _matches(SHA256, test_sha256)
-            or not all(_matches(OBJECT_ID, uid) for uid in (expected_guest_uid, expected_vm_uid))):
+            or not all(_matches(LIVE_OBJECT_ID, uid) for uid in (expected_guest_uid, expected_vm_uid))
+            or expected_guest_uid == expected_vm_uid):
         raise ValueError("panel evidence requires exact guest, attempt and test binary pins")
     return {
         "schema": "bedrock-core-panel/v1", "stage": run.stage, "nonce": run.nonce,

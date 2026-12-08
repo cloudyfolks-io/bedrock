@@ -5,7 +5,7 @@ from pathlib import Path
 
 from release_core_evidence import CORE_STAGE_CHECKS, NONCE, _json_bytes
 from release_grouped_smoke import StageGuest, StageRun, evidence_bytes, pinned_evidence
-from release_smoke_forward import FORWARD_EXIT_LIMIT, OBJECT_ID, checked_file, clean_guest_command_exit
+from release_smoke_forward import FORWARD_EXIT_LIMIT, LIVE_OBJECT_ID, checked_file, clean_guest_command_exit
 from release_smoke_guest import GuestRunner
 from release_smoke_receipt import SHA256, _matches, _require_fields
 
@@ -28,7 +28,7 @@ def prepare_panel_fixture(run, runner, *, expected_guest_uid, input_sha256):
             or not isinstance(run.guest, StageGuest) or not _matches(r"br-[0-9a-f]{16}", run.guest.name)
             or run.guest.lima_home != Path("/var/tmp") / f"brup.{run.guest.name[3:]}"
             or not _matches(NONCE, run.nonce) or not _matches(SHA256, run.binding_sha256)
-            or not _matches(OBJECT_ID, expected_guest_uid)):
+            or not _matches(LIVE_OBJECT_ID, expected_guest_uid)):
         raise ValueError("panel fixture requires the fresh stage and independently pinned guest UID")
     if (not isinstance(runner, GuestRunner) or runner.identity != run.guest or runner.evidence != run.directory
             or runner.not_after != run.not_after or not runner.ready or runner.cleanup_attempted
@@ -60,6 +60,7 @@ def prepare_panel_fixture(run, runner, *, expected_guest_uid, input_sha256):
         "nonce": run.nonce, "binding_sha256": run.binding_sha256,
     }
     _require_fields(record, (*identity, "vm_uid"), "native panel fixture capture")
-    if any(record[key] != value for key, value in identity.items()) or not _matches(OBJECT_ID, record["vm_uid"]):
+    if (any(record[key] != value for key, value in identity.items()) or not _matches(LIVE_OBJECT_ID, record["vm_uid"])
+            or record["vm_uid"] == expected_guest_uid):
         raise ValueError("native panel fixture capture differs from the owned run or lacks a VM UID")
     return record["vm_uid"], pins

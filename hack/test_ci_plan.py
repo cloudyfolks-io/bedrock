@@ -1,5 +1,6 @@
 import json
 import os
+import re
 import subprocess
 import tempfile
 import textwrap
@@ -100,6 +101,25 @@ class PlanTest(unittest.TestCase):
                     )
                     self.assertEqual(result.returncode, 0, result.stderr)
                     self.assertEqual(json.loads(result.stdout.removeprefix("jobs=")), sorted(ALL))
+
+    def test_fast_checks_run_every_offline_tooling_test(self):
+        root = Path(__file__).resolve().parents[1]
+        workflow = (root / ".github/workflows/ci.yml").read_text()
+        fast = workflow.split("\n  fast-checks:\n", 1)[1].split("\n  envtest:\n", 1)[0]
+        self.assertIn("unittest discover -s hack -p 'test_ci_*.py'", fast)
+        # Desktop-only: needs the signed published tags absent from a shallow checkout.
+        desktop_only = {"hack/test_release_smoke_forward.py"}
+        for path in sorted({*root.glob("hack/test_*.py"), *root.glob("hack/*/test_*.py")}):
+            name = path.relative_to(root).as_posix()
+            if path.name.startswith("test_ci_") and path.parent.name == "hack" or name in desktop_only:
+                continue
+            with self.subTest(test=name):
+                self.assertRegex(fast, rf"cd {re.escape(path.parent.relative_to(root).as_posix())} "
+                                       rf"&& /usr/bin/python3 -m unittest[^)]*\b{path.stem}\b")
+        for module in sorted(root.glob("hack/*/go.mod")):
+            directory = module.parent.relative_to(root).as_posix()
+            with self.subTest(module=directory):
+                self.assertIn(f"(cd {directory} && go vet ./... && go test -count=1 ./...)", fast)
 
     def test_tenant_uses_exact_source_fast_checks_artifact(self):
         workflow = (Path(__file__).resolve().parents[1] / ".github/workflows/ci.yml").read_text()

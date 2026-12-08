@@ -99,6 +99,8 @@ class OwnedPanelFixtureTest(unittest.TestCase):
             (fixture_record() | {"guest_uid": VM_UID}, {}),
             (fixture_record() | {"raw": "private-token"}, {}),
             (fixture_record() | {"vm_uid": ""}, {}),
+            (fixture_record() | {"vm_uid": "00000000-0000-0000-0000-000000000000"}, {}),
+            (fixture_record() | {"vm_uid": GUEST_UID}, {}),
             (fixture_record(), {"group_empty": False}),
         ):
             with self.subTest(record=record, status=status):

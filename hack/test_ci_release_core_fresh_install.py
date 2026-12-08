@@ -130,6 +130,9 @@ class FreshInstallTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "owned guest command"):
             install.replay_fresh_install(run, records=records | {install.EXIT: records[install.EXIT] + b"\n"},
                                          capture_sha256=pins)
+        nil = {**records, install.LOG: json.dumps(native | {"guest_uid": "00000000-0000-0000-0000-000000000000"}).encode()}
+        with self.assertRaisesRegex(ValueError, "approved attempt"):
+            install.replay_fresh_install(run, records=nil, capture_sha256={k: digest(v) for k, v in nil.items()})
         records[install.LOG] = json.dumps(native | {"admin_password": "must stay in guest"}).encode()
         with self.assertRaisesRegex(ValueError, "unexpected fields"):
             install.replay_fresh_install(run, records=records, capture_sha256={k: digest(v) for k, v in records.items()})
@@ -197,6 +200,38 @@ exec 3>&1 4>&2 >"$1" 2>&1
                 self.assertEqual(result.stdout, b"")
                 self.assertEqual(result.stderr, f"fresh install: {message}\n".encode())
                 self.assertEqual(log.read_bytes(), b"fixture credential\nraw diagnostic\n")
+
+
+class GuestInputMountTest(unittest.TestCase):
+    """Run the script's exact inputs-mount checks against a stubbed findmnt."""
+
+    def check(self, mount):
+        script = (Path(__file__).resolve().parent / install.SCRIPT).read_text()
+        start = script.index("inputs_mount=$(findmnt")
+        end = script.index("\n", script.index("guest inputs must be read-only'", start))
+        harness = (
+            'set -euo pipefail\n'
+            'fail() { printf "%s\\n" "$1" >&2; exit 1; }\n'
+            'findmnt() { [[ $* == "-rn -o FSTYPE,SOURCE,OPTIONS --mountpoint /inputs" ]] && printf "%s" "$MOUNT"; }\n'
+            'inputs=/inputs\n' + script[start:end] + '\nprintf ok\n'
+        )
+        return subprocess.run(("/bin/bash", "-c", harness), env={"PATH": "/usr/bin:/bin", "MOUNT": mount},
+                              capture_output=True, text=True, check=False)
+
+    def test_requires_one_read_only_approved_mount(self):
+        result = self.check("9p brinputs ro,relatime,access=client,trans=virtio\n")
+        self.assertEqual((result.returncode, result.stdout), (0, "ok"), result.stderr)
+        for mount, error in (
+            ("9p brinputs rw,relatime\n", "read-only"),
+            ("9p brinputs ro\ntmpfs tmpfs rw,relatime\n", "approved mount"),
+            ("tmpfs tmpfs rw\n9p brinputs ro\n", "approved mount"),
+            ("9p other ro\n", "approved mount"),
+            ("", "approved mount"),
+        ):
+            with self.subTest(mount=mount):
+                result = self.check(mount)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn(error, result.stderr)
 
 
 if __name__ == "__main__":

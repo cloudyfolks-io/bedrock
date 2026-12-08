@@ -7,7 +7,7 @@ from pathlib import Path
 from release_core_evidence import CORE_STAGE_CHECKS, NONCE, _attempt_identity, _json_bytes
 from release_grouped_smoke import StageGuest, StageRun
 from release_smoke_forward import (
-    FORWARD_EXIT_LIMIT, OBJECT_ID, SUMS, checked_file, checked_sums, clean_guest_command_exit, names, private_bytes,
+    FORWARD_EXIT_LIMIT, LIVE_OBJECT_ID, SUMS, checked_file, checked_sums, clean_guest_command_exit, names, private_bytes,
     stable_file,
 )
 from release_smoke_forward_stage import harness_files
@@ -20,7 +20,7 @@ STAGE = "fresh_install_sqlite"
 SCHEMA = "bedrock-fresh-install/v1"
 CHECK = "install"
 SCRIPT = Path("e2e-fresh-install-guest.sh")
-SCRIPT_SHA256 = "ffb0c416cd1b5991aaebf8d02a627ba412c6163c66d20d3d6810452e15b80bfe"
+SCRIPT_SHA256 = "29d2009312092d61e9fb8ad73e93ce599236f4dba82649249f2c2a63660fa20c"
 GUEST_FILES = {
     SCRIPT: SCRIPT_SHA256,
     Path("release_smoke_sqlite_log_mount.py"): "2dad1ec38bf744a2464a84c27d15484b79c49fe675659852fc1dcea5e57a8926",
@@ -151,6 +151,6 @@ def replay_fresh_install(run, *, records, capture_sha256):
     clean_guest_command_exit(records[EXIT])
     record = _json_bytes(records[LOG], limit=LIMITS[LOG])
     _require_fields(record, (*identity, "guest_uid"), "native fresh install UID")
-    if any(record[key] != value for key, value in identity.items()) or not _matches(OBJECT_ID, record["guest_uid"]):
+    if any(record[key] != value for key, value in identity.items()) or not _matches(LIVE_OBJECT_ID, record["guest_uid"]):
         raise ValueError("fresh install UID record differs from the approved attempt")
     return record["guest_uid"]

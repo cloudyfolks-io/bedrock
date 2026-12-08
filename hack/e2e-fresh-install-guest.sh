@@ -23,9 +23,10 @@ for tool in awk curl envsubst findmnt getent grep ip jq journalctl losetup lsblk
   command -v "$tool" >/dev/null || fail "missing guest tool: $tool"
 done
 [[ $(realpath -e -- "$assets") == "$assets" ]] || fail 'noncanonical asset directory'
-[[ $(findmnt -rn -o FSTYPE,SOURCE,OPTIONS --mountpoint "$inputs") == '9p brinputs '* ]] ||
-  fail 'guest inputs must use the approved mount'
-[[ ,$(findmnt -rn -o OPTIONS --mountpoint "$inputs"), == *,ro,* ]] || fail 'guest inputs must be read-only'
+# Exactly one mount: a stacked mount adds a line, which a glob would still match.
+inputs_mount=$(findmnt -rn -o FSTYPE,SOURCE,OPTIONS --mountpoint "$inputs") || inputs_mount=
+[[ $inputs_mount =~ ^9p\ brinputs\ ([^[:space:]]+)$ ]] || fail 'guest inputs must use the approved mount'
+[[ ,${BASH_REMATCH[1]}, == *,ro,* ]] || fail 'guest inputs must be read-only'
 for module in openvswitch geneve overlay br_netfilter kvm vhost_net; do
   modinfo "$module" >/dev/null || fail "missing guest module: $module"
   modprobe "$module" || fail "unusable guest module: $module"
