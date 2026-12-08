@@ -54,35 +54,41 @@ func ImportVerifiedOCI(ctx context.Context, source string, target name.Digest, w
 		return err
 	}
 	defer snapshot.Close()
+	_, err = pushImport(ctx, repo, objects, snapshot, wire)
+	return err
+}
 
+// pushImport uploads what the destination lacks, blobs first and the root
+// manifest last, and reads every object back. It returns the upload count.
+func pushImport(ctx context.Context, repo name.Repository, objects []importObject, snapshot io.ReaderAt, wire http.RoundTripper) (int, error) {
 	registry := importRegistry{
 		origin: url.URL{Scheme: repo.Scheme(), Host: repo.RegistryStr()},
-		path:   "/v2/" + repository,
+		path:   "/v2/" + repo.RepositoryStr(),
 		wire:   wire,
 	}
 	var missing []importObject
 	for _, object := range objects {
 		found, err := registry.readBack(ctx, object)
 		if err != nil {
-			return fmt.Errorf("check OCI destination %s: %w", object.desc.Digest, err)
+			return 0, fmt.Errorf("check OCI destination %s: %w", object.desc.Digest, err)
 		}
 		if !found {
 			missing = append(missing, object)
 		}
 	}
-	for _, object := range missing {
+	for done, object := range missing {
 		if err := registry.upload(ctx, object, snapshot); err != nil {
-			return fmt.Errorf("upload OCI object %s: %w", object.desc.Digest, err)
+			return done, fmt.Errorf("upload OCI object %s: %w", object.desc.Digest, err)
 		}
 		found, err := registry.readBack(ctx, object)
 		if err != nil {
-			return fmt.Errorf("verify uploaded OCI object %s: %w", object.desc.Digest, err)
+			return done, fmt.Errorf("verify uploaded OCI object %s: %w", object.desc.Digest, err)
 		}
 		if !found {
-			return fmt.Errorf("uploaded OCI object %s is missing", object.desc.Digest)
+			return done, fmt.Errorf("uploaded OCI object %s is missing", object.desc.Digest)
 		}
 	}
-	return nil
+	return len(missing), nil
 }
 
 type importRegistry struct {
