@@ -29,7 +29,7 @@ func startFreshEnv(t *testing.T) (client.Client, *rest.Config) {
 	return c, cfg
 }
 
-func startManager(t *testing.T, cfg *rest.Config) {
+func startManager(t *testing.T, cfg *rest.Config, extra ...func(ctrl.Manager) error) {
 	t.Helper()
 	mgr, err := ctrl.NewManager(cfg, ctrl.Options{
 		Scheme:     testScheme(t),
@@ -38,6 +38,9 @@ func startManager(t *testing.T, cfg *rest.Config) {
 	})
 	must(t, err)
 	must(t, SetupWithManager(mgr))
+	for _, setup := range extra {
+		must(t, setup(mgr))
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() {
