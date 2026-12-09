@@ -1852,6 +1852,9 @@ msgstr "المستأجر"
 msgid "inventory.unknownType"
 msgstr "اختر نوع المورد"
 
+msgid "inventory.buildConfigs"
+msgstr "إعدادات البناء"
+
 msgid "inventory.vmRestores"
 msgstr "عمليات استعادة الأجهزة الافتراضية"
 

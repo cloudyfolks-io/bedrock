@@ -67,6 +67,14 @@ describe("registry", () => {
     }
   });
 
+  it("lists build configs with the builds and adds no navigation item for them", () => {
+    const configs = definitionFor("buildconfigs");
+    expect(configs?.kind).toBe("BuildConfig");
+    expect(configs?.path).toBe("builds");
+    expect(configs?.columns.length).toBeGreaterThan(0);
+    expect(primaryDefinitionsFor("project").find((def) => def.path === "builds")?.kind).toBe("Build");
+  });
+
   it("exposes the load balancer's Elastic IP as a reference field", () => {
     const loadBalancer = definitionFor("loadbalancers");
     expect(loadBalancer?.refFields?.elasticIPRef).toBe("elasticips");
