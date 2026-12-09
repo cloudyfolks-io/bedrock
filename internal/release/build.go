@@ -179,13 +179,15 @@ func Build(cfg BuildConfig, opts BuildOptions) error {
 		files = append(files, out...)
 	}
 	files = rewriteBedrockImage(files, opts.Image)
+	var pins map[string]string
 	if opts.PinDigests {
 		resolve := opts.Resolve
 		if resolve == nil {
 			resolve = RemoteDigest
 		}
 		provisional := loadRenderedGroups(files)
-		pins, err := ResolveDigests(context.Background(), mergeImages(ImagesOf(provisional), extraImagesOf(cfg)), opts.Image, resolve)
+		var err error
+		pins, err = ResolveDigests(context.Background(), mergeImages(ImagesOf(provisional), extraImagesOf(cfg)), opts.Image, resolve)
 		if err != nil {
 			return err
 		}
@@ -204,14 +206,21 @@ func Build(cfg BuildConfig, opts BuildOptions) error {
 		return err
 	}
 	groups := append(builtGroups, addonGroups(builtAddons)...)
-	images := sortedImages(mergeImages(ImagesOf(groups), extraImagesOf(cfg)))
+	// A keepTags group references its images by tag, but the release lists
+	// them pinned: the bundle then pulls the resolved digest and names it by
+	// both tag and digest, so the tag on the node is the pinned image.
+	images := sortedImages(mergeImages(pinnedRefs(ImagesOf(groups), pins), extraImagesOf(cfg)))
+	components := componentSpecs(cfg, groups, opts.Version)
+	for i := range components {
+		components[i].Image = pinnedRefs([]string{components[i].Image}, pins)[0]
+	}
 	spec := v1alpha1.ReleaseSpec{
 		Version:     opts.Version,
 		Image:       opts.Image,
 		K0sVersion:  cfg.K0sVersion,
 		UpgradeFrom: cfg.UpgradeFrom,
 		SupportedOS: cfg.SupportedOS,
-		Components:  componentSpecs(cfg, groups, opts.Version),
+		Components:  components,
 		Images:      images,
 	}
 	if opts.Binaries != "" {
@@ -330,6 +339,17 @@ func pinned(image string, pins map[string]string) string {
 		return replacement
 	}
 	return image
+}
+
+func pinnedRefs(images []string, pins map[string]string) []string {
+	out := make([]string, 0, len(images))
+	for _, image := range images {
+		if pinned, found := pins[image]; found {
+			image = pinned
+		}
+		out = append(out, image)
+	}
+	return out
 }
 
 func mergeImages(images, extra []string) []string {

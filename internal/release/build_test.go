@@ -260,6 +260,12 @@ func TestBuildKeepsTagsForMarkedComponents(t *testing.T) {
 			t.Fatalf("primary image must be pinned: %q", component.Image)
 		}
 	}
+	pinned := "quay.io/example/gadget-operator:2@sha256:" + strings.Repeat("a", 64)
+	for _, images := range [][]string{bundle.Images, bundle.Spec.Images} {
+		if !slices.Contains(images, pinned) || slices.Contains(images, "quay.io/example/gadget-operator:2") {
+			t.Fatalf("the release must list the tagged image pinned, got %v", images)
+		}
+	}
 }
 
 func TestBuildAppliesOverridesAndBinaryChecksums(t *testing.T) {

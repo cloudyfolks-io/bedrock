@@ -2,6 +2,7 @@ import hashlib
 import io
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -17,6 +18,20 @@ import release_smoke_qemu_fixture as fixture
 
 FS_UUID = "4ced942c-b266-44cf-86a6-6d241fc091ad"
 
+
+
+def mkfs_supports_root_perms():
+    # The fixture formats with -E root_perms, which e2fsprogs added in 1.47.1.
+    # Ubuntu 24.04 and its hosted runners ship 1.47.0, which rejects it.
+    tool = Path("/usr/sbin/mkfs.ext4")
+    if not tool.is_file():
+        return False
+    try:
+        result = subprocess.run((str(tool), "-V"), capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    found = re.search(r"mke2fs (\d+)\.(\d+)(?:\.(\d+))?", result.stderr + result.stdout)
+    return bool(found) and tuple(int(part or 0) for part in found.groups()) >= (1, 47, 1)
 
 class IsolationProfile(unittest.TestCase):
     def test_one_explicit_restricted_network_and_one_readonly_guest_export(self):
@@ -278,8 +293,8 @@ class OwnedResources(unittest.TestCase):
         self.backend.disk_delete(self.backend.sqlite_cri)
         self.assertEqual(self.backend.disk_list(), [])
 
-    @unittest.skipUnless(sys.platform == "linux" and Path("/usr/sbin/mkfs.ext4").is_file(),
-                         "requires desktop ext4 formatter")
+    @unittest.skipUnless(sys.platform == "linux" and mkfs_supports_root_perms(),
+                         "requires the desktop ext4 formatter, e2fsprogs 1.47.1 or later")
     def test_real_formatter_creates_fresh_ext4_on_only_the_owned_image(self):
         with (patch.object(self.backend, "request", return_value=(None,) * 5 + (FS_UUID,)),
               patch.object(fixture, "check_runtime", return_value={fixture.EXT4_TOOL: Path("/usr/sbin/mkfs.ext4")}),

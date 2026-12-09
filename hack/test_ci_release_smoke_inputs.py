@@ -1,5 +1,6 @@
 import hashlib
 import json
+import re
 import signal
 import stat
 import tempfile
@@ -377,3 +378,15 @@ class SmokeInputsTest(unittest.TestCase):
             mask.assert_not_called()
         self.verify_blob.assert_not_called()
         self.assertEqual(list(self.scratch.iterdir()), [])
+
+
+class FabricPinTest(unittest.TestCase):
+    def test_smoke_fabric_ref_matches_the_release_values(self):
+        # A Fabric pin bump must move the smoke binding with the rendered release.
+        values = (Path(__file__).resolve().parent.parent / "release" / "values" / "fabric.yaml").read_text()
+        fields = {}
+        for key in ("address", "repository", "tag"):
+            found = re.findall(rf"^\s+{key}: (\S+)$", values, re.MULTILINE)
+            self.assertEqual(len(found), 1, f"release/values/fabric.yaml has {len(found)} {key} fields")
+            fields[key] = found[0]
+        self.assertEqual(inputs.FABRIC_REF, f"{fields['address']}/{fields['repository']}:{fields['tag']}")
