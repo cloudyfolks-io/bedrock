@@ -601,7 +601,10 @@ kubectl patch setting alertmanager.webhook-url --type merge \
 ```
 
 The URL must use `http` or `https` and must have a host. An empty value
-sends all alerts to the receiver `null`. The alerts `Watchdog` and
+sends all alerts to the receiver `null`, and the Cluster condition
+`AlertReceiverConfigured` stays `False`. To mail alerts instead of, or as
+well as, a webhook, set `alertmanager.email-to` and the SMTP Settings; see
+[Alert receivers](alerts.md#alert-receivers). The alerts `Watchdog` and
 `InfoInhibitor` always go to `null`. A `critical` alert mutes a `warning`
 alert with the same `alertname` and `namespace`.
 

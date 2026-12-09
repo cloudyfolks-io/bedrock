@@ -150,7 +150,7 @@ func TestStackShipsTheScrapesTheAlertsNeed(t *testing.T) {
 	for kind, names := range map[string][]string{
 		"ServiceMonitor": {"bedrock-fabric-pinger", "bedrock-fabric-frr"},
 		"PodMonitor":     {"bedrock-operator"},
-		"PrometheusRule": {"bedrock-ceph", "bedrock-operator", "bedrock-certificates", "bedrock-backup", "bedrock-etcd"},
+		"PrometheusRule": {"bedrock-ceph", "bedrock-operator", "bedrock-certificates", "bedrock-backup", "bedrock-etcd", "bedrock-etcd-members", "bedrock-ovn-raft"},
 	} {
 		for _, name := range names {
 			if objectNamed(objects, kind, name) == nil {

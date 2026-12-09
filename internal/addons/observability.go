@@ -40,6 +40,7 @@ const (
 	heartbeatProxySetting    = "alertmanager.heartbeat-proxy-url"
 	routingProfileSetting    = "alertmanager.routing-profile"
 	conditionWebhook         = "AlertmanagerWebhook"
+	conditionEmail           = "AlertmanagerEmail"
 	alertmanagerInputsDigest = "bedrock.cloudyfolks.io/alertmanager-inputs-sha256"
 	passwordLength           = 24
 	passwordAlphabet         = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
@@ -71,7 +72,20 @@ type AlertmanagerTargets struct {
 	Info           string
 	HeartbeatProxy string
 	RoutingProfile string
+	Email          *EmailTarget
 }
+
+// EmailTarget is the SMTP route for critical and warning alerts.
+type EmailTarget struct {
+	To         string
+	Smarthost  string
+	From       string
+	Username   string
+	Password   string
+	RequireTLS bool
+}
+
+const emailReceiver = "bedrock-email"
 
 func webhookReceiver(name, url string, resolved bool) map[string]any {
 	return map[string]any{"name": name, "webhook_configs": []map[string]any{{"url": url, "send_resolved": resolved}}}
@@ -82,7 +96,10 @@ func alertmanagerRoutes(targets AlertmanagerTargets) []map[string]any {
 	if targets.Heartbeat != "" {
 		watchdog = map[string]any{"receiver": "bedrock-heartbeat", "matchers": []string{`alertname = "Watchdog"`}, "group_wait": "0s", "group_interval": "1m", "repeat_interval": "1m"}
 	}
-	routes := []map[string]any{watchdog, {"receiver": "null", "matchers": []string{`alertname = "InfoInhibitor"`}}}
+	routes := []map[string]any{watchdog, {"receiver": "null", "matchers": []string{`alertname = "InfoInhibitor"`}}, {"receiver": "null", "matchers": []string{`purpose = "reboot-gate"`}}}
+	if targets.Email != nil {
+		routes = append(routes, map[string]any{"receiver": emailReceiver, "matchers": []string{`severity =~ "critical|warning"`}, "continue": true})
+	}
 	if targets.Critical != "" {
 		routes = append(routes, map[string]any{"receiver": "bedrock-critical", "matchers": []string{`severity = "critical"`}})
 	}
@@ -108,7 +125,7 @@ func standardAlertmanagerConfig(targets AlertmanagerTargets) map[string]any {
 	if targets.Heartbeat != "" {
 		receivers = append(receivers, webhookReceiver("bedrock-heartbeat", targets.Heartbeat, false))
 	}
-	return map[string]any{
+	config := map[string]any{
 		"route": map[string]any{
 			"receiver":        receiver,
 			"group_by":        []string{"alertname", "namespace"},
@@ -120,6 +137,16 @@ func standardAlertmanagerConfig(targets AlertmanagerTargets) map[string]any {
 		"receivers":     receivers,
 		"inhibit_rules": []map[string]any{{"source_matchers": []string{`severity = "critical"`}, "target_matchers": []string{`severity = "warning"`}, "equal": []string{"alertname", "namespace"}}},
 	}
+	if email := targets.Email; email != nil {
+		global := map[string]any{"smtp_smarthost": email.Smarthost, "smtp_from": email.From, "smtp_require_tls": email.RequireTLS}
+		if email.Username != "" {
+			global["smtp_auth_username"] = email.Username
+			global["smtp_auth_password"] = email.Password
+		}
+		config["global"] = global
+		config["receivers"] = append(receivers, map[string]any{"name": emailReceiver, "email_configs": []map[string]any{{"to": email.To, "send_resolved": true}}})
+	}
+	return config
 }
 
 func AlertmanagerSecret(targets AlertmanagerTargets) (*corev1.Secret, error) {
@@ -198,7 +225,8 @@ func routingSettingsRevisions(items []v1alpha1.Setting) map[string]routingSettin
 	revisions := map[string]routingSettingRevision{}
 	for _, setting := range items {
 		switch setting.Name {
-		case routingProfileSetting, webhookSetting, criticalSetting, warningSetting, infoSetting, heartbeatSetting, heartbeatProxySetting:
+		case routingProfileSetting, webhookSetting, criticalSetting, warningSetting, infoSetting, heartbeatSetting, heartbeatProxySetting,
+			settings.AlertEmailTo, settings.AlertSMTPSmarthost, settings.AlertSMTPFrom, settings.AlertSMTPCredentials, settings.AlertSMTPRequireTLS:
 			revisions[setting.Name] = routingSettingRevision{UID: setting.UID, Generation: setting.Generation}
 		}
 	}
@@ -230,9 +258,12 @@ func (r *ObservabilityReconciler) Reconcile(ctx context.Context, _ ctrl.Request)
 		return ctrl.Result{}, err
 	}
 	values := listedSettingValues(list.Items)
+	revisions := routingSettingsRevisions(list.Items)
+	targets := alertmanagerTargets(values)
 	err := errors.Join(
 		r.applyAudit(ctx, values["audit.level"]),
-		r.applyAlertmanager(ctx, alertmanagerTargets(values), routingSettingsRevisions(list.Items)),
+		r.applyEmail(ctx, &targets, values, revisions),
+		r.applyAlertmanager(ctx, targets, revisions),
 		r.ensureGrafanaAdmin(ctx),
 	)
 	return ctrl.Result{RequeueAfter: DefaultReadyInterval}, err
@@ -265,6 +296,9 @@ func alertmanagerTargets(values map[string]string) AlertmanagerTargets {
 		RoutingProfile: values[routingProfileSetting],
 	}
 	if targets.RoutingProfile == "" || targets.RoutingProfile == "bedrock" {
+		if settings.EmailConfigured(values) {
+			targets.Email = &EmailTarget{To: values[settings.AlertEmailTo], Smarthost: values[settings.AlertSMTPSmarthost], From: values[settings.AlertSMTPFrom], RequireTLS: values[settings.AlertSMTPRequireTLS] != "false"}
+		}
 		targets.Critical = validOrEmpty(criticalSetting, targets.Critical)
 		targets.Warning = validOrEmpty(warningSetting, targets.Warning)
 		targets.Heartbeat = validOrEmpty(heartbeatSetting, targets.Heartbeat)
@@ -306,6 +340,26 @@ func (r *ObservabilityReconciler) applyAlertmanager(ctx context.Context, targets
 	return r.reportWebhook(ctx, revisions, webhookSetting, metav1.ConditionTrue, "Applied", "the webhook is in the Alertmanager configuration for input digest "+digest)
 }
 
+// applyEmail reads the SMTP login into the mail target and reports the mail
+// route on the Setting alertmanager.email-to.
+func (r *ObservabilityReconciler) applyEmail(ctx context.Context, targets *AlertmanagerTargets, values map[string]string, revisions map[string]routingSettingRevision) error {
+	if values[settings.AlertEmailTo] == "" {
+		return nil
+	}
+	if targets.Email == nil {
+		return r.reportSetting(ctx, revisions, settings.AlertEmailTo, conditionEmail, metav1.ConditionFalse, "Incomplete", "alertmanager.email-to, alertmanager.smtp-smarthost and alertmanager.smtp-from must all be set and valid; alerts are not mailed")
+	}
+	if name := values[settings.AlertSMTPCredentials]; name != "" {
+		var secret corev1.Secret
+		if err := r.settingReader().Get(ctx, types.NamespacedName{Namespace: release.SystemNamespace, Name: name}, &secret); err != nil {
+			return errors.Join(fmt.Errorf("smtp credentials: %w", err), r.reportSetting(ctx, revisions, settings.AlertEmailTo, conditionEmail, metav1.ConditionFalse, "CredentialsUnreadable", fmt.Sprintf("Secret %s/%s: %v; mails are sent without a login", release.SystemNamespace, name, err)))
+		}
+		targets.Email.Username = string(secret.Data["username"])
+		targets.Email.Password = string(secret.Data["password"])
+	}
+	return r.reportSetting(ctx, revisions, settings.AlertEmailTo, conditionEmail, metav1.ConditionTrue, "Applied", "critical and warning alerts are mailed to "+targets.Email.To)
+}
+
 func (r *ObservabilityReconciler) ensureAlertmanagerConfig(ctx context.Context) error {
 	var existing corev1.Secret
 	err := r.Client.Get(ctx, types.NamespacedName{Namespace: monitoringNamespace, Name: alertmanagerSecret}, &existing)
@@ -332,6 +386,10 @@ func validWebhookURL(webhookURL string) error {
 }
 
 func (r *ObservabilityReconciler) reportWebhook(ctx context.Context, revisions map[string]routingSettingRevision, settingName string, status metav1.ConditionStatus, reason, message string) error {
+	return r.reportSetting(ctx, revisions, settingName, conditionWebhook, status, reason, message)
+}
+
+func (r *ObservabilityReconciler) reportSetting(ctx context.Context, revisions map[string]routingSettingRevision, settingName, conditionType string, status metav1.ConditionStatus, reason, message string) error {
 	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		reader := r.settingReader()
 		var list v1alpha1.SettingList
@@ -352,7 +410,7 @@ func (r *ObservabilityReconciler) reportWebhook(ctx context.Context, revisions m
 		if setting.UID != expected.UID || setting.Generation != expected.Generation {
 			return errors.New("the Alertmanager routing status owner changed during reconciliation")
 		}
-		v1alpha1.SetCondition(&setting.Status.Conditions, metav1.Condition{Type: conditionWebhook, Status: status, Reason: reason, Message: message, ObservedGeneration: expected.Generation})
+		v1alpha1.SetCondition(&setting.Status.Conditions, metav1.Condition{Type: conditionType, Status: status, Reason: reason, Message: message, ObservedGeneration: expected.Generation})
 		return r.Client.Status().Update(ctx, &setting, client.FieldOwner(v1alpha1.AddonsFieldManager))
 	})
 }

@@ -1,0 +1,67 @@
+package release
+
+import (
+	"strings"
+	"testing"
+)
+
+func alertsNamed(t *testing.T, rule string) map[string]map[string]any {
+	t.Helper()
+	object := objectNamed(sourceObjects(t), "PrometheusRule", rule)
+	if object == nil {
+		t.Fatalf("missing PrometheusRule %s", rule)
+	}
+	out := map[string]map[string]any{}
+	for _, alert := range alertsOf(t, object) {
+		out[alert["alert"].(string)] = alert
+	}
+	return out
+}
+
+func TestEtcdMemberAlertsCoverQuorumLeaderAndStaleMembers(t *testing.T) {
+	alerts := alertsNamed(t, "bedrock-etcd-members")
+	for name, metric := range map[string]string{
+		"EtcdNoLeader":                  "etcd_server_has_leader == 0",
+		"EtcdInsufficientMembers":       "floor(max(bedrock_etcd_cluster_members) / 2) + 1",
+		"EtcdMembersDown":               "etcd_network_active_peers",
+		"EtcdHighNumberOfLeaderChanges": "etcd_server_leader_changes_seen_total",
+		"EtcdMemberCountMismatch":       "bedrock_controller_hosts",
+		"BedrockEtcdUnreachable":        "bedrock_host_etcd_healthy == 0",
+		"BedrockEtcdMetricsUnavailable": "bedrock_etcd_metrics_up == 0",
+	} {
+		alert, ok := alerts[name]
+		if !ok {
+			t.Errorf("missing %s", name)
+			continue
+		}
+		if expr := alert["expr"].(string); !strings.Contains(expr, metric) {
+			t.Errorf("%s: expr %q lacks %q", name, expr, metric)
+		}
+	}
+	if severity := alerts["EtcdInsufficientMembers"]["labels"].(map[string]any)["severity"]; severity != "critical" {
+		t.Errorf("quorum loss severity %v", severity)
+	}
+	if expr := alerts["EtcdInsufficientMembers"]["expr"].(string); !strings.Contains(expr, "or vector(0)") {
+		t.Errorf("a cluster with no leader anywhere must still alert: %q", expr)
+	}
+}
+
+func TestOVNRaftAlertsUseTheFabricMonitorSeries(t *testing.T) {
+	alerts := alertsNamed(t, "bedrock-ovn-raft")
+	for name, metric := range map[string]string{
+		"OVNDatabaseDown":               "kube_ovn_db_status == 0",
+		"OVNRaftServerNotClusterMember": `server_status!="cluster member"`,
+		"OVNRaftElectionsFrequent":      "kube_ovn_cluster_term",
+	} {
+		if alert, ok := alerts[name]; !ok || !strings.Contains(alert["expr"].(string), metric) {
+			t.Errorf("%s: %v", name, alert)
+		}
+	}
+}
+
+func TestBackupTargetUnsetAlertsOnTheClusterCondition(t *testing.T) {
+	alert, ok := alertsNamed(t, "bedrock-backup")["BedrockBackupTargetUnset"]
+	if !ok || !strings.Contains(alert["expr"].(string), `type="BackupTargetConfigured"`) {
+		t.Fatalf("alert %v", alert)
+	}
+}

@@ -21,6 +21,8 @@ var (
 	phaseStartDesc  = prometheus.NewDesc("bedrock_cluster_upgrade_phase_start_timestamp_seconds", "Start time of the current upgrade phase.", []string{"phase"}, nil)
 	stepFailedDesc  = prometheus.NewDesc("bedrock_nodeupgrade_step_failed", "1 when a NodeUpgrade step failed.", []string{"node", "step"}, nil)
 	stepAttemptDesc = prometheus.NewDesc("bedrock_nodeupgrade_step_attempt", "Attempt of a NodeUpgrade step that has not succeeded.", []string{"node", "step"}, nil)
+	controllersDesc = prometheus.NewDesc("bedrock_controller_hosts", "Hosts with the role control-plane.", nil, nil)
+	etcdHealthyDesc = prometheus.NewDesc("bedrock_host_etcd_healthy", "1 when the API server of a controller host reaches etcd, as its agent reports.", []string{"name"}, nil)
 )
 
 type sample struct {
@@ -79,12 +81,32 @@ func nodeUpgradeSamples(upgrade v1alpha1.NodeUpgrade) []sample {
 	return samples
 }
 
+func hostSamples(hosts []v1alpha1.Host) []sample {
+	var samples []sample
+	controllers := 0
+	for _, host := range hosts {
+		samples = append(samples, conditionSamples("Host", host.Name, host.Status.Conditions)...)
+		if !v1alpha1.HostHasRole(host, v1alpha1.RoleControlPlane) {
+			continue
+		}
+		controllers++
+		if host.Status.Checks != nil {
+			healthy := 0.0
+			if host.Status.Checks.EtcdHealthy {
+				healthy = 1
+			}
+			samples = append(samples, sample{etcdHealthyDesc, healthy, []string{host.Name}})
+		}
+	}
+	return append(samples, sample{controllersDesc, float64(controllers), nil})
+}
+
 type statusCollector struct {
 	reader client.Reader
 }
 
 func (statusCollector) Describe(ch chan<- *prometheus.Desc) {
-	for _, desc := range []*prometheus.Desc{conditionDesc, transitionDesc, phaseDesc, phaseStartDesc, stepFailedDesc, stepAttemptDesc} {
+	for _, desc := range []*prometheus.Desc{conditionDesc, transitionDesc, phaseDesc, phaseStartDesc, stepFailedDesc, stepAttemptDesc, controllersDesc, etcdHealthyDesc} {
 		ch <- desc
 	}
 }
@@ -101,9 +123,7 @@ func (c statusCollector) Collect(ch chan<- prometheus.Metric) {
 	}
 	var hosts v1alpha1.HostList
 	if c.reader.List(ctx, &hosts) == nil {
-		for _, host := range hosts.Items {
-			samples = append(samples, conditionSamples("Host", host.Name, host.Status.Conditions)...)
-		}
+		samples = append(samples, hostSamples(hosts.Items)...)
 	}
 	var upgrades v1alpha1.NodeUpgradeList
 	if c.reader.List(ctx, &upgrades) == nil {

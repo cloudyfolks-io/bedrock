@@ -433,6 +433,7 @@ func RunInit(ctx context.Context, args []string, deps InitDeps, stdout, stderr i
 	fmt.Fprintf(stdout, "cluster %s ready\n", bundle.Spec.Version)
 	fmt.Fprintf(stdout, "kubeconfig: %s\n", filepath.Join(o.dataDir, "pki", "admin.conf"))
 	fmt.Fprintf(stdout, "join nodes with: bedrock token create --roles %s\n", strings.Join(cfg.Spec.Roles, ","))
+	printOperationalWarnings(stdout, settingValues)
 	removeBundleDir(bundleDir)
 	return 0
 }

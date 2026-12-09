@@ -54,6 +54,9 @@ func (r *ClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 		if err := r.reconcileSteady(ctx, cluster); err != nil {
 			return ctrl.Result{}, err
 		}
+		if err := r.reconcileOperational(ctx, cluster); err != nil {
+			return ctrl.Result{}, err
+		}
 		if err := r.reconcileFabricMasters(ctx); err != nil {
 			return ctrl.Result{}, err
 		}
@@ -254,6 +257,7 @@ func (r *ClusterReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		For(&v1alpha1.Cluster{}).
 		Watches(&v1alpha1.NodeUpgrade{}, enqueueCluster()).
 		Watches(&v1alpha1.Host{}, enqueueCluster()).
+		Watches(&v1alpha1.Setting{}, enqueueCluster()).
 		Watches(&corev1.Node{}, enqueueCluster(), builder.WithPredicates(fabricMasterChange())).
 		Complete(r)
 }

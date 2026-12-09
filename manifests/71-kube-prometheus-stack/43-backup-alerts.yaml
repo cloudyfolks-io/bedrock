@@ -61,3 +61,12 @@ spec:
             summary: 'No etcd snapshot metrics exist.'
             description: 'Prometheus has no series for the etcd snapshots for 1 hour. The agent does not write the textfile, or the node exporter does not read it. The backup alerts are blind.'
             runbook_url: https://github.com/cloudyfolks-io/bedrock/blob/main/docs/alerts.md#bedrocketcdsnapshotmetricsabsent
+        - alert: BedrockBackupTargetUnset
+          expr: 'bedrock_condition_status{kind="Cluster",type="BackupTargetConfigured"} == 0'
+          for: 1h
+          labels:
+            severity: warning
+          annotations:
+            summary: 'No backup target is set.'
+            description: 'The Setting backup.target is empty. The etcd and OVN snapshots stay on the controllers and are lost with them.'
+            runbook_url: https://github.com/cloudyfolks-io/bedrock/blob/main/docs/alerts.md#bedrockbackuptargetunset

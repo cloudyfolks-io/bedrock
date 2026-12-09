@@ -224,8 +224,10 @@ kubectl get cluster cluster -o jsonpath='{range .status.conditions[*]}{.type}={.
 - Configure the off-cluster etcd backup and the archive recipients. Without a
   recipient, only the key on the host opens its snapshots. See
   `docs/backup.md`.
-- Configure an Alertmanager receiver. With no webhook Setting, every alert
-  goes to the `null` receiver. See `docs/addons.md` and `docs/alerts.md`.
+- Configure an Alertmanager receiver (a webhook or mail). With none, every
+  alert goes to the `null` receiver, `bedrock init` prints a warning and the
+  Cluster condition `AlertReceiverConfigured` is `False`. See
+  `docs/alerts.md#alert-receivers`.
 - Choose the VM eviction strategy for drains: `docs/compute.md#node-drains`.
 - Host maintenance and runbooks: `docs/maintenance.md`. Remove a host with
   `bedrock node remove`: `docs/runbooks/remove-host.md`.

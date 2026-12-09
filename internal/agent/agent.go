@@ -122,6 +122,9 @@ func snapshotLoop(ctx context.Context, c client.Client, deps Deps) {
 		if err := RunEtcdDefrag(ctx, c, deps); err != nil {
 			fmt.Fprintf(os.Stderr, "agent: etcd defrag: %v\n", err)
 		}
+		if err := RunEtcdMetrics(ctx, deps); err != nil {
+			fmt.Fprintf(os.Stderr, "agent: etcd metrics: %v\n", err)
+		}
 		select {
 		case <-ctx.Done():
 			return

@@ -104,6 +104,7 @@ type fakeEtcd struct {
 	requests []string
 	failHeal bool
 	extra    []string
+	metrics  string
 }
 
 func (f *fakeEtcd) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -132,6 +133,12 @@ func (f *fakeEtcd) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.Write([]byte(`{"header":{"member_id":"1"},"dbSize":"` + f.size + `","dbSizeInUse":"` + f.inUse + `"}`))
 	case "/v3/maintenance/defragment":
 		w.Write([]byte(`{"header":{}}`))
+	case "/metrics":
+		if f.metrics == "" {
+			http.Error(w, "down", http.StatusServiceUnavailable)
+			return
+		}
+		w.Write([]byte(f.metrics))
 	default:
 		http.NotFound(w, r)
 	}
