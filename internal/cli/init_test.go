@@ -1567,3 +1567,25 @@ func TestRunInitScopesNodePortsToTheManagementNetwork(t *testing.T) {
 		t.Fatalf("kubeProxy %v", proxy)
 	}
 }
+
+func TestRunInitRefusesAVIPOutsideTheManagementNetwork(t *testing.T) {
+	root, e := fakeHost(t)
+	e.Responses["ip -json -4 addr show dev bond0.10"] = `[{"addr_info":[{"family":"inet","local":"192.168.7.11","prefixlen":24}]}]`
+	configPath := filepath.Join(root, "cluster.yaml")
+	if err := os.WriteFile(configPath, []byte(initConfig), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	dataDir := filepath.Join(root, "var", "lib", "k0s")
+	e.Errors["/usr/local/bin/k0s status --data-dir "+dataDir] = &host.ExitError{Code: 1}
+	deps := InitDeps{Exec: e, Uid: 0, FreeBytes: func(string) (uint64, error) { return 100 << 30, nil }, Stat: func(string) (fs.FileInfo, error) { return devInfo{fs.ModeDevice}, nil }, Root: root, Executable: fakeExecutable(t)}
+	var out, errOut bytes.Buffer
+	code := RunInit(context.Background(), []string{"-f", configPath, "--release-dir", filepath.Join("..", "release", "testdata", "good"), "--k0s-bin", "/usr/local/bin/k0s", "--data-dir", dataDir, "--timeout", "30s"}, deps, &out, &errOut)
+	if code != 1 || !strings.Contains(errOut.String(), "outside the management network 192.168.7.0/24") {
+		t.Fatalf("exit %d\nstdout %s\nstderr %s", code, out.String(), errOut.String())
+	}
+	for _, call := range e.Calls {
+		if strings.Contains(call, "ip addr replace") || strings.Contains(call, "k0s install") {
+			t.Fatalf("init must stop before it plumbs the VIP or installs k0s, ran %q", call)
+		}
+	}
+}

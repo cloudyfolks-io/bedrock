@@ -39,6 +39,8 @@ func TestValidateRejectsBadInput(t *testing.T) {
 		"bad role":         func(c *v1alpha1.ClusterConfig) { c.Spec.Roles = []string{"storage"} },
 		"no control-plane": func(c *v1alpha1.ClusterConfig) { c.Spec.Roles = []string{"workload"} },
 		"bad eip mode":     func(c *v1alpha1.ClusterConfig) { c.Spec.Network.Fabric.EIPMode = "arp" },
+		"bgp vip mode":     func(c *v1alpha1.ClusterConfig) { c.Spec.API.VIPMode = "bgp" },
+		"vip off subnet":   func(c *v1alpha1.ClusterConfig) { c.Spec.Network.ManagementCIDR = "192.168.7.0/24" },
 		"bad cidr":         func(c *v1alpha1.ClusterConfig) { c.Spec.Network.Fabric.PodCIDR = "10.16.0.0" },
 		"custom cidr":      func(c *v1alpha1.ClusterConfig) { c.Spec.Network.Fabric.PodCIDR = "10.200.0.0/16" },
 		"no version":       func(c *v1alpha1.ClusterConfig) { c.Spec.Version = "" },
@@ -839,5 +841,15 @@ func TestInstallWritesTheOVNTLSSettingOnlyWhenConfigured(t *testing.T) {
 				t.Fatalf("missing %s setting object", key)
 			}
 		})
+	}
+}
+
+func TestVIPInManagementNetwork(t *testing.T) {
+	if err := VIPInManagementNetwork("10.0.10.10", "10.0.10.0/24"); err != nil {
+		t.Fatal(err)
+	}
+	err := VIPInManagementNetwork("10.0.20.10", "10.0.10.0/24")
+	if err == nil || !strings.Contains(err.Error(), "outside the management network 10.0.10.0/24") {
+		t.Fatalf("err %v", err)
 	}
 }

@@ -247,6 +247,9 @@ func RunInit(ctx context.Context, args []string, deps InitDeps, stdout, stderr i
 			return fail(stderr, fmt.Errorf("management network: %w", err))
 		}
 	}
+	if err := config.VIPInManagementNetwork(cfg.Spec.API.VIP, cfg.Spec.Network.ManagementCIDR); err != nil {
+		return fail(stderr, err)
+	}
 
 	step(stdout, "vip %s on %s", cfg.Spec.API.VIP, cfg.Spec.Network.ManagementInterface)
 	if err := host.EnsureAddress(ctx, deps.Exec, cfg.Spec.API.VIP, cfg.Spec.Network.ManagementInterface); err != nil {
