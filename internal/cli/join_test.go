@@ -801,3 +801,61 @@ func TestRunJoinRefusesAKernelThatCannotMountAes256kKeys(t *testing.T) {
 }
 
 var defaultKubeletArgs = k0s.KubeletArgs(k0s.KubeletConfigFrom(nil), 0)
+
+func controlPlaneJoinTokenOn(t *testing.T, iface string) string {
+	t.Helper()
+	token, err := k0s.DecodeToken(controlPlaneJoinToken(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	token.ManagementInterface = iface
+	encoded, err := k0s.EncodeToken(token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return encoded
+}
+
+func TestRunJoinControlPlanePutsTheVIPOnTheClusterInterface(t *testing.T) {
+	root, e := fakeHost(t)
+	dataDir := filepath.Join(root, "var", "lib", "k0s")
+	e.Errors["/usr/local/bin/k0s status --data-dir "+dataDir] = &host.ExitError{Code: 1}
+	e.Responses["ip -json link show"] = `[{"ifname":"lo"},{"ifname":"bond0.10"},{"ifname":"eno2"}]`
+	e.ResponsePrefixes = map[string]string{"/usr/local/bin/k0s install controller": ""}
+	deps := InitDeps{Exec: e, Uid: 0, FreeBytes: func(string) (uint64, error) { return 100 << 30, nil }, Root: root, Executable: fakeExecutable(t), NewClient: clusterWith(t)}
+	var out, errOut bytes.Buffer
+	code := RunJoin(context.Background(), []string{"--token", controlPlaneJoinTokenOn(t, "eno2"), "--data-dir", dataDir, "--k0s-bin", "/usr/local/bin/k0s"}, deps, &out, &errOut)
+	if code != 0 {
+		t.Fatalf("exit %d\nstdout %s\nstderr %s", code, out.String(), errOut.String())
+	}
+	vipUnit, err := os.ReadFile(filepath.Join(root, "etc", "systemd", "system", "bedrock-vip.service"))
+	if err != nil || string(vipUnit) != host.VIPUnit("10.0.10.10", "eno2") {
+		t.Fatalf("the vip unit must use the kube-vip interface eno2, not the default route bond0.10: %q %v", vipUnit, err)
+	}
+}
+
+func TestRunJoinControlPlaneRefusesAHostWithoutTheClusterInterface(t *testing.T) {
+	root, e := fakeHost(t)
+	dataDir := filepath.Join(root, "var", "lib", "k0s")
+	e.Errors["/usr/local/bin/k0s status --data-dir "+dataDir] = &host.ExitError{Code: 1}
+	deps := InitDeps{Exec: e, Uid: 0, FreeBytes: func(string) (uint64, error) { return 100 << 30, nil }, Root: root, Executable: fakeExecutable(t), NewClient: clusterWith(t)}
+	var out, errOut bytes.Buffer
+	code := RunJoin(context.Background(), []string{"--token", controlPlaneJoinTokenOn(t, "eno2"), "--data-dir", dataDir, "--k0s-bin", "/usr/local/bin/k0s"}, deps, &out, &errOut)
+	if code != 1 || !strings.Contains(out.String(), "[fail] management-interface: interface eno2 not found") {
+		t.Fatalf("exit %d\nstdout %s\nstderr %s", code, out.String(), errOut.String())
+	}
+	if k0sInstallCalled(e) {
+		t.Fatal("k0s must not be installed on a host without the cluster interface")
+	}
+}
+
+func TestJoinVIPInterfaceKeepsTheDefaultRouteForWorkers(t *testing.T) {
+	facts := host.Facts{DefaultInterface: "bond0.10"}
+	token := k0s.Token{ManagementInterface: "eno2"}
+	if got := joinVIPInterface(token, []string{"workload"}, facts); got != "bond0.10" {
+		t.Fatalf("worker interface %q", got)
+	}
+	if got := joinVIPInterface(k0s.Token{}, []string{"control-plane"}, facts); got != "bond0.10" {
+		t.Fatalf("a token without the interface keeps the default route, got %q", got)
+	}
+}

@@ -159,6 +159,9 @@ func Validate(cfg v1alpha1.ClusterConfig) error {
 	if !slices.Contains([]string{"arp", "bgp"}, s.API.VIPMode) {
 		return fmt.Errorf("spec.api.vipMode must be arp or bgp")
 	}
+	if s.API.VIPMode == "bgp" {
+		return fmt.Errorf("spec.api.vipMode bgp is not implemented, kube-vip announces the VIP with ARP: use arp")
+	}
 	if err := validatePlatformHost(s.Platform.Host); err != nil {
 		return err
 	}
@@ -179,7 +182,7 @@ func Validate(cfg v1alpha1.ClusterConfig) error {
 	if mtu := s.Network.PodMTU; mtu != 0 && (mtu < 576 || mtu > 9000) {
 		return fmt.Errorf("spec.network.podMTU must be from 576 to 9000, got %d", mtu)
 	}
-	if err := validateManagementNetwork(s.Network); err != nil {
+	if err := validateManagementNetwork(s.Network, s.API.VIP); err != nil {
 		return err
 	}
 	if !slices.Contains([]string{"bgp", "l2"}, s.Network.Fabric.EIPMode) {
@@ -191,6 +194,9 @@ func Validate(cfg v1alpha1.ClusterConfig) error {
 		}
 		if _, err := netip.ParseAddr(pn.Gateway); err != nil {
 			return fmt.Errorf("provider network %s gateway: %w", pn.Name, err)
+		}
+		if err := ClusterNetworkOverlap("provider network "+pn.Name+" cidr", pn.CIDR); err != nil {
+			return err
 		}
 	}
 	if err := settings.ValidateProviderNetworks(s.Network.Fabric.ProviderNetworks); err != nil {
@@ -227,10 +233,16 @@ func Validate(cfg v1alpha1.ClusterConfig) error {
 
 var legInterfacePattern = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,15}$`)
 
-func validateManagementNetwork(network v1alpha1.ClusterNetworkSpec) error {
+func validateManagementNetwork(network v1alpha1.ClusterNetworkSpec, vip string) error {
 	if cidr := network.ManagementCIDR; cidr != "" {
 		if _, err := netip.ParsePrefix(cidr); err != nil {
 			return fmt.Errorf("spec.network.managementCIDR: %w", err)
+		}
+		if err := VIPInManagementNetwork(vip, cidr); err != nil {
+			return err
+		}
+		if err := ClusterNetworkOverlap("spec.network.managementCIDR", cidr); err != nil {
+			return err
 		}
 	}
 	seen := map[string]bool{}
@@ -253,6 +265,44 @@ func validateManagementNetwork(network v1alpha1.ClusterNetworkSpec) error {
 			if prefix.Bits() == 0 {
 				return fmt.Errorf("spec.network.tenantLegs %s allowSources: %s matches every address", leg.Interface, source)
 			}
+		}
+	}
+	return nil
+}
+
+// VIPInManagementNetwork refuses a VIP outside the management network.
+// kube-vip announces the VIP with ARP on the management interface, so other
+// hosts reach it only when it is in the subnet of that interface.
+func VIPInManagementNetwork(vip, cidr string) error {
+	prefix, err := netip.ParsePrefix(cidr)
+	if err != nil {
+		return fmt.Errorf("management network %q: %w", cidr, err)
+	}
+	addr, err := netip.ParseAddr(vip)
+	if err != nil {
+		return fmt.Errorf("spec.api.vip %q: %w", vip, err)
+	}
+	if !prefix.Contains(addr) {
+		return fmt.Errorf("spec.api.vip %s is outside the management network %s, kube-vip announces it with ARP on the management interface: choose a free address in %s", vip, prefix.Masked(), prefix.Masked())
+	}
+	return nil
+}
+
+// ClusterNetworks are the fixed pod, service and join networks of Fabric.
+// A host or provider network inside one of them is not reachable from pods.
+func ClusterNetworks() []string {
+	return []string{DefaultPodCIDR, DefaultServiceCIDR, DefaultJoinCIDR}
+}
+
+// ClusterNetworkOverlap refuses a network that overlaps a fixed cluster network.
+func ClusterNetworkOverlap(field, cidr string) error {
+	prefix, err := netip.ParsePrefix(cidr)
+	if err != nil {
+		return fmt.Errorf("%s %q: %w", field, cidr, err)
+	}
+	for _, fixed := range ClusterNetworks() {
+		if netip.MustParsePrefix(fixed).Overlaps(prefix) {
+			return fmt.Errorf("%s %s overlaps the cluster network %s; the pod %s, service %s and join %s networks are fixed in this release, use another network", field, prefix.Masked(), fixed, DefaultPodCIDR, DefaultServiceCIDR, DefaultJoinCIDR)
 		}
 	}
 	return nil

@@ -537,6 +537,7 @@ When a Container has no ready pod, the operator keeps the rule with no endpoint 
 One listener can hold VMs and Containers.
 When `healthCheck` is set, Fabric health checks are on.
 When it is not set, they are off.
+Bedrock writes the annotation `fabric.cloudyfolks.io/service_health_check` on every rule, `true` or `false`, so the Fabric default never decides.
 This setting applies to both public and internal rules for the listener.
 The other health check fields are not used.
 
@@ -936,8 +937,9 @@ Look at `kubectl get networkpolicies -A` before you change the value.
 ### OVN database TLS
 
 The setting `network.ovn-tls` sets `networking.enableSsl` of the Fabric chart.
-The default is `false`.
-To start a new cluster with TLS, set `spec.network.fabric.ovnTLS: true` in the cluster configuration.
+A new cluster starts with TLS: when the cluster configuration omits `spec.network.fabric.ovnTLS`, `bedrock init` turns it on for a Fabric that is not installed yet and records `true` in `network.ovn-tls`.
+Set `spec.network.fabric.ovnTLS: false` to start a new cluster with plain TCP.
+The Setting default stays `false`, so a cluster that has no `network.ovn-tls` Setting keeps plain TCP after an upgrade.
 `bedrock init` creates the Secret `kube-system/fabric-tls` before it applies the Fabric manifests.
 A new Secret holds a CA and a client and server certificate that are valid for 10 years.
 If the Secret already exists, init checks its key and certificates and keeps the existing data.

@@ -176,20 +176,29 @@ func cephClusterSpec(image string, hosts []v1alpha1.Host, mons int64, replicas i
 		mgrs = 1
 	}
 	return map[string]any{
-		"cephVersion":        map[string]any{"image": image},
-		"dataDirHostPath":    "/var/lib/rook",
-		"mon":                map[string]any{"count": mons, "allowMultiplePerNode": len(hosts) < 3},
-		"mgr":                map[string]any{"count": mgrs, "allowMultiplePerNode": len(hosts) < 2},
-		"dashboard":          map[string]any{"enabled": false},
-		"monitoring":         map[string]any{"enabled": true},
-		"crashCollector":     map[string]any{"disable": true},
-		"security":           map[string]any{"cephx": plan.Cephx},
-		"healthCheck":        map[string]any{"muteHealthWarning": healthWarnings(plan, replicas)},
-		"storage":            map[string]any{"useAllNodes": false, "useAllDevices": false, "nodes": nodes},
-		"priorityClassNames": map[string]any{"mon": "system-node-critical", "osd": "system-node-critical", "mgr": "system-cluster-critical"},
-		"resources":          map[string]any{"osd": sizing.osd, "mon": sizing.mon, "mgr": sizing.mgr},
-		"cephConfig":         sizing.cephConfig(),
+		"disruptionManagement": disruptionManagement(len(hosts)),
+		"cephVersion":          map[string]any{"image": image},
+		"dataDirHostPath":      "/var/lib/rook",
+		"mon":                  map[string]any{"count": mons, "allowMultiplePerNode": len(hosts) < 3},
+		"mgr":                  map[string]any{"count": mgrs, "allowMultiplePerNode": len(hosts) < 2},
+		"dashboard":            map[string]any{"enabled": false},
+		"monitoring":           map[string]any{"enabled": true},
+		"crashCollector":       map[string]any{"disable": true},
+		"security":             map[string]any{"cephx": plan.Cephx},
+		"healthCheck":          map[string]any{"muteHealthWarning": healthWarnings(plan, replicas)},
+		"storage":              map[string]any{"useAllNodes": false, "useAllDevices": false, "nodes": nodes},
+		"priorityClassNames":   map[string]any{"mon": "system-node-critical", "osd": "system-node-critical", "mgr": "system-cluster-critical"},
+		"resources":            map[string]any{"osd": sizing.osd, "mon": sizing.mon, "mgr": sizing.mgr},
+		"cephConfig":           sizing.cephConfig(),
 	}
+}
+
+// disruptionManagement lets Rook manage the PodDisruptionBudgets of the OSDs
+// and the monitors. Without it a drain or a kured reboot of a second host can
+// start while the PGs of the first are still degraded, and take the PGs under
+// min_size or the monitors out of quorum. One host has nothing to protect.
+func disruptionManagement(hosts int) map[string]any {
+	return map[string]any{"managePodBudgets": hosts > 1}
 }
 
 func replicated(replicas int) map[string]any {

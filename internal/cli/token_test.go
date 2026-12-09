@@ -184,3 +184,38 @@ func TestControllerTokenHoldsNoEncryptionKey(t *testing.T) {
 		}
 	}
 }
+
+func TestControllerTokenCarriesTheKubeVIPInterface(t *testing.T) {
+	cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: "kube-system", Name: "kube-vip"}, Data: kubeVIPData("10.0.10.10", "eno2")}
+	c := tokenClient(t, cm)
+	dir := t.TempDir()
+	k0sConfig := filepath.Join(dir, "k0s.yaml")
+	authnDir := filepath.Join(dir, "authn")
+	if err := os.MkdirAll(authnDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for name, content := range map[string]string{k0sConfig: "apiVersion: k0s.k0sproject.io/v1beta1\n", filepath.Join(authnDir, "authentication.yaml"): "a", filepath.Join(authnDir, "webhook.kubeconfig"): "w"} {
+		if err := os.WriteFile(name, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	e := &host.FakeExec{Responses: map[string]string{
+		"/usr/local/bin/k0s token create --role controller --expiry 1h": "tok\n",
+		"/usr/local/bin/k0s token create --role worker --expiry 1h":     "tok\n",
+	}}
+	k0sClient := k0s.Client{Exec: e, Binary: "/usr/local/bin/k0s"}
+	token, err := buildToken(context.Background(), c, k0sClient, []string{v1alpha1.RoleControlPlane}, "1h", k0sConfig, authnDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if token.ManagementInterface != "eno2" {
+		t.Fatalf("controller token interface %q", token.ManagementInterface)
+	}
+	worker, err := buildToken(context.Background(), c, k0sClient, []string{v1alpha1.RoleWorkload}, "1h", "", authnDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if worker.ManagementInterface != "" {
+		t.Fatalf("worker token interface %q", worker.ManagementInterface)
+	}
+}

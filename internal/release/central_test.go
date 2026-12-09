@@ -107,6 +107,39 @@ func TestRealFabricRenderBakesOneCentralReplica(t *testing.T) {
 	if len(pinnedNames(centralOf(t, out))) == 0 {
 		t.Fatal("no pinned term")
 	}
+	controller := deploymentOf(t, out, "fabric-controller")
+	if replicas, _, _ := unstructured.NestedInt64(controller.Object, "spec", "replicas"); replicas != 3 {
+		t.Fatalf("fabric-controller must follow the masters, replicas %d", replicas)
+	}
+	if replicas, _, _ := unstructured.NestedInt64(deploymentOf(t, bundle, "fabric-controller").Object, "spec", "replicas"); replicas != 1 {
+		t.Fatalf("the chart renders one controller replica, replicas %d", replicas)
+	}
+}
+
+func deploymentOf(t *testing.T, bundle Bundle, name string) *unstructured.Unstructured {
+	t.Helper()
+	for _, obj := range groupObjects(bundle, "fabric") {
+		if obj.GetKind() == "Deployment" && obj.GetName() == name {
+			return obj
+		}
+	}
+	t.Fatalf("no deployment %s", name)
+	return nil
+}
+
+func TestControllerReplicasFollowTheMasterAddresses(t *testing.T) {
+	controller := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "apps/v1", "kind": "Deployment",
+		"metadata": map[string]any{"name": "fabric-controller", "namespace": "kube-system"},
+		"spec":     map[string]any{"replicas": int64(1)},
+	}}
+	out := SetCentralTopology(fabricGroupOf(centralDeployment(), controller), map[string]string{VarMasterIPs: "10.0.0.1,10.0.0.2,10.0.0.3", VarCentralNodes: "a,b,c"})
+	if replicas, _, _ := unstructured.NestedInt64(deploymentOf(t, out, "fabric-controller").Object, "spec", "replicas"); replicas != 3 {
+		t.Fatalf("replicas %d", replicas)
+	}
+	if terms := centralTerms(deploymentOf(t, out, "fabric-controller")); len(terms) != 0 {
+		t.Fatalf("the controller is not pinned: %v", terms)
+	}
 }
 
 func TestWithMastersSetsAddressesAndNames(t *testing.T) {

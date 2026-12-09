@@ -11,7 +11,7 @@ import (
 )
 
 func goodFacts() host.Facts {
-	return host.Facts{OSID: "ubuntu", OSVersionID: "24.04", Arch: "amd64", Root: true, Systemd: true, CgroupV2: true, KVM: true, NTPSynced: true, DefaultInterface: "bond0", DefaultIP: "10.0.10.11", Interfaces: []string{"lo", "bond0"}, FreeVarLibBytes: 100 << 30, IOMMUGroups: 1}
+	return host.Facts{Hostname: "node-1", OSID: "ubuntu", OSVersionID: "24.04", Arch: "amd64", Root: true, Systemd: true, CgroupV2: true, KVM: true, NTPSynced: true, DefaultInterface: "bond0", DefaultIP: "10.0.10.11", Interfaces: []string{"lo", "bond0"}, FreeVarLibBytes: 100 << 30, IOMMUGroups: 1}
 }
 
 func goodConfig() v1alpha1.ClusterConfig {
@@ -237,5 +237,61 @@ func TestRunAcceptsTheKernelForAes256kAndAnyKernelForAes(t *testing.T) {
 	cfg.Spec.Storage.CephxCipher = "aes"
 	if Blocked(Run(context.Background(), goodExec(), facts, []host.Device{{Path: "/dev/sdb", Block: true}}, cfg, []string{"ubuntu-24.04"})) {
 		t.Fatal("aes must pass on an old kernel")
+	}
+}
+
+func TestHostnameMustBeAValidUniqueNodeName(t *testing.T) {
+	for _, name := range []string{"localhost", "localhost.localdomain", "node_1", "", "-node"} {
+		facts := goodFacts()
+		facts.Hostname = name
+		results := RunJoin(context.Background(), goodExec(), facts, nil, goodConfig(), []string{"ubuntu-24.04"})
+		if got := resultNamed(t, results, "hostname"); got.OK || !got.Fatal || !strings.Contains(got.Message, "hostnamectl set-hostname") {
+			t.Errorf("%q: %+v", name, got)
+		}
+	}
+	for _, name := range []string{"node-1", "node-1.dc1.example.com"} {
+		facts := goodFacts()
+		facts.Hostname = name
+		if got := resultNamed(t, RunJoin(context.Background(), goodExec(), facts, nil, goodConfig(), []string{"ubuntu-24.04"}), "hostname"); !got.OK {
+			t.Errorf("%q: %+v", name, got)
+		}
+	}
+}
+
+func TestManagementInterfaceOffTheDefaultRouteWarns(t *testing.T) {
+	facts := goodFacts()
+	facts.DefaultInterface = "eno1"
+	facts.Interfaces = append(facts.Interfaces, "eno1")
+	results := Run(context.Background(), goodExec(), facts, nil, goodConfig(), []string{"ubuntu-24.04"})
+	got := resultNamed(t, results, "management-route")
+	if got.OK || got.Fatal || !strings.Contains(got.Message, "default route is on eno1, not on the management interface bond0") {
+		t.Fatalf("%+v", got)
+	}
+	if Blocked(results) {
+		t.Fatalf("a warning must not block: %s", Format(results))
+	}
+}
+
+func TestActiveFirewallWarns(t *testing.T) {
+	facts := goodFacts()
+	facts.Firewalls = []string{"firewalld"}
+	results := Run(context.Background(), goodExec(), facts, nil, goodConfig(), []string{"ubuntu-24.04"})
+	got := resultNamed(t, results, "firewall")
+	if got.OK || got.Fatal || !strings.Contains(got.Message, "firewalld is active") {
+		t.Fatalf("%+v", got)
+	}
+}
+
+func TestHostInsideAFixedClusterNetworkIsRefused(t *testing.T) {
+	for _, address := range []string{"10.16.3.4", "10.100.0.5", "100.64.0.9"} {
+		facts := goodFacts()
+		facts.DefaultIP = address
+		got := resultNamed(t, RunJoin(context.Background(), goodExec(), facts, nil, goodConfig(), []string{"ubuntu-24.04"}), "cluster-networks")
+		if got.OK || !got.Fatal || !strings.Contains(got.Message, "fixed in this release") {
+			t.Errorf("%s: %+v", address, got)
+		}
+	}
+	if got := resultNamed(t, RunJoin(context.Background(), goodExec(), goodFacts(), nil, goodConfig(), []string{"ubuntu-24.04"}), "cluster-networks"); !got.OK {
+		t.Fatalf("10.0.10.11 is outside the cluster networks: %+v", got)
 	}
 }

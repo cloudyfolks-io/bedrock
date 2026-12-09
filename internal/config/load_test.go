@@ -39,11 +39,18 @@ func TestValidateRejectsBadInput(t *testing.T) {
 		"bad role":         func(c *v1alpha1.ClusterConfig) { c.Spec.Roles = []string{"storage"} },
 		"no control-plane": func(c *v1alpha1.ClusterConfig) { c.Spec.Roles = []string{"workload"} },
 		"bad eip mode":     func(c *v1alpha1.ClusterConfig) { c.Spec.Network.Fabric.EIPMode = "arp" },
-		"bad cidr":         func(c *v1alpha1.ClusterConfig) { c.Spec.Network.Fabric.PodCIDR = "10.16.0.0" },
-		"custom cidr":      func(c *v1alpha1.ClusterConfig) { c.Spec.Network.Fabric.PodCIDR = "10.200.0.0/16" },
-		"no version":       func(c *v1alpha1.ClusterConfig) { c.Spec.Version = "" },
-		"wrong apiVersion": func(c *v1alpha1.ClusterConfig) { c.APIVersion = "bedrock.cloudyfolks.io/v1" },
-		"wrong kind":       func(c *v1alpha1.ClusterConfig) { c.Kind = "Cluster" },
+		"bgp vip mode":     func(c *v1alpha1.ClusterConfig) { c.Spec.API.VIPMode = "bgp" },
+		"vip off subnet":   func(c *v1alpha1.ClusterConfig) { c.Spec.Network.ManagementCIDR = "192.168.7.0/24" },
+		"management in the service network": func(c *v1alpha1.ClusterConfig) {
+			c.Spec.API.VIP = "10.100.0.10"
+			c.Spec.Network.ManagementCIDR = "10.100.0.0/24"
+		},
+		"provider in the pod network": func(c *v1alpha1.ClusterConfig) { c.Spec.Network.Fabric.ProviderNetworks[0].CIDR = "10.16.200.0/24" },
+		"bad cidr":                    func(c *v1alpha1.ClusterConfig) { c.Spec.Network.Fabric.PodCIDR = "10.16.0.0" },
+		"custom cidr":                 func(c *v1alpha1.ClusterConfig) { c.Spec.Network.Fabric.PodCIDR = "10.200.0.0/16" },
+		"no version":                  func(c *v1alpha1.ClusterConfig) { c.Spec.Version = "" },
+		"wrong apiVersion":            func(c *v1alpha1.ClusterConfig) { c.APIVersion = "bedrock.cloudyfolks.io/v1" },
+		"wrong kind":                  func(c *v1alpha1.ClusterConfig) { c.Kind = "Cluster" },
 	}
 	for name, mutate := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -839,5 +846,26 @@ func TestInstallWritesTheOVNTLSSettingOnlyWhenConfigured(t *testing.T) {
 				t.Fatalf("missing %s setting object", key)
 			}
 		})
+	}
+}
+
+func TestVIPInManagementNetwork(t *testing.T) {
+	if err := VIPInManagementNetwork("10.0.10.10", "10.0.10.0/24"); err != nil {
+		t.Fatal(err)
+	}
+	err := VIPInManagementNetwork("10.0.20.10", "10.0.10.0/24")
+	if err == nil || !strings.Contains(err.Error(), "outside the management network 10.0.10.0/24") {
+		t.Fatalf("err %v", err)
+	}
+}
+
+func TestClusterNetworkOverlap(t *testing.T) {
+	if err := ClusterNetworkOverlap("x", "10.0.10.0/24"); err != nil {
+		t.Fatal(err)
+	}
+	for _, cidr := range []string{"10.16.0.0/24", "10.0.0.0/8", "100.64.10.0/24"} {
+		if err := ClusterNetworkOverlap("x", cidr); err == nil || !strings.Contains(err.Error(), "fixed in this release") {
+			t.Errorf("%s: %v", cidr, err)
+		}
 	}
 }

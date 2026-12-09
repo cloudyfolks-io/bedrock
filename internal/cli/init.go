@@ -247,6 +247,12 @@ func RunInit(ctx context.Context, args []string, deps InitDeps, stdout, stderr i
 			return fail(stderr, fmt.Errorf("management network: %w", err))
 		}
 	}
+	if err := config.VIPInManagementNetwork(cfg.Spec.API.VIP, cfg.Spec.Network.ManagementCIDR); err != nil {
+		return fail(stderr, err)
+	}
+	if err := config.ClusterNetworkOverlap("management network", cfg.Spec.Network.ManagementCIDR); err != nil {
+		return fail(stderr, err)
+	}
 
 	step(stdout, "vip %s on %s", cfg.Spec.API.VIP, cfg.Spec.Network.ManagementInterface)
 	if err := host.EnsureAddress(ctx, deps.Exec, cfg.Spec.API.VIP, cfg.Spec.Network.ManagementInterface); err != nil {
@@ -377,7 +383,7 @@ func RunInit(ctx context.Context, args []string, deps InitDeps, stdout, stderr i
 	vars = release.WithPodMTU(vars, cfg.Spec.Network.PodMTU)
 	settingValues := config.SettingValues(cfg)
 	if usesOVNTLS {
-		mode, err := prepareInitOVNTLS(ctx, c, settingValues[initOVNTLSSetting], vars[release.VarFabricEnableSSL], time.Now())
+		mode, err := initOVNTLSMode(ctx, c, settingValues[initOVNTLSSetting], time.Now())
 		if err != nil {
 			return fail(stderr, err)
 		}
