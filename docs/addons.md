@@ -272,8 +272,9 @@ The condition `RuntimeReady` shows the state of these objects.
 
 ## Native registry
 
-**Optional component.** The core release does not ship the addon `registry-native`.
-A release that was built with `release/optional/registry-native.yaml` has it.
+**Optional component.** The addon `registry-native` is not in `release/components.yaml`.
+The published release is built with `release/optional/registry-native.yaml`, so it ships the addon, off by default.
+A local `make release` without `RELEASE_OPTIONAL=release/optional/registry-native.yaml` does not have it.
 
 The addon installs CNCF Distribution with the Bedrock object store as its
 storage, a token service and an optional pull-through cache, in the namespace

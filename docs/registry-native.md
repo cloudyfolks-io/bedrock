@@ -3,7 +3,7 @@
 ## What you get
 
 The addon `registry-native` runs an OCI image registry without Harbor.
-It is optional. The core release does not ship it, and it is off by default.
+It is optional and off by default. The published release ships it: the release workflow adds `release/optional/registry-native.yaml`, so the release and the offline bundle carry the addon and its images.
 
 The registry is CNCF Distribution 3.1.2.
 The image blobs are in one bucket of the Bedrock object store.
@@ -24,7 +24,7 @@ A project member cannot read this namespace.
 
 ## Build a release with the addon
 
-The component is in `release/optional/registry-native.yaml`. Add it to the build:
+The component is in `release/optional/registry-native.yaml`, not in `release/components.yaml`. The release workflow adds it; add it to a local build the same way:
 
 ```sh
 make release RELEASE_OPTIONAL=release/optional/registry-native.yaml
