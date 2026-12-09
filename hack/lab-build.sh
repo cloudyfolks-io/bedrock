@@ -101,7 +101,9 @@ write_repositories() {
     git -C "$bare/$name.git" update-server-info
     git -C "$source/$name" rev-parse HEAD >"$work/$name.revision"
   done
-  tar -C "$bare" -czf "$work/repos.tgz" .
+  # nginx serves the repositories as its unprivileged worker user: fix the modes so that
+  # a caller umask such as 077 cannot make them unreadable (HTTP 403 on info/refs).
+  tar -C "$bare" --owner=0 --group=0 --numeric-owner --mode=u=rwX,go=rX -czf "$work/repos.tgz" .
   base64 -w0 "$work/repos.tgz" >"$work/repos.b64"
 }
 

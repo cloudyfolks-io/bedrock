@@ -160,6 +160,18 @@ func TestLabScriptFixesTheModesOfTheCALayer(t *testing.T) {
 	}
 }
 
+// nginx reads the lab repositories as its worker user. Packed with the
+// modes of a 077 umask, they were unreadable and the clone got HTTP 403.
+func TestLabScriptFixesTheModesOfTheRepositories(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "..", "hack", "lab-build.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), `--mode=u=rwX,go=rX -czf "$work/repos.tgz" .`) {
+		t.Error("hack/lab-build.sh packs the lab repositories with the modes of the caller umask")
+	}
+}
+
 // The default security group of a project denies all ingress, so the lab
 // registry and git server need a group that lets the build pod in.
 func TestLabScriptOpensTheServedContainersToTheSubnet(t *testing.T) {
