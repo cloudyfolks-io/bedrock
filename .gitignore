@@ -10,3 +10,5 @@
 coverage.out
 /.superpowers/
 ._*
+__pycache__/
+*.pyc
