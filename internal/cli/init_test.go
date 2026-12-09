@@ -1580,8 +1580,16 @@ func TestRunInitRefusesAVIPOutsideTheManagementNetwork(t *testing.T) {
 	deps := InitDeps{Exec: e, Uid: 0, FreeBytes: func(string) (uint64, error) { return 100 << 30, nil }, Stat: func(string) (fs.FileInfo, error) { return devInfo{fs.ModeDevice}, nil }, Root: root, Executable: fakeExecutable(t)}
 	var out, errOut bytes.Buffer
 	code := RunInit(context.Background(), []string{"-f", configPath, "--release-dir", filepath.Join("..", "release", "testdata", "good"), "--k0s-bin", "/usr/local/bin/k0s", "--data-dir", dataDir, "--timeout", "30s"}, deps, &out, &errOut)
-	if code != 1 || !strings.Contains(errOut.String(), "outside the management network 192.168.7.0/24") {
+	if code != 1 || !strings.Contains(out.String(), "[fail] vip-network: spec.api.vip 10.0.10.10 is outside the management network 192.168.7.0/24") || !strings.Contains(errOut.String(), "preflight failed") {
 		t.Fatalf("exit %d\nstdout %s\nstderr %s", code, out.String(), errOut.String())
+	}
+	// The refusal is part of preflight: init must not reach the k0s step or
+	// write the authn bootstrap, so a corrected rerun starts from a clean host.
+	if strings.Contains(out.String(), "==> k0s ") || strings.Contains(out.String(), "==> authn bootstrap") {
+		t.Fatalf("init went past preflight before it refused the VIP:\n%s", out.String())
+	}
+	if _, err := os.Stat(filepath.Join(root, authnBootstrapDir)); !os.IsNotExist(err) {
+		t.Fatalf("init wrote the authn bootstrap before it refused the VIP: %v", err)
 	}
 	for _, call := range e.Calls {
 		if strings.Contains(call, "ip addr replace") || strings.Contains(call, "k0s install") {

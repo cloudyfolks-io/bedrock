@@ -200,6 +200,7 @@ func RunInit(ctx context.Context, args []string, deps InitDeps, stdout, stderr i
 	if err != nil {
 		return fail(stderr, err)
 	}
+	results = append(results, vipNetworkResult(ctx, deps.Exec, &cfg))
 	fmt.Fprint(stdout, preflight.Format(results))
 	if preflight.Blocked(results) {
 		return fail(stderr, fmt.Errorf("preflight failed"))
@@ -501,6 +502,24 @@ func probeDevices(ctx context.Context, deps InitDeps, paths []string) ([]host.De
 		devices = append(devices, device)
 	}
 	return devices, nil
+}
+
+// vipNetworkResult resolves the management network and refuses a VIP outside
+// it during preflight, before init installs k0s or writes any host state.
+// kube-vip announces the VIP with ARP on the management interface.
+func vipNetworkResult(ctx context.Context, e host.Exec, cfg *v1alpha1.ClusterConfig) preflight.Result {
+	const name = "vip-network"
+	if cfg.Spec.Network.ManagementCIDR == "" {
+		cidr, err := host.InterfaceCIDR(ctx, e, cfg.Spec.Network.ManagementInterface)
+		if err != nil {
+			return preflight.Result{Name: name, Fatal: true, Message: fmt.Sprintf("management network: %v", err)}
+		}
+		cfg.Spec.Network.ManagementCIDR = cidr
+	}
+	if err := config.VIPInManagementNetwork(cfg.Spec.API.VIP, cfg.Spec.Network.ManagementCIDR); err != nil {
+		return preflight.Result{Name: name, Fatal: true, Message: err.Error()}
+	}
+	return preflight.Result{Name: name, Fatal: true, OK: true}
 }
 
 func ensureK0s(ctx context.Context, k0sClient k0s.Client, o initOptions, bundle release.Bundle, arch string) error {
