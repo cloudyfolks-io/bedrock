@@ -74,7 +74,9 @@ trust_image() {
   mkdir -p "$layer/etc/ssl/certs"
   "$crane" export --platform "$platform" "$base" - | tar -xO etc/ssl/certs/ca-certificates.crt >"$layer/etc/ssl/certs/ca-certificates.crt"
   cat "$work/ca.crt" >>"$layer/etc/ssl/certs/ca-certificates.crt"
-  tar -C "$layer" -cf "$layer.tar" etc
+  # The layer replaces the modes of /etc, /etc/ssl and /etc/ssl/certs in the image.
+  # Fix them so that a caller umask such as 077 cannot hide /etc from the non-root build user.
+  tar -C "$layer" --owner=0 --group=0 --numeric-owner --mode=u=rwX,go=rX -cf "$layer.tar" etc
   "$crane" mutate "$base" --platform "$platform" --append "$layer.tar" --tag "$target" --output "$work/$name.tar"
   import_image "$work/$name.tar"
 }
