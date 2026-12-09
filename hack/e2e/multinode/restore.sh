@@ -71,6 +71,11 @@ take_etcd_snapshot() {
 restore_node_one() {
   local script
   install -m 0755 "$bedrock_bin" /usr/local/bin/bedrock
+  # The documented script refuses a /root/restore that holds an earlier
+  # snapshot. Keep the files of an earlier run aside, so the check can run again.
+  if [ -e /root/restore ]; then
+    mv /root/restore "/root/restore.before-$(date -u +%Y%m%dT%H%M%SZ)"
+  fi
   script=$(mktemp)
   docs_restore_script "For a sealed snapshot, use this script." "$repo/docs/backup.md" >"$script"
   docs_restore_script_valid "$script" || {
