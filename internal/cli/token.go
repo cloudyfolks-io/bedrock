@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"strings"
 
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
@@ -80,6 +82,7 @@ func buildToken(ctx context.Context, c client.Client, k0sClient k0s.Client, node
 	k0sRole := "worker"
 	var k0sConfig []byte
 	var authnFiles map[string][]byte
+	var vipInterface string
 	if hasRole(nodeRoles, v1alpha1.RoleControlPlane) {
 		k0sRole = "controller"
 		raw, err := os.ReadFile(k0sConfigPath)
@@ -92,12 +95,28 @@ func buildToken(ctx context.Context, c client.Client, k0sClient k0s.Client, node
 			return k0s.Token{}, err
 		}
 		authnFiles = files
+		vipInterface, err = kubeVIPInterface(ctx, c)
+		if err != nil {
+			return k0s.Token{}, err
+		}
 	}
 	k0sToken, err := k0sClient.CreateToken(ctx, k0sRole, expiry)
 	if err != nil {
 		return k0s.Token{}, err
 	}
-	return k0s.Token{Version: rel.Spec.Version, Roles: nodeRoles, K0sToken: k0sToken, K0sConfig: k0sConfig, AuthnFiles: authnFiles, VIP: cluster.Spec.API.VIP, Image: rel.Spec.Image, K0sVersion: rel.Spec.K0sVersion, K0sChecksums: rel.Spec.K0sChecksums, SupportedOS: rel.Spec.SupportedOS, Mirror: cluster.Spec.Registry.Mirror, CephxCipher: cipher}, nil
+	return k0s.Token{Version: rel.Spec.Version, Roles: nodeRoles, K0sToken: k0sToken, K0sConfig: k0sConfig, AuthnFiles: authnFiles, VIP: cluster.Spec.API.VIP, Image: rel.Spec.Image, K0sVersion: rel.Spec.K0sVersion, K0sChecksums: rel.Spec.K0sChecksums, SupportedOS: rel.Spec.SupportedOS, Mirror: cluster.Spec.Registry.Mirror, CephxCipher: cipher, ManagementInterface: vipInterface}, nil
+}
+
+func kubeVIPInterface(ctx context.Context, c client.Client) (string, error) {
+	var cm corev1.ConfigMap
+	err := c.Get(ctx, client.ObjectKey{Namespace: "kube-system", Name: "kube-vip"}, &cm)
+	if apierrors.IsNotFound(err) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("read kube-vip config: %w", err)
+	}
+	return cm.Data["vip_interface"], nil
 }
 
 func readAuthnFiles(dir string) (map[string][]byte, error) {

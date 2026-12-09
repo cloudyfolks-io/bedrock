@@ -19,6 +19,10 @@ type Token struct {
 	Mirror       string            `json:"mirror,omitempty"`
 	CephxCipher  string            `json:"cephxCipher,omitempty"`
 	AuthnFiles   map[string][]byte `json:"authnFiles,omitempty"`
+	// ManagementInterface is the kube-vip interface of the cluster. A
+	// control-plane join puts the boot-time VIP on it instead of the
+	// interface of the default route.
+	ManagementInterface string `json:"managementInterface,omitempty"`
 }
 
 func EncodeToken(t Token) (string, error) {
