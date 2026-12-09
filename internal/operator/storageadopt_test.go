@@ -172,7 +172,8 @@ func TestRenderStorageAdoptGoldenCephCluster(t *testing.T) {
 			map[string]any{"name": "node-2", "devices": []any{map[string]any{"name": "/dev/disk/by-id/wwn-0x3"}}},
 			map[string]any{"name": "node-3", "devices": []any{map[string]any{"name": "/dev/disk/by-id/wwn-0x4"}}},
 		}},
-		"priorityClassNames": map[string]any{"mon": "system-node-critical", "osd": "system-node-critical", "mgr": "system-cluster-critical"},
+		"disruptionManagement": map[string]any{"managePodBudgets": true},
+		"priorityClassNames":   map[string]any{"mon": "system-node-critical", "osd": "system-node-critical", "mgr": "system-cluster-critical"},
 		"resources": map[string]any{
 			"osd": map[string]any{"requests": map[string]any{"cpu": "2", "memory": "5Gi"}, "limits": map[string]any{"cpu": "2", "memory": "5Gi"}},
 			"mon": map[string]any{"requests": map[string]any{"cpu": "500m", "memory": "2Gi"}, "limits": map[string]any{"memory": "3Gi"}},

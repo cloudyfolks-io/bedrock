@@ -136,6 +136,21 @@ func TestRenderStorageThreeNodes(t *testing.T) {
 	if size != 3 || !safe || domain != "host" {
 		t.Fatalf("pool spec %+v", pool.Object["spec"])
 	}
+	if budgets, _, _ := unstructured.NestedBool(cluster.Object, "spec", "disruptionManagement", "managePodBudgets"); !budgets {
+		t.Fatalf("three hosts need the Rook PodDisruptionBudgets: %+v", cluster.Object["spec"])
+	}
+}
+
+func TestRenderStorageSingleNodeManagesNoPodBudgets(t *testing.T) {
+	out, err := RenderStorage(storageInput([]v1alpha1.Host{osdHost("a", "/dev/sdb")}, "1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cluster := findObject(out.Objects, "CephCluster", "rook-ceph")
+	budgets, found, _ := unstructured.NestedBool(cluster.Object, "spec", "disruptionManagement", "managePodBudgets")
+	if !found || budgets {
+		t.Fatalf("one host keeps managePodBudgets false: %+v", cluster.Object["spec"])
+	}
 }
 
 func TestStorageWaitsForObjectGatewayReplicas(t *testing.T) {
