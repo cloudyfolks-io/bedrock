@@ -354,3 +354,54 @@ func TestOptionalFilesCannotChangeTheCore(t *testing.T) {
 		t.Fatalf("merged %+v: %v", merged, err)
 	}
 }
+
+// A Secret volume that is not world-readable is owned by root and by the
+// fsGroup of the pod. A non-root container can read it only when the pod sets
+// fsGroup to a group of that container.
+func TestNonRootPodsCanReadTheirSecretVolumes(t *testing.T) {
+	bundle := builtAddon(t)
+	objects := rendered(t, bundle, map[string]string{
+		"registry-native.host": "registry.example.com", "registry-native.cache-upstream": "https://registry-1.docker.io",
+	})
+	checked := 0
+	for _, obj := range objects {
+		if obj.GetKind() != "Deployment" {
+			continue
+		}
+		pod, _, _ := unstructured.NestedMap(obj.Object, "spec", "template", "spec")
+		runAsUser, _, _ := unstructured.NestedInt64(pod, "securityContext", "runAsUser")
+		runAsGroup, _, _ := unstructured.NestedInt64(pod, "securityContext", "runAsGroup")
+		fsGroup, hasFSGroup, _ := unstructured.NestedInt64(pod, "securityContext", "fsGroup")
+		volumes, _, _ := unstructured.NestedSlice(pod, "volumes")
+		for _, raw := range volumes {
+			volume, _ := raw.(map[string]any)
+			secret, ok := volume["secret"].(map[string]any)
+			if !ok {
+				continue
+			}
+			modes := []int64{0o644}
+			if mode, found, _ := unstructured.NestedInt64(secret, "defaultMode"); found {
+				modes[0] = mode
+			}
+			items, _, _ := unstructured.NestedSlice(secret, "items")
+			for _, rawItem := range items {
+				if mode, found, _ := unstructured.NestedInt64(rawItem.(map[string]any), "mode"); found {
+					modes = append(modes, mode)
+				}
+			}
+			for _, mode := range modes {
+				if mode&0o004 != 0 || runAsUser == 0 {
+					continue
+				}
+				checked++
+				if mode&0o040 == 0 || !hasFSGroup || fsGroup != runAsGroup {
+					t.Errorf("Deployment %s: user %d group %d cannot read Secret volume %v with mode %#o (fsGroup %d set %t)",
+						obj.GetName(), runAsUser, runAsGroup, volume["name"], mode, fsGroup, hasFSGroup)
+				}
+			}
+		}
+	}
+	if checked == 0 {
+		t.Fatal("no restricted Secret volume was checked")
+	}
+}

@@ -31,6 +31,8 @@ spec:
         runAsNonRoot: true
         runAsUser: 65532
         runAsGroup: 65532
+        # The key Secret is mounted 0440; the group owner must be the token user.
+        fsGroup: 65532
         seccompProfile:
           type: RuntimeDefault
       affinity:
