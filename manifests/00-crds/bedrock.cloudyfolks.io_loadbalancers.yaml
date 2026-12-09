@@ -50,7 +50,17 @@ spec:
                 items:
                   properties:
                     healthCheck:
+                      description: |-
+                        HealthCheck turns the Fabric health check of the listener on, or off
+                        with enabled false. When it is omitted, a TCP listener is checked if
+                        the Setting network.load-balancer.default-health-check is true (bedrock
+                        init sets it on a new cluster; an older cluster keeps false), and a UDP
+                        listener is not checked.
                       properties:
+                        enabled:
+                          description: Enabled false turns the check off. A healthCheck
+                            without enabled is on.
+                          type: boolean
                         failureThreshold:
                           default: 3
                           format: int32

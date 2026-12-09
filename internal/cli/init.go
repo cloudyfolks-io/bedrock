@@ -411,6 +411,9 @@ func RunInit(ctx context.Context, args []string, deps InitDeps, stdout, stderr i
 			return fail(stderr, err)
 		}
 	}
+	if err := recordFreshInstallHealthCheck(ctx, c); err != nil {
+		return fail(stderr, err)
+	}
 	nodeName, err := k0sClient.NodeName(ctx)
 	if err != nil {
 		return fail(stderr, err)

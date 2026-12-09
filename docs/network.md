@@ -556,11 +556,23 @@ It reads the Fabric `IP` object of each pod. A pod without a Fabric `IP` object 
 The endpoints follow the pods when a rolling update changes them.
 When a Container has no ready pod, the operator keeps the rule with no endpoint and sets `Ready=True` with the reason `NoReadyPods`.
 One listener can hold VMs and Containers.
-When `healthCheck` is set, Fabric health checks are on.
-When it is not set, they are off.
+The field `healthCheck` of a listener turns the Fabric health check on or off:
+
+| Listener | Health check |
+|---|---|
+| `healthCheck` set, without `enabled` or with `enabled: true` | On. |
+| `healthCheck: {enabled: false}` | Off. |
+| TCP, no `healthCheck` | The Setting `network.load-balancer.default-health-check`. |
+| UDP, no `healthCheck` | Off. A UDP check takes a backend out on an ICMP port unreachable, which some appliances send on purpose. |
+
+`bedrock init` sets `network.load-balancer.default-health-check` to `true` on a new cluster, so an omitted TCP check is on.
+A cluster installed before the Setting existed has no Setting, and its default `false` keeps an omitted check off, so an upgrade changes no listener.
+A change of the Setting applies to every TCP listener without `healthCheck`.
 Bedrock writes the annotation `fabric.cloudyfolks.io/service_health_check` on every rule, `true` or `false`, so the Fabric default never decides.
-This setting applies to both public and internal rules for the listener.
-The other health check fields are not used.
+The choice applies to both public and internal rules for the listener.
+Fabric probes every 5 seconds and takes an endpoint out after 3 failures.
+The timing fields of `healthCheck` are not used.
+The managed database frontend is never checked.
 
 A LoadBalancer with `elasticIPRef` also keeps an internal address.
 It has the same `Vip` and `SwitchLBRule` objects as an internal balancer, so tenant traffic reaches it on the load balancer plane.
@@ -1034,6 +1046,7 @@ The Traefik of Bedrock reads IngressRoutes, Middlewares, ServersTransports and I
 | `network.bgp.redistribute-tables` | empty | Comma list of host routing table ids from 1 to 999. 253, 254 and 255 are reserved. Ids from 1000 up are the VRF ids of the VPCs, and the agent refuses a host table that equals one of them. The list must not hold a VRF id that a Network pins in `spec.vrfId`. |
 | `network.dns-servers` | empty | Comma list of IPv4 resolvers that DHCP gives to guests. A Subnet that sets `dnsServers` uses its own list. Empty uses `network.services.resolver`. |
 | `network.load-balancer.cidr` | `100.69.0.0/24` | IPv4 network of the load balancer plane. Every Network gets one hidden Fabric Subnet with this range, and internal load balancers take their virtual addresses there. Bedrock reserves it, so no Network range and no Subnet can overlap it. Set it before the first Network exists. BGP never advertises it. |
+| `network.load-balancer.default-health-check` | `false` | Whether a TCP listener of a LoadBalancer without `healthCheck` gets the Fabric health check. A listener that sets `healthCheck` keeps its own choice, and a UDP listener without it is never checked. `bedrock init` sets `true` on a new cluster; a cluster without the Setting keeps `false`. See [Load balancers](#load-balancers). |
 | `network.load-balancer.gateway` | `100.69.0.1` | IPv4 address of the plane gateway. It must be inside `network.load-balancer.cidr` and must not be its network or broadcast address. |
 | `network.tenant-management.enabled` | `false` | Create the Subnets `tenant-workload` and `tenant-managed` in the default VPC, with their switch ACLs, and the NetworkAttachmentDefinition `kube-system/vpc`. `false` removes them. See [Tenant management subnets](#tenant-management-subnets). |
 | `network.tenant-management.workload-cidr` | `100.72.0.0/13` | IPv4 network of `tenant-workload`. The gateway is its first host address. Bedrock reserves it. |
@@ -1124,7 +1137,7 @@ Then take the action in the table.
 - A Subnet CIDR must not overlap a provider network, the join subnet, a range of `network.reserved-cidrs`, the API address or a node address. The operator does not check the pod and service ranges, because tenant VPCs are isolated. The management range is known only as single addresses.
 - A VM without an ElasticIP has no route to the internet, unless the Network has an InternetGateway.
 - A Network has one InternetGateway.
-- A health check is on or off. The other health check fields are not used.
+- A health check is on or off. The timing fields of `healthCheck` are not used.
 - L2 mode has one default route, to the first `tenant` provider network by name.
 - You cannot change the elastic IP mode on a cluster that has ElasticIPs.
 
