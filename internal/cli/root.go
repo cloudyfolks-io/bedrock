@@ -30,6 +30,7 @@ func Commands() map[string]Command {
 		"proxy":             proxyCommand,
 		"backup":            backupCommand,
 		"registry":          registryCommand,
+		"node":              nodeCommand,
 	}
 }
 

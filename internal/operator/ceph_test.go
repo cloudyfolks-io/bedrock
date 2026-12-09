@@ -30,7 +30,7 @@ func TestParseCephStatus(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got != (cephReport{Health: "HEALTH_OK", PGs: 33, CleanPGs: 30, UpOSDs: 1}) {
+	if got != (cephReport{Health: "HEALTH_OK", PGs: 33, CleanPGs: 30, ActivePGs: 33, UpOSDs: 1}) {
 		t.Fatalf("report %+v", got)
 	}
 	if _, err := parseCephStatus([]byte(`{"pgmap": {}}`)); err == nil || err.Error() != "ceph status has no health" {
@@ -53,7 +53,7 @@ func TestCephProblems(t *testing.T) {
 		"no osd up":          {cephReport{Health: "HEALTH_OK"}, "ceph: no OSD is up", ""},
 		"warn and no osd":    {cephReport{Health: "HEALTH_WARN"}, "ceph: health is HEALTH_WARN", ""},
 		"warn and clean":     {cephReport{Health: "HEALTH_WARN", PGs: 33, CleanPGs: 33, UpOSDs: 1}, "ceph: health is HEALTH_WARN", ""},
-		"ok and not clean":   {cephReport{Health: "HEALTH_OK", PGs: 33, CleanPGs: 30, UpOSDs: 1}, "ceph: 3 of 33 PGs are not active+clean", "ceph: 3 of 33 PGs are not active+clean"},
+		"ok and not clean":   {cephReport{Health: "HEALTH_OK", PGs: 33, CleanPGs: 30, ActivePGs: 33, UpOSDs: 1}, "ceph: 3 of 33 PGs are not active+clean", "ceph: 3 of 33 PGs are not active+clean"},
 		"warn and not clean": {cephReport{Health: "HEALTH_WARN", PGs: 33, CleanPGs: 1, UpOSDs: 1}, "ceph: health is HEALTH_WARN", "ceph: 32 of 33 PGs are not active+clean"},
 	}
 	for name, tc := range cases {
@@ -129,7 +129,7 @@ func TestReadCeph(t *testing.T) {
 	createRookOperatorPod(t, ctx, c, "rook-ceph-operator-pending", corev1.PodPending)
 	createRookOperatorPod(t, ctx, c, "rook-ceph-operator-running", corev1.PodRunning)
 	got, err := readCeph(ctx, c, fakeExec(cephStatusJSON, nil, &calls))
-	if err != nil || got != (cephReport{Health: "HEALTH_OK", PGs: 33, CleanPGs: 30, UpOSDs: 1}) {
+	if err != nil || got != (cephReport{Health: "HEALTH_OK", PGs: 33, CleanPGs: 30, ActivePGs: 33, UpOSDs: 1}) {
 		t.Fatalf("report %+v err %v", got, err)
 	}
 	want := recordedExec{storageNamespace, "rook-ceph-operator-running", rookOperatorContainer, []string{"ceph", "status", "--format", "json", "--connect-timeout=10", "--conf=/var/lib/rook/rook-ceph/rook-ceph.config"}}

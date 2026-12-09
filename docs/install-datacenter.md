@@ -227,12 +227,11 @@ kubectl get cluster cluster -o jsonpath='{range .status.conditions[*]}{.type}={.
 - Configure an Alertmanager receiver. With no webhook Setting, every alert
   goes to the `null` receiver. See `docs/addons.md` and `docs/alerts.md`.
 - Choose the VM eviction strategy for drains: `docs/compute.md#node-drains`.
-- Host maintenance and runbooks: `docs/maintenance.md`.
+- Host maintenance and runbooks: `docs/maintenance.md`. Remove a host with
+  `bedrock node remove`: `docs/runbooks/remove-host.md`.
 
 ## Not covered yet
 
-- Removing a host has no Bedrock command. To replace a broken controller,
-  follow `docs/runbooks/replace-etcd-member.md`.
 - The etcd snapshot of each controller also holds a copy of the OVN database
   files of that host. No restore of the OVN raft cluster from these copies
   is documented or tested yet.
