@@ -9,6 +9,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	bedrockconfig "github.com/cloudyfolks-io/bedrock/internal/config"
 	"github.com/cloudyfolks-io/bedrock/internal/release"
 	"github.com/cloudyfolks-io/bedrock/internal/settings"
 )
@@ -53,7 +54,7 @@ func RenderVirtualization(in AddonInput) (Rendered, error) {
 	if err := validateSettings(in.Settings, keyEgressProxy, keyEgressNoProxy); err != nil {
 		return Rendered{}, err
 	}
-	objects := append([]*unstructured.Unstructured{kubeVirt(emulation, tuning, migration, smbios, eviction), cdi(in.Settings[keyEgressProxy], release.NoProxy(in.Settings[keyEgressNoProxy], in.Cluster.Spec.API.VIP))}, policies...)
+	objects := append([]*unstructured.Unstructured{kubeVirt(emulation, tuning, migration, smbios, eviction), cdi(in.Settings[keyEgressProxy], release.NoProxy(in.Settings[keyEgressNoProxy], in.Cluster.Spec.API.VIP, bedrockconfig.ClusterNetworksOf(in.Cluster.Spec)))}, policies...)
 	probes := []Probe{
 		{GVK: kubeVirtGVK, Key: client.ObjectKey{Namespace: kubevirtNamespace, Name: "kubevirt"}, Gate: release.PhaseGate("Deployed")},
 		{GVK: cdiGVK, Key: client.ObjectKey{Name: "cdi"}, Gate: release.PhaseGate("Deployed")},

@@ -8,10 +8,11 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	"github.com/cloudyfolks-io/bedrock/internal/config"
 )
 
 func TestSettingVarsDefaultToNodeResolvConfAndNoEgress(t *testing.T) {
-	vars := SettingVars(map[string]string{}, "10.0.10.10")
+	vars := SettingVars(map[string]string{}, "10.0.10.10", config.DefaultNetworks())
 	want := map[string]string{
 		VarDNSForward: "/etc/resolv.conf", VarEgressHTTPProxy: "", VarEgressNoProxy: "", VarDNS01NameserversArg: "", VarDNS01OnlyArg: "",
 	}
@@ -28,7 +29,7 @@ func TestSettingVarsCarryTheSettings(t *testing.T) {
 		"egress.http-proxy":             "http://proxy.kube-system:10808",
 		"egress.no-proxy":               "10.0.0.0/8,.svc",
 		"letsencrypt.dns01-nameservers": "https://one.one.one.one/dns-query",
-	}, "10.0.10.10")
+	}, "10.0.10.10", config.DefaultNetworks())
 	want := map[string]string{
 		VarDNSForward:          "217.218.127.127 217.218.155.155",
 		VarEgressHTTPProxy:     "http://proxy.kube-system:10808",
@@ -73,7 +74,7 @@ func TestVarsHoldTheDNSAddressAndTheSettings(t *testing.T) {
 }
 
 func TestNoProxyHoldsTheInClusterEntriesFirst(t *testing.T) {
-	got := NoProxy("", "10.0.10.10")
+	got := NoProxy("", "10.0.10.10", config.DefaultNetworks())
 	want := "10.16.0.0/16,10.96.0.0/12,cluster.local,.cluster.local,.svc,localhost,127.0.0.1,10.0.10.10"
 	if got != want {
 		t.Fatalf("got %q, want %q", got, want)
@@ -81,7 +82,7 @@ func TestNoProxyHoldsTheInClusterEntriesFirst(t *testing.T) {
 }
 
 func TestNoProxyAppendsTheSettingAndDropsDuplicates(t *testing.T) {
-	got := NoProxy(".svc,.cloudyfolks.com,10.0.10.10,.cloudyfolks.com", "10.0.10.10")
+	got := NoProxy(".svc,.cloudyfolks.com,10.0.10.10,.cloudyfolks.com", "10.0.10.10", config.DefaultNetworks())
 	want := "10.16.0.0/16,10.96.0.0/12,cluster.local,.cluster.local,.svc,localhost,127.0.0.1,10.0.10.10,.cloudyfolks.com"
 	if got != want {
 		t.Fatalf("got %q, want %q", got, want)
@@ -89,24 +90,32 @@ func TestNoProxyAppendsTheSettingAndDropsDuplicates(t *testing.T) {
 }
 
 func TestNoProxyWithoutAnAPIAddress(t *testing.T) {
-	if got := NoProxy("", ""); strings.Contains(got, ",,") || strings.HasSuffix(got, ",") {
+	if got := NoProxy("", "", config.DefaultNetworks()); strings.Contains(got, ",,") || strings.HasSuffix(got, ",") {
 		t.Fatalf("got %q", got)
 	}
 }
 
 func TestNoProxyIsEmptyWithoutAProxy(t *testing.T) {
-	if got := SettingVars(map[string]string{"egress.no-proxy": ".svc"}, "10.0.10.10")[VarEgressNoProxy]; got != "" {
+	if got := SettingVars(map[string]string{"egress.no-proxy": ".svc"}, "10.0.10.10", config.DefaultNetworks())[VarEgressNoProxy]; got != "" {
 		t.Fatalf("got %q", got)
 	}
 }
 
 func TestSettingVarsCarryTheFabricSettingsWithTheirDefaults(t *testing.T) {
-	defaults := SettingVars(map[string]string{}, "10.0.10.10")
+	defaults := SettingVars(map[string]string{}, "10.0.10.10", config.DefaultNetworks())
 	if defaults[VarNPEnforcement] != "standard" || defaults[VarFabricEnableSSL] != "false" {
 		t.Fatalf("defaults %q %q", defaults[VarNPEnforcement], defaults[VarFabricEnableSSL])
 	}
-	set := SettingVars(map[string]string{"network.policy-enforcement": "lax", "network.ovn-tls": "true"}, "10.0.10.10")
+	set := SettingVars(map[string]string{"network.policy-enforcement": "lax", "network.ovn-tls": "true"}, "10.0.10.10", config.DefaultNetworks())
 	if set[VarNPEnforcement] != "lax" || set[VarFabricEnableSSL] != "true" {
 		t.Fatalf("set %q %q", set[VarNPEnforcement], set[VarFabricEnableSSL])
+	}
+}
+
+func TestNoProxyHoldsTheConfiguredClusterNetworks(t *testing.T) {
+	networks := config.Networks{Pod: "172.20.0.0/16", Service: "172.21.0.0/16", Join: "172.22.0.0/16"}
+	got := NoProxy("", "10.0.10.10", networks)
+	if !strings.HasPrefix(got, "172.20.0.0/16,172.21.0.0/16,") || strings.Contains(got, config.DefaultPodCIDR) || strings.Contains(got, config.DefaultServiceCIDR) {
+		t.Fatalf("no proxy %q", got)
 	}
 }

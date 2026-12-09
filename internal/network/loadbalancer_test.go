@@ -21,7 +21,7 @@ func target(vm string, port int32) v1alpha1.LoadBalancerTarget {
 }
 
 func TestBuildListenersUppercasesProtocolAndDefaultsToTCP(t *testing.T) {
-	got, _, v := BuildListeners([]v1alpha1.LoadBalancerListener{listenerSpec(80, "", target("a", 8080)), listenerSpec(53, "udp", target("a", 5353))}, map[string][]string{"a": {"10.0.0.2"}})
+	got, _, v := BuildListeners([]v1alpha1.LoadBalancerListener{listenerSpec(80, "", target("a", 8080)), listenerSpec(53, "udp", target("a", 5353))}, map[string][]string{"a": {"10.0.0.2"}}, false)
 	if v != nil || len(got) != 2 || got[0].Protocol != "TCP" || got[1].Protocol != "UDP" {
 		t.Fatalf("listeners %+v violation %+v", got, v)
 	}
@@ -31,14 +31,14 @@ func TestBuildListenersUppercasesProtocolAndDefaultsToTCP(t *testing.T) {
 }
 
 func TestBuildListenersRequireOneTargetPort(t *testing.T) {
-	_, _, v := BuildListeners([]v1alpha1.LoadBalancerListener{listenerSpec(80, "TCP", target("a", 8080), target("b", 9090))}, map[string][]string{"a": {"10.0.0.2"}, "b": {"10.0.0.3"}})
+	_, _, v := BuildListeners([]v1alpha1.LoadBalancerListener{listenerSpec(80, "TCP", target("a", 8080), target("b", 9090))}, map[string][]string{"a": {"10.0.0.2"}, "b": {"10.0.0.3"}}, false)
 	if v == nil || v.Reason != ReasonTargetPortsDiffer {
 		t.Fatalf("violation %+v", v)
 	}
 }
 
 func TestBuildListenersCollectsMissingAddresses(t *testing.T) {
-	got, missing, v := BuildListeners([]v1alpha1.LoadBalancerListener{listenerSpec(80, "TCP", target("a", 80), target("b", 80)), listenerSpec(81, "TCP", target("b", 81))}, map[string][]string{"a": {"10.0.0.2"}})
+	got, missing, v := BuildListeners([]v1alpha1.LoadBalancerListener{listenerSpec(80, "TCP", target("a", 80), target("b", 80)), listenerSpec(81, "TCP", target("b", 81))}, map[string][]string{"a": {"10.0.0.2"}}, false)
 	if v != nil || !slices.Equal(missing, []string{"b"}) || len(got[0].Endpoints) != 1 || len(got[1].Endpoints) != 0 {
 		t.Fatalf("listeners %+v missing %v violation %+v", got, missing, v)
 	}
@@ -47,9 +47,53 @@ func TestBuildListenersCollectsMissingAddresses(t *testing.T) {
 func TestBuildListenersMapsHealthCheck(t *testing.T) {
 	with := listenerSpec(80, "TCP", target("a", 80))
 	with.HealthCheck = &v1alpha1.LoadBalancerHealthCheck{}
-	got, _, _ := BuildListeners([]v1alpha1.LoadBalancerListener{with, listenerSpec(81, "TCP", target("a", 81))}, map[string][]string{"a": {"10.0.0.2"}})
+	got, _, _ := BuildListeners([]v1alpha1.LoadBalancerListener{with, listenerSpec(81, "TCP", target("a", 81))}, map[string][]string{"a": {"10.0.0.2"}}, false)
 	if !got[0].HealthCheck || got[1].HealthCheck {
 		t.Fatalf("listeners %+v", got)
+	}
+}
+
+func TestListenerHealthCheckDefaultAndExplicitValues(t *testing.T) {
+	on, off := true, false
+	tcp := listenerSpec(80, "TCP")
+	omitted := listenerSpec(81, "")
+	udp := listenerSpec(53, "UDP")
+	explicit := func(l v1alpha1.LoadBalancerListener, enabled *bool) v1alpha1.LoadBalancerListener {
+		l.HealthCheck = &v1alpha1.LoadBalancerHealthCheck{Enabled: enabled}
+		return l
+	}
+	cases := []struct {
+		name       string
+		listener   v1alpha1.LoadBalancerListener
+		tcpDefault bool
+		want       bool
+	}{
+		{"fresh install, TCP omitted", tcp, true, true},
+		{"fresh install, protocol omitted", omitted, true, true},
+		{"fresh install, UDP omitted", udp, true, false},
+		{"fresh install, TCP opted out", explicit(tcp, &off), true, false},
+		{"fresh install, UDP asked for", explicit(udp, nil), true, true},
+		{"older install, TCP omitted", tcp, false, false},
+		{"older install, UDP omitted", udp, false, false},
+		{"older install, TCP present", explicit(tcp, nil), false, true},
+		{"older install, TCP enabled", explicit(tcp, &on), false, true},
+		{"older install, TCP opted out", explicit(tcp, &off), false, false},
+		{"older install, UDP asked for", explicit(udp, &on), false, true},
+	}
+	for _, tc := range cases {
+		if got := ListenerHealthCheck(tc.listener, tc.tcpDefault); got != tc.want {
+			t.Errorf("%s: %v, want %v", tc.name, got, tc.want)
+		}
+	}
+	got, _, _ := BuildListeners([]v1alpha1.LoadBalancerListener{tcp, udp, explicit(tcp, &off)}, nil, true)
+	if !got[0].HealthCheck || got[1].HealthCheck || got[2].HealthCheck {
+		t.Fatalf("listeners %+v", got)
+	}
+	rules := ListenerRules(listenerInput(got...))
+	for i, want := range []string{"true", "false", "false"} {
+		if value := rules[i].GetAnnotations()[fabric.AnnotationServiceHealthCheck]; value != want {
+			t.Errorf("rule %d annotation %q, want %q", i, value, want)
+		}
 	}
 }
 

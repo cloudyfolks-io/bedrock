@@ -10,8 +10,6 @@ import (
 	"testing"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
-
-	"github.com/cloudyfolks-io/bedrock/internal/config"
 )
 
 const monitoringSourceDir = "manifests/71-kube-prometheus-stack"
@@ -399,8 +397,8 @@ func TestReaderPolicyAllowsOnlyPlatformSources(t *testing.T) {
 	if !slices.Equal(namespaces, []string{"bedrock-system", "monitoring"}) {
 		t.Errorf("namespaces %v", namespaces)
 	}
-	if !slices.Equal(blocks, []string{config.DefaultJoinCIDR}) {
-		t.Errorf("ip blocks %v", blocks)
+	if !slices.Equal(blocks, []string{"${" + VarJoinCIDR + "}"}) {
+		t.Errorf("ip blocks %v: the policy must take the join network of the cluster", blocks)
 	}
 }
 

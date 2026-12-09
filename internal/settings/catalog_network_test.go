@@ -16,7 +16,8 @@ func TestNetworkCatalogKeysAndDefaults(t *testing.T) {
 		"network.peering.range":  "169.254.0.0/16",
 		"network.reserved-cidrs": "100.64.0.0/10", "network.subnet-allowed-ranges": "10.0.0.0/8,172.16.0.0/12,192.168.0.0/16",
 		"network.load-balancer.cidr": "100.69.0.0/24", "network.load-balancer.gateway": "100.69.0.1",
-		"network.tenant-management.enabled": "false", "network.tenant-management.workload-cidr": "100.72.0.0/13", "network.tenant-management.managed-cidr": "100.80.0.0/13",
+		"network.load-balancer.default-health-check": "false",
+		"network.tenant-management.enabled":          "false", "network.tenant-management.workload-cidr": "100.72.0.0/13", "network.tenant-management.managed-cidr": "100.80.0.0/13",
 		"network.policy-enforcement": "standard", "network.ovn-tls": "false", "tenancy.pod-network-admission": "off",
 	}
 	for key, def := range want {

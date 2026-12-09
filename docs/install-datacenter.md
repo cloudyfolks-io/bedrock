@@ -51,12 +51,27 @@ Plan these before you write `cluster.yaml`.
   and an optional VLAN. See `docs/network.md`. Bedrock renders one interface
   name per provider network for all gateway hosts: give the provider NIC or
   bond the same name on every host with the `fabric-gateway` role.
-- **Fixed cluster networks.** The pod network `10.16.0.0/16`, the service
-  network `10.96.0.0/12` and the join network `100.64.0.0/16` are fixed in
-  this release; `bedrock init` refuses other values. No host address,
-  management network or provider network may overlap them. Config
-  validation, `bedrock init` and the preflight check `cluster-networks`
-  refuse an overlap.
+- **Cluster networks.** The pod network (default `10.16.0.0/16`), the
+  service network (default `10.96.0.0/12`) and the Fabric join network
+  (default `100.64.0.0/16`) are chosen at install in
+  `spec.network.fabric.podCIDR`, `serviceCIDR` and `joinCIDR`. Pick ranges
+  that no host, BMC, storage or other site network uses. They cannot change
+  after the install: the Cluster records them (`spec.podCIDR`,
+  `spec.serviceCIDR`, `spec.joinCIDR`, immutable), a second `bedrock init`
+  with other values stops, and joins take them from the join token.
+  - Each must be an IPv4 network without host bits. The pod network is /8
+    to /22, the service network /12 to /28 and the join network /8 to /24.
+  - The three must not overlap each other, the loopback, link-local or
+    multicast ranges, or the defaults of the Settings
+    `network.load-balancer.cidr` (`100.69.0.0/24`),
+    `network.tenant-management.workload-cidr` (`100.72.0.0/13`) and
+    `network.tenant-management.managed-cidr` (`100.80.0.0/13`).
+  - No host address, management network or provider network may overlap
+    them. Config validation, `bedrock init` and the preflight check
+    `cluster-networks` (on init and on every join) refuse an overlap.
+  - The cluster DNS Service takes the tenth address of the service network
+    (`10.96.0.10` with the default), and the Kubernetes API Service the
+    first.
 - **Optional VLANs.** `spec.network.storageVlan` and
   `spec.network.migrationVlan` set the Settings `storage.network` and
   `migration.network`.
@@ -117,6 +132,10 @@ spec:
   network:
     managementInterface: bond0
     fabric:
+      # Optional, the defaults are shown. Set at install, immutable later.
+      podCIDR: 10.16.0.0/16
+      serviceCIDR: 10.96.0.0/12
+      joinCIDR: 100.64.0.0/16
       providerNetworks:
         - name: public
           interface: bond1

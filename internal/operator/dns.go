@@ -7,6 +7,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	bedrockconfig "github.com/cloudyfolks-io/bedrock/internal/config"
 	"github.com/cloudyfolks-io/bedrock/internal/release"
 )
 
@@ -24,7 +25,7 @@ func RenderDNS(in AddonInput) (Rendered, error) {
 	if err := validateSettings(in.Settings, keyDNSUpstreams); err != nil {
 		return Rendered{}, err
 	}
-	config, found, err := bundleObject(in.Bundle, dnsGroup, configMapGVK, client.ObjectKey{Namespace: dnsNamespace, Name: dnsName}, release.SettingVars(in.Settings, in.Cluster.Spec.API.VIP))
+	config, found, err := bundleObject(in.Bundle, dnsGroup, configMapGVK, client.ObjectKey{Namespace: dnsNamespace, Name: dnsName}, release.SettingVars(in.Settings, in.Cluster.Spec.API.VIP, bedrockconfig.ClusterNetworksOf(in.Cluster.Spec)))
 	if err != nil {
 		return Rendered{}, err
 	}

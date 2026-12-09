@@ -46,11 +46,23 @@ func TargetKey(target v1alpha1.LoadBalancerTarget) string {
 	return target.VMRef
 }
 
-func BuildListeners(spec []v1alpha1.LoadBalancerListener, addresses map[string][]string) ([]Listener, []string, *Violation) {
+// ListenerHealthCheck tells whether a listener gets the Fabric health check.
+// An explicit healthCheck wins: present means on unless enabled is false.
+// Without it a TCP listener follows the default of the cluster, and a UDP
+// listener is off: a UDP check takes a backend out on an ICMP port
+// unreachable, which some appliances send on purpose.
+func ListenerHealthCheck(spec v1alpha1.LoadBalancerListener, tcpDefault bool) bool {
+	if spec.HealthCheck != nil {
+		return spec.HealthCheck.Enabled == nil || *spec.HealthCheck.Enabled
+	}
+	return tcpDefault && listenerProtocol(spec) == v1alpha1.LoadBalancerProtocolTCP
+}
+
+func BuildListeners(spec []v1alpha1.LoadBalancerListener, addresses map[string][]string, tcpHealthCheck bool) ([]Listener, []string, *Violation) {
 	listeners := make([]Listener, 0, len(spec))
 	var missing []string
 	for _, s := range spec {
-		listener := Listener{Port: s.Port, Protocol: listenerProtocol(s), HealthCheck: s.HealthCheck != nil}
+		listener := Listener{Port: s.Port, Protocol: listenerProtocol(s), HealthCheck: ListenerHealthCheck(s, tcpHealthCheck)}
 		for i, t := range s.Targets {
 			if i == 0 {
 				listener.TargetPort = t.Port

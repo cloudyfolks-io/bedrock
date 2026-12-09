@@ -75,6 +75,24 @@ class FreshInstallTest(unittest.TestCase):
         self.enterContext(patch.object(install.os, "statvfs", return_value=SimpleNamespace(f_flag=os.ST_RDONLY)))
         self.uid = "10000000-0000-0000-0000-000000000001"
 
+    def test_harness_pins_match_the_working_tree(self):
+        # A harness edit must move its pin in the same change, or the release smoke refuses the source.
+        repo = Path(__file__).resolve().parents[1]
+        for name, (mode, pin) in install.HARNESS.items():
+            with self.subTest(name=name):
+                path = repo / name
+                self.assertEqual(digest(path.read_bytes()), pin)
+                self.assertEqual(mode == "100755", os.access(path, os.X_OK))
+
+    def test_e2e_init_runs_without_a_kubectl_on_the_host(self):
+        # A fresh Ubuntu host has no kubectl (exit 127); e2e-init falls back to the one k0s embeds.
+        script = (Path(__file__).resolve().parents[1] / "hack/e2e-init.sh").read_text()
+        wrapper = script.index("if ! command -v kubectl >/dev/null 2>&1; then")
+        self.assertIn("exec /usr/local/bin/k0s kubectl", script[wrapper:wrapper + 300])
+        body = script.split("\ntrap dump EXIT\n", 1)[1]
+        self.assertLess(body.index("command -v kubectl"), body.index("kubectl get nodes"))
+        self.assertLess(wrapper, script.index('run_init "$bin" init'))
+
     def test_prepare_pins_script_and_uses_approved_source_commit(self):
         binding = self.inputs["binding"]
         with patch.object(install, "harness_files", return_value={}) as harness_files:

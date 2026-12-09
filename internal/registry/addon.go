@@ -24,6 +24,7 @@ import (
 
 	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/addons"
+	bedrockconfig "github.com/cloudyfolks-io/bedrock/internal/config"
 	"github.com/cloudyfolks-io/bedrock/internal/objectstorage"
 	"github.com/cloudyfolks-io/bedrock/internal/objectstorage/s3"
 	"github.com/cloudyfolks-io/bedrock/internal/settings"
@@ -159,7 +160,11 @@ func (r *AddonReconciler) applyEgressPolicy(ctx context.Context, config Config) 
 			addresses = append(addresses, address.Address)
 		}
 	}
-	return r.apply(ctx, JobserviceEgressPolicy(config, addresses))
+	var cluster v1alpha1.Cluster
+	if err := r.Client.Get(ctx, client.ObjectKey{Name: v1alpha1.ClusterName}, &cluster); client.IgnoreNotFound(err) != nil {
+		return err
+	}
+	return r.apply(ctx, JobserviceEgressPolicy(config, bedrockconfig.ClusterNetworksOf(cluster.Spec).List(), addresses))
 }
 
 func (r *AddonReconciler) applyRoutes(ctx context.Context, config Config) error {

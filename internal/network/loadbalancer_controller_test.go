@@ -286,6 +286,22 @@ func TestLoadBalancerReconcilesOptionalListenerHealthCheck(t *testing.T) {
 			checkRules("true", true)
 			setHealthCheck(nil)
 			checkRules("false", true)
+			// A fresh install sets the default: an omitted TCP check is on,
+			// an explicit opt-out stays off.
+			fresh := &v1alpha1.Setting{ObjectMeta: metav1.ObjectMeta{Name: SettingDefaultHealthCheck}, Spec: v1alpha1.SettingSpec{Value: "true"}}
+			if err := f.c.Create(ctx, fresh); err != nil {
+				t.Fatal(err)
+			}
+			checkRules("true", true)
+			off := false
+			setHealthCheck(&v1alpha1.LoadBalancerHealthCheck{Enabled: &off})
+			checkRules("false", true)
+			setHealthCheck(nil)
+			checkRules("true", true)
+			if err := f.c.Delete(ctx, fresh); err != nil {
+				t.Fatal(err)
+			}
+			checkRules("false", true)
 		})
 	}
 }

@@ -141,6 +141,16 @@ class ReleaseStageTest(unittest.TestCase):
         self.assertLess(undraft.index("release_verify_uploaded_assets.sh"), undraft.index("date -u +%s"))
         self.assertLess(undraft.index("date -u +%s"), undraft.index("gh api --method PATCH"))
 
+    def test_release_build_ships_the_native_registry(self):
+        # Release 1 bundles the optional registry-native addon; it stays off until enabled.
+        optional = "release/optional/registry-native.yaml"
+        builds = re.findall(r"^      - run: (make release .*)$", BUILD, re.MULTILINE)
+        self.assertEqual(len(builds), 1, builds)
+        self.assertIn(f" RELEASE_OPTIONAL={optional}", builds[0])
+        root = Path(__file__).resolve().parents[1]
+        self.assertTrue((root / optional).is_file())
+        self.assertNotIn("registry-native", (root / "release/components.yaml").read_text())
+
     def test_stage_actions_and_builder_images_are_immutable(self):
         for action in re.findall(r"\buses: (\S+)", BUILD):
             self.assertRegex(action, r"^[^@]+@[a-f0-9]{40}$")

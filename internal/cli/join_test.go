@@ -859,3 +859,25 @@ func TestJoinVIPInterfaceKeepsTheDefaultRouteForWorkers(t *testing.T) {
 		t.Fatalf("a token without the interface keeps the default route, got %q", got)
 	}
 }
+
+func TestRunJoinRefusesAHostInsideTheNetworksOfTheToken(t *testing.T) {
+	root, e := fakeHost(t)
+	dataDir := filepath.Join(root, "var", "lib", "k0s")
+	token, err := k0s.EncodeToken(k0s.Token{
+		Version: "v0.1.0-test", Roles: []string{"workload"}, K0sToken: "tok",
+		VIP: "10.0.10.10", K0sVersion: "1.36.3+k0s.0", SupportedOS: []string{"ubuntu-24.04"},
+		PodCIDR: "10.0.0.0/16", ServiceCIDR: "172.21.0.0/16", JoinCIDR: "172.22.0.0/16",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	deps := InitDeps{Exec: e, Uid: 0, FreeBytes: func(string) (uint64, error) { return 100 << 30, nil }, Root: root, Executable: fakeExecutable(t)}
+	var out, errOut bytes.Buffer
+	code := RunJoin(context.Background(), []string{"--token", token, "--data-dir", dataDir, "--k0s-bin", "/usr/local/bin/k0s"}, deps, &out, &errOut)
+	if code != 1 || !strings.Contains(out.String(), "pod network 10.0.0.0/16") {
+		t.Fatalf("exit %d\nstdout %s\nstderr %s", code, out.String(), errOut.String())
+	}
+	if k0sInstallCalled(e) {
+		t.Fatal("k0s must not be installed on a host inside a cluster network")
+	}
+}

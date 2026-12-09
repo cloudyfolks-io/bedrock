@@ -47,7 +47,7 @@ The `make e2e-tenant` target runs the tenant job on a host that you prepared.
 
 | File | Purpose |
 | --- | --- |
-| `hack/e2e-init.sh` | Creates the cluster and checks the platform. |
+| `hack/e2e-init.sh` | Creates the cluster and checks the platform. On a host without `kubectl` it installs `/usr/local/bin/kubectl`, a wrapper for `k0s kubectl`. |
 | `hack/lab/lib.sh` | The VM, network, disk and bundle code of the two labs. |
 | `hack/e2e/lib.sh` | Host pins, dump helpers, wait helpers, the etcd read and encryption check, the OSD and underlay functions, and the reader of the restore script in docs/backup.md. |
 | `hack/e2e/cluster.yaml.tmpl` | The `ClusterConfig` of the e2e cluster. |

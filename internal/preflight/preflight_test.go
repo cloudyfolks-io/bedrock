@@ -287,11 +287,28 @@ func TestHostInsideAFixedClusterNetworkIsRefused(t *testing.T) {
 		facts := goodFacts()
 		facts.DefaultIP = address
 		got := resultNamed(t, RunJoin(context.Background(), goodExec(), facts, nil, goodConfig(), []string{"ubuntu-24.04"}), "cluster-networks")
-		if got.OK || !got.Fatal || !strings.Contains(got.Message, "fixed in this release") {
+		if got.OK || !got.Fatal || !strings.Contains(got.Message, "spec.network.fabric") {
 			t.Errorf("%s: %+v", address, got)
 		}
 	}
 	if got := resultNamed(t, RunJoin(context.Background(), goodExec(), goodFacts(), nil, goodConfig(), []string{"ubuntu-24.04"}), "cluster-networks"); !got.OK {
 		t.Fatalf("10.0.10.11 is outside the cluster networks: %+v", got)
+	}
+}
+
+func TestHostInsideAConfiguredClusterNetworkIsRefused(t *testing.T) {
+	cfg := goodConfig()
+	cfg.Spec.Network.Fabric.PodCIDR = "10.0.0.0/16"
+	cfg.Spec.Network.Fabric.ServiceCIDR = "172.21.0.0/16"
+	cfg.Spec.Network.Fabric.JoinCIDR = "172.22.0.0/16"
+	got := resultNamed(t, Run(context.Background(), goodExec(), goodFacts(), nil, cfg, []string{"ubuntu-24.04"}), "cluster-networks")
+	if got.OK || !got.Fatal || !strings.Contains(got.Message, "pod network 10.0.0.0/16") {
+		t.Fatalf("10.0.10.11 is inside the configured pod network: %+v", got)
+	}
+	cfg.Spec.Network.Fabric.PodCIDR = "172.20.0.0/16"
+	facts := goodFacts()
+	facts.DefaultIP = "10.16.3.4"
+	if got := resultNamed(t, RunJoin(context.Background(), goodExec(), facts, nil, cfg, []string{"ubuntu-24.04"}), "cluster-networks"); !got.OK {
+		t.Fatalf("10.16.3.4 is outside the configured networks: %+v", got)
 	}
 }

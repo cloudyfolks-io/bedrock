@@ -81,6 +81,9 @@ spec:
                 type: object
               joinCIDR:
                 default: 100.64.0.0/16
+                description: |-
+                  JoinCIDR is the Fabric join network of the cluster, set at install from
+                  spec.network.fabric.joinCIDR of the init config.
                 type: string
                 x-kubernetes-validations:
                 - message: joinCIDR is immutable
@@ -98,6 +101,15 @@ spec:
                 format: int32
                 minimum: 1
                 type: integer
+              podCIDR:
+                default: 10.16.0.0/16
+                description: |-
+                  PodCIDR is the pod network of the cluster, set at install from
+                  spec.network.fabric.podCIDR of the init config.
+                type: string
+                x-kubernetes-validations:
+                - message: podCIDR is set at install and is immutable
+                  rule: self == oldSelf
               podMTU:
                 format: int32
                 maximum: 9000
@@ -108,6 +120,16 @@ spec:
                   mirror:
                     type: string
                 type: object
+              serviceCIDR:
+                default: 10.96.0.0/12
+                description: |-
+                  ServiceCIDR is the service network of the cluster, set at install from
+                  spec.network.fabric.serviceCIDR of the init config. The cluster DNS
+                  Service takes its tenth address.
+                type: string
+                x-kubernetes-validations:
+                - message: serviceCIDR is set at install and is immutable
+                  rule: self == oldSelf
               storage:
                 properties:
                   adopt:

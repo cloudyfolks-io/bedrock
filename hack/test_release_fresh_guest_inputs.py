@@ -21,10 +21,17 @@ from test_release_smoke_forward import TARGET_VERSION, binding_for, forward, mak
 
 
 SOURCE = "c6685466a1159650162ec2982460c26d9852e1c1"
+# The harness pins of SOURCE. HARNESS moved on for later sources; this test
+# keeps proving the layout with the real signed objects of SOURCE.
+SOURCE_HARNESS = MappingProxyType({
+    **HARNESS,
+    "hack/e2e-init.sh": ("100755", "509e3ca321bbb1d35effb3405ee5e71c6bb31de8141b2e5ad19806c381f4047c"),
+})
 
 
 class FreshGuestInputTest(unittest.TestCase):
     def setUp(self):
+        self.enterContext(patch.object(assembly.install, "HARNESS", SOURCE_HARNESS))
         self.repo = Path(__file__).resolve().parents[1]
         self.root = Path(self.enterContext(TemporaryDirectory())).resolve()
         artifact = self.root / "artifact"
@@ -72,7 +79,7 @@ class FreshGuestInputTest(unittest.TestCase):
         with assembly.own_fresh_guest_source(self.root, lambda source: seen.append(source) is None) as source:
             tree = self.assemble(source)
             self.assertEqual(tree.source, source)
-            harness = {HARNESS_ROOT / name: digest for name, (_, digest) in HARNESS.items()}
+            harness = {HARNESS_ROOT / name: digest for name, (_, digest) in SOURCE_HARNESS.items()}
             wanted = self.asset_files | self.fixtures.keys() | harness.keys() | GUEST_FILES.keys() | {CRICTL}
             wanted |= {Path(name) for name in self.frames}
             self.assertEqual(tree.input_files, tuple(sorted(wanted)))

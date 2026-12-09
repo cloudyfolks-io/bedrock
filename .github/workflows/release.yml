@@ -98,7 +98,8 @@ jobs:
           version: v0.38.1
           driver: docker-container
           driver-opts: image=docker.io/moby/buildkit@sha256:b059f8d7226d0b326bc871af489a5dddf65e36af4d20d14251b072974d9ee87c # v0.34.0
-      - run: make release VERSION="$RELEASE_VERSION" IMAGE="$BEDROCK_IMAGE_REPOSITORY:$RELEASE_VERSION" PIN_DIGESTS=1
+      # The native registry ships as an optional addon: bundled, off until enabled.
+      - run: make release VERSION="$RELEASE_VERSION" IMAGE="$BEDROCK_IMAGE_REPOSITORY:$RELEASE_VERSION" PIN_DIGESTS=1 RELEASE_OPTIONAL=release/optional/registry-native.yaml
       - name: Verify Fabric in the rendered release
         run: bin/bedrock release verify-fabric --release dist/release --values release/values/fabric.yaml
       - name: Export the Bedrock image to a local OCI layout

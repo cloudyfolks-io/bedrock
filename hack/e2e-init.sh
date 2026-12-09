@@ -40,12 +40,14 @@ dump() {
     if [ -n "${vip:-}" ]; then
       curl -sk -m 5 "https://$vip:6443/healthz" || echo "vip healthz failed"
     fi
-    curl -sk -m 5 https://10.96.0.1/healthz || echo "service ip healthz failed"
+    service_ip=$(kubectl -n default get service kubernetes -o jsonpath='{.spec.clusterIP}' 2>/dev/null || true)
+    service_ip=${service_ip:-10.96.0.1}
+    curl -sk -m 5 "https://$service_ip/healthz" || echo "service ip healthz failed"
     kubectl get endpoints,endpointslices kubernetes -o yaml || true
     kubectl -n kube-system get configmap kube-proxy -o yaml || true
     echo "--- nat rules"
-    iptables-save -t nat 2>/dev/null | grep -E 'KUBE-SERVICES|10.96.0.1' | head -20 || true
-    nft list ruleset 2>/dev/null | grep -E '10.96.0.1' | head -20 || true
+    iptables-save -t nat 2>/dev/null | grep -E "KUBE-SERVICES|$service_ip" | head -20 || true
+    nft list ruleset 2>/dev/null | grep -E "$service_ip" | head -20 || true
     echo "--- kube-proxy log"
     kubectl -n kube-system logs daemonset/kube-proxy --tail=100 || true
     echo "--- kube-vip log"
@@ -105,6 +107,13 @@ trap dump EXIT
 
 workdir=$(mktemp -d)
 test "$(id -u)" -eq 0
+
+# A fresh host has no kubectl: use the one that k0s embeds. The wrapper calls
+# k0s at run time, so it works once bedrock init has installed k0s.
+if ! command -v kubectl >/dev/null 2>&1; then
+  printf '#!/bin/sh\nexec /usr/local/bin/k0s kubectl "$@"\n' >/usr/local/bin/kubectl
+  chmod 0755 /usr/local/bin/kubectl
+fi
 
 if ! modinfo openvswitch >/dev/null 2>&1; then
   apt-get update -qq

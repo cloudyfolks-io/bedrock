@@ -272,8 +272,9 @@ The condition `RuntimeReady` shows the state of these objects.
 
 ## Native registry
 
-**Optional component.** The core release does not ship the addon `registry-native`.
-A release that was built with `release/optional/registry-native.yaml` has it.
+**Optional component.** The addon `registry-native` is not in `release/components.yaml`.
+The published release is built with `release/optional/registry-native.yaml`, so it ships the addon, off by default.
+A local `make release` without `RELEASE_OPTIONAL=release/optional/registry-native.yaml` does not have it.
 
 The addon installs CNCF Distribution with the Bedrock object store as its
 storage, a token service and an optional pull-through cache, in the namespace
@@ -570,7 +571,8 @@ allows ingress from these sources only:
 - Pods in the namespaces `monitoring` and `bedrock-system`. Grafana,
   Alertmanager, the Prometheus operator, Alloy and the Bedrock proxy use
   this path.
-- The join subnet `100.64.0.0/16`. The API server and the kubelet reach a
+- The join subnet of the cluster (`spec.joinCIDR` of the `Cluster`, default
+  `100.64.0.0/16`). The API server and the kubelet reach a
   pod from the address of their node in this subnet. The API service proxy
   and the readiness probe of Prometheus use this path. The policies of
   `bedrock-authn` and `bedrock-proxy` use the same range.

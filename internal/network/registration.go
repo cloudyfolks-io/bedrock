@@ -181,7 +181,12 @@ func (r *LoadBalancerReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Watches(&v1alpha1.VirtualMachine{}, handler.EnqueueRequestsFromMapFunc(inNamespaceOf(balancers))).
 		Watches(&v1alpha1.Container{}, handler.EnqueueRequestsFromMapFunc(inNamespaceOf(balancers))).
 		Watches(&corev1.Pod{}, handler.EnqueueRequestsFromMapFunc(inNamespaceOf(balancers)), builder.WithPredicates(containerPodsOnly())).
+		Watches(&v1alpha1.Setting{}, handler.EnqueueRequestsFromMapFunc(everything(balancers)), builder.WithPredicates(settingNamed(SettingDefaultHealthCheck))).
 		Complete(r)
+}
+
+func settingNamed(name string) predicate.Predicate {
+	return predicate.NewPredicateFuncs(func(obj client.Object) bool { return obj.GetName() == name })
 }
 
 func (r *InternetGatewayReconciler) SetupWithManager(mgr ctrl.Manager) error {
