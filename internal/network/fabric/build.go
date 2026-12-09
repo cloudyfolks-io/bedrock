@@ -255,12 +255,23 @@ func RouterLBRuleWithoutHealthCheck(m Meta, eip, vpc, namespace string, endpoint
 	return RouterLBRule(withoutHealthCheck(m), eip, vpc, namespace, endpoints, ports)
 }
 
+// RouterLBRuleWithHealthCheck writes the health-check annotation as "true".
+// Bedrock writes the annotation for every listener, so a change of the
+// Fabric default never flips a listener.
+func RouterLBRuleWithHealthCheck(m Meta, eip, vpc, namespace string, endpoints []string, ports []RouterLBPort) *unstructured.Unstructured {
+	return RouterLBRule(healthCheck(m, "true"), eip, vpc, namespace, endpoints, ports)
+}
+
 func withoutHealthCheck(m Meta) Meta {
+	return healthCheck(m, "false")
+}
+
+func healthCheck(m Meta, value string) Meta {
 	m.Annotations = maps.Clone(m.Annotations)
 	if m.Annotations == nil {
 		m.Annotations = map[string]string{}
 	}
-	m.Annotations[AnnotationServiceHealthCheck] = "false"
+	m.Annotations[AnnotationServiceHealthCheck] = value
 	return m
 }
 
@@ -275,6 +286,10 @@ func SwitchLBRule(m Meta, vip, namespace string, endpoints []string, ports []Rou
 	}
 	spec := map[string]any{"vip": vip, "namespace": namespace, "selector": anys(nil), "endpoints": anys(endpoints), "ports": rendered}
 	return object(SwitchLBRuleGVK, m, spec)
+}
+
+func SwitchLBRuleWithHealthCheck(m Meta, vip, namespace string, endpoints []string, ports []RouterLBPort) *unstructured.Unstructured {
+	return SwitchLBRule(healthCheck(m, "true"), vip, namespace, endpoints, ports)
 }
 
 func SwitchLBRuleWithoutHealthCheck(m Meta, vip, namespace string, endpoints []string, ports []RouterLBPort) *unstructured.Unstructured {

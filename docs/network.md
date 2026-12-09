@@ -537,6 +537,7 @@ When a Container has no ready pod, the operator keeps the rule with no endpoint 
 One listener can hold VMs and Containers.
 When `healthCheck` is set, Fabric health checks are on.
 When it is not set, they are off.
+Bedrock writes the annotation `fabric.cloudyfolks.io/service_health_check` on every rule, `true` or `false`, so the Fabric default never decides.
 This setting applies to both public and internal rules for the listener.
 The other health check fields are not used.
 

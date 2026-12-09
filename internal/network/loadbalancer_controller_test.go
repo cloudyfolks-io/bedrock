@@ -283,7 +283,7 @@ func TestLoadBalancerReconcilesOptionalListenerHealthCheck(t *testing.T) {
 			}
 			checkRules("false", true)
 			setHealthCheck(&v1alpha1.LoadBalancerHealthCheck{})
-			checkRules("", false)
+			checkRules("true", true)
 			setHealthCheck(nil)
 			checkRules("false", true)
 		})

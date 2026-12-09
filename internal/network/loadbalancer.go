@@ -84,7 +84,7 @@ func ListenerRules(in ListenerInput) []*unstructured.Unstructured {
 
 func routerRule(l Listener, meta fabric.Meta, in ListenerInput, endpoints []string, ports []fabric.RouterLBPort) *unstructured.Unstructured {
 	if l.HealthCheck {
-		return fabric.RouterLBRule(meta, in.EIP, in.Vpc, in.Namespace, endpoints, ports)
+		return fabric.RouterLBRuleWithHealthCheck(meta, in.EIP, in.Vpc, in.Namespace, endpoints, ports)
 	}
 	return fabric.RouterLBRuleWithoutHealthCheck(meta, in.EIP, in.Vpc, in.Namespace, endpoints, ports)
 }
@@ -105,7 +105,7 @@ func InternalRules(in InternalInput) []*unstructured.Unstructured {
 		ports := []fabric.RouterLBPort{{Name: strings.ToLower(l.Protocol) + "-" + fmt.Sprint(l.Port), Port: l.Port, TargetPort: l.TargetPort, Protocol: l.Protocol}}
 		endpoints := slices.Sorted(slices.Values(l.Endpoints))
 		if l.HealthCheck {
-			rules[i] = fabric.SwitchLBRule(meta, in.Vip, in.Namespace, endpoints, ports)
+			rules[i] = fabric.SwitchLBRuleWithHealthCheck(meta, in.Vip, in.Namespace, endpoints, ports)
 		} else {
 			rules[i] = fabric.SwitchLBRuleWithoutHealthCheck(meta, in.Vip, in.Namespace, endpoints, ports)
 		}

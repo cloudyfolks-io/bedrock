@@ -92,8 +92,8 @@ func TestListenerRulesHealthCheckAnnotation(t *testing.T) {
 		Listener{Port: 80, Protocol: "TCP", TargetPort: 80, Endpoints: []string{"10.0.0.2"}, HealthCheck: true},
 		Listener{Port: 81, Protocol: "TCP", TargetPort: 81, Endpoints: []string{"10.0.0.2"}},
 	))
-	if _, found := rules[0].GetAnnotations()[fabric.AnnotationServiceHealthCheck]; found {
-		t.Fatal("health checks stay on by default")
+	if got := rules[0].GetAnnotations()[fabric.AnnotationServiceHealthCheck]; got != "true" {
+		t.Fatalf("a checked listener writes the annotation true, got %q", got)
 	}
 	if rules[1].GetAnnotations()[fabric.AnnotationServiceHealthCheck] != "false" {
 		t.Fatalf("annotations %v", rules[1].GetAnnotations())
@@ -136,8 +136,8 @@ func TestInternalRulesOnePerListener(t *testing.T) {
 	if got := rules[0].GetAnnotations()[fabric.AnnotationServiceHealthCheck]; got != "false" {
 		t.Fatalf("omitted healthCheck: annotation = %q, want false", got)
 	}
-	if _, found := rules[1].GetAnnotations()[fabric.AnnotationServiceHealthCheck]; found {
-		t.Fatal("opted-in listener must use Fabric's default health checks")
+	if got := rules[1].GetAnnotations()[fabric.AnnotationServiceHealthCheck]; got != "true" {
+		t.Fatalf("an opted-in listener writes the annotation true, got %q", got)
 	}
 	if _, found := in.Annotations[fabric.AnnotationServiceHealthCheck]; found {
 		t.Fatal("caller annotations must not be changed")
