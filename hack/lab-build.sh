@@ -74,7 +74,9 @@ trust_image() {
   mkdir -p "$layer/etc/ssl/certs"
   "$crane" export --platform "$platform" "$base" - | tar -xO etc/ssl/certs/ca-certificates.crt >"$layer/etc/ssl/certs/ca-certificates.crt"
   cat "$work/ca.crt" >>"$layer/etc/ssl/certs/ca-certificates.crt"
-  tar -C "$layer" -cf "$layer.tar" etc
+  # The layer replaces the modes of /etc, /etc/ssl and /etc/ssl/certs in the image.
+  # Fix them so that a caller umask such as 077 cannot hide /etc from the non-root build user.
+  tar -C "$layer" --owner=0 --group=0 --numeric-owner --mode=u=rwX,go=rX -cf "$layer.tar" etc
   "$crane" mutate "$base" --platform "$platform" --append "$layer.tar" --tag "$target" --output "$work/$name.tar"
   import_image "$work/$name.tar"
 }
@@ -99,7 +101,9 @@ write_repositories() {
     git -C "$bare/$name.git" update-server-info
     git -C "$source/$name" rev-parse HEAD >"$work/$name.revision"
   done
-  tar -C "$bare" -czf "$work/repos.tgz" .
+  # nginx serves the repositories as its unprivileged worker user: fix the modes so that
+  # a caller umask such as 077 cannot make them unreadable (HTTP 403 on info/refs).
+  tar -C "$bare" --owner=0 --group=0 --numeric-owner --mode=u=rwX,go=rX -czf "$work/repos.tgz" .
   base64 -w0 "$work/repos.tgz" >"$work/repos.b64"
 }
 
@@ -163,10 +167,32 @@ $extra_env
   network:
     subnetRef: default
     address: $address
+    securityGroups: [lab-serve]
 CONTAINER
 }
 
+serve_security_group() {
+  local cidr
+  cidr=$(kubectl -n "$ns" get subnet default -o jsonpath='{.spec.cidr}')
+  test -n "$cidr"
+  # The default group of a project denies all ingress. The build pod reaches
+  # the registry and the git server from the same Subnet.
+  kubectl -n "$ns" apply -f - <<GROUP
+apiVersion: bedrock.cloudyfolks.io/v1alpha1
+kind: SecurityGroup
+metadata:
+  name: lab-serve
+spec:
+  ingress:
+    - {protocol: tcp, port: $registry_port, cidr: $cidr}
+    - {protocol: tcp, port: 443, cidr: $cidr}
+  egress:
+    - {protocol: all, cidr: 0.0.0.0/0}
+GROUP
+}
+
 stage_serve() {
+  serve_security_group
   kubectl -n "$ns" create secret generic lab-serve \
     --from-file=tls.crt="$work/tls.crt" --from-file=tls.key="$work/tls.key" \
     --from-file=registry-start.sh="$work/registry-start.sh" --from-file=git-start.sh="$work/git-start.sh" \
@@ -320,6 +346,7 @@ stage_cancel() {
 stage_down() {
   kubectl -n "$ns" delete build --all --ignore-not-found
   kubectl -n "$ns" delete container lab-registry lab-git --ignore-not-found
+  kubectl -n "$ns" delete securitygroup lab-serve --ignore-not-found
   kubectl -n "$ns" delete secret lab-serve lab-push lab-git --ignore-not-found
   for setting in build.git-image build.buildkit-image build.builder-image build.registry-mirrors build.enabled; do
     set_setting "$setting" ""
