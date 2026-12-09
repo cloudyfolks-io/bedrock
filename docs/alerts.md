@@ -304,6 +304,14 @@ The pinger cannot resolve an internal name. Check CoreDNS and the DNS Service ad
 
 OVSDB requests are slow. Check the load and the disk of the hosts that run ovn-central. Check the size of the database.
 
+## Reboot gate
+
+kured asks Prometheus before it locks a host for a reboot. It reboots no host while an alert whose name starts with `BedrockRebootBlocked` fires. The alerts have the label `purpose="reboot-gate"` and go to the receiver `null`. See [Maintenance](maintenance.md#reboots-with-kured).
+
+### BedrockRebootBlockedByCeph
+
+Ceph is not `HEALTH_OK`, or the Ceph metrics are missing while monitors run. kured waits. Fix the Ceph health (`ceph health detail`); the reboots continue by themselves. A reboot also waits for its own recovery: after a host comes back, the next host waits until its OSDs caught up.
+
 ## OVN raft
 
 Bedrock adds the PrometheusRule `bedrock-ovn-raft` on the series of the fabric-monitor. The monitor reads the databases of the master it runs on, so the alerts show the view of that master. See the raft notes in [Network](network.md) and [Remove a host](runbooks/remove-host.md) for stale members.

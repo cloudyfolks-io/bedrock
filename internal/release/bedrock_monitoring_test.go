@@ -374,6 +374,12 @@ func TestReaderPolicyAllowsOnlyPlatformSources(t *testing.T) {
 	var blocks []string
 	for _, item := range rule["from"].([]any) {
 		peer := item.(map[string]any)
+		if _, pods := peer["podSelector"]; pods {
+			if !kuredPeer(peer) {
+				t.Fatalf("peer %v: only kured in kube-system may read Prometheus", peer)
+			}
+			continue
+		}
 		if len(peer) != 1 {
 			t.Fatalf("peer %v mixes selectors", peer)
 		}
@@ -402,6 +408,17 @@ func TestReaderPolicyAllowsOnlyPlatformSources(t *testing.T) {
 	if !slices.Equal(blocks, []string{config.DefaultJoinCIDR}) {
 		t.Errorf("ip blocks %v", blocks)
 	}
+}
+
+// kuredPeer is the one pod peer of the reader policy: kured asks Prometheus
+// for the reboot gate alerts.
+func kuredPeer(peer map[string]any) bool {
+	namespaces, _ := peer["namespaceSelector"].(map[string]any)
+	pods, _ := peer["podSelector"].(map[string]any)
+	namespaceLabels, _ := namespaces["matchLabels"].(map[string]any)
+	podLabels, _ := pods["matchLabels"].(map[string]any)
+	return len(peer) == 2 && len(namespaces) == 1 && len(pods) == 1 && len(namespaceLabels) == 1 && len(podLabels) == 1 &&
+		namespaceLabels["kubernetes.io/metadata.name"] == "kube-system" && podLabels["app.kubernetes.io/name"] == "kured"
 }
 
 func toStringSlice(values []any) []string {

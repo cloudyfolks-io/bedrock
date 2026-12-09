@@ -90,6 +90,29 @@ Still one replica: Prometheus, Alertmanager, metrics-server, the Rook
 operator, CDI, AAQ and nmstate. A host failure stops them until Kubernetes
 starts them elsewhere (about 30 seconds plus the image start).
 
+## Reboots with kured
+
+On a Host with `spec.management.enabled: true`, the agent writes
+`/var/run/reboot-required` when the host needs a reboot, inside the
+maintenance window of the Host. kured then drains and reboots it.
+
+- kured reboots one host at a time (`--concurrency=1`) and keeps the lock
+  for 5 minutes after the host is back (`--lock-release-delay=5m`).
+- kured asks Prometheus (`prometheus-operated.monitoring.svc:9090`) before
+  each reboot. It waits while the alert `BedrockRebootBlockedByCeph` fires:
+  Ceph is not `HEALTH_OK`, or the Ceph metrics are missing while monitors
+  run. A degraded cluster after the previous reboot holds the next one.
+- kured also waits when it cannot reach Prometheus.
+- The Rook PodDisruptionBudgets block the drain of a second host while PGs
+  are degraded.
+
+See which host holds the lock and why kured waits:
+
+```
+kubectl -n kube-system get ds kured -o jsonpath='{.metadata.annotations.weave\.works/kured-node-lock}'
+kubectl -n kube-system logs ds/kured | grep -i "blocked"
+```
+
 ## Descheduler
 
 The addon `descheduler` moves VMs from a busy host to a quiet host. See
