@@ -48,7 +48,15 @@ Plan these before you write `cluster.yaml`.
   kube-apiserver reaches `sso.<domain>`). See `docs/authn.md`.
 - **Provider networks.** The external networks of tenants, in
   `spec.network.fabric.providerNetworks`. Each entry names a host interface
-  and an optional VLAN. See `docs/network.md`.
+  and an optional VLAN. See `docs/network.md`. Bedrock renders one interface
+  name per provider network for all gateway hosts: give the provider NIC or
+  bond the same name on every host with the `fabric-gateway` role.
+- **Fixed cluster networks.** The pod network `10.16.0.0/16`, the service
+  network `10.96.0.0/12` and the join network `100.64.0.0/16` are fixed in
+  this release; `bedrock init` refuses other values. No host address,
+  management network or provider network may overlap them. Config
+  validation, `bedrock init` and the preflight check `cluster-networks`
+  refuse an overlap.
 - **Optional VLANs.** `spec.network.storageVlan` and
   `spec.network.migrationVlan` set the Settings `storage.network` and
   `migration.network`.
@@ -140,6 +148,10 @@ release and waits until the Cluster reports the version. The default timeout
 is 30 minutes (`--timeout`). It prints the password of the user `admin` once:
 store it. The admin kubeconfig is `/var/lib/k0s/pki/admin.conf`.
 
+A new cluster encrypts the OVN database connections of Fabric with TLS.
+Set `spec.network.fabric.ovnTLS: false` to keep plain TCP. See
+`docs/network.md#ovn-database-tls`.
+
 `bedrock init` writes `bedrock-vip.service`. At boot it adds the VIP to the
 management interface when no host answers on it. kube-vip then moves it to the
 leader.
@@ -221,6 +233,9 @@ kubectl get cluster cluster -o jsonpath='{range .status.conditions[*]}{.type}={.
 
 - Removing a host has no Bedrock command. To replace a broken controller,
   follow `docs/runbooks/replace-etcd-member.md`.
+- The etcd snapshot of each controller also holds a copy of the OVN database
+  files of that host. No restore of the OVN raft cluster from these copies
+  is documented or tested yet.
 - Bedrock does not rotate the k0s and kubelet certificates or its own CA. The
   agent reports the earliest expiry of the k0s certificates, and the upgrade
   preflight refuses to start when it is less than 7 days away.
