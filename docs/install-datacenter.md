@@ -234,9 +234,9 @@ kubectl get cluster cluster -o jsonpath='{range .status.conditions[*]}{.type}={.
 
 ## Not covered yet
 
-- The etcd snapshot of each controller also holds a copy of the OVN database
-  files of that host. No restore of the OVN raft cluster from these copies
-  is documented or tested yet.
-- Bedrock does not rotate the k0s and kubelet certificates or its own CA. The
-  agent reports the earliest expiry of the k0s certificates, and the upgrade
-  preflight refuses to start when it is less than 7 days away.
+- Bedrock does not rotate the k0s control-plane certificates (1 year),
+  `bedrock-ca` or `fabric-tls` (10 years) by itself. The alerts
+  `BedrockCertificateExpiringSoon` (30 days) and
+  `BedrockCertificateExpiresInSevenDays` warn, and the upgrade preflight
+  refuses a host at 7 days. Renew them with
+  `docs/runbooks/renew-certificates.md`.

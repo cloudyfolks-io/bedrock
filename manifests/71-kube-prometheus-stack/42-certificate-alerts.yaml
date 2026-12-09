@@ -34,3 +34,21 @@ spec:
             summary: 'A certificate expires in less than 3 days.'
             description: 'The Certificate {{ $labels.name }} in the namespace {{ $labels.exported_namespace }} expires in less than 3 days.'
             runbook_url: https://github.com/cloudyfolks-io/bedrock/blob/main/docs/alerts.md#certmanagercertificateexpiresinthreedays
+        - alert: BedrockCertificateExpiringSoon
+          expr: 'bedrock_certificate_not_after_timestamp_seconds - time() < 30 * 24 * 3600'
+          for: 1h
+          labels:
+            severity: warning
+          annotations:
+            summary: 'A certificate that cert-manager does not renew expires in less than 30 days.'
+            description: 'The earliest certificate of the {{ $labels.kind }} {{ $labels.name }} expires in less than 30 days. Upgrades refuse the host at 7 days.'
+            runbook_url: https://github.com/cloudyfolks-io/bedrock/blob/main/docs/alerts.md#bedrockcertificateexpiringsoon
+        - alert: BedrockCertificateExpiresInSevenDays
+          expr: 'bedrock_certificate_not_after_timestamp_seconds - time() < 7 * 24 * 3600'
+          for: 10m
+          labels:
+            severity: critical
+          annotations:
+            summary: 'A certificate that cert-manager does not renew expires in less than 7 days.'
+            description: 'The earliest certificate of the {{ $labels.kind }} {{ $labels.name }} expires in less than 7 days. When it expires, the host leaves the cluster or the component stops talking to it.'
+            runbook_url: https://github.com/cloudyfolks-io/bedrock/blob/main/docs/alerts.md#bedrockcertificateexpiresinsevendays

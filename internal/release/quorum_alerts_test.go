@@ -82,3 +82,24 @@ func TestOVNBackupAlertsReadTheAgentMetrics(t *testing.T) {
 		}
 	}
 }
+
+func TestCertificateAlertsWarnAtThirtyDaysAndPageAtSeven(t *testing.T) {
+	alerts := alertsNamed(t, "bedrock-certificates")
+	for name, want := range map[string][2]string{
+		"BedrockCertificateExpiringSoon":       {"< 30 * 24 * 3600", "warning"},
+		"BedrockCertificateExpiresInSevenDays": {"< 7 * 24 * 3600", "critical"},
+	} {
+		alert, ok := alerts[name]
+		if !ok {
+			t.Errorf("missing alert %s", name)
+			continue
+		}
+		expr, _ := alert["expr"].(string)
+		if !strings.Contains(expr, "bedrock_certificate_not_after_timestamp_seconds - time() "+want[0]) {
+			t.Errorf("%s expr %q", name, expr)
+		}
+		if severity := alert["labels"].(map[string]any)["severity"]; severity != want[1] {
+			t.Errorf("%s severity %v", name, severity)
+		}
+	}
+}

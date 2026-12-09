@@ -177,6 +177,14 @@ Find why cert-manager does not renew. Read the events of the Certificate. Renew 
 
 Renew it at once with `cmctl renew` or replace the Secret by hand. Then fix the renewal.
 
+### BedrockCertificateExpiringSoon
+
+A certificate that cert-manager does not renew expires in less than 30 days. `kind="Host"` is a k0s or kubelet certificate on that host: restart k0s on the host. `kind="Secret"` is `bedrock-ca` or `fabric-tls`. See [Renew certificates](runbooks/renew-certificates.md).
+
+### BedrockCertificateExpiresInSevenDays
+
+The same as BedrockCertificateExpiringSoon, with less than 7 days left. Upgrades already refuse the host. Renew now: see [Renew certificates](runbooks/renew-certificates.md).
+
 ## Backup
 
 The agent on each controller host writes the file `/var/lib/node_exporter/textfile_collector/bedrock_etcd_snapshot.prom`. The node exporter reads it with the textfile collector.
