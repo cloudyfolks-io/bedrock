@@ -309,8 +309,16 @@ func TestTickAppliesHostConfigWhenManaged(t *testing.T) {
 	if !v1alpha1.IsConditionTrue(h.Status.Conditions, v1alpha1.ConditionManagementApplied) {
 		t.Fatalf("conditions %+v", h.Status.Conditions)
 	}
-	if h.Status.Applied == nil || h.Status.Applied.Generation != hc.Generation || len(h.Status.Applied.Steps) != 9 {
+	if h.Status.Applied == nil || h.Status.Applied.Generation != hc.Generation {
 		t.Fatalf("applied %+v", h.Status.Applied)
+	}
+	want := []string{"packages", "modules", "sysctls", "kernelCmdline", "units", "nmstate", "tenantLegs", "containerdMirrors", "containerdDevices", "containerdAppArmor"}
+	var names []string
+	for _, step := range h.Status.Applied.Steps {
+		names = append(names, step.Name)
+	}
+	if !slices.Equal(names, want) {
+		t.Fatalf("applied steps %v, want %v", names, want)
 	}
 	calls := len(hostChanges(exec.Calls))
 	if err := Tick(context.Background(), k8sClient, deps); err != nil {
