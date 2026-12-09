@@ -8,6 +8,8 @@ import (
 	"slices"
 	"strings"
 
+	"k8s.io/apimachinery/pkg/util/validation"
+
 	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/cephx"
 	"github.com/cloudyfolks-io/bedrock/internal/host"
@@ -53,6 +55,9 @@ func checks(facts host.Facts, devices []host.Device, cfg v1alpha1.ClusterConfig,
 		check("ntp", false, facts.NTPSynced, "clock is not NTP synchronized"),
 		check("disk", false, facts.FreeVarLibBytes >= minFree, fmt.Sprintf("%d GiB free on /var/lib, at least %d GiB recommended", facts.FreeVarLibBytes>>30, minFree>>30)),
 		check("management-interface", true, slices.Contains(facts.Interfaces, cfg.Spec.Network.ManagementInterface), fmt.Sprintf("interface %s not found", cfg.Spec.Network.ManagementInterface)),
+		hostnameCheck(facts.Hostname),
+		check("management-route", false, managementRoute(facts, cfg), fmt.Sprintf("the default route is on %s, not on the management interface %s; k0s, etcd and the kubelet advertise the address of %s", facts.DefaultInterface, cfg.Spec.Network.ManagementInterface, facts.DefaultInterface)),
+		check("firewall", false, len(facts.Firewalls) == 0, fmt.Sprintf("%s is active; open the ports in docs/install-datacenter.md between the hosts or the joins and Ceph fail", strings.Join(facts.Firewalls, " and "))),
 	}
 	results = append(results, vipResults...)
 	results = append(results, cephxKernelResults(cfg, facts)...)
@@ -61,6 +66,26 @@ func checks(facts host.Facts, devices []host.Device, cfg v1alpha1.ClusterConfig,
 		results = append(results, deviceCheck(device, adoptedFSID(cfg)))
 	}
 	return results
+}
+
+// hostnameCheck refuses a host name that cannot be a Node name. The kubelet
+// registers the lowercase host name, and every host needs its own.
+func hostnameCheck(hostname string) Result {
+	if hostname == "localhost" || strings.HasPrefix(hostname, "localhost.") {
+		return Result{Name: "hostname", Fatal: true, Message: fmt.Sprintf("host name %q is not unique, set a unique name with hostnamectl set-hostname", hostname)}
+	}
+	if errs := validation.IsDNS1123Subdomain(hostname); len(errs) > 0 {
+		return Result{Name: "hostname", Fatal: true, Message: fmt.Sprintf("host name %q is not a valid Node name: %s; set one with hostnamectl set-hostname", hostname, strings.Join(errs, "; "))}
+	}
+	return Result{Name: "hostname", Fatal: true, OK: true}
+}
+
+// managementRoute is true when the default route uses the management
+// interface. k0s picks the API and etcd peer address, and
+// the kubelet its node address, from the default route.
+func managementRoute(facts host.Facts, cfg v1alpha1.ClusterConfig) bool {
+	iface := cfg.Spec.Network.ManagementInterface
+	return iface == "" || facts.DefaultInterface == iface
 }
 
 func swapMessage(swaps []string) string {
