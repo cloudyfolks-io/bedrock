@@ -80,6 +80,7 @@ kind: Registry
 metadata:
   name: images
   namespace: acme-prod
+spec: {}
 ---
 apiVersion: bedrock.cloudyfolks.io/v1alpha1
 kind: RegistryCredential
