@@ -18,6 +18,27 @@ A provisioned Network or Subnet that breaks a range Setting also has a `RangePol
 Read the reason of the condition to find the problem.
 The section "How to read conditions" lists every reason.
 
+## Cluster networks
+
+The cluster has three networks of its own.
+They are chosen once, at install, in `spec.network.fabric` of the `bedrock init` config.
+
+| Network | Init config field | Default | Use |
+|---|---|---|---|
+| Pod | `podCIDR` | `10.16.0.0/16` | The Fabric Subnet `ovn-default`. Its gateway is the first host address. |
+| Service | `serviceCIDR` | `10.96.0.0/12` | Service addresses. The `kubernetes` Service takes the first address, the cluster DNS the tenth. |
+| Join | `joinCIDR` | `100.64.0.0/16` | The Fabric Subnet `join`. Each node gets one address, and the API server and the kubelet reach pods from it. |
+
+`bedrock init` writes them into the k0s config, the Fabric values and the `Cluster` (`spec.podCIDR`, `spec.serviceCIDR`, `spec.joinCIDR`).
+The operator, the NetworkPolicies of authn, the proxy and the metrics readers, the proxy exceptions of the egress proxy and the platform ranges below read them from the `Cluster`.
+The join token carries them, so the preflight of `bedrock join` checks a new host against them.
+
+The networks cannot change after the install.
+The API server refuses a change of the three `Cluster` fields.
+A second `bedrock init` with other values stops before it writes anything.
+`bedrock init` refuses networks that overlap each other, the management network, a provider network or the address of the host.
+The install guide lists the allowed prefix lengths.
+
 ## Kinds and Fabric objects
 
 | Bedrock object | Fabric or Kubernetes object | Name |
@@ -623,7 +644,7 @@ The sweeper deletes rules whose InternetGateway is gone.
 Bedrock runs cluster DNS itself. The Deployment `kube-system/coredns` has one replica for each host, up to two.
 The replicas prefer different nodes. A roll starts the new pod before it stops an old one, so one pod stays ready. The PodDisruptionBudget `coredns` lets a drain stop one at a time.
 The addon `dns` sets the replica count.
-The Service `kube-system/kube-dns` takes the tenth address of the service network, for example `10.96.0.10`.
+The Service `kube-system/kube-dns` takes the tenth address of the service network, `10.96.0.10` with the default service network.
 This is the address that the kubelet gives to every pod as its DNS server.
 
 Bedrock turns off the CoreDNS of k0s with `--disable-components=coredns`.
@@ -878,17 +899,17 @@ Bedrock builds P from the cluster at each reconcile:
 |---|---|
 | Management range | `spec.managementCIDR` of the `Cluster`. It is not in P when it is empty. |
 | Join range | `spec.joinCIDR` of the `Cluster`, default `100.64.0.0/16`. |
-| Pod range | `10.16.0.0/16`. |
+| Pod range | `spec.podCIDR` of the `Cluster`, default `10.16.0.0/16`. |
 | Transit range | The CIDR of the provider network that has the role `transit`, or that `network.bgp.transit-network` names. |
 | Services range | The CIDR of the provider network that has the role `services`. The identity range and `database.vip-range` are inside it. |
 
-The service range `10.96.0.0/12` is not in P.
+The service range (`spec.serviceCIDR` of the `Cluster`, default `10.96.0.0/12`) is not in P.
 It is blocked on `tenant-workload` only.
 The load balancer plane is not in P.
 Each VPC has its own copy of it, and a pod does not reach it through eth0.
 
 The ranges of P are platform ranges.
-A tenant VPC can overlap some of them, for example `10.16.0.0/16`.
+A tenant VPC can overlap some of them, for example the pod range.
 The ACLs match only on eth0 of the two Subnets above, and never on net1.
 So they do not isolate tenants by the address of a tenant VPC.
 
@@ -911,7 +932,7 @@ A higher number wins.
 - The drop at 3500 is above the allow of the node port group (3000). Without it a pod could open a connection to its own node.
 - `ct.new` means the first packet of a connection. A reply to a connection that the platform started, for example a kubelet probe, is not new and passes.
 - The rule at 1000 makes OVN track the connections that no other rule tracks. It is below the NetworkPolicy default drop (2000), so it never opens what a policy closes.
-- The ACL runs before load balancing. A Service address matches as the Service address. `tenant-managed` pods reach the API server only through the Service address `10.96.0.1`, because the management range is in P. They cannot use the address of a node.
+- The ACL runs before load balancing. A Service address matches as the Service address. `tenant-managed` pods reach the API server only through the Service address, the first address of the service range (`10.96.0.1` with the default), because the management range is in P. They cannot use the address of a node.
 - The drop of ARP requests that are not for the gateway stops address scans on the shared L2.
 - Both Subnets are IPv4 only. The `ip6` drop at 2500 stops IPv6 between pods on the shared L2, which no IPv4 rule covers.
 - `tenant-managed` has no rule between its pods. The pods of one instance must reach each other. Use a NetworkPolicy for each instance to separate tenants.
@@ -1023,7 +1044,7 @@ The Traefik of Bedrock reads IngressRoutes, Middlewares, ServersTransports and I
 | `network.services.provider-network` | empty | Name of the provider network with the role `services`. Every external Network attaches to it. Empty turns the services plane off. |
 | `network.services.identity-range` | empty | IPv4 network inside the services provider network. Each Network gets one address from it for source NAT. The prefix must be 30 or shorter. |
 | `network.services.resolver` | empty | IPv4 address of the resolver on the services plane. DHCP gives it to guests when `network.dns-servers` is empty. |
-| `network.reserved-cidrs` | `100.64.0.0/10` | Comma list of IPv4 networks. No Network range and no Subnet can overlap them. They belong to the platform planes. The tenant management ranges and the load balancer plane are reserved also when they are not in this list. |
+| `network.reserved-cidrs` | `100.64.0.0/10` | Comma list of IPv4 networks. No Network range and no Subnet can overlap them. They belong to the platform planes. The tenant management ranges, the load balancer plane and the join range of the cluster are reserved also when they are not in this list. |
 | `network.subnet-allowed-ranges` | `10.0.0.0/8,172.16.0.0/12,192.168.0.0/16` | Comma list of IPv4 networks. Every Subnet must be inside one of them. Use `0.0.0.0/0` to allow every address. |
 | `network.mtu` | empty | MTU in bytes, from 576 to 9000, of every Subnet that sets no `mtu`. Empty lets Fabric choose. A running guest learns a new value at its next DHCP lease, and the pod interface of a VM keeps its MTU until the VM restarts. |
 

@@ -111,6 +111,9 @@ func RunJoin(ctx context.Context, args []string, deps InitDeps, stdout, stderr i
 	cfg.Spec.Network.ManagementInterface = vipInterface
 	cfg.Spec.Storage.Adopt = adopt
 	cfg.Spec.Storage.CephxCipher = token.CephxCipher
+	cfg.Spec.Network.Fabric.PodCIDR = token.PodCIDR
+	cfg.Spec.Network.Fabric.ServiceCIDR = token.ServiceCIDR
+	cfg.Spec.Network.Fabric.JoinCIDR = token.JoinCIDR
 	k0sClient := k0s.Client{Exec: deps.Exec, Binary: o.k0sBin, DataDir: o.dataDir}
 	results, err := preflightResults(ctx, deps, k0sClient, preflight.RunJoin, facts, cfg, token.SupportedOS)
 	if err != nil {

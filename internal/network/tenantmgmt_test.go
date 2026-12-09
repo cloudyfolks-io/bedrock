@@ -250,3 +250,15 @@ func TestUnderlayReconcilerRendersNothingWithoutAManagementRange(t *testing.T) {
 		t.Fatalf("no attachment without the management range: %v", err)
 	}
 }
+
+func TestClusterRangesTakeTheNetworksOfTheCluster(t *testing.T) {
+	cluster := v1alpha1.Cluster{Spec: v1alpha1.ClusterSpec{ManagementCIDR: "10.0.10.0/24", PodCIDR: "172.20.0.0/16", ServiceCIDR: "172.21.0.0/16", JoinCIDR: "172.22.0.0/16"}}
+	got := ClusterRangesOf(cluster)
+	want := ClusterRanges{Management: "10.0.10.0/24", Pod: "172.20.0.0/16", Service: "172.21.0.0/16", Join: "172.22.0.0/16"}
+	if got != want {
+		t.Fatalf("ranges %+v, want %+v", got, want)
+	}
+	if defaults := DefaultClusterRanges(); defaults.Pod != "10.16.0.0/16" || defaults.Service != "10.96.0.0/12" || defaults.Join != "100.64.0.0/16" {
+		t.Fatalf("defaults %+v", defaults)
+	}
+}

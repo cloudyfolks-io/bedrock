@@ -570,7 +570,8 @@ allows ingress from these sources only:
 - Pods in the namespaces `monitoring` and `bedrock-system`. Grafana,
   Alertmanager, the Prometheus operator, Alloy and the Bedrock proxy use
   this path.
-- The join subnet `100.64.0.0/16`. The API server and the kubelet reach a
+- The join subnet of the cluster (`spec.joinCIDR` of the `Cluster`, default
+  `100.64.0.0/16`). The API server and the kubelet reach a
   pod from the address of their node in this subnet. The API service proxy
   and the readiness probe of Prometheus use this path. The policies of
   `bedrock-authn` and `bedrock-proxy` use the same range.

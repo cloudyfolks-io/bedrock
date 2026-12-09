@@ -104,6 +104,21 @@ type ClusterSpec struct {
 	Upgrade UpgradeSpec `json:"upgrade,omitempty"`
 	// +optional
 	Storage ClusterStorageSpec `json:"storage,omitempty"`
+	// PodCIDR is the pod network of the cluster, set at install from
+	// spec.network.fabric.podCIDR of the init config.
+	// +kubebuilder:default="10.16.0.0/16"
+	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="podCIDR is set at install and is immutable"
+	// +optional
+	PodCIDR string `json:"podCIDR,omitempty"`
+	// ServiceCIDR is the service network of the cluster, set at install from
+	// spec.network.fabric.serviceCIDR of the init config. The cluster DNS
+	// Service takes its tenth address.
+	// +kubebuilder:default="10.96.0.0/12"
+	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="serviceCIDR is set at install and is immutable"
+	// +optional
+	ServiceCIDR string `json:"serviceCIDR,omitempty"`
+	// JoinCIDR is the Fabric join network of the cluster, set at install from
+	// spec.network.fabric.joinCIDR of the init config.
 	// +kubebuilder:default="100.64.0.0/16"
 	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="joinCIDR is immutable"
 	// +optional

@@ -308,7 +308,7 @@ func TestTheJobserviceEgressPolicyBlocksTheNodesAndTheConfiguredRanges(t *testin
 	for _, entry := range block["except"].([]any) {
 		except = append(except, entry.(string))
 	}
-	if !slices.Equal(except, []string{"172.20.0.0/16", "192.168.5.10/32"}) {
-		t.Errorf("except %v", except)
+	if !slices.Equal(except, []string{"172.20.0.0/16", "10.16.0.0/16", "10.96.0.0/12", "100.64.0.0/16", "192.168.5.10/32"}) {
+		t.Errorf("except %v: the cluster networks are blocked also when the setting leaves them out", except)
 	}
 }

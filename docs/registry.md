@@ -86,8 +86,7 @@ A NetworkPolicy named `harbor-jobservice-egress` limits their egress.
 They can reach DNS, the Harbor pods in the namespace and addresses outside the blocked ranges.
 The Setting `registry.webhook-blocked-cidrs` lists the blocked ranges.
 The default has the private ranges, the shared range `100.64.0.0/10`, the link-local range and the loopback range.
-This covers the default pod and service networks.
-If your pod network or service network is outside these ranges, add it to the Setting.
+Bedrock also blocks the pod, service and join networks of the cluster (`spec.podCIDR`, `spec.serviceCIDR` and `spec.joinCIDR` of the `Cluster`), also when they are outside these ranges.
 Bedrock also blocks the address of every node.
 Use a public URL for the webhook.
 

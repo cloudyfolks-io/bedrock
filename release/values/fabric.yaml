@@ -17,13 +17,15 @@ networking:
   enableSsl: "${BEDROCK_FABRIC_ENABLE_SSL}"
   pods:
     cidr:
-      v4: 10.16.0.0/16
+      v4: "${BEDROCK_POD_CIDR}"
+    gateways:
+      v4: "${BEDROCK_POD_GATEWAY}"
   services:
     cidr:
-      v4: 10.96.0.0/12
+      v4: "${BEDROCK_SERVICE_CIDR}"
   join:
     cidr:
-      v4: 100.64.0.0/16
+      v4: "${BEDROCK_JOIN_CIDR}"
 masterNodesLabels:
   fabric/role: master
 masterNodes: ["${BEDROCK_MASTER_IPS}"]

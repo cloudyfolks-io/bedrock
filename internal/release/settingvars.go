@@ -33,7 +33,7 @@ const (
 	dnsOffsetFromAPIService    = 9
 )
 
-func SettingVars(values map[string]string, apiAddress string) map[string]string {
+func SettingVars(values map[string]string, apiAddress string, networks config.Networks) map[string]string {
 	forward := strings.TrimSpace(values["dns.upstreams"])
 	if forward == "" {
 		forward = NodeResolvConf
@@ -41,7 +41,7 @@ func SettingVars(values map[string]string, apiAddress string) map[string]string 
 	vars := map[string]string{
 		VarDNSForward:          forward,
 		VarEgressHTTPProxy:     values["egress.http-proxy"],
-		VarEgressNoProxy:       egressNoProxy(values, apiAddress),
+		VarEgressNoProxy:       egressNoProxy(values, apiAddress, networks),
 		VarDNS01NameserversArg: "",
 		VarDNS01OnlyArg:        "",
 		VarNPEnforcement:       settings.OrDefault(values["network.policy-enforcement"], "network.policy-enforcement"),
@@ -54,15 +54,18 @@ func SettingVars(values map[string]string, apiAddress string) map[string]string 
 	return vars
 }
 
-func egressNoProxy(values map[string]string, apiAddress string) string {
+func egressNoProxy(values map[string]string, apiAddress string, networks config.Networks) string {
 	if values["egress.http-proxy"] == "" {
 		return ""
 	}
-	return NoProxy(values["egress.no-proxy"], apiAddress)
+	return NoProxy(values["egress.no-proxy"], apiAddress, networks)
 }
 
-func NoProxy(setting, apiAddress string) string {
-	entries := []string{config.DefaultPodCIDR, config.DefaultServiceCIDR, "cluster.local", ".cluster.local", ".svc", "localhost", "127.0.0.1", apiAddress}
+// NoProxy lists what a proxied client reaches directly: the pod and service
+// networks of the cluster, the cluster names, the API address and the
+// setting egress.no-proxy.
+func NoProxy(setting, apiAddress string, networks config.Networks) string {
+	entries := []string{networks.Pod, networks.Service, "cluster.local", ".cluster.local", ".svc", "localhost", "127.0.0.1", apiAddress}
 	if setting != "" {
 		entries = append(entries, strings.Split(setting, ",")...)
 	}

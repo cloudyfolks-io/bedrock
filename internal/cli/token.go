@@ -15,6 +15,7 @@ import (
 
 	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/authn/apiserver"
+	"github.com/cloudyfolks-io/bedrock/internal/config"
 	"github.com/cloudyfolks-io/bedrock/internal/host"
 	"github.com/cloudyfolks-io/bedrock/internal/k0s"
 	"github.com/cloudyfolks-io/bedrock/internal/settings"
@@ -104,7 +105,8 @@ func buildToken(ctx context.Context, c client.Client, k0sClient k0s.Client, node
 	if err != nil {
 		return k0s.Token{}, err
 	}
-	return k0s.Token{Version: rel.Spec.Version, Roles: nodeRoles, K0sToken: k0sToken, K0sConfig: k0sConfig, AuthnFiles: authnFiles, VIP: cluster.Spec.API.VIP, Image: rel.Spec.Image, K0sVersion: rel.Spec.K0sVersion, K0sChecksums: rel.Spec.K0sChecksums, SupportedOS: rel.Spec.SupportedOS, Mirror: cluster.Spec.Registry.Mirror, CephxCipher: cipher, ManagementInterface: vipInterface}, nil
+	networks := config.ClusterNetworksOf(cluster.Spec)
+	return k0s.Token{Version: rel.Spec.Version, Roles: nodeRoles, K0sToken: k0sToken, K0sConfig: k0sConfig, AuthnFiles: authnFiles, VIP: cluster.Spec.API.VIP, Image: rel.Spec.Image, K0sVersion: rel.Spec.K0sVersion, K0sChecksums: rel.Spec.K0sChecksums, SupportedOS: rel.Spec.SupportedOS, Mirror: cluster.Spec.Registry.Mirror, CephxCipher: cipher, ManagementInterface: vipInterface, PodCIDR: networks.Pod, ServiceCIDR: networks.Service, JoinCIDR: networks.Join}, nil
 }
 
 func kubeVIPInterface(ctx context.Context, c client.Client) (string, error) {

@@ -7,6 +7,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	bedrockconfig "github.com/cloudyfolks-io/bedrock/internal/config"
 	"github.com/cloudyfolks-io/bedrock/internal/release"
 )
 
@@ -26,7 +27,7 @@ func RenderEgress(in AddonInput) (Rendered, error) {
 		return Rendered{}, err
 	}
 	key := client.ObjectKey{Namespace: certManagerNS, Name: certManagerName}
-	controller, found, err := bundleObject(in.Bundle, certManagerGroup, deploymentGVK, key, release.SettingVars(in.Settings, in.Cluster.Spec.API.VIP))
+	controller, found, err := bundleObject(in.Bundle, certManagerGroup, deploymentGVK, key, release.SettingVars(in.Settings, in.Cluster.Spec.API.VIP, bedrockconfig.ClusterNetworksOf(in.Cluster.Spec)))
 	if err != nil {
 		return Rendered{}, err
 	}

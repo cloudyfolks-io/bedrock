@@ -39,10 +39,17 @@ type ProviderNetworkSpec struct {
 }
 
 type FabricSpec struct {
+	// PodCIDR is the pod network, default 10.16.0.0/16. It is set at
+	// install and cannot change later.
 	// +optional
 	PodCIDR string `json:"podCIDR,omitempty"`
+	// ServiceCIDR is the service network, default 10.96.0.0/12. The cluster
+	// DNS Service takes its tenth address. It is set at install and cannot
+	// change later.
 	// +optional
 	ServiceCIDR string `json:"serviceCIDR,omitempty"`
+	// JoinCIDR is the Fabric join network between the nodes and the pods,
+	// default 100.64.0.0/16. It is set at install and cannot change later.
 	// +optional
 	JoinCIDR string `json:"joinCIDR,omitempty"`
 	OVNTLS   *bool  `json:"ovnTLS,omitempty"`

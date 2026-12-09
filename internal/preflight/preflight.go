@@ -57,7 +57,7 @@ func checks(facts host.Facts, devices []host.Device, cfg v1alpha1.ClusterConfig,
 		check("disk", false, facts.FreeVarLibBytes >= minFree, fmt.Sprintf("%d GiB free on /var/lib, at least %d GiB recommended", facts.FreeVarLibBytes>>30, minFree>>30)),
 		check("management-interface", true, slices.Contains(facts.Interfaces, cfg.Spec.Network.ManagementInterface), fmt.Sprintf("interface %s not found", cfg.Spec.Network.ManagementInterface)),
 		hostnameCheck(facts.Hostname),
-		clusterNetworksCheck(facts.DefaultIP),
+		clusterNetworksCheck(facts.DefaultIP, config.NetworksOf(cfg)),
 		check("management-route", false, managementRoute(facts, cfg), fmt.Sprintf("the default route is on %s, not on the management interface %s; k0s, etcd and the kubelet advertise the address of %s", facts.DefaultInterface, cfg.Spec.Network.ManagementInterface, facts.DefaultInterface)),
 		check("firewall", false, len(facts.Firewalls) == 0, fmt.Sprintf("%s is active; open the ports in docs/install-datacenter.md between the hosts or the joins and Ceph fail", strings.Join(facts.Firewalls, " and "))),
 	}
@@ -82,17 +82,11 @@ func hostnameCheck(hostname string) Result {
 	return Result{Name: "hostname", Fatal: true, OK: true}
 }
 
-// clusterNetworksCheck refuses a host whose address is inside the fixed pod,
-// service or join network: pods could not reach it.
-func clusterNetworksCheck(address string) Result {
-	addr, err := netip.ParseAddr(address)
-	if err != nil {
-		return Result{Name: "cluster-networks", Fatal: true, OK: true}
-	}
-	for _, fixed := range config.ClusterNetworks() {
-		if netip.MustParsePrefix(fixed).Contains(addr) {
-			return Result{Name: "cluster-networks", Fatal: true, Message: fmt.Sprintf("host address %s is inside the cluster network %s, which is fixed in this release; give the host an address outside %s", address, fixed, strings.Join(config.ClusterNetworks(), ", "))}
-		}
+// clusterNetworksCheck refuses a host whose address is inside the pod,
+// service or join network of the cluster: pods could not reach it.
+func clusterNetworksCheck(address string, networks config.Networks) Result {
+	if network, inside := networks.Containing(address); inside {
+		return Result{Name: "cluster-networks", Fatal: true, Message: fmt.Sprintf("host address %s is inside the %s network %s of the cluster (%s); give the host an address outside them, or choose other networks in spec.network.fabric before the install", address, network.Name, network.CIDR, networks)}
 	}
 	return Result{Name: "cluster-networks", Fatal: true, OK: true}
 }
