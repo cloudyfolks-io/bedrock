@@ -64,6 +64,32 @@ When the alert fires, find the cause. A defragmentation does not help when the
 data itself is large. The agent skips a member when the free space in the file
 is less than 256 MiB. In that case, find the objects that fill etcd.
 
+## Control component replicas
+
+The Bedrock operator and cert-manager (controller, webhook and cainjector)
+use leader election. With 3 or more Hosts with the role `control-plane`, the
+operator runs each of them with 2 replicas. Below 3 controllers they keep 1
+replica. The operator changes the count when a controller joins or leaves.
+The replicas prefer different hosts (preferred pod anti-affinity on
+`kubernetes.io/hostname`).
+
+Each of them has a PodDisruptionBudget with `maxUnavailable: 1` and
+`unhealthyPodEvictionPolicy: AlwaysAllow`. A drain can always evict a single
+replica, so a single-node cluster drains as before. With 2 replicas a second
+drain waits until the first replica runs again elsewhere.
+
+Only the operator that holds the lease `bedrock-system/bedrock-operator`
+exports the `bedrock_*` status series, so the alerts do not see them twice.
+Check the leader:
+
+```
+kubectl -n bedrock-system get lease bedrock-operator -o jsonpath='{.spec.holderIdentity}'
+```
+
+Still one replica: Prometheus, Alertmanager, metrics-server, the Rook
+operator, CDI, AAQ and nmstate. A host failure stops them until Kubernetes
+starts them elsewhere (about 30 seconds plus the image start).
+
 ## Descheduler
 
 The addon `descheduler` moves VMs from a busy host to a quiet host. See

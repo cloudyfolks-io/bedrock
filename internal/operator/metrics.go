@@ -101,8 +101,23 @@ func hostSamples(hosts []v1alpha1.Host) []sample {
 	return append(samples, sample{controllersDesc, float64(controllers), nil})
 }
 
+// statusCollector exports the state of the Bedrock objects. Only the
+// leader exports it, so two operator replicas do not double every series.
 type statusCollector struct {
-	reader client.Reader
+	reader  client.Reader
+	elected <-chan struct{}
+}
+
+func (c statusCollector) leading() bool {
+	if c.elected == nil {
+		return true
+	}
+	select {
+	case <-c.elected:
+		return true
+	default:
+		return false
+	}
 }
 
 func (statusCollector) Describe(ch chan<- *prometheus.Desc) {
@@ -112,6 +127,9 @@ func (statusCollector) Describe(ch chan<- *prometheus.Desc) {
 }
 
 func (c statusCollector) Collect(ch chan<- prometheus.Metric) {
+	if !c.leading() {
+		return
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	var samples []sample
@@ -136,8 +154,8 @@ func (c statusCollector) Collect(ch chan<- prometheus.Metric) {
 	}
 }
 
-func registerStatusMetrics(reader client.Reader) error {
-	err := ctrlmetrics.Registry.Register(statusCollector{reader: reader})
+func registerStatusMetrics(reader client.Reader, elected <-chan struct{}) error {
+	err := ctrlmetrics.Registry.Register(statusCollector{reader: reader, elected: elected})
 	if _, already := err.(prometheus.AlreadyRegisteredError); already {
 		return nil
 	}

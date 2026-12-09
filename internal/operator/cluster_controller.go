@@ -57,6 +57,9 @@ func (r *ClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 		if err := r.reconcileOperational(ctx, cluster); err != nil {
 			return ctrl.Result{}, err
 		}
+		if err := reconcileControlReplicas(ctx, r.Client); err != nil {
+			return ctrl.Result{}, err
+		}
 		if err := r.reconcileFabricMasters(ctx); err != nil {
 			return ctrl.Result{}, err
 		}
