@@ -160,6 +160,21 @@ func TestLabScriptFixesTheModesOfTheCALayer(t *testing.T) {
 	}
 }
 
+// The default security group of a project denies all ingress, so the lab
+// registry and git server need a group that lets the build pod in.
+func TestLabScriptOpensTheServedContainersToTheSubnet(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "..", "hack", "lab-build.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	script := string(raw)
+	for _, want := range []string{"securityGroups: [lab-serve]", "kind: SecurityGroup", "port: $registry_port, cidr: $cidr", "port: 443, cidr: $cidr", "delete securitygroup lab-serve"} {
+		if !strings.Contains(script, want) {
+			t.Errorf("hack/lab-build.sh does not contain %q", want)
+		}
+	}
+}
+
 func TestParseRegistryMirrorsLenientKeepsTheValidEntries(t *testing.T) {
 	mirrors, problems := ParseRegistryMirrorsLenient("docker.io=r.test/d,broken,ghcr.io=,quay.io=r.test/q")
 	want := []RegistryMirror{{"docker.io", "r.test/d"}, {"quay.io", "r.test/q"}}
