@@ -126,8 +126,8 @@ class PlanTest(unittest.TestCase):
         producer = workflow.split("\n  fast-checks:\n", 1)[1].split("\n  envtest:\n", 1)[0]
         tenant = workflow.split("\n  e2e-tenant:\n", 1)[1].split("\n  upgrade-build:\n", 1)[0]
         self.assertIn("    needs: [fast-checks, plan]\n", tenant)
-        self.assertIn("uses: actions/upload-artifact@v4\n        with:\n          name: ui-${{ github.sha }}", producer)
-        self.assertIn("uses: actions/download-artifact@v4\n        with:\n          name: ui-${{ github.sha }}", tenant)
+        self.assertIn("uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4\n        with:\n          name: ui-${{ github.sha }}", producer)
+        self.assertIn("uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4\n        with:\n          name: ui-${{ github.sha }}", tenant)
 
     def test_aggregate_requires_exact_selected_jobs(self):
         workflow = (Path(__file__).resolve().parents[1] / ".github/workflows/ci.yml").read_text()
