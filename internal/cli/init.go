@@ -380,7 +380,7 @@ func RunInit(ctx context.Context, args []string, deps InitDeps, stdout, stderr i
 	vars = release.WithPodMTU(vars, cfg.Spec.Network.PodMTU)
 	settingValues := config.SettingValues(cfg)
 	if usesOVNTLS {
-		mode, err := prepareInitOVNTLS(ctx, c, settingValues[initOVNTLSSetting], vars[release.VarFabricEnableSSL], time.Now())
+		mode, err := initOVNTLSMode(ctx, c, settingValues[initOVNTLSSetting], time.Now())
 		if err != nil {
 			return fail(stderr, err)
 		}

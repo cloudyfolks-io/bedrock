@@ -936,8 +936,9 @@ Look at `kubectl get networkpolicies -A` before you change the value.
 ### OVN database TLS
 
 The setting `network.ovn-tls` sets `networking.enableSsl` of the Fabric chart.
-The default is `false`.
-To start a new cluster with TLS, set `spec.network.fabric.ovnTLS: true` in the cluster configuration.
+A new cluster starts with TLS: when the cluster configuration omits `spec.network.fabric.ovnTLS`, `bedrock init` turns it on for a Fabric that is not installed yet and records `true` in `network.ovn-tls`.
+Set `spec.network.fabric.ovnTLS: false` to start a new cluster with plain TCP.
+The Setting default stays `false`, so a cluster that has no `network.ovn-tls` Setting keeps plain TCP after an upgrade.
 `bedrock init` creates the Secret `kube-system/fabric-tls` before it applies the Fabric manifests.
 A new Secret holds a CA and a client and server certificate that are valid for 10 years.
 If the Secret already exists, init checks its key and certificates and keeps the existing data.
