@@ -281,3 +281,17 @@ func TestActiveFirewallWarns(t *testing.T) {
 		t.Fatalf("%+v", got)
 	}
 }
+
+func TestHostInsideAFixedClusterNetworkIsRefused(t *testing.T) {
+	for _, address := range []string{"10.16.3.4", "10.100.0.5", "100.64.0.9"} {
+		facts := goodFacts()
+		facts.DefaultIP = address
+		got := resultNamed(t, RunJoin(context.Background(), goodExec(), facts, nil, goodConfig(), []string{"ubuntu-24.04"}), "cluster-networks")
+		if got.OK || !got.Fatal || !strings.Contains(got.Message, "fixed in this release") {
+			t.Errorf("%s: %+v", address, got)
+		}
+	}
+	if got := resultNamed(t, RunJoin(context.Background(), goodExec(), goodFacts(), nil, goodConfig(), []string{"ubuntu-24.04"}), "cluster-networks"); !got.OK {
+		t.Fatalf("10.0.10.11 is outside the cluster networks: %+v", got)
+	}
+}
