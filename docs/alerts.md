@@ -2,6 +2,41 @@
 
 Each alert of Bedrock has a `runbook_url` that points to a section of this page. The section name is the alert name.
 
+## Alert receivers
+
+Alertmanager sends nothing until you set a receiver. With no receiver every alert goes to the receiver `null`. `bedrock init` prints a warning, and the Cluster has the condition `AlertReceiverConfigured` with the status `False` and the reason `NoReceiver` until a receiver is set:
+
+```
+kubectl get cluster cluster -o jsonpath='{.status.conditions[?(@.type=="AlertReceiverConfigured")]}'
+```
+
+Bedrock has two kinds of receivers. You can use both together.
+
+- Webhooks: `alertmanager.webhook-url`, and optionally `alertmanager.critical-webhook-url` and `alertmanager.warning-webhook-url`. See [Addons](addons.md).
+- Mail: critical and warning alerts go to `alertmanager.email-to`. Set all of these Settings:
+
+  | Setting | Value |
+  |---|---|
+  | `alertmanager.email-to` | Mail addresses, separated by commas. |
+  | `alertmanager.smtp-smarthost` | The SMTP server as `host:port`, for example `smtp.example.com:587`. |
+  | `alertmanager.smtp-from` | The sender address. |
+  | `alertmanager.smtp-credentials-secret` | Optional. A Secret in `bedrock-system` with the keys `username` and `password`. |
+  | `alertmanager.smtp-require-tls` | `true` (default) requires STARTTLS. |
+
+  ```
+  kubectl -n bedrock-system create secret generic smtp-login --from-literal=username=bedrock --from-literal=password='...'
+  kubectl patch setting alertmanager.smtp-smarthost --type merge -p '{"spec":{"value":"smtp.example.com:587"}}'
+  kubectl patch setting alertmanager.smtp-from --type merge -p '{"spec":{"value":"bedrock@example.com"}}'
+  kubectl patch setting alertmanager.smtp-credentials-secret --type merge -p '{"spec":{"value":"smtp-login"}}'
+  kubectl patch setting alertmanager.email-to --type merge -p '{"spec":{"value":"ops@example.com"}}'
+  ```
+
+  The Setting `alertmanager.email-to` has the condition `AlertmanagerEmail`. It is `False` with the reason `Incomplete` while a value is missing or invalid, and `False` with `CredentialsUnreadable` when the Secret cannot be read. The mail route runs before the webhook routes and lets them run too. The `legacy` routing profile ignores the mail Settings.
+
+Test the route: `kubectl -n monitoring port-forward svc/kube-prometheus-stack-alertmanager 9093` and post a test alert with `amtool alert add BedrockTest severity=warning --alertmanager.url=http://127.0.0.1:9093`.
+
+Alerts with the label `purpose="reboot-gate"` go to `null` on purpose: they only hold kured back (see [Maintenance](maintenance.md)).
+
 ## Ceph
 
 The rules are in the PrometheusRule `bedrock-ceph`. Bedrock turns on the monitoring of the CephCluster, so Rook creates the ServiceMonitor for the mgr. The OSD usage limit of 40 percent keeps the loss of one OSD survivable with two OSDs on each host: the data of the lost OSD goes to the other OSD of the host, which then has about twice the usage.
@@ -142,6 +177,14 @@ Find why cert-manager does not renew. Read the events of the Certificate. Renew 
 
 Renew it at once with `cmctl renew` or replace the Secret by hand. Then fix the renewal.
 
+### BedrockCertificateExpiringSoon
+
+A certificate that cert-manager does not renew expires in less than 30 days. `kind="Host"` is a k0s or kubelet certificate on that host: restart k0s on the host. `kind="Secret"` is `bedrock-ca` or `fabric-tls`. See [Renew certificates](runbooks/renew-certificates.md).
+
+### BedrockCertificateExpiresInSevenDays
+
+The same as BedrockCertificateExpiringSoon, with less than 7 days left. Upgrades already refuse the host. Renew now: see [Renew certificates](runbooks/renew-certificates.md).
+
 ## Backup
 
 The agent on each controller host writes the file `/var/lib/node_exporter/textfile_collector/bedrock_etcd_snapshot.prom`. The node exporter reads it with the textfile collector.
@@ -170,11 +213,60 @@ The condition `EtcdOffClusterCopy` of a Host is False for 15 minutes. Read the m
 
 The CronJob `database-offsite` has no successful run for more than 3 hours. The operator makes the CronJob only when the Setting `backup.target` is set. Read the logs of the newest Job in the namespace `bedrock-dbaas`. Check the Secret `database-offsite-s3` and the network to the target.
 
+### BedrockBackupTargetUnset
+
+The Setting `backup.target` is empty, so no snapshot leaves the cluster. Set `backup.target`, `backup.credentials-secret` and `backup.archive-recipients`. See [Backup](backup.md). The Cluster condition `BackupTargetConfigured` shows the same state.
+
+### BedrockOVNBackupFailing
+
+The agent runs `ovsdb-client backup` in the local `ovn-central` pod with each etcd snapshot. Check that the pod runs on the host (`kubectl -n kube-system get pods -l app=ovn-central -o wide`). The archive of the failed run holds `ovn/ovn-backup-error.txt` with the error, and the agent log has a line `ovn backup:`. See [Restore the OVN databases](runbooks/restore-ovn.md).
+
+### BedrockOVNBackupStale
+
+No OVN backup succeeded for 2 days on the master. Check BedrockOVNBackupFailing and the etcd snapshot alerts: the OVN backup runs with the etcd snapshot. If you set a slower `backup.etcd-schedule`, raise the limit.
+
 ### BedrockEtcdSnapshotMetricsAbsent
 
 Check that the file /var/lib/node_exporter/textfile_collector/bedrock_etcd_snapshot.prom exists on the controller hosts. The upload metric is in the file /var/lib/node_exporter/textfile_collector/bedrock_backup.prom. Check that the node exporter has the textfile collector and the mount.
 
 ## etcd and tenant network
+
+k0s runs etcd on 127.0.0.1 with client certificates, so Prometheus does not scrape it. The agent on each controller reads the metrics of its local member every report interval and writes the etcd series that the alerts need, with `bedrock_etcd_metrics_up` and `bedrock_etcd_cluster_members`, to `/var/lib/node_exporter/textfile_collector/bedrock_etcd.prom`. The operator exports `bedrock_controller_hosts` and `bedrock_host_etcd_healthy` from the Hosts.
+
+Check etcd from a controller:
+
+```
+sudo k0s etcd member-list
+kubectl get host -o custom-columns=NAME:.metadata.name,MEMBERS:.status.checks.etcdMembers,HEALTHY:.status.checks.etcdHealthy
+```
+
+### EtcdNoLeader
+
+The member has no leader. When all members alert, etcd lost its quorum: bring the controllers back. When one member alerts, check its network to the other controllers (TCP 2380) and the journal of `k0scontroller` on that host.
+
+### EtcdInsufficientMembers
+
+Fewer than a quorum of members see a leader. The API cannot write. Power on or repair the controllers. If a quorum is lost for good, follow [Restore the control plane](runbooks/restore-control-plane.md).
+
+### EtcdMembersDown
+
+A member cannot reach some of its peers. Find the host that is down with `sudo k0s etcd member-list` and `kubectl get nodes`. A host that is gone for good: remove it with [Remove a host](runbooks/remove-host.md) after a replacement joined. A broken member: [Replace an etcd member](runbooks/replace-etcd-member.md).
+
+### EtcdHighNumberOfLeaderChanges
+
+etcd elects a new leader often. Check the disk latency of `/var/lib/k0s/etcd` on the controllers (`etcd_disk_wal_fsync_duration_seconds` in the journal warnings `slow fdatasync`) and packet loss between the controllers.
+
+### EtcdMemberCountMismatch
+
+etcd lists another number of members than there are Hosts with the role `control-plane`. A stale member after a host was deleted by hand: remove it with `sudo k0s etcd leave --peer-address <address>` from a healthy controller, or run `bedrock node remove <name>`. A missing member: check the journal of `k0scontroller` on the new controller.
+
+### BedrockEtcdUnreachable
+
+The API server of the controller cannot reach etcd (`/readyz/etcd`). Check the journal of `k0scontroller` on the host. When the local member is broken, see [Replace an etcd member](runbooks/replace-etcd-member.md).
+
+### BedrockEtcdMetricsUnavailable
+
+The agent cannot read the metrics of the local member. Read the journal of `bedrock-agent` for the line `agent: etcd metrics`. Check that etcd runs (`sudo k0s status`) and that the certificate `/var/lib/k0s/pki/apiserver-etcd-client.crt` is valid.
 
 ### EtcdDatabaseNearQuota
 
@@ -227,6 +319,30 @@ The pinger cannot resolve an internal name. Check CoreDNS and the DNS Service ad
 ### KubeOvnOvsdbSlowRequest
 
 OVSDB requests are slow. Check the load and the disk of the hosts that run ovn-central. Check the size of the database.
+
+## Reboot gate
+
+kured asks Prometheus before it locks a host for a reboot. It reboots no host while an alert whose name starts with `BedrockRebootBlocked` fires. The alerts have the label `purpose="reboot-gate"` and go to the receiver `null`. See [Maintenance](maintenance.md#reboots-with-kured).
+
+### BedrockRebootBlockedByCeph
+
+Ceph is not `HEALTH_OK`, or the Ceph metrics are missing while monitors run. kured waits. Fix the Ceph health (`ceph health detail`); the reboots continue by themselves. A reboot also waits for its own recovery: after a host comes back, the next host waits until its OSDs caught up.
+
+## OVN raft
+
+Bedrock adds the PrometheusRule `bedrock-ovn-raft` on the series of the fabric-monitor. The monitor reads the databases of the master it runs on, so the alerts show the view of that master. See the raft notes in [Network](network.md) and [Remove a host](runbooks/remove-host.md) for stale members.
+
+### OVNDatabaseDown
+
+The NB or SB database does not answer. Check the pod `ovn-central` on the host and its log. Check `ovn-appctl -t /var/run/ovn/ovnnb_db.ctl cluster/status OVN_Northbound` in the pod.
+
+### OVNRaftServerNotClusterMember
+
+A raft server is joining, leaving or failed. Run `cluster/status` in each `ovn-central` pod and compare the server lists. A server of a removed host stays until it is kicked: `ovn-appctl -t /var/run/ovn/ovnnb_db.ctl cluster/kick OVN_Northbound <server id>` (and the same for `ovnsb_db.ctl` and `OVN_Southbound`).
+
+### OVNRaftElectionsFrequent
+
+The raft leader changes often. Check the CPU and disk load on the masters and the network between them. The OVN election timer is 1 second by default.
 
 ## Addons
 

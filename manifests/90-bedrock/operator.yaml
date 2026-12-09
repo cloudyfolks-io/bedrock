@@ -67,6 +67,15 @@ spec:
         app: bedrock-operator
     spec:
       serviceAccountName: bedrock-operator
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                topologyKey: kubernetes.io/hostname
+                labelSelector:
+                  matchLabels:
+                    app: bedrock-operator
       securityContext:
         runAsNonRoot: true
         runAsUser: 65532
@@ -90,3 +99,17 @@ spec:
               memory: 64Mi
             limits:
               memory: 256Mi
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: bedrock-operator
+  namespace: bedrock-system
+  labels:
+    bedrock.cloudyfolks.io/component: bedrock
+spec:
+  maxUnavailable: 1
+  unhealthyPodEvictionPolicy: AlwaysAllow
+  selector:
+    matchLabels:
+      app: bedrock-operator

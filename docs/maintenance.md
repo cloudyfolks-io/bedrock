@@ -64,6 +64,55 @@ When the alert fires, find the cause. A defragmentation does not help when the
 data itself is large. The agent skips a member when the free space in the file
 is less than 256 MiB. In that case, find the objects that fill etcd.
 
+## Control component replicas
+
+The Bedrock operator and cert-manager (controller, webhook and cainjector)
+use leader election. With 3 or more Hosts with the role `control-plane`, the
+operator runs each of them with 2 replicas. Below 3 controllers they keep 1
+replica. The operator changes the count when a controller joins or leaves.
+The replicas prefer different hosts (preferred pod anti-affinity on
+`kubernetes.io/hostname`).
+
+Each of them has a PodDisruptionBudget with `maxUnavailable: 1` and
+`unhealthyPodEvictionPolicy: AlwaysAllow`. A drain can always evict a single
+replica, so a single-node cluster drains as before. With 2 replicas a second
+drain waits until the first replica runs again elsewhere.
+
+Only the operator that holds the lease `bedrock-system/bedrock-operator`
+exports the `bedrock_*` status series, so the alerts do not see them twice.
+Check the leader:
+
+```
+kubectl -n bedrock-system get lease bedrock-operator -o jsonpath='{.spec.holderIdentity}'
+```
+
+Still one replica: Prometheus, Alertmanager, metrics-server, the Rook
+operator, CDI, AAQ and nmstate. A host failure stops them until Kubernetes
+starts them elsewhere (about 30 seconds plus the image start).
+
+## Reboots with kured
+
+On a Host with `spec.management.enabled: true`, the agent writes
+`/var/run/reboot-required` when the host needs a reboot, inside the
+maintenance window of the Host. kured then drains and reboots it.
+
+- kured reboots one host at a time (`--concurrency=1`) and keeps the lock
+  for 5 minutes after the host is back (`--lock-release-delay=5m`).
+- kured asks Prometheus (`prometheus-operated.monitoring.svc:9090`) before
+  each reboot. It waits while the alert `BedrockRebootBlockedByCeph` fires:
+  Ceph is not `HEALTH_OK`, or the Ceph metrics are missing while monitors
+  run. A degraded cluster after the previous reboot holds the next one.
+- kured also waits when it cannot reach Prometheus.
+- The Rook PodDisruptionBudgets block the drain of a second host while PGs
+  are degraded.
+
+See which host holds the lock and why kured waits:
+
+```
+kubectl -n kube-system get ds kured -o jsonpath='{.metadata.annotations.weave\.works/kured-node-lock}'
+kubectl -n kube-system logs ds/kured | grep -i "blocked"
+```
+
 ## Descheduler
 
 The addon `descheduler` moves VMs from a busy host to a quiet host. See
@@ -77,4 +126,7 @@ configuration. The addon needs the KubeVirt eviction strategy `LiveMigrate` or
 
 - [Stop the Rook operator on a host](runbooks/stop-rook-operator.md)
 - [Replace an etcd member](runbooks/replace-etcd-member.md)
+- [Remove a host](runbooks/remove-host.md) (`bedrock node remove`)
 - [Restore the control plane after an aborted upgrade](runbooks/restore-control-plane.md)
+- [Restore the OVN databases](runbooks/restore-ovn.md)
+- [Renew certificates](runbooks/renew-certificates.md)

@@ -2,6 +2,12 @@ configuration:
   rebootSentinel: /var/run/reboot-required
   period: 5m
   annotateNodes: true
+  concurrency: 1
+  lockReleaseDelay: 5m
+  prometheusUrl: http://prometheus-operated.monitoring.svc:9090
+  alertFilterRegexp: ^BedrockRebootBlocked.*$
+  alertFilterMatchOnly: true
+  alertFiringOnly: true
 nodeSelector:
   kubernetes.io/os: linux
   bedrock.cloudyfolks.io/managed: "true"

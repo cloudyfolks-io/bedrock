@@ -53,6 +53,8 @@ const (
 	ConditionTenantLegsGuarded      = "TenantLegsGuarded"
 	ConditionDNSReady               = "DNSReady"
 	ConditionEgressReady            = "EgressReady"
+	ConditionAlertReceiver          = "AlertReceiverConfigured"
+	ConditionBackupTarget           = "BackupTargetConfigured"
 )
 
 type APISpec struct {

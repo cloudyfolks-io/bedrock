@@ -40,6 +40,7 @@ func applyGroups(ctx context.Context, c client.Client, bundle Bundle, vars map[s
 		return err
 	}
 	bundle = SetCentralTopology(bundle, vars)
+	bundle = SetControlReplicas(bundle, vars)
 	previous, err := ReadInventory(ctx, c)
 	if err != nil {
 		return err
@@ -87,6 +88,7 @@ func applyNamedGroup(ctx context.Context, c client.Client, bundle Bundle, vars m
 		return err
 	}
 	bundle = SetCentralTopology(bundle, vars)
+	bundle = SetControlReplicas(bundle, vars)
 	for _, group := range bundle.Groups {
 		if group.Name != name {
 			continue

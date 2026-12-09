@@ -113,7 +113,7 @@ func storageProbes(ceph release.Gate, hosts int) []Probe {
 func osdHosts(hosts []v1alpha1.Host) []v1alpha1.Host {
 	var out []v1alpha1.Host
 	for _, host := range hosts {
-		if slices.Contains(host.Spec.Roles, v1alpha1.RoleCephOSD) && len(host.Spec.Storage.Devices) > 0 {
+		if slices.Contains(host.Spec.Roles, v1alpha1.RoleCephOSD) && len(host.Spec.Storage.Devices) > 0 && !removing(host) {
 			out = append(out, *host.DeepCopy())
 		}
 	}

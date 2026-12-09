@@ -19,3 +19,9 @@ spec:
                 values: [monitoring, bedrock-system]
         - ipBlock:
             cidr: ${BEDROCK_JOIN_CIDR}
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: kured

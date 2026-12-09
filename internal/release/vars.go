@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"strconv"
 	"time"
 
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -22,6 +23,13 @@ func Vars(ctx context.Context, c client.Reader, vip string) (map[string]string, 
 	vars := map[string]string{VarVIP: vip}
 	if len(masters) > 0 {
 		vars = WithMasters(vars, masters)
+	}
+	controllers, err := ControlPlaneNodes(ctx, c)
+	if err != nil {
+		return nil, err
+	}
+	if controllers > 0 {
+		vars[VarControlReplicas] = strconv.Itoa(ControlReplicas(controllers))
 	}
 	values, err := settingValues(ctx, c)
 	if err != nil {

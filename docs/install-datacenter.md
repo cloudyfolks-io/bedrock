@@ -243,18 +243,19 @@ kubectl get cluster cluster -o jsonpath='{range .status.conditions[*]}{.type}={.
 - Configure the off-cluster etcd backup and the archive recipients. Without a
   recipient, only the key on the host opens its snapshots. See
   `docs/backup.md`.
-- Configure an Alertmanager receiver. With no webhook Setting, every alert
-  goes to the `null` receiver. See `docs/addons.md` and `docs/alerts.md`.
+- Configure an Alertmanager receiver (a webhook or mail). With none, every
+  alert goes to the `null` receiver, `bedrock init` prints a warning and the
+  Cluster condition `AlertReceiverConfigured` is `False`. See
+  `docs/alerts.md#alert-receivers`.
 - Choose the VM eviction strategy for drains: `docs/compute.md#node-drains`.
-- Host maintenance and runbooks: `docs/maintenance.md`.
+- Host maintenance and runbooks: `docs/maintenance.md`. Remove a host with
+  `bedrock node remove`: `docs/runbooks/remove-host.md`.
 
 ## Not covered yet
 
-- Removing a host has no Bedrock command. To replace a broken controller,
-  follow `docs/runbooks/replace-etcd-member.md`.
-- The etcd snapshot of each controller also holds a copy of the OVN database
-  files of that host. No restore of the OVN raft cluster from these copies
-  is documented or tested yet.
-- Bedrock does not rotate the k0s and kubelet certificates or its own CA. The
-  agent reports the earliest expiry of the k0s certificates, and the upgrade
-  preflight refuses to start when it is less than 7 days away.
+- Bedrock does not rotate the k0s control-plane certificates (1 year),
+  `bedrock-ca` or `fabric-tls` (10 years) by itself. The alerts
+  `BedrockCertificateExpiringSoon` (30 days) and
+  `BedrockCertificateExpiresInSevenDays` warn, and the upgrade preflight
+  refuses a host at 7 days. Renew them with
+  `docs/runbooks/renew-certificates.md`.

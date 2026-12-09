@@ -65,7 +65,7 @@ func Run(ctx context.Context, cfg *rest.Config, scheme *runtime.Scheme, opts Run
 	if err := setupControllers(mgr, cfg, bundle); err != nil {
 		return err
 	}
-	if err := registerStatusMetrics(mgr.GetClient()); err != nil {
+	if err := registerStatusMetrics(mgr.GetClient(), mgr.Elected()); err != nil {
 		return err
 	}
 	if err := mgr.Add(seeder{client: mgr.GetClient()}); err != nil {

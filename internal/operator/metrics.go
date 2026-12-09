@@ -2,14 +2,19 @@ package operator
 
 import (
 	"context"
+	"crypto/x509"
+	"encoding/pem"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	ctrlmetrics "sigs.k8s.io/controller-runtime/pkg/metrics"
 
 	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	"github.com/cloudyfolks-io/bedrock/internal/authn/apiserver"
+	"github.com/cloudyfolks-io/bedrock/internal/network"
 )
 
 const metricsAddress = ":8080"
@@ -21,7 +26,20 @@ var (
 	phaseStartDesc  = prometheus.NewDesc("bedrock_cluster_upgrade_phase_start_timestamp_seconds", "Start time of the current upgrade phase.", []string{"phase"}, nil)
 	stepFailedDesc  = prometheus.NewDesc("bedrock_nodeupgrade_step_failed", "1 when a NodeUpgrade step failed.", []string{"node", "step"}, nil)
 	stepAttemptDesc = prometheus.NewDesc("bedrock_nodeupgrade_step_attempt", "Attempt of a NodeUpgrade step that has not succeeded.", []string{"node", "step"}, nil)
+	controllersDesc = prometheus.NewDesc("bedrock_controller_hosts", "Hosts with the role control-plane.", nil, nil)
+	etcdHealthyDesc = prometheus.NewDesc("bedrock_host_etcd_healthy", "1 when the API server of a controller host reaches etcd, as its agent reports.", []string{"name"}, nil)
+	notAfterDesc    = prometheus.NewDesc("bedrock_certificate_not_after_timestamp_seconds", "Expiry of a certificate that cert-manager does not renew: the earliest k0s and kubelet certificate of a Host (kind Host), or a platform CA Secret (kind Secret).", []string{"kind", "name"}, nil)
 )
+
+// platformSecrets hold certificates that Bedrock creates once and nothing
+// renews. cert-manager exports the expiry of the Certificates it renews.
+var platformSecrets = []struct {
+	key  client.ObjectKey
+	data []string
+}{
+	{client.ObjectKey{Namespace: apiserver.CASecretNamespace, Name: apiserver.CASecretName}, []string{corev1.TLSCertKey}},
+	{client.ObjectKey{Namespace: network.OVNTLSSecretNamespace, Name: network.OVNTLSSecretName}, []string{"cacert", "cert"}},
+}
 
 type sample struct {
 	desc   *prometheus.Desc
@@ -79,17 +97,58 @@ func nodeUpgradeSamples(upgrade v1alpha1.NodeUpgrade) []sample {
 	return samples
 }
 
+func hostSamples(hosts []v1alpha1.Host) []sample {
+	var samples []sample
+	controllers := 0
+	for _, host := range hosts {
+		samples = append(samples, conditionSamples("Host", host.Name, host.Status.Conditions)...)
+		if host.Status.Checks != nil && host.Status.Checks.CertificatesNotAfter != nil {
+			samples = append(samples, sample{notAfterDesc, float64(host.Status.Checks.CertificatesNotAfter.Unix()), []string{"Host", host.Name}})
+		}
+		if !v1alpha1.HostHasRole(host, v1alpha1.RoleControlPlane) {
+			continue
+		}
+		controllers++
+		if host.Status.Checks != nil {
+			healthy := 0.0
+			if host.Status.Checks.EtcdHealthy {
+				healthy = 1
+			}
+			samples = append(samples, sample{etcdHealthyDesc, healthy, []string{host.Name}})
+		}
+	}
+	return append(samples, sample{controllersDesc, float64(controllers), nil})
+}
+
+// statusCollector exports the state of the Bedrock objects. Only the
+// leader exports it, so two operator replicas do not double every series.
 type statusCollector struct {
-	reader client.Reader
+	reader  client.Reader
+	elected <-chan struct{}
+}
+
+func (c statusCollector) leading() bool {
+	if c.elected == nil {
+		return true
+	}
+	select {
+	case <-c.elected:
+		return true
+	default:
+		return false
+	}
 }
 
 func (statusCollector) Describe(ch chan<- *prometheus.Desc) {
-	for _, desc := range []*prometheus.Desc{conditionDesc, transitionDesc, phaseDesc, phaseStartDesc, stepFailedDesc, stepAttemptDesc} {
+	for _, desc := range []*prometheus.Desc{conditionDesc, transitionDesc, phaseDesc, phaseStartDesc, stepFailedDesc, stepAttemptDesc, controllersDesc, etcdHealthyDesc, notAfterDesc} {
 		ch <- desc
 	}
 }
 
 func (c statusCollector) Collect(ch chan<- prometheus.Metric) {
+	if !c.leading() {
+		return
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	var samples []sample
@@ -101,9 +160,7 @@ func (c statusCollector) Collect(ch chan<- prometheus.Metric) {
 	}
 	var hosts v1alpha1.HostList
 	if c.reader.List(ctx, &hosts) == nil {
-		for _, host := range hosts.Items {
-			samples = append(samples, conditionSamples("Host", host.Name, host.Status.Conditions)...)
-		}
+		samples = append(samples, hostSamples(hosts.Items)...)
 	}
 	var upgrades v1alpha1.NodeUpgradeList
 	if c.reader.List(ctx, &upgrades) == nil {
@@ -111,13 +168,52 @@ func (c statusCollector) Collect(ch chan<- prometheus.Metric) {
 			samples = append(samples, nodeUpgradeSamples(upgrade)...)
 		}
 	}
+	samples = append(samples, secretSamples(ctx, c.reader)...)
 	for _, s := range samples {
 		ch <- prometheus.MustNewConstMetric(s.desc, prometheus.GaugeValue, s.value, s.labels...)
 	}
 }
 
-func registerStatusMetrics(reader client.Reader) error {
-	err := ctrlmetrics.Registry.Register(statusCollector{reader: reader})
+// secretSamples exports the earliest expiry among the certificates of each
+// platform Secret. A Secret that is missing or does not parse has no series.
+func secretSamples(ctx context.Context, reader client.Reader) []sample {
+	var samples []sample
+	for _, platform := range platformSecrets {
+		var secret corev1.Secret
+		if reader.Get(ctx, platform.key, &secret) != nil {
+			continue
+		}
+		var certs []byte
+		for _, name := range platform.data {
+			certs = append(append(certs, secret.Data[name]...), '\n')
+		}
+		if notAfter, ok := earliestNotAfter(certs); ok {
+			samples = append(samples, sample{notAfterDesc, float64(notAfter.Unix()), []string{"Secret", platform.key.Namespace + "/" + platform.key.Name}})
+		}
+	}
+	return samples
+}
+
+func earliestNotAfter(data []byte) (time.Time, bool) {
+	var earliest time.Time
+	for {
+		var block *pem.Block
+		block, data = pem.Decode(data)
+		if block == nil {
+			return earliest, !earliest.IsZero()
+		}
+		cert, err := x509.ParseCertificate(block.Bytes)
+		if err != nil {
+			continue
+		}
+		if earliest.IsZero() || cert.NotAfter.Before(earliest) {
+			earliest = cert.NotAfter
+		}
+	}
+}
+
+func registerStatusMetrics(reader client.Reader, elected <-chan struct{}) error {
+	err := ctrlmetrics.Registry.Register(statusCollector{reader: reader, elected: elected})
 	if _, already := err.(prometheus.AlreadyRegisteredError); already {
 		return nil
 	}

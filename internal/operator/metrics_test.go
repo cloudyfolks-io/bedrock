@@ -66,3 +66,25 @@ func TestNodeUpgradeSamplesSkipSucceededSteps(t *testing.T) {
 		t.Fatalf("samples %+v", samples)
 	}
 }
+
+func TestHostSamplesCountControllersAndExportEtcdHealth(t *testing.T) {
+	controller := v1alpha1.Host{Spec: v1alpha1.HostSpec{Roles: []string{v1alpha1.RoleControlPlane}}, Status: v1alpha1.HostStatus{Checks: &v1alpha1.HostChecks{EtcdHealthy: true}}}
+	controller.Name = "c1"
+	sick := v1alpha1.Host{Spec: v1alpha1.HostSpec{Roles: []string{v1alpha1.RoleControlPlane}}, Status: v1alpha1.HostStatus{Checks: &v1alpha1.HostChecks{}}}
+	sick.Name = "c2"
+	worker := v1alpha1.Host{Spec: v1alpha1.HostSpec{Roles: []string{v1alpha1.RoleWorkload}}, Status: v1alpha1.HostStatus{Checks: &v1alpha1.HostChecks{}}}
+	worker.Name = "w1"
+	samples := hostSamples([]v1alpha1.Host{controller, sick, worker})
+	values := map[string]float64{}
+	for _, s := range samples {
+		if strings.Contains(s.desc.String(), `"bedrock_host_etcd_healthy"`) {
+			values[s.labels[0]] = s.value
+		}
+		if strings.Contains(s.desc.String(), `"bedrock_controller_hosts"`) && s.value != 2 {
+			t.Errorf("controllers %v", s.value)
+		}
+	}
+	if len(values) != 2 || values["c1"] != 1 || values["c2"] != 0 {
+		t.Fatalf("etcd health %v: workers have no etcd", values)
+	}
+}

@@ -360,6 +360,32 @@ the encryption key of the Secrets. See [Secrets at rest](secrets-at-rest.md).
 The host keeps the newest 7 snapshots. Backups of an upgrade
 (`bedrock-*.tar.gz.age`) are not touched.
 
+On a Fabric master the `ovn/` folder of the archive holds two kinds of copy:
+
+- `ovnnb_db.db` and `ovnsb_db.db`: the raw raft files of the host. They hold
+  the raft state of this member and are not a clean restore source.
+- `ovnnb_db.backup` and `ovnsb_db.backup`: a consistent copy that the agent
+  takes with `ovsdb-client backup` in the local `ovn-central` pod. Restore
+  from these. See [Restore the OVN databases](runbooks/restore-ovn.md).
+
+If the OVN backup fails, the snapshot is still written. The archive then
+holds `ovn/ovn-backup-error.txt`, and the alert `BedrockOVNBackupFailing`
+fires.
+
+### Without a backup target
+
+With an empty `backup.target`, the snapshots stay on the controller hosts. A
+lost host loses its snapshots, and a lost cluster loses all of them. Bedrock
+warns in three places, but the install goes on:
+
+- `bedrock init` prints a `WARNING` line at the end.
+- The Cluster condition `BackupTargetConfigured` is `False` with the reason
+  `NoTarget`.
+- The alert `BedrockBackupTargetUnset` fires.
+
+Set the target before the cluster holds data you need. See
+[Set the backup target](#set-the-backup-target).
+
 ### Off-cluster copy
 
 When `backup.target` is set, every control-plane host also uploads its

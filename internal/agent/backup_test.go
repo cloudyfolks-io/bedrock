@@ -27,6 +27,7 @@ type fakeK0sBackup struct {
 	calls   []string
 	err     error
 	entries []tarFixture
+	ovnErr  error
 }
 
 func (f *fakeK0sBackup) Run(_ context.Context, name string, args ...string) (string, error) {
@@ -44,6 +45,19 @@ func (f *fakeK0sBackup) Run(_ context.Context, name string, args ...string) (str
 			return "", err
 		}
 		return "", os.WriteFile(filepath.Join(args[2], k0sArchiveName), archive, 0o600)
+	}
+	if name == "/usr/local/bin/k0s" && len(args) > 0 && args[0] == "kubectl" {
+		line := strings.Join(args, " ")
+		switch {
+		case f.ovnErr != nil:
+			return "", f.ovnErr
+		case strings.Contains(line, "get pods -l app=ovn-central --field-selector spec.nodeName=node-a,status.phase=Running"):
+			return "ovn-central-7f9 ovn-central-old", nil
+		case strings.Contains(line, "exec ovn-central-7f9 -c ovn-central -- ovsdb-client backup unix:/var/run/ovn/ovnnb_db.sock OVN_Northbound"):
+			return "OVSDB JSON 12 0a1b\n{\"name\":\"nb\"}\n", nil
+		case strings.Contains(line, "exec ovn-central-7f9 -c ovn-central -- ovsdb-client backup unix:/var/run/ovn/ovnsb_db.sock OVN_Southbound"):
+			return "OVSDB JSON 12 0c1d\n{\"name\":\"sb\"}\n", nil
+		}
 	}
 	return "", errors.New("unexpected command")
 }
@@ -115,7 +129,7 @@ func TestBackupArchivesK0sAndOVN(t *testing.T) {
 		t.Fatalf("message %q, want %q", outcome.Message, want)
 	}
 	entries := archiveEntries(t, archive, hostIdentity(t, env.Deps.Root))
-	wantEntries := []string{"k0s_backup_2026-10-01T10_00_00Z.tar.gz", "ovn/ovnnb_db.db", "ovn/ovnsb_db.db"}
+	wantEntries := []string{"k0s_backup_2026-10-01T10_00_00Z.tar.gz", "ovn/ovnnb_db.backup", "ovn/ovnnb_db.db", "ovn/ovnsb_db.backup", "ovn/ovnsb_db.db"}
 	if !slices.Equal(entries, wantEntries) {
 		t.Fatalf("archive entries %v, want %v", entries, wantEntries)
 	}

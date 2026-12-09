@@ -1,0 +1,72 @@
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: bedrock-etcd-members
+  namespace: monitoring
+spec:
+  groups:
+    - name: bedrock.etcd-members
+      rules:
+        - alert: EtcdNoLeader
+          expr: 'etcd_server_has_leader == 0'
+          for: 1m
+          labels:
+            severity: critical
+          annotations:
+            summary: 'An etcd member has no leader.'
+            description: 'The etcd member on {{ $labels.instance }} sees no leader for 1 minute. Writes to the Kubernetes API fail on that member.'
+            runbook_url: https://github.com/cloudyfolks-io/bedrock/blob/main/docs/alerts.md#etcdnoleader
+        - alert: EtcdInsufficientMembers
+          expr: '(count(etcd_server_has_leader == 1) or vector(0)) < floor(max(bedrock_etcd_cluster_members) / 2) + 1'
+          for: 3m
+          labels:
+            severity: critical
+          annotations:
+            summary: 'etcd has no quorum.'
+            description: 'Fewer etcd members than a quorum report a leader. The Kubernetes API cannot write.'
+            runbook_url: https://github.com/cloudyfolks-io/bedrock/blob/main/docs/alerts.md#etcdinsufficientmembers
+        - alert: EtcdMembersDown
+          expr: '(bedrock_etcd_cluster_members - 1) - on(instance) group_left() (count by (instance) (etcd_network_active_peers == 1) or on(instance) (bedrock_etcd_cluster_members * 0)) > 0'
+          for: 5m
+          labels:
+            severity: critical
+          annotations:
+            summary: 'An etcd member cannot reach all its peers.'
+            description: 'The etcd member on {{ $labels.instance }} has no connection to {{ $value }} of its peers for 5 minutes. One more failure can stop the control plane.'
+            runbook_url: https://github.com/cloudyfolks-io/bedrock/blob/main/docs/alerts.md#etcdmembersdown
+        - alert: EtcdHighNumberOfLeaderChanges
+          expr: 'increase(etcd_server_leader_changes_seen_total[15m]) >= 4'
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: 'etcd changes its leader often.'
+            description: 'The etcd member on {{ $labels.instance }} saw {{ $value }} leader changes in 15 minutes. The disk or the network between the controllers is too slow.'
+            runbook_url: https://github.com/cloudyfolks-io/bedrock/blob/main/docs/alerts.md#etcdhighnumberofleaderchanges
+        - alert: EtcdMemberCountMismatch
+          expr: 'max(bedrock_etcd_cluster_members) != max(bedrock_controller_hosts)'
+          for: 30m
+          labels:
+            severity: warning
+          annotations:
+            summary: 'The etcd member list does not match the controllers.'
+            description: 'etcd lists {{ $value }} members and that differs from the number of Hosts with the role control-plane. A removed controller left a stale member, or a controller did not join etcd.'
+            runbook_url: https://github.com/cloudyfolks-io/bedrock/blob/main/docs/alerts.md#etcdmembercountmismatch
+        - alert: BedrockEtcdUnreachable
+          expr: 'bedrock_host_etcd_healthy == 0'
+          for: 5m
+          labels:
+            severity: critical
+          annotations:
+            summary: 'The API server of a controller cannot reach etcd.'
+            description: 'The agent on the controller {{ $labels.name }} reports that /readyz/etcd of its API server fails for 5 minutes.'
+            runbook_url: https://github.com/cloudyfolks-io/bedrock/blob/main/docs/alerts.md#bedrocketcdunreachable
+        - alert: BedrockEtcdMetricsUnavailable
+          expr: 'bedrock_etcd_metrics_up == 0'
+          for: 10m
+          labels:
+            severity: warning
+          annotations:
+            summary: 'The agent cannot read the metrics of the local etcd member.'
+            description: 'The agent on {{ $labels.instance }} cannot read https://127.0.0.1:2379/metrics for 10 minutes. The member is down, or its client certificate is not valid. The other etcd alerts are blind for this member.'
+            runbook_url: https://github.com/cloudyfolks-io/bedrock/blob/main/docs/alerts.md#bedrocketcdmetricsunavailable

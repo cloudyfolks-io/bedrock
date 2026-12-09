@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	corev1 "k8s.io/api/core/v1"
@@ -32,6 +33,7 @@ type cephReport struct {
 	Health    string
 	PGs       int64
 	CleanPGs  int64
+	ActivePGs int64
 	UpOSDs    int64
 	Misplaced int64
 }
@@ -97,13 +99,16 @@ func parseCephStatus(data []byte) (cephReport, error) {
 	if status.Health.Status == "" {
 		return cephReport{}, errors.New("ceph status has no health")
 	}
-	var clean int64
+	var clean, active int64
 	for _, state := range status.PGMap.ByState {
 		if state.Name == cephActiveClean {
 			clean += state.Count
 		}
+		if slices.Contains(strings.Split(state.Name, "+"), "active") {
+			active += state.Count
+		}
 	}
-	return cephReport{Health: status.Health.Status, PGs: status.PGMap.NumPGs, CleanPGs: clean, UpOSDs: status.OSDMap.NumUpOSDs, Misplaced: status.PGMap.Misplaced}, nil
+	return cephReport{Health: status.Health.Status, PGs: status.PGMap.NumPGs, CleanPGs: clean, ActivePGs: active, UpOSDs: status.OSDMap.NumUpOSDs, Misplaced: status.PGMap.Misplaced}, nil
 }
 
 func cephPGProblem(report cephReport) string {
