@@ -83,15 +83,16 @@ func TestEtcdSnapshotRunsWhenDue(t *testing.T) {
 	if err := RunEtcdSnapshots(context.Background(), k8sClient, deps); err != nil {
 		t.Fatal(err)
 	}
-	if len(exec.calls) != 1 {
-		t.Fatalf("k0s calls %v", exec.calls)
+	backups := slices.DeleteFunc(slices.Clone(exec.calls), func(call string) bool { return strings.Contains(call, " kubectl ") })
+	if len(backups) != 1 || len(exec.calls) != 4 {
+		t.Fatalf("k0s calls %v: one k0s backup and the OVN backup of both databases", exec.calls)
 	}
 	want := []string{"etcd-20261008T023000Z.tar.gz.age"}
 	if got := snapshotFiles(t, deps, "*"); !slices.Equal(got, want) {
 		t.Fatalf("files %v, want %v", got, want)
 	}
 	entries := archiveEntries(t, filepath.Join(deps.Root, backupDir, want[0]), hostIdentity(t, deps.Root))
-	if !slices.Equal(entries, []string{"k0s_backup_2026-10-01T10_00_00Z.tar.gz", "ovn/ovnnb_db.db", "ovn/ovnsb_db.db"}) {
+	if !slices.Equal(entries, []string{"k0s_backup_2026-10-01T10_00_00Z.tar.gz", "ovn/ovnnb_db.backup", "ovn/ovnnb_db.db", "ovn/ovnsb_db.backup", "ovn/ovnsb_db.db"}) {
 		t.Fatalf("entries %v", entries)
 	}
 }

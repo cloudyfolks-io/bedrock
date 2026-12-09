@@ -65,3 +65,20 @@ func TestBackupTargetUnsetAlertsOnTheClusterCondition(t *testing.T) {
 		t.Fatalf("alert %v", alert)
 	}
 }
+
+func TestOVNBackupAlertsReadTheAgentMetrics(t *testing.T) {
+	alerts := alertsNamed(t, "bedrock-backup")
+	for name, metric := range map[string]string{
+		"BedrockOVNBackupFailing": "bedrock_ovn_backup_failing == 1",
+		"BedrockOVNBackupStale":   "bedrock_ovn_backup_last_success_timestamp_seconds > 0 and",
+	} {
+		alert, ok := alerts[name]
+		if !ok {
+			t.Errorf("missing alert %s", name)
+			continue
+		}
+		if expr, _ := alert["expr"].(string); !strings.Contains(expr, metric) {
+			t.Errorf("%s expr %q", name, expr)
+		}
+	}
+}

@@ -128,3 +128,4 @@ configuration. The addon needs the KubeVirt eviction strategy `LiveMigrate` or
 - [Replace an etcd member](runbooks/replace-etcd-member.md)
 - [Remove a host](runbooks/remove-host.md) (`bedrock node remove`)
 - [Restore the control plane after an aborted upgrade](runbooks/restore-control-plane.md)
+- [Restore the OVN databases](runbooks/restore-ovn.md)

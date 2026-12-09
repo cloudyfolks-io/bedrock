@@ -52,6 +52,24 @@ spec:
             summary: 'A Host fails to copy etcd snapshots off the cluster.'
             description: 'The condition EtcdOffClusterCopy of the Host {{ $labels.name }} is False for 15 minutes. The reason is {{ $labels.reason }}.'
             runbook_url: https://github.com/cloudyfolks-io/bedrock/blob/main/docs/alerts.md#bedrocketcdoffclustercopyfailing
+        - alert: BedrockOVNBackupFailing
+          expr: 'bedrock_ovn_backup_failing == 1'
+          for: 1h
+          labels:
+            severity: warning
+          annotations:
+            summary: 'The OVN database backup of a Fabric master fails.'
+            description: 'The last ovsdb-client backup of the OVN NB and SB databases on {{ $labels.instance }} failed. The etcd snapshot still holds the raw raft files, but only the backup restores with ovsdb-tool create-cluster.'
+            runbook_url: https://github.com/cloudyfolks-io/bedrock/blob/main/docs/alerts.md#bedrockovnbackupfailing
+        - alert: BedrockOVNBackupStale
+          expr: 'bedrock_ovn_backup_last_success_timestamp_seconds > 0 and time() - bedrock_ovn_backup_last_success_timestamp_seconds > 172800'
+          for: 15m
+          labels:
+            severity: warning
+          annotations:
+            summary: 'The newest OVN database backup is older than 2 days.'
+            description: 'The newest ovsdb-client backup on {{ $labels.instance }} is older than 2 days. It is taken with the etcd snapshot; the default schedule is daily.'
+            runbook_url: https://github.com/cloudyfolks-io/bedrock/blob/main/docs/alerts.md#bedrockovnbackupstale
         - alert: BedrockEtcdSnapshotMetricsAbsent
           expr: 'absent(bedrock_etcd_snapshot_last_success_timestamp_seconds)'
           for: 1h

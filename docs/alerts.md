@@ -209,6 +209,14 @@ The CronJob `database-offsite` has no successful run for more than 3 hours. The 
 
 The Setting `backup.target` is empty, so no snapshot leaves the cluster. Set `backup.target`, `backup.credentials-secret` and `backup.archive-recipients`. See [Backup](backup.md). The Cluster condition `BackupTargetConfigured` shows the same state.
 
+### BedrockOVNBackupFailing
+
+The agent runs `ovsdb-client backup` in the local `ovn-central` pod with each etcd snapshot. Check that the pod runs on the host (`kubectl -n kube-system get pods -l app=ovn-central -o wide`). The archive of the failed run holds `ovn/ovn-backup-error.txt` with the error, and the agent log has a line `ovn backup:`. See [Restore the OVN databases](runbooks/restore-ovn.md).
+
+### BedrockOVNBackupStale
+
+No OVN backup succeeded for 2 days on the master. Check BedrockOVNBackupFailing and the etcd snapshot alerts: the OVN backup runs with the etcd snapshot. If you set a slower `backup.etcd-schedule`, raise the limit.
+
 ### BedrockEtcdSnapshotMetricsAbsent
 
 Check that the file /var/lib/node_exporter/textfile_collector/bedrock_etcd_snapshot.prom exists on the controller hosts. The upload metric is in the file /var/lib/node_exporter/textfile_collector/bedrock_backup.prom. Check that the node exporter has the textfile collector and the mount.
