@@ -19,7 +19,7 @@ import (
 	"github.com/cloudyfolks-io/bedrock/internal/operator"
 )
 
-const nodeUsage = "usage: bedrock node remove NAME [--yes] [--timeout 6h] [--kubeconfig FILE]"
+const nodeUsage = "usage: bedrock node remove NAME [--yes] [--timeout 6h] [--kubeconfig FILE]\n" + nodeFenceUsage
 
 type nodeRemoveOptions struct {
 	name       string
@@ -38,6 +38,11 @@ type NodeRemoveDeps struct {
 }
 
 func nodeCommand(args []string, stdout, stderr io.Writer) int {
+	if len(args) > 0 && (args[0] == "fence" || args[0] == "unfence") {
+		ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
+		defer stop()
+		return nodeFenceCommand(ctx, args[0], args[1:], stdout, stderr)
+	}
 	if len(args) == 0 || args[0] != "remove" {
 		fmt.Fprintln(stderr, nodeUsage)
 		return 2
