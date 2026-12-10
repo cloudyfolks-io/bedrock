@@ -191,3 +191,25 @@ func TestApplyLoadsTheContainerdAppArmorProfile(t *testing.T) {
 		t.Fatalf("profile %q %v", content, err)
 	}
 }
+
+func TestApplyKeepsLVMOffTheGuestVolumes(t *testing.T) {
+	root := t.TempDir()
+	exec := &host.FakeExec{ResponsePrefixes: map[string]string{"sysctl -p ": ""}}
+	deps := Deps{Exec: exec, Root: root, Packages: pkgmgr.Manager{Exec: exec, Family: "apt", Root: root}}
+	if got := stateOf(Apply(context.Background(), deps, v1alpha1.HostConfigSpec{}), "lvmFilter"); got.State != "Skipped" || got.Message != "lvm2 is not installed" {
+		t.Fatalf("lvmFilter without lvm2 %+v", got)
+	}
+	if err := os.MkdirAll(filepath.Join(root, "etc", "lvm"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "etc", "lvm", "lvm.conf"), []byte("devices {\n}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := stateOf(Apply(context.Background(), deps, v1alpha1.HostConfigSpec{}), "lvmFilter"); got.State != "Applied" {
+		t.Fatalf("lvmFilter %+v", got)
+	}
+	local, _ := os.ReadFile(filepath.Join(root, "etc", "lvm", "lvmlocal.conf"))
+	if !strings.Contains(string(local), `global_filter = [ "r|^/dev/rbd|", "r|^/dev/nbd|" ]`) {
+		t.Fatalf("lvmlocal.conf %q", local)
+	}
+}

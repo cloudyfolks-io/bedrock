@@ -312,7 +312,7 @@ func TestTickAppliesHostConfigWhenManaged(t *testing.T) {
 	if h.Status.Applied == nil || h.Status.Applied.Generation != hc.Generation {
 		t.Fatalf("applied %+v", h.Status.Applied)
 	}
-	want := []string{"packages", "modules", "sysctls", "kernelCmdline", "units", "nmstate", "tenantLegs", "containerdMirrors", "containerdDevices", "containerdAppArmor"}
+	want := []string{"packages", "modules", "sysctls", "kernelCmdline", "units", "nmstate", "tenantLegs", "containerdMirrors", "containerdDevices", "containerdAppArmor", "lvmFilter"}
 	var names []string
 	for _, step := range h.Status.Applied.Steps {
 		names = append(names, step.Name)

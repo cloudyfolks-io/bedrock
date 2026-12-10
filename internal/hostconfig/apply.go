@@ -21,6 +21,7 @@ func steps() []step {
 		{name: "containerdMirrors", run: mirrorsStep},
 		{name: "containerdDevices", run: devicesStep},
 		{name: "containerdAppArmor", run: appArmorStep},
+		{name: "lvmFilter", run: lvmFilterStep},
 	}
 }
 

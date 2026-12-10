@@ -52,6 +52,26 @@ kubectl patch setting storage.cephx-cipher --type=merge -p '{"spec":{"value":"ae
 
 Watch the stages with `kubectl get cluster bedrock -o jsonpath='{.status.conditions[?(@.type=="StorageCephxRestricted")]}'`.
 
+## LVM on the hosts
+
+The CSI driver maps the RBD image of each VM volume on the host of the VM, as `/dev/rbdN`.
+The host sees the partitions and the LVM volumes of the guest on this device.
+Without a filter, the LVM tools of the host scan these devices, and udev activates the volume groups of the guests on the host.
+When the host loses the Ceph cluster with a device still mapped (after `k0s reset`, or when the network stops first), I/O to the device waits forever.
+`lvm2-monitor.service` then blocks the shutdown for more than 4 minutes, until systemd kills it.
+
+The agent therefore writes this block to `/etc/lvm/lvmlocal.conf` with the HostConfig step `lvmFilter`:
+
+```
+devices {
+	global_filter = [ "r|^/dev/rbd|", "r|^/dev/nbd|" ]
+}
+```
+
+The Ceph OSDs do not use LVM, and the filter does not hide the disks of the host.
+On a host without lvm2 the step is `Skipped`.
+When `lvm.conf` sets `global_filter`, or `lvmlocal.conf` already has a `devices` section, the step is `Skipped` and its message asks you to add the two rules yourself.
+
 ## Resources of the Ceph pods
 
 Bedrock sets requests and limits on the Ceph pods in the CephCluster, CephFilesystem and CephObjectStore specs. An adopted CephCluster gets the same values.
