@@ -40,6 +40,7 @@ func RenderWorker(in WorkerInput) (*unstructured.Unstructured, error) {
 	if len(worker.SSHKeys) > 0 {
 		spec["sshKeys"] = stringList(worker.SSHKeys)
 	}
+	spec["scheduling"] = map[string]any{"affinity": workerAffinity(in.Cluster)}
 	return &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": v1alpha1.GroupVersion.String(),
 		"kind":       "VirtualMachine",
@@ -51,6 +52,29 @@ func RenderWorker(in WorkerInput) (*unstructured.Unstructured, error) {
 		},
 		"spec": spec,
 	}}, nil
+}
+
+// HostTopologyKey spreads the workers over hosts.
+const HostTopologyKey = "kubernetes.io/hostname"
+
+// workerAffinity keeps the worker VMs of one cluster on different hosts:
+// as a preference by default, as a rule with workerSpread Required. The
+// selector is the cluster label of the VM pods, so adding or removing a
+// worker does not change the other workers.
+func workerAffinity(cluster v1alpha1.KubernetesCluster) map[string]any {
+	term := map[string]any{
+		"labelSelector": map[string]any{"matchLabels": map[string]any{
+			v1alpha1.LabelKind:              "VirtualMachine",
+			v1alpha1.LabelKubernetesCluster: cluster.Name,
+		}},
+		"topologyKey": HostTopologyKey,
+	}
+	if cluster.Spec.WorkerSpread == v1alpha1.WorkerSpreadRequired {
+		return map[string]any{"podAntiAffinity": map[string]any{"requiredDuringSchedulingIgnoredDuringExecution": []any{term}}}
+	}
+	return map[string]any{"podAntiAffinity": map[string]any{"preferredDuringSchedulingIgnoredDuringExecution": []any{
+		map[string]any{"weight": int64(100), "podAffinityTerm": term},
+	}}}
 }
 
 func imageScope(image v1alpha1.ImageRef) string {

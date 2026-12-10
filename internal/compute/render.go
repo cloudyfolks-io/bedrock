@@ -107,6 +107,12 @@ func kubeVirtVM(in RenderInput, affinity *corev1.Affinity) (*unstructured.Unstru
 	vm := in.VirtualMachine
 	podAnnotations, podLabels := network.PodNetworkMetadata(in.NICs)
 	templateLabels := mergeLabels(in.Labels, podLabels)
+	// The pod of a worker of a KubernetesCluster carries the cluster, so the
+	// anti-affinity of the workers can select all of them with one stable
+	// selector.
+	if cluster := vm.Labels[v1alpha1.LabelKubernetesCluster]; cluster != "" {
+		templateLabels[v1alpha1.LabelKubernetesCluster] = cluster
+	}
 	templateSpec := map[string]any{
 		"evictionStrategy": evictionStrategyOf(vm.Spec.EvictionStrategy, in.EvictionStrategy),
 		"domain":           domainOf(in),

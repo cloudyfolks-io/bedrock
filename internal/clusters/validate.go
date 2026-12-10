@@ -19,6 +19,9 @@ func ValidateCluster(cluster v1alpha1.KubernetesCluster) []Issue {
 	}
 	issues = append(issues, cidrIssue("spec.network.podCIDR", cluster.Spec.Network.PodCIDR)...)
 	issues = append(issues, cidrIssue("spec.network.serviceCIDR", cluster.Spec.Network.ServiceCIDR)...)
+	if spread := cluster.Spec.WorkerSpread; spread != "" && spread != v1alpha1.WorkerSpreadPreferred && spread != v1alpha1.WorkerSpreadRequired {
+		issues = append(issues, Issue{Field: "spec.workerSpread", Message: "the value must be Preferred or Required"})
+	}
 	slices.SortFunc(issues, func(a, b Issue) int { return strings.Compare(a.Field, b.Field) })
 	return issues
 }

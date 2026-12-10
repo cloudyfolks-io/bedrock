@@ -3,7 +3,7 @@
 A `KubernetesCluster` is a Kubernetes cluster that a project owns.
 The control plane runs as one pod on the Subnet of the project.
 The workers are `VirtualMachine` objects on the same Subnet.
-The cluster has one control plane and no high availability.
+The control plane has one replica. The workers spread over the hosts (see [Spread of the workers](#spread-of-the-workers)).
 
 The `KubernetesCluster` kind needs the addon `clusters`.
 The addon runs the k0smotron operator.
@@ -60,6 +60,7 @@ The VM of a worker has the name `<cluster>-<worker>`.
 | `workers[].securityGroups` | At least one SecurityGroup. |
 | `workers[].address` | An optional address on the Subnet. It is immutable. |
 | `workers[].sshKeys` | At most 10 SSH keys. |
+| `workerSpread` | `Preferred` (the default) or `Required`. See [Spread of the workers](#spread-of-the-workers). |
 | `suspended` | `true` stops every worker. |
 
 ## Control plane address
@@ -121,6 +122,25 @@ A deleted request invalidates the token, so Bedrock does not delete it earlier.
 
 A worker can edit its size.
 A running VM then needs a restart. See `docs/compute.md`.
+
+## Spread of the workers
+
+Each worker VM has a pod anti-affinity on the host (`kubernetes.io/hostname`) against the other workers of its cluster.
+The pods of the workers carry the label `bedrock.cloudyfolks.io/cluster: <cluster>`, and the anti-affinity selects this label.
+A new or a removed worker does not change the other workers.
+
+| `workerSpread` | Placement |
+|---|---|
+| `Preferred` | The scheduler puts the workers on different hosts while the hosts have room. With more workers than hosts, some workers share a host. |
+| `Required` | Two workers of the cluster never run on one host. A worker without a free host stays `Pending`. |
+
+Use `Required` for a cluster that must survive the loss of a host, and keep the count of workers at or below the count of hosts that run VMs.
+With `Required` and as many workers as hosts, a drain cannot live-migrate a worker: no other host is free for it. Keep one host spare, or let the drain restart the worker.
+
+A change of `workerSpread`, and the first reconcile of a cluster from an older release, changes the spec of the worker VMs.
+A running worker takes the new placement at its next start; until then its VM can show `RestartRequired`.
+
+The control plane runs as one pod (one replica). A highly available control plane is not available yet.
 
 ## Versions
 

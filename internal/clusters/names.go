@@ -8,7 +8,7 @@ import (
 
 const (
 	Kind             = "KubernetesCluster"
-	LabelCluster     = "bedrock.cloudyfolks.io/cluster"
+	LabelCluster     = v1alpha1.LabelKubernetesCluster
 	LabelWorker      = "bedrock.cloudyfolks.io/cluster-worker"
 	DefaultSubnet    = "default"
 	k0smotronGroup   = "k0smotron.io"

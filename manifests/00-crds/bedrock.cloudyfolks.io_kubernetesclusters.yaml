@@ -107,6 +107,18 @@ spec:
                 x-kubernetes-validations:
                 - message: version is immutable
                   rule: self == oldSelf
+              workerSpread:
+                default: Preferred
+                description: |-
+                  WorkerSpread places the worker VMs on different hosts, so the loss of
+                  one host takes at most one worker. Preferred (the default) spreads
+                  them while the hosts have room. Required never puts two workers on one
+                  host; use it for a highly available cluster with no more workers than
+                  hosts that run VMs.
+                enum:
+                - Preferred
+                - Required
+                type: string
               workers:
                 items:
                   properties:

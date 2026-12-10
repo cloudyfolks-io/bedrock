@@ -5,9 +5,11 @@ import (
 	"strings"
 	"testing"
 
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/validation"
 	sigyaml "sigs.k8s.io/yaml"
@@ -371,5 +373,60 @@ func TestNamesStayWithinTheLimitsForTheLongestAllowedPair(t *testing.T) {
 	}
 	if ControlPlaneClaimName("prod") != "kmc-prod-kmc-prod-0" {
 		t.Errorf("claim %q", ControlPlaneClaimName("prod"))
+	}
+}
+
+func workerScheduling(t *testing.T, cluster v1alpha1.KubernetesCluster) *corev1.Affinity {
+	t.Helper()
+	obj, err := RenderWorker(WorkerInput{Cluster: cluster, Worker: cluster.Spec.Workers[0], Labels: testLabels})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var spec v1alpha1.VirtualMachineSpec
+	if err := runtime.DefaultUnstructuredConverter.FromUnstructured(nested[map[string]any](t, obj, "spec"), &spec); err != nil {
+		t.Fatal(err)
+	}
+	if spec.Scheduling == nil || spec.Scheduling.Affinity == nil || spec.Scheduling.Affinity.PodAntiAffinity == nil {
+		t.Fatalf("the workers of a cluster must spread over hosts: %+v", spec.Scheduling)
+	}
+	return spec.Scheduling.Affinity
+}
+
+func TestRenderWorkerSpreadsTheWorkersOverHosts(t *testing.T) {
+	cluster := testCluster()
+	anti := workerScheduling(t, cluster).PodAntiAffinity
+	if len(anti.RequiredDuringSchedulingIgnoredDuringExecution) != 0 || len(anti.PreferredDuringSchedulingIgnoredDuringExecution) != 1 {
+		t.Fatalf("the default spread is a preference: %+v", anti)
+	}
+	term := anti.PreferredDuringSchedulingIgnoredDuringExecution[0].PodAffinityTerm
+	want := map[string]string{v1alpha1.LabelKind: "VirtualMachine", v1alpha1.LabelKubernetesCluster: "prod"}
+	if term.TopologyKey != "kubernetes.io/hostname" || !equality.Semantic.DeepEqual(term.LabelSelector.MatchLabels, want) || len(term.Namespaces) > 0 || term.NamespaceSelector != nil {
+		t.Fatalf("term %+v", term)
+	}
+
+	cluster.Spec.WorkerSpread = v1alpha1.WorkerSpreadRequired
+	anti = workerScheduling(t, cluster).PodAntiAffinity
+	if len(anti.RequiredDuringSchedulingIgnoredDuringExecution) != 1 || len(anti.PreferredDuringSchedulingIgnoredDuringExecution) != 0 {
+		t.Fatalf("Required spread is a rule: %+v", anti)
+	}
+	if got := anti.RequiredDuringSchedulingIgnoredDuringExecution[0]; !equality.Semantic.DeepEqual(got, term) {
+		t.Fatalf("term %+v", got)
+	}
+}
+
+func TestRenderWorkerSpreadDoesNotDependOnTheOtherWorkers(t *testing.T) {
+	cluster := testCluster()
+	before := workerScheduling(t, cluster)
+	cluster.Spec.Workers = append(cluster.Spec.Workers, v1alpha1.KubernetesWorker{Name: "z", SecurityGroups: []string{"k8s"}})
+	if after := workerScheduling(t, cluster); !equality.Semantic.DeepEqual(before, after) {
+		t.Fatal("a new worker must not change the spec of the others")
+	}
+}
+
+func TestValidateClusterRefusesAnUnknownSpread(t *testing.T) {
+	cluster := testCluster()
+	cluster.Spec.WorkerSpread = "Sometimes"
+	if issues := ValidateCluster(cluster); len(issues) != 1 || issues[0].Field != "spec.workerSpread" {
+		t.Fatalf("issues %+v", issues)
 	}
 }

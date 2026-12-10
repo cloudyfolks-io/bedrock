@@ -14,6 +14,17 @@ const (
 
 	KubernetesClusterFieldManager = "bedrock-kubernetescluster"
 	KubernetesClusterFinalizer    = "bedrock.cloudyfolks.io/kubernetescluster"
+
+	// LabelKubernetesCluster names the KubernetesCluster of a worker VM. The
+	// VM pod carries it too, for the spread of the workers.
+	LabelKubernetesCluster = "bedrock.cloudyfolks.io/cluster"
+
+	// WorkerSpreadPreferred places the workers on different hosts while
+	// the hosts have room, and else on a shared host.
+	WorkerSpreadPreferred = "Preferred"
+	// WorkerSpreadRequired never places two workers of one cluster on one
+	// host: a worker with no free host stays Pending.
+	WorkerSpreadRequired = "Required"
 )
 
 type KubernetesClusterNetwork struct {
@@ -116,6 +127,15 @@ type KubernetesClusterSpec struct {
 	// +listType=map
 	// +listMapKey=name
 	Workers []KubernetesWorker `json:"workers,omitempty"`
+	// WorkerSpread places the worker VMs on different hosts, so the loss of
+	// one host takes at most one worker. Preferred (the default) spreads
+	// them while the hosts have room. Required never puts two workers on one
+	// host; use it for a highly available cluster with no more workers than
+	// hosts that run VMs.
+	// +kubebuilder:validation:Enum=Preferred;Required
+	// +kubebuilder:default=Preferred
+	// +optional
+	WorkerSpread string `json:"workerSpread,omitempty"`
 	// +optional
 	Suspended bool `json:"suspended,omitempty"`
 }
