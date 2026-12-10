@@ -98,6 +98,7 @@ sudo reboot
 2. It stops `bedrock-agent.service`, removes the units `bedrock-agent.service` and `bedrock-vip.service` and the API VIP address that `bedrock-vip.service` added, and runs `k0s stop`. Without this, the host would put the old API VIP on its interface at every boot when the VIP does not answer a ping.
 3. It releases the devices again, because kubelet can map a volume again until it stops.
 4. It runs `k0s reset --kubelet-root-dir /var/lib/kubelet` with `--k0s-timeout` (10 minutes). Without the flag, `k0s reset` keeps `/var/lib/kubelet` and the kubelet serving certificate of the old cluster, and the API server of a new cluster refuses that kubelet for `kubectl logs`, `exec` and metrics.
+5. It removes the OVN databases `/etc/origin/ovn/ovnnb_db.db` and `ovnsb_db.db`. `ovn-central` trusts an existing database: on a new cluster it would start as a member of the old raft cluster and wait for ever for the old peers. The raft headers (`*.hdr`) stay, so a host that joins the same cluster again (for example after a control-plane restore) rejoins under its old raft server ID.
 
 When a device does not unmap, the command names it and goes on. When `k0s reset` does not end, the command lists the RBD devices that are still mapped: reboot the host. The LVM filter keeps the shutdown from waiting for them.
 

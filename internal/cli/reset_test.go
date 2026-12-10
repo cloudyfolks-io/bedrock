@@ -21,6 +21,8 @@ func resetHost(t *testing.T) string {
 		"proc/self/mountinfo":                    "600 22 252:0 / /var/lib/kubelet/pods/p1/volumes/kubernetes.io~csi/pvc-1/mount rw - ext4 /dev/rbd0 rw\n",
 		"sys/bus/rbd/remove_single_major":        "",
 		"etc/systemd/system/bedrock-vip.service": host.VIPUnit("10.0.10.10", "mgmt0"),
+		"etc/origin/ovn/ovnnb_db.db":             "old cluster",
+		"etc/origin/ovn/ovnnb_db.hdr":            "raft header",
 	} {
 		if err := os.MkdirAll(filepath.Dir(filepath.Join(root, path)), 0o755); err != nil {
 			t.Fatal(err)
@@ -69,6 +71,14 @@ func TestResetUnmapsTheGuestDevicesBeforeK0sStopsCeph(t *testing.T) {
 	// cluster CA) unless it is named.
 	if !slices.Contains(exec.Calls, "/usr/local/bin/k0s reset --kubelet-root-dir /var/lib/kubelet") {
 		t.Fatalf("k0s reset must clean the kubelet root directory: %v", exec.Calls)
+	}
+	// A new cluster on the host must not start ovn-central with the raft
+	// database of the old one.
+	if _, err := os.Stat(filepath.Join(root, "etc", "origin", "ovn", "ovnnb_db.db")); !os.IsNotExist(err) {
+		t.Fatalf("the OVN database of the old cluster must be removed: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "etc", "origin", "ovn", "ovnnb_db.hdr")); err != nil {
+		t.Fatalf("the raft header must stay: %v", err)
 	}
 }
 
