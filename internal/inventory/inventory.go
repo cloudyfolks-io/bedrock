@@ -69,6 +69,7 @@ func Gather(ctx context.Context, e host.Exec, root string) (v1alpha1.Inventory, 
 
 func Firmware(root string, kernel string) v1alpha1.FirmwareInfo {
 	bios, _ := os.ReadFile(filepath.Join(root, "sys", "class", "dmi", "id", "bios_version"))
+	uuid, _ := os.ReadFile(filepath.Join(root, "sys", "class", "dmi", "id", "product_uuid"))
 	id, version, _ := host.ReadOSRelease(filepath.Join(root, "etc", "os-release"))
-	return v1alpha1.FirmwareInfo{BIOS: strings.TrimSpace(string(bios)), Kernel: kernel, OS: id, OSVersion: version}
+	return v1alpha1.FirmwareInfo{BIOS: strings.TrimSpace(string(bios)), SystemUUID: strings.ToLower(strings.TrimSpace(string(uuid))), Kernel: kernel, OS: id, OSVersion: version}
 }

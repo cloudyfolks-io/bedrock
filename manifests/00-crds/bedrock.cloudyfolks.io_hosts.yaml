@@ -24,6 +24,9 @@ spec:
     - jsonPath: .status.conditions[?(@.type=="Ready")].status
       name: Ready
       type: string
+    - jsonPath: .status.fencing.phase
+      name: Fencing
+      type: string
     name: v1alpha1
     schema:
       openAPIV3Schema:
@@ -48,10 +51,30 @@ spec:
           spec:
             properties:
               bmc:
+                description: |-
+                  BMCSpec is the Redfish service of the host's baseboard management
+                  controller. The operator uses it to power off a dead host before it
+                  restarts the host's VMs elsewhere.
                 properties:
                   address:
+                    description: Address is the Redfish service root, https://<bmc>
+                      or http://<bmc>.
+                    minLength: 1
                     type: string
+                  insecureSkipVerify:
+                    description: InsecureSkipVerify accepts any TLS certificate of
+                      the BMC.
+                    type: boolean
                   secretRef:
+                    description: |-
+                      SecretRef names a Secret in bedrock-system with the keys username and
+                      password, and optionally ca.crt.
+                    minLength: 1
+                    type: string
+                  systemID:
+                    description: |-
+                      SystemID is the Id of the Redfish ComputerSystem. Empty means the only
+                      member of /redfish/v1/Systems.
                     type: string
                 required:
                 - address
@@ -130,6 +153,10 @@ spec:
                     format: date-time
                     type: string
                 type: object
+              bmcCheckedAt:
+                description: BMCCheckedAt is the last identity check of the BMC.
+                format: date-time
+                type: string
               checks:
                 properties:
                   certificatesNotAfter:
@@ -247,6 +274,72 @@ spec:
                   restartPending:
                     type: boolean
                 type: object
+              fencing:
+                description: |-
+                  HostFencingStatus is the progress of a fence of the host. The operator
+                  writes each step here before it acts, so a new operator leader resumes.
+                properties:
+                  blocklist:
+                    description: |-
+                      Blocklist lists the addresses that the operator added to the Ceph OSD
+                      blocklist for this host.
+                    items:
+                      type: string
+                    type: array
+                  bootID:
+                    description: |-
+                      BootID is the Node boot ID at the confirmation. The host is released
+                      only after it reports another boot ID.
+                    type: string
+                  confirmedAt:
+                    description: ConfirmedAt is when the isolation was confirmed.
+                    format: date-time
+                    type: string
+                  confirmedBy:
+                    description: ConfirmedBy is bmc or the admin that confirmed the
+                      power-off.
+                    type: string
+                  failures:
+                    description: Failures counts the failed BMC attempts in a row.
+                    format: int32
+                    type: integer
+                  leaseVersion:
+                    description: |-
+                      LeaseVersion is the resourceVersion of the Node Lease at PowerOffAt.
+                      A renewal after the power-off means the BMC controls another machine.
+                    type: string
+                  message:
+                    type: string
+                  nextAttemptAt:
+                    format: date-time
+                    type: string
+                  phase:
+                    enum:
+                    - Suspected
+                    - AwaitingConfirmation
+                    - PoweringOff
+                    - Isolating
+                    - Fenced
+                    - Recovering
+                    - Failed
+                    type: string
+                  powerOffAt:
+                    description: PowerOffAt is when the operator asked the BMC to
+                      power off.
+                    format: date-time
+                    type: string
+                  suspectedAt:
+                    description: SuspectedAt is when the operator first saw the Node
+                      not Ready.
+                    format: date-time
+                    type: string
+                  tainted:
+                    description: Tainted is true while the operator holds the out-of-service
+                      taint.
+                    type: boolean
+                required:
+                - phase
+                type: object
               hostname:
                 type: string
               inventory:
@@ -298,6 +391,11 @@ spec:
                       os:
                         type: string
                       osVersion:
+                        type: string
+                      systemUUID:
+                        description: |-
+                          SystemUUID is the SMBIOS system UUID (/sys/class/dmi/id/product_uuid).
+                          The operator compares it with the Redfish UUID of the BMC.
                         type: string
                     type: object
                   links:

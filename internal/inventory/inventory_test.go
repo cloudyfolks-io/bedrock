@@ -136,6 +136,7 @@ func TestGatherUsesExecAndRoot(t *testing.T) {
 	os.WriteFile(filepath.Join(root, "proc", "meminfo"), []byte("MemTotal:       1024 kB\n"), 0o644)
 	os.WriteFile(filepath.Join(root, "etc", "os-release"), []byte("ID=ubuntu\nVERSION_ID=\"24.04\"\n"), 0o644)
 	os.WriteFile(filepath.Join(root, "sys", "class", "dmi", "id", "bios_version"), []byte("2.7\n"), 0o644)
+	os.WriteFile(filepath.Join(root, "sys", "class", "dmi", "id", "product_uuid"), []byte("4C4C4544-0042-3510-8051-B4C04F4E3732\n"), 0o400)
 	exec := &host.FakeExec{Responses: map[string]string{
 		"lscpu -J": string(fixture(t, "lscpu.json")),
 		"lsblk -J -b -d -o NAME,PATH,MODEL,SERIAL,SIZE,ROTA,WWN,TYPE,MOUNTPOINTS,FSTYPE": string(fixture(t, "lsblk.json")),
@@ -151,7 +152,7 @@ func TestGatherUsesExecAndRoot(t *testing.T) {
 	if inv.MemoryBytes != 1024*1024 || inv.CPU.Cores != 16 || len(inv.Disks) != 2 || len(inv.NICs) != 1 || len(inv.Links) != 1 || inv.Links[0].MTU != 9000 || len(inv.PCI) != 2 {
 		t.Fatalf("inventory %+v", inv)
 	}
-	if inv.Firmware.BIOS != "2.7" || inv.Firmware.Kernel != "6.8.0-45-generic" || inv.Firmware.OS != "ubuntu" || inv.Firmware.OSVersion != "24.04" {
+	if inv.Firmware.BIOS != "2.7" || inv.Firmware.SystemUUID != "4c4c4544-0042-3510-8051-b4c04f4e3732" || inv.Firmware.Kernel != "6.8.0-45-generic" || inv.Firmware.OS != "ubuntu" || inv.Firmware.OSVersion != "24.04" {
 		t.Fatalf("firmware %+v", inv.Firmware)
 	}
 }

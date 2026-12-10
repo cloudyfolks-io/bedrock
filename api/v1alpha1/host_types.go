@@ -19,11 +19,34 @@ const (
 	ConditionMaintenanceMode    = "MaintenanceMode"
 	ConditionRebootPending      = "RebootPending"
 	ConditionTenantLegsPresent  = "TenantLegsPresent"
+	ConditionFenced             = "Fenced"
+	ConditionBMCVerified        = "BMCVerified"
 
 	// ReasonImagesImporting of ImagesImported: k0s still imports the images
 	// of the bundle that bedrock join gave it. The node keeps the taint
 	// bedrock.cloudyfolks.io/images-importing meanwhile.
 	ReasonImagesImporting = "Importing"
+)
+
+// Fencing phases of HostFencingStatus.Phase.
+const (
+	FencePhaseSuspected            = "Suspected"
+	FencePhaseAwaitingConfirmation = "AwaitingConfirmation"
+	FencePhasePoweringOff          = "PoweringOff"
+	FencePhaseIsolating            = "Isolating"
+	FencePhaseFenced               = "Fenced"
+	FencePhaseRecovering           = "Recovering"
+	FencePhaseFailed               = "Failed"
+)
+
+// Annotations on a Host that ask the operator for a fencing action. The
+// values are RFC 3339 times; bedrock node fence and bedrock node unfence
+// write them.
+const (
+	AnnotationFenceConfirmedOff = "bedrock.cloudyfolks.io/fence-confirmed-off"
+	AnnotationFenceConfirmedBy  = "bedrock.cloudyfolks.io/fence-confirmed-by"
+	AnnotationFenceRequested    = "bedrock.cloudyfolks.io/fence-requested"
+	AnnotationUnfence           = "bedrock.cloudyfolks.io/unfence"
 )
 
 const (
@@ -56,9 +79,24 @@ type HostStorageSpec struct {
 	Devices []string `json:"devices,omitempty"`
 }
 
+// BMCSpec is the Redfish service of the host's baseboard management
+// controller. The operator uses it to power off a dead host before it
+// restarts the host's VMs elsewhere.
 type BMCSpec struct {
-	Address   string `json:"address"`
+	// Address is the Redfish service root, https://<bmc> or http://<bmc>.
+	// +kubebuilder:validation:MinLength=1
+	Address string `json:"address"`
+	// SecretRef names a Secret in bedrock-system with the keys username and
+	// password, and optionally ca.crt.
+	// +kubebuilder:validation:MinLength=1
 	SecretRef string `json:"secretRef"`
+	// SystemID is the Id of the Redfish ComputerSystem. Empty means the only
+	// member of /redfish/v1/Systems.
+	// +optional
+	SystemID string `json:"systemID,omitempty"`
+	// InsecureSkipVerify accepts any TLS certificate of the BMC.
+	// +optional
+	InsecureSkipVerify bool `json:"insecureSkipVerify,omitempty"`
 }
 
 type HostSpec struct {
@@ -121,10 +159,13 @@ type PCIInfo struct {
 }
 
 type FirmwareInfo struct {
-	BIOS      string `json:"bios,omitempty"`
-	Kernel    string `json:"kernel,omitempty"`
-	OS        string `json:"os,omitempty"`
-	OSVersion string `json:"osVersion,omitempty"`
+	BIOS string `json:"bios,omitempty"`
+	// SystemUUID is the SMBIOS system UUID (/sys/class/dmi/id/product_uuid).
+	// The operator compares it with the Redfish UUID of the BMC.
+	SystemUUID string `json:"systemUUID,omitempty"`
+	Kernel     string `json:"kernel,omitempty"`
+	OS         string `json:"os,omitempty"`
+	OSVersion  string `json:"osVersion,omitempty"`
 }
 
 type Inventory struct {
@@ -215,6 +256,47 @@ type EncryptionFileStatus struct {
 	HandledGrant string `json:"handledGrant,omitempty"`
 }
 
+// HostFencingStatus is the progress of a fence of the host. The operator
+// writes each step here before it acts, so a new operator leader resumes.
+type HostFencingStatus struct {
+	// +kubebuilder:validation:Enum=Suspected;AwaitingConfirmation;PoweringOff;Isolating;Fenced;Recovering;Failed
+	Phase string `json:"phase"`
+	// +optional
+	Message string `json:"message,omitempty"`
+	// SuspectedAt is when the operator first saw the Node not Ready.
+	// +optional
+	SuspectedAt *metav1.Time `json:"suspectedAt,omitempty"`
+	// PowerOffAt is when the operator asked the BMC to power off.
+	// +optional
+	PowerOffAt *metav1.Time `json:"powerOffAt,omitempty"`
+	// LeaseVersion is the resourceVersion of the Node Lease at PowerOffAt.
+	// A renewal after the power-off means the BMC controls another machine.
+	// +optional
+	LeaseVersion string `json:"leaseVersion,omitempty"`
+	// Failures counts the failed BMC attempts in a row.
+	// +optional
+	Failures int32 `json:"failures,omitempty"`
+	// +optional
+	NextAttemptAt *metav1.Time `json:"nextAttemptAt,omitempty"`
+	// ConfirmedAt is when the isolation was confirmed.
+	// +optional
+	ConfirmedAt *metav1.Time `json:"confirmedAt,omitempty"`
+	// ConfirmedBy is bmc or the admin that confirmed the power-off.
+	// +optional
+	ConfirmedBy string `json:"confirmedBy,omitempty"`
+	// BootID is the Node boot ID at the confirmation. The host is released
+	// only after it reports another boot ID.
+	// +optional
+	BootID string `json:"bootID,omitempty"`
+	// Blocklist lists the addresses that the operator added to the Ceph OSD
+	// blocklist for this host.
+	// +optional
+	Blocklist []string `json:"blocklist,omitempty"`
+	// Tainted is true while the operator holds the out-of-service taint.
+	// +optional
+	Tainted bool `json:"tainted,omitempty"`
+}
+
 type HostStatus struct {
 	// +optional
 	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
@@ -246,6 +328,11 @@ type HostStatus struct {
 	Encryption *EncryptionFileStatus `json:"encryption,omitempty"`
 	// +optional
 	ReportedAt *metav1.Time `json:"reportedAt,omitempty"`
+	// +optional
+	Fencing *HostFencingStatus `json:"fencing,omitempty"`
+	// BMCCheckedAt is the last identity check of the BMC.
+	// +optional
+	BMCCheckedAt *metav1.Time `json:"bmcCheckedAt,omitempty"`
 }
 
 // +kubebuilder:object:root=true
@@ -254,6 +341,7 @@ type HostStatus struct {
 // +kubebuilder:printcolumn:name="Roles",type=string,JSONPath=`.spec.roles`
 // +kubebuilder:printcolumn:name="Managed",type=boolean,JSONPath=`.spec.management.enabled`
 // +kubebuilder:printcolumn:name="Ready",type=string,JSONPath=`.status.conditions[?(@.type=="Ready")].status`
+// +kubebuilder:printcolumn:name="Fencing",type=string,JSONPath=`.status.fencing.phase`
 type Host struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`
