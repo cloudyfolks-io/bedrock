@@ -1,0 +1,94 @@
+"""The tenant suite runs on a cluster of any size and on multi-NIC hosts."""
+
+import json
+import subprocess
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+
+# e2e-0 of the three-node lab: the default route on enp1s0 (10.0.0.0/24), the
+# management network on the VXLAN mgmt0 (172.31.250.0/24) with the VIP as /32.
+LAB_ADDRESSES = [
+    {"ifname": "lo", "addr_info": [{"family": "inet", "local": "127.0.0.1", "prefixlen": 8}]},
+    {"ifname": "enp1s0", "addr_info": [{"family": "inet", "local": "10.0.0.11", "prefixlen": 24}]},
+    {"ifname": "mgmt0", "addr_info": [
+        {"family": "inet", "local": "172.31.250.11", "prefixlen": 24},
+        {"family": "inet", "local": "172.31.250.250", "prefixlen": 32},
+    ]},
+]
+LAB_ROUTES = [{"dst": "default", "gateway": "10.0.0.1", "dev": "enp1s0"}]
+
+
+def run(body: str, cluster: dict, nodes=("e2e-0", "e2e-1", "e2e-2"), ready=3) -> subprocess.CompletedProcess:
+    pods = {"items": [
+        {"metadata": {"name": f"fabric-frr-{n}"}, "spec": {"nodeName": n}, "status": {"phase": "Running"}} for n in nodes
+    ]}
+    script = f"""
+set -euo pipefail
+source hack/e2e/lib.sh
+source hack/e2e/tenant/network.sh
+sleep() {{ SECONDS=$((SECONDS + 301)); }}
+hostname() {{ echo E2E-0; }}
+ip() {{
+  case "$*" in
+    '-json -4 addr show') echo '{json.dumps(LAB_ADDRESSES)}' ;;
+    '-json route show default') echo '{json.dumps(LAB_ROUTES)}' ;;
+    *) echo "unexpected ip $*" >&2; return 1 ;;
+  esac
+}}
+kubectl() {{
+  case "$*" in
+    'get cluster cluster -o jsonpath={{.spec.managementCIDR}}') echo -n '{cluster.get("managementCIDR", "")}' ;;
+    'get cluster cluster -o jsonpath={{.spec.api.vip}}') echo -n '{cluster.get("vip", "")}' ;;
+    *'external-gw}}'*) echo -n true ;;
+    'get nodes -l fabric.cloudyfolks.io/external-gw=true -o jsonpath='*) printf '%s\\n' {' '.join(nodes)} ;;
+    '-n kube-system get daemonset fabric-frr -o jsonpath={{.status.numberReady}}') echo -n {ready} ;;
+    '-n kube-system get pods -o json') echo '{json.dumps(pods)}' ;;
+    *) echo "unexpected kubectl $*" >&2; return 1 ;;
+  esac
+}}
+{body}
+"""
+    return subprocess.run(["bash", "-c", script], cwd=ROOT, capture_output=True, text=True, timeout=60)
+
+
+class ManagementNetworkTest(unittest.TestCase):
+    def test_the_cidr_of_the_cluster_wins_over_the_default_route(self):
+        out = run("host_management_cidr; host_management_address", {"managementCIDR": "172.31.250.0/24"})
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual(out.stdout.split(), ["172.31.250.0/24", "172.31.250.11"])
+
+    def test_without_a_cidr_the_interface_of_the_vip_is_the_management_network(self):
+        out = run("host_management_cidr; host_management_address", {"vip": "172.31.250.250"})
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual(out.stdout.split(), ["172.31.250.0/24", "172.31.250.11"])
+
+    def test_a_single_nic_host_falls_back_to_the_default_route(self):
+        out = run("host_management_cidr", {})
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual(out.stdout.split(), ["10.0.0.0/24"])
+
+    def test_a_host_without_an_address_in_the_cidr_fails(self):
+        out = run("host_management_address", {"managementCIDR": "192.0.2.0/24"})
+        self.assertNotEqual(out.returncode, 0)
+        self.assertIn("no IPv4 address of this host", out.stderr)
+
+
+class FRRAgentTest(unittest.TestCase):
+    def test_three_gateway_nodes_want_three_ready_pods(self):
+        out = run("network_frr_agent; echo PASS", {})
+        self.assertIn("PASS", out.stdout, out.stderr)
+
+    def test_one_gateway_node_wants_one_ready_pod(self):
+        out = run("network_frr_agent; echo PASS", {}, nodes=("e2e-0",), ready=1)
+        self.assertIn("PASS", out.stdout, out.stderr)
+
+    def test_a_missing_pod_on_a_gateway_node_fails(self):
+        out = run("network_frr_agent; echo PASS", {}, ready=2)
+        self.assertNotIn("PASS", out.stdout)
+        self.assertIn("want '3'", out.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()

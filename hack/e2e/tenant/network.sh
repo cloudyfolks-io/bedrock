@@ -20,13 +20,22 @@ network_underlay() {
   expect_equal "default.$NS.fabric $TENANT" "$(fabric_by_label subnets Subnet default -o jsonpath='{.items[0].spec.provider} {.items[0].spec.vpc}')" "fabric subnet"
 }
 
+# fabric-frr runs on every node with the fabric-gateway role, so the count
+# follows the gateway nodes of the cluster, not a single host.
 network_frr_agent() {
-  local node
+  local node gateways
   node=$(hostname | tr '[:upper:]' '[:lower:]')
   expect_equal true "$(kubectl get node "$node" -o jsonpath='{.metadata.labels.fabric\.cloudyfolks\.io/external-gw}')" "gateway node label"
   expect_equal true "$(kubectl -n kube-system get daemonset fabric-frr -o jsonpath='{.spec.template.spec.nodeSelector.fabric\.cloudyfolks\.io/external-gw}')" "fabric-frr node selector"
-  wait_jsonpath 300 1 -n kube-system get daemonset fabric-frr -o jsonpath='{.status.numberReady}'
-  retry_until 120 frr_pod_running_on "$node"
+  gateways=$(gateway_nodes)
+  wait_jsonpath 300 "$(wc -w <<<"$gateways")" -n kube-system get daemonset fabric-frr -o jsonpath='{.status.numberReady}'
+  for node in $gateways; do
+    retry_until 120 frr_pod_running_on "$node"
+  done
+}
+
+gateway_nodes() {
+  kubectl get nodes -l fabric.cloudyfolks.io/external-gw=true -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}'
 }
 
 frr_pod_running_on() {
@@ -665,18 +674,46 @@ guard_legs='[{"interface":"br-public"},{"interface":"br-services"}]'
 guard_run_annotation=bedrock.cloudyfolks.io/e2e-host-guard-run
 guard_run_path=/metadata/annotations/${guard_run_annotation//\//~1}
 
-host_default_interface() {
-  ip -json route show default | jq -r '.[0].dev'
-}
-
-host_management_address() {
-  ip -json -4 addr show dev "$(host_default_interface)" | jq -r '.[0].addr_info[0].local'
-}
-
+# The management network is spec.managementCIDR of the Cluster. bedrock init
+# sets it from spec.network.managementInterface, which need not carry the
+# default route (multi-NIC hosts). Without it, the network of the interface
+# that holds the API VIP is the management network, and the network of the
+# default route is the last resort.
 host_management_cidr() {
-  local interface_address
-  interface_address=$(ip -json -4 addr show dev "$(host_default_interface)" | jq -r '.[0].addr_info[0] | "\(.local)/\(.prefixlen)"')
-  python3 -c 'import ipaddress,sys; print(ipaddress.ip_interface(sys.argv[1]).network)' "$interface_address"
+  local cidr
+  cidr=$(kubectl get cluster cluster -o jsonpath='{.spec.managementCIDR}')
+  if [ -n "$cidr" ]; then
+    echo "$cidr"
+    return
+  fi
+  host_management_pick network "$(kubectl get cluster cluster -o jsonpath='{.spec.api.vip}')"
+}
+
+# The address of this host on the management network.
+host_management_address() {
+  host_management_pick address "$(host_management_cidr)"
+}
+
+host_management_pick() {
+  python3 -c '
+import ipaddress, json, sys
+mode, value = sys.argv[1], sys.argv[2]
+links, routes = json.loads(sys.argv[3] or "[]"), json.loads(sys.argv[4] or "[]")
+interfaces = [(link.get("ifname", ""), ipaddress.ip_interface("%s/%s" % (a["local"], a["prefixlen"])))
+              for link in links for a in link.get("addr_info", [])
+              if a.get("family", "inet") == "inet" and a["prefixlen"] < 32]
+if mode == "address":
+    network = ipaddress.ip_network(value)
+    found = [str(i.ip) for _, i in interfaces if i.ip in network]
+else:
+    vip = ipaddress.ip_address(value) if value else None
+    found = [str(i.network) for _, i in interfaces if vip is not None and vip in i.network]
+    default = routes[0].get("dev") if routes else None
+    found += [str(i.network) for name, i in interfaces if name == default]
+if not found:
+    sys.exit("no IPv4 address of this host for %s %s" % (mode, value))
+print(found[0])
+' "$1" "$2" "$(ip -json -4 addr show)" "$(ip -json route show default)"
 }
 
 ensure_management_cidr() {
