@@ -322,3 +322,156 @@ clusters_delete() {
   wait_empty 60 -n "$NS" get jointokenrequests.k0smotron.io -l bedrock.cloudyfolks.io/cluster=kc
   retry_until 120 clusters_fabric_ips_gone kc
 }
+
+clusters_ha_name=kha
+
+clusters_ha_cluster() {
+  cat <<CLUSTER
+apiVersion: bedrock.cloudyfolks.io/v1alpha1
+kind: KubernetesCluster
+metadata:
+  name: $clusters_ha_name
+spec:
+  version: $clusters_proof_version
+  controlPlane:
+    replicas: 3
+    securityGroups: [web]
+  workerSpread: Required
+  workers:
+    - name: a
+      image:
+        name: cirros
+      securityGroups: [web]
+CLUSTER
+}
+
+clusters_ha_workload_hosts() {
+  kubectl get hosts -o json | jq '[.items[] | select((.spec.roles // []) | index("workload"))] | length'
+}
+
+clusters_ha_tenant_management() {
+  [ "$(kubectl get setting network.tenant-management.enabled -o jsonpath='{.spec.value}' 2>/dev/null)" = true ]
+}
+
+clusters_ha_vip_name() {
+  echo "$NS-kmc-$clusters_ha_name-vip"
+}
+
+clusters_ha_rule_names() {
+  local port
+  for port in 6443 8132 9443; do
+    echo "$NS-kmc-$clusters_ha_name-$port-tcp"
+  done
+}
+
+clusters_ha_nodes() {
+  kubectl -n "$NS" get pods -l "app=k0smotron,cluster=$clusters_ha_name,component=$1" -o json |
+    jq -r '[.items[] | select(.status.phase == "Running") | .spec.nodeName] | unique | length'
+}
+
+clusters_ha_pod_address() {
+  kubectl get ips.fabric.cloudyfolks.io -o json |
+    jq -r --arg ns "$NS" --arg pod "$1" --arg subnet "$NS-default" \
+      '.items[] | select(.spec.namespace == $ns and .spec.podName == $pod and .metadata.labels["fabric.cloudyfolks.io/subnet"] == $subnet) | .spec.v4IpAddress'
+}
+
+# clusters_ha_readyz asks the child API server for /readyz through the API
+# address, from inside a control plane pod. The request leaves the pod on net1
+# and comes back through the Fabric Vip, so it checks the Vip, its rules and
+# the certificate name of the address.
+clusters_ha_readyz() {
+  local from=$1 vip=$2
+  kubectl -n "$NS" exec "$from" -c controller -- \
+    k0s kubectl --request-timeout=5s --server "https://$vip:6443" get --raw /readyz 2>/dev/null | grep -qx ok
+}
+
+clusters_ha_readyz_steady() {
+  local from=$1 vip=$2
+  clusters_ha_readyz "$from" "$vip" && clusters_ha_readyz "$from" "$vip" && clusters_ha_readyz "$from" "$vip" &&
+    clusters_ha_readyz "$from" "$vip" && clusters_ha_readyz "$from" "$vip"
+}
+
+clusters_ha_join_server() {
+  kubectl -n "$NS" get secret "$clusters_ha_name-a-cloudinit" -o jsonpath='{.data.userdata}' | base64 -d |
+    sed -n '/join.token/,/^runcmd/p' | sed -n 's/^      //p' | head -1 | base64 -d | gunzip | sed -n 's/^ *server: //p' | head -1
+}
+
+clusters_ha_refused() {
+  local reason=$1
+  clusters_ha_cluster | kubectl -n "$NS" apply -f -
+  wait_reason 120 kubernetescluster "$clusters_ha_name" Ready "$reason" -n "$NS"
+  expect_equal "" "$(kubectl -n "$NS" get clusters.k0smotron.io "$clusters_ha_name" -o name 2>/dev/null || true)" "a refused HA cluster creates no control plane"
+  expect_equal "" "$(kubectl get vips.fabric.cloudyfolks.io "$(clusters_ha_vip_name)" -o name 2>/dev/null || true)" "a refused HA cluster creates no Vip"
+  kubectl -n "$NS" delete kubernetescluster "$clusters_ha_name"
+  wait_gone 120 kubernetescluster "$clusters_ha_name" -n "$NS"
+}
+
+# clusters_ha runs a control plane with three replicas when the cluster has
+# three workload hosts and tenant management networking, and otherwise checks
+# that Bedrock refuses it.
+clusters_ha() {
+  local hosts vip pool pod address rule
+  hosts=$(clusters_ha_workload_hosts)
+  if ! clusters_ha_tenant_management; then
+    clusters_ha_refused TenantManagementRequired
+    return 0
+  fi
+  if [ "$hosts" -lt 3 ]; then
+    clusters_ha_refused NotEnoughHosts
+    return 0
+  fi
+  clusters_ha_cluster | kubectl -n "$NS" apply -f -
+  expect_equal 3 "$(kubectl -n "$NS" get kubernetescluster "$clusters_ha_name" -o jsonpath='{.spec.controlPlane.replicas}')" "replicas"
+  if ! wait_jsonpath 1200 true -n "$NS" get kubernetescluster "$clusters_ha_name" -o jsonpath='{.status.controlPlane.ready}'; then
+    clusters_dump_control_plane "$clusters_ha_name"
+    return 1
+  fi
+  vip=$(clusters_status_address "$clusters_ha_name")
+  test -n "$vip"
+  if clusters_address_in_subnet "$vip"; then
+    echo "the API address $vip is on the Subnet, not in the load balancer plane" >&2
+    return 1
+  fi
+  expect_equal "$vip" "$(kubectl get vips.fabric.cloudyfolks.io "$(clusters_ha_vip_name)" -o jsonpath='{.status.v4ip}')" "the API address is the Vip"
+  expect_equal "https://$vip:6443" "$(kubectl -n "$NS" get kubernetescluster "$clusters_ha_name" -o jsonpath='{.status.endpoint}')" "endpoint"
+  pool=$(kubectl -n "$NS" get kubernetescluster "$clusters_ha_name" -o json | jq -r '.status.controlPlane.podAddresses | sort | join(",")')
+  expect_equal 3 "$(tr ',' '\n' <<<"$pool" | grep -c .)" "three pod addresses"
+  for address in ${pool//,/ }; do
+    clusters_address_in_subnet "$address"
+  done
+  for rule in $(clusters_ha_rule_names); do
+    expect_equal "$vip" "$(kubectl get switch-lb-rules.fabric.cloudyfolks.io "$rule" -o jsonpath='{.spec.vip}')" "the vip of $rule"
+    expect_equal "$pool" "$(kubectl get switch-lb-rules.fabric.cloudyfolks.io "$rule" -o json | jq -r '.spec.endpoints | sort | join(",")')" "the endpoints of $rule"
+  done
+  for pod in "kmc-$clusters_ha_name-0" "kmc-$clusters_ha_name-1" "kmc-$clusters_ha_name-2"; do
+    address=$(clusters_ha_pod_address "$pod")
+    expect_contains ",$pool," ",$address," "the Subnet address of $pod"
+  done
+  expect_equal 3 "$(clusters_ha_nodes cluster)" "the control plane pods run on three hosts"
+  expect_equal 3 "$(clusters_ha_nodes etcd)" "the etcd members run on three hosts"
+  expect_equal 2 "$(kubectl -n "$NS" get pdb "kmc-$clusters_ha_name" -o jsonpath='{.spec.minAvailable}')" "control plane budget"
+  expect_equal 2 "$(kubectl -n "$NS" get pdb "kmc-$clusters_ha_name-etcd" -o jsonpath='{.spec.minAvailable}')" "etcd budget"
+  retry_until 120 clusters_ha_readyz "kmc-$clusters_ha_name-1" "$vip"
+  wait_not_empty 600 -n "$NS" get secret "$clusters_ha_name-a-cloudinit" -o jsonpath='{.data.userdata}'
+  expect_equal "https://$vip:6443" "$(clusters_ha_join_server)" "the join token names the API address"
+
+  # Lose one control plane pod and one etcd member at once: the API stays
+  # reachable through the same address and the cluster stays ready.
+  kubectl -n "$NS" delete pod "kmc-$clusters_ha_name-0" "kmc-$clusters_ha_name-etcd-0" --wait=false
+  retry_until 60 clusters_ha_readyz_steady "kmc-$clusters_ha_name-1" "$vip"
+  expect_equal true "$(kubectl -n "$NS" get kubernetescluster "$clusters_ha_name" -o jsonpath='{.status.controlPlane.ready}')" "the control plane stays ready with a quorum"
+  wait_jsonpath 600 3 -n "$NS" get kubernetescluster "$clusters_ha_name" -o jsonpath='{.status.controlPlane.readyReplicas}'
+
+  kubectl -n "$NS" delete kubernetescluster "$clusters_ha_name"
+  wait_gone 900 kubernetescluster "$clusters_ha_name" -n "$NS"
+  wait_gone 60 statefulset "kmc-$clusters_ha_name" "kmc-$clusters_ha_name-etcd" -n "$NS"
+  wait_empty 120 -n "$NS" get pvc -l "app=k0smotron,cluster=$clusters_ha_name"
+  for pod in 0 1 2; do
+    wait_gone 120 pvc "etcd-data-kmc-$clusters_ha_name-etcd-$pod" -n "$NS"
+  done
+  wait_gone 120 vips.fabric.cloudyfolks.io "$(clusters_ha_vip_name)"
+  for rule in $(clusters_ha_rule_names); do
+    wait_gone 120 switch-lb-rules.fabric.cloudyfolks.io "$rule"
+  done
+  wait_gone 60 pdb "kmc-$clusters_ha_name" "kmc-$clusters_ha_name-etcd" -n "$NS"
+}

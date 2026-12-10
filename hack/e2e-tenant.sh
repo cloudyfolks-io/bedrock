@@ -290,6 +290,7 @@ steps=(
   clusters_duplicate_address
   clusters_suspend
   clusters_delete
+  clusters_ha
   objectstorage_iam_spike
   objectstorage_user_and_bucket
   objectstorage_roundtrip
