@@ -292,6 +292,18 @@ With `LiveMigrate`, one VM that cannot migrate blocks the reboot of its node.
 With `LiveMigrateIfPossible`, the reboot stops this VM.
 Check the condition `LiveMigratable` of a VM before you plan a reboot.
 
+## Host failure
+
+A VM with `running: true` has the KubeVirt `runStrategy: Always`. When its
+host dies, KubeVirt starts it on another host only after the host is fenced:
+powered off through its BMC, or confirmed off by an admin with
+`bedrock node fence <host> --confirm-powered-off`. Until then the VM stays
+`Running` on the dead host, because a second copy could write the same disk.
+With a verified BMC the restart follows the Setting `fencing.grace-period`
+(5 minutes) plus the VM boot. The guest boots from its disk as after a power
+loss. See [Host fencing](maintenance.md#host-fencing) and the runbook
+[Fence a host](runbooks/fence-host.md).
+
 ## Volume hot-plug
 
 KubeVirt 1.9.0 has the feature gate `DeclarativeHotplugVolumes` in state Beta.

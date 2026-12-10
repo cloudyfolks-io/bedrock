@@ -113,6 +113,113 @@ kubectl -n kube-system get ds kured -o jsonpath='{.metadata.annotations.weave\.w
 kubectl -n kube-system logs ds/kured | grep -i "blocked"
 ```
 
+## Host fencing
+
+When a host dies hard (power loss, kernel panic, mainboard), its Node goes
+`NotReady`, but Kubernetes does not delete its pods: it cannot tell a dead
+host from one that is only cut off. KubeVirt starts a VM again only when the
+old virt-launcher pod is gone, so without fencing the VMs of a dead host stay
+down until the host returns. Fencing makes sure that the host is really off,
+then tells Kubernetes so.
+
+The operator fences a host in these steps. Each step is written to
+`status.fencing` of the Host first, so a new operator leader continues.
+
+1. **Detect.** The Node is not `Ready`, its lease is not renewed, and the
+   agent does not report, each for the Setting `fencing.grace-period` (5
+   minutes). The phase is `Suspected`, then `AwaitingConfirmation` or
+   `PoweringOff`.
+2. **Confirm the isolation.** Either the BMC of the host (`spec.bmc`,
+   Redfish) powers it off and reports the power state `Off` twice, or an
+   admin runs `bedrock node fence <host> --confirm-powered-off`. Nothing else
+   counts: not a timeout, and not a Ceph blocklist alone.
+3. **Isolate.** The operator adds every address of the host to the Ceph OSD
+   blocklist (`ceph osd blocklist add <ip>:0/0`), so even a host that still
+   runs cannot write an RBD image. Then it sets the taint
+   `node.kubernetes.io/out-of-service=nodeshutdown:NoExecute`, force-deletes
+   the pods of the Node and deletes its VolumeAttachments. The phase is
+   `Isolating`, then `Fenced`.
+4. **Restart elsewhere.** KubeVirt marks the VMIs of the host `Failed` and
+   starts VMs with `runStrategy: Always` (every Bedrock VM that is `running`)
+   or `RerunOnFailure` on other hosts. Deployments and StatefulSets start
+   their pods elsewhere.
+5. **Release.** When the host is back, `Ready`, with a new boot ID, the
+   operator lifts the blocklist, then the taint, and clears the status. A host
+   that comes back with the same boot ID did not restart: it stays fenced
+   (reason `SameBoot`) until you restart it or run `bedrock node unfence`.
+
+The operator powers off a host by itself only when all of these hold:
+
+- `fencing.automatic` is `true` (the default) and the host has a BMC whose
+  identity is verified (condition `BMCVerified`: the Redfish system UUID or a
+  MAC address matches the host inventory; checked every hour).
+- At most `fencing.max-unhealthy-hosts` (1) hosts are not Ready. Several hosts
+  down at once can be a network partition; an admin decides then.
+- The host is not in maintenance, its Node is not cordoned, no NodeUpgrade
+  step runs on it, and `bedrock node remove` does not remove it.
+- Ceph does not see the host alive: its OSDs are down and its monitor is out
+  of quorum.
+- For a controller: the other controllers that are healthy hold an etcd
+  majority without it. For a Ceph monitor host: the monitor quorum survives
+  without it.
+- The cluster has at least two Nodes and another Ready Node. A single-node
+  cluster is never fenced.
+
+Otherwise the host waits in `AwaitingConfirmation` and the alert
+`BedrockHostFencingAwaitingConfirmation` fires. The operator only acts while
+it holds its leader lease and reads the Node and its lease live from the API
+server; an operator on the minority side of a partition cannot read and so
+cannot act.
+
+### Settings
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `fencing.automatic` | `true` | Fence a dead host with a verified BMC without asking. Hosts without `spec.bmc` are never fenced automatically. |
+| `fencing.grace-period` | `5m` | How long a host must be dead before an automatic fence. At least `1m`. |
+| `fencing.max-unhealthy-hosts` | `1` | Automatic fencing holds while more hosts than this are not Ready. |
+
+`bedrock node fence` works with every value of these Settings.
+
+### Configure a BMC
+
+Only Redfish is supported. IPMI-only BMCs use the manual confirmation. The
+operator pod must reach the BMC address; it connects from the pod network,
+so the hosts need a route to the BMC network.
+
+```
+kubectl -n bedrock-system create secret generic bmc-host-1 \
+  --from-literal=username=fence --from-literal=password='...' \
+  --from-file=ca.crt=bmc-ca.pem          # optional
+kubectl patch host host-1 --type merge -p '{"spec":{"bmc":{
+  "address":"https://10.1.0.11","secretRef":"bmc-host-1",
+  "systemID":"System.Embedded.1"}}}'
+kubectl get host host-1 -o jsonpath='{.status.conditions[?(@.type=="BMCVerified")]}'
+```
+
+`systemID` is needed only when the BMC lists more than one system.
+`insecureSkipVerify: true` accepts a self-signed BMC certificate; prefer
+`ca.crt`. Give the BMC user the right to power the system (Redfish role
+Operator); it needs no other right.
+
+### Commands
+
+```
+bedrock node fence <host>                         # power off through the BMC now
+bedrock node fence <host> --confirm-powered-off   # you checked that it is off
+bedrock node unfence <host>                       # release a host that came back without a restart
+kubectl get host                                  # column Fencing
+kubectl get host <host> -o jsonpath='{.status.fencing}'
+```
+
+The commands write annotations on the Host
+(`bedrock.cloudyfolks.io/fence-requested`, `fence-confirmed-off` with
+`fence-confirmed-by`, `unfence`). Writing the same annotations with
+`kubectl annotate` is the API way. A confirmation counts only when it is newer
+than the start of the outage and than the last lease renewal of the host.
+
+See the runbook [Fence a host](runbooks/fence-host.md).
+
 ## Descheduler
 
 The addon `descheduler` moves VMs from a busy host to a quiet host. See
@@ -127,6 +234,7 @@ configuration. The addon needs the KubeVirt eviction strategy `LiveMigrate` or
 - [Stop the Rook operator on a host](runbooks/stop-rook-operator.md)
 - [Replace an etcd member](runbooks/replace-etcd-member.md)
 - [Remove a host](runbooks/remove-host.md) (`bedrock node remove`)
+- [Fence a host](runbooks/fence-host.md) (`bedrock node fence`)
 - [Restore the control plane after an aborted upgrade](runbooks/restore-control-plane.md)
 - [Restore the OVN databases](runbooks/restore-ovn.md)
 - [Renew certificates](runbooks/renew-certificates.md)
