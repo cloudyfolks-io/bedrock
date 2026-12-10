@@ -95,7 +95,7 @@ sudo reboot
 `bedrock reset` does these steps, each with a timeout, and goes on when one step does not answer:
 
 1. While k0s and Ceph still run, it unmounts (`umount -l`) the mounts of `/dev/rbd*` and `/dev/nbd*`, detaches the loop devices that kubelet holds on them, force-unmaps each RBD device through `/sys/bus/rbd/remove_single_major` (or `/sys/bus/rbd/remove`), and stops the `rbd-nbd` server of each NBD device. Each call has `--device-timeout` (30 s).
-2. It stops `bedrock-agent.service` and runs `k0s stop`.
+2. It stops `bedrock-agent.service`, removes the units `bedrock-agent.service` and `bedrock-vip.service` and the API VIP address that `bedrock-vip.service` added, and runs `k0s stop`. Without this, the host would put the old API VIP on its interface at every boot when the VIP does not answer a ping.
 3. It releases the devices again, because kubelet can map a volume again until it stops.
 4. It runs `k0s reset` with `--k0s-timeout` (10 minutes).
 

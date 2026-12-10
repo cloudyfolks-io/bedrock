@@ -100,6 +100,12 @@ func RunReset(ctx context.Context, o resetOptions, deps ResetDeps, stdout, stder
 		fmt.Fprintf(stderr, "    %v\n", err)
 	}
 	cancel()
+	step(stdout, "removing bedrock-vip.service and bedrock-agent.service")
+	unitsCtx, cancel := context.WithTimeout(ctx, o.deviceTimeout)
+	if err := host.RemoveHostUnits(unitsCtx, deps.Exec, deps.Root); err != nil {
+		fmt.Fprintf(stderr, "    %v\n", err)
+	}
+	cancel()
 	step(stdout, "k0s stop")
 	if err := k0sCall("stop"); err != nil {
 		fmt.Fprintf(stderr, "    %v\n", err)

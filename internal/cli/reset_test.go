@@ -18,8 +18,9 @@ func resetHost(t *testing.T) string {
 	t.Helper()
 	root := t.TempDir()
 	for path, content := range map[string]string{
-		"proc/self/mountinfo":             "600 22 252:0 / /var/lib/kubelet/pods/p1/volumes/kubernetes.io~csi/pvc-1/mount rw - ext4 /dev/rbd0 rw\n",
-		"sys/bus/rbd/remove_single_major": "",
+		"proc/self/mountinfo":                    "600 22 252:0 / /var/lib/kubelet/pods/p1/volumes/kubernetes.io~csi/pvc-1/mount rw - ext4 /dev/rbd0 rw\n",
+		"sys/bus/rbd/remove_single_major":        "",
+		"etc/systemd/system/bedrock-vip.service": host.VIPUnit("10.0.10.10", "mgmt0"),
 	} {
 		if err := os.MkdirAll(filepath.Dir(filepath.Join(root, path)), 0o755); err != nil {
 			t.Fatal(err)
@@ -53,6 +54,12 @@ func TestResetUnmapsTheGuestDevicesBeforeK0sStopsCeph(t *testing.T) {
 	}
 	if !slices.Contains(exec.Calls, "systemctl disable --now bedrock-agent.service") {
 		t.Fatalf("the agent must stop: %v", exec.Calls)
+	}
+	if _, err := os.Stat(filepath.Join(root, "etc", "systemd", "system", "bedrock-vip.service")); !os.IsNotExist(err) {
+		t.Fatalf("bedrock-vip.service must be removed, or the host claims the old API VIP at its next boot: %v", err)
+	}
+	if !slices.Contains(exec.Calls, "systemctl disable bedrock-vip.service") || !slices.Contains(exec.Calls, "ip addr del 10.0.10.10/32 dev mgmt0") {
+		t.Fatalf("the VIP unit must be disabled and its address removed: %v", exec.Calls)
 	}
 	if !strings.Contains(out.String(), "reboot the host") {
 		t.Fatalf("stdout %s", out.String())
