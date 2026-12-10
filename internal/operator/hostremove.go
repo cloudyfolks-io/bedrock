@@ -330,6 +330,7 @@ func RemoveHost(ctx context.Context, env RemoveEnv, name string) error {
 		{"stop", func() error { return waitStopped(ctx, env, target) }},
 		{"etcd member", func() error { return removeEtcdMember(ctx, env, target) }},
 		{"ovn raft member", func() error { return kickRaftMember(ctx, env, target) }},
+		{"fence blocklist", func() error { return liftFenceBlocklist(ctx, env, target) }},
 		{"node", func() error { return deleteNode(ctx, env, target) }},
 		{"host", func() error { return deleteHostObjects(ctx, env, target) }},
 	}
@@ -806,6 +807,28 @@ func kickRaftMember(ctx context.Context, env RemoveEnv, target removalTarget) er
 		}
 	}
 	return nil
+}
+
+// liftFenceBlocklist removes the Ceph blocklist entries of a fenced host,
+// which the fencing would lift only when the host comes back.
+func liftFenceBlocklist(ctx context.Context, env RemoveEnv, target removalTarget) error {
+	var host v1alpha1.Host
+	err := env.Client.Get(ctx, client.ObjectKey{Name: target.Name}, &host)
+	if apierrors.IsNotFound(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if host.Status.Fencing == nil || len(host.Status.Fencing.Blocklist) == 0 {
+		return nil
+	}
+	present, err := cephPresent(ctx, env.Client)
+	if err != nil || !present {
+		return err
+	}
+	env.Log("removing the Ceph blocklist entries of the fence: " + strings.Join(host.Status.Fencing.Blocklist, " "))
+	return fenceCeph{client: env.Client, exec: env.Exec, target: target.Name}.unblocklist(ctx, host.Status.Fencing.Blocklist)
 }
 
 func deleteNode(ctx context.Context, env RemoveEnv, target removalTarget) error {

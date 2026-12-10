@@ -1,0 +1,45 @@
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: bedrock-fencing
+  namespace: monitoring
+spec:
+  groups:
+    - name: bedrock.fencing
+      rules:
+        - alert: BedrockHostFencingAwaitingConfirmation
+          expr: 'bedrock_host_fencing_phase{phase="AwaitingConfirmation"} == 1'
+          for: 1m
+          labels:
+            severity: critical
+          annotations:
+            summary: 'A dead host waits for an admin to confirm that it is powered off.'
+            description: 'The host {{ $labels.name }} is dead and Bedrock does not fence it by itself. Its VMs and pods do not start elsewhere until an admin runs bedrock node fence {{ $labels.name }} --confirm-powered-off. The Host status says why.'
+            runbook_url: https://github.com/cloudyfolks-io/bedrock/blob/main/docs/alerts.md#bedrockhostfencingawaitingconfirmation
+        - alert: BedrockHostFencingFailed
+          expr: 'bedrock_host_fencing_failures > 0 or bedrock_host_fencing_phase{phase="Failed"} == 1'
+          for: 5m
+          labels:
+            severity: critical
+          annotations:
+            summary: 'The fence of a host fails.'
+            description: 'The BMC power-off, the Ceph blocklist or the BMC check of the host {{ $labels.name }} fails. Its VMs do not start elsewhere until the fence completes. The Host status says why.'
+            runbook_url: https://github.com/cloudyfolks-io/bedrock/blob/main/docs/alerts.md#bedrockhostfencingfailed
+        - alert: BedrockHostFenced
+          expr: 'bedrock_host_fencing_phase{phase=~"Isolating|Fenced|Recovering"} == 1'
+          for: 1m
+          labels:
+            severity: warning
+          annotations:
+            summary: 'A host is fenced.'
+            description: 'The host {{ $labels.name }} is fenced: it is powered off, its Ceph clients are blocklisted and its Node has the out-of-service taint. Its workloads run elsewhere. Repair the host and start it; the fence ends when it is back with a new boot.'
+            runbook_url: https://github.com/cloudyfolks-io/bedrock/blob/main/docs/alerts.md#bedrockhostfenced
+        - alert: BedrockHostBMCUnverified
+          expr: 'bedrock_condition_status{kind="Host",type="BMCVerified"} == 0'
+          for: 30m
+          labels:
+            severity: warning
+          annotations:
+            summary: 'The BMC of a host cannot be used for fencing.'
+            description: 'The BMC of the host {{ $labels.name }} is not verified ({{ $labels.reason }}). Bedrock does not fence this host by itself while it is not verified.'
+            runbook_url: https://github.com/cloudyfolks-io/bedrock/blob/main/docs/alerts.md#bedrockhostbmcunverified

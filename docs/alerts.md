@@ -328,6 +328,26 @@ kured asks Prometheus before it locks a host for a reboot. It reboots no host wh
 
 Ceph is not `HEALTH_OK`, or the Ceph metrics are missing while monitors run. kured waits. Fix the Ceph health (`ceph health detail`); the reboots continue by themselves. A reboot also waits for its own recovery: after a host comes back, the next host waits until its OSDs caught up.
 
+## Fencing
+
+Bedrock adds the PrometheusRule `bedrock-fencing` on the operator series `bedrock_host_fencing_phase`, `bedrock_host_fencing_failures` and the Host condition `BMCVerified`. See [Fence a host](runbooks/fence-host.md) and [Maintenance](maintenance.md#host-fencing).
+
+### BedrockHostFencingAwaitingConfirmation
+
+A host is dead and Bedrock does not fence it by itself: it has no verified BMC, `fencing.automatic` is off, more hosts than `fencing.max-unhealthy-hosts` are down, or a quorum gate holds. The message of the condition `Fenced` of the Host says which. Its VMs stay down. Check that the host is really off (console, BMC, power), then run `bedrock node fence <host> --confirm-powered-off` on a controller. Never confirm a host that may still run.
+
+### BedrockHostFencingFailed
+
+The BMC power-off, the Ceph blocklist or the lifting of the blocklist fails, or the BMC did not stop the host (phase `Failed`, reason `BMCMismatch`). Read `kubectl get host <host> -o yaml`, `status.fencing.message`. Check the BMC address and the Secret, and that the operator pod reaches the BMC network. Check `ceph -s`. When you know that the host is off, confirm it by hand with `bedrock node fence <host> --confirm-powered-off`.
+
+### BedrockHostFenced
+
+The host is fenced: its workloads run on other hosts. Repair the host and start it. The fence ends by itself when the host is back with a new boot ID. A host that comes back without a restart stays fenced (reason `SameBoot`); restart it, or run `bedrock node unfence <host>` when you are sure that nothing of its old workloads runs.
+
+### BedrockHostBMCUnverified
+
+The operator cannot use the BMC of the host: it does not answer, the Secret is wrong, the protocol is not Redfish, or its system UUID and MAC addresses do not match the host. Read the message of the condition `BMCVerified`. Automatic fencing of this host is off until it is verified.
+
 ## OVN raft
 
 Bedrock adds the PrometheusRule `bedrock-ovn-raft` on the series of the fabric-monitor. The monitor reads the databases of the master it runs on, so the alerts show the view of that master. See the raft notes in [Network](network.md) and [Remove a host](runbooks/remove-host.md) for stale members.

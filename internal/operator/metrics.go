@@ -28,6 +28,8 @@ var (
 	stepAttemptDesc = prometheus.NewDesc("bedrock_nodeupgrade_step_attempt", "Attempt of a NodeUpgrade step that has not succeeded.", []string{"node", "step"}, nil)
 	controllersDesc = prometheus.NewDesc("bedrock_controller_hosts", "Hosts with the role control-plane.", nil, nil)
 	etcdHealthyDesc = prometheus.NewDesc("bedrock_host_etcd_healthy", "1 when the API server of a controller host reaches etcd, as its agent reports.", []string{"name"}, nil)
+	fencePhaseDesc  = prometheus.NewDesc("bedrock_host_fencing_phase", "1 for the current fencing phase of a Host: Suspected, AwaitingConfirmation, PoweringOff, Isolating, Fenced, Recovering or Failed.", []string{"name", "phase"}, nil)
+	fenceFailDesc   = prometheus.NewDesc("bedrock_host_fencing_failures", "Failed BMC or isolation attempts in a row of the current fence of a Host.", []string{"name"}, nil)
 	notAfterDesc    = prometheus.NewDesc("bedrock_certificate_not_after_timestamp_seconds", "Expiry of a certificate that cert-manager does not renew: the earliest k0s and kubelet certificate of a Host (kind Host), or a platform CA Secret (kind Secret).", []string{"kind", "name"}, nil)
 )
 
@@ -102,6 +104,9 @@ func hostSamples(hosts []v1alpha1.Host) []sample {
 	controllers := 0
 	for _, host := range hosts {
 		samples = append(samples, conditionSamples("Host", host.Name, host.Status.Conditions)...)
+		if fencing := host.Status.Fencing; fencing != nil {
+			samples = append(samples, sample{fencePhaseDesc, 1, []string{host.Name, fencing.Phase}}, sample{fenceFailDesc, float64(fencing.Failures), []string{host.Name}})
+		}
 		if host.Status.Checks != nil && host.Status.Checks.CertificatesNotAfter != nil {
 			samples = append(samples, sample{notAfterDesc, float64(host.Status.Checks.CertificatesNotAfter.Unix()), []string{"Host", host.Name}})
 		}
@@ -140,7 +145,7 @@ func (c statusCollector) leading() bool {
 }
 
 func (statusCollector) Describe(ch chan<- *prometheus.Desc) {
-	for _, desc := range []*prometheus.Desc{conditionDesc, transitionDesc, phaseDesc, phaseStartDesc, stepFailedDesc, stepAttemptDesc, controllersDesc, etcdHealthyDesc, notAfterDesc} {
+	for _, desc := range []*prometheus.Desc{conditionDesc, transitionDesc, phaseDesc, phaseStartDesc, stepFailedDesc, stepAttemptDesc, controllersDesc, etcdHealthyDesc, fencePhaseDesc, fenceFailDesc, notAfterDesc} {
 		ch <- desc
 	}
 }

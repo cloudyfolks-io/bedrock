@@ -103,3 +103,25 @@ func TestCertificateAlertsWarnAtThirtyDaysAndPageAtSeven(t *testing.T) {
 		}
 	}
 }
+
+func TestFencingAlertsReadTheOperatorSeries(t *testing.T) {
+	alerts := alertsNamed(t, "bedrock-fencing")
+	for name, want := range map[string]struct{ metric, severity string }{
+		"BedrockHostFencingAwaitingConfirmation": {`bedrock_host_fencing_phase{phase="AwaitingConfirmation"} == 1`, "critical"},
+		"BedrockHostFencingFailed":               {"bedrock_host_fencing_failures > 0", "critical"},
+		"BedrockHostFenced":                      {`bedrock_host_fencing_phase{phase=~"Isolating|Fenced|Recovering"}`, "warning"},
+		"BedrockHostBMCUnverified":               {`type="BMCVerified"} == 0`, "warning"},
+	} {
+		alert, ok := alerts[name]
+		if !ok {
+			t.Errorf("missing alert %s", name)
+			continue
+		}
+		if expr, _ := alert["expr"].(string); !strings.Contains(expr, want.metric) {
+			t.Errorf("%s: expr %q lacks %q", name, expr, want.metric)
+		}
+		if severity := alert["labels"].(map[string]any)["severity"]; severity != want.severity {
+			t.Errorf("%s: severity %v", name, severity)
+		}
+	}
+}
