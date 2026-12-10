@@ -13,7 +13,7 @@ import (
 	"github.com/cloudyfolks-io/bedrock/internal/k0s"
 )
 
-const resetUsage = "usage: bedrock reset --yes [--volumes-only] [--device-timeout 30s] [--k0s-timeout 10m] [--k0s-bin FILE]"
+const resetUsage = "usage: bedrock reset --yes [--volumes-only] [--device-timeout 30s] [--k0s-timeout 10m] [--k0s-bin FILE] [--kubelet-root-dir DIR]"
 
 type resetOptions struct {
 	yes           bool
@@ -21,6 +21,7 @@ type resetOptions struct {
 	deviceTimeout time.Duration
 	k0sTimeout    time.Duration
 	k0sBin        string
+	kubeletDir    string
 }
 
 // ResetDeps are the host access of bedrock reset. Exec must not wait for a
@@ -49,6 +50,7 @@ func parseResetFlags(args []string, stderr io.Writer) (resetOptions, error) {
 	flags.DurationVar(&o.deviceTimeout, "device-timeout", 30*time.Second, "timeout of each unmount and unmap")
 	flags.DurationVar(&o.k0sTimeout, "k0s-timeout", 10*time.Minute, "timeout of k0s stop and of k0s reset")
 	flags.StringVar(&o.k0sBin, "k0s-bin", k0s.DefaultBinary, "k0s binary path")
+	flags.StringVar(&o.kubeletDir, "kubelet-root-dir", k0s.DefaultKubeletRootDir, "kubelet root directory that bedrock init and join gave k0s")
 	if err := flags.Parse(args); err != nil {
 		return o, err
 	}
@@ -120,7 +122,15 @@ func RunReset(ctx context.Context, o resetOptions, deps ResetDeps, stdout, stder
 		return 1
 	}
 	step(stdout, "k0s reset")
-	if err := k0sCall("reset"); err != nil {
+	// Without --kubelet-root-dir, k0s reset cleans only the kubelet directory
+	// under its data directory and keeps /var/lib/kubelet, with the kubelet
+	// serving certificate of the old cluster CA: on a new cluster the API
+	// server then refuses that kubelet for logs, exec and metrics.
+	resetArgs := []string{"reset"}
+	if o.kubeletDir != "" {
+		resetArgs = append(resetArgs, "--kubelet-root-dir", o.kubeletDir)
+	}
+	if err := k0sCall(resetArgs...); err != nil {
 		fmt.Fprintln(stderr, err)
 		if ids, _ := volumes.RBDDevices(); len(ids) > 0 {
 			fmt.Fprintf(stderr, "RBD devices still mapped: %v. Reboot the host; the LVM filter of /etc/lvm/lvmlocal.conf keeps the shutdown from waiting for them\n", ids)

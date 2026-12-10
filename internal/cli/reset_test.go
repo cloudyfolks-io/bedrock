@@ -43,7 +43,7 @@ func TestResetUnmapsTheGuestDevicesBeforeK0sStopsCeph(t *testing.T) {
 	root := resetHost(t)
 	exec := &host.FakeExec{ResponsePrefixes: map[string]string{"": ""}}
 	var out, errOut bytes.Buffer
-	o := resetOptions{yes: true, deviceTimeout: time.Second, k0sTimeout: time.Second, k0sBin: "/usr/local/bin/k0s"}
+	o := resetOptions{yes: true, deviceTimeout: time.Second, k0sTimeout: time.Second, k0sBin: "/usr/local/bin/k0s", kubeletDir: "/var/lib/kubelet"}
 	if code := RunReset(context.Background(), o, ResetDeps{Exec: exec, Root: root}, &out, &errOut); code != 0 {
 		t.Fatalf("exit %d\n%s\n%s", code, out.String(), errOut.String())
 	}
@@ -63,6 +63,12 @@ func TestResetUnmapsTheGuestDevicesBeforeK0sStopsCeph(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), "reboot the host") {
 		t.Fatalf("stdout %s", out.String())
+	}
+	// The kubelet directory of bedrock init and join is /var/lib/kubelet:
+	// k0s reset keeps it (and the kubelet serving certificate of the old
+	// cluster CA) unless it is named.
+	if !slices.Contains(exec.Calls, "/usr/local/bin/k0s reset --kubelet-root-dir /var/lib/kubelet") {
+		t.Fatalf("k0s reset must clean the kubelet root directory: %v", exec.Calls)
 	}
 }
 
@@ -86,7 +92,7 @@ func TestResetReportsTheDevicesThatK0sResetWaitedFor(t *testing.T) {
 		ErrorPrefixes:    map[string]error{"sh -c ": errors.New("no answer within 1s"), "/usr/local/bin/k0s reset": errors.New("no end within 1s")},
 	}
 	var out, errOut bytes.Buffer
-	o := resetOptions{yes: true, deviceTimeout: time.Second, k0sTimeout: time.Second, k0sBin: "/usr/local/bin/k0s"}
+	o := resetOptions{yes: true, deviceTimeout: time.Second, k0sTimeout: time.Second, k0sBin: "/usr/local/bin/k0s", kubeletDir: "/var/lib/kubelet"}
 	if code := RunReset(context.Background(), o, ResetDeps{Exec: exec, Root: root}, &out, &errOut); code != 1 {
 		t.Fatalf("exit %d", code)
 	}
