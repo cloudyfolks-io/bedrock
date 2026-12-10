@@ -18,7 +18,9 @@ const (
 )
 
 type ControlPlaneView struct {
-	Ready bool
+	Ready         bool
+	Replicas      int32
+	ReadyReplicas int32
 }
 
 type WorkerView struct {
@@ -53,6 +55,9 @@ func count(workers []WorkerView, test func(WorkerView) bool) int {
 
 func DecideCluster(controlPlane ControlPlaneView, workers []WorkerView, suspended bool) Status {
 	if !controlPlane.Ready {
+		if controlPlane.Replicas > 1 {
+			return Status{v1alpha1.KubernetesClusterPhaseProvisioning, ReasonControlPlaneNotReady, fmt.Sprintf("%d of %d control plane pods are ready, or etcd or the kubeconfig is not ready: the control plane needs %d", controlPlane.ReadyReplicas, controlPlane.Replicas, Quorum(controlPlane.Replicas))}
+		}
 		return Status{v1alpha1.KubernetesClusterPhaseProvisioning, ReasonControlPlaneNotReady, "the control plane pod is not ready"}
 	}
 	if failed := count(workers, func(w WorkerView) bool { return w.Exists && w.Phase == vmPhaseFailed }); failed > 0 {
@@ -63,6 +68,9 @@ func DecideCluster(controlPlane ControlPlaneView, workers []WorkerView, suspende
 	}
 	if up := count(workers, isUp); up < len(workers) {
 		return Status{v1alpha1.KubernetesClusterPhaseProvisioning, ReasonWorkersNotReady, fmt.Sprintf("%d of %d workers are running", up, len(workers))}
+	}
+	if controlPlane.ReadyReplicas < controlPlane.Replicas {
+		return Status{v1alpha1.KubernetesClusterPhaseReady, ReasonReady, fmt.Sprintf("the control plane (%d of %d pods) and %d workers are ready", controlPlane.ReadyReplicas, controlPlane.Replicas, len(workers))}
 	}
 	return Status{v1alpha1.KubernetesClusterPhaseReady, ReasonReady, fmt.Sprintf("the control plane and %d workers are ready", len(workers))}
 }
@@ -109,8 +117,11 @@ func StatusOf(cluster v1alpha1.KubernetesCluster, gate *Gate, observed Observed,
 	status := v1alpha1.KubernetesClusterStatus{
 		CommonStatus: v1alpha1.CommonStatus{ObservedGeneration: cluster.Generation, Conditions: []metav1.Condition{condition}},
 		Phase:        phase,
-		ControlPlane: v1alpha1.KubernetesControlPlaneStatus{Address: address, Ready: observed.ControlPlane.Ready},
-		Workers:      workerStatuses(observed),
+		ControlPlane: v1alpha1.KubernetesControlPlaneStatus{
+			Address: address, PodAddresses: cluster.Status.ControlPlane.PodAddresses,
+			Ready: observed.ControlPlane.Ready, ReadyReplicas: observed.ControlPlane.ReadyReplicas,
+		},
+		Workers: workerStatuses(observed),
 	}
 	if address != "" {
 		status.Endpoint = fmt.Sprintf("https://%s:%d", address, APIPort)

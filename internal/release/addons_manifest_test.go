@@ -196,7 +196,7 @@ func TestClustersAddonShipsTheK0smotronOperator(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, image := range []string{"quay.io/k0sproject/k0smotron:v2.1.0", "quay.io/k0sproject/k0s:v1.36.3-k0s.1"} {
+	for _, image := range []string{"quay.io/k0sproject/k0smotron:v2.1.0", "quay.io/k0sproject/k0s:v1.36.3-k0s.1", "quay.io/k0sproject/etcd:v3.7.1"} {
 		if !strings.Contains(string(raw), image) || !slices.Contains(bundle.Images, image) {
 			t.Errorf("image %s is not listed", image)
 		}

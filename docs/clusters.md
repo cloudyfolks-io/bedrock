@@ -1,9 +1,9 @@
 # Kubernetes clusters
 
 A `KubernetesCluster` is a Kubernetes cluster that a project owns.
-The control plane runs as one pod on the Subnet of the project.
+The control plane runs as pods on the Subnet of the project: one pod, or three pods with etcd for a highly available control plane (see [Highly available control plane](#highly-available-control-plane)).
 The workers are `VirtualMachine` objects on the same Subnet.
-The control plane has one replica. The workers spread over the hosts (see [Spread of the workers](#spread-of-the-workers)).
+The workers spread over the hosts (see [Spread of the workers](#spread-of-the-workers)).
 
 The `KubernetesCluster` kind needs the addon `clusters`.
 The addon runs the k0smotron operator.
@@ -51,7 +51,8 @@ The VM of a worker has the name `<cluster>-<worker>`.
 | `network.subnetRef` | The Subnet of the project. The default is `default`. It is immutable. |
 | `network.podCIDR` | The pod range inside the child cluster. The default is `100.64.0.0/16`. It is immutable. |
 | `network.serviceCIDR` | The service range inside the child cluster. The default is `100.65.0.0/16`. It is immutable. |
-| `controlPlane.address` | An optional address on the Subnet. It is immutable. |
+| `controlPlane.replicas` | `1` or `3`. When it is empty, Bedrock writes the Setting `clusters.default-control-plane-replicas` into it before it makes anything. It is immutable. |
+| `controlPlane.address` | An optional address on the Subnet, with 1 replica only. It is immutable. |
 | `controlPlane.securityGroups` | At least one SecurityGroup. |
 | `workers` | A list that is keyed by `name`. At most 50 entries. |
 | `workers[].compute` | 1 to 16 cores, 1024 to 65536 MiB. The default is 2 cores and 4096 MiB. |
@@ -66,6 +67,8 @@ The VM of a worker has the name `<cluster>-<worker>`.
 ## Control plane address
 
 The control plane pod has a fixed address.
+This section is about a control plane with one replica.
+A control plane with three replicas has an API address in the load balancer plane (see [Highly available control plane](#highly-available-control-plane)).
 
 When `network.tenant-management.enabled` is true, the control plane uses
 `tenant-managed` on eth0 and its project subnet on net1. The fixed address
@@ -140,7 +143,69 @@ With `Required` and as many workers as hosts, a drain cannot live-migrate a work
 A change of `workerSpread`, and the first reconcile of a cluster from an older release, changes the spec of the worker VMs.
 A running worker takes the new placement at its next start; until then its VM can show `RestartRequired`.
 
-The control plane runs as one pod (one replica). A highly available control plane is not available yet.
+With a highly available control plane, use `workerSpread: Required` too, so the loss of a host takes at most one worker.
+
+## Highly available control plane
+
+Set `controlPlane.replicas: 3` for a control plane that survives the loss of a host.
+An administrator can set the Setting `clusters.default-control-plane-replicas` to `3`, so every new cluster without the field gets three replicas.
+Bedrock writes the value into the spec once, before it makes anything.
+A later change of the Setting does not touch a cluster.
+A cluster from an older release keeps one replica.
+The field is immutable: the storage of the control plane cannot change.
+To move a cluster to three replicas, make a new cluster.
+
+```yaml
+spec:
+  controlPlane:
+    replicas: 3
+    securityGroups: [k8s]
+  workerSpread: Required
+```
+
+| | One replica | Three replicas |
+|---|---|---|
+| Control plane pods | `kmc-<cluster>-0` | `kmc-<cluster>-0`, `-1`, `-2` |
+| Storage | kine on SQLite, on a volume of 10Gi of the class `block` | etcd: the StatefulSet `kmc-<cluster>-etcd` with three members and a volume of 5Gi of the class `block` each |
+| Control plane volume | `kmc-<cluster>-kmc-<cluster>-0` | None. The state is in etcd, so a pod moves to another host without a volume. |
+| API address | The address of the pod on the Subnet | A Fabric `Vip` in the load balancer plane of the Network |
+| Spread | None | No two control plane pods and no two etcd members on one host (`kubernetes.io/hostname`, `maxSkew: 1`, `DoNotSchedule`) |
+| Disruption budget | None | `kmc-<cluster>` and `kmc-<cluster>-etcd`, each with `minAvailable: 2` |
+
+A cluster with three replicas needs:
+
+- 3 hosts with the role `workload`. With fewer, the cluster shows `NotEnoughHosts` and Bedrock makes nothing.
+- The Setting `network.tenant-management.enabled`. The control plane pods reach etcd and the cluster DNS on eth0. Without it, the cluster shows `TenantManagementRequired`.
+
+Bedrock checks both before it makes the API address. A cluster that has its API address keeps running when a host goes.
+
+### API address
+
+Bedrock picks three addresses on the Subnet, one for each control plane pod, the same way as for one pod (from offset 10, skipping every taken address).
+It writes them to `status.controlPlane.podAddresses`.
+The pods get them through the Fabric `ip_pool` of the StatefulSet.
+Then Bedrock makes a Fabric `Vip` named `<namespace>-kmc-<cluster>-vip` in the load balancer plane of the Network (`network.load-balancer.cidr`), and one `SwitchLBRule` for each of the ports 6443, 8132 and 9443.
+The endpoints of the rules are the three pod addresses.
+Fabric checks each endpoint, so a pod on a lost host leaves the rotation within about 15 seconds.
+Bedrock waits for Fabric to give the `Vip` an address, and shows `APIAddressPending` meanwhile.
+It writes the address to `status.controlPlane.address` before it makes the control plane.
+The address is the `externalAddress` of the k0smotron `Cluster`, a name in the certificate of the API server, the server of the kubeconfig and of every join token.
+k0s publishes it as the endpoint of the `kubernetes` Service of the child cluster.
+The workers reach the load balancer plane through the router of the VPC, like an internal `LoadBalancer`.
+The security groups of the control plane apply to the traffic through the `Vip`, so keep the ports of [Security groups](#security-groups) open.
+
+The etcd pods have eth0 on `tenant-managed` and net1 on the Subnet, like the control plane pods, and the same RuntimeClass.
+Fabric picks their address on the Subnet.
+The ports of etcd (2379 and 2380) are not in the security groups, so the workers cannot reach etcd.
+
+### Loss of a host
+
+When a host goes, one control plane pod and at most one etcd member go with it.
+The other two control plane pods serve the API through the same address, and etcd keeps its quorum.
+`status.controlPlane.ready` stays `true` while at least 2 control plane pods and 2 etcd members are ready; `status.controlPlane.readyReplicas` shows how many control plane pods are ready.
+The pods of a lost host stay until the host is fenced or comes back, because they belong to StatefulSets.
+A replacement pod waits for a free host: the spread never puts two control plane pods or two etcd members on one host.
+The disruption budgets stop a drain of another host meanwhile.
 
 ## Versions
 
@@ -148,8 +213,9 @@ The control plane runs as one pod (one replica). A highly available control plan
 |---|---|---|
 | `clusters.enabled` | `false` | First state of the `Addon` object `clusters`. |
 | `clusters.versions` | `v1.36.3+k0s.1` | The allowed k0s versions. The value `any` allows every version that matches `v<major>.<minor>.<patch>+k0s.<n>`. |
+| `clusters.default-control-plane-replicas` | `1` | The replicas of a new cluster without `controlPlane.replicas`: `1` or `3`. Set `3` on a production site with at least 3 workload hosts and tenant management networking. |
 
-The offline bundle holds the k0s image of the default version only.
+The offline bundle holds the k0s image of the default version only, and the etcd image `quay.io/k0sproject/etcd:v3.7.1` of a highly available control plane.
 Other versions need the registry mirror.
 Bedrock has no upgrade of a running cluster.
 
@@ -172,7 +238,7 @@ An editor and an owner can.
 kubectl -n acme-web get secret prod-kubeconfig -o jsonpath='{.data.value}' | base64 -d > prod.kubeconfig
 ```
 
-The server of the kubeconfig is `https://<control plane address>:6443`.
+The server of the kubeconfig is `https://<control plane address>:6443`: the address of the pod with one replica, the API address with three.
 The address is inside the VPC, and the cluster has no public API address.
 To reach the API from the internet, make a bastion VM on the same Subnet and give it an ElasticIP.
 Run `kubectl` on the bastion, or forward the port with SSH.
@@ -183,9 +249,10 @@ A delete goes in this order.
 Each step shows the phase `Deleting` and the step in the message of `Ready`.
 
 1. Bedrock deletes the worker VMs and waits until they are gone.
-2. Bedrock deletes the k0smotron `Cluster` and waits until the StatefulSet and the volume claim are gone.
-3. Bedrock deletes the token requests and the cloud-init Secrets. The control plane is gone, so Bedrock removes the finalizer of each token request.
-4. Bedrock releases the finalizer `bedrock.cloudyfolks.io/kubernetescluster`.
+2. Bedrock deletes the k0smotron `Cluster` and waits until the StatefulSet and the volume claim are gone. With three replicas, it also waits until the etcd StatefulSet and the claims of its members are gone.
+3. With three replicas, Bedrock deletes the Fabric `Vip` and the `SwitchLBRule` objects of the API address.
+4. Bedrock deletes the token requests and the cloud-init Secrets. The control plane is gone, so Bedrock removes the finalizer of each token request.
+5. Bedrock releases the finalizer `bedrock.cloudyfolks.io/kubernetescluster`.
 
 A worker VM that does not stop blocks step 2.
 Bedrock cannot see the nodes of the child cluster, because the platform has no route into a tenant VPC.
@@ -195,7 +262,14 @@ After you remove a worker, delete its stale Node with `kubectl delete node <clus
 
 The quota key `kubernetesClusters` of a project sets the count `count/kubernetesclusters.bedrock.cloudyfolks.io`.
 The worker VMs count as VMs in the quota `vms`.
-The control plane pod counts its requests (500m CPU, 1Gi memory) as a pod.
+The control plane pods count their requests as pods, and their volumes count in `requests.storage`:
+
+| Replicas | Pods | CPU | Memory | Storage |
+|---|---|---|---|---|
+| 1 | 1 control plane pod (500m, 1Gi) | 500m | 1Gi | 10Gi |
+| 3 | 3 control plane pods (500m, 1Gi each) and 3 etcd pods (250m, 512Mi each) | 2250m | 4.5Gi | 15Gi |
+
+The init containers of k0smotron set no requests. A project with a CPU or memory quota and no `LimitRange` can refuse them.
 
 | Role | Access |
 |---|---|
@@ -208,8 +282,10 @@ The control plane pod counts its requests (500m CPU, 1Gi memory) as a pod.
 | Field | Meaning |
 |---|---|
 | `status.phase` | `Pending`, `Provisioning`, `Ready`, `Suspended`, `Failed` or `Deleting`. |
-| `status.controlPlane.address` | The address of the control plane pod. |
-| `status.controlPlane.ready` | `true` when the pod is Ready and the kubeconfig exists. |
+| `status.controlPlane.address` | The address of the control plane pod, or the API address with three replicas. |
+| `status.controlPlane.podAddresses` | The addresses of the three control plane pods on the Subnet. Empty with one replica. |
+| `status.controlPlane.ready` | `true` when a quorum of the control plane pods (1 of 1, 2 of 3) and of the etcd members is Ready and the kubeconfig exists. |
+| `status.controlPlane.readyReplicas` | The count of ready control plane pods. |
 | `status.endpoint` | `https://<address>:6443`. |
 | `status.kubeconfigSecret` | The Secret with the kubeconfig. |
 | `status.workers` | One entry for each worker with the phase of its VM. |
@@ -224,7 +300,7 @@ The condition `Ready` has one of these reasons.
 | Reason | Cause | Action |
 |---|---|---|
 | `NotInProject` | The namespace is not a project namespace. | Make the cluster in a project namespace. |
-| `InvalidSpec` | The version or a CIDR has a wrong form. | Read the message and fix the field. |
+| `InvalidSpec` | The version or a CIDR has a wrong form, or `controlPlane.address` is set with 3 replicas. | Read the message and fix the field. |
 | `AddonDisabled` | The addon `clusters` is off or its kinds are not served. | Ask an administrator to turn the addon on. |
 | `SubnetNotFound` | The Subnet does not exist. | Make the Subnet or change `network.subnetRef`. |
 | `SubnetNotReady` | The Subnet or its Network is not ready. | Wait, or read the Subnet conditions. |
@@ -233,6 +309,9 @@ The condition `Ready` has one of these reasons.
 | `CIDROverlap` | A cluster CIDR overlaps the other CIDR, a Subnet of the Network or a platform range. | Choose other CIDRs. They are immutable, so make a new cluster. |
 | `VersionNotAllowed` | The version is not in the Setting `clusters.versions`. | Use an allowed version, or ask an administrator to change the Setting. |
 | `RuntimeUnavailable` | Tenant management networking needs the configured control-plane RuntimeClass, and it is absent or disabled. | Install the RuntimeClass selected by `container.runtime-class`. |
+| `TenantManagementRequired` | A control plane with 3 replicas needs `network.tenant-management.enabled`. | Ask an administrator to turn it on, or make a cluster with `controlPlane.replicas: 1`. |
+| `NotEnoughHosts` | A control plane with 3 replicas needs 3 hosts with the role `workload`. | Add hosts, or make a cluster with `controlPlane.replicas: 1`. |
+| `APIAddressPending` | The load balancer plane of the Network does not exist yet, or Fabric has not given the API `Vip` an address. | Wait. Check the Fabric `Vip` `<namespace>-kmc-<cluster>-vip`. |
 | `AddressOutsideSubnet` | `controlPlane.address` is not inside the Subnet. | Use an address of the Subnet. |
 | `AddressReserved` | `controlPlane.address` is the gateway, the network or broadcast address, or an excluded address. | Use another address. |
 | `AddressInUse` | Another pod or cluster holds `controlPlane.address`. | Use another address or leave the field empty. |
@@ -240,7 +319,7 @@ The condition `Ready` has one of these reasons.
 | `ExcludeIPsInvalid` | An `excludeIPs` entry of the Subnet is wrong. | Fix the Subnet. |
 | `ApplyFailed` | The API server refused an object of the cluster. | Read the operator log and fix the spec. |
 | `NameConflict` | An object with the name of a cluster object exists and the cluster does not own it. | Rename the object or the cluster. |
-| `ControlPlaneNotReady` | The control plane pod is not ready, or the kubeconfig does not exist. | Wait. Check the pod `kmc-<cluster>-0` and the security groups. |
+| `ControlPlaneNotReady` | The control plane pod is not ready, or the kubeconfig does not exist. With three replicas: fewer than 2 control plane pods or 2 etcd members are ready. | Wait. Check the pods `kmc-<cluster>-<n>` and `kmc-<cluster>-etcd-<n>` and the security groups. |
 | `WorkersNotReady` | A worker has no VM yet or its VM does not run. | Wait. Check the VM. |
 | `WorkerFailed` | A worker VM has the phase `Failed`. | Check the VM and recreate the worker. |
 | `WorkerCleanupPending` | The token request of a removed worker has been deleting for more than 5 minutes. | Check that the k0smotron operator runs. |

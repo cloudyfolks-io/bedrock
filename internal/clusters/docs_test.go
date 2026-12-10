@@ -28,7 +28,7 @@ func TestDocsDescribeEveryReason(t *testing.T) {
 func TestDocsNameTheContractValues(t *testing.T) {
 	text := clustersDoc(t)
 	for _, name := range []string{
-		VersionsSetting, "clusters.enabled", "count/kubernetesclusters.bedrock.cloudyfolks.io", "6443", "8132", "9443",
+		VersionsSetting, ReplicasSetting, EtcdImage, "workerSpread: Required", "clusters.enabled", "count/kubernetesclusters.bedrock.cloudyfolks.io", "6443", "8132", "9443",
 		"bastion", "ElasticIP", "kubectl delete node", "https://get.k0s.sh", "100.64.0.0/16", "100.65.0.0/16",
 		KubeconfigSecretName("<cluster>"), "status.kubeconfigSecret", "bedrock.cloudyfolks.io/kubernetescluster", "offset 10",
 	} {

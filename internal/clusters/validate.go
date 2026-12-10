@@ -22,6 +22,12 @@ func ValidateCluster(cluster v1alpha1.KubernetesCluster) []Issue {
 	if spread := cluster.Spec.WorkerSpread; spread != "" && spread != v1alpha1.WorkerSpreadPreferred && spread != v1alpha1.WorkerSpreadRequired {
 		issues = append(issues, Issue{Field: "spec.workerSpread", Message: "the value must be Preferred or Required"})
 	}
+	if replicas := cluster.Spec.ControlPlane.Replicas; replicas != nil && *replicas != v1alpha1.ControlPlaneReplicasSingle && *replicas != v1alpha1.ControlPlaneReplicasHighlyAvailable {
+		issues = append(issues, Issue{Field: "spec.controlPlane.replicas", Message: "the value must be 1 or 3"})
+	}
+	if HighlyAvailable(cluster.Spec) && cluster.Spec.ControlPlane.Address != "" {
+		issues = append(issues, Issue{Field: "spec.controlPlane.address", Message: "a control plane with 3 replicas gets its address from the load balancer plane: leave address empty"})
+	}
 	slices.SortFunc(issues, func(a, b Issue) int { return strings.Compare(a.Field, b.Field) })
 	return issues
 }

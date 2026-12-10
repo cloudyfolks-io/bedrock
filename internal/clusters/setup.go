@@ -53,7 +53,8 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 func clusterOfPod(_ context.Context, obj client.Object) []reconcile.Request {
 	labels := obj.GetLabels()
 	owner := metav1.GetControllerOf(obj)
-	if labels["app"] != "k0smotron" || labels["cluster"] == "" || owner == nil || owner.Kind != "StatefulSet" || owner.Name != StatefulSetName(labels["cluster"]) {
+	if labels["app"] != "k0smotron" || labels["cluster"] == "" || owner == nil || owner.Kind != "StatefulSet" ||
+		(owner.Name != StatefulSetName(labels["cluster"]) && owner.Name != EtcdStatefulSetName(labels["cluster"])) {
 		return nil
 	}
 	return []reconcile.Request{{NamespacedName: client.ObjectKey{Namespace: obj.GetNamespace(), Name: labels["cluster"]}}}

@@ -176,6 +176,8 @@ components:
     crdsToGroup: crds
     extraImages:
       - quay.io/k0sproject/k0s:v1.36.3-k0s.1
+      # The etcd of a highly available KubernetesCluster (internal/clusters.EtcdImage).
+      - quay.io/k0sproject/etcd:v3.7.1
   # The optional Build product. It has no manifests of its own: the component
   # carries the build images, and the operator starts the Build controllers
   # only when a release lists it. Delete this entry for a release without Build.

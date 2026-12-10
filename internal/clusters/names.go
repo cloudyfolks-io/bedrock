@@ -1,6 +1,8 @@
 package clusters
 
 import (
+	"strconv"
+
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
@@ -23,16 +25,80 @@ func SubnetName(spec v1alpha1.KubernetesClusterSpec) string {
 	return spec.Network.SubnetRef
 }
 
+// Replicas is the count of control plane pods of the spec. An empty field
+// counts as one replica: Bedrock writes the field before it makes anything.
+func Replicas(spec v1alpha1.KubernetesClusterSpec) int32 {
+	if spec.ControlPlane.Replicas == nil {
+		return v1alpha1.ControlPlaneReplicasSingle
+	}
+	return *spec.ControlPlane.Replicas
+}
+
+func HighlyAvailable(spec v1alpha1.KubernetesClusterSpec) bool {
+	return Replicas(spec) == v1alpha1.ControlPlaneReplicasHighlyAvailable
+}
+
+// Quorum is the count of ready members that a control plane of the given
+// size needs: 1 of 1, 2 of 3.
+func Quorum(replicas int32) int32 {
+	return replicas/2 + 1
+}
+
 func StatefulSetName(cluster string) string {
 	return "kmc-" + cluster
 }
 
 func ControlPlanePodName(cluster string) string {
-	return StatefulSetName(cluster) + "-0"
+	return ControlPlanePodNameAt(cluster, 0)
 }
 
+func ControlPlanePodNameAt(cluster string, ordinal int32) string {
+	return StatefulSetName(cluster) + "-" + strconv.Itoa(int(ordinal))
+}
+
+func ControlPlanePodNames(cluster string, replicas int32) []string {
+	names := make([]string, 0, replicas)
+	for ordinal := range replicas {
+		names = append(names, ControlPlanePodNameAt(cluster, ordinal))
+	}
+	return names
+}
+
+// ControlPlaneClaimName is the volume claim of the single control plane pod.
+// A highly available control plane keeps its state in etcd and has no
+// claim of its own.
 func ControlPlaneClaimName(cluster string) string {
 	return StatefulSetName(cluster) + "-" + ControlPlanePodName(cluster)
+}
+
+func EtcdStatefulSetName(cluster string) string {
+	return StatefulSetName(cluster) + "-etcd"
+}
+
+func EtcdPodNames(cluster string, replicas int32) []string {
+	names := make([]string, 0, replicas)
+	for ordinal := range replicas {
+		names = append(names, EtcdStatefulSetName(cluster)+"-"+strconv.Itoa(int(ordinal)))
+	}
+	return names
+}
+
+func EtcdClaimNames(cluster string, replicas int32) []string {
+	names := EtcdPodNames(cluster, replicas)
+	for index, pod := range names {
+		names[index] = "etcd-data-" + pod
+	}
+	return names
+}
+
+// APIName names the Fabric Vip and SwitchLBRules of the API address and the
+// disruption budget of the control plane pods.
+func APIName(cluster string) string {
+	return StatefulSetName(cluster)
+}
+
+func EtcdBudgetName(cluster string) string {
+	return EtcdStatefulSetName(cluster)
 }
 
 func KubeconfigSecretName(cluster string) string {

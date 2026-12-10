@@ -25,6 +25,13 @@ const (
 	// WorkerSpreadRequired never places two workers of one cluster on one
 	// host: a worker with no free host stays Pending.
 	WorkerSpreadRequired = "Required"
+
+	// ControlPlaneReplicasSingle runs the control plane as one pod with
+	// kine on SQLite.
+	ControlPlaneReplicasSingle int32 = 1
+	// ControlPlaneReplicasHighlyAvailable runs three control plane pods and
+	// a three-member etcd behind one API address.
+	ControlPlaneReplicasHighlyAvailable int32 = 3
 )
 
 type KubernetesClusterNetwork struct {
@@ -47,7 +54,17 @@ type KubernetesClusterNetwork struct {
 }
 
 // +kubebuilder:validation:XValidation:rule="has(self.address) == has(oldSelf.address) && (!has(self.address) || self.address == oldSelf.address)",message="address is immutable"
+// +kubebuilder:validation:XValidation:rule="!has(oldSelf.replicas) || (has(self.replicas) && self.replicas == oldSelf.replicas)",message="replicas is immutable"
+// +kubebuilder:validation:XValidation:rule="!has(self.replicas) || self.replicas == 1 || !has(self.address)",message="a control plane with 3 replicas gets its address from the load balancer plane: leave address empty"
 type KubernetesControlPlane struct {
+	// Replicas is the count of control plane pods: 1, or 3 for a highly
+	// available control plane with etcd. When it is empty, Bedrock sets it
+	// from the Setting clusters.default-control-plane-replicas before it
+	// makes the control plane. It is immutable, because the storage of the
+	// control plane cannot change.
+	// +kubebuilder:validation:Enum=1;3
+	// +optional
+	Replicas *int32 `json:"replicas,omitempty"`
 	// +kubebuilder:validation:MaxLength=15
 	// +kubebuilder:validation:XValidation:rule="isIP(self) && ip(self).family() == 4",message="address must be an IPv4 address"
 	// +optional
@@ -141,10 +158,22 @@ type KubernetesClusterSpec struct {
 }
 
 type KubernetesControlPlaneStatus struct {
+	// Address is the API address of the cluster: the address of the pod
+	// with one replica, or the virtual address in the load balancer plane
+	// with three replicas.
 	// +optional
 	Address string `json:"address,omitempty"`
+	// PodAddresses are the addresses of the control plane pods on the
+	// Subnet when the control plane has three replicas.
+	// +kubebuilder:validation:MaxItems=3
+	// +listType=atomic
+	// +optional
+	PodAddresses []string `json:"podAddresses,omitempty"`
 	// +optional
 	Ready bool `json:"ready,omitempty"`
+	// ReadyReplicas counts the ready control plane pods.
+	// +optional
+	ReadyReplicas int32 `json:"readyReplicas,omitempty"`
 }
 
 type KubernetesWorkerStatus struct {
