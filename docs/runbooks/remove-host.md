@@ -97,10 +97,13 @@ The command ends with `<host> removed`.
 On the removed host, when it still runs:
 
 ```
-sudo systemctl disable --now bedrock-agent.service
-sudo k0s reset
+sudo bedrock reset --yes
 sudo reboot
 ```
+
+`bedrock reset` stops `bedrock-agent.service`, unmaps the RBD devices of guest
+volumes while Ceph is reachable, and then runs `k0s reset`. See
+`docs/storage.md#reset-a-host-with-guest-volumes`.
 
 Wipe its OSD disks before you use them in another cluster. Bedrock refuses
 disks with an old Ceph signature.

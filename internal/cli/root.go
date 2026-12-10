@@ -31,6 +31,7 @@ func Commands() map[string]Command {
 		"backup":            backupCommand,
 		"registry":          registryCommand,
 		"node":              nodeCommand,
+		"reset":             resetCommand,
 	}
 }
 

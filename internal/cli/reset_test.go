@@ -1,0 +1,101 @@
+package cli
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/cloudyfolks-io/bedrock/internal/host"
+)
+
+func resetHost(t *testing.T) string {
+	t.Helper()
+	root := t.TempDir()
+	for path, content := range map[string]string{
+		"proc/self/mountinfo":             "600 22 252:0 / /var/lib/kubelet/pods/p1/volumes/kubernetes.io~csi/pvc-1/mount rw - ext4 /dev/rbd0 rw\n",
+		"sys/bus/rbd/remove_single_major": "",
+	} {
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(root, path)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(root, path), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.MkdirAll(filepath.Join(root, "sys", "bus", "rbd", "devices", "0"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return root
+}
+
+func indexOf(calls []string, prefix string) int {
+	return slices.IndexFunc(calls, func(call string) bool { return strings.HasPrefix(call, prefix) })
+}
+
+func TestResetUnmapsTheGuestDevicesBeforeK0sStopsCeph(t *testing.T) {
+	root := resetHost(t)
+	exec := &host.FakeExec{ResponsePrefixes: map[string]string{"": ""}}
+	var out, errOut bytes.Buffer
+	o := resetOptions{yes: true, deviceTimeout: time.Second, k0sTimeout: time.Second, k0sBin: "/usr/local/bin/k0s"}
+	if code := RunReset(context.Background(), o, ResetDeps{Exec: exec, Root: root}, &out, &errOut); code != 0 {
+		t.Fatalf("exit %d\n%s\n%s", code, out.String(), errOut.String())
+	}
+	unmount, unmap := indexOf(exec.Calls, "umount -l /var/lib/kubelet/pods/p1"), indexOf(exec.Calls, "sh -c printf '%s force'")
+	stop, reset := indexOf(exec.Calls, "/usr/local/bin/k0s stop"), indexOf(exec.Calls, "/usr/local/bin/k0s reset")
+	if unmount < 0 || unmap < 0 || stop < 0 || reset < 0 || !(unmount < unmap && unmap < stop && stop < reset) {
+		t.Fatalf("order of the calls:\n%s", strings.Join(exec.Calls, "\n"))
+	}
+	if !slices.Contains(exec.Calls, "systemctl disable --now bedrock-agent.service") {
+		t.Fatalf("the agent must stop: %v", exec.Calls)
+	}
+	if !strings.Contains(out.String(), "reboot the host") {
+		t.Fatalf("stdout %s", out.String())
+	}
+}
+
+func TestResetVolumesOnlyKeepsK0s(t *testing.T) {
+	root := resetHost(t)
+	exec := &host.FakeExec{ResponsePrefixes: map[string]string{"": ""}}
+	var out, errOut bytes.Buffer
+	o := resetOptions{volumesOnly: true, deviceTimeout: time.Second, k0sTimeout: time.Second, k0sBin: "/usr/local/bin/k0s"}
+	if code := RunReset(context.Background(), o, ResetDeps{Exec: exec, Root: root}, &out, &errOut); code != 0 {
+		t.Fatalf("exit %d %s", code, errOut.String())
+	}
+	if indexOf(exec.Calls, "/usr/local/bin/k0s") >= 0 || indexOf(exec.Calls, "systemctl") >= 0 {
+		t.Fatalf("calls %v", exec.Calls)
+	}
+}
+
+func TestResetReportsTheDevicesThatK0sResetWaitedFor(t *testing.T) {
+	root := resetHost(t)
+	exec := &host.FakeExec{
+		ResponsePrefixes: map[string]string{"umount ": "", "systemctl ": "", "/usr/local/bin/k0s stop": ""},
+		ErrorPrefixes:    map[string]error{"sh -c ": errors.New("no answer within 1s"), "/usr/local/bin/k0s reset": errors.New("no end within 1s")},
+	}
+	var out, errOut bytes.Buffer
+	o := resetOptions{yes: true, deviceTimeout: time.Second, k0sTimeout: time.Second, k0sBin: "/usr/local/bin/k0s"}
+	if code := RunReset(context.Background(), o, ResetDeps{Exec: exec, Root: root}, &out, &errOut); code != 1 {
+		t.Fatalf("exit %d", code)
+	}
+	for _, want := range []string{"failed: unmap /dev/rbd0", "RBD devices still mapped: [0]", "Reboot the host"} {
+		if !strings.Contains(errOut.String(), want) {
+			t.Fatalf("stderr lacks %q:\n%s", want, errOut.String())
+		}
+	}
+}
+
+func TestResetNeedsYes(t *testing.T) {
+	var errOut bytes.Buffer
+	if _, err := parseResetFlags(nil, &errOut); err == nil || !strings.Contains(errOut.String(), "--yes") {
+		t.Fatalf("parse = %v, %s", err, errOut.String())
+	}
+	if o, err := parseResetFlags([]string{"--volumes-only"}, &errOut); err != nil || !o.volumesOnly {
+		t.Fatalf("parse = %+v, %v", o, err)
+	}
+}

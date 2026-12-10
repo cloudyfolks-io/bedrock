@@ -60,7 +60,7 @@ Without a filter, the LVM tools of the host scan these devices, and udev activat
 When the host loses the Ceph cluster with a device still mapped (after `k0s reset`, or when the network stops first), I/O to the device waits forever.
 `lvm2-monitor.service` then blocks the shutdown for more than 4 minutes, until systemd kills it.
 
-The agent therefore writes this block to `/etc/lvm/lvmlocal.conf` with the HostConfig step `lvmFilter`:
+Bedrock therefore keeps the LVM of every host off these devices with this filter in `/etc/lvm/lvmlocal.conf`:
 
 ```
 devices {
@@ -68,9 +68,42 @@ devices {
 }
 ```
 
+`bedrock init` and `bedrock join` write it (step `lvm filter for guest volumes`), so every host has it, also with host management off.
+With host management on, the agent keeps it with the HostConfig step `lvmFilter`.
+The lines sit between the markers `# BEGIN bedrock` and `# END bedrock`.
+When `lvmlocal.conf` already has a `devices` section, the lines go into that section.
+
 The Ceph OSDs do not use LVM, and the filter does not hide the disks of the host.
-On a host without lvm2 the step is `Skipped`.
-When `lvm.conf` sets `global_filter`, or `lvmlocal.conf` already has a `devices` section, the step is `Skipped` and its message asks you to add the two rules yourself.
+On a host without lvm2 the step does nothing (`Skipped` for the agent).
+When `lvm.conf` or `lvmlocal.conf` sets `global_filter`, Bedrock leaves the file alone: `init` and `join` print `skipped:` and the agent step is `Skipped`.
+Then add `"r|^/dev/rbd|"` and `"r|^/dev/nbd|"` to your filter yourself.
+
+## Reset a host with guest volumes
+
+`k0s reset` stops the network and the Ceph clients of the host first.
+An RBD device that is still mapped then waits for its I/O forever: `k0s reset` hangs, and a mount of the device blocks the shutdown.
+The hosts have no `rbd` command, so `rbd unmap` is not available either.
+
+Run `bedrock reset` instead of `k0s reset`:
+
+```sh
+kubectl drain <node> --ignore-daemonsets --delete-emptydir-data   # first, from a controller
+sudo bedrock reset --yes
+sudo reboot
+```
+
+`bedrock reset` does these steps, each with a timeout, and goes on when one step does not answer:
+
+1. While k0s and Ceph still run, it unmounts (`umount -l`) the mounts of `/dev/rbd*` and `/dev/nbd*`, detaches the loop devices that kubelet holds on them, force-unmaps each RBD device through `/sys/bus/rbd/remove_single_major` (or `/sys/bus/rbd/remove`), and stops the `rbd-nbd` server of each NBD device. Each call has `--device-timeout` (30 s).
+2. It stops `bedrock-agent.service` and runs `k0s stop`.
+3. It releases the devices again, because kubelet can map a volume again until it stops.
+4. It runs `k0s reset` with `--k0s-timeout` (10 minutes).
+
+When a device does not unmap, the command names it and goes on. When `k0s reset` does not end, the command lists the RBD devices that are still mapped: reboot the host. The LVM filter keeps the shutdown from waiting for them.
+
+Drain the node first. A force unmap under a running VM gives the guest I/O errors.
+
+`sudo bedrock reset --volumes-only` does step 1 only and keeps k0s.
 
 ## Resources of the Ceph pods
 

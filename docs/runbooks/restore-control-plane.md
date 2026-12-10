@@ -187,11 +187,12 @@ bedrock token create --roles control-plane
 ```
 
 Then, on one other controller, remove its state. Stop the workloads that
-use RBD volumes on the node first, or force-unmap the RBD devices, so that
-the reset does not wait for IO:
+use RBD volumes on the node first. `bedrock reset` unmaps the RBD devices
+that are still mapped before `k0s reset` stops Ceph, so that the reset does
+not wait for IO (see `docs/storage.md#reset-a-host-with-guest-volumes`):
 
 ```sh
-timeout 600 k0s reset
+bedrock reset --yes
 reboot
 ```
 

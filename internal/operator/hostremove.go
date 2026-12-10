@@ -338,7 +338,7 @@ func RemoveHost(ctx context.Context, env RemoveEnv, name string) error {
 			return fmt.Errorf("%s: %s: %w", name, step.label, err)
 		}
 	}
-	env.Log(fmt.Sprintf("%s removed. Before you reuse the machine run `k0s reset` on it and wipe its OSD disks", name))
+	env.Log(fmt.Sprintf("%s removed. Before you reuse the machine run `bedrock reset --yes` on it and wipe its OSD disks", name))
 	return nil
 }
 

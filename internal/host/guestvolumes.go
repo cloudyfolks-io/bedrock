@@ -1,0 +1,222 @@
+package host
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io/fs"
+	"maps"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
+)
+
+// DetachedExec runs a command and gives up waiting when the context ends.
+// RealExec waits for the killed process, and a process that sits in an
+// uninterruptible kernel call (D state, an RBD device whose Ceph cluster is
+// gone) never exits. DetachedExec leaves such a process behind, so the caller
+// can report it and go on.
+type DetachedExec struct{}
+
+func (DetachedExec) Run(ctx context.Context, name string, args ...string) (string, error) {
+	cmd := exec.Command(name, args...)
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	if err := cmd.Start(); err != nil {
+		return "", fmt.Errorf("%s %s: %w", name, strings.Join(args, " "), err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	select {
+	case err := <-done:
+		if err != nil {
+			return stdout.String(), fmt.Errorf("%s %s: %w: %s", name, strings.Join(args, " "), runError(ctx, err), strings.TrimSpace(stderr.String()))
+		}
+		return stdout.String(), nil
+	case <-ctx.Done():
+		_ = cmd.Process.Kill()
+		return "", fmt.Errorf("%s %s: %w", name, strings.Join(args, " "), context.Cause(ctx))
+	}
+}
+
+var (
+	rbdDevice   = regexp.MustCompile(`^/dev/rbd[0-9]+(p[0-9]+)?$`)
+	nbdDevice   = regexp.MustCompile(`^/dev/nbd[0-9]+(p[0-9]+)?$`)
+	guestDevice = regexp.MustCompile(`^/(rbd|nbd)[0-9]+(p[0-9]+)?$`)
+)
+
+// VolumeRelease removes the RBD and NBD devices of guest volumes from a
+// host while its network and Ceph still work. Hosts have no rbd CLI, so the
+// RBD devices go through /sys/bus/rbd. Every command has a timeout.
+type VolumeRelease struct {
+	Root    string
+	Exec    Exec
+	Timeout time.Duration
+}
+
+// VolumeReport lists what Release did and what it could not do.
+type VolumeReport struct {
+	Released []string
+	Failed   []string
+}
+
+// Release lazily unmounts the mounts of guest devices, detaches the loop
+// devices that kubelet holds on them, force-unmaps the RBD devices and stops
+// the servers of the NBD devices.
+func (v VolumeRelease) Release(ctx context.Context) (VolumeReport, error) {
+	var report VolumeReport
+	mounts, err := v.guestMounts()
+	if err != nil {
+		return report, err
+	}
+	for _, target := range mounts {
+		v.run(ctx, &report, "unmount "+target, "umount", "-l", target)
+	}
+	loops, err := v.guestLoops()
+	if err != nil {
+		return report, err
+	}
+	for _, loop := range loops {
+		v.run(ctx, &report, "detach "+loop, "losetup", "-d", loop)
+	}
+	rbds, err := v.RBDDevices()
+	if err != nil {
+		return report, err
+	}
+	remove := filepath.Join(v.Root, "sys", "bus", "rbd", "remove_single_major")
+	if _, err := os.Stat(remove); err != nil {
+		remove = filepath.Join(v.Root, "sys", "bus", "rbd", "remove")
+	}
+	for _, id := range rbds {
+		// "force" unmaps a device that is still open, as rbd unmap -o force does.
+		v.run(ctx, &report, "unmap /dev/rbd"+id, "sh", "-c", `printf '%s force' "$1" > "$2"`, "sh", id, remove)
+	}
+	nbds, err := v.nbdServers()
+	if err != nil {
+		return report, err
+	}
+	for _, device := range slices.Sorted(maps.Keys(nbds)) {
+		v.run(ctx, &report, "stop the server of "+device, "kill", "-TERM", nbds[device])
+	}
+	return report, nil
+}
+
+func (v VolumeRelease) run(ctx context.Context, report *VolumeReport, what, name string, args ...string) {
+	callCtx, cancel := context.WithTimeoutCause(ctx, v.Timeout, fmt.Errorf("no answer within %s", v.Timeout))
+	defer cancel()
+	if _, err := v.Exec.Run(callCtx, name, args...); err != nil {
+		report.Failed = append(report.Failed, fmt.Sprintf("%s: %v", what, err))
+		return
+	}
+	report.Released = append(report.Released, what)
+}
+
+// RBDDevices lists the ids of the mapped RBD devices.
+func (v VolumeRelease) RBDDevices() ([]string, error) {
+	entries, err := os.ReadDir(filepath.Join(v.Root, "sys", "bus", "rbd", "devices"))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var ids []string
+	for _, entry := range entries {
+		ids = append(ids, entry.Name())
+	}
+	slices.Sort(ids)
+	return ids, nil
+}
+
+// guestMounts lists the mount points of RBD and NBD devices, also the bind
+// mounts of their device files that kubelet makes for block volumes. A mount
+// comes before the mounts that it is under.
+func (v VolumeRelease) guestMounts() ([]string, error) {
+	file, err := os.Open(filepath.Join(v.Root, "proc", "self", "mountinfo"))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	var targets []string
+	scanner := bufio.NewScanner(file)
+	for scanner.Scan() {
+		fields := strings.Fields(scanner.Text())
+		separator := slices.Index(fields, "-")
+		if separator < 5 || separator+2 >= len(fields) {
+			continue
+		}
+		root, target, fstype, source := fields[3], fields[4], fields[separator+1], fields[separator+2]
+		if rbdDevice.MatchString(source) || nbdDevice.MatchString(source) || (fstype == "devtmpfs" && guestDevice.MatchString(root)) {
+			targets = append(targets, unescapeMount(target))
+		}
+	}
+	if err := scanner.Err(); err != nil {
+		return nil, err
+	}
+	slices.SortFunc(targets, func(a, b string) int { return strings.Compare(b, a) })
+	return slices.Compact(targets), nil
+}
+
+func unescapeMount(path string) string {
+	return strings.NewReplacer(`\040`, " ", `\011`, "\t", `\012`, "\n", `\134`, `\`).Replace(path)
+}
+
+// guestLoops lists the loop devices whose backing file is an RBD or NBD device.
+func (v VolumeRelease) guestLoops() ([]string, error) {
+	entries, err := os.ReadDir(filepath.Join(v.Root, "sys", "block"))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var loops []string
+	for _, entry := range entries {
+		if !strings.HasPrefix(entry.Name(), "loop") {
+			continue
+		}
+		backing, err := os.ReadFile(filepath.Join(v.Root, "sys", "block", entry.Name(), "loop", "backing_file"))
+		if err != nil {
+			continue
+		}
+		file := strings.TrimSuffix(strings.TrimSpace(string(backing)), " (deleted)")
+		if rbdDevice.MatchString(file) || nbdDevice.MatchString(file) {
+			loops = append(loops, "/dev/"+entry.Name())
+		}
+	}
+	return loops, nil
+}
+
+// nbdServers maps each connected NBD device to the pid of its server
+// (rbd-nbd in the CSI node plugin). Without the server the kernel fails the
+// I/O of the device instead of waiting for it.
+func (v VolumeRelease) nbdServers() (map[string]string, error) {
+	entries, err := os.ReadDir(filepath.Join(v.Root, "sys", "block"))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	servers := map[string]string{}
+	for _, entry := range entries {
+		if !strings.HasPrefix(entry.Name(), "nbd") {
+			continue
+		}
+		pid, err := os.ReadFile(filepath.Join(v.Root, "sys", "block", entry.Name(), "pid"))
+		if err != nil || strings.TrimSpace(string(pid)) == "" {
+			continue
+		}
+		servers["/dev/"+entry.Name()] = strings.TrimSpace(string(pid))
+	}
+	return servers, nil
+}

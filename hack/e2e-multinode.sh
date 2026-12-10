@@ -209,14 +209,9 @@ stage_tenant() {
 
 script_reset_node() {
   cat <<'SCRIPT'
-k0s stop || true
-for mount in $(findmnt -rn -o TARGET | grep '/var/lib/kubelet/plugins/kubernetes.io/csi' | sort -r); do
-  umount -l "$mount" || true
-done
-for device in /dev/rbd[0-9]*; do
-  [ -b "$device" ] && rbd unmap -o force "$device" || true
-done
-timeout 600 k0s reset || {
+# bedrock reset unmaps the guest devices through sysfs while Ceph still answers,
+# then stops and resets k0s; each step has a timeout. The hosts have no rbd CLI.
+timeout 900 bedrock reset --yes --k0s-timeout 600s || {
   status=$?
   echo "k0s reset ended with $status, state of the node follows" >&2
   ps -eo pid,stat,wchan:32,cmd | awk '$2 ~ /D/' >&2

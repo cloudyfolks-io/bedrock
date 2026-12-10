@@ -1,0 +1,121 @@
+package cli
+
+import (
+	"context"
+	"flag"
+	"fmt"
+	"io"
+	"os/signal"
+	"syscall"
+	"time"
+
+	"github.com/cloudyfolks-io/bedrock/internal/host"
+	"github.com/cloudyfolks-io/bedrock/internal/k0s"
+)
+
+const resetUsage = "usage: bedrock reset --yes [--volumes-only] [--device-timeout 30s] [--k0s-timeout 10m] [--k0s-bin FILE]"
+
+type resetOptions struct {
+	yes           bool
+	volumesOnly   bool
+	deviceTimeout time.Duration
+	k0sTimeout    time.Duration
+	k0sBin        string
+}
+
+// ResetDeps are the host access of bedrock reset. Exec must not wait for a
+// process that hangs in the kernel, see host.DetachedExec.
+type ResetDeps struct {
+	Exec host.Exec
+	Root string
+}
+
+func resetCommand(args []string, stdout, stderr io.Writer) int {
+	o, err := parseResetFlags(args, stderr)
+	if err != nil {
+		return 2
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
+	defer stop()
+	return RunReset(ctx, o, ResetDeps{Exec: host.DetachedExec{}, Root: "/"}, stdout, stderr)
+}
+
+func parseResetFlags(args []string, stderr io.Writer) (resetOptions, error) {
+	flags := flag.NewFlagSet("reset", flag.ContinueOnError)
+	flags.SetOutput(stderr)
+	var o resetOptions
+	flags.BoolVar(&o.yes, "yes", false, "remove k0s and the cluster state from this host")
+	flags.BoolVar(&o.volumesOnly, "volumes-only", false, "only release the RBD and NBD devices of guest volumes, keep k0s")
+	flags.DurationVar(&o.deviceTimeout, "device-timeout", 30*time.Second, "timeout of each unmount and unmap")
+	flags.DurationVar(&o.k0sTimeout, "k0s-timeout", 10*time.Minute, "timeout of k0s stop and of k0s reset")
+	flags.StringVar(&o.k0sBin, "k0s-bin", k0s.DefaultBinary, "k0s binary path")
+	if err := flags.Parse(args); err != nil {
+		return o, err
+	}
+	if flags.NArg() > 0 || (!o.yes && !o.volumesOnly) {
+		fmt.Fprintln(stderr, resetUsage)
+		fmt.Fprintln(stderr, "bedrock reset removes k0s and the cluster state from this host: pass --yes")
+		return o, fmt.Errorf("--yes is required")
+	}
+	return o, nil
+}
+
+// RunReset removes a host from its cluster without hanging on guest volumes.
+// It releases the RBD and NBD devices while k0s still runs, because k0s
+// reset stops the network and Ceph first: a device that is still mapped then
+// waits for ever, and k0s reset and later the shutdown (lvm2-monitor) hang.
+func RunReset(ctx context.Context, o resetOptions, deps ResetDeps, stdout, stderr io.Writer) int {
+	volumes := host.VolumeRelease{Root: deps.Root, Exec: deps.Exec, Timeout: o.deviceTimeout}
+	release := func() bool {
+		step(stdout, "releasing the RBD and NBD devices of guest volumes")
+		report, err := volumes.Release(ctx)
+		for _, line := range report.Released {
+			fmt.Fprintf(stdout, "    %s\n", line)
+		}
+		for _, line := range report.Failed {
+			fmt.Fprintf(stderr, "    failed: %s\n", line)
+		}
+		if err != nil {
+			fmt.Fprintln(stderr, err)
+			return false
+		}
+		return len(report.Failed) == 0
+	}
+	released := release()
+	if o.volumesOnly {
+		if !released {
+			return 1
+		}
+		return 0
+	}
+	k0sCall := func(args ...string) error {
+		callCtx, cancel := context.WithTimeoutCause(ctx, o.k0sTimeout, fmt.Errorf("no end within %s", o.k0sTimeout))
+		defer cancel()
+		_, err := deps.Exec.Run(callCtx, o.k0sBin, args...)
+		return err
+	}
+	step(stdout, "stopping the bedrock agent")
+	agentCtx, cancel := context.WithTimeout(ctx, o.deviceTimeout)
+	if _, err := deps.Exec.Run(agentCtx, "systemctl", "disable", "--now", "bedrock-agent.service"); err != nil {
+		fmt.Fprintf(stderr, "    %v\n", err)
+	}
+	cancel()
+	step(stdout, "k0s stop")
+	if err := k0sCall("stop"); err != nil {
+		fmt.Fprintf(stderr, "    %v\n", err)
+	}
+	// kubelet can map a device again until k0s stops.
+	if !release() {
+		fmt.Fprintln(stderr, "some devices are still mapped: k0s reset can wait for them until its timeout")
+	}
+	step(stdout, "k0s reset")
+	if err := k0sCall("reset"); err != nil {
+		fmt.Fprintln(stderr, err)
+		if ids, _ := volumes.RBDDevices(); len(ids) > 0 {
+			fmt.Fprintf(stderr, "RBD devices still mapped: %v. Reboot the host; the LVM filter of /etc/lvm/lvmlocal.conf keeps the shutdown from waiting for them\n", ids)
+		}
+		return 1
+	}
+	fmt.Fprintln(stdout, "reset done: reboot the host before it joins a cluster again")
+	return 0
+}
