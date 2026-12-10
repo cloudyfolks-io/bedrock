@@ -78,6 +78,15 @@ func UpgradeGroup(ctx context.Context, c client.Client, bundle Bundle, vars map[
 	return applyNamedGroup(ctx, c, bundle, vars, gates, interval, groupTimeout, name, before, after, groupEvents{before: "pre-upgrade", beforeReady: beforeReady, after: "post-upgrade"})
 }
 
+// ReapplyGroup applies the objects of one group again without its Helm
+// hooks. A change of the cluster's members (a join or a host removal)
+// re-renders a group, but its version stays, so the pre-upgrade and
+// post-upgrade hooks of the chart have nothing to do and would only touch
+// the running network on every join.
+func ReapplyGroup(ctx context.Context, c client.Client, bundle Bundle, vars map[string]string, gates Gates, interval, groupTimeout time.Duration, name string, before, beforeReady, after func(ctx context.Context, group Group) error) error {
+	return applyNamedGroup(ctx, c, bundle, vars, gates, interval, groupTimeout, name, before, after, groupEvents{beforeReady: beforeReady})
+}
+
 func applyNamedGroup(ctx context.Context, c client.Client, bundle Bundle, vars map[string]string, gates Gates, interval, groupTimeout time.Duration, name string, before, after func(ctx context.Context, group Group) error, events groupEvents) error {
 	bundle, err := Substitute(bundle, vars)
 	if err != nil {

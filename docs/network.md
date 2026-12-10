@@ -1003,6 +1003,8 @@ The operator compares `NODE_IPS` with the addresses of the nodes that have the l
 When they differ, the operator renders the `fabric` group of the release again and applies it.
 This happens when a control-plane node joins, and when a node object is deleted.
 It does not happen when the list is the same.
+The operator records the applied list in the annotation `bedrock.cloudyfolks.io/fabric-masters-applied` of the Cluster, so each list is applied once.
+This apply has no Helm hooks: the version of Fabric stays, so the `pre-upgrade` and `post-upgrade` Jobs of the chart run only on an upgrade.
 
 When the cluster grows from one node to three nodes, the new pods join the raft cluster through the address of the first node.
 The pod on the first node keeps its database file and stays up until the two new members are ready.
