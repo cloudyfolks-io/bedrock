@@ -214,6 +214,11 @@ func RunInit(ctx context.Context, args []string, deps InitDeps, stdout, stderr i
 		}
 	}
 
+	configPath := filepath.Join(deps.Root, "etc", "k0s", "k0s.yaml")
+	if err := checkK0sNetworks(configPath, o.dataDir, running, config.NetworksOf(cfg)); err != nil {
+		return fail(stderr, err)
+	}
+
 	step(stdout, "k0s %s", bundle.Spec.K0sVersion)
 	if err := ensureK0s(ctx, k0sClient, o, bundle, facts.Arch); err != nil {
 		return fail(stderr, err)
@@ -228,7 +233,6 @@ func RunInit(ctx context.Context, args []string, deps InitDeps, stdout, stderr i
 		return fail(stderr, err)
 	}
 
-	configPath := filepath.Join(deps.Root, "etc", "k0s", "k0s.yaml")
 	encryptionInput, err := readEncryptionFacts(deps.Root, configPath, o.dataDir, running)
 	if err != nil {
 		return fail(stderr, err)
@@ -602,9 +606,6 @@ func removeBundleDir(dir string) {
 func writeK0sConfig(path string, cfg v1alpha1.ClusterConfig, extra map[string]string) error {
 	sans := []string{cfg.Spec.API.VIP, "api." + cfg.Spec.Platform.Host}
 	networks := config.NetworksOf(cfg)
-	if err := checkK0sNetworks(path, networks); err != nil {
-		return err
-	}
 	raw, err := k0s.RenderConfig(k0s.Config{VIP: cfg.Spec.API.VIP, SANs: sans, PodCIDR: networks.Pod, ServiceCIDR: networks.Service, APIExtraArgs: apiExtraArgs(extra), NodePortAddresses: nodePortAddresses(cfg.Spec.Network.ManagementCIDR)})
 	if err != nil {
 		return err
@@ -615,9 +616,19 @@ func writeK0sConfig(path string, cfg v1alpha1.ClusterConfig, extra map[string]st
 	return os.WriteFile(path, raw, 0o600)
 }
 
-// checkK0sNetworks refuses to rewrite the k0s.yaml of an earlier init with
-// other pod or service networks: k0s keeps the networks it started with.
-func checkK0sNetworks(path string, networks config.Networks) error {
+// checkK0sNetworks refuses to rewrite the k0s.yaml of an installed k0s with
+// other pod or service networks: k0s keeps the networks it started with. It
+// runs before init changes the host. k0s reset keeps /etc/k0s/k0s.yaml but
+// removes the data directory, so the k0s.yaml of a reset host belongs to no
+// cluster and a new init may choose other networks.
+func checkK0sNetworks(path, dataDir string, running bool, networks config.Networks) error {
+	installed, err := dirExists(filepath.Join(dataDir, "etcd"))
+	if err != nil {
+		return err
+	}
+	if !running && !installed {
+		return nil
+	}
 	raw, err := os.ReadFile(path)
 	if os.IsNotExist(err) {
 		return nil
