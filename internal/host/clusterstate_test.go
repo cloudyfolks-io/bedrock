@@ -64,3 +64,20 @@ func TestRemoveCNIConfigRemovesMultusAndFabric(t *testing.T) {
 		t.Fatalf("/etc/cni/multus must be gone: %v", err)
 	}
 }
+
+func TestRemoveRookStateRemovesTheMonitorStores(t *testing.T) {
+	root := t.TempDir()
+	store := filepath.Join(root, "var", "lib", "rook", "mon-a", "data", "store.db")
+	if err := os.MkdirAll(store, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if removed, err := RemoveRookState(root); err != nil || !removed {
+		t.Fatalf("removed %v, %v", removed, err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "var", "lib", "rook")); !os.IsNotExist(err) {
+		t.Fatalf("/var/lib/rook must be gone: %v", err)
+	}
+	if removed, err := RemoveRookState(root); err != nil || removed {
+		t.Fatalf("a host without Rook: %v, %v", removed, err)
+	}
+}

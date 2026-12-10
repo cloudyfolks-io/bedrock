@@ -196,6 +196,11 @@ bedrock reset --yes
 reboot
 ```
 
+`bedrock reset` also removes the Ceph monitor store (`/var/lib/rook`) and the
+OVN databases of the controller. When it joins again, its monitor gets a new
+store from the two others, and `ovn-central` rejoins the raft clusters under
+its old server ID (the raft headers stay).
+
 On that controller, join with the token and the bundle of the previous
 version:
 

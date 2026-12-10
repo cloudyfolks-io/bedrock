@@ -24,6 +24,7 @@ func resetHost(t *testing.T) string {
 		"etc/origin/ovn/ovnnb_db.db":             "old cluster",
 		"etc/origin/ovn/ovnnb_db.hdr":            "raft header",
 		"etc/cni/net.d/00-multus.conf":           "old cluster",
+		"var/lib/rook/mon-a/data/keyring":        "old cluster",
 	} {
 		if err := os.MkdirAll(filepath.Dir(filepath.Join(root, path)), 0o755); err != nil {
 			t.Fatal(err)
@@ -85,6 +86,11 @@ func TestResetUnmapsTheGuestDevicesBeforeK0sStopsCeph(t *testing.T) {
 	// would send every pod network to a multus daemon that does not run yet.
 	if _, err := os.Stat(filepath.Join(root, "etc", "cni", "net.d", "00-multus.conf")); !os.IsNotExist(err) {
 		t.Fatalf("the multus CNI config of the old cluster must be removed: %v", err)
+	}
+	// Rook names the monitors of a new cluster a, b, c again: mon.a must not
+	// start with the store of the old cluster.
+	if _, err := os.Stat(filepath.Join(root, "var", "lib", "rook")); !os.IsNotExist(err) {
+		t.Fatalf("the Rook state of the old cluster must be removed: %v", err)
 	}
 }
 

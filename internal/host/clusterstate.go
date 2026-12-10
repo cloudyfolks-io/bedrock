@@ -64,3 +64,24 @@ func RemoveCNIConfig(root string) ([]string, error) {
 	}
 	return removed, errors.Join(errs...)
 }
+
+// RookDataDir is dataDirHostPath of the CephCluster, relative to the root.
+const RookDataDir = "var/lib/rook"
+
+// RemoveRookState removes the Ceph monitor stores and the Rook files of a
+// host that leaves its cluster. Rook names the monitors of a new cluster a,
+// b, c again, and the mkfs of a monitor keeps a store that is already there:
+// a new cluster on the host would start mon.a with the monitor map and keys
+// of the old cluster, and wait for ever for the old peers. A host that joins
+// the same cluster again gets a new store from the monitor quorum. The OSD
+// data is on the OSD disks, not here.
+func RemoveRookState(root string) (bool, error) {
+	path := filepath.Join(root, RookDataDir)
+	if _, err := os.Lstat(path); errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	if err := os.RemoveAll(path); err != nil {
+		return false, err
+	}
+	return true, nil
+}
