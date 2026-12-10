@@ -732,6 +732,14 @@ func TestKubeVIPManifestSetsNoLoadBalancerClassEnvironment(t *testing.T) {
 	}
 }
 
+func TestKubeVIPDataKeepsTheDefaultControlPlaneLease(t *testing.T) {
+	// manifests/10-kube-vip elects the Services leader with plndr-cp-lock, the
+	// default control-plane lease; see internal/release/kubevip_test.go.
+	if _, ok := kubeVIPData("10.0.0.250", "eth0")["vip_leasename"]; ok {
+		t.Fatal("kubeVIPData renames the control-plane lease")
+	}
+}
+
 type initRun struct {
 	c    client.Client
 	root string

@@ -1020,6 +1020,9 @@ The output of `cluster/status` must list three servers for each database.
 
 Traefik runs on each control-plane node, and the Service of Traefik uses `externalTrafficPolicy: Local`.
 The VIP always sits on a node that has a Traefik pod, and the pod sees the real source address of each client.
+The Service of Traefik has the address of the API VIP.
+kube-vip elects the leader for Services with the lease of the control plane (`svc_leasename: plndr-cp-lock` in the DaemonSet), so the node that holds the API VIP also announces the Service.
+With two leases, the two leaders can be on two nodes after a failover, and both nodes then answer ARP for the VIP.
 With the policy `Cluster`, all clients would look like one node address.
 The Setting `registry.admin-allow-cidrs` and the rate limit of the public object storage route (`objectstorage.rate-limit`) use the source address.
 Without the policy `Local`, they would act on the node address and not on the client.
