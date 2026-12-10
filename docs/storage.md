@@ -99,6 +99,7 @@ sudo reboot
 3. It releases the devices again, because kubelet can map a volume again until it stops.
 4. It runs `k0s reset --kubelet-root-dir /var/lib/kubelet` with `--k0s-timeout` (10 minutes). Without the flag, `k0s reset` keeps `/var/lib/kubelet` and the kubelet serving certificate of the old cluster, and the API server of a new cluster refuses that kubelet for `kubectl logs`, `exec` and metrics.
 5. It removes the OVN databases `/etc/origin/ovn/ovnnb_db.db` and `ovnsb_db.db`. `ovn-central` trusts an existing database: on a new cluster it would start as a member of the old raft cluster and wait for ever for the old peers. The raft headers (`*.hdr`) stay, so a host that joins the same cluster again (for example after a control-plane restore) rejoins under its old raft server ID.
+6. It removes the CNI configuration of multus and Fabric (`/etc/cni/net.d/00-multus.conf`, `multus.d`, `01-fabric.conflist` and `/etc/cni/multus`). A new cluster installs Fabric before multus; with the old multus configuration, no pod would get a network until multus runs, and the install would stop.
 
 When a device does not unmap, the command names it and goes on. When `k0s reset` does not end, the command lists the RBD devices that are still mapped: reboot the host. The LVM filter keeps the shutdown from waiting for them.
 

@@ -40,3 +40,27 @@ func TestRemoveOVNDatabasesKeepsTheRaftHeaders(t *testing.T) {
 		t.Fatalf("a host without OVN: %v %v", removed, err)
 	}
 }
+
+func TestRemoveCNIConfigRemovesMultusAndFabric(t *testing.T) {
+	root := t.TempDir()
+	for _, rel := range []string{"etc/cni/net.d/00-multus.conf", "etc/cni/net.d/multus.d/daemon-config.json", "etc/cni/net.d/01-fabric.conflist", "etc/cni/net.d/10-other.conflist", "etc/cni/multus/net.d/multus.kubeconfig"} {
+		path := filepath.Join(root, rel)
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	removed, err := RemoveCNIConfig(root)
+	if err != nil || len(removed) != 4 {
+		t.Fatalf("removed %v, %v", removed, err)
+	}
+	left, err := os.ReadDir(filepath.Join(root, "etc", "cni", "net.d"))
+	if err != nil || len(left) != 1 || left[0].Name() != "10-other.conflist" {
+		t.Fatalf("left %v, %v", left, err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "etc", "cni", "multus")); !os.IsNotExist(err) {
+		t.Fatalf("/etc/cni/multus must be gone: %v", err)
+	}
+}

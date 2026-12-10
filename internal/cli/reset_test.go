@@ -23,6 +23,7 @@ func resetHost(t *testing.T) string {
 		"etc/systemd/system/bedrock-vip.service": host.VIPUnit("10.0.10.10", "mgmt0"),
 		"etc/origin/ovn/ovnnb_db.db":             "old cluster",
 		"etc/origin/ovn/ovnnb_db.hdr":            "raft header",
+		"etc/cni/net.d/00-multus.conf":           "old cluster",
 	} {
 		if err := os.MkdirAll(filepath.Dir(filepath.Join(root, path)), 0o755); err != nil {
 			t.Fatal(err)
@@ -79,6 +80,11 @@ func TestResetUnmapsTheGuestDevicesBeforeK0sStopsCeph(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(root, "etc", "origin", "ovn", "ovnnb_db.hdr")); err != nil {
 		t.Fatalf("the raft header must stay: %v", err)
+	}
+	// A new cluster installs Fabric before multus: the old multus config
+	// would send every pod network to a multus daemon that does not run yet.
+	if _, err := os.Stat(filepath.Join(root, "etc", "cni", "net.d", "00-multus.conf")); !os.IsNotExist(err) {
+		t.Fatalf("the multus CNI config of the old cluster must be removed: %v", err)
 	}
 }
 

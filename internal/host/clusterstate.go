@@ -33,3 +33,34 @@ func RemoveOVNDatabases(root string) ([]string, error) {
 	}
 	return removed, errors.Join(errs...)
 }
+
+// CNIConfigPaths are the CNI configurations that the multus and Fabric
+// DaemonSets write on every host, relative to the root.
+var CNIConfigPaths = []string{
+	"etc/cni/net.d/00-multus.conf",
+	"etc/cni/net.d/multus.d",
+	"etc/cni/net.d/01-fabric.conflist",
+	"etc/cni/multus",
+}
+
+// RemoveCNIConfig removes the CNI configuration of multus and Fabric from a
+// host that leaves its cluster. A new cluster installs Fabric before multus:
+// with the old 00-multus.conf in place, kubelet hands every pod network to
+// multus-shim, which waits for a multus daemon that does not run yet, and the
+// install stops.
+func RemoveCNIConfig(root string) ([]string, error) {
+	var removed []string
+	var errs []error
+	for _, rel := range CNIConfigPaths {
+		path := filepath.Join(root, rel)
+		if _, err := os.Lstat(path); errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err := os.RemoveAll(path); err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		removed = append(removed, path)
+	}
+	return removed, errors.Join(errs...)
+}

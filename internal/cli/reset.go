@@ -146,6 +146,15 @@ func RunReset(ctx context.Context, o resetOptions, deps ResetDeps, stdout, stder
 		fmt.Fprintln(stderr, err)
 		return 1
 	}
+	step(stdout, "removing the CNI configuration of multus and Fabric")
+	removed, err = host.RemoveCNIConfig(deps.Root)
+	for _, path := range removed {
+		fmt.Fprintf(stdout, "    %s\n", path)
+	}
+	if err != nil {
+		fmt.Fprintln(stderr, err)
+		return 1
+	}
 	fmt.Fprintln(stdout, "reset done: reboot the host before it joins a cluster again")
 	return 0
 }
