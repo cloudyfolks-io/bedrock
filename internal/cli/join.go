@@ -205,6 +205,13 @@ func RunJoin(ctx context.Context, args []string, deps InitDeps, stdout, stderr i
 	step(stdout, "installing k0s %s", opts.Role)
 	if !running {
 		opts.Force = true
+		taint, err := holdWorkloadsForImages(deps.Root, bundleDir, stdout)
+		if err != nil {
+			return fail(stderr, err)
+		}
+		if taint {
+			opts.Taints = []string{roles.ImagesImportingRegistration}
+		}
 		if err := k0sClient.Install(ctx, opts); err != nil {
 			return fail(stderr, err)
 		}
@@ -246,6 +253,32 @@ func RunJoin(ctx context.Context, args []string, deps InitDeps, stdout, stderr i
 	fmt.Fprintf(stdout, "joined as %s\n", strings.Join(nodeRoles, ","))
 	removeBundleDir(bundleDir)
 	return 0
+}
+
+// holdWorkloadsForImages records the images of the bundle for the agent and
+// asks for the taint that keeps workloads off the new node until k0s has
+// imported them. Without it the first pods of a joined host sat in
+// ImagePullBackOff for minutes on an air-gapped cluster.
+func holdWorkloadsForImages(root, bundleDir string, stdout io.Writer) (bool, error) {
+	if bundleDir == "" {
+		return false, nil
+	}
+	spec, err := release.LoadBundleSpec(bundleDir)
+	if err != nil {
+		return false, err
+	}
+	if len(spec.Images) == 0 {
+		return false, nil
+	}
+	images := host.JoinImages{Missing: len(spec.Images)}
+	for _, image := range spec.Images {
+		images.Images = append(images.Images, image.Ref)
+	}
+	if err := host.WriteJoinImages(root, images); err != nil {
+		return false, err
+	}
+	fmt.Fprintf(stdout, "    the node has the taint %s until its %d bundle images are imported\n", roles.ImagesImportingTaint, len(images.Images))
+	return true, nil
 }
 
 // joinVIPInterface names the interface for the boot-time VIP of a joining

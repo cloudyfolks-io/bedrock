@@ -279,7 +279,7 @@ func importBackoff(attempts int) time.Duration {
 func importsCondition(deps Deps, generation int64) []metav1.Condition {
 	state := readImportState(deps.Root)
 	if state.LastError == "" {
-		return nil
+		return joinImagesCondition(deps, generation)
 	}
 	return []metav1.Condition{condition(v1alpha1.ConditionImagesImported, metav1.ConditionFalse, "ImportFailed", state.LastError, generation)}
 }

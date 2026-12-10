@@ -19,6 +19,11 @@ const (
 	ConditionMaintenanceMode    = "MaintenanceMode"
 	ConditionRebootPending      = "RebootPending"
 	ConditionTenantLegsPresent  = "TenantLegsPresent"
+
+	// ReasonImagesImporting of ImagesImported: k0s still imports the images
+	// of the bundle that bedrock join gave it. The node keeps the taint
+	// bedrock.cloudyfolks.io/images-importing meanwhile.
+	ReasonImagesImporting = "Importing"
 )
 
 const (

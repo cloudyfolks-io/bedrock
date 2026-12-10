@@ -79,6 +79,9 @@ func Run(ctx context.Context, c client.WithWatch, deps Deps) error {
 		if err := syncHostImages(ctx, deps); err != nil {
 			fmt.Fprintf(os.Stderr, "agent: images: %v\n", err)
 		}
+		if err := checkJoinImages(ctx, deps); err != nil {
+			fmt.Fprintf(os.Stderr, "agent: images of the joined bundle: %v\n", err)
+		}
 		if err := EnableAuthnArgs(ctx, c, deps); err != nil {
 			fmt.Fprintf(os.Stderr, "agent: authn flags: %v\n", err)
 		}

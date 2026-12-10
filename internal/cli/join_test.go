@@ -210,7 +210,7 @@ func TestRunJoinFromBundle(t *testing.T) {
 	bundlePath, sum := buildFixtureBundle(t, "v0.1.0-test", "v1.99.0+k0s.0")
 	e.Errors[k0sBin+" status --data-dir "+dataDir] = &host.ExitError{Code: 1}
 	tokenPath := filepath.Join(root, "etc", "k0s", "join-token")
-	installArgs := k0s.InstallArgs(k0s.InstallOptions{Role: "worker", Force: true, TokenFile: tokenPath, Labels: roles.Labels([]string{"workload"}), KubeletExtraArgs: defaultKubeletArgs, DataDir: dataDir, KubeletRootDir: k0s.DefaultKubeletRootDir})
+	installArgs := k0s.InstallArgs(k0s.InstallOptions{Role: "worker", Force: true, TokenFile: tokenPath, Labels: roles.Labels([]string{"workload"}), Taints: []string{"bedrock.cloudyfolks.io/images-importing=true:NoSchedule"}, KubeletExtraArgs: defaultKubeletArgs, DataDir: dataDir, KubeletRootDir: k0s.DefaultKubeletRootDir})
 	e.Responses[k0sBin+" "+strings.Join(installArgs, " ")] = ""
 	e.Responses[k0sBin+" start"] = ""
 	token, err := k0s.EncodeToken(k0s.Token{
@@ -253,6 +253,10 @@ func TestRunJoinFromBundle(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(workDir, "bundle")); !os.IsNotExist(err) {
 		t.Fatal("extracted bundle dir must be removed after a successful join")
+	}
+	pending, found, err := host.ReadJoinImages(root)
+	if err != nil || !found || len(pending.Images) != tars-1 || pending.Missing != len(pending.Images) {
+		t.Fatalf("the agent needs the images of the bundle to lift the taint: %+v %v %v", pending, found, err)
 	}
 }
 

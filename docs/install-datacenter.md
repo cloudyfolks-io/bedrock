@@ -201,6 +201,21 @@ sudo bedrock join --token <token>
 sudo bedrock join --token <token> --bundle bedrock-<version>-bundle-<arch>.tar.zst
 ```
 
+With `--bundle`, k0s imports the images of the bundle after it starts, one
+by one, and that takes some minutes. Until the import ends, the node has the
+taint `bedrock.cloudyfolks.io/images-importing=true:NoSchedule`, so no
+workload lands on it and waits in `ImagePullBackOff`. The Host shows the
+condition `ImagesImported=False` with the reason `Importing` and the count of
+missing images. The operator removes the taint when the agent reports that
+containerd has every image, or after one hour when the agent does not report.
+DaemonSet pods that tolerate every taint (Fabric, Ceph CSI, kube-vip) still
+start at once and can wait for their image for a short time.
+
+```sh
+kubectl get node <name> -o jsonpath='{.spec.taints}'
+kubectl get host <name> -o jsonpath='{.status.conditions[?(@.type=="ImagesImported")]}'
+```
+
 Join the controllers one at a time. Wait until `kubectl get nodes` shows the
 new node `Ready` before the next join. With two controllers, etcd has no
 spare member, so do not stop a host until the third controller has joined.
