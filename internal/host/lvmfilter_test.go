@@ -51,8 +51,9 @@ func TestLVMFilterReplacesAnOlderBlock(t *testing.T) {
 
 func TestLVMFilterLeavesAFilterOfTheOperatorAlone(t *testing.T) {
 	for name, files := range map[string]map[string]string{
-		"global_filter in lvm.conf": {"lvm.conf": "devices {\n\tglobal_filter = [ \"r|^/dev/sdz|\" ]\n}\n", "lvmlocal.conf": ubuntuLVMLocal},
-		"devices in lvmlocal.conf":  {"lvm.conf": "", "lvmlocal.conf": "devices {\n\tfilter = [ \"a|.*|\" ]\n}\n"},
+		"global_filter in lvm.conf":      {"lvm.conf": "devices {\n\tglobal_filter = [ \"r|^/dev/sdz|\" ]\n}\n", "lvmlocal.conf": ubuntuLVMLocal},
+		"global_filter in lvmlocal.conf": {"lvm.conf": "", "lvmlocal.conf": "devices {\n\tglobal_filter = [ \"a|.*|\" ]\n}\n"},
+		"devices on one line":            {"lvm.conf": "", "lvmlocal.conf": "devices { filter = [ \"a|.*|\" ] }\n"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			root := t.TempDir()
@@ -65,6 +66,43 @@ func TestLVMFilterLeavesAFilterOfTheOperatorAlone(t *testing.T) {
 			}
 			if got := readLVMLocal(t, root); got != files["lvmlocal.conf"] {
 				t.Fatalf("lvmlocal.conf changed to %q", got)
+			}
+		})
+	}
+}
+
+func TestLVMFilterMergesIntoTheDevicesSectionOfTheOperator(t *testing.T) {
+	for name, local := range map[string]string{
+		"brace on the line": "# site settings\ndevices {\n\tfilter = [ \"a|.*|\" ]\n}\nlocal {\n}\n",
+		"brace below":       "devices\n{\n\tscan = [ \"/dev\" ]\n}\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			writeTestFile(t, filepath.Join(root, "etc", "lvm", "lvm.conf"), "")
+			writeTestFile(t, filepath.Join(root, "etc", "lvm", "lvmlocal.conf"), local)
+			for range 2 {
+				if skipped, err := EnsureLVMFilter(root); err != nil || skipped != "" {
+					t.Fatalf("EnsureLVMFilter = %q, %v", skipped, err)
+				}
+			}
+			got := readLVMLocal(t, root)
+			sections := 0
+			for _, line := range strings.Split(got, "\n") {
+				if strings.HasPrefix(line, "devices") {
+					sections++
+				}
+			}
+			if sections != 1 || strings.Count(got, "global_filter") != 1 {
+				t.Fatalf("one devices section with one filter, got\n%s", got)
+			}
+			open := strings.Index(got, "{")
+			filter := strings.Index(got, "global_filter")
+			closing := strings.Index(got, "}")
+			if !(open < filter && filter < closing) {
+				t.Fatalf("the filter must be inside the devices section\n%s", got)
+			}
+			if string(withoutLVMFilterBlock([]byte(got))) != local {
+				t.Fatalf("removing the marked lines must give the file of the operator back\n%s", got)
 			}
 		})
 	}

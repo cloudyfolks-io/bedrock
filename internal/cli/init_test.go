@@ -111,6 +111,8 @@ func fakeHost(t *testing.T) (string, *host.FakeExec) {
 	_ = os.WriteFile(filepath.Join(root, "etc", "os-release"), []byte("ID=ubuntu\nVERSION_ID=\"24.04\"\n"), 0o644)
 	_ = os.WriteFile(filepath.Join(root, "sys", "fs", "cgroup", "cgroup.controllers"), []byte("cpu\n"), 0o644)
 	_ = os.WriteFile(filepath.Join(root, "dev", "kvm"), nil, 0o600)
+	_ = os.MkdirAll(filepath.Join(root, "etc", "lvm"), 0o755)
+	_ = os.WriteFile(filepath.Join(root, "etc", "lvm", "lvm.conf"), []byte("devices {\n}\n"), 0o644)
 	for _, path := range []string{"sys/kernel/security/apparmor/profiles", "sbin/apparmor_parser", "sys/module/apparmor/parameters/enabled"} {
 		_ = os.MkdirAll(filepath.Join(root, filepath.Dir(path)), 0o755)
 		_ = os.WriteFile(filepath.Join(root, path), []byte("Y\n"), 0o644)
@@ -293,9 +295,20 @@ func TestRunInitHappyPath(t *testing.T) {
 
 func assertDeviceOwnership(t *testing.T, root string) {
 	t.Helper()
+	assertLVMFilter(t, root)
 	dropIn, err := os.ReadFile(filepath.Join(root, "etc", "k0s", "containerd.d", "cri-devices.toml"))
 	if err != nil || !strings.Contains(string(dropIn), "device_ownership_from_security_context = true") {
 		t.Fatalf("containerd device ownership drop-in %q %v", dropIn, err)
+	}
+}
+
+// assertLVMFilter checks that init and join keep the LVM of the host off
+// the guest volumes without host management.
+func assertLVMFilter(t *testing.T, root string) {
+	t.Helper()
+	local, err := os.ReadFile(filepath.Join(root, "etc", "lvm", "lvmlocal.conf"))
+	if err != nil || !strings.Contains(string(local), `global_filter = [ "r|^/dev/rbd|", "r|^/dev/nbd|" ]`) {
+		t.Fatalf("lvmlocal.conf %q %v", local, err)
 	}
 }
 

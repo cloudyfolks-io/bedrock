@@ -171,6 +171,11 @@ A new cluster encrypts the OVN database connections of Fabric with TLS.
 Set `spec.network.fabric.ovnTLS: false` to keep plain TCP. See
 `docs/network.md#ovn-database-tls`.
 
+`bedrock init` and `bedrock join` also keep the LVM of the host off the RBD
+and NBD devices of guest volumes: they write a `global_filter` to
+`/etc/lvm/lvmlocal.conf`. A host with a `global_filter` of its own keeps it,
+and the step prints what to add. See `docs/storage.md#lvm-on-the-hosts`.
+
 `bedrock init` writes `bedrock-vip.service`. At boot it adds the VIP to the
 management interface when no host answers on it. kube-vip then moves it to the
 leader.
@@ -250,6 +255,8 @@ kubectl get cluster cluster -o jsonpath='{range .status.conditions[*]}{.type}={.
 - Choose the VM eviction strategy for drains: `docs/compute.md#node-drains`.
 - Host maintenance and runbooks: `docs/maintenance.md`. Remove a host with
   `bedrock node remove`: `docs/runbooks/remove-host.md`.
+- To take k0s off a host, run `sudo bedrock reset --yes`, not `k0s reset`
+  alone. See `docs/storage.md#reset-a-host-with-guest-volumes`.
 
 ## Not covered yet
 

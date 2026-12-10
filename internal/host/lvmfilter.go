@@ -12,14 +12,19 @@ import (
 const (
 	lvmFilterBegin = "# BEGIN bedrock: LVM ignores the Ceph RBD and NBD devices of the guests\n"
 	lvmFilterEnd   = "# END bedrock\n"
-	lvmFilterBlock = lvmFilterBegin + "devices {\n\tglobal_filter = [ \"r|^/dev/rbd|\", \"r|^/dev/nbd|\" ]\n}\n" + lvmFilterEnd
+	lvmFilterLine  = "\tglobal_filter = [ \"r|^/dev/rbd|\", \"r|^/dev/nbd|\" ]\n"
+	lvmFilterBlock = lvmFilterBegin + "devices {\n" + lvmFilterLine + "}\n" + lvmFilterEnd
+	// lvmFilterInline goes into a devices section that the operator wrote.
+	lvmFilterInline = lvmFilterBegin + lvmFilterLine + lvmFilterEnd
 )
 
 // EnsureLVMFilter keeps the LVM tools of the host off the RBD and NBD devices
 // that the CSI driver maps for guest volumes. Without the filter the host
 // scans and auto-activates the LVM volumes of the guests, and lvm2-monitor
 // hangs the shutdown when it reads an RBD device whose cluster is unreachable.
-// It returns a reason when it leaves the host alone.
+// The filter goes to lvmlocal.conf: as its own devices section, or into the
+// devices section that is already there. It returns a reason when it leaves
+// the host alone: no lvm2, or a global_filter that the operator set.
 func EnsureLVMFilter(root string) (string, error) {
 	dir := filepath.Join(root, "etc", "lvm")
 	main, err := os.ReadFile(filepath.Join(dir, "lvm.conf"))
@@ -38,14 +43,54 @@ func EnsureLVMFilter(root string) (string, error) {
 		return "", err
 	}
 	rest := withoutLVMFilterBlock(current)
+	if lvmSets(rest, "global_filter") {
+		return "lvmlocal.conf sets devices/global_filter: add \"r|^/dev/rbd|\" and \"r|^/dev/nbd|\" to it", nil
+	}
+	var next string
 	if lvmSets(rest, "devices") {
-		return "lvmlocal.conf has a devices section: add global_filter = [ \"r|^/dev/rbd|\", \"r|^/dev/nbd|\" ] to it", nil
+		merged, ok := intoDevicesSection(rest)
+		if !ok {
+			return "lvmlocal.conf has a devices section on one line: add global_filter = [ \"r|^/dev/rbd|\", \"r|^/dev/nbd|\" ] to it", nil
+		}
+		next = merged
+	} else {
+		if len(rest) > 0 && !bytes.HasSuffix(rest, []byte("\n")) {
+			rest = append(rest, '\n')
+		}
+		next = string(rest) + lvmFilterBlock
 	}
-	if len(rest) > 0 && !bytes.HasSuffix(rest, []byte("\n")) {
-		rest = append(rest, '\n')
+	if next == string(current) {
+		return "", nil
 	}
-	_, err = ReplaceFile(path, string(rest)+lvmFilterBlock, 0o644)
+	_, err = ReplaceFile(path, next, 0o644)
 	return "", err
+}
+
+// intoDevicesSection puts the filter right after the line that opens the
+// first devices section. LVM reads a repeated section of one file in a way
+// that depends on its version, so the filter does not open a second one.
+func intoDevicesSection(content []byte) (string, bool) {
+	lines := strings.SplitAfter(string(content), "\n")
+	for i, line := range lines {
+		setting, _, _ := strings.Cut(line, "#")
+		rest, ok := strings.CutPrefix(strings.TrimSpace(setting), "devices")
+		if !ok {
+			continue
+		}
+		rest = strings.TrimSpace(rest)
+		switch {
+		case rest == "{":
+		case rest == "" && i+1 < len(lines) && strings.TrimSpace(lines[i+1]) == "{":
+			i++
+		default:
+			return "", false
+		}
+		if !strings.HasSuffix(lines[i], "\n") {
+			lines[i] += "\n"
+		}
+		return strings.Join(lines[:i+1], "") + lvmFilterInline + strings.Join(lines[i+1:], ""), true
+	}
+	return "", false
 }
 
 func withoutLVMFilterBlock(content []byte) []byte {
