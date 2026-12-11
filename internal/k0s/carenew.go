@@ -215,6 +215,49 @@ func InstallCA(caPEM []byte, certPath string, kubeconfigs []string, backupDir st
 	return changed, nil
 }
 
+// OwnCA is the k0s CA that every controller makes for itself: a joining
+// controller gets the cluster and etcd CAs from the join API, but creates
+// its own front proxy CA (different key, same subject).
+const OwnCA = "front-proxy-ca"
+
+// RenewOwnCA renews the CA at certPath in place with its own key when it is
+// the CA of this controller and not the one of caPEM: the same subject,
+// another key, and the key next to it. It renews it until the end of
+// caPEM, once: a CA that already lasts as long is left alone. own is false
+// for any other CA; InstallCA then decides.
+func RenewOwnCA(caPEM []byte, certPath, keyPath, backupDir string, now time.Time) (own, renewed bool, until time.Time, err error) {
+	given, err := parseCertificate(caPEM)
+	if err != nil {
+		return false, false, time.Time{}, err
+	}
+	currentPEM, err := os.ReadFile(certPath)
+	if err != nil {
+		return false, false, time.Time{}, nil
+	}
+	current, err := parseCertificate(currentPEM)
+	if err != nil || SamePublicKey(current.PublicKey, given.PublicKey) || !bytes.Equal(current.RawSubject, given.RawSubject) {
+		return false, false, time.Time{}, nil
+	}
+	keyPEM, err := os.ReadFile(keyPath)
+	if err != nil {
+		return false, false, time.Time{}, nil
+	}
+	if !current.NotAfter.Before(given.NotAfter) {
+		return true, false, current.NotAfter, nil
+	}
+	renewedPEM, err := RenewCA(currentPEM, keyPEM, now, given.NotAfter.Sub(now), rand.Reader)
+	if err != nil {
+		return true, false, time.Time{}, fmt.Errorf("%s: %w", certPath, err)
+	}
+	if err := writeFile(filepath.Join(backupDir, filepath.Base(certPath)), currentPEM, 0o600); err != nil {
+		return true, false, time.Time{}, err
+	}
+	if err := writeFile(certPath, renewedPEM, 0o644); err != nil {
+		return true, false, time.Time{}, err
+	}
+	return true, true, given.NotAfter, nil
+}
+
 func installKubeconfigCA(path string, renewed *x509.Certificate, caPEM []byte, backupDir string) (bool, error) {
 	raw, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {

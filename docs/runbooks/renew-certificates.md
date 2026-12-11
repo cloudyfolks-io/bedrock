@@ -263,8 +263,10 @@ certificate before the old one expires. Plan it about a year ahead.
 ## k0s CAs
 
 The three k0s CAs sign the API server, etcd, the front proxy and every
-kubelet. Every controller has the same CA keys. Every host has the cluster
-CA in the kubelet kubeconfig `/var/lib/k0s/kubelet.conf`.
+kubelet. Every controller has the same cluster and etcd CA keys: a joining
+controller gets them from the first one. The front proxy CA is not shared:
+each controller makes its own (same subject, another key). Every host has
+the cluster CA in the kubelet kubeconfig `/var/lib/k0s/kubelet.conf`.
 
 1. Check the dates, the etcd health, and that no upgrade runs. Turn the
    automatic restarts off for the change, and take a backup:
@@ -312,7 +314,9 @@ CA in the kubelet kubeconfig `/var/lib/k0s/kubelet.conf`.
    `install-ca` replaces the CA files that the host has and the CA data of
    `kubelet.conf` and `admin.conf`, after it checked that the new
    certificate has the key and subject of the old one. It refuses another
-   CA. A second run changes nothing.
+   CA. On another controller it renews the controller's own front proxy CA
+   with its own key, until the same date, and says so. A second run
+   changes nothing.
 
 4. Restart k0s, one host at a time. First the controllers, the one of step
    2 first:

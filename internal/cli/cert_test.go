@@ -13,6 +13,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/cloudyfolks-io/bedrock/internal/k0s"
 )
 
 func writeCAPair(t *testing.T, dir, name, cn string, notAfter time.Time) {
@@ -84,4 +86,82 @@ func TestCertCommandUsage(t *testing.T) {
 	if code := certRenewCA([]string{"--cert", "x"}, time.Now(), &stdout, &stderr); code != 1 || !strings.Contains(stderr.String(), "go together") {
 		t.Fatalf("%d %s", code, stderr.String())
 	}
+}
+
+// k0s gives a joining controller the cluster and etcd CAs, but the
+// controller makes its own front proxy CA. On the 3-node lab install-ca
+// refused that CA on e2e-1 and e2e-2 and never reached etcd/ca.
+func TestCertInstallCAOnAnotherControllerKeepsItsOwnFrontProxyCA(t *testing.T) {
+	now := time.Date(2035, 6, 1, 0, 0, 0, 0, time.UTC)
+	first := filepath.Join(t.TempDir(), "pki")
+	writeCAPair(t, first, "ca", "kubernetes-ca", now.Add(90*24*time.Hour))
+	writeCAPair(t, first, "front-proxy-ca", "kubernetes-front-proxy-ca", now.Add(90*24*time.Hour))
+	writeCAPair(t, first, "etcd/ca", "etcd-ca", now.Add(90*24*time.Hour))
+	second := t.TempDir()
+	pki := filepath.Join(second, "pki")
+	for _, name := range []string{"ca", "etcd/ca"} {
+		for _, ext := range []string{".crt", ".key"} {
+			content, _ := os.ReadFile(filepath.Join(first, name+ext))
+			if err := os.MkdirAll(filepath.Dir(filepath.Join(pki, name+ext)), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(pki, name+ext), content, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	writeCAPair(t, pki, "front-proxy-ca", "kubernetes-front-proxy-ca", now.Add(91*24*time.Hour))
+	ownKey, _ := os.ReadFile(filepath.Join(pki, "front-proxy-ca.key"))
+	var stdout, stderr bytes.Buffer
+	if code := certRenewCA([]string{"--pki-dir", first, "--k0s-dir", filepath.Dir(first), "--backup-dir", t.TempDir()}, now, &stdout, &stderr); code != 0 {
+		t.Fatalf("renew-ca: %d %s", code, stderr.String())
+	}
+	stdout.Reset()
+	install := func() int {
+		return certInstallCA([]string{"--from", first, "--pki-dir", pki, "--k0s-dir", second, "--backup-dir", filepath.Join(second, "backup")}, now, &stdout, &stderr)
+	}
+	if code := install(); code != 0 {
+		t.Fatalf("install-ca: %d %s %s", code, stdout.String(), stderr.String())
+	}
+	for _, name := range []string{"ca", "etcd/ca"} {
+		want, _ := os.ReadFile(filepath.Join(first, name+".crt"))
+		got, _ := os.ReadFile(filepath.Join(pki, name+".crt"))
+		if !bytes.Equal(want, got) {
+			t.Errorf("%s: the controller must get the renewed CA", name)
+		}
+	}
+	shared, _ := os.ReadFile(filepath.Join(first, "front-proxy-ca.crt"))
+	own, _ := os.ReadFile(filepath.Join(pki, "front-proxy-ca.crt"))
+	sharedCert, ownCert := parsePEMCert(t, shared), parsePEMCert(t, own)
+	key, err := k0s.ParsePrivateKey(ownKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !k0s.SamePublicKey(ownCert.PublicKey, key.Public()) || !ownCert.NotAfter.Equal(sharedCert.NotAfter) {
+		t.Fatalf("own front proxy CA until %s, want its own key until %s", ownCert.NotAfter, sharedCert.NotAfter)
+	}
+	if !strings.Contains(stdout.String(), "its own front-proxy-ca") {
+		t.Fatalf("stdout %s", stdout.String())
+	}
+	stdout.Reset()
+	if code := install(); code != 0 || !strings.Contains(stdout.String(), "nothing to change") {
+		t.Fatalf("second install: %d %s %s", code, stdout.String(), stderr.String())
+	}
+	again, _ := os.ReadFile(filepath.Join(pki, "front-proxy-ca.crt"))
+	if !bytes.Equal(again, own) {
+		t.Fatal("a second run must not renew the own CA again")
+	}
+}
+
+func parsePEMCert(t *testing.T, content []byte) *x509.Certificate {
+	t.Helper()
+	block, _ := pem.Decode(content)
+	if block == nil {
+		t.Fatal("no PEM")
+	}
+	cert, err := x509.ParseCertificate(block.Bytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return cert
 }

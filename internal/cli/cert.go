@@ -146,6 +146,20 @@ func certInstallCA(args []string, now time.Time, stdout, stderr io.Writer) int {
 		if err != nil {
 			return fail(stderr, err)
 		}
+		if name == k0s.OwnCA {
+			certPath := filepath.Join(*pkiDir, name+".crt")
+			own, renewed, until, err := k0s.RenewOwnCA(caPEM, certPath, filepath.Join(*pkiDir, name+".key"), filepath.Join(*backupDir, name), now)
+			if err != nil {
+				return fail(stderr, fmt.Errorf("%s: %w", name, err))
+			}
+			if own {
+				if renewed {
+					changed = append(changed, certPath)
+				}
+				fmt.Fprintf(stdout, "%s: this controller has its own %s (k0s makes one per controller), kept its key; valid until %s\n", name, name, until.UTC().Format(certDateLayout))
+				continue
+			}
+		}
 		var kubeconfigs []string
 		if name == "ca" {
 			kubeconfigs = []string{filepath.Join(*k0sDir, kubeletConfName), filepath.Join(*pkiDir, adminConfName)}
