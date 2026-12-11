@@ -7,6 +7,7 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -30,8 +31,14 @@ func (r *Reconciler) observe(ctx context.Context, cluster v1alpha1.KubernetesClu
 		if err != nil && !errors.As(err, &conflict) {
 			return Observed{}, err
 		}
+		if err != nil {
+			view.Reason, view.Message = ReasonNameConflict, conflict.Error()
+		}
 		if found {
 			view.Exists, view.Phase = true, vm.Status.Phase
+			if ready := meta.FindStatusCondition(vm.Status.Conditions, v1alpha1.ConditionReady); ready != nil && ready.Status != metav1.ConditionTrue {
+				view.Reason, view.Message = ready.Reason, ready.Message
+			}
 			observed.VMNames[worker.Name] = vm.Name
 		}
 		observed.Workers = append(observed.Workers, view)

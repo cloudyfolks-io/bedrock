@@ -319,6 +319,8 @@ The init containers of k0smotron set no requests. A project with a CPU or memory
 
 The phase of a worker follows the VM only.
 Bedrock does not see if the Node joined the child cluster.
+When a worker VM does not run, the message of `Ready` names the worker, the phase of the VM and the reason and message of the VM condition `Ready`, for example `0 of 1 workers are running: worker a: VM Starting: NameConflict: ...`.
+The message names at most 3 workers.
 
 ## Reasons
 
@@ -347,7 +349,7 @@ The condition `Ready` has one of these reasons.
 | `ApplyFailed` | The API server refused an object of the cluster. | Read the operator log and fix the spec. |
 | `NameConflict` | An object with the name of a cluster object exists and the cluster does not own it. | Rename the object or the cluster. |
 | `ControlPlaneNotReady` | The control plane pod is not ready, or the kubeconfig does not exist. With three replicas: fewer than 2 control plane pods or 2 etcd members are ready. | Wait. Check the pods `kmc-<cluster>-<n>` and `kmc-<cluster>-etcd-<n>` and the security groups. |
-| `WorkersNotReady` | A worker has no VM yet or its VM does not run. | Wait. Check the VM. |
+| `WorkersNotReady` | A worker has no VM yet or its VM does not run. The message names the reason of the VM. | Wait. Check the VM named in the message. |
 | `WorkerFailed` | A worker VM has the phase `Failed`. | Check the VM and recreate the worker. |
 | `WorkerCleanupPending` | The token request of a removed worker has been deleting for more than 5 minutes. | Check that the k0smotron operator runs. |
 | `Suspending` | The workers are still stopping. | Wait. |

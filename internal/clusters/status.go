@@ -2,6 +2,7 @@ package clusters
 
 import (
 	"fmt"
+	"strings"
 	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -27,6 +28,71 @@ type WorkerView struct {
 	Name   string
 	Exists bool
 	Phase  string
+	// Reason and Message are the Ready condition of the VM, or why the
+	// worker has no VM of the cluster.
+	Reason  string
+	Message string
+}
+
+// workerDetailLimit is the count of workers whose problem the Ready message
+// names; workerMessageLimit cuts the message of one VM.
+const (
+	workerDetailLimit  = 3
+	workerMessageLimit = 240
+)
+
+// workerDetails names why the workers that fail the test are not there yet,
+// such as "worker a: VM Starting: NameConflict: ...".
+func workerDetails(workers []WorkerView, test func(WorkerView) bool) string {
+	var parts []string
+	more := 0
+	for _, worker := range workers {
+		if !test(worker) {
+			continue
+		}
+		if len(parts) == workerDetailLimit {
+			more++
+			continue
+		}
+		parts = append(parts, workerDetail(worker))
+	}
+	if more > 0 {
+		parts = append(parts, fmt.Sprintf("%d more", more))
+	}
+	return strings.Join(parts, "; ")
+}
+
+func workerDetail(worker WorkerView) string {
+	detail := "worker " + worker.Name + ": "
+	switch {
+	case !worker.Exists && worker.Message != "":
+		detail += "no VM: " + worker.Message
+	case !worker.Exists:
+		detail += "no VM yet"
+	default:
+		phase := worker.Phase
+		if phase == "" {
+			phase = "without a phase"
+		}
+		detail += "VM " + phase
+		if worker.Reason != "" && worker.Reason != phase {
+			detail += ": " + worker.Reason
+		}
+		if worker.Message != "" {
+			detail += ": " + worker.Message
+		}
+	}
+	if len(detail) > workerMessageLimit {
+		detail = strings.ToValidUTF8(detail[:workerMessageLimit-3], "") + "..."
+	}
+	return detail
+}
+
+func withDetails(message, details string) string {
+	if details == "" {
+		return message
+	}
+	return message + ": " + details
 }
 
 type Status struct {
@@ -60,14 +126,16 @@ func DecideCluster(controlPlane ControlPlaneView, workers []WorkerView, suspende
 		}
 		return Status{v1alpha1.KubernetesClusterPhaseProvisioning, ReasonControlPlaneNotReady, "the control plane pod is not ready"}
 	}
-	if failed := count(workers, func(w WorkerView) bool { return w.Exists && w.Phase == vmPhaseFailed }); failed > 0 {
-		return Status{v1alpha1.KubernetesClusterPhaseFailed, ReasonWorkerFailed, fmt.Sprintf("%d of %d workers failed", failed, len(workers))}
+	isFailed := func(w WorkerView) bool { return w.Exists && w.Phase == vmPhaseFailed }
+	if failed := count(workers, isFailed); failed > 0 {
+		return Status{v1alpha1.KubernetesClusterPhaseFailed, ReasonWorkerFailed, withDetails(fmt.Sprintf("%d of %d workers failed", failed, len(workers)), workerDetails(workers, isFailed))}
 	}
 	if suspended {
 		return decideSuspended(workers)
 	}
 	if up := count(workers, isUp); up < len(workers) {
-		return Status{v1alpha1.KubernetesClusterPhaseProvisioning, ReasonWorkersNotReady, fmt.Sprintf("%d of %d workers are running", up, len(workers))}
+		notUp := func(w WorkerView) bool { return !isUp(w) }
+		return Status{v1alpha1.KubernetesClusterPhaseProvisioning, ReasonWorkersNotReady, withDetails(fmt.Sprintf("%d of %d workers are running", up, len(workers)), workerDetails(workers, notUp))}
 	}
 	if controlPlane.ReadyReplicas < controlPlane.Replicas {
 		return Status{v1alpha1.KubernetesClusterPhaseReady, ReasonReady, fmt.Sprintf("the control plane (%d of %d pods) and %d workers are ready", controlPlane.ReadyReplicas, controlPlane.Replicas, len(workers))}
