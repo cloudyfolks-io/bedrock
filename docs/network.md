@@ -974,7 +974,9 @@ A new cluster starts with TLS: when the cluster configuration omits `spec.networ
 Set `spec.network.fabric.ovnTLS: false` to start a new cluster with plain TCP.
 The Setting default stays `false`, so a cluster that has no `network.ovn-tls` Setting keeps plain TCP after an upgrade.
 `bedrock init` creates the Secret `kube-system/fabric-tls` before it applies the Fabric manifests.
-A new Secret holds a CA and a client and server certificate that are valid for 10 years.
+A new Secret holds a CA (10 years) and a client and server certificate (2 years).
+Init keeps the key of the CA in the Secret `bedrock-pki/fabric-tls-ca`, and the operator renews the certificate from it 14 months before it expires (see [fabric-tls](runbooks/renew-certificates.md#fabric-tls)).
+The rotation of the Fabric controller (`networking.kubeOvnTlsRotationInterval`) is off: it would replace the CA.
 If the Secret already exists, init checks its key and certificates and keeps the existing data.
 Init records the configured mode in `network.ovn-tls`.
 On a retry with the field omitted, init keeps the mode of the installed Fabric workloads.

@@ -283,10 +283,16 @@ components for one year, and signs them again only when the controller
 starts. 60 days before they expire, the operator restarts k0s on one
 controller at a time, while etcd has all its members healthy, no upgrade runs
 and the maintenance window of the host is open. The kubelets rotate their own
-certificates. The CAs (10 years), `bedrock-ca` and `fabric-tls` do not renew
-on their own: `bedrock cert renew-ca` renews the k0s CAs and `bedrock-ca` with
-their keys, so no client breaks. See
-[Renew certificates](runbooks/renew-certificates.md).
+certificates. The CAs (10 years) and `bedrock-ca` do not renew on their own:
+`bedrock cert renew-ca` renews the k0s CAs and `bedrock-ca` with their keys,
+so no client breaks. See [Renew certificates](runbooks/renew-certificates.md).
+
+The operator renews the OVN certificate in `kube-system/fabric-tls` (2 years)
+14 months before it expires, from the OVN CA whose key it keeps in
+`bedrock-pki/fabric-tls-ca`, and signs that CA again for its key 2 years
+before it expires. A cluster made before Bedrock kept the key moves to a new
+CA in three steps without a break of OVN. See
+[fabric-tls](runbooks/renew-certificates.md#fabric-tls).
 
 The control planes of the KubernetesClusters have certificates of one year
 that k0smotron does not renew: the etcd Secrets of a cluster with three
@@ -299,6 +305,7 @@ See [Child clusters](runbooks/renew-certificates.md#child-clusters).
 |---|---|---|
 | `certificates.auto-renew` | `true` | Restart k0s on a controller 60 days before its k0s certificates expire. |
 | `clusters.certificate-auto-renew` | `true` | Renew the etcd certificates and replace the control plane pods of a KubernetesCluster 60 days before its certificates expire, one cluster at a time. |
+| `network.ovn-tls-auto-renew` | `true` | Renew the OVN certificate in `fabric-tls` from the kept OVN CA, and move a cluster without the kept CA key to a new CA in three steps. |
 
 ## Runbooks
 

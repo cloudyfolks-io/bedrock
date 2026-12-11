@@ -218,6 +218,31 @@ kubectl -n <namespace> get kubernetescluster <cluster> -o jsonpath='{.status.con
 - The k0smotron controller does not run (`kubectl -n k0smotron get deploy k0smotron-controller-manager`), so the etcd Secrets are not signed again.
 - A pod does not come back ready, so the next one waits: check the pods `kmc-<cluster>-etcd-<n>` and `kmc-<cluster>-<n>`.
 
+### BedrockOVNTLSCAKeyMissing
+
+The certificate in `kube-system/fabric-tls` is not signed by the CA whose key Bedrock keeps in `bedrock-pki/fabric-tls-ca`, so the certificate cannot be renewed. A cluster made before Bedrock kept the key moves to a new CA in three steps; see [Renew certificates](runbooks/renew-certificates.md#fabric-tls). The rotation waits until every pod of ovn-central, ovs-ovn and fabric-controller is ready and no upgrade runs:
+
+```
+kubectl -n bedrock-system logs deploy/bedrock-operator | grep ovn-tls
+kubectl get setting network.ovn-tls-auto-renew -o jsonpath='{.spec.value}{"\n"}'
+```
+
+### BedrockOVNTLSRotationStalled
+
+A step of the OVN CA rotation waits for more than 2 hours until every OVN member loaded the files of the step. The operator log (`ovn-tls`) names the pod. Check that the pod runs and that its reload worked:
+
+```
+kubectl -n bedrock-pki get secret fabric-tls-ca -o jsonpath='{.metadata.annotations}{"\n"}'
+kubectl -n kube-system exec <ovs-ovn pod> -c openvswitch -- cat /tmp/fabric-tls.hash
+kubectl -n kube-system exec <ovn-central pod> -c ovn-central -- cat /tmp/fabric-central-tls.hash
+```
+
+A pod that does not reload the files can be deleted: it starts with the current files.
+
+### BedrockOVNTLSRenewalStalled
+
+Bedrock renews the OVN certificate 14 months before it expires, but it expires in less than 13 months. Check the Setting `network.ovn-tls-auto-renew`, the alert BedrockOVNTLSCAKeyMissing and the operator log (`ovn-tls`).
+
 ## Backup
 
 The agent on each controller host writes the file `/var/lib/node_exporter/textfile_collector/bedrock_etcd_snapshot.prom`. The node exporter reads it with the textfile collector.

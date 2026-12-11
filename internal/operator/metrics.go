@@ -35,6 +35,9 @@ var (
 	renewableDesc   = prometheus.NewDesc("bedrock_certificate_renewable_not_after_timestamp_seconds", "Expiry of the earliest k0s certificate of a controller Host that a restart of k0s renews. The operator restarts k0s 60 days before it (Setting certificates.auto-renew).", []string{"name"}, nil)
 	childCertDesc   = prometheus.NewDesc("bedrock_cluster_certificate_not_after_timestamp_seconds", "Expiry of a control plane certificate of a KubernetesCluster that k0smotron does not renew: an etcd Secret (kind Secret), a CA Secret (kind CA, 10 years, not renewed), or the k0s certificates of a control plane pod, signed when k0s started (kind Pod). Bedrock renews the etcd Secrets and the pods 60 days before (Setting clusters.certificate-auto-renew).", []string{"namespace", "cluster", "kind", "name"}, nil)
 	childRenewDesc  = prometheus.NewDesc("bedrock_cluster_certificate_renewal_phase_start_timestamp_seconds", "Start of the current phase of the certificate renewal of a KubernetesCluster: RenewSecrets, RollEtcd or RollControlPlane.", []string{"namespace", "cluster", "phase"}, nil)
+	ovnKeptDesc     = prometheus.NewDesc("bedrock_ovn_tls_ca_key_kept", "1 when Bedrock keeps the key of the OVN CA that signed the certificate in kube-system/fabric-tls, so it renews the certificate. 0 until the CA rotation of an older cluster ends.", nil, nil)
+	ovnNotAfterDesc = prometheus.NewDesc("bedrock_ovn_tls_certificate_not_after_timestamp_seconds", "Expiry of the OVN certificate (certificate leaf) and of the earliest OVN CA (certificate ca) in kube-system/fabric-tls. Bedrock renews the certificate 14 months before (Setting network.ovn-tls-auto-renew).", []string{"certificate"}, nil)
+	ovnRotationDesc = prometheus.NewDesc("bedrock_ovn_tls_rotation_phase_start_timestamp_seconds", "Start of the current step of the OVN CA rotation: TrustBoth, NewLeaf or NewCAOnly.", []string{"phase"}, nil)
 	notAfterDesc    = prometheus.NewDesc("bedrock_certificate_not_after_timestamp_seconds", "Expiry of a certificate that cert-manager does not renew: the earliest k0s and kubelet certificate of a Host (kind Host), or a platform CA Secret (kind Secret).", []string{"kind", "name"}, nil)
 )
 
@@ -177,7 +180,7 @@ func (c statusCollector) leading() bool {
 }
 
 func (statusCollector) Describe(ch chan<- *prometheus.Desc) {
-	for _, desc := range []*prometheus.Desc{conditionDesc, transitionDesc, phaseDesc, phaseStartDesc, stepFailedDesc, stepAttemptDesc, controllersDesc, etcdHealthyDesc, fencePhaseDesc, fenceFailDesc, notAfterDesc, renewableDesc, childCertDesc, childRenewDesc} {
+	for _, desc := range []*prometheus.Desc{conditionDesc, transitionDesc, phaseDesc, phaseStartDesc, stepFailedDesc, stepAttemptDesc, controllersDesc, etcdHealthyDesc, fencePhaseDesc, fenceFailDesc, notAfterDesc, renewableDesc, childCertDesc, childRenewDesc, ovnKeptDesc, ovnNotAfterDesc, ovnRotationDesc} {
 		ch <- desc
 	}
 }
@@ -210,9 +213,37 @@ func (c statusCollector) Collect(ch chan<- prometheus.Metric) {
 		samples = append(samples, kubernetesClusterSamples(children.Items)...)
 	}
 	samples = append(samples, secretSamples(ctx, c.reader)...)
+	if state, found := network.ReadOVNTLSState(ctx, c.reader); found {
+		samples = append(samples, ovnTLSSamples(state)...)
+	}
 	for _, s := range samples {
 		ch <- prometheus.MustNewConstMetric(s.desc, prometheus.GaugeValue, s.value, s.labels...)
 	}
+}
+
+// ovnTLSSamples exports the state of fabric-tls and its CA.
+func ovnTLSSamples(state network.OVNTLSState) []sample {
+	kept := 0.0
+	if state.Kept {
+		kept = 1
+	}
+	samples := []sample{{ovnKeptDesc, kept, nil}}
+	if state.Leaf != nil {
+		samples = append(samples, sample{ovnNotAfterDesc, float64(state.Leaf.NotAfter.Unix()), []string{"leaf"}})
+	}
+	var earliest time.Time
+	for _, ca := range state.CAs {
+		if earliest.IsZero() || ca.NotAfter.Before(earliest) {
+			earliest = ca.NotAfter
+		}
+	}
+	if !earliest.IsZero() {
+		samples = append(samples, sample{ovnNotAfterDesc, float64(earliest.Unix()), []string{"ca"}})
+	}
+	if state.Phase != "" && !state.PhaseStarted.IsZero() {
+		samples = append(samples, sample{ovnRotationDesc, float64(state.PhaseStarted.Unix()), []string{state.Phase}})
+	}
+	return samples
 }
 
 // secretSamples exports the earliest expiry among the certificates of each

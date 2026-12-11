@@ -15,6 +15,9 @@ networkPolicies:
   enforcement: "${BEDROCK_NP_ENFORCEMENT}"
 networking:
   enableSsl: "${BEDROCK_FABRIC_ENABLE_SSL}"
+  # Bedrock renews fabric-tls from the kept OVN CA (internal/network/ovntls.go).
+  # The rotation of the Fabric controller would replace it with a new CA.
+  kubeOvnTlsRotationInterval: "0"
   pods:
     cidr:
       v4: "${BEDROCK_POD_CIDR}"

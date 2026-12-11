@@ -18,7 +18,8 @@ The k0s certificates of the controllers renew on their own (see
 | k0s control-plane certificates (API server, etcd peer and server, kubelet client of the API server, front proxy client, konnectivity, scheduler, controller manager, admin) | `/var/lib/k0s/pki/*.crt`, `/var/lib/k0s/pki/etcd/*.crt` | 1 year (`spec.api.ca.certificatesExpireAfter`) | k0s signs them again at every start of the controller. Bedrock restarts k0s 60 days before they expire, one controller at a time. |
 | Kubelet client and serving certificates | `/var/lib/kubelet/pki/kubelet-client-current.pem`, `kubelet-server-current.pem` | 1 year | The kubelet renews them through CSRs at 70 to 90 % of their life (k0s sets `rotateCertificates` and `serverTLSBootstrap`; k0s approves the serving CSRs, the controller manager the client CSRs). A restart of k0s does not renew them. |
 | `bedrock-ca` | Secret `cert-manager/bedrock-ca` | 10 years | By hand with `bedrock cert renew-ca`, see [bedrock-ca](#bedrock-ca). |
-| OVN TLS (`fabric-tls`) | Secret `kube-system/fabric-tls` | 10 years | By hand, with a new CA (the CA key is not kept). See [fabric-tls](#fabric-tls). |
+| OVN certificate (`fabric-tls`) | Secret `kube-system/fabric-tls` (`cert`, `key`) | 2 years | By the operator, 14 months before, from the kept OVN CA. See [fabric-tls](#fabric-tls). |
+| OVN CA | Secret `bedrock-pki/fabric-tls-ca`, copied into `fabric-tls` (`cacert`) | 10 years | By the operator, with its key, 2 years before. A cluster made before Bedrock kept the key moves to a new CA in three steps. |
 | Platform certificates (authn, proxy, database CAs and others) | cert-manager `Certificate` objects | Set per Certificate | cert-manager renews them. The alerts `CertManagerCertificate*` watch them. |
 | Child cluster etcd certificates (server, peer, API server client) | Secrets `<cluster>-etcd-server`, `<cluster>-etcd-peer`, `<cluster>-apiserver-etcd-client` in the project namespace, three replicas only | 1 year (cfssl default of k0smotron) | k0smotron signs them once. Bedrock deletes them 60 days before, k0smotron signs them again, and Bedrock replaces the etcd and control plane pods one at a time. See [Child clusters](#child-clusters). |
 | Child cluster k0s certificates (API server, kubelet client, front proxy, konnectivity) | `/var/lib/k0s/pki` in each control plane pod `kmc-<cluster>-<n>` | 1 year from the start of k0s in the pod | k0s signs them again when the pod starts. Bedrock replaces the pods 60 days before. See [Child clusters](#child-clusters). |
@@ -372,27 +373,105 @@ database clients) before the old one expires.
 
 ## fabric-tls
 
-Bedrock does not keep the key of the OVN CA, so it cannot be renewed with
-its key: the change needs a new CA and briefly stops OVN control traffic.
-`fabric-tls` holds the CA, certificate and key that OVN uses between
-`ovn-central`, `ovs-ovn` and the Fabric controller. The pods reload a
-changed Secret by themselves. All members use the same CA, so replace the
-whole Secret at once. While kubelets copy the new files (up to about a
-minute), OVN connections between old and new files fail: the data plane
-keeps its flows, but no network change applies. Do it in a maintenance
-window.
+`fabric-tls` (namespace `kube-system`) holds the CA (`cacert`), the
+certificate (`cert`) and the key (`key`) that OVN uses between `ovn-central`,
+`ovs-ovn` and the Fabric controller. Bedrock keeps the key of the OVN CA in
+the Secret `bedrock-pki/fabric-tls-ca`. No Bedrock role grants access to the
+namespace `bedrock-pki`; the operator and the cluster-wide Secret readers
+(cluster admins, Fabric, k0smotron, KubeVirt, CDI) can read it.
+
+The members reload changed files without a restart of the pod (Fabric
+`fabric-tls-reload.sh`, every 5 seconds once the kubelet updated the files):
+`ovn-central` sets the new files on its two database servers, which drop
+and reopen their connections, and restarts northd; `ovs-ovn` restarts
+ovn-controller inside the pod, which brings back its flows. The Fabric
+controller reads the files at each connection. After a reload, each pod
+writes the hash of the three files to `/tmp/fabric-central-tls.hash`
+(ovn-central) or `/tmp/fabric-tls.hash` (ovs-ovn).
+
+Lifetimes: the CA lives 10 years and the operator signs it again for the
+same key 2 years before it ends. The certificate lives 2 years and the
+operator renews it 14 months before, so about once a year. The certificate
+and its key are on every node: a 2-year certificate limits a leak, and a
+yearly renewal restarts each ovn-controller once a year. Bedrock turns off
+the rotation of the Fabric controller (`networking.kubeOvnTlsRotationInterval:
+"0"`), which would replace the whole Secret with a new CA at half of the life
+of the certificate.
+
+The Setting `network.ovn-tls-auto-renew` (default `true`) turns the renewal
+off. The metrics `bedrock_ovn_tls_ca_key_kept` and
+`bedrock_ovn_tls_certificate_not_after_timestamp_seconds{certificate="leaf|ca"}`
+and the alerts BedrockOVNTLSCAKeyMissing, BedrockOVNTLSRotationStalled and
+BedrockOVNTLSRenewalStalled watch it.
+
+```
+kubectl -n kube-system get secret fabric-tls -o jsonpath='{.data.cert}' | base64 -d | openssl x509 -noout -issuer -enddate
+kubectl -n bedrock-pki get secret fabric-tls-ca -o jsonpath='{.data.tls\.crt}' | base64 -d | openssl x509 -noout -subject -enddate
+kubectl -n bedrock-pki get secret fabric-tls-ca -o jsonpath='{.metadata.annotations}{"\n"}'
+```
+
+### CA rotation of an older cluster
+
+A cluster made before Bedrock kept the key has a CA without a kept key. The
+operator moves it to a new CA, whose key it keeps, in three steps, once
+every OVN pod is ready and no upgrade runs. The annotation
+`bedrock.cloudyfolks.io/ovn-ca-rotation` of `bedrock-pki/fabric-tls-ca` holds
+the step, so a restarted operator goes on where it was:
+
+1. `TrustBoth`: `cacert` holds the old and the new CA. `cert` and `key` stay.
+2. `NewLeaf`: `cert` and `key` come from the new CA. Every member trusts
+   both CAs, so a member with the old files and one with the new files
+   still connect.
+3. `NewCAOnly`: `cacert` holds only the new CA.
+
+Before each next step, the operator reads the hash of the files in every
+pod of `ovn-central`, `ovs-ovn`, `ovs-ovn-dpdk` and `fabric-controller` and
+waits until all of them loaded the files of the step. A pod that does not
+reload holds the rotation (BedrockOVNTLSRotationStalled); delete it, it
+starts with the current files.
+
+### By hand
+
+With the Setting `network.ovn-tls-auto-renew` `false`, the same three steps
+by hand. Wait after each step until every pod loaded the files: compare the
+hash of the Secret with the hash in each pod.
 
 ```
 dir=$(mktemp -d) && cd "$dir"
-openssl req -x509 -newkey rsa:2048 -nodes -days 3650 -subj /CN=ovn-ca -keyout ca.key -out cacert
+kubectl -n kube-system get secret fabric-tls -o jsonpath='{.data.cacert}' | base64 -d > old-cacert
+openssl req -x509 -newkey rsa:2048 -nodes -days 3650 -subj /CN=ovn-ca \
+  -addext basicConstraints=critical,CA:TRUE -addext keyUsage=critical,keyCertSign,cRLSign \
+  -keyout ca.key -out ca.crt
+kubectl create namespace bedrock-pki --dry-run=client -o yaml | kubectl apply -f -
+kubectl -n bedrock-pki create secret tls fabric-tls-ca --cert=ca.crt --key=ca.key --dry-run=client -o yaml | kubectl apply -f -
+
+# The hash every pod writes once it loaded the files.
+want() { for f in cacert cert key; do kubectl -n kube-system get secret fabric-tls -o jsonpath="{.data.$f}" | base64 -d > "s-$f"; \
+  printf '%s  /var/run/tls/%s\n' "$(sha256sum < "s-$f" | cut -d' ' -f1)" "$f"; done | sha256sum | cut -d' ' -f1; }
+check() { echo "want $(want)"; \
+  for p in $(kubectl -n kube-system get pod -l app=ovn-central -o name); do echo "$p $(kubectl -n kube-system exec "$p" -c ovn-central -- cat /tmp/fabric-central-tls.hash)"; done; \
+  for p in $(kubectl -n kube-system get pod -l 'app in (ovs,ovs-dpdk)' -o name); do echo "$p $(kubectl -n kube-system exec "$p" -c openvswitch -- cat /tmp/fabric-tls.hash)"; done; \
+  for p in $(kubectl -n kube-system get pod -l app=fabric-controller -o name); do echo "$p $(kubectl -n kube-system exec "$p" -c fabric-controller -- sh -c 'sha256sum /var/run/tls/cacert /var/run/tls/cert /var/run/tls/key | sha256sum')"; done; }
+
+# Step 1: trust both CAs.
+cat old-cacert ca.crt > both
+kubectl -n kube-system patch secret fabric-tls --type merge -p "{\"data\":{\"cacert\":\"$(base64 -w0 both)\"}}"
+check   # repeat until every pod shows the wanted hash
+
+# Step 2: a new certificate from the new CA.
 openssl req -newkey rsa:2048 -nodes -subj /CN=ovn -keyout key -out cert.csr
 printf 'basicConstraints=CA:FALSE\nkeyUsage=digitalSignature,keyEncipherment\nextendedKeyUsage=serverAuth,clientAuth\n' > ext
-openssl x509 -req -in cert.csr -CA cacert -CAkey ca.key -CAcreateserial -days 3650 -extfile ext -out cert
-kubectl -n kube-system create secret generic fabric-tls --from-file=cacert --from-file=cert --from-file=key \
-  --dry-run=client -o yaml | kubectl apply -f -
+openssl x509 -req -in cert.csr -CA ca.crt -CAkey ca.key -CAcreateserial -days 730 -extfile ext -out cert
+kubectl -n kube-system patch secret fabric-tls --type merge -p "{\"data\":{\"cert\":\"$(base64 -w0 cert)\",\"key\":\"$(base64 -w0 key)\"}}"
+check
+
+# Step 3: trust only the new CA.
+kubectl -n kube-system patch secret fabric-tls --type merge -p "{\"data\":{\"cacert\":\"$(base64 -w0 ca.crt)\"}}"
+check
 cd / && rm -rf "$dir"
 ```
 
 Then check the raft status of `ovn-central` (see
 [Restore the OVN databases](restore-ovn.md), step 7) and that every chassis
-is connected (`ovn-sbctl --no-leader-only show`).
+is connected (`ovn-sbctl --no-leader-only show`). Set the Setting back to
+`true`: with the kept key, the operator renews the certificate from now on.

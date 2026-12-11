@@ -15,6 +15,7 @@ import (
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
 	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	"github.com/cloudyfolks-io/bedrock/internal/network"
 	"github.com/cloudyfolks-io/bedrock/internal/release"
 	"github.com/cloudyfolks-io/bedrock/internal/settings"
 )
@@ -119,6 +120,9 @@ func setupControllers(mgr ctrl.Manager, cfg *rest.Config, bundle release.Bundle)
 		return err
 	}
 	if err := (&StorageTopologyReconciler{Client: mgr.GetClient()}).SetupWithManager(mgr); err != nil {
+		return err
+	}
+	if err := mgr.Add(&network.OVNTLSRenewer{Client: mgr.GetClient(), Reader: mgr.GetAPIReader(), Exec: network.ExecFunc(exec), Now: time.Now}); err != nil {
 		return err
 	}
 	if err := (&AddonReconciler{Client: mgr.GetClient(), Bundle: bundle, Addons: DefaultAddons(), Interval: DefaultAddonInterval, ReadyInterval: DefaultAddonReadyInterval, Exec: exec}).SetupWithManager(mgr); err != nil {

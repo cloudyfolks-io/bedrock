@@ -3,6 +3,7 @@ package operator
 import (
 	"context"
 	"crypto/rand"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -53,8 +54,9 @@ func TestSecretSamplesExportThePlatformCAs(t *testing.T) {
 	if values["Secret cert-manager/bedrock-ca"] != tenYears {
 		t.Errorf("bedrock-ca %v, want %v", values["Secret cert-manager/bedrock-ca"], tenYears)
 	}
-	if got := values["Secret kube-system/fabric-tls"]; got < tenYears-4*86400 || got > tenYears {
-		t.Errorf("fabric-tls %v, want about %v", got, tenYears)
+	// The earliest certificate of fabric-tls is the OVN certificate: 2 years.
+	if got, want := values["Secret kube-system/fabric-tls"], float64(now.Add(network.OVNLeafLifetime).Unix()); got != want {
+		t.Errorf("fabric-tls %v, want %v", got, want)
 	}
 	if empty := secretSamples(context.Background(), fake.NewClientBuilder().Build()); len(empty) != 0 {
 		t.Fatalf("missing Secrets must export nothing: %v", empty)
@@ -127,5 +129,35 @@ func TestKubernetesClusterSamplesExportTheChildCertificatesAndTheRenewal(t *test
 		if got[key] != value {
 			t.Errorf("%s = %v, want %v (all %v)", key, got[key], value, got)
 		}
+	}
+}
+
+func TestOVNTLSSamplesExportTheKeptKeyTheEndsAndTheRotation(t *testing.T) {
+	now := time.Date(2026, 12, 9, 0, 0, 0, 0, time.UTC)
+	fabricTLS, ca, err := network.OVNTLSSecrets(now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reader := fake.NewClientBuilder().WithObjects(fabricTLS, ca).Build()
+	state, found := network.ReadOVNTLSState(context.Background(), reader)
+	if !found {
+		t.Fatal("fabric-tls is there")
+	}
+	got := map[string]float64{}
+	for _, s := range ovnTLSSamples(state) {
+		got[fmt.Sprint(s.labels)] = s.value
+	}
+	if got["[]"] != 1 || got["[leaf]"] != float64(now.Add(network.OVNLeafLifetime).Unix()) || got["[ca]"] != float64(now.Add(network.OVNCALifetime).Unix()) {
+		t.Fatalf("samples %v", got)
+	}
+	ca.Annotations = map[string]string{network.AnnotationOVNCARotation: network.OVNRotationNewLeaf, network.AnnotationOVNCARotationStarted: now.Format(time.RFC3339)}
+	reader = fake.NewClientBuilder().WithObjects(fabricTLS, ca).Build()
+	state, _ = network.ReadOVNTLSState(context.Background(), reader)
+	got = map[string]float64{}
+	for _, s := range ovnTLSSamples(state) {
+		got[fmt.Sprint(s.labels)] = s.value
+	}
+	if got["[]"] != 0 || got["[NewLeaf]"] != float64(now.Unix()) {
+		t.Fatalf("during a rotation %v", got)
 	}
 }
