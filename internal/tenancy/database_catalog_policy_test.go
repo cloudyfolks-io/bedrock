@@ -83,30 +83,25 @@ func TestEveryAuthenticatedUserCanReadTheDatabaseCatalog(t *testing.T) {
 	c, _ := startEnv(t)
 	applyFile(t, c, manifestPath("86-tenancy", "90-database-catalog-policy.yaml"))
 	const bedrock = "bedrock.cloudyfolks.io"
+	allowed := func(resource, verb string) bool {
+		review := &authorizationv1.SubjectAccessReview{Spec: authorizationv1.SubjectAccessReviewSpec{
+			User:               "bedrock:vera",
+			Groups:             []string{"system:authenticated"},
+			ResourceAttributes: &authorizationv1.ResourceAttributes{Group: bedrock, Resource: resource, Verb: verb},
+		}}
+		if err := c.Create(context.Background(), review); err != nil {
+			t.Fatal(err)
+		}
+		return review.Status.Allowed
+	}
 	for _, resource := range []string{"databaseversions", "databaseclasses"} {
+		// The RBAC authorizer sees the new binding only after its informer
+		// sync, which takes seconds on a loaded host: wait for it.
 		for _, verb := range []string{"get", "list", "watch"} {
-			review := &authorizationv1.SubjectAccessReview{Spec: authorizationv1.SubjectAccessReviewSpec{
-				User:               "bedrock:vera",
-				Groups:             []string{"system:authenticated"},
-				ResourceAttributes: &authorizationv1.ResourceAttributes{Group: bedrock, Resource: resource, Verb: verb},
-			}}
-			if err := c.Create(context.Background(), review); err != nil {
-				t.Fatal(err)
-			}
-			if !review.Status.Allowed {
-				t.Errorf("%s %s denied", verb, resource)
-			}
+			waitFor(t, func() bool { return allowed(resource, verb) })
 		}
 		for _, verb := range []string{"create", "update", "delete"} {
-			review := &authorizationv1.SubjectAccessReview{Spec: authorizationv1.SubjectAccessReviewSpec{
-				User:               "bedrock:vera",
-				Groups:             []string{"system:authenticated"},
-				ResourceAttributes: &authorizationv1.ResourceAttributes{Group: bedrock, Resource: resource, Verb: verb},
-			}}
-			if err := c.Create(context.Background(), review); err != nil {
-				t.Fatal(err)
-			}
-			if review.Status.Allowed {
+			if allowed(resource, verb) {
 				t.Errorf("%s %s allowed", verb, resource)
 			}
 		}
