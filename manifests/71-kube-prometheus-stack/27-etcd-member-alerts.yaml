@@ -26,7 +26,7 @@ spec:
             description: 'Fewer etcd members than a quorum report a leader. The Kubernetes API cannot write.'
             runbook_url: https://github.com/cloudyfolks-io/bedrock/blob/main/docs/alerts.md#etcdinsufficientmembers
         - alert: EtcdMembersDown
-          expr: '(bedrock_etcd_cluster_members - 1) - on(instance) group_left() (count by (instance) (etcd_network_active_peers == 1) or on(instance) (bedrock_etcd_cluster_members * 0)) > 0'
+          expr: '(bedrock_etcd_cluster_members - 1) - on(instance) group_left() (count by (instance) (etcd_network_active_peers > 0) or on(instance) (bedrock_etcd_cluster_members * 0)) > 0'
           for: 5m
           labels:
             severity: critical

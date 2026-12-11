@@ -41,6 +41,13 @@ func TestEtcdMemberAlertsCoverQuorumLeaderAndStaleMembers(t *testing.T) {
 			t.Errorf("%s: expr %q lacks %q", name, expr, metric)
 		}
 	}
+	// etcd counts a peer twice in etcd_network_active_peers on a member that
+	// joined: the catch-up remote and the peer activate the same series, and
+	// the remote never takes its count back. A member with every peer up must
+	// not page, so a peer is up at any count above zero.
+	if expr := alerts["EtcdMembersDown"]["expr"].(string); !strings.Contains(expr, "etcd_network_active_peers > 0") || strings.Contains(expr, "etcd_network_active_peers == 1") {
+		t.Errorf("EtcdMembersDown must count a peer with any active connection: %q", expr)
+	}
 	if severity := alerts["EtcdInsufficientMembers"]["labels"].(map[string]any)["severity"]; severity != "critical" {
 		t.Errorf("quorum loss severity %v", severity)
 	}
