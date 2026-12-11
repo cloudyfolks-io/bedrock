@@ -41,6 +41,7 @@ const (
 	fenceEventComponent  = "bedrock-fencing"
 	confirmedByBMC       = "bmc"
 	reasonFenceCancelled = "Cancelled"
+	reasonNotFenced      = "NotFenced"
 	reasonFenceRecovered = "Recovered"
 	reasonSameBoot       = "SameBoot"
 	reasonPowerOffFailed = "PowerOffFailed"
@@ -218,6 +219,10 @@ func (r *FencingReconciler) watch(ctx context.Context, in *fenceInput) (ctrl.Res
 		}
 	}
 	if phase == "" {
+		if silent, wait := kubeletSilent(*in); !silent {
+			// Not suspected: no fencing status and no Fenced condition.
+			return ctrl.Result{RequeueAfter: max(wait, fencePollInterval)}, nil
+		}
 		now := metav1.NewTime(in.Now)
 		message := "the Node is not Ready; waiting for the grace period"
 		r.event(&in.Host, corev1.EventTypeNormal, "FenceSuspected", message)
@@ -804,11 +809,14 @@ func (r *FencingReconciler) recover(ctx context.Context, in *fenceInput) (ctrl.R
 	return ctrl.Result{}, r.clear(ctx, in, reasonFenceRecovered, message)
 }
 
-// cancel ends a fence that never confirmed an isolation.
+// cancel ends a fence that never confirmed an isolation. A suspicion that
+// ends before any fence step is NotFenced, not Cancelled: nothing was
+// cancelled.
 func (r *FencingReconciler) cancel(ctx context.Context, in *fenceInput, why string) error {
-	if phase := fencePhase(in.Host); phase != v1alpha1.FencePhaseSuspected {
-		r.event(&in.Host, corev1.EventTypeNormal, "FenceCancelled", why)
+	if phase := fencePhase(in.Host); phase == v1alpha1.FencePhaseSuspected {
+		return r.clear(ctx, in, reasonNotFenced, why)
 	}
+	r.event(&in.Host, corev1.EventTypeNormal, "FenceCancelled", why)
 	return r.clear(ctx, in, reasonFenceCancelled, why)
 }
 

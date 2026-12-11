@@ -30,8 +30,12 @@ const (
 
 	fabricJoinAddressAnnotation = "fabric.cloudyfolks.io/ip_address"
 
-	fenceSkew           = 30 * time.Second
-	requestedLeaseAge   = time.Minute
+	fenceSkew         = 30 * time.Second
+	requestedLeaseAge = time.Minute
+	// kubeletSilentAge is how long the kubelet must miss its lease before
+	// a not Ready Node is suspected: the node lifecycle controller's
+	// 40 s grace, four renewals of the kubelet.
+	kubeletSilentAge    = 40 * time.Second
 	recoveredLeaseAge   = time.Minute
 	defaultFenceGrace   = 5 * time.Minute
 	minimumNodesToFence = 2
@@ -112,6 +116,19 @@ func staleFor(now, at time.Time, age time.Duration) (bool, time.Duration) {
 		return true, 0
 	}
 	return false, age - elapsed
+}
+
+// kubeletSilent tells whether the kubelet of a not Ready Node stopped
+// renewing its lease for kubeletSilentAge, and else how long until it would
+// count. A Node whose kubelet still renews is not suspected: a host that
+// joins and waits for its network or its images, or a kubelet that reports
+// NotReady itself, is alive. A Node without a lease counts from its creation.
+func kubeletSilent(in fenceInput) (bool, time.Duration) {
+	at := leaseRenewedAt(in.Lease)
+	if at.IsZero() && in.Node != nil {
+		at = in.Node.CreationTimestamp.Time
+	}
+	return staleFor(in.Now, at, kubeletSilentAge)
 }
 
 // deadFor tells whether the host is dead: the Node is not Ready, and the

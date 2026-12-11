@@ -24,13 +24,20 @@ kubectl get events --field-selector involvedObject.name=<host> --sort-by=.lastTi
 
 | `status.fencing.phase` | Meaning | What you do |
 |---|---|---|
-| `Suspected` | The Node is not Ready; the grace period runs | wait, or fence by hand now (step 2) |
+| (none) | The host is healthy, or its Node is not Ready while its kubelet still renews the lease (a host that joins, or a kubelet that reports NotReady itself) | nothing |
+| `Suspected` | The Node is not Ready and its kubelet has not renewed the lease for 40 s; the grace period runs | wait, or fence by hand now (step 2) |
 | `AwaitingConfirmation` | dead, but Bedrock does not fence it by itself; the message says why | step 2 |
 | `PoweringOff` | the BMC was asked to power off; `failures` counts failed attempts | wait; after failures, step 2 |
 | `Failed` | the BMC reported Off but the host kept renewing its lease: the BMC is wrong | check `spec.bmc`; step 2 when the host is off |
 | `Isolating` | power-off confirmed; blocklist, taint, pod deletion run | wait; a message about Ceph means Ceph cannot be reached (check `ceph -s`) |
 | `Fenced` | done; workloads run elsewhere | repair the host (step 4) |
 | `Recovering` | the host is back; the blocklist and the taint are being lifted | wait |
+
+A host that was never suspected has no `Fenced` condition. When a suspicion
+ends before any fence step (the Node is Ready again), the condition is
+`Fenced=False` with the reason `NotFenced`. `Cancelled` means that a fence
+had gone further (`AwaitingConfirmation`, or a requested fence) and stopped
+without an isolation.
 
 ## 2. Fence the host
 

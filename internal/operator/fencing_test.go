@@ -739,8 +739,59 @@ func TestFenceSuspicionEndsWhenTheNodeIsReady(t *testing.T) {
 	w.revive("n3", "boot-n3")
 	w.reconcile("n3")
 	w.mustPhase("n3", "")
-	if c := w.condition("n3", v1alpha1.ConditionFenced); c.Reason != reasonFenceCancelled {
-		t.Fatalf("Fenced %+v", c)
+	if c := w.condition("n3", v1alpha1.ConditionFenced); c.Reason != reasonNotFenced {
+		t.Fatalf("a suspicion that ends is not a cancelled fence: Fenced %+v", c)
+	}
+	for _, event := range w.drainEvents() {
+		if strings.Contains(event, "FenceCancelled") {
+			t.Fatalf("event %q", event)
+		}
+	}
+}
+
+// On the 3-node lab a host that joined showed Fenced=False reason=Cancelled:
+// its new Node was not Ready while Fabric and the images came up, the
+// fencing suspected it and cancelled the suspicion once it was Ready. A
+// Node whose kubelet renews its lease is alive and never suspected.
+func TestFenceDoesNotSuspectAJoiningHost(t *testing.T) {
+	w := newFenceWorld(t, fenceOptions{})
+	node := w.node("n3")
+	node.Status.Conditions = []corev1.NodeCondition{{Type: corev1.NodeReady, Status: corev1.ConditionFalse, Reason: "KubeletNotReady", LastTransitionTime: metav1.NewTime(w.now)}}
+	must(t, w.c.Status().Update(w.ctx, &node))
+	for range 20 {
+		w.advance(30 * time.Second)
+		if result := w.reconcile("n3"); result.RequeueAfter <= 0 {
+			t.Fatal("a not Ready Node must be checked again")
+		}
+		if phase := w.phase("n3"); phase != "" {
+			t.Fatalf("phase %q for a Node whose kubelet renews its lease", phase)
+		}
+		if c := w.condition("n3", v1alpha1.ConditionFenced); c != nil {
+			t.Fatalf("a host that was never suspected has no Fenced condition: %+v", c)
+		}
+	}
+	w.revive("n3", "boot-n3")
+	w.reconcile("n3")
+	if c := w.condition("n3", v1alpha1.ConditionFenced); c != nil {
+		t.Fatalf("Fenced %+v after the join", c)
+	}
+	if events := w.drainEvents(); slices.ContainsFunc(events, func(e string) bool { return strings.Contains(e, "Fence") }) {
+		t.Fatalf("events %v", events)
+	}
+}
+
+// A Node without a lease yet counts from its creation, so a Node that
+// never renewed one is still suspected once that is old enough.
+func TestFenceSuspectsANodeWithoutALeaseAfterTheSilence(t *testing.T) {
+	created := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	node := corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "n3", CreationTimestamp: metav1.NewTime(created)}}
+	in := fenceInput{Now: node.CreationTimestamp.Add(10 * time.Second), Node: &node}
+	if silent, wait := kubeletSilent(in); silent || wait != 30*time.Second {
+		t.Fatalf("silent %v wait %v", silent, wait)
+	}
+	in.Now = node.CreationTimestamp.Add(kubeletSilentAge)
+	if silent, _ := kubeletSilent(in); !silent {
+		t.Fatal("a Node without a lease past the silence must count as silent")
 	}
 }
 

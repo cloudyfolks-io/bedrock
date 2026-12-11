@@ -206,8 +206,11 @@ The operator fences a host in these steps. Each step is written to
 
 1. **Detect.** The Node is not `Ready`, its lease is not renewed, and the
    agent does not report, each for the Setting `fencing.grace-period` (5
-   minutes). The phase is `Suspected`, then `AwaitingConfirmation` or
-   `PoweringOff`.
+   minutes). The phase is `Suspected` once the Node is not `Ready` and the
+   kubelet has missed its lease for 40 seconds, then `AwaitingConfirmation`
+   or `PoweringOff`. A Node that is not `Ready` while its kubelet renews the
+   lease, such as a host that joins, is not suspected and gets no `Fenced`
+   condition.
 2. **Confirm the isolation.** Either the BMC of the host (`spec.bmc`,
    Redfish) powers it off and reports the power state `Off` twice, or an
    admin runs `bedrock node fence <host> --confirm-powered-off`. Nothing else
