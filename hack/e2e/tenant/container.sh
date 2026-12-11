@@ -455,6 +455,15 @@ container_lb_has_vip() {
   [[ "$balancers" == *"\"$1:8080\""* ]]
 }
 
+# lb_default_health_check prints the health check of a TCP listener without
+# healthCheck: the Setting network.load-balancer.default-health-check, which
+# bedrock init sets to true on a new cluster, and false without the Setting.
+lb_default_health_check() {
+  local value
+  value=$(kubectl get setting network.load-balancer.default-health-check -o jsonpath='{.spec.value}' 2>/dev/null) || value=""
+  echo "${value:-false}"
+}
+
 container_load_balancer() {
   local address internal subnet
   subnet=$(fabric_by_label subnets Subnet default -o jsonpath='{.items[0].metadata.name}')
@@ -493,8 +502,23 @@ BALANCER
   wait_not_empty 180 -n "$NS" get loadbalancer clb -o jsonpath='{.status.internalAddress}'
   internal=$(kubectl -n "$NS" get loadbalancer clb -o jsonpath='{.status.internalAddress}')
   retry_until 180 container_lb_has_vip "$internal"
-  expect_equal false "$(fabric_by_label switch-lb-rules LoadBalancer clb -o jsonpath='{.items[*].metadata.annotations.fabric\.cloudyfolks\.io/service_health_check}')" "internal companion health checks"
-  wait_gone 10 vips.fabric.cloudyfolks.io "$subnet"
+  expect_equal "$(lb_default_health_check)" "$(fabric_by_label switch-lb-rules LoadBalancer clb -o jsonpath='{.items[*].metadata.annotations.fabric\.cloudyfolks\.io/service_health_check}')" "internal companion health checks"
+  container_lb_probe_vip_check "$subnet"
+}
+
+# container_lb_probe_vip_check checks the Fabric probe VIP of the backend
+# subnet. With health checks on, Fabric probes the endpoints from one VIP in
+# the subnet that the public and the internal rule of the listener share.
+# With health checks off there is no probe VIP.
+container_lb_probe_vip_check() {
+  local subnet=$1 users
+  if [ "$(lb_default_health_check)" = true ]; then
+    users=$(kubectl get vips.fabric.cloudyfolks.io "$subnet" -o jsonpath='{.metadata.annotations.fabric\.cloudyfolks\.io/probe-vip-users}')
+    expect_contains "$users" "rlr-$NS-clb-" "probe vip of the public rule"
+    expect_contains "$users" "slr-$NS-clb-" "probe vip of the internal rule"
+  else
+    wait_gone 10 vips.fabric.cloudyfolks.io "$subnet"
+  fi
 }
 
 container_lb_has_endpoints() {
@@ -520,6 +544,7 @@ container_scale_to_zero() {
   kubectl -n "$NS" delete loadbalancer clb
   wait_empty 180 get router-lb-rules.fabric.cloudyfolks.io -l bedrock.cloudyfolks.io/name=clb
   kubectl -n "$NS" delete elasticip clbip
+  wait_gone 120 vips.fabric.cloudyfolks.io "$(fabric_by_label subnets Subnet default -o jsonpath='{.items[0].metadata.name}')"
 }
 
 container_quota_cleanup() {
