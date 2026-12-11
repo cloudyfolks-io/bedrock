@@ -573,10 +573,16 @@ allows ingress from these sources only:
   Alertmanager, the Prometheus operator, Alloy and the Bedrock proxy use
   this path.
 - The join subnet of the cluster (`spec.joinCIDR` of the `Cluster`, default
-  `100.64.0.0/16`). The API server and the kubelet reach a
-  pod from the address of their node in this subnet. The API service proxy
-  and the readiness probe of Prometheus use this path. The policies of
-  `bedrock-authn` and `bedrock-proxy` use the same range.
+  `100.64.0.0/16`). A host that calls a Service address reaches the pod
+  from the address of its node in this subnet.
+- The InternalIP of each node, through the companion policy
+  `monitoring/bedrock-metrics-readers-hosts` that the operator keeps with
+  the same pod selector. Fabric sends host traffic to a pod address from
+  the InternalIP of the node, so the API service proxy reaches Prometheus
+  or Loki on another node from that address. The pods on the calling node
+  admit their own node through a rule of Fabric. The policies of
+  `bedrock-authn` and `bedrock-proxy` admit the same two kinds of
+  sources.
 
 Egress stays open. A pod of a project cannot connect to Prometheus or Loki,
 because a project namespace is in neither source. Loki has no

@@ -15,6 +15,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/util/retry"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
@@ -265,6 +266,7 @@ func (r *ObservabilityReconciler) Reconcile(ctx context.Context, _ ctrl.Request)
 		r.applyEmail(ctx, &targets, values, revisions),
 		r.applyAlertmanager(ctx, targets, revisions),
 		r.ensureGrafanaAdmin(ctx),
+		applyHostReaders(ctx, r.Client),
 	)
 	return ctrl.Result{RequeueAfter: DefaultReadyInterval}, err
 }
@@ -450,5 +452,6 @@ func (r *ObservabilityReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		Named("addon-observability").
 		Watches(&v1alpha1.Setting{}, oneRequest).
+		Watches(&corev1.Node{}, oneRequest, builder.WithPredicates(release.NodeAddressesChanged())).
 		Complete(r)
 }

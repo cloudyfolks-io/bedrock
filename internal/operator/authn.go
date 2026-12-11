@@ -62,7 +62,7 @@ func RenderAuthn(in AddonInput) (Rendered, error) {
 	if err != nil {
 		return Rendered{}, err
 	}
-	objects := append([]*unstructured.Unstructured{authnIngressRoute(host), authnNetworkPolicy(joinCIDR(in.Cluster))}, BuiltinClients(host)...)
+	objects := append([]*unstructured.Unstructured{authnIngressRoute(host), authnNetworkPolicy(hostPeers(in))}, BuiltinClients(host)...)
 	objects = append(objects, authnConfigMap(authentication), authnWebhookSecret(webhook))
 	probe := Probe{GVK: authnDeploymentGVK, Key: client.ObjectKey{Namespace: release.SystemNamespace, Name: authnName}, Gate: release.DefaultGate}
 	return Rendered{Objects: objects, Probes: []Probe{probe}}, nil
@@ -105,7 +105,19 @@ func joinCIDR(cluster v1alpha1.Cluster) string {
 	return cluster.Spec.JoinCIDR
 }
 
-func authnNetworkPolicy(cidr string) *unstructured.Unstructured {
+// hostPeers are the peers of host-originated traffic: the join network, the
+// source of host traffic to a Service address, and the InternalIP of each
+// node, the source of host traffic straight to a pod on another node, such
+// as the service proxy of the API server (see release.HostSources).
+func hostPeers(in AddonInput) []any {
+	peers := []any{map[string]any{"ipBlock": map[string]any{"cidr": joinCIDR(in.Cluster)}}}
+	for _, cidr := range in.HostSources {
+		peers = append(peers, map[string]any{"ipBlock": map[string]any{"cidr": cidr}})
+	}
+	return peers
+}
+
+func authnNetworkPolicy(hosts []any) *unstructured.Unstructured {
 	toPort := map[string]any{"protocol": "TCP", "port": authnServingPort}
 	return authnObject("networking.k8s.io/v1", "NetworkPolicy", authnName, map[string]any{"spec": map[string]any{
 		"podSelector": map[string]any{"matchLabels": map[string]any{"app": authnName}},
@@ -119,7 +131,7 @@ func authnNetworkPolicy(cidr string) *unstructured.Unstructured {
 				"ports": []any{toPort},
 			},
 			map[string]any{
-				"from":  []any{map[string]any{"ipBlock": map[string]any{"cidr": cidr}}},
+				"from":  hosts,
 				"ports": []any{toPort},
 			},
 			map[string]any{

@@ -274,11 +274,14 @@ approval pass end-to-end with the intended mobile release and a real card.
 ## Network exposure
 
 The `bedrock-authn` pods carry a `NetworkPolicy`. This policy allows
-HTTPS traffic from two sources only. The first source is the Traefik
+HTTPS traffic from three sources only. The first source is the Traefik
 pods, which carry the public `sso.<platform.host>` route. The second
-source is nodes in the cluster's own join CIDR: control-plane nodes use
-this path for the token-review webhook call. Nothing else can reach
-`bedrock-authn` directly.
+source is the hosts of the cluster: the cluster's own join CIDR, the
+source of a host call to the Service address such as the token-review
+webhook call of the API server, and the InternalIP of each node, the
+source of a host call straight to a pod on another node. The third source
+is the `bedrock-proxy` pods. Nothing else can reach `bedrock-authn`
+directly.
 
 The public route also excludes `/healthz` and `/readyz`. These health
 endpoints answer only inside the cluster, never on the public route.

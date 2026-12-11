@@ -27,11 +27,17 @@ They are chosen once, at install, in `spec.network.fabric` of the `bedrock init`
 |---|---|---|---|
 | Pod | `podCIDR` | `10.16.0.0/16` | The Fabric Subnet `ovn-default`. Its gateway is the first host address. |
 | Service | `serviceCIDR` | `10.96.0.0/12` | Service addresses. The `kubernetes` Service takes the first address, the cluster DNS the tenth. |
-| Join | `joinCIDR` | `100.64.0.0/16` | The Fabric Subnet `join`. Each node gets one address, and the API server and the kubelet reach pods from it. |
+| Join | `joinCIDR` | `100.64.0.0/16` | The Fabric Subnet `join`. Each node gets one address on `ovn0`. A host that calls a Service address reaches the pod from it. A host that calls a pod address directly, such as the service proxy of the API server, reaches it from the InternalIP of its node (see below). |
 
 `bedrock init` writes them into the k0s config, the Fabric values and the `Cluster` (`spec.podCIDR`, `spec.serviceCIDR`, `spec.joinCIDR`).
 The operator, the NetworkPolicies of authn, the proxy and the metrics readers, the proxy exceptions of the egress proxy and the platform ranges below read them from the `Cluster`.
 The join token carries them, so the preflight of `bedrock join` checks a new host against them.
+
+Fabric routes the pod network over `ovn0` with the InternalIP of the node as the source address, and the cluster router does not translate it.
+A pod sees host traffic from its own node through an allow rule of Fabric for that node, whatever the NetworkPolicies say.
+Host traffic from another node arrives with the InternalIP of that node, which can be outside both the join network and `spec.managementCIDR` (the kubelet takes the address of the default route).
+The policies of authn and the proxy therefore admit the join network and the InternalIP of each node (`/32`), and the operator adds the companion policy `monitoring/bedrock-metrics-readers-hosts` with the node addresses next to `bedrock-metrics-readers`.
+The operator updates them when a node joins, leaves or changes its InternalIP.
 
 The networks cannot change after the install.
 The API server refuses a change of the three `Cluster` fields.
