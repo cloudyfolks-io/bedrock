@@ -36,6 +36,12 @@ func TestKuredRebootsOneHostAtATimeAndAsksPrometheus(t *testing.T) {
 	if config["lockReleaseDelay"] == nil || config["lockReleaseDelay"] == "0" {
 		t.Errorf("lockReleaseDelay %v", config["lockReleaseDelay"])
 	}
+	// The Prometheus gate runs before the lock and lags Ceph by a scrape:
+	// on the 3-node lab e2e-2 rebooted in that gap. The reboot itself
+	// waits for a fresh check of the operator.
+	if config["rebootCommand"] != "/usr/local/bin/bedrock reboot-gate -- /bin/systemctl reboot" {
+		t.Errorf("rebootCommand %v", config["rebootCommand"])
+	}
 }
 
 func TestKuredFilterMatchesTheRebootGateAlerts(t *testing.T) {
@@ -65,7 +71,9 @@ func TestKuredFilterMatchesTheRebootGateAlerts(t *testing.T) {
 		}
 	}
 	ceph := gate["BedrockRebootBlockedByCeph"]
-	if expr, _ := ceph["expr"].(string); !strings.Contains(expr, "max(ceph_health_status) > 0") || !strings.Contains(expr, "absent(ceph_health_status)") {
+	// The gate holds for 2 minutes after Ceph was last not HEALTH_OK, so
+	// a host does not reboot while the previous one still recovers.
+	if expr, _ := ceph["expr"].(string); !strings.Contains(expr, "max(max_over_time(ceph_health_status[2m])) > 0") || !strings.Contains(expr, "absent(ceph_health_status)") {
 		t.Errorf("ceph gate expr %q", expr)
 	}
 }
@@ -77,7 +85,7 @@ func TestKuredRendersThePrometheusGate(t *testing.T) {
 		t.Fatal("missing DaemonSet kured")
 	}
 	raw, _ := yaml.Marshal(daemonSet.Object)
-	for _, want := range []string{"--prometheus-url=http://prometheus-operated.monitoring.svc:9090", "--alert-filter-regexp=^BedrockRebootBlocked.*$", "--alert-filter-match-only=true", "--alert-firing-only=true", "--concurrency=1", "--lock-release-delay=5m"} {
+	for _, want := range []string{"--prometheus-url=http://prometheus-operated.monitoring.svc:9090", "--alert-filter-regexp=^BedrockRebootBlocked.*$", "--alert-filter-match-only=true", "--alert-firing-only=true", "--concurrency=1", "--lock-release-delay=5m", "--reboot-command=/usr/local/bin/bedrock reboot-gate -- /bin/systemctl reboot"} {
 		if !strings.Contains(string(raw), want) {
 			t.Errorf("kured lacks %s", want)
 		}

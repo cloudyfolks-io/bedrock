@@ -485,6 +485,26 @@ spec:
               observedGeneration:
                 format: int64
                 type: integer
+              rebootGate:
+                description: |-
+                  RebootGate is the check of the operator, right before kured reboots
+                  the host: Ceph HEALTH_OK now and no other host down, cordoned or
+                  fenced. bedrock reboot-gate waits for a check made after it started.
+                properties:
+                  allowed:
+                    description: Allowed is true when the host may reboot now.
+                    type: boolean
+                  checkedAt:
+                    description: CheckedAt is the time of the check.
+                    format: date-time
+                    type: string
+                  message:
+                    description: Message says why the reboot waits.
+                    type: string
+                required:
+                - allowed
+                - checkedAt
+                type: object
               reportedAt:
                 format: date-time
                 type: string

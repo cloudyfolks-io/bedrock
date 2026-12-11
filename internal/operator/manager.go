@@ -127,6 +127,9 @@ func setupControllers(mgr ctrl.Manager, cfg *rest.Config, bundle release.Bundle)
 	if err := (&FencingReconciler{Client: mgr.GetClient(), APIReader: mgr.GetAPIReader(), Exec: exec, Recorder: mgr.GetEventRecorderFor(fenceEventComponent)}).SetupWithManager(mgr); err != nil {
 		return err
 	}
+	if err := (&RebootGateReconciler{Client: mgr.GetClient(), Exec: exec}).SetupWithManager(mgr); err != nil {
+		return err
+	}
 	if err := (&StorageTopologyReconciler{Client: mgr.GetClient()}).SetupWithManager(mgr); err != nil {
 		return err
 	}

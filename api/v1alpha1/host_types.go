@@ -351,6 +351,22 @@ type HostStatus struct {
 	// BMCCheckedAt is the last identity check of the BMC.
 	// +optional
 	BMCCheckedAt *metav1.Time `json:"bmcCheckedAt,omitempty"`
+	// RebootGate is the check of the operator, right before kured reboots
+	// the host: Ceph HEALTH_OK now and no other host down, cordoned or
+	// fenced. bedrock reboot-gate waits for a check made after it started.
+	// +optional
+	RebootGate *RebootGateStatus `json:"rebootGate,omitempty"`
+}
+
+// RebootGateStatus is one check of the reboot gate of a host.
+type RebootGateStatus struct {
+	// Allowed is true when the host may reboot now.
+	Allowed bool `json:"allowed"`
+	// CheckedAt is the time of the check.
+	CheckedAt metav1.Time `json:"checkedAt"`
+	// Message says why the reboot waits.
+	// +optional
+	Message string `json:"message,omitempty"`
 }
 
 // +kubebuilder:object:root=true

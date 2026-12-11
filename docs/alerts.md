@@ -384,7 +384,7 @@ kured asks Prometheus before it locks a host for a reboot. It reboots no host wh
 
 ### BedrockRebootBlockedByCeph
 
-Ceph is not `HEALTH_OK`, or the Ceph metrics are missing while monitors run. kured waits. Fix the Ceph health (`ceph health detail`); the reboots continue by themselves. A reboot also waits for its own recovery: after a host comes back, the next host waits until its OSDs caught up.
+Ceph was not `HEALTH_OK` in the last 2 minutes, or the Ceph metrics are missing while monitors run. kured waits. The rule is evaluated every 10 seconds, but it still lags Ceph by a scrape; the reboot itself waits for `bedrock reboot-gate`, which checks Ceph without Prometheus (see [Reboots with kured](maintenance.md#reboots-with-kured)). Fix the Ceph health (`ceph health detail`); the reboots continue by themselves. A reboot also waits for its own recovery: after a host comes back, the next host waits until its OSDs caught up.
 
 ## Fencing
 

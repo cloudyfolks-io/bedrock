@@ -1,5 +1,10 @@
 configuration:
   rebootSentinel: /var/run/reboot-required
+  # kured checks the Prometheus gate before it takes the lock, and the alert
+  # lags Ceph by a scrape. After the drain, bedrock reboot-gate waits for a
+  # fresh check of the operator: Ceph HEALTH_OK now, no other host down,
+  # cordoned or fenced. See docs/maintenance.md#reboots-with-kured.
+  rebootCommand: /usr/local/bin/bedrock reboot-gate -- /bin/systemctl reboot
   period: 5m
   annotateNodes: true
   concurrency: 1

@@ -206,10 +206,24 @@ maintenance window of the Host. kured then drains and reboots it.
 - kured reboots one host at a time (`--concurrency=1`) and keeps the lock
   for 5 minutes after the host is back (`--lock-release-delay=5m`).
 - kured asks Prometheus (`prometheus-operated.monitoring.svc:9090`) before
-  each reboot. It waits while the alert `BedrockRebootBlockedByCeph` fires:
-  Ceph is not `HEALTH_OK`, or the Ceph metrics are missing while monitors
-  run. A degraded cluster after the previous reboot holds the next one.
+  it takes the lock. It waits while the alert `BedrockRebootBlockedByCeph`
+  fires: Ceph was not `HEALTH_OK` in the last 2 minutes, or the Ceph metrics
+  are missing while monitors run. A degraded cluster after the previous
+  reboot holds the next one.
 - kured also waits when it cannot reach Prometheus.
+- The alert lags Ceph by a scrape and a rule evaluation, and the drain takes
+  time. So kured's reboot command is
+  `bedrock reboot-gate -- /bin/systemctl reboot`: after the drain it waits
+  for a check of the operator made after it started. The operator checks
+  every 10 seconds while a Node carries kured's annotation
+  `weave.works/kured-reboot-in-progress`: `ceph status` read directly (not a
+  scrape) must be `HEALTH_OK` with every PG `active+clean`, and no other
+  Node may be `NotReady` or cordoned, and no other Host fenced. The result
+  is `status.rebootGate` of the Host. The host reboots only when the check
+  allows it. After 15 minutes without that, the command fails: kured
+  restarts, uncordons the Node, releases the lock and tries again in its
+  next period. A cordoned host (your own maintenance) therefore holds the
+  reboots of all others.
 - The Rook PodDisruptionBudgets block the drain of a second host while PGs
   are degraded.
 
@@ -217,7 +231,8 @@ See which host holds the lock and why kured waits:
 
 ```
 kubectl -n kube-system get ds kured -o jsonpath='{.metadata.annotations.weave\.works/kured-node-lock}'
-kubectl -n kube-system logs ds/kured | grep -i "blocked"
+kubectl -n kube-system logs ds/kured | grep -i "blocked\|reboot gate"
+kubectl get host -o custom-columns=NAME:.metadata.name,ALLOWED:.status.rebootGate.allowed,CHECKED:.status.rebootGate.checkedAt,WHY:.status.rebootGate.message
 ```
 
 ## Host fencing
