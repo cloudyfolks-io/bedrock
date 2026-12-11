@@ -119,11 +119,12 @@ leader goes on where the last one stopped:
 
 1. `RenewSecrets` (three replicas): Bedrock deletes the etcd Secrets that
    expire within 60 days, and sets the annotation
-   `bedrock.cloudyfolks.io/certificate-renew` on the k0smotron `Cluster`, so
-   k0smotron reconciles and signs them again from the same etcd CA (the CA
-   does not change, so nothing else has to trust anything new). It waits
-   until the three Secrets exist again, and asks again once a minute. It
-   starts only while the k0smotron controller is available.
+   `bedrock.cloudyfolks.io/etcd-certificates-requested` on the etcd
+   StatefulSet `kmc-<cluster>-etcd`, so k0smotron reconciles and signs them
+   again from the same etcd CA (the CA does not change, so nothing else has
+   to trust anything new). It waits until the three Secrets exist again,
+   and asks again once a minute. It starts only while the k0smotron
+   controller is available. No pod restarts in this phase.
 2. `RollEtcd` (three replicas): Bedrock evicts the etcd members that are older
    than the new Secrets, one at a time, and only while all three are ready,
    so two of three, a quorum, always stay. The disruption budget
@@ -135,6 +136,24 @@ leader goes on where the last one stopped:
    address meanwhile. With one replica the API of the child cluster is away
    for the restart of the pod, about a minute; the workers and their pods
    keep running.
+
+So each pod restarts once: the etcd members in `RollEtcd`, then the control
+plane pods in `RollControlPlane`. Both roll phases also wait while the
+StatefulSet controller rolls out a new revision of either StatefulSet
+(`currentRevision` differs from `updateRevision`), since it deletes pods
+without the disruption budget; the message then says "rolls out a new
+revision".
+
+Do not annotate or label the k0smotron `Cluster` to make k0smotron
+reconcile: k0smotron v2.1.0 copies every annotation of the `Cluster` into
+the pod template of the control plane, so the change rolls the control
+plane through the StatefulSet controller, around the disruption budget and
+the phases above. It copies the labels into the selector of the
+StatefulSet as well, which cannot change. Bedrock before round 3 did
+this with the annotation `bedrock.cloudyfolks.io/certificate-renew`; a
+cluster renewed by that version keeps the annotation on its `Cluster` and
+in its pod template. Leave it there: it changes nothing anymore, and
+removing it rolls the control plane once.
 
 The condition `CertificatesRenewing` is `True` while it runs. When a renewal
 is due but waits (the Setting, a cluster that is not ready, another cluster
@@ -156,12 +175,13 @@ ns=<namespace>; c=<cluster>
 
 With three replicas:
 
-1. Delete the etcd Secrets and ask k0smotron to sign them again. Wait until
-   all three exist again:
+1. Delete the etcd Secrets and ask k0smotron to sign them again through the
+   etcd StatefulSet (not the k0smotron `Cluster`, see above). Wait until all
+   three exist again:
 
    ```
    kubectl -n $ns delete secret $c-etcd-server $c-etcd-peer $c-apiserver-etcd-client
-   kubectl -n $ns annotate clusters.k0smotron.io $c bedrock.cloudyfolks.io/certificate-renew=$(date -u +%Y-%m-%dT%H:%M:%SZ) --overwrite
+   kubectl -n $ns annotate statefulset kmc-$c-etcd bedrock.cloudyfolks.io/etcd-certificates-requested=$(date -u +%Y-%m-%dT%H:%M:%SZ) --overwrite
    kubectl -n $ns get secret $c-etcd-server $c-etcd-peer $c-apiserver-etcd-client
    kubectl -n $ns get secret $c-etcd-server -o jsonpath='{.data.tls\.crt}' | base64 -d | openssl x509 -noout -enddate
    ```

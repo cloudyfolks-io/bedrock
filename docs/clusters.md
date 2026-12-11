@@ -219,6 +219,7 @@ The ports of etcd (2379 and 2380) are not in the security groups, so the workers
 
 The etcd certificates of k0smotron and the k0s certificates in the control plane pods last one year.
 60 days before they expire, Bedrock has k0smotron sign the etcd Secrets again and replaces the etcd pods, then the control plane pods, one at a time, while two of three are ready.
+Each pod restarts once. To make k0smotron sign, Bedrock annotates the etcd StatefulSet, not the k0smotron `Cluster`: k0smotron copies the annotations of its `Cluster` into the pod template of the control plane, so a change there rolls the control plane.
 A cluster with one replica only gets its control plane pod replaced: its API is away for about a minute.
 The condition `CertificatesRenewing` shows a renewal that runs or waits.
 An administrator turns it off with the Setting `clusters.certificate-auto-renew`.

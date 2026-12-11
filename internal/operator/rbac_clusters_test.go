@@ -38,6 +38,7 @@ func TestOperatorRoleAllowsKubernetesClusters(t *testing.T) {
 			{"k0smotron.io", "jointokenrequests", "delete"},
 			{"apps", "statefulsets", "get"},
 			{"apps", "statefulsets", "watch"},
+			{"apps", "statefulsets", "patch"},
 			{"", "persistentvolumeclaims", "list"},
 			{"", "persistentvolumeclaims", "watch"},
 			{"", "secrets", "get"},
@@ -74,7 +75,7 @@ func TestOperatorRoleHasTheHandKeptListOfVerbsTheClusterControllerUses(t *testin
 	}{
 		{"k0smotron.io", "clusters", []string{"get", "list", "watch", "create", "patch", "delete"}},
 		{"k0smotron.io", "jointokenrequests", []string{"get", "list", "watch", "create", "patch", "delete"}},
-		{"apps", "statefulsets", []string{"get", "list", "watch"}},
+		{"apps", "statefulsets", []string{"get", "list", "watch", "patch"}},
 		{"", "persistentvolumeclaims", []string{"get", "list", "watch"}},
 		{"", "pods", []string{"get", "list", "watch"}},
 		{"", "secrets", []string{"get", "create", "patch", "delete"}},

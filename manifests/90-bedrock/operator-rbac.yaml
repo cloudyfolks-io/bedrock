@@ -90,10 +90,18 @@ rules:
 - apiGroups:
   - apps
   resources:
+  - statefulsets
+  verbs:
+  - get
+  - list
+  - patch
+  - watch
+- apiGroups:
+  - apps
+  resources:
   - controllerrevisions
   - daemonsets
   - deployments
-  - statefulsets
   verbs:
   - get
   - list

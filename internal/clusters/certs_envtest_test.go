@@ -305,8 +305,12 @@ func TestEnvtestRenewalOfAHighlyAvailableClusterKeepsTheQuorum(t *testing.T) {
 	}
 	k0s := &unstructured.Unstructured{}
 	k0s.SetGroupVersionKind(clusterGVK)
-	if !f.exists(k0s, f.cluster.Name) || k0s.GetAnnotations()[AnnotationCertificateRenew] == "" {
-		t.Fatalf("k0smotron is not asked: %v", k0s.GetAnnotations())
+	if !f.exists(k0s, f.cluster.Name) || len(k0s.GetAnnotations()) != 0 {
+		t.Fatalf("k0smotron copies the annotations of its Cluster into the pod template: %v", k0s.GetAnnotations())
+	}
+	etcdSet := &appsv1.StatefulSet{}
+	if !f.exists(etcdSet, EtcdStatefulSetName(f.cluster.Name)) || etcdSet.Annotations[AnnotationEtcdCertificatesRequested] == "" {
+		t.Fatalf("k0smotron is not asked through the etcd StatefulSet: %v", etcdSet.Annotations)
 	}
 	// k0smotron signs the Secrets again for a year.
 	for _, name := range EtcdLeafSecretNames(f.cluster.Name) {

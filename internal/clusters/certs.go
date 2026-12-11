@@ -36,9 +36,22 @@ const (
 	// K0sCertificateLifetime is the k0s default of certificatesExpireAfter.
 	K0sCertificateLifetime = 8760 * time.Hour
 
-	// AnnotationCertificateRenew on the k0smotron Cluster makes k0smotron
-	// reconcile, so it signs the deleted Secrets again. k0smotron does
-	// not watch Secrets.
+	// AnnotationEtcdCertificatesRequested on the metadata of the etcd
+	// StatefulSet makes k0smotron reconcile, so it signs the deleted
+	// Secrets again: k0smotron does not watch Secrets, but it owns the
+	// StatefulSet and reconciles its Cluster on every change of it
+	// (v2.1.0, SetupWithManager: Owns(&apps.StatefulSet{}) without
+	// predicates). The etcd pod template takes no annotations of the
+	// StatefulSet, and k0smotron applies only its own annotations to the
+	// metadata, so the annotation stays and rolls no pod.
+	AnnotationEtcdCertificatesRequested = "bedrock.cloudyfolks.io/etcd-certificates-requested"
+	// AnnotationCertificateRenew is what Bedrock set on the k0smotron
+	// Cluster up to round 3. k0smotron v2.1.0 copies every annotation of
+	// the Cluster into the pod template of the control plane
+	// (generateStatefulSet, AnnotationsForK0smotronCluster), so each
+	// change of it rolled the control plane outside the phases. Bedrock
+	// no longer writes it, and leaves an old value in place: removing it
+	// changes the pod template and rolls the control plane once.
 	AnnotationCertificateRenew = "bedrock.cloudyfolks.io/certificate-renew"
 
 	K0smotronNamespace  = "k0smotron"
@@ -95,6 +108,12 @@ type certificateView struct {
 	Etcd               []podState
 	K0smotronAvailable bool
 	LastPoke           time.Time
+	// EtcdRolling and ControlPlaneRolling are true while the StatefulSet
+	// controller replaces the pods with a new revision. Bedrock evicts no
+	// pod meanwhile: the StatefulSet controller deletes pods without the
+	// disruption budget.
+	EtcdRolling         bool
+	ControlPlaneRolling bool
 }
 
 type renewalInput struct {
@@ -329,12 +348,28 @@ func rollEtcd(in renewalInput) renewalStep {
 	if ready < in.Replicas {
 		return waiting(current, "%d of %d etcd members are ready", ready, in.Replicas)
 	}
+	if rolling := rollingSet(in); rolling != "" {
+		return waiting(current, "the StatefulSet of %s rolls out a new revision", rolling)
+	}
 	if len(old) == 0 {
 		return renewalStep{Renewal: withPhase(current, v1alpha1.KubernetesRenewalControlPlane, in.Now, uidsOf(in.View.ControlPlane, allPods))}
 	}
 	step := waiting(current, "replacing the etcd member %s", old[0])
 	step.Evict = old[0]
 	return step
+}
+
+// rollingSet names the StatefulSet whose pods the StatefulSet controller
+// replaces, if any. Both roll phases wait for both sets, so no roll of
+// k0smotron overlaps an eviction of Bedrock.
+func rollingSet(in renewalInput) string {
+	switch {
+	case in.HighlyAvailable && in.View.EtcdRolling:
+		return "etcd"
+	case in.View.ControlPlaneRolling:
+		return "the control plane"
+	}
+	return ""
 }
 
 // rollControlPlane replaces every control plane pod that existed when the
@@ -351,6 +386,9 @@ func rollControlPlane(in renewalInput) renewalStep {
 		if members := countReady(in.View.Etcd); members < in.Replicas {
 			return waiting(current, "%d of %d etcd members are ready", members, in.Replicas)
 		}
+	}
+	if rolling := rollingSet(in); rolling != "" {
+		return waiting(current, "the StatefulSet of %s rolls out a new revision", rolling)
 	}
 	if len(old) == 0 {
 		return renewalStep{Finished: true}

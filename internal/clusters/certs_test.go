@@ -8,6 +8,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
+	"maps"
 	"math/big"
 	"slices"
 	"strings"
@@ -209,6 +210,20 @@ func TestRollEtcdReplacesEachOldMemberThenMovesToTheControlPlane(t *testing.T) {
 	}
 }
 
+func TestTheRollPhasesWaitForARolloutOfEitherStatefulSet(t *testing.T) {
+	for _, phase := range []string{v1alpha1.KubernetesRenewalEtcd, v1alpha1.KubernetesRenewalControlPlane} {
+		for _, set := range []string{"etcd", "control plane"} {
+			in := renewedEtcdInput()
+			in.Current = running(phase, in.Now)
+			in.Current.Pods = uidsOf(slices.Concat(in.View.Etcd, in.View.ControlPlane), allPods)
+			in.View.EtcdRolling, in.View.ControlPlaneRolling = set == "etcd", set == "control plane"
+			if step := nextRenewal(in); step.Evict != "" || step.changed(in.Current) || !strings.Contains(step.Waiting, "rolls out a new revision") {
+				t.Errorf("%s while the %s rolls out: %+v", phase, set, step)
+			}
+		}
+	}
+}
+
 func TestRollControlPlaneWaitsForEtcdAndFinishes(t *testing.T) {
 	in := renewedEtcdInput()
 	in.Current.Phase = v1alpha1.KubernetesRenewalControlPlane
@@ -393,8 +408,31 @@ func TestReconcileReportsTheCertificatesOfAHighlyAvailableCluster(t *testing.T) 
 	}
 }
 
+// podTemplateInputs is what k0smotron v2.1.0 copies from its Cluster into
+// the pod template of the control plane (generateStatefulSet: the labels
+// and AnnotationsForK0smotronCluster). A change of it rolls the control
+// plane through the StatefulSet controller, around the disruption budget.
+func podTemplateInputs(t *testing.T, h *harness, name string) (map[string]string, map[string]string) {
+	t.Helper()
+	obj, found := h.k0smotronCluster(name)
+	if !found {
+		t.Fatal("no control plane")
+	}
+	return obj.GetAnnotations(), obj.GetLabels()
+}
+
+func etcdRequested(t *testing.T, h *harness, name string) string {
+	t.Helper()
+	var sts appsv1.StatefulSet
+	if err := h.client.Get(context.Background(), client.ObjectKey{Namespace: fixtureNamespace, Name: EtcdStatefulSetName(name)}, &sts); err != nil {
+		t.Fatal(err)
+	}
+	return sts.Annotations[AnnotationEtcdCertificatesRequested]
+}
+
 func TestReconcileRenewsAHighlyAvailableClusterAndResumesAfterARestart(t *testing.T) {
 	h := readyHACluster(t)
+	annotations, labels := podTemplateInputs(t, h, "prod")
 	h.now = dueAt()
 	mark := len(*h.events)
 	h.reconcile("prod")
@@ -410,16 +448,24 @@ func TestReconcileRenewsAHighlyAvailableClusterAndResumesAfterARestart(t *testin
 			t.Fatalf("the Secret %s must be deleted", name)
 		}
 	}
-	if obj, _ := h.k0smotronCluster("prod"); obj.GetAnnotations()[AnnotationCertificateRenew] != h.now.UTC().Format(time.RFC3339) {
-		t.Fatalf("k0smotron is not asked: %v", obj.GetAnnotations())
+	if got := etcdRequested(t, h, "prod"); got != h.now.UTC().Format(time.RFC3339) {
+		t.Fatalf("k0smotron is not asked through the etcd StatefulSet: %q", got)
 	}
 	h.r = h.newReconciler()
-	h.now = h.now.Add(2 * time.Minute)
+	h.now = h.now.Add(30 * time.Second)
+	h.reconcile("prod")
+	if got := etcdRequested(t, h, "prod"); got != h.now.Add(-30*time.Second).UTC().Format(time.RFC3339) {
+		t.Fatalf("a new leader asks again within a minute: %q", got)
+	}
+	h.now = h.now.Add(90 * time.Second)
 	h.reconcile("prod")
 	if cond := h.cluster("prod").Status.Conditions; !slices.ContainsFunc(cond, func(c metav1.Condition) bool {
 		return c.Type == v1alpha1.ConditionCertificatesRenewing && c.Status == metav1.ConditionTrue && strings.Contains(c.Message, "has not signed")
 	}) {
 		t.Fatalf("conditions %+v", cond)
+	}
+	if got := etcdRequested(t, h, "prod"); got != h.now.UTC().Format(time.RFC3339) {
+		t.Fatalf("k0smotron is asked again after a minute: %q", got)
 	}
 	h.signEtcd("prod")
 	h.reconcile("prod")
@@ -467,6 +513,66 @@ func TestReconcileRenewsAHighlyAvailableClusterAndResumesAfterARestart(t *testin
 		if cert.Kind == v1alpha1.KubernetesCertificateSecret && strings.Contains(cert.Name, "etcd-") && cert.NotAfter.Time.Before(h.now.Add(300*day)) {
 			t.Errorf("%s was not renewed: %s", cert.Name, cert.NotAfter)
 		}
+	}
+	// Round 3 (T7c): an annotation on the k0smotron Cluster reached the pod
+	// template and rolled the control plane during RenewSecrets and
+	// RollEtcd. The renewal must leave what k0smotron copies untouched.
+	if gotAnnotations, gotLabels := podTemplateInputs(t, h, "prod"); !maps.Equal(gotAnnotations, annotations) || !maps.Equal(gotLabels, labels) {
+		t.Fatalf("the renewal changed the k0smotron Cluster metadata: annotations %v (was %v), labels %v (was %v)", gotAnnotations, annotations, gotLabels, labels)
+	}
+}
+
+// setRollout plays the StatefulSet controller in the middle of a rollout
+// of a new template revision, or at its end.
+func (h *harness) setRollout(set string, rolling bool) {
+	h.t.Helper()
+	var sts appsv1.StatefulSet
+	if err := h.client.Get(context.Background(), client.ObjectKey{Namespace: fixtureNamespace, Name: set}, &sts); err != nil {
+		h.t.Fatal(err)
+	}
+	sts.Status.CurrentRevision, sts.Status.UpdateRevision = set+"-a", set+"-a"
+	if rolling {
+		sts.Status.UpdateRevision = set + "-b"
+	}
+	if err := h.client.Status().Update(context.Background(), &sts); err != nil {
+		h.t.Fatal(err)
+	}
+}
+
+func TestTheRollPhasesEvictNothingWhileAStatefulSetRollsOut(t *testing.T) {
+	h := readyHACluster(t)
+	h.now = dueAt()
+	h.reconcile("prod")
+	h.reconcile("prod")
+	h.signEtcd("prod")
+	h.reconcile("prod")
+	if renewal := h.renewal("prod"); renewal.Phase != v1alpha1.KubernetesRenewalEtcd {
+		t.Fatalf("renewal %+v", renewal)
+	}
+	missing := func(names []string) []string {
+		var gone []string
+		for _, pod := range names {
+			var obj corev1.Pod
+			if err := h.client.Get(context.Background(), client.ObjectKey{Namespace: fixtureNamespace, Name: pod}, &obj); err != nil {
+				gone = append(gone, pod)
+			}
+		}
+		return gone
+	}
+	for _, set := range []string{StatefulSetName("prod"), EtcdStatefulSetName("prod")} {
+		h.setRollout(set, true)
+		h.reconcile("prod")
+		if gone := missing(slices.Concat(EtcdPodNames("prod", 3), ControlPlanePodNames("prod", 3))); len(gone) != 0 {
+			t.Fatalf("evicted %v while %s rolls out", gone, set)
+		}
+		if renewal := h.renewal("prod"); !strings.Contains(renewal.Message, "rolls out a new revision") {
+			t.Fatalf("renewal %+v", renewal)
+		}
+		h.setRollout(set, false)
+	}
+	h.reconcile("prod")
+	if gone := missing(EtcdPodNames("prod", 3)); !slices.Equal(gone, []string{EtcdPodNames("prod", 3)[0]}) {
+		t.Fatalf("after the rollout the roll goes on: %v", gone)
 	}
 }
 
