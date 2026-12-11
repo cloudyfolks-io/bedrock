@@ -76,7 +76,11 @@ func (r *ClusterReconciler) reconcileTenantLegs(ctx context.Context) error {
 			}
 			setCondition(s, v1alpha1.ConditionTenantLegsGuarded, metav1.ConditionTrue, reasonLegsGuarded, "", cluster.Generation)
 		})
-	case previous != nil && previous.Status == metav1.ConditionTrue:
+	// Without legs the condition says so, whatever it was: a False of
+	// HostsNotGuarded or LegInterfaceMissing names hosts and interfaces of
+	// a list that is gone (round 3, T12). A cluster that never had legs has
+	// no condition.
+	case previous != nil && previous.Reason != reasonNoTenantLegs:
 		message := "spec.tenantLegs is empty: the hosts no longer guard the tenant-facing legs"
 		if err := r.writeStatus(ctx, func(s *v1alpha1.ClusterStatus) {
 			setCondition(s, v1alpha1.ConditionTenantLegsGuarded, metav1.ConditionFalse, reasonNoTenantLegs, message, cluster.Generation)

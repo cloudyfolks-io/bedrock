@@ -248,3 +248,51 @@ func TestTenantLegsGuardedNeedsManagementOnEveryHost(t *testing.T) {
 		})
 	}
 }
+
+func TestTenantLegsRemovalReplacesAFalseConditionOfTheOldList(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		hosts  []*v1alpha1.Host
+		reason string
+	}{
+		{"host not guarded", []*v1alpha1.Host{managedHost("node-a", metav1.ConditionFalse)}, "HostsNotGuarded"},
+		{"interface missing", []*v1alpha1.Host{{
+			ObjectMeta: metav1.ObjectMeta{Name: "node-a"},
+			Spec:       v1alpha1.HostSpec{Management: v1alpha1.ManagementSpec{Enabled: true}},
+			Status: v1alpha1.HostStatus{Conditions: []metav1.Condition{
+				{Type: v1alpha1.ConditionManagementApplied, Status: metav1.ConditionTrue, Reason: "r"},
+				{Type: v1alpha1.ConditionTenantLegsPresent, Status: metav1.ConditionFalse, Reason: "LegInterfaceMissing", Message: "br-public.30"},
+			}},
+		}}, "LegInterfaceMissing"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, c, recorder := legsGuardReconciler(t)
+			ctx := context.Background()
+			for _, host := range tc.hosts {
+				if err := c.Create(ctx, host); err != nil {
+					t.Fatal(err)
+				}
+			}
+			setTenantLegs(t, c, []v1alpha1.TenantLegSpec{{Interface: "br-public.30"}})
+			if err := r.reconcileTenantLegs(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if got := legsGuardedCondition(t, c); got == nil || got.Reason != tc.reason {
+				t.Fatalf("condition %+v", got)
+			}
+			setTenantLegs(t, c, nil)
+			for range 2 {
+				if err := r.reconcileTenantLegs(ctx); err != nil {
+					t.Fatal(err)
+				}
+			}
+			got := legsGuardedCondition(t, c)
+			if got == nil || got.Status != metav1.ConditionFalse || got.Reason != "NoTenantLegs" || strings.Contains(got.Message, "node-a") {
+				t.Fatalf("the condition still describes the removed list: %+v", got)
+			}
+			if len(recorder.Events) != 1 {
+				t.Fatalf("want one event, got %d", len(recorder.Events))
+			}
+		})
+	}
+}
