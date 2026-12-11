@@ -160,6 +160,11 @@ func RunReset(ctx context.Context, o resetOptions, deps ResetDeps, stdout, stder
 		fmt.Fprintln(stderr, err)
 		return 1
 	}
+	step(stdout, "removing the image archive in /var/lib/bedrock/images")
+	if _, err := host.RemoveImageArchive(deps.Root); err != nil {
+		fmt.Fprintln(stderr, err)
+		return 1
+	}
 	fmt.Fprintln(stdout, "reset done: reboot the host before it joins a cluster again")
 	return 0
 }

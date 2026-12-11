@@ -81,3 +81,24 @@ func TestRemoveRookStateRemovesTheMonitorStores(t *testing.T) {
 		t.Fatalf("a host without Rook: %v, %v", removed, err)
 	}
 }
+
+func TestRemoveImageArchiveKeepsTheBackups(t *testing.T) {
+	root := t.TempDir()
+	for _, rel := range []string{"var/lib/bedrock/images/dev/amd64/k0s-airgap.tar", "var/lib/bedrock/join-images.json", "var/lib/bedrock/backups/etcd-1.tar.gz.age"} {
+		path := filepath.Join(root, rel)
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	removed, err := RemoveImageArchive(root)
+	if err != nil || len(removed) != 2 {
+		t.Fatalf("removed %v, %v", removed, err)
+	}
+	left, err := os.ReadDir(filepath.Join(root, "var", "lib", "bedrock"))
+	if err != nil || len(left) != 1 || left[0].Name() != "backups" {
+		t.Fatalf("left %v, %v", left, err)
+	}
+}

@@ -85,3 +85,30 @@ func RemoveRookState(root string) (bool, error) {
 	}
 	return true, nil
 }
+
+// ImageArchiveDir is where the agent files the image tarballs of each
+// release, relative to the root.
+const ImageArchiveDir = "var/lib/bedrock/images"
+
+// RemoveImageArchive removes the image archive of the old cluster and the
+// image list of an unfinished join. The agent moves a tarball that k0s
+// imported into the archive only when the archive has no other file of that
+// name: after a reinstall of the same release on a reset host every tarball
+// of the bundle "differs from an archived file of the same name" and stays in
+// the k0s images directory, and k0s imports all of them again at every start.
+func RemoveImageArchive(root string) ([]string, error) {
+	var removed []string
+	var errs []error
+	for _, rel := range []string{ImageArchiveDir, JoinImagesFile} {
+		path := filepath.Join(root, rel)
+		if _, err := os.Lstat(path); errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err := os.RemoveAll(path); err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		removed = append(removed, path)
+	}
+	return removed, errors.Join(errs...)
+}

@@ -25,6 +25,8 @@ func resetHost(t *testing.T) string {
 		"etc/origin/ovn/ovnnb_db.hdr":            "raft header",
 		"etc/cni/net.d/00-multus.conf":           "old cluster",
 		"var/lib/rook/mon-a/data/keyring":        "old cluster",
+		"var/lib/bedrock/images/dev/amd64/a.tar": "old bundle",
+		"var/lib/bedrock/backups/etcd-1.tar.age": "snapshot",
 	} {
 		if err := os.MkdirAll(filepath.Dir(filepath.Join(root, path)), 0o755); err != nil {
 			t.Fatal(err)
@@ -91,6 +93,14 @@ func TestResetUnmapsTheGuestDevicesBeforeK0sStopsCeph(t *testing.T) {
 	// start with the store of the old cluster.
 	if _, err := os.Stat(filepath.Join(root, "var", "lib", "rook")); !os.IsNotExist(err) {
 		t.Fatalf("the Rook state of the old cluster must be removed: %v", err)
+	}
+	// The archive of the old bundle would keep every tarball of a reinstall
+	// of the same release in the k0s images directory. The etcd snapshots stay.
+	if _, err := os.Stat(filepath.Join(root, "var", "lib", "bedrock", "images")); !os.IsNotExist(err) {
+		t.Fatalf("the image archive of the old cluster must be removed: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "var", "lib", "bedrock", "backups", "etcd-1.tar.age")); err != nil {
+		t.Fatalf("the etcd snapshots must stay: %v", err)
 	}
 }
 
