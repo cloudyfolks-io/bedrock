@@ -14,6 +14,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -541,8 +542,13 @@ func TestJoinRefusesOtherAuthnBootstrap(t *testing.T) {
 	}
 	deps := InitDeps{Exec: e, Uid: 0, FreeBytes: func(string) (uint64, error) { return 100 << 30, nil }, Root: root, Executable: fakeExecutable(t), NewClient: clusterWith(t, secrets...)}
 	var out, errOut bytes.Buffer
-	if code := RunJoin(context.Background(), []string{"--token", controlPlaneJoinToken(t), "--data-dir", dataDir, "--k0s-bin", "/usr/local/bin/k0s"}, deps, &out, &errOut); code != 1 || !strings.Contains(errOut.String(), "cert-manager/bedrock-ca") {
+	// No record names the cluster of the material, so the join stops before
+	// it installs k0s, not after the new member has joined etcd.
+	if code := RunJoin(context.Background(), []string{"--token", controlPlaneJoinToken(t), "--data-dir", dataDir, "--k0s-bin", "/usr/local/bin/k0s"}, deps, &out, &errOut); code != 1 || !strings.Contains(errOut.String(), "Bedrock PKI of another cluster: /var/lib/bedrock/authn") {
 		t.Fatalf("exit %d stderr %s", code, errOut.String())
+	}
+	if slices.ContainsFunc(e.Calls, func(call string) bool { return strings.Contains(call, "install controller") }) {
+		t.Fatalf("k0s must not be installed: %v", e.Calls)
 	}
 	if after, err := os.ReadFile(filepath.Join(dir, "ca.key")); err != nil || string(after) != string(before) {
 		t.Fatal("the host material must stay")

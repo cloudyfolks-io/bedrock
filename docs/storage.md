@@ -105,6 +105,41 @@ Drain the node first. A force unmap under a running VM gives the guest I/O error
 
 `sudo bedrock reset --volumes-only` does step 1 only and keeps k0s.
 
+### What reset does with /etc/bedrock and /var/lib/bedrock
+
+After `k0s stop`, and before `k0s reset`, `bedrock reset` copies the PKI and the configuration of the old cluster to `/var/lib/bedrock/reset-backup/<UTC time>/` and removes them.
+The directory and its parent have mode `0700`; the copies keep the paths and modes of the files.
+A new cluster on the host then makes its own authn CA, Secrets key and backup key.
+Before this, `bedrock init` took over the authn CA and the Secrets key that it found, and the agent took over the host backup key.
+
+| Path | What it is | Reset |
+|---|---|---|
+| `/var/lib/bedrock/authn` | The authn CA, its key and the webhook bearer token. | Copied, removed |
+| `/etc/bedrock/authn` | The authentication config and the webhook kubeconfig of the API server. | Copied, removed |
+| `/etc/bedrock/encryption` | The Secrets key, the retired keys and the markers of the agent. | Copied, removed |
+| `/etc/bedrock/backup` | The host key that seals the backups, and the retired host keys. | Copied, removed |
+| `/etc/bedrock/audit` | The audit policy. | Copied, removed |
+| `/var/lib/bedrock/ca-backup` | The copies that `bedrock cert` made of the old k0s CAs. | Copied, removed |
+| `/etc/bedrock/cluster-identity.json` | The cluster that the PKI above belongs to (see below). | Copied, removed |
+| `restore.json`, `certificate-renew`, `etcd-ship.json`, `etcd-defrag`, `ovn-backup-ok`, `image-sync.json`, `image-unnamed`, `image-links` in `/var/lib/bedrock` | Records of the agent about the old cluster. | Removed |
+| `/var/lib/bedrock/staged`, `/var/lib/bedrock/previous` | The staged bundle and the previous k0s binary of an upgrade of the old cluster. | Removed |
+| `/var/lib/bedrock/backups` | The etcd snapshots. | Kept. They are sealed to the host key and the admin recipients: open them with the admin identity or with the copy of `host.key` in the reset backup. |
+| `/var/lib/bedrock/depot` | The bundles that the host serves. They belong to a release, not to a cluster. | Kept |
+| `/etc/bedrock/tenant-legs.nft`, `tenant-legs.applied` and `bedrock-tenant-legs.service` | The firewall that drops host-bound traffic from the tenant legs. | Kept, so the legs stay closed. The agent of the next cluster rewrites or removes it. |
+| `/var/lib/bedrock/reset-backup` | The copies of earlier resets. | Kept. Delete a copy when you no longer need the keys in it. |
+
+The copy holds the Secrets key and the authn CA key of the old cluster. Keep it like the key copies in your vault, or delete it.
+
+`bedrock init` and `bedrock join` write `/etc/bedrock/cluster-identity.json`: the SHA-256 of the public key of the k0s CA of the cluster.
+On a host where k0s does not run and has no etcd data, they check the PKI that they find before they change the host:
+
+- `bedrock init` refuses PKI of a cluster that the record names, and PKI without a record, for example after `k0s reset` or a `bedrock reset` of an older release.
+  It takes PKI that its own unfinished run made.
+  A Secrets key in `/etc/bedrock/encryption` without a record is the exception: `bedrock init` keeps a key that you put there before the install (see `docs/secrets-at-rest.md`), and prints a `WARNING`.
+- `bedrock join` takes only PKI of the cluster of its token, and refuses other PKI and PKI without a record.
+
+To go on, run `sudo bedrock reset --yes`, or move the named paths off the host.
+
 ## Resources of the Ceph pods
 
 Bedrock sets requests and limits on the Ceph pods in the CephCluster, CephFilesystem and CephObjectStore specs. An adopted CephCluster gets the same values.

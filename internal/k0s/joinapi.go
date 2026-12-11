@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -73,4 +75,32 @@ func decodeK0sToken(token string) ([]byte, error) {
 	}
 	defer reader.Close()
 	return io.ReadAll(reader)
+}
+
+// TokenCA returns the cluster CA that a k0s join token trusts: the CA of the
+// API server or of the join API that the token names.
+func TokenCA(k0sToken string) ([]byte, error) {
+	kubeconfig, err := decodeK0sToken(k0sToken)
+	if err != nil {
+		return nil, fmt.Errorf("decode k0s token: %w", err)
+	}
+	restConfig, err := clientcmd.RESTConfigFromKubeConfig(kubeconfig)
+	if err != nil {
+		return nil, fmt.Errorf("read k0s token kubeconfig: %w", err)
+	}
+	if len(restConfig.CAData) == 0 {
+		return nil, fmt.Errorf("the k0s token names no CA")
+	}
+	return restConfig.CAData, nil
+}
+
+// CAIdentity names a cluster by the SHA-256 of the public key of its k0s
+// CA. The renewal of the CA (RenewCA) keeps the key, so the identity stays.
+func CAIdentity(caPEM []byte) (string, error) {
+	cert, err := parseCertificate(caPEM)
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256(cert.RawSubjectPublicKeyInfo)
+	return "sha256:" + hex.EncodeToString(sum[:]), nil
 }

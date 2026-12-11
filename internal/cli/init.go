@@ -219,6 +219,9 @@ func RunInit(ctx context.Context, args []string, deps InitDeps, stdout, stderr i
 		return fail(stderr, err)
 	}
 
+	if err := guardInitPKI(deps.Root, o.dataDir, running, stderr); err != nil {
+		return fail(stderr, err)
+	}
 	step(stdout, "authn bootstrap")
 	authnInputs, caKey, err := loadOrBootstrapAuthn(bootstrapDir, rand.Reader, time.Now(), cfg.Spec.Platform.Host)
 	if err != nil {
@@ -351,6 +354,7 @@ func RunInit(ctx context.Context, args []string, deps InitDeps, stdout, stderr i
 	if err := checkInitVersion(ctx, c, bundle.Spec.Version); err != nil {
 		return fail(stderr, err)
 	}
+	recordInitIdentity(deps.Root, o.dataDir, stderr)
 
 	step(stdout, "agent unit")
 	if err := installAgent(ctx, deps, o.dataDir); err != nil {

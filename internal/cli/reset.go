@@ -108,6 +108,11 @@ func RunReset(ctx context.Context, o resetOptions, deps ResetDeps, stdout, stder
 	if !release() {
 		fmt.Fprintln(stderr, "some devices are still mapped: k0s reset can wait for them until its timeout")
 	}
+	step(stdout, "backing up and removing the Bedrock PKI and configuration")
+	if err := resetBedrockState(deps.Root, time.Now(), stdout); err != nil {
+		fmt.Fprintln(stderr, err)
+		return 1
+	}
 	step(stdout, "k0s reset")
 	if err := k0sCall("reset"); err != nil {
 		fmt.Fprintln(stderr, err)

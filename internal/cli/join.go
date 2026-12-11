@@ -123,6 +123,9 @@ func RunJoin(ctx context.Context, args []string, deps InitDeps, stdout, stderr i
 	if preflight.Blocked(results) {
 		return fail(stderr, fmt.Errorf("preflight failed"))
 	}
+	if err := guardJoinPKI(deps.Root, func() bool { return k0sClient.Running(ctx) }, token.K0sToken); err != nil {
+		return fail(stderr, err)
+	}
 
 	bundleDir, err := openBundle(initOptions{bundle: o.bundle, workDir: o.workDir}, "", runtime.GOARCH, token.Version)
 	if err != nil {
