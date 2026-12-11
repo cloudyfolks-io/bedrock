@@ -34,7 +34,7 @@ func RenderWorker(in WorkerInput) (*unstructured.Unstructured, error) {
 		"rootDisk":  map[string]any{"sizeGi": int64(worker.RootDisk.SizeGi)},
 		"image":     map[string]any{"name": worker.Image.Name, "scope": imageScope(worker.Image)},
 		"networks":  []any{network},
-		"cloudInit": map[string]any{"secretRef": CloudInitSecretName(in.Cluster.Name, worker.Name)},
+		"cloudInit": map[string]any{"secretRef": JoinSecretName(in.Cluster.Name, worker.Name)},
 		"running":   !in.Cluster.Spec.Suspended,
 	}
 	if len(worker.SSHKeys) > 0 {

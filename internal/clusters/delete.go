@@ -188,8 +188,18 @@ func (r *Reconciler) removeWorkerLeftovers(ctx context.Context, cluster v1alpha1
 }
 
 func (r *Reconciler) deleteCloudInit(ctx context.Context, cluster v1alpha1.KubernetesCluster, worker string) error {
-	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: cluster.Namespace, Name: CloudInitSecretName(cluster.Name, worker)}}
-	return client.IgnoreNotFound(r.Client.Delete(ctx, secret))
+	if err := r.deleteLegacyJoinSecret(ctx, cluster, worker); err != nil {
+		return err
+	}
+	var secret corev1.Secret
+	err := r.secretReader().Get(ctx, client.ObjectKey{Namespace: cluster.Namespace, Name: JoinSecretName(cluster.Name, worker)}, &secret)
+	if apierrors.IsNotFound(err) || (err == nil && !metav1.IsControlledBy(&secret, &cluster)) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return deleteExact(ctx, r.Client, &secret)
 }
 
 func (r *Reconciler) tokenRequest(ctx context.Context, cluster v1alpha1.KubernetesCluster, worker string) (*unstructured.Unstructured, bool, error) {

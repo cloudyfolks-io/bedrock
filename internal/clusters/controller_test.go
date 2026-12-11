@@ -246,7 +246,7 @@ func TestTokenFlowOrderAndNoTokenInTheVM(t *testing.T) {
 	mark = len(*h.events)
 	h.reconcile("prod")
 	events := h.eventsSince(mark)
-	secretAt, vmAt := index(events, "apply:Secret/prod-a-cloudinit"), index(events, "apply:VirtualMachine/prod-a")
+	secretAt, vmAt := index(events, "apply:Secret/prod-a-join"), index(events, "apply:VirtualMachine/prod-a")
 	if secretAt < 0 || vmAt < 0 || secretAt > vmAt {
 		t.Fatalf("order %v", events)
 	}
@@ -258,10 +258,10 @@ func TestTokenFlowOrderAndNoTokenInTheVM(t *testing.T) {
 	if strings.Contains(string(body), "SECRET-TOKEN-A") {
 		t.Fatal("the VM holds the join token")
 	}
-	if vm.Spec.CloudInit == nil || vm.Spec.CloudInit.SecretRef != "prod-a-cloudinit" {
+	if vm.Spec.CloudInit == nil || vm.Spec.CloudInit.SecretRef != "prod-a-join" {
 		t.Fatalf("cloudInit %+v", vm.Spec.CloudInit)
 	}
-	secret, found := h.secret("prod-a-cloudinit")
+	secret, found := h.secret("prod-a-join")
 	if !found || !strings.Contains(string(secret.Data["userdata"]), "SECRET-TOKEN-A") || !strings.Contains(string(secret.Data["userdata"]), "K0S_VERSION=v1.36.3+k0s.1") {
 		t.Fatalf("cloud-init secret %+v", secret)
 	}

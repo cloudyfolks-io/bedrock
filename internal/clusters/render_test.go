@@ -247,9 +247,9 @@ runcmd:
 	}
 }
 
-func TestRenderCloudInitSecret(t *testing.T) {
-	secret := RenderCloudInitSecret(testCluster(), "a", "TOKEN123", testLabels)
-	if secret.Name != "prod-a-cloudinit" || secret.Namespace != testNamespace {
+func TestRenderJoinSecret(t *testing.T) {
+	secret := RenderJoinSecret(testCluster(), "a", "TOKEN123", testLabels)
+	if secret.Name != "prod-a-join" || secret.Namespace != testNamespace {
 		t.Fatalf("secret %s/%s", secret.Namespace, secret.Name)
 	}
 	if string(secret.Data["userdata"]) != RenderCloudInit("TOKEN123", "v1.36.3+k0s.1") {
@@ -292,7 +292,7 @@ func TestRenderWorkerFields(t *testing.T) {
 	if len(networks) != 1 || nic["subnetRef"] != "default" || nic["address"] != "10.100.0.50" || !slices.Equal(nic["securityGroups"].([]any), []any{"k8s", "extra"}) {
 		t.Errorf("networks %v", networks)
 	}
-	if spec["cloudInit"].(map[string]any)["secretRef"] != "prod-a-cloudinit" {
+	if spec["cloudInit"].(map[string]any)["secretRef"] != "prod-a-join" {
 		t.Errorf("cloudInit %v", spec["cloudInit"])
 	}
 	if spec["running"] != true || !slices.Equal(spec["sshKeys"].([]any), []any{"key-a"}) {
@@ -356,17 +356,17 @@ func TestNamesStayWithinTheLimitsForTheLongestAllowedPair(t *testing.T) {
 		"statefulset":   StatefulSetName(cluster),
 		"pod":           ControlPlanePodName(cluster),
 		"kubeconfig":    KubeconfigSecretName(cluster),
-		"cloud-init":    CloudInitSecretName(cluster, worker),
+		"join secret":   JoinSecretName(cluster, worker),
 	} {
-		if problems := validation.IsDNS1123Label(value); len(problems) > 0 && name != "cloud-init" {
+		if problems := validation.IsDNS1123Label(value); len(problems) > 0 {
 			t.Errorf("%s name %q: %v", name, value, problems)
 		}
 	}
 	if len(WorkerName(cluster, worker)) != 52 {
 		t.Errorf("the VM name of the longest pair is %d characters", len(WorkerName(cluster, worker)))
 	}
-	if problems := validation.IsDNS1123Subdomain(CloudInitSecretName(cluster, worker)); len(problems) > 0 {
-		t.Errorf("cloud-init secret name: %v", problems)
+	if problems := validation.IsDNS1123Subdomain(LegacyJoinSecretName(cluster, worker)); len(problems) > 0 {
+		t.Errorf("legacy join secret name: %v", problems)
 	}
 	if len(ControlPlanePodName(cluster)) > 63 {
 		t.Errorf("the pod name %q is above the label limit", ControlPlanePodName(cluster))

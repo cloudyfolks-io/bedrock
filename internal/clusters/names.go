@@ -16,6 +16,7 @@ const (
 	k0smotronGroup   = "k0smotron.io"
 	k0smotronVersion = "v1beta2"
 	vmUserDataKey    = "userdata"
+	joinSecretSuffix = "-join"
 )
 
 func SubnetName(spec v1alpha1.KubernetesClusterSpec) string {
@@ -109,7 +110,18 @@ func WorkerName(cluster, worker string) string {
 	return cluster + "-" + worker
 }
 
-func CloudInitSecretName(cluster, worker string) string {
+// JoinSecretName is the Secret with the cloud-init data that joins a worker
+// to the cluster. The worker VM is named WorkerName, and the VirtualMachine
+// controller owns a Secret compute.CloudInitSecretName(vm) of its own, so the
+// suffix must never be the VM suffix "-cloudinit".
+func JoinSecretName(cluster, worker string) string {
+	return WorkerName(cluster, worker) + joinSecretSuffix
+}
+
+// LegacyJoinSecretName is the name of the join Secret before it got its own
+// suffix. It is the name of the Secret of the worker VM, so Bedrock deletes a
+// Secret with this name when the cluster, not the VM, controls it.
+func LegacyJoinSecretName(cluster, worker string) string {
 	return WorkerName(cluster, worker) + "-cloudinit"
 }
 

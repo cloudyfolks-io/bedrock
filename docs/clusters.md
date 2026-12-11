@@ -43,6 +43,18 @@ The name of the cluster has at most 40 characters.
 The name of the cluster, a dash and the name of a worker have at most 52 characters.
 The VM of a worker has the name `<cluster>-<worker>`.
 
+Each worker has these objects in the project namespace:
+
+| Object | Name | Owner |
+|---|---|---|
+| `VirtualMachine` | `<cluster>-<worker>` | The cluster. |
+| k0smotron `JoinTokenRequest` and its token Secret | `<cluster>-<worker>` | The cluster and k0smotron. |
+| Join Secret with the cloud-init data | `<cluster>-<worker>-join` | The cluster. |
+| Cloud-init Secret of the VM | `<cluster>-<worker>-cloudinit` | The VM. See `docs/compute.md`. |
+
+The worker names `ca`, `sa`, `proxy`, `etcd`, `kubeconfig`, `apiserver-etcd-client`, `etcd-peer` and `etcd-server` are refused, because their token Secret would be a Secret of the control plane.
+A worker `<name>-join` next to a worker `<name>` is refused for the same reason.
+
 ## Fields
 
 | Field | Rule |
@@ -113,12 +125,15 @@ An offline cluster needs a mirror of the install script. Bedrock does not build 
 Add an entry to `workers` to add a worker.
 Remove an entry to delete that worker.
 Bedrock deletes only the VM of the entry and its root disk.
-When the VM is gone, Bedrock deletes the token request, so k0smotron invalidates the token, and then the cloud-init Secret.
+When the VM is gone, Bedrock deletes the token request, so k0smotron invalidates the token, and then the join Secret.
 The other workers do not change.
 
 Bedrock makes the workers one at a time.
-For each worker, Bedrock makes a k0smotron `JoinTokenRequest` with an expiry of 24 hours, waits for the token, and writes the token into the cloud-init Secret `<cluster>-<worker>-cloudinit`.
-Then it makes the VM.
+For each worker, Bedrock makes a k0smotron `JoinTokenRequest` with an expiry of 24 hours, waits for the token, and writes the token into the join Secret `<cluster>-<worker>-join`.
+Then it makes the VM with `cloudInit.secretRef: <cluster>-<worker>-join`.
+The VM copies the data into its own Secret `<cluster>-<worker>-cloudinit`.
+An older Bedrock wrote the join Secret under the name `<cluster>-<worker>-cloudinit`, the name of the Secret of the VM, so the VM stayed `Starting` with `NameConflict`.
+On such a worker, Bedrock copies the data into the join Secret, deletes the old Secret when the cluster and not the VM owns it, and points the VM at the join Secret.
 The token is never in the VM spec.
 Bedrock deletes the token request when the VM has been running for 15 minutes.
 A deleted request invalidates the token, so Bedrock does not delete it earlier.
@@ -260,7 +275,7 @@ Each step shows the phase `Deleting` and the step in the message of `Ready`.
 1. Bedrock deletes the worker VMs and waits until they are gone.
 2. Bedrock deletes the k0smotron `Cluster` and waits until the StatefulSet and the volume claim are gone. With three replicas, it also waits until the etcd StatefulSet and the claims of its members are gone.
 3. With three replicas, Bedrock deletes the Fabric `Vip` and the `SwitchLBRule` objects of the API address.
-4. Bedrock deletes the token requests and the cloud-init Secrets. The control plane is gone, so Bedrock removes the finalizer of each token request.
+4. Bedrock deletes the token requests and the join Secrets. The control plane is gone, so Bedrock removes the finalizer of each token request.
 5. Bedrock releases the finalizer `bedrock.cloudyfolks.io/kubernetescluster`.
 
 A worker VM that does not stop blocks step 2.
@@ -312,7 +327,7 @@ The condition `Ready` has one of these reasons.
 | Reason | Cause | Action |
 |---|---|---|
 | `NotInProject` | The namespace is not a project namespace. | Make the cluster in a project namespace. |
-| `InvalidSpec` | The version or a CIDR has a wrong form, or `controlPlane.address` is set with 3 replicas. | Read the message and fix the field. |
+| `InvalidSpec` | The version or a CIDR has a wrong form, `controlPlane.address` is set with 3 replicas, or a worker name is refused (see the names of the worker objects). | Read the message and fix the field. |
 | `AddonDisabled` | The addon `clusters` is off or its kinds are not served. | Ask an administrator to turn the addon on. |
 | `SubnetNotFound` | The Subnet does not exist. | Make the Subnet or change `network.subnetRef`. |
 | `SubnetNotReady` | The Subnet or its Network is not ready. | Wait, or read the Subnet conditions. |

@@ -75,6 +75,11 @@ func (r *Reconciler) provisionPending(ctx context.Context, cluster v1alpha1.Kube
 }
 
 func (r *Reconciler) maintainWorker(ctx context.Context, cluster v1alpha1.KubernetesCluster, worker v1alpha1.KubernetesWorker, vm v1alpha1.VirtualMachine, labels map[string]string) error {
+	if vm.Spec.CloudInit != nil && vm.Spec.CloudInit.SecretRef == LegacyJoinSecretName(cluster.Name, worker.Name) {
+		if err := r.migrateJoinSecret(ctx, cluster, worker.Name, labels); err != nil {
+			return err
+		}
+	}
 	desired, err := RenderWorker(WorkerInput{Cluster: cluster, Worker: worker, Labels: labels})
 	if err != nil {
 		return err
@@ -109,9 +114,11 @@ func (r *Reconciler) provisionWorker(ctx context.Context, cluster v1alpha1.Kuber
 	if err != nil || !ready {
 		return true, err
 	}
-	secret := RenderCloudInitSecret(cluster, worker.Name, token, labels)
-	if err := ssa.Apply(ctx, r.Client, secret, v1alpha1.KubernetesClusterFieldManager); err != nil {
-		return false, fmt.Errorf("apply the cloud-init secret of %s: %w", worker.Name, err)
+	if err := r.deleteLegacyJoinSecret(ctx, cluster, worker.Name); err != nil {
+		return false, err
+	}
+	if err := r.applyJoinSecret(ctx, cluster, RenderJoinSecret(cluster, worker.Name, token, labels)); err != nil {
+		return false, fmt.Errorf("apply the join secret of %s: %w", worker.Name, err)
 	}
 	desired, err := RenderWorker(WorkerInput{Cluster: cluster, Worker: worker, Labels: labels})
 	if err != nil {
