@@ -913,6 +913,24 @@ enable_host_management() {
   wait_condition 300 host "$node" ManagementApplied True
 }
 
+# TenantLegsGuarded counts every Host, so the guard needs management on all
+# of them, not only on the host that runs the suite.
+cluster_hosts() {
+  kubectl get hosts -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}'
+}
+
+enable_management_on_every_host() {
+  local hosts node
+  hosts=$(cluster_hosts) || return 1
+  if [ -z "$hosts" ]; then
+    echo "No Host objects in the cluster" >&2
+    return 1
+  fi
+  for node in $hosts; do
+    enable_host_management "$node" || return 1
+  done
+}
+
 host_serves_node_port() {
   [ "$(curl -sS --max-time 5 "http://$1:$guard_node_port/")" = guard-e2e ]
 }
@@ -1102,7 +1120,7 @@ host_guard_checks() {
   wait_jsonpath 600 Running -n "$NS" get virtualmachine guard-probe -o jsonpath='{.status.phase}'
   retry_until 600 guard_line_has 1 "input=ok"
   ensure_management_cidr "$(host_management_cidr)"
-  enable_host_management "$(host_node_name)"
+  enable_management_on_every_host
   apply_guard_legs
   wait_condition 300 cluster cluster TenantLegsGuarded True
   wait_condition 300 cluster cluster NodePortsScoped True

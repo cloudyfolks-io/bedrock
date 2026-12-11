@@ -90,5 +90,55 @@ class FRRAgentTest(unittest.TestCase):
         self.assertIn("want '3'", out.stderr)
 
 
+class HostGuardManagementTest(unittest.TestCase):
+    """TenantLegsGuarded counts every Host, so the guard enables management on all of them."""
+
+    def run_guard(self, hosts, applied):
+        script = f"""
+set -euo pipefail
+source hack/e2e/lib.sh
+source hack/e2e/tenant/network.sh
+sleep() {{ SECONDS=$((SECONDS + 301)); }}
+hostname() {{ echo E2E-0; }}
+condition_status() {{
+  case " {' '.join(applied)} " in *" $2 "*) echo True ;; *) echo False ;; esac
+}}
+kubectl() {{
+  case "$*" in
+    'get hosts -o jsonpath='*) printf '%s\\n' {' '.join(hosts)} ;;
+    'patch host '*' --type merge -p {{"spec":{{"management":{{"enabled":true}}}}}}') echo "patched $3" ;;
+    *' get host '*) echo '[]' ;;
+    *) echo "unexpected kubectl $*" >&2; return 1 ;;
+  esac
+}}
+enable_management_on_every_host
+echo PASS
+"""
+        return subprocess.run(["bash", "-c", script], cwd=ROOT, capture_output=True, text=True, timeout=60)
+
+    def test_three_hosts_get_management(self):
+        nodes = ("e2e-0", "e2e-1", "e2e-2")
+        out = self.run_guard(nodes, nodes)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual([line for line in out.stdout.splitlines() if line.startswith("patched")],
+                         [f"patched {n}" for n in nodes])
+        self.assertIn("PASS", out.stdout)
+
+    def test_a_single_host_still_works(self):
+        out = self.run_guard(("e2e-0",), ("e2e-0",))
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertIn("patched e2e-0", out.stdout)
+
+    def test_a_host_without_the_guard_fails(self):
+        out = self.run_guard(("e2e-0", "e2e-1", "e2e-2"), ("e2e-0", "e2e-2"))
+        self.assertNotIn("PASS", out.stdout)
+        self.assertIn("ManagementApplied of host/e2e-1", out.stderr)
+
+    def test_the_step_no_longer_enables_only_the_local_host(self):
+        checks = (ROOT / "hack/e2e/tenant/network.sh").read_text().split("host_guard_checks() {", 1)[1].split("\n}\n", 1)[0]
+        self.assertIn("enable_management_on_every_host", checks)
+        self.assertNotIn("host_node_name", checks)
+
+
 if __name__ == "__main__":
     unittest.main()
