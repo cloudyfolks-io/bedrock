@@ -52,7 +52,9 @@ func (f *fenceCephFake) exec(_ context.Context, namespace, pod, container string
 		for _, address := range f.blocklist {
 			entries = append(entries, map[string]string{"addr": address, "until": "2036-12-10T00:00:00.000000+0000"})
 		}
-		return json.Marshal(entries)
+		// Ceph 20 writes the address blocklist and then the range blocklist.
+		listed, err := json.Marshal(entries)
+		return append(append([]byte("\n"), listed...), "\n[]\n"...), err
 	case strings.HasPrefix(line, "ceph osd blocklist add "):
 		if command[5] != blocklistExpire {
 			return nil, fmt.Errorf("expire %q", command[5])
@@ -911,4 +913,25 @@ func TestRemoveHostLiftsTheBlocklistOfAFencedHost(t *testing.T) {
 		t.Fatalf("blocklist %v logs %v", w.ceph.blocklist, logs)
 	}
 	must(t, liftFenceBlocklist(w.ctx, env, removalTarget{Name: "gone"}))
+}
+
+// Ceph 20.2.4 printed this for ceph osd blocklist ls --format json on the
+// 3-node lab: the address blocklist, then the range blocklist. A fence hung
+// in Isolating while the parser expected one array.
+func TestParseBlocklistReadsTheAddressAndTheRangeBlocklists(t *testing.T) {
+	raw := "\n" + `[{"addr":"10.200.0.78:0/2879808603","until":"2026-12-12T00:09:26.158906+0000"},{"addr":"10.0.0.12:0/0","until":"2036-12-09T02:16:31.000000+0000"}]` +
+		"\n" + `[{"range":"10.9.0.0:0/24","until":"2036-12-09T02:16:31.000000+0000"}]` + "\n"
+	got, err := parseBlocklist([]byte(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"10.200.0.78:0/2879808603", "10.0.0.12:0/0"}; !slices.Equal(got, want) {
+		t.Fatalf("addresses %v, want %v", got, want)
+	}
+	if got, err := parseBlocklist([]byte("\n[]\n[]\n")); err != nil || len(got) != 0 {
+		t.Fatalf("empty lists: %v, %v", got, err)
+	}
+	if _, err := parseBlocklist([]byte(`[{"addr":`)); err == nil {
+		t.Fatal("a cut output must fail")
+	}
 }

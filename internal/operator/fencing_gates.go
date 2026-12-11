@@ -1,8 +1,11 @@
 package operator
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"net"
 	"slices"
 	"strconv"
@@ -502,16 +505,27 @@ type blocklistEntry struct {
 	Addr string `json:"addr"`
 }
 
+// parseBlocklist reads the addresses of ceph osd blocklist ls --format json.
+// Ceph 20 (Tentacle) writes two arrays one after the other: the address
+// blocklist and the range blocklist. An entry without addr is a range.
 func parseBlocklist(data []byte) ([]string, error) {
-	var entries []blocklistEntry
-	if err := json.Unmarshal(data, &entries); err != nil {
-		return nil, fmt.Errorf("parse ceph osd blocklist ls: %w", err)
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	out := []string{}
+	for {
+		var entries []blocklistEntry
+		err := decoder.Decode(&entries)
+		if errors.Is(err, io.EOF) {
+			return out, nil
+		}
+		if err != nil {
+			return nil, fmt.Errorf("parse ceph osd blocklist ls: %w", err)
+		}
+		for _, entry := range entries {
+			if entry.Addr != "" {
+				out = append(out, entry.Addr)
+			}
+		}
 	}
-	out := make([]string, 0, len(entries))
-	for _, entry := range entries {
-		out = append(out, entry.Addr)
-	}
-	return out, nil
 }
 
 // parseQuorum reads quorum_names and the monitor count of ceph status.
