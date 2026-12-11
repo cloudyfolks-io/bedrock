@@ -43,24 +43,31 @@ func cephCommand() []string {
 }
 
 func readCeph(ctx context.Context, c client.Client, exec execFunc) (cephReport, error) {
+	out, skipped, err := runCeph(ctx, c, exec, cephCommand())
+	if skipped || err != nil {
+		return cephReport{Skipped: skipped}, err
+	}
+	return parseCephStatus(out)
+}
+
+// runCeph runs a ceph command in the Rook operator pod. skipped is true
+// when the cluster has no CephCluster.
+func runCeph(ctx context.Context, c client.Client, exec execFunc, command []string) (out []byte, skipped bool, err error) {
 	var clusters unstructured.UnstructuredList
 	clusters.SetGroupVersionKind(cephClusterGVK.GroupVersion().WithKind(cephClusterGVK.Kind + "List"))
-	err := c.List(ctx, &clusters, client.InNamespace(storageNamespace))
+	err = c.List(ctx, &clusters, client.InNamespace(storageNamespace))
 	if meta.IsNoMatchError(err) || (err == nil && len(clusters.Items) == 0) {
-		return cephReport{Skipped: true}, nil
+		return nil, true, nil
 	}
 	if err != nil {
-		return cephReport{}, err
+		return nil, false, err
 	}
 	pod, err := rookOperatorPod(ctx, c)
 	if err != nil {
-		return cephReport{}, err
+		return nil, false, err
 	}
-	out, err := exec(ctx, storageNamespace, pod, rookOperatorContainer, cephCommand())
-	if err != nil {
-		return cephReport{}, err
-	}
-	return parseCephStatus(out)
+	out, err = exec(ctx, storageNamespace, pod, rookOperatorContainer, command)
+	return out, false, err
 }
 
 func rookOperatorPod(ctx context.Context, c client.Client) (string, error) {

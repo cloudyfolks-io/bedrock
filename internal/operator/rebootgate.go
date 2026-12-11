@@ -1,12 +1,15 @@
 package operator
 
 import (
+	"cmp"
 	"context"
+	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
 	"time"
 
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -30,7 +33,8 @@ const (
 
 // RebootGateReconciler checks, for every host that kured is about to
 // reboot, that Ceph is HEALTH_OK now (ceph status, not a Prometheus
-// scrape) and that no other host is down, cordoned or fenced. It writes the
+// scrape), or degraded only by the drain of this host (see cephProblem),
+// and that no other host is down, cordoned or fenced. It writes the
 // result to status.rebootGate; kured's reboot command, bedrock reboot-gate,
 // waits for a check made after the drain. The Prometheus alert
 // BedrockRebootBlockedByCeph lags Ceph by a scrape and a rule evaluation:
@@ -90,13 +94,170 @@ func (r *RebootGateReconciler) problems(ctx context.Context, name string) ([]str
 		return nil, err
 	}
 	problems := otherHostRebootProblems(name, nodes.Items, hosts.Items)
-	report, err := readCeph(ctx, r.Client, r.Exec)
+	problem, err := r.cephProblem(ctx, name)
 	if err != nil {
 		problems = append(problems, "ceph: cannot read the status: "+err.Error())
-	} else if problem := cephHealthProblem(report); problem != "" {
+	} else if problem != "" {
 		problems = append(problems, problem)
 	}
 	return problems, nil
+}
+
+// cephDrainChecks are the health checks that the drain of the host that
+// reboots raises by itself: kured evicts its monitors and OSDs, Rook sets
+// noout on the host, and the PGs of its OSDs run undersized. The gate
+// checks after the drain, so these checks are expected then.
+var cephDrainChecks = []string{"MON_DOWN", "OSD_DOWN", "OSD_FLAGS", "OSD_HOST_DOWN", "PG_DEGRADED"}
+
+// cephProblem says why Ceph does not allow the reboot of the host name.
+// HEALTH_OK with every PG active+clean allows it. After kured drained the
+// host, Ceph is HEALTH_WARN because of the daemons of the host itself;
+// that allows the reboot too when nothing else is wrong: every check is one
+// of cephDrainChecks, every PG is active, every OSD that is down and every
+// monitor out of quorum is on this host. Anything else holds the reboot.
+func (r *RebootGateReconciler) cephProblem(ctx context.Context, name string) (string, error) {
+	out, skipped, err := runCeph(ctx, r.Client, r.Exec, cephCommand())
+	if skipped || err != nil {
+		return "", err
+	}
+	report, err := parseCephStatus(out)
+	if err != nil {
+		return "", err
+	}
+	if report.Health == cephHealthOK {
+		return cephHealthProblem(report), nil
+	}
+	var status cephDrainStatus
+	if err := json.Unmarshal(out, &status); err != nil {
+		return "", fmt.Errorf("parse ceph status: %w", err)
+	}
+	var tree []byte
+	if status.has("OSD_DOWN") || status.has("OSD_HOST_DOWN") {
+		tree, _, err = runCeph(ctx, r.Client, r.Exec, cephOSDTreeCommand())
+		if err != nil {
+			return "", err
+		}
+	}
+	var monHosts map[string]string
+	if status.has("MON_DOWN") {
+		if monHosts, err = r.monitorHosts(ctx); err != nil {
+			return "", err
+		}
+	}
+	return drainedCephProblem(name, report, status, tree, monHosts)
+}
+
+func cephOSDTreeCommand() []string {
+	return []string{"ceph", "osd", "tree", "--format", "json", "--connect-timeout=10", rookConfFlag}
+}
+
+// monitorHosts maps each Rook monitor to the host that its Deployment is
+// pinned to.
+func (r *RebootGateReconciler) monitorHosts(ctx context.Context) (map[string]string, error) {
+	var deployments appsv1.DeploymentList
+	if err := r.Client.List(ctx, &deployments, client.InNamespace(storageNamespace), client.MatchingLabels{"app": "rook-ceph-mon"}); err != nil {
+		return nil, err
+	}
+	hosts := map[string]string{}
+	for _, deployment := range deployments.Items {
+		if mon := deployment.Labels["mon"]; mon != "" {
+			hosts[mon] = deployment.Spec.Template.Spec.NodeSelector[corev1.LabelHostname]
+		}
+	}
+	return hosts, nil
+}
+
+type cephDrainStatus struct {
+	Health struct {
+		Status string                     `json:"status"`
+		Checks map[string]json.RawMessage `json:"checks"`
+	} `json:"health"`
+	QuorumNames []string `json:"quorum_names"`
+}
+
+func (s cephDrainStatus) has(check string) bool {
+	_, ok := s.Health.Checks[check]
+	return ok
+}
+
+// drainedCephProblem judges a Ceph status that is not HEALTH_OK while the
+// host name reboots (see cephProblem). tree is the output of ceph osd tree
+// and monHosts maps the monitors to their hosts.
+func drainedCephProblem(name string, report cephReport, status cephDrainStatus, tree []byte, monHosts map[string]string) (string, error) {
+	var other []string
+	for check := range status.Health.Checks {
+		if !slices.Contains(cephDrainChecks, check) {
+			other = append(other, check)
+		}
+	}
+	slices.Sort(other)
+	switch {
+	case report.Health != "HEALTH_WARN" || len(status.Health.Checks) == 0:
+		return fmt.Sprintf("ceph: health is %s", report.Health), nil
+	case len(other) > 0:
+		return fmt.Sprintf("ceph: health is %s (%s)", report.Health, strings.Join(other, ", ")), nil
+	case report.UpOSDs == 0:
+		return "ceph: no OSD is up", nil
+	case report.ActivePGs != report.PGs:
+		return fmt.Sprintf("ceph: %d of %d PGs are not active", report.PGs-report.ActivePGs, report.PGs), nil
+	}
+	if status.has("MON_DOWN") {
+		var away []string
+		for mon, host := range monHosts {
+			if host != name && !slices.Contains(status.QuorumNames, mon) {
+				away = append(away, fmt.Sprintf("mon.%s on %s", mon, cmp.Or(host, "an unknown host")))
+			}
+		}
+		if len(monHosts) == 0 {
+			away = append(away, "the monitors of the hosts are unknown")
+		}
+		if len(away) > 0 {
+			slices.Sort(away)
+			return "ceph: out of quorum: " + strings.Join(away, ", "), nil
+		}
+	}
+	if tree != nil {
+		down, err := downOSDsElsewhere(name, tree)
+		if err != nil {
+			return "", err
+		}
+		if len(down) > 0 {
+			return "ceph: down: " + strings.Join(down, ", "), nil
+		}
+	}
+	return "", nil
+}
+
+// downOSDsElsewhere lists the OSDs that are down and not on the host name.
+func downOSDsElsewhere(name string, tree []byte) ([]string, error) {
+	var parsed struct {
+		Nodes []struct {
+			ID       int64   `json:"id"`
+			Name     string  `json:"name"`
+			Type     string  `json:"type"`
+			Status   string  `json:"status"`
+			Children []int64 `json:"children"`
+		} `json:"nodes"`
+	}
+	if err := json.Unmarshal(tree, &parsed); err != nil {
+		return nil, fmt.Errorf("parse ceph osd tree: %w", err)
+	}
+	hostOf := map[int64]string{}
+	for _, node := range parsed.Nodes {
+		if node.Type == "host" {
+			for _, child := range node.Children {
+				hostOf[child] = node.Name
+			}
+		}
+	}
+	var down []string
+	for _, node := range parsed.Nodes {
+		if node.Type == "osd" && node.Status != "up" && hostOf[node.ID] != name {
+			down = append(down, fmt.Sprintf("%s on %s", node.Name, cmp.Or(hostOf[node.ID], "an unknown host")))
+		}
+	}
+	slices.Sort(down)
+	return down, nil
 }
 
 // otherHostRebootProblems lists the other hosts that are down, cordoned or

@@ -218,7 +218,12 @@ maintenance window of the Host. kured then drains and reboots it.
   every 10 seconds while a Node carries kured's annotation
   `weave.works/kured-reboot-in-progress`: `ceph status` read directly (not a
   scrape) must be `HEALTH_OK` with every PG `active+clean`, and no other
-  Node may be `NotReady` or cordoned, and no other Host fenced. The result
+  Node may be `NotReady` or cordoned, and no other Host fenced. The drain
+  itself stops the monitor and the OSDs of the host, so after it Ceph is
+  `HEALTH_WARN`; the gate accepts that when it comes from this host only:
+  the only checks are `MON_DOWN`, `OSD_DOWN`, `OSD_HOST_DOWN`, `OSD_FLAGS`
+  (the `noout` of the host) and `PG_DEGRADED`, every PG is active, and every
+  OSD that is down and every monitor out of quorum is on this host. The result
   is `status.rebootGate` of the Host. The host reboots only when the check
   allows it. After 15 minutes without that, the command fails: kured
   restarts, uncordons the Node, releases the lock and tries again in its

@@ -2,10 +2,12 @@ package operator
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -24,6 +26,7 @@ type rebootGateWorld struct {
 	r      *RebootGateReconciler
 	now    time.Time
 	status string
+	tree   string
 	execs  int
 }
 
@@ -40,6 +43,9 @@ func newRebootGateWorld(t *testing.T) *rebootGateWorld {
 	must(t, w.c.Create(context.Background(), cephCluster))
 	w.r = &RebootGateReconciler{Client: w.c, Now: func() time.Time { return w.now }, Exec: func(_ context.Context, _, _, _ string, command []string) ([]byte, error) {
 		w.execs++
+		if slices.Contains(command, "tree") {
+			return []byte(w.tree), nil
+		}
 		return []byte(w.status), nil
 	}}
 	return w
@@ -122,5 +128,68 @@ func TestRebootGateHoldsWhenCephCannotBeRead(t *testing.T) {
 	w.status = "not json"
 	if gate := w.reconcile("n2"); gate == nil || gate.Allowed || !strings.Contains(gate.Message, "ceph: cannot read the status") {
 		t.Fatalf("gate %+v", gate)
+	}
+}
+
+// drainedCephStatusJSON is ceph status on the 3-node lab 30 s after
+// kubectl drain e2e-2 (here n2): its monitor b and osd.2 are down, Rook set
+// noout on the host, and the PGs run undersized but active.
+const drainedCephStatusJSON = `{"health":{"status":"HEALTH_WARN","checks":{"MON_DOWN":{"severity":"HEALTH_WARN"},"OSD_DOWN":{"severity":"HEALTH_WARN"},"OSD_FLAGS":{"severity":"HEALTH_WARN"},"OSD_HOST_DOWN":{"severity":"HEALTH_WARN"},"PG_DEGRADED":{"severity":"HEALTH_WARN"}}},"quorum_names":["a","c"],"osdmap":{"num_osds":3,"num_up_osds":2},"pgmap":{"num_pgs":169,"misplaced_objects":0,"pgs_by_state":[{"state_name":"active+undersized+degraded","count":85},{"state_name":"active+undersized","count":84}]}}`
+
+const drainedOSDTreeJSON = `{"nodes":[{"id":-1,"name":"default","type":"root","children":[-7,-5,-3]},{"id":-3,"name":"n1","type":"host","children":[0]},{"id":0,"name":"osd.0","type":"osd","status":"up"},{"id":-5,"name":"n3","type":"host","children":[1]},{"id":1,"name":"osd.1","type":"osd","status":"up"},{"id":-7,"name":"n2","type":"host","children":[2]},{"id":2,"name":"osd.2","type":"osd","status":"down"}]}`
+
+func (w *rebootGateWorld) monitors() {
+	w.t.Helper()
+	for mon, host := range map[string]string{"a": "n1", "b": "n2", "c": "n3"} {
+		deployment := &appsv1.Deployment{
+			ObjectMeta: metav1.ObjectMeta{Name: "rook-ceph-mon-" + mon, Namespace: storageNamespace, Labels: map[string]string{"app": "rook-ceph-mon", "mon": mon}},
+			Spec:       appsv1.DeploymentSpec{Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{NodeSelector: map[string]string{corev1.LabelHostname: host}}}},
+		}
+		must(w.t, w.c.Create(context.Background(), deployment))
+	}
+}
+
+// kured runs the gate after the drain, and the drain stops the monitor and
+// the OSDs of the host: Ceph is never HEALTH_OK then. On the 3-node lab
+// Ceph showed exactly these checks 30 s after kubectl drain e2e-2, so a
+// gate that wants HEALTH_OK holds every reboot of a Ceph host until kured
+// gives up after 15 minutes.
+func TestRebootGateAllowsTheCephWarningsOfTheOwnDrain(t *testing.T) {
+	w := newRebootGateWorld(t)
+	w.monitors()
+	w.node("n2", pendingReboot)
+	w.status, w.tree = drainedCephStatusJSON, drainedOSDTreeJSON
+	if gate := w.reconcile("n2"); gate == nil || !gate.Allowed || gate.Message != "" {
+		t.Fatalf("the drained host itself must be allowed to reboot: %+v", gate)
+	}
+}
+
+func TestRebootGateHoldsForCephProblemsOfOtherHosts(t *testing.T) {
+	for _, tc := range []struct {
+		name, host, status, tree, want string
+	}{
+		// The same status read for another host: the down OSD and
+		// monitor are not its own.
+		{name: "monitor of another host", host: "n1", status: drainedCephStatusJSON, tree: drainedOSDTreeJSON, want: "ceph: out of quorum: mon.b on n2"},
+		{name: "OSD of another host", host: "n1",
+			status: strings.Replace(strings.Replace(drainedCephStatusJSON, `"MON_DOWN":{"severity":"HEALTH_WARN"},`, "", 1), `["a","c"]`, `["a","b","c"]`, 1),
+			tree:   drainedOSDTreeJSON, want: "ceph: down: osd.2 on n2"},
+		{name: "noout on the whole cluster", host: "n2", status: strings.Replace(drainedCephStatusJSON, `"OSD_FLAGS"`, `"OSDMAP_FLAGS"`, 1), tree: drainedOSDTreeJSON, want: "ceph: health is HEALTH_WARN (OSDMAP_FLAGS)"},
+		{name: "inactive PGs", host: "n2", status: strings.Replace(drainedCephStatusJSON, `"active+undersized","count":84`, `"undersized+peered","count":84`, 1), tree: drainedOSDTreeJSON, want: "ceph: 84 of 169 PGs are not active"},
+		{name: "a warning without checks", host: "n2", status: warnCephStatusJSON, tree: drainedOSDTreeJSON, want: "ceph: health is HEALTH_WARN"},
+		{name: "HEALTH_ERR", host: "n2", status: strings.Replace(drainedCephStatusJSON, `"status":"HEALTH_WARN"`, `"status":"HEALTH_ERR"`, 1), tree: drainedOSDTreeJSON, want: "ceph: health is HEALTH_ERR"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := newRebootGateWorld(t)
+			w.monitors()
+			w.node(tc.host, pendingReboot)
+			w.status, w.tree = tc.status, tc.tree
+			gate := w.reconcile(tc.host)
+			// The own cordon of the drain does not count; n2 is not
+			// cordoned in the cases for n1.
+			if gate == nil || gate.Allowed || gate.Message != tc.want {
+				t.Fatalf("gate %+v, want the message %q", gate, tc.want)
+			}
+		})
 	}
 }
