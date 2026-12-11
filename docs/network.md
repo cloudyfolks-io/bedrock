@@ -39,6 +39,12 @@ Host traffic from another node arrives with the InternalIP of that node, which c
 The policies of authn and the proxy therefore admit the join network and the InternalIP of each node (`/32`), and the operator adds the companion policy `monitoring/bedrock-metrics-readers-hosts` with the node addresses next to `bedrock-metrics-readers`.
 The operator updates them when a node joins, leaves or changes its InternalIP.
 
+The `ValidatingAdmissionPolicy` `bedrock-fabric-subnets` keeps the `cidrBlock` of the Fabric Subnets that Bedrock owns: `ovn-default` and `join`, which hold the pod and join networks of the `Cluster`, and every Fabric Subnet with the label `network.bedrock.cloudyfolks.io/managed: "true"` (the Subnets of the Networks, the provider networks and the planes).
+An update that changes the `cidrBlock` to another network is refused for every user, also with `--dry-run=server`; a change to the canonical form of the same network passes.
+The label `network.bedrock.cloudyfolks.io/managed` cannot be taken off, so a Subnet cannot leave the policy first.
+Other updates pass, and the status, which the Fabric controllers write, is not checked.
+The Bedrock operator still writes its managed Subnets, but not `ovn-default` and `join`.
+
 The networks cannot change after the install.
 The API server refuses a change of the three `Cluster` fields.
 A second `bedrock init` with other values stops before it writes anything.
