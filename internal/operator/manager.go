@@ -11,6 +11,7 @@ import (
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
@@ -43,6 +44,13 @@ func managerOptions(scheme *runtime.Scheme) ctrl.Options {
 		LeaderElectionID:        "bedrock-operator",
 		LeaderElectionNamespace: "bedrock-system",
 		Client:                  client.Options{Cache: &client.CacheOptions{DisableFor: []client.Object{&corev1.ConfigMap{}, &corev1.Secret{}}}},
+		// The fencing controller watches the metadata of the BMC Secrets.
+		// Every Secret informer (typed or metadata) is limited to
+		// bedrock-system, where the namespaced operator Role grants list
+		// and watch; reads of Secrets bypass the cache.
+		Cache: cache.Options{ByObject: map[client.Object]cache.ByObject{
+			&corev1.Secret{}: {Namespaces: map[string]cache.Config{release.SystemNamespace: {}}},
+		}},
 	}
 }
 

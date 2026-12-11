@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	coordinationv1 "k8s.io/api/coordination/v1"
@@ -17,9 +18,11 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/record"
+	"k8s.io/client-go/util/workqueue"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
@@ -63,6 +66,47 @@ type FencingReconciler struct {
 	BMC   func(ctx context.Context, host v1alpha1.Host) (bmc.Client, error)
 	Now   func() time.Time
 	Sleep func(time.Duration)
+
+	// secretChanged holds the hosts whose BMC Secret changed since their
+	// last BMC check; the next reconcile checks the BMC again at once.
+	secretMu      sync.Mutex
+	secretChanged map[string]bool
+}
+
+// bmcSecretChanged marks the hosts that reference the Secret, so their BMC
+// is checked again with the new credentials.
+func (r *FencingReconciler) bmcSecretChanged(hosts []string) {
+	r.secretMu.Lock()
+	defer r.secretMu.Unlock()
+	if r.secretChanged == nil {
+		r.secretChanged = map[string]bool{}
+	}
+	for _, host := range hosts {
+		r.secretChanged[host] = true
+	}
+}
+
+func (r *FencingReconciler) takeSecretChanged(host string) bool {
+	r.secretMu.Lock()
+	defer r.secretMu.Unlock()
+	changed := r.secretChanged[host]
+	delete(r.secretChanged, host)
+	return changed
+}
+
+// hostsWithBMCSecret lists the Hosts whose spec.bmc.secretRef names the
+// Secret.
+func hostsWithBMCSecret(hosts []v1alpha1.Host, namespace, name string) []string {
+	if namespace != release.SystemNamespace {
+		return nil
+	}
+	var out []string
+	for _, host := range hosts {
+		if host.Spec.BMC != nil && host.Spec.BMC.SecretRef == name {
+			out = append(out, host.Name)
+		}
+	}
+	return out
 }
 
 func (r *FencingReconciler) now() time.Time {
@@ -367,8 +411,20 @@ func redfishFromSecret(ctx context.Context, reader client.Reader, host v1alpha1.
 	}
 	return bmc.NewRedfish(bmc.Config{
 		Address: spec.Address, SystemID: spec.SystemID, InsecureSkipVerify: spec.InsecureSkipVerify,
-		Username: string(secret.Data["username"]), Password: string(secret.Data["password"]), CA: secret.Data["ca.crt"],
+		Username: credential(secret.Data["username"]), Password: credential(secret.Data["password"]), CA: secret.Data["ca.crt"],
 	})
+}
+
+// credential drops one trailing newline (\n or \r\n) from a Secret value:
+// `echo password | base64` and `kubectl create secret --from-file` of a
+// file written by an editor add one, and the BMC then answers 401. Other
+// whitespace is kept, as it may be part of the password.
+func credential(value []byte) string {
+	text := string(value)
+	if trimmed, ok := strings.CutSuffix(text, "\n"); ok {
+		return strings.TrimSuffix(trimmed, "\r")
+	}
+	return text
 }
 
 func (r *FencingReconciler) sendForceOff(ctx context.Context, in *fenceInput) (ctrl.Result, error) {
@@ -910,7 +966,7 @@ func (r *FencingReconciler) checkBMC(ctx context.Context, in *fenceInput) (time.
 	if condition != nil && condition.Status != metav1.ConditionTrue {
 		interval = bmcRetryInterval
 	}
-	if condition != nil && condition.ObservedGeneration == host.Generation {
+	if condition != nil && condition.ObservedGeneration == host.Generation && !r.takeSecretChanged(host.Name) {
 		if condition.Reason == reasonPowerOffMismatch {
 			return 0, nil
 		}
@@ -990,11 +1046,48 @@ func (r *FencingReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		}
 		return requests
 	})
+	// The BMC Secrets: only their metadata, and only in bedrock-system
+	// (see managerOptions); a change checks the BMC of each Host that
+	// references the Secret again.
+	bmcSecrets := handler.Funcs{
+		// The informer reports every Secret as created when it starts: a
+		// verified BMC is not checked again for that.
+		CreateFunc: func(ctx context.Context, e event.TypedCreateEvent[client.Object], q workqueue.TypedRateLimitingInterface[reconcile.Request]) {
+			r.enqueueBMCSecret(ctx, e.Object, q, true)
+		},
+		UpdateFunc: func(ctx context.Context, e event.TypedUpdateEvent[client.Object], q workqueue.TypedRateLimitingInterface[reconcile.Request]) {
+			if e.ObjectOld.GetResourceVersion() != e.ObjectNew.GetResourceVersion() {
+				r.enqueueBMCSecret(ctx, e.ObjectNew, q, false)
+			}
+		},
+		DeleteFunc: func(ctx context.Context, e event.TypedDeleteEvent[client.Object], q workqueue.TypedRateLimitingInterface[reconcile.Request]) {
+			r.enqueueBMCSecret(ctx, e.Object, q, false)
+		},
+	}
 	return ctrl.NewControllerManagedBy(mgr).
 		Named("fencing").
 		For(&v1alpha1.Host{}).
 		Watches(&corev1.Node{}, toHost).
 		Watches(&v1alpha1.Setting{}, allHosts).
+		WatchesMetadata(&corev1.Secret{}, bmcSecrets).
 		WithOptions(controller.Options{MaxConcurrentReconciles: 1}).
 		Complete(r)
+}
+
+func (r *FencingReconciler) enqueueBMCSecret(ctx context.Context, secret client.Object, q workqueue.TypedRateLimitingInterface[reconcile.Request], onlyUnverified bool) {
+	var hosts v1alpha1.HostList
+	if err := r.Client.List(ctx, &hosts); err != nil {
+		return
+	}
+	candidates := hosts.Items
+	if onlyUnverified {
+		candidates = slices.DeleteFunc(slices.Clone(candidates), func(host v1alpha1.Host) bool {
+			return v1alpha1.IsConditionTrue(host.Status.Conditions, v1alpha1.ConditionBMCVerified)
+		})
+	}
+	names := hostsWithBMCSecret(candidates, secret.GetNamespace(), secret.GetName())
+	r.bmcSecretChanged(names)
+	for _, name := range names {
+		q.Add(reconcile.Request{NamespacedName: types.NamespacedName{Name: name}})
+	}
 }

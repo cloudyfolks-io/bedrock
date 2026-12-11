@@ -122,7 +122,7 @@ kubectl get host <host> -o jsonpath='{.status.conditions[?(@.type=="BMCVerified"
 | Reason | Fix |
 |---|---|
 | `IdentityMatched` | nothing |
-| `Unreachable` | the operator pod cannot reach the BMC, or the BMC answered with an error; check the route from the hosts to the BMC network and the user |
+| `Unreachable` | the operator pod cannot reach the BMC, or the BMC answered with an error (401: wrong user or password); check the route from the hosts to the BMC network and the user. A fixed Secret is checked again at once; one trailing newline of the password is dropped |
 | `InvalidConfig` | the Secret is missing or lacks `username`/`password`, or `ca.crt` holds no certificate |
 | `UnsupportedProtocol` | the address is not `https://` or `http://` (IPMI is not supported); use the manual confirmation |
 | `IdentityMismatch` | the Redfish system UUID (or its MAC addresses) is not the host's: the address points to another machine. Fix `spec.bmc` |

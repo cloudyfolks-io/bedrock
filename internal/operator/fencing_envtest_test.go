@@ -10,6 +10,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	storagev1 "k8s.io/api/storage/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/tools/record"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -173,5 +174,65 @@ func TestHostCRDAcceptsTheFencingFields(t *testing.T) {
 	bad := &v1alpha1.Host{ObjectMeta: metav1.ObjectMeta{Name: "h2"}, Spec: v1alpha1.HostSpec{Roles: []string{v1alpha1.RoleWorkload}, BMC: &v1alpha1.BMCSpec{Address: "", SecretRef: "x"}}}
 	if err := c.Create(ctx, bad); err == nil {
 		t.Fatal("an empty BMC address must be refused")
+	}
+}
+
+// On the 3-node lab a fixed BMC password in the Secret did not clear the
+// 401 until the Host changed. The fencing controller watches the metadata
+// of the BMC Secrets in bedrock-system and checks the BMC again at once.
+func TestFencingChecksTheBMCAgainWhenItsSecretChanges(t *testing.T) {
+	c, cfg := StartTestEnv(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	server := bmctest.New(true, &bmctest.System{ID: "1", UUID: "00000000-0000-0000-0000-000000000001", AllowedResets: []string{"On", "ForceOff"}})
+	t.Cleanup(server.Close)
+	for _, ns := range []string{release.SystemNamespace, nodeLeaseNamespace} {
+		must(t, client.IgnoreAlreadyExists(c.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}})))
+	}
+	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: release.SystemNamespace, Name: "bmc-n1"}, Data: map[string][]byte{"username": []byte(server.Username), "password": []byte("wrong")}}
+	must(t, c.Create(ctx, secret))
+	host := &v1alpha1.Host{ObjectMeta: metav1.ObjectMeta{Name: "n1"}, Spec: v1alpha1.HostSpec{Roles: []string{v1alpha1.RoleWorkload}, BMC: &v1alpha1.BMCSpec{Address: server.URL, SecretRef: "bmc-n1", SystemID: "1", InsecureSkipVerify: true}}}
+	must(t, c.Create(ctx, host))
+	host.Status.Inventory.Firmware.SystemUUID = "00000000-0000-0000-0000-000000000001"
+	must(t, c.Status().Update(ctx, host))
+
+	opts := testManagerOptions(t)
+	scheme, err := Scheme()
+	if err != nil {
+		t.Fatal(err)
+	}
+	opts.Cache = managerOptions(scheme).Cache
+	mgr, err := ctrl.NewManager(cfg, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := (&FencingReconciler{Client: mgr.GetClient(), APIReader: mgr.GetAPIReader()}).SetupWithManager(mgr); err != nil {
+		t.Fatal(err)
+	}
+	go func() { _ = mgr.Start(ctx) }()
+
+	verified := func() *metav1.Condition {
+		var got v1alpha1.Host
+		must(t, c.Get(ctx, client.ObjectKey{Name: "n1"}, &got))
+		return meta.FindStatusCondition(got.Status.Conditions, v1alpha1.ConditionBMCVerified)
+	}
+	waitLong(t, "the 401 of the wrong password", func() bool {
+		condition := verified()
+		return condition != nil && condition.Status == metav1.ConditionFalse && condition.Reason == "Unreachable"
+	})
+	// The password with the newline of `echo secret > file`; the operator
+	// drops it.
+	must(t, c.Get(ctx, client.ObjectKeyFromObject(secret), secret))
+	secret.Data["password"] = []byte(server.Password + "\n")
+	must(t, c.Update(ctx, secret))
+	deadline := time.Now().Add(20 * time.Second)
+	for {
+		if condition := verified(); condition != nil && condition.Status == metav1.ConditionTrue {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the Secret change did not check the BMC again (the retry is %s): %+v", bmcRetryInterval, verified())
+		}
+		time.Sleep(250 * time.Millisecond)
 	}
 }

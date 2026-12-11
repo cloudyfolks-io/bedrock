@@ -1021,3 +1021,61 @@ func TestFenceDoesNotWaitForPodsCreatedAfterThePowerOff(t *testing.T) {
 		t.Fatalf("pods on n3 %v: the old pods must be gone and the new one kept", pods)
 	}
 }
+
+func TestBMCCredentialDropsOneTrailingNewline(t *testing.T) {
+	for in, want := range map[string]string{
+		"secret":     "secret",
+		"secret\n":   "secret",
+		"secret\r\n": "secret",
+		"secret\n\n": "secret\n",
+		" secret ":   " secret ",
+		"secret\t":   "secret\t",
+		"":           "",
+		"\n":         "",
+	} {
+		if got := credential([]byte(in)); got != want {
+			t.Errorf("credential(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestBMCSecretMapsToTheHostsThatReferenceIt(t *testing.T) {
+	hosts := []v1alpha1.Host{
+		{ObjectMeta: metav1.ObjectMeta{Name: "n1"}, Spec: v1alpha1.HostSpec{BMC: &v1alpha1.BMCSpec{SecretRef: "bmc"}}},
+		{ObjectMeta: metav1.ObjectMeta{Name: "n2"}, Spec: v1alpha1.HostSpec{BMC: &v1alpha1.BMCSpec{SecretRef: "bmc-n2"}}},
+		{ObjectMeta: metav1.ObjectMeta{Name: "n3"}, Spec: v1alpha1.HostSpec{BMC: &v1alpha1.BMCSpec{SecretRef: "bmc"}}},
+		{ObjectMeta: metav1.ObjectMeta{Name: "n4"}},
+	}
+	if got := hostsWithBMCSecret(hosts, release.SystemNamespace, "bmc"); !slices.Equal(got, []string{"n1", "n3"}) {
+		t.Fatalf("hosts %v", got)
+	}
+	if got := hostsWithBMCSecret(hosts, "tenant", "bmc"); len(got) != 0 {
+		t.Fatalf("a Secret of another namespace is never a BMC Secret: %v", got)
+	}
+}
+
+// A changed Secret makes the next reconcile check the BMC at once, before
+// the retry interval.
+func TestFenceChecksTheBMCAgainAfterTheSecretChanged(t *testing.T) {
+	w := newFenceWorld(t, fenceOptions{})
+	var secret corev1.Secret
+	must(t, w.c.Get(w.ctx, client.ObjectKey{Namespace: release.SystemNamespace, Name: "bmc-n3"}, &secret))
+	secret.Data["password"] = []byte("wrong")
+	must(t, w.c.Update(w.ctx, &secret))
+	w.reconcile("n3")
+	if c := w.condition("n3", v1alpha1.ConditionBMCVerified); c == nil || c.Status != metav1.ConditionFalse {
+		t.Fatalf("BMCVerified %+v", c)
+	}
+	secret.Data["password"] = []byte(w.bmc.Password + "\n")
+	must(t, w.c.Update(w.ctx, &secret))
+	w.advance(time.Second)
+	w.reconcile("n3")
+	if c := w.condition("n3", v1alpha1.ConditionBMCVerified); c.Status != metav1.ConditionFalse {
+		t.Fatalf("without a Secret event the retry interval holds: %+v", c)
+	}
+	w.r.bmcSecretChanged(hostsWithBMCSecret([]v1alpha1.Host{w.host("n3")}, release.SystemNamespace, "bmc-n3"))
+	w.reconcile("n3")
+	if c := w.condition("n3", v1alpha1.ConditionBMCVerified); c.Status != metav1.ConditionTrue {
+		t.Fatalf("the changed Secret must be checked at once: %+v", c)
+	}
+}

@@ -279,6 +279,12 @@ kubectl patch host host-1 --type merge -p '{"spec":{"bmc":{
 kubectl get host host-1 -o jsonpath='{.status.conditions[?(@.type=="BMCVerified")]}'
 ```
 
+The operator watches the Secret: when you change it, the BMC is checked
+again at once, without a change to the Host. One trailing newline of
+`username` or `password` (`\n` or `\r\n`, as `--from-file` of a file
+written by an editor or `echo` adds) is dropped; any other whitespace is
+part of the value.
+
 `systemID` is needed only when the BMC lists more than one system.
 `insecureSkipVerify: true` accepts a self-signed BMC certificate; prefer
 `ca.crt`. Give the BMC user the right to power the system (Redfish role
