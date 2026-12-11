@@ -88,3 +88,12 @@ spec:
             summary: 'No backup target is set.'
             description: 'The Setting backup.target is empty. The etcd and OVN snapshots stay on the controllers and are lost with them.'
             runbook_url: https://github.com/cloudyfolks-io/bedrock/blob/main/docs/alerts.md#bedrockbackuptargetunset
+        - alert: BedrockBackupTargetUnavailable
+          expr: 'bedrock_condition_status{kind="Cluster",type="BackupTargetAvailable"} == 0'
+          for: 15m
+          labels:
+            severity: critical
+          annotations:
+            summary: 'Velero cannot use the backup target.'
+            description: 'The Cluster condition BackupTargetAvailable is False for 15 minutes with the reason {{ $labels.reason }}. No VirtualMachineBackup or schedule runs. kubectl get cluster cluster -o yaml shows the message of Velero.'
+            runbook_url: https://github.com/cloudyfolks-io/bedrock/blob/main/docs/alerts.md#bedrockbackuptargetunavailable

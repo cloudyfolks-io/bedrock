@@ -152,3 +152,10 @@ func TestFencingAlertsReadTheOperatorSeries(t *testing.T) {
 		}
 	}
 }
+
+func TestBackupTargetUnavailableAlertsOnTheClusterCondition(t *testing.T) {
+	alert, ok := alertsNamed(t, "bedrock-backup")["BedrockBackupTargetUnavailable"]
+	if !ok || !strings.Contains(alert["expr"].(string), `type="BackupTargetAvailable"} == 0`) {
+		t.Fatalf("alert %v", alert)
+	}
+}

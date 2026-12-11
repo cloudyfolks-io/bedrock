@@ -167,11 +167,15 @@ dump() {
     fi
     (dump_cluster) || true
     (dump_workloads) || true
+    (backup_target_restore) || printf '%s\n' 'Could not restore backup.target; check the Settings backup.target and backup.credentials-secret' >&2
     if [ -z "${E2E_FROM:-}${E2E_ONLY:-}" ]; then
       (e2e_cleanup) || true
     fi
     rm -rf "$workdir" || true
     exit "$status"
+  fi
+  if declare -F backup_target_restore >/dev/null; then
+    backup_target_restore
   fi
   if [ -z "${E2E_FROM:-}${E2E_ONLY:-}" ]; then
     e2e_cleanup

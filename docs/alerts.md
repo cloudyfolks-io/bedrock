@@ -275,6 +275,10 @@ The CronJob `database-offsite` has no successful run for more than 3 hours. The 
 
 The Setting `backup.target` is empty, so no snapshot leaves the cluster. Set `backup.target`, `backup.credentials-secret` and `backup.archive-recipients`. See [Backup](backup.md). The Cluster condition `BackupTargetConfigured` shows the same state.
 
+### BedrockBackupTargetUnavailable
+
+`backup.target` is set, but the Velero BackupStorageLocation `velero/default` of it is not `Available` (or the target or its credentials Secret is invalid). The Cluster condition `BackupTargetAvailable` is `False`, and its message holds the reason that Velero gives, for example `NoSuchBucket`. Virtual machine backups and their schedules do not run. Check that the bucket exists, that the endpoint is reachable from the cluster, and that the Secret named by `backup.credentials-secret` holds valid keys. If `backup.target` points at a bucket that you no longer use, set it to the real target, or set it empty. See [Backup](backup.md#backup-target-health).
+
 ### BedrockOVNBackupFailing
 
 The agent runs `ovsdb-client backup` in the local `ovn-central` pod with each etcd snapshot. Check that the pod runs on the host (`kubectl -n kube-system get pods -l app=ovn-central -o wide`). The archive of the failed run holds `ovn/ovn-backup-error.txt` with the error, and the agent log has a line `ovn backup:`. See [Restore the OVN databases](runbooks/restore-ovn.md).

@@ -55,6 +55,10 @@ const (
 	ConditionEgressReady            = "EgressReady"
 	ConditionAlertReceiver          = "AlertReceiverConfigured"
 	ConditionBackupTarget           = "BackupTargetConfigured"
+	// ConditionBackupTargetAvailable mirrors the Velero
+	// BackupStorageLocation of backup.target: False when Velero cannot use
+	// the bucket (gone, wrong credentials, unreachable).
+	ConditionBackupTargetAvailable = "BackupTargetAvailable"
 )
 
 type APISpec struct {

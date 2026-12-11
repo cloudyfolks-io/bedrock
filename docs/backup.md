@@ -386,6 +386,29 @@ warns in three places, but the install goes on:
 Set the target before the cluster holds data you need. See
 [Set the backup target](#set-the-backup-target).
 
+### Backup target health
+
+When `backup.target` is set, the operator copies the phase of the Velero
+BackupStorageLocation `velero/default` to the Cluster condition
+`BackupTargetAvailable`:
+
+| Status | Reason | Meaning |
+|---|---|---|
+| `True` | `Available` | Velero reached the bucket. |
+| `Unknown` | `Validating` | Velero has not checked the location yet. |
+| `False` | `Unavailable` | Velero cannot use the bucket. The message holds the error of Velero, for example `NoSuchBucket`. |
+| `False` | `BackupCredentialsInvalid`, `BackupTargetInvalid` | The Secret or the URL is wrong; the location is not changed. |
+| `False` | `LocationMissing` | The location does not exist. |
+
+The operator reads the location every minute while it is not `Available`,
+and every 5 minutes after. With an empty `backup.target` the condition is
+removed. The alert `BedrockBackupTargetUnavailable` fires after 15 minutes
+of `False`.
+
+```
+kubectl get cluster cluster -o jsonpath='{.status.conditions[?(@.type=="BackupTargetAvailable")]}'
+```
+
 ### Off-cluster copy
 
 When `backup.target` is set, every control-plane host also uploads its
