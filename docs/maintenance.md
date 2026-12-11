@@ -276,6 +276,20 @@ configuration. The addon needs the KubeVirt eviction strategy `LiveMigrate` or
 `LiveMigrateIfPossible`, as the Setting `virt.eviction-strategy` describes in
 [Node drains](compute.md#node-drains).
 
+## Certificate renewal
+
+k0s signs the certificates of the API server, etcd and the other control
+components for one year, and signs them again only when the controller
+starts. 60 days before they expire, the operator restarts k0s on one
+controller at a time, while etcd has all its members healthy, no upgrade runs
+and the maintenance window of the host is open. The kubelets rotate their own
+certificates. The CAs (10 years), `bedrock-ca` and `fabric-tls` do not renew
+on their own. See [Renew certificates](runbooks/renew-certificates.md).
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `certificates.auto-renew` | `true` | Restart k0s on a controller 60 days before its k0s certificates expire. |
+
 ## Runbooks
 
 - [Stop the Rook operator on a host](runbooks/stop-rook-operator.md)

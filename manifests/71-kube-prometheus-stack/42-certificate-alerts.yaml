@@ -52,3 +52,12 @@ spec:
             summary: 'A certificate that cert-manager does not renew expires in less than 7 days.'
             description: 'The earliest certificate of the {{ $labels.kind }} {{ $labels.name }} expires in less than 7 days. When it expires, the host leaves the cluster or the component stops talking to it.'
             runbook_url: https://github.com/cloudyfolks-io/bedrock/blob/main/docs/alerts.md#bedrockcertificateexpiresinsevendays
+        - alert: BedrockCertificateRenewalStalled
+          expr: 'bedrock_certificate_renewable_not_after_timestamp_seconds - time() < 45 * 24 * 3600'
+          for: 1h
+          labels:
+            severity: warning
+          annotations:
+            summary: 'The automatic renewal of the k0s certificates of a controller does not progress.'
+            description: 'The operator restarts k0s 60 days before the k0s certificates of a controller expire. The k0s certificates of {{ $labels.name }} still expire in less than 45 days. Check the Setting certificates.auto-renew, the etcd health, the maintenance window of the host and the agent log.'
+            runbook_url: https://github.com/cloudyfolks-io/bedrock/blob/main/docs/alerts.md#bedrockcertificaterenewalstalled

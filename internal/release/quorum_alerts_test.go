@@ -3,6 +3,9 @@ package release
 import (
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
 )
 
 func alertsNamed(t *testing.T, rule string) map[string]map[string]any {
@@ -101,6 +104,23 @@ func TestCertificateAlertsWarnAtThirtyDaysAndPageAtSeven(t *testing.T) {
 		if severity := alert["labels"].(map[string]any)["severity"]; severity != want[1] {
 			t.Errorf("%s severity %v", name, severity)
 		}
+	}
+}
+
+func TestCertificateRenewalStalledAlertFiresBetweenTheRenewalAndTheExpiryAlert(t *testing.T) {
+	alert, ok := alertsNamed(t, "bedrock-certificates")["BedrockCertificateRenewalStalled"]
+	if !ok {
+		t.Fatal("missing alert BedrockCertificateRenewalStalled")
+	}
+	expr, _ := alert["expr"].(string)
+	if !strings.Contains(expr, "bedrock_certificate_renewable_not_after_timestamp_seconds - time() < 45 * 24 * 3600") {
+		t.Errorf("expr %q", expr)
+	}
+	if severity := alert["labels"].(map[string]any)["severity"]; severity != "warning" {
+		t.Errorf("severity %v", severity)
+	}
+	if renew := v1alpha1.CertificateRenewBefore; renew <= 45*24*time.Hour {
+		t.Errorf("the renewal starts at %s: the alert at 45 days must leave it time", renew)
 	}
 }
 

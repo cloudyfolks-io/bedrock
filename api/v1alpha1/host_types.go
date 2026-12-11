@@ -219,6 +219,13 @@ type HostChecks struct {
 	VarLibSizeBytes int64 `json:"varLibSizeBytes,omitempty"`
 	// +optional
 	CertificatesNotAfter *metav1.Time `json:"certificatesNotAfter,omitempty"`
+	// RenewableCertificatesNotAfter is the earliest expiry among the k0s
+	// certificates that a restart of k0s renews: the leaf certificates that
+	// the k0s CAs (kubernetes-ca, kubernetes-front-proxy-ca, etcd-ca) sign.
+	// Not the CAs, and not the kubelet certificates, which the kubelet
+	// rotates on its own. Only controllers have them.
+	// +optional
+	RenewableCertificatesNotAfter *metav1.Time `json:"renewableCertificatesNotAfter,omitempty"`
 	// +optional
 	EtcdMembers int32 `json:"etcdMembers,omitempty"`
 	// +optional

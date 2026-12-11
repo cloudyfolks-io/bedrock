@@ -30,6 +30,7 @@ var (
 	etcdHealthyDesc = prometheus.NewDesc("bedrock_host_etcd_healthy", "1 when the API server of a controller host reaches etcd, as its agent reports.", []string{"name"}, nil)
 	fencePhaseDesc  = prometheus.NewDesc("bedrock_host_fencing_phase", "1 for the current fencing phase of a Host: Suspected, AwaitingConfirmation, PoweringOff, Isolating, Fenced, Recovering or Failed.", []string{"name", "phase"}, nil)
 	fenceFailDesc   = prometheus.NewDesc("bedrock_host_fencing_failures", "Failed BMC or isolation attempts in a row of the current fence of a Host.", []string{"name"}, nil)
+	renewableDesc   = prometheus.NewDesc("bedrock_certificate_renewable_not_after_timestamp_seconds", "Expiry of the earliest k0s certificate of a controller Host that a restart of k0s renews. The operator restarts k0s 60 days before it (Setting certificates.auto-renew).", []string{"name"}, nil)
 	notAfterDesc    = prometheus.NewDesc("bedrock_certificate_not_after_timestamp_seconds", "Expiry of a certificate that cert-manager does not renew: the earliest k0s and kubelet certificate of a Host (kind Host), or a platform CA Secret (kind Secret).", []string{"kind", "name"}, nil)
 )
 
@@ -114,6 +115,9 @@ func hostSamples(hosts []v1alpha1.Host) []sample {
 			continue
 		}
 		controllers++
+		if host.Status.Checks != nil && host.Status.Checks.RenewableCertificatesNotAfter != nil {
+			samples = append(samples, sample{renewableDesc, float64(host.Status.Checks.RenewableCertificatesNotAfter.Unix()), []string{host.Name}})
+		}
 		if host.Status.Checks != nil {
 			healthy := 0.0
 			if host.Status.Checks.EtcdHealthy {
@@ -145,7 +149,7 @@ func (c statusCollector) leading() bool {
 }
 
 func (statusCollector) Describe(ch chan<- *prometheus.Desc) {
-	for _, desc := range []*prometheus.Desc{conditionDesc, transitionDesc, phaseDesc, phaseStartDesc, stepFailedDesc, stepAttemptDesc, controllersDesc, etcdHealthyDesc, fencePhaseDesc, fenceFailDesc, notAfterDesc} {
+	for _, desc := range []*prometheus.Desc{conditionDesc, transitionDesc, phaseDesc, phaseStartDesc, stepFailedDesc, stepAttemptDesc, controllersDesc, etcdHealthyDesc, fencePhaseDesc, fenceFailDesc, notAfterDesc, renewableDesc} {
 		ch <- desc
 	}
 }

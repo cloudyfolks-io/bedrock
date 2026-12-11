@@ -3254,6 +3254,10 @@ func (in *HostChecks) DeepCopyInto(out *HostChecks) {
 		in, out := &in.CertificatesNotAfter, &out.CertificatesNotAfter
 		*out = (*in).DeepCopy()
 	}
+	if in.RenewableCertificatesNotAfter != nil {
+		in, out := &in.RenewableCertificatesNotAfter, &out.RenewableCertificatesNotAfter
+		*out = (*in).DeepCopy()
+	}
 	if in.KVM != nil {
 		in, out := &in.KVM, &out.KVM
 		*out = new(bool)

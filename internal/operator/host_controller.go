@@ -27,11 +27,16 @@ type HostReconciler struct {
 
 func (r *HostReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	result, hostErr := r.reconcileHost(ctx, req)
-	requeue, grantErr := r.reconcileAuthnRestart(ctx, time.Now())
+	now := time.Now()
+	requeue, grantErr := r.reconcileAuthnRestart(ctx, now)
 	if requeue > 0 && (result.RequeueAfter == 0 || requeue < result.RequeueAfter) {
 		result.RequeueAfter = requeue
 	}
-	return result, errors.Join(hostErr, grantErr)
+	renewRequeue, renewErr := r.reconcileCertRenewal(ctx, now)
+	if renewRequeue > 0 && (result.RequeueAfter == 0 || renewRequeue < result.RequeueAfter) {
+		result.RequeueAfter = renewRequeue
+	}
+	return result, errors.Join(hostErr, grantErr, renewErr)
 }
 
 func (r *HostReconciler) reconcileHost(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {

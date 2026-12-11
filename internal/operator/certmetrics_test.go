@@ -78,3 +78,23 @@ func TestEarliestNotAfterReadsEveryCertificateOfABundle(t *testing.T) {
 		t.Fatal("no certificate must report nothing")
 	}
 }
+
+func TestHostSamplesExportTheRenewableCertificatesOfControllers(t *testing.T) {
+	expiry := metav1.NewTime(time.Date(2027, 3, 1, 0, 0, 0, 0, time.UTC))
+	controller := v1alpha1.Host{Spec: v1alpha1.HostSpec{Roles: []string{v1alpha1.RoleControlPlane}}, Status: v1alpha1.HostStatus{Checks: &v1alpha1.HostChecks{RenewableCertificatesNotAfter: &expiry}}}
+	controller.Name = "c1"
+	worker := v1alpha1.Host{Spec: v1alpha1.HostSpec{Roles: []string{v1alpha1.RoleWorkload}}, Status: v1alpha1.HostStatus{Checks: &v1alpha1.HostChecks{RenewableCertificatesNotAfter: &expiry}}}
+	worker.Name = "w1"
+	values := map[string]float64{}
+	for _, s := range hostSamples([]v1alpha1.Host{controller, worker}) {
+		if strings.Contains(s.desc.String(), `"bedrock_certificate_renewable_not_after_timestamp_seconds"`) {
+			values[s.labels[0]] = s.value
+		}
+	}
+	if len(values) != 1 || values["c1"] != float64(expiry.Unix()) {
+		t.Fatalf("values %v", values)
+	}
+	if len(notAfterValues(hostSamples([]v1alpha1.Host{controller}))) != 0 {
+		t.Fatal("the renewable expiry must not add a second series to the expiry alerts")
+	}
+}

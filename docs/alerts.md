@@ -179,11 +179,23 @@ Renew it at once with `cmctl renew` or replace the Secret by hand. Then fix the 
 
 ### BedrockCertificateExpiringSoon
 
-A certificate that cert-manager does not renew expires in less than 30 days. `kind="Host"` is a k0s or kubelet certificate on that host: restart k0s on the host. `kind="Secret"` is `bedrock-ca` or `fabric-tls`. See [Renew certificates](runbooks/renew-certificates.md).
+A certificate that cert-manager does not renew expires in less than 30 days. `kind="Host"` is a k0s or kubelet certificate on that host. The k0s certificates of a controller renew on their own 60 days before (see BedrockCertificateRenewalStalled); when this alert fires for a Host, either that renewal is stuck, a kubelet certificate does not rotate, or a k0s CA expires. `kind="Secret"` is `bedrock-ca` or `fabric-tls`. See [Renew certificates](runbooks/renew-certificates.md).
 
 ### BedrockCertificateExpiresInSevenDays
 
 The same as BedrockCertificateExpiringSoon, with less than 7 days left. Upgrades already refuse the host. Renew now: see [Renew certificates](runbooks/renew-certificates.md).
+
+### BedrockCertificateRenewalStalled
+
+The operator restarts k0s on a controller 60 days before its k0s certificates expire, one controller at a time, and k0s signs them again for a year. 15 days later they still expire in less than 45 days. Find what holds it:
+
+- The Setting `certificates.auto-renew` is `false`.
+- etcd is not healthy on every controller, a controller Node is not `Ready`, or a controller agent does not report (`kubectl get hosts`).
+- An upgrade runs, or another restart grant (authn, encryption) holds.
+- The host has a maintenance window that has not opened.
+- The last try failed: the Host has the annotation `bedrock.cloudyfolks.io/certificate-renew-last`, and the operator tries again one day later. Read the agent log on the host (`journalctl -u bedrock-agent | grep certificates`).
+
+To renew at once, restart k0s by hand: see [Renew certificates](runbooks/renew-certificates.md).
 
 ## Backup
 
