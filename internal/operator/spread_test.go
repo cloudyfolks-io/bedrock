@@ -131,6 +131,11 @@ func TestSpreadTargetsTheSharedDeploymentsButNotTheOperator(t *testing.T) {
 		{Namespace: release.SystemNamespace, Name: "bedrock-proxy"},
 		{Namespace: "kube-system", Name: "snapshot-controller"},
 		{Namespace: "cert-manager", Name: "cert-manager"},
+		// On the 3-node lab both replicas of each stayed on e2e-0 after
+		// the joins.
+		{Namespace: "cdi", Name: "cdi-apiserver"},
+		{Namespace: "cdi", Name: "cdi-deployment"},
+		{Namespace: "cdi", Name: "cdi-uploadproxy"},
 	} {
 		found := false
 		for _, target := range targets {

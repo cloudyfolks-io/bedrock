@@ -39,7 +39,9 @@ const (
 // the scheduler weighs only when it places a pod: the replicas that bedrock
 // init starts, and the second CoreDNS replica that comes with the first join
 // while the new node is not ready yet, all land on the first node and stay
-// there. The bedrock-operator is not listed: it would evict itself.
+// there; so do the CDI Deployments that the CDI operator scales when the
+// third controller joins. The bedrock-operator is not listed: it would
+// evict itself.
 func SpreadTargets() []types.NamespacedName {
 	targets := []types.NamespacedName{
 		{Namespace: dnsNamespace, Name: dnsName},
@@ -47,6 +49,12 @@ func SpreadTargets() []types.NamespacedName {
 		{Namespace: release.SystemNamespace, Name: ProxyName},
 		{Namespace: "kube-system", Name: "snapshot-controller"},
 		{Namespace: "kubevirt", Name: "virt-operator"},
+		// The CDI operator scales these to 2 when the third controller
+		// joins (CDI spec.infra), while the new hosts often still carry
+		// the images-importing taint, so both replicas land on one host.
+		{Namespace: "cdi", Name: "cdi-apiserver"},
+		{Namespace: "cdi", Name: "cdi-deployment"},
+		{Namespace: "cdi", Name: "cdi-uploadproxy"},
 	}
 	for _, component := range release.ControlComponents {
 		if component.Kind == release.KindDeployment && component.Name != "bedrock-operator" {
