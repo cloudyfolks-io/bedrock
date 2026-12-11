@@ -82,7 +82,8 @@ func ControlPlaneNodes(ctx context.Context, c client.Reader) (int, error) {
 	return len(nodes.Items), nil
 }
 
-func isControlComponent(obj *unstructured.Unstructured) bool {
+// IsControlComponent reports whether obj is one of the control components.
+func IsControlComponent(obj *unstructured.Unstructured) bool {
 	return slices.Contains(ControlComponents, ControlComponent{obj.GetKind(), obj.GetNamespace(), obj.GetName()})
 }
 
@@ -97,12 +98,12 @@ func SetControlReplicas(bundle Bundle, vars map[string]string) Bundle {
 	out.Groups = make([]Group, len(bundle.Groups))
 	for i, group := range bundle.Groups {
 		out.Groups[i] = group
-		if !slices.ContainsFunc(group.Objects, isControlComponent) {
+		if !slices.ContainsFunc(group.Objects, IsControlComponent) {
 			continue
 		}
 		out.Groups[i].Objects = make([]*unstructured.Unstructured, len(group.Objects))
 		for j, obj := range group.Objects {
-			if !isControlComponent(obj) {
+			if !IsControlComponent(obj) {
 				out.Groups[i].Objects[j] = obj
 				continue
 			}
