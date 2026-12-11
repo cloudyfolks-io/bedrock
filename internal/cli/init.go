@@ -364,6 +364,9 @@ func RunInit(ctx context.Context, args []string, deps InitDeps, stdout, stderr i
 	if err := installAgent(ctx, deps, o.dataDir); err != nil {
 		return fail(stderr, err)
 	}
+	if err := installKubectlKo(deps.Root, o.bundleDir, stdout); err != nil {
+		return fail(stderr, err)
+	}
 
 	step(stdout, "configuring kube-vip")
 	if err := applyKubeVIPConfig(ctx, c, cfg.Spec.API.VIP, cfg.Spec.Network.ManagementInterface); err != nil {
@@ -463,6 +466,27 @@ func grafanaAdminHook(c client.Client, random io.Reader) func(context.Context, r
 		}
 		return addons.EnsureGrafanaAdmin(ctx, c, random)
 	}
+}
+
+// installKubectlKo installs kubectl-ko of the bundle, the kubectl plugin
+// of the Fabric version that the cluster runs. An install without a bundle
+// has none.
+func installKubectlKo(root, bundleDir string, stdout io.Writer) error {
+	if bundleDir == "" {
+		return nil
+	}
+	spec, err := release.LoadBundleSpec(bundleDir)
+	if err != nil {
+		return err
+	}
+	installed, err := release.InstallKubectlKo(bundleDir, spec, root)
+	if err != nil {
+		return fmt.Errorf("kubectl-ko: %w", err)
+	}
+	if installed {
+		step(stdout, "kubectl-ko of %s installed to %s", spec.KubectlKo.Image, release.KubectlKoBinary)
+	}
+	return nil
 }
 
 func installAgent(ctx context.Context, deps InitDeps, dataDir string) error {

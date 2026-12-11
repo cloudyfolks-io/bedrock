@@ -34,6 +34,9 @@ func preload(ctx context.Context, env StepEnv) (Outcome, error) {
 			return Outcome{}, err
 		}
 	}
+	if err := stageKubectlKo(ctx, deps, env.Upgrade.Spec.Depot, staged, env.Target.Spec); err != nil {
+		return Outcome{}, err
+	}
 	if err := keepPrevious(deps.Root); err != nil {
 		return Outcome{}, err
 	}
@@ -45,6 +48,42 @@ func preload(ctx context.Context, env StepEnv) (Outcome, error) {
 		return Outcome{}, err
 	}
 	return Outcome{Message: fmt.Sprintf("k0s, bedrock and %d images staged", count)}, nil
+}
+
+// stageKubectlKo stages kubectl-ko of the new bundle, the kubectl plugin
+// of its Fabric, with the bundle.yaml that pins it. The agent update step
+// installs it. A bundle without kubectl-ko stages nothing.
+func stageKubectlKo(ctx context.Context, deps Deps, bundleURL, staged string, target v1alpha1.ReleaseSpec) error {
+	manifest := filepath.Join(staged, release.BundleFileName)
+	if err := depot.Download(ctx, deps.HTTP, bundleURL+"/"+release.BundleFileName, manifest); err != nil {
+		return err
+	}
+	spec, err := readBundleSpec(manifest)
+	if err != nil {
+		return err
+	}
+	tool, err := kubectlKoOf(spec, target)
+	if err != nil || tool == nil {
+		return err
+	}
+	return fetchVerified(ctx, deps, bundleURL+"/"+release.KubectlKoBundlePath, filepath.Join(staged, kubectlKoStaged), tool.SHA256)
+}
+
+const kubectlKoStaged = "kubectl-ko"
+
+// kubectlKoOf returns the kubectl-ko of a bundle when it comes from a
+// Fabric image of the target release.
+func kubectlKoOf(spec release.BundleSpec, target v1alpha1.ReleaseSpec) (*release.BundleTool, error) {
+	if spec.Version != target.Version {
+		return nil, fmt.Errorf("%s: version %q, want %q", release.BundleFileName, spec.Version, target.Version)
+	}
+	if spec.KubectlKo == nil {
+		return nil, nil
+	}
+	if !slices.Contains(target.Images, spec.KubectlKo.Image) {
+		return nil, fmt.Errorf("%s: kubectl-ko comes from %q, which is not an image of release %s", release.BundleFileName, spec.KubectlKo.Image, target.Version)
+	}
+	return spec.KubectlKo, nil
 }
 
 func fetchVerified(ctx context.Context, deps Deps, url, dest, checksum string) error {

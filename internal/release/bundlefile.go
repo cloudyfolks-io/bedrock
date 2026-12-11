@@ -40,6 +40,9 @@ type BundleSpec struct {
 	ImageDigest string        `json:"imageDigest"`
 	K0sVersion  string        `json:"k0sVersion"`
 	Images      []BundleImage `json:"images"`
+	// KubectlKo is the kubectl plugin of Fabric, read out of the pinned
+	// Fabric image of the bundle. Bedrock installs it on every host.
+	KubectlKo *BundleTool `json:"kubectlKo,omitempty"`
 }
 
 type BundleInputs struct {
@@ -128,12 +131,51 @@ func BuildBundle(ctx context.Context, in BundleInputs, workDir string) (BundleSp
 			break
 		}
 	}
-	spec := BundleSpec{Version: bundle.Spec.Version, Arch: in.Arch, Image: bundle.Spec.Image, ImageDigest: imageDigest, K0sVersion: bundle.Spec.K0sVersion, Images: images}
+	kubectlKo, err := bundleKubectlKo(images, imagesDir, workDir, in.Arch)
+	if err != nil {
+		return BundleSpec{}, err
+	}
+	spec := BundleSpec{Version: bundle.Spec.Version, Arch: in.Arch, Image: bundle.Spec.Image, ImageDigest: imageDigest, K0sVersion: bundle.Spec.K0sVersion, Images: images, KubectlKo: kubectlKo}
 	raw, err := sigyaml.Marshal(spec)
 	if err != nil {
 		return BundleSpec{}, err
 	}
 	return spec, os.WriteFile(filepath.Join(workDir, BundleFileName), raw, 0o644)
+}
+
+// bundleKubectlKo writes kubectl-ko of the Fabric image of the bundle to
+// fabric/kubectl-ko. A bundle without a Fabric image has none.
+func bundleKubectlKo(images []BundleImage, imagesDir, workDir, arch string) (*BundleTool, error) {
+	refs := make([]string, len(images))
+	for i, image := range images {
+		refs[i] = image.Ref
+	}
+	ref, ok, err := FabricImage(refs)
+	if err != nil || !ok {
+		return nil, err
+	}
+	var archive string
+	for _, image := range images {
+		if image.Ref == ref {
+			archive = filepath.Join(imagesDir, image.File)
+		}
+	}
+	script, err := KubectlKoFromArchive(archive, ref, arch)
+	if err != nil {
+		return nil, fmt.Errorf("kubectl-ko: %w", err)
+	}
+	dest := filepath.Join(workDir, filepath.FromSlash(KubectlKoBundlePath))
+	if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
+		return nil, err
+	}
+	if err := os.WriteFile(dest, script, 0o755); err != nil {
+		return nil, err
+	}
+	sum, err := FileSHA256(dest)
+	if err != nil {
+		return nil, err
+	}
+	return &BundleTool{Image: ref, SHA256: sum}, nil
 }
 
 func ImageFileName(ref string) string {

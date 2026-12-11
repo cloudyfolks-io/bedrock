@@ -440,3 +440,64 @@ func TestPreloadIsRegistered(t *testing.T) {
 		t.Skip("bundles exist for amd64 and arm64 only")
 	}
 }
+
+// withKubectlKo adds kubectl-ko of the pinned image to the depot bundle.
+func withKubectlKo(t *testing.T, fixture preloadFixture, image, content string) string {
+	t.Helper()
+	bundle := depot.BundleDir(fixture.depotRoot, "v0.3.0", runtime.GOARCH)
+	writeFixtureFile(t, filepath.Join(bundle, release.KubectlKoBundlePath), content)
+	sum, err := release.FileSHA256(filepath.Join(bundle, release.KubectlKoBundlePath))
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(filepath.Join(bundle, release.BundleFileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var spec release.BundleSpec
+	if err := sigyaml.Unmarshal(raw, &spec); err != nil {
+		t.Fatal(err)
+	}
+	spec.KubectlKo = &release.BundleTool{Image: image, SHA256: sum}
+	raw, err = sigyaml.Marshal(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFixtureFile(t, filepath.Join(bundle, release.BundleFileName), string(raw))
+	return sum
+}
+
+// The lab hosts had no kubectl-ko. An upgrade stages the one of the new
+// Fabric and the agent update installs it, also on a current agent.
+func TestPreloadStagesKubectlKoAndTheAgentUpdateInstallsIt(t *testing.T) {
+	fixture := newPreloadFixture(t)
+	withKubectlKo(t, fixture, pinnedImage, "#!/bin/bash\necho ko\n")
+	if _, err := preload(context.Background(), fixture.env); err != nil {
+		t.Fatal(err)
+	}
+	staged := filepath.Join(fixture.nodeRoot, "var/lib/bedrock/staged/v0.3.0")
+	if readFixtureFile(t, filepath.Join(staged, "kubectl-ko")) != "#!/bin/bash\necho ko\n" {
+		t.Fatal("kubectl-ko not staged")
+	}
+	env := fixture.env
+	env.Deps.Version = "v0.3.0"
+	if _, err := agentUpdate(context.Background(), env); err != nil {
+		t.Fatal(err)
+	}
+	installed := filepath.Join(fixture.nodeRoot, release.KubectlKoBinary)
+	if info, err := os.Stat(installed); err != nil || info.Mode().Perm() != 0o755 || readFixtureFile(t, installed) != "#!/bin/bash\necho ko\n" {
+		t.Fatalf("kubectl-ko not installed: %v", err)
+	}
+	writeFixtureFile(t, filepath.Join(staged, "kubectl-ko"), "tampered")
+	if _, err := agentUpdate(context.Background(), env); err == nil || !strings.Contains(err.Error(), "checksum mismatch") {
+		t.Fatalf("a tampered staged kubectl-ko must fail: %v", err)
+	}
+}
+
+func TestPreloadRefusesKubectlKoOfAnotherImage(t *testing.T) {
+	fixture := newPreloadFixture(t)
+	withKubectlKo(t, fixture, "evil.example/fabric:v9@sha256:"+strings.Repeat("9", 64), "#!/bin/bash\n")
+	if _, err := preload(context.Background(), fixture.env); err == nil || !strings.Contains(err.Error(), "not an image of release") {
+		t.Fatalf("error %v", err)
+	}
+}

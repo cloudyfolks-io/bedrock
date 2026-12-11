@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/rand"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -1616,5 +1617,38 @@ func TestRunInitRefusesAVIPOutsideTheManagementNetwork(t *testing.T) {
 		if strings.Contains(call, "ip addr replace") || strings.Contains(call, "k0s install") {
 			t.Fatalf("init must stop before it plumbs the VIP or installs k0s, ran %q", call)
 		}
+	}
+}
+
+func TestInstallKubectlKoFromTheBundle(t *testing.T) {
+	bundleDir, root := t.TempDir(), t.TempDir()
+	script := filepath.Join(bundleDir, filepath.FromSlash(release.KubectlKoBundlePath))
+	if err := os.MkdirAll(filepath.Dir(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(script, []byte("#!/bin/bash\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	sum, err := release.FileSHA256(script)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ref := "ghcr.io/cloudyfolks-io/fabric:v1.2.7@sha256:" + strings.Repeat("d", 64)
+	raw, err := sigyaml.Marshal(release.BundleSpec{Version: "v0.1.0", KubectlKo: &release.BundleTool{Image: ref, SHA256: sum}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(bundleDir, release.BundleFileName), raw, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var stdout bytes.Buffer
+	if err := installKubectlKo(root, bundleDir, &stdout); err != nil {
+		t.Fatal(err)
+	}
+	if info, err := os.Stat(filepath.Join(root, release.KubectlKoBinary)); err != nil || info.Mode().Perm() != 0o755 || !strings.Contains(stdout.String(), "kubectl-ko of "+ref) {
+		t.Fatalf("stat %v stdout %q", err, stdout.String())
+	}
+	if err := installKubectlKo(root, "", io.Discard); err != nil {
+		t.Fatal("no bundle installs nothing")
 	}
 }

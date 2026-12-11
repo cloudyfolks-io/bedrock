@@ -107,8 +107,9 @@ On each host:
 4. Copy the `bedrock` binary and, for an install without internet access,
    the release bundle (`--bundle`).
 
-`kubectl` is not installed by Bedrock. Use `k0s kubectl` on a controller, or
-install a wrapper:
+`kubectl` is not installed by Bedrock (the Fabric plugin `kubectl-ko` is,
+from the bundle; see [kubectl ko](network.md#kubectl-ko)). Use `k0s kubectl`
+on a controller, or install a wrapper:
 
 ```sh
 printf '#!/bin/sh\nexec /usr/local/bin/k0s kubectl "$@"\n' >/usr/local/bin/kubectl

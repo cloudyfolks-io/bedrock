@@ -1034,6 +1034,23 @@ Find the server ID in the output of `cluster/status`.
 To check a cluster with three nodes, make sure that `kubectl -n kube-system get deployment ovn-central` shows 3/3.
 The output of `cluster/status` must list three servers for each database.
 
+### kubectl ko
+
+Bedrock installs `kubectl-ko`, the kubectl plugin of Fabric, to `/usr/local/bin/kubectl-ko` on every host.
+`bedrock init` and `bedrock join` take it from the bundle, and an upgrade installs the one of the new release in its agent update step.
+The bundle build reads it out of the Fabric image of the release, pinned by digest, so it has the version of the Fabric that runs.
+`bundle.yaml` records the image and the SHA-256 of the script (`kubectlKo`); every install checks it.
+An install without a bundle (`--bundle` not set) installs no `kubectl-ko`.
+
+The plugin needs `kubectl` on the `PATH` and an admin kubeconfig (see the wrapper in the [datacenter install guide](install-datacenter.md)):
+
+```
+kubectl ko nb status
+kubectl ko sb status
+kubectl ko nb stale     # raft members that are no node any more
+kubectl ko nb backup
+```
+
 ## Client address
 
 Traefik runs on each control-plane node, and the Service of Traefik uses `externalTrafficPolicy: Local`.

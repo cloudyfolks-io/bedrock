@@ -253,6 +253,9 @@ func RunJoin(ctx context.Context, args []string, deps InitDeps, stdout, stderr i
 	if err := installAgent(ctx, deps, o.dataDir); err != nil {
 		return fail(stderr, err)
 	}
+	if err := installKubectlKo(deps.Root, bundleDir, stdout); err != nil {
+		return fail(stderr, err)
+	}
 	fmt.Fprintf(stdout, "joined as %s\n", strings.Join(nodeRoles, ","))
 	removeBundleDir(bundleDir)
 	return 0
