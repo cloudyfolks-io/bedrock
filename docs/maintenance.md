@@ -284,7 +284,9 @@ starts. 60 days before they expire, the operator restarts k0s on one
 controller at a time, while etcd has all its members healthy, no upgrade runs
 and the maintenance window of the host is open. The kubelets rotate their own
 certificates. The CAs (10 years), `bedrock-ca` and `fabric-tls` do not renew
-on their own. See [Renew certificates](runbooks/renew-certificates.md).
+on their own: `bedrock cert renew-ca` renews the k0s CAs and `bedrock-ca` with
+their keys, so no client breaks. See
+[Renew certificates](runbooks/renew-certificates.md).
 
 | Setting | Default | Meaning |
 |---|---|---|

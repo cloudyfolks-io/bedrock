@@ -14,11 +14,11 @@ The k0s certificates of the controllers renew on their own (see
 
 | Certificate | Where | Lifetime | Renewal |
 |---|---|---|---|
-| k0s CAs (cluster, etcd, front proxy) | `/var/lib/k0s/pki/ca.crt`, `etcd/ca.crt`, `front-proxy-ca.crt` | 10 years | By hand. Not covered here. |
+| k0s CAs (cluster, etcd, front proxy) | `/var/lib/k0s/pki/ca.crt`, `etcd/ca.crt`, `front-proxy-ca.crt` | 10 years (`spec.api.ca.expiresAfter`) | By hand with `bedrock cert renew-ca`, see [k0s CAs](#k0s-cas). k0s never renews a CA: it keeps an existing CA key and certificate as they are. |
 | k0s control-plane certificates (API server, etcd peer and server, kubelet client of the API server, front proxy client, konnectivity, scheduler, controller manager, admin) | `/var/lib/k0s/pki/*.crt`, `/var/lib/k0s/pki/etcd/*.crt` | 1 year (`spec.api.ca.certificatesExpireAfter`) | k0s signs them again at every start of the controller. Bedrock restarts k0s 60 days before they expire, one controller at a time. |
 | Kubelet client and serving certificates | `/var/lib/kubelet/pki/kubelet-client-current.pem`, `kubelet-server-current.pem` | 1 year | The kubelet renews them through CSRs at 70 to 90 % of their life (k0s sets `rotateCertificates` and `serverTLSBootstrap`; k0s approves the serving CSRs, the controller manager the client CSRs). A restart of k0s does not renew them. |
-| `bedrock-ca` | Secret `cert-manager/bedrock-ca` | 10 years | By hand. See below. |
-| OVN TLS (`fabric-tls`) | Secret `kube-system/fabric-tls` | 10 years | By hand. See below. |
+| `bedrock-ca` | Secret `cert-manager/bedrock-ca` | 10 years | By hand with `bedrock cert renew-ca`, see [bedrock-ca](#bedrock-ca). |
+| OVN TLS (`fabric-tls`) | Secret `kube-system/fabric-tls` | 10 years | By hand, with a new CA (the CA key is not kept). See [fabric-tls](#fabric-tls). |
 | Platform certificates (authn, proxy, database CAs and others) | cert-manager `Certificate` objects | Set per Certificate | cert-manager renews them. The alerts `CertManagerCertificate*` watch them. |
 
 The Host series is the earliest expiry among the files of the k0s and
@@ -135,21 +135,136 @@ is back and etcd is healthy.
 
 5. The alert resolves at the next agent report (at most one report interval).
 
+## Renew a CA with its key
+
+A new CA with a new key breaks every client that trusts the old one. So
+Bedrock renews a CA with the key it already has: `bedrock cert renew-ca`
+signs a new certificate with the same subject, key and subject key ID, a new
+serial and a new end date. Then:
+
+- every certificate the CA signed before verifies against the renewed CA
+  certificate, also after the old one expired;
+- every certificate signed after the renewal verifies against the old CA
+  certificate while that one is valid.
+
+Nothing breaks during the change. Clients only need the renewed CA
+certificate before the old one expires. Plan it about a year ahead.
+
+## k0s CAs
+
+The three k0s CAs sign the API server, etcd, the front proxy and every
+kubelet. Every controller has the same CA keys. Every host has the cluster
+CA in the kubelet kubeconfig `/var/lib/k0s/kubelet.conf`.
+
+1. Check the dates, the etcd health, and that no upgrade runs. Turn the
+   automatic restarts off for the change, and take a backup:
+
+   ```
+   sudo openssl x509 -noout -enddate -in /var/lib/k0s/pki/ca.crt
+   kubectl get hosts -o custom-columns=NAME:.metadata.name,ETCD:.status.checks.etcdHealthy
+   kubectl get cluster -o jsonpath='{.items[0].status.phase}{"\n"}'
+   kubectl apply -f - <<YAML
+   apiVersion: bedrock.cloudyfolks.io/v1alpha1
+   kind: Setting
+   metadata:
+     name: certificates.auto-renew
+   spec:
+     value: "false"
+   YAML
+   ```
+
+   Take an etcd snapshot as in [Backup](../backup.md).
+
+2. On one controller, renew the three CA certificates in place:
+
+   ```
+   sudo bedrock cert renew-ca
+   ```
+
+   It copies the old certificates to `/var/lib/bedrock/ca-backup/<time>/`,
+   writes the new ones, keeps the keys, and puts the new cluster CA into
+   `/var/lib/k0s/kubelet.conf` and `/var/lib/k0s/pki/admin.conf`. It refuses
+   to run without the CA keys (on a worker).
+
+3. Pack the new certificates and copy them to every other host:
+
+   ```
+   sudo tar -C /var/lib/k0s/pki -czf /root/k0s-ca.tgz ca.crt front-proxy-ca.crt etcd/ca.crt
+   ```
+
+   On each other host (controllers and workers):
+
+   ```
+   sudo mkdir -p /root/k0s-ca && sudo tar -C /root/k0s-ca -xzf /root/k0s-ca.tgz
+   sudo bedrock cert install-ca --from /root/k0s-ca
+   ```
+
+   `install-ca` replaces the CA files that the host has and the CA data of
+   `kubelet.conf` and `admin.conf`, after it checked that the new
+   certificate has the key and subject of the old one. It refuses another
+   CA. A second run changes nothing.
+
+4. Restart k0s, one host at a time. First the controllers, the one of step
+   2 first:
+
+   ```
+   sudo systemctl restart k0scontroller
+   kubectl get hosts -o custom-columns=NAME:.metadata.name,ETCD:.status.checks.etcdHealthy
+   ```
+
+   Wait until the Node is `Ready` and every controller reports
+   `etcdHealthy: true`, then do the next one. Then the workers
+   (`sudo systemctl restart k0sworker`). The restarts also sign the k0s
+   certificates again with the new CA certificate.
+
+5. Check:
+
+   ```
+   sudo openssl x509 -noout -enddate -in /var/lib/k0s/pki/ca.crt
+   kubectl -n default get configmap kube-root-ca.crt -o jsonpath='{.data.ca\.crt}' | openssl x509 -noout -enddate
+   kubectl -n kube-system get configmap extension-apiserver-authentication -o jsonpath='{.data.requestheader-client-ca-file}' | openssl x509 -noout -enddate
+   ```
+
+   The controller manager publishes the new CA to `kube-root-ca.crt` in
+   every namespace, so pods get it through their service account volume.
+
+6. Give the new `/var/lib/k0s/pki/ca.crt` to every client outside the
+   cluster that has the old one: copied admin kubeconfigs, CI systems.
+   Create new join tokens (`bedrock token create`); old tokens carry the old
+   CA. The old certificate keeps working until its end date.
+
+7. Turn the automatic restarts on again (`value: "true"`) and remove
+   `/root/k0s-ca*`.
+
+To go back, copy the files from `/var/lib/bedrock/ca-backup/<time>/` back
+and restart k0s the same way. The key is the same, so the old and the new
+certificate are interchangeable.
+
 ## bedrock-ca
 
-`bedrock-ca` signs the platform certificates through cert-manager. Bedrock
-creates it once with a 10-year lifetime and does not renew it. A new CA
-makes every client that pinned the old one fail, so plan the change:
+`bedrock-ca` signs the platform certificates through cert-manager. Renew it
+with its key, on a host with `bedrock` and `kubectl`:
 
-1. Create a new CA key pair (`openssl req -x509 -newkey rsa:4096 -days 3650
-   -nodes -subj "/CN=Bedrock CA"`).
-2. Replace `tls.crt` and `tls.key` of the Secret `cert-manager/bedrock-ca`.
-3. Renew all Certificates of the issuer: `cmctl renew --all -A`.
-4. Restart the components that read the CA bundle (authn proxy, panel,
-   database clients) and give the new CA to external clients.
+```
+dir=$(mktemp -d) && cd "$dir"
+kubectl -n cert-manager get secret bedrock-ca -o jsonpath='{.data.tls\.crt}' | base64 -d > ca.crt
+kubectl -n cert-manager get secret bedrock-ca -o jsonpath='{.data.tls\.key}' | base64 -d > ca.key
+bedrock cert renew-ca --cert ca.crt --key ca.key --out renewed.crt
+cert=$(base64 -w0 renewed.crt)
+kubectl -n cert-manager patch secret bedrock-ca --type merge -p "{\"data\":{\"tls.crt\":\"$cert\",\"ca.crt\":\"$cert\"}}"
+cd / && rm -rf "$dir"
+cmctl renew --all -A
+```
+
+`cmctl renew` makes cert-manager issue the platform certificates again, so
+their Secrets carry the renewed CA in `ca.crt`. Give the renewed CA to the
+external clients that trust the old one (browsers with the platform CA,
+database clients) before the old one expires.
 
 ## fabric-tls
 
+Bedrock does not keep the key of the OVN CA, so it cannot be renewed with
+its key: the change needs a new CA and briefly stops OVN control traffic.
 `fabric-tls` holds the CA, certificate and key that OVN uses between
 `ovn-central`, `ovs-ovn` and the Fabric controller. The pods reload a
 changed Secret by themselves. All members use the same CA, so replace the
