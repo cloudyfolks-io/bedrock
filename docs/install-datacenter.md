@@ -275,9 +275,11 @@ kubectl get cluster cluster -o jsonpath='{range .status.conditions[*]}{.type}={.
 
 ## Not covered yet
 
-- Bedrock does not rotate the k0s control-plane certificates (1 year),
-  `bedrock-ca` or `fabric-tls` (10 years) by itself. The alerts
+- Bedrock renews the k0s control-plane certificates (1 year) by itself: it
+  restarts k0s on one controller at a time 60 days before they expire
+  (Setting `certificates.auto-renew`). The k0s CAs, `bedrock-ca` and
+  `fabric-tls` (10 years) need a person: `bedrock cert renew-ca` and
+  `docs/runbooks/renew-certificates.md`. The alerts
   `BedrockCertificateExpiringSoon` (30 days) and
   `BedrockCertificateExpiresInSevenDays` warn, and the upgrade preflight
-  refuses a host at 7 days. Renew them with
-  `docs/runbooks/renew-certificates.md`.
+  refuses a host at 7 days.
