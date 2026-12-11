@@ -64,10 +64,15 @@ NotReady and than the last lease renewal of the host.
 
 ```
 kubectl get node <host> -o jsonpath='{.spec.taints}{"\n"}'      # node.kubernetes.io/out-of-service
-kubectl get pods -A --field-selector spec.nodeName=<host>      # empty
+kubectl get pods -A --field-selector spec.nodeName=<host>      # only Pending pods created after the power-off
 kubectl get vmi -A -o wide | grep -v <host>                     # the VMIs run on other hosts
 kubectl -n rook-ceph exec deploy/rook-ceph-operator -- ceph osd blocklist ls --conf=/var/lib/rook/rook-ceph/rook-ceph.config
 ```
+
+The DaemonSets, and Deployments whose pods tolerate every taint such as
+`ovn-central`, put new pods on the Node at once. They never ran on the
+powered-off host, hold no volume and stay Pending until the host is back;
+the fence does not wait for them.
 
 VMs with `runStrategy: Always` (every Bedrock VM with `running: true`) or
 `RerunOnFailure` start again on another host. KubeVirt fails the old VMI once

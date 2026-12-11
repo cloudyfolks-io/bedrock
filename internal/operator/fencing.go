@@ -575,7 +575,11 @@ func (r *FencingReconciler) isolate(ctx context.Context, in *fenceInput) (ctrl.R
 			return ctrl.Result{}, err
 		}
 	}
-	left, err := r.forceDeletePods(ctx, in.Host.Name)
+	var poweredOff time.Time
+	if fencing.ConfirmedAt != nil {
+		poweredOff = fencing.ConfirmedAt.Time
+	}
+	left, err := r.forceDeletePods(ctx, in.Host.Name, poweredOff)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
@@ -660,21 +664,43 @@ func (r *FencingReconciler) podsOn(ctx context.Context, name string) ([]corev1.P
 	return pods.Items, nil
 }
 
-// forceDeletePods deletes every pod bound to the Node with grace period 0.
+// forceDeletePods deletes with grace period 0 every pod bound to the Node
+// that the host may have run, and returns how many of them are left.
 // Kubernetes does the same for a Node with the out-of-service taint; doing
 // it here does not wait for the pod garbage collector.
-func (r *FencingReconciler) forceDeletePods(ctx context.Context, name string) (int, error) {
+//
+// A pod created after the confirmed power-off never ran on the host. The
+// DaemonSets, and Deployments such as ovn-central whose pods tolerate every
+// taint, put such a pod on the Node again at once. It holds no volume and
+// waits as Pending until the host is back, so it is kept and does not hold
+// the fence. Without a power-off time every pod counts.
+func (r *FencingReconciler) forceDeletePods(ctx context.Context, name string, poweredOff time.Time) (int, error) {
+	ran := func(pod corev1.Pod) bool {
+		return poweredOff.IsZero() || pod.CreationTimestamp.Time.Before(poweredOff)
+	}
 	pods, err := r.podsOn(ctx, name)
 	if err != nil {
 		return 0, err
 	}
 	for _, pod := range pods {
+		if !ran(pod) {
+			continue
+		}
 		if err := client.IgnoreNotFound(r.Client.Delete(ctx, &pod, client.GracePeriodSeconds(0))); err != nil {
 			return 0, fmt.Errorf("delete pod %s/%s: %w", pod.Namespace, pod.Name, err)
 		}
 	}
-	left, err := r.podsOn(ctx, name)
-	return len(left), err
+	pods, err = r.podsOn(ctx, name)
+	if err != nil {
+		return 0, err
+	}
+	left := 0
+	for _, pod := range pods {
+		if ran(pod) {
+			left++
+		}
+	}
+	return left, nil
 }
 
 func (r *FencingReconciler) deleteAttachments(ctx context.Context, name string) (int, error) {

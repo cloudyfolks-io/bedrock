@@ -935,3 +935,38 @@ func TestParseBlocklistReadsTheAddressAndTheRangeBlocklists(t *testing.T) {
 		t.Fatal("a cut output must fail")
 	}
 }
+
+// The DaemonSets, and ovn-central whose pods tolerate every taint, put a new
+// pod on the fenced Node as soon as the fencing deletes the old one. On the
+// 3-node lab the fence of e2e-1 stayed in Isolating ("waiting for 8 pods of
+// the Node to go") for ever. A pod created after the power-off never ran on
+// the host: the fence keeps it and goes on.
+func TestFenceDoesNotWaitForPodsCreatedAfterThePowerOff(t *testing.T) {
+	w := newFenceWorld(t, fenceOptions{})
+	w.reconcile("n3")
+	w.kill("n3", w.now)
+	w.advance(time.Minute)
+	w.reconcile("n3")
+	w.mustPhase("n3", v1alpha1.FencePhaseSuspected)
+	w.advance(5 * time.Minute)
+	w.reconcile("n3")
+	w.mustPhase("n3", v1alpha1.FencePhasePoweringOff)
+	w.reconcile("n3")
+	w.mustPhase("n3", v1alpha1.FencePhaseIsolating)
+	confirmed := w.host("n3").Status.Fencing.ConfirmedAt
+	if confirmed == nil {
+		t.Fatal("no power-off time")
+	}
+
+	recreated := removalPod("ovs-ovn-new", "kube-system", "ovs", "n3")
+	recreated.CreationTimestamp = metav1.NewTime(confirmed.Add(time.Second))
+	recreated.Status = corev1.PodStatus{Phase: corev1.PodPending}
+	if err := w.c.Create(w.ctx, recreated); err != nil {
+		t.Fatal(err)
+	}
+	w.reconcile("n3")
+	w.mustPhase("n3", v1alpha1.FencePhaseFenced)
+	if pods := w.podsOn("n3"); !slices.Equal(pods, []string{"ovs-ovn-new"}) {
+		t.Fatalf("pods on n3 %v: the old pods must be gone and the new one kept", pods)
+	}
+}
