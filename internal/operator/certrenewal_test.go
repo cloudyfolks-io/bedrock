@@ -96,6 +96,11 @@ func TestCertRenewalRevokesAnExpiredGrantAndWaitsADay(t *testing.T) {
 	if len(got.Revoke) != 1 || got.Revoke[0] != "a" {
 		t.Fatalf("decision %+v: the expired grant must go", got)
 	}
+	// The revoke writes the last try only after the decision; on the lab
+	// the same pass granted a again, and k0s restarted every 20 minutes.
+	if got.Grant != "" || !strings.Contains(got.Waiting, "last renewal") {
+		t.Fatalf("decision %+v: the revoked grant counts as the last try", got)
+	}
 	a.Annotations = map[string]string{v1alpha1.AnnotationCertificateRenewLast: granted.Format(time.RFC3339)}
 	got = nextCertRenewal(renewInput(a, renewHost("b", year), renewHost("c", year)))
 	if got.Grant != "" || !strings.Contains(got.Waiting, "last renewal") {

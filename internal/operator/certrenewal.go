@@ -140,7 +140,7 @@ func certRenewalHostProblem(host v1alpha1.Host, in certRenewalInput) string {
 	if node, ok := findNode(in.Nodes, host.Name); !ok || !nodeReady(node) {
 		return "the Node is not Ready"
 	}
-	if last, err := time.Parse(time.RFC3339, host.Annotations[v1alpha1.AnnotationCertificateRenewLast]); err == nil && in.Now.Before(last.Add(v1alpha1.CertificateRenewRetry)) {
+	if last, ok := lastCertRenewal(host); ok && in.Now.Before(last.Add(v1alpha1.CertificateRenewRetry)) {
 		return "the last renewal was at " + last.UTC().Format(time.RFC3339)
 	}
 	if host.Spec.MaintenanceWindow != "" {
@@ -153,6 +153,21 @@ func certRenewalHostProblem(host v1alpha1.Host, in certRenewalInput) string {
 		}
 	}
 	return ""
+}
+
+// lastCertRenewal is the time of the last grant of the Host. A grant that
+// the same decision revokes counts: the revoke writes it to
+// certificate-renew-last only after the decision.
+func lastCertRenewal(host v1alpha1.Host) (time.Time, bool) {
+	last, lastErr := time.Parse(time.RFC3339, host.Annotations[v1alpha1.AnnotationCertificateRenewLast])
+	granted, hasGrant := v1alpha1.CertificateRenewGrantTime(host)
+	switch {
+	case hasGrant && (lastErr != nil || granted.After(last)):
+		return granted, true
+	case lastErr == nil:
+		return last, true
+	}
+	return time.Time{}, false
 }
 
 // certRenewalWanted is the cheap check before the operator lists the Nodes
