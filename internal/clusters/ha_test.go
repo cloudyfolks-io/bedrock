@@ -580,3 +580,67 @@ func netipOf(t *testing.T, address string) netip.Addr {
 	}
 	return addr
 }
+
+// The Fabric check of an endpoint runs on the host of the pod, so it never
+// fails while that host is down: the rules keep only the ready pods.
+func TestTheAPIRulesLeaveOutThePodsThatAreNotReady(t *testing.T) {
+	h := newHarness(t, haObjects(3, true)...)
+	provisionHA(t, h, "prod")
+	endpoints := func() []string {
+		t.Helper()
+		h.reconcile("prod")
+		var all [][]string
+		for name, kind := range APIObjectNames(h.cluster("prod")) {
+			if kind != fabric.SwitchLBRuleGVK.Kind {
+				continue
+			}
+			obj, found, err := fabricObject(context.Background(), h.client, fabric.SwitchLBRuleGVK, name)
+			if err != nil || !found {
+				t.Fatalf("rule %s: %v", name, err)
+			}
+			got, _, _ := unstructured.NestedStringSlice(obj.Object, "spec", "endpoints")
+			all = append(all, got)
+		}
+		for _, got := range all[1:] {
+			if !slices.Equal(got, all[0]) {
+				t.Fatalf("the rules differ: %v", all)
+			}
+		}
+		return all[0]
+	}
+	if got := endpoints(); !slices.Equal(got, testPool) {
+		t.Fatalf("before the pods exist: %v", got)
+	}
+	h.makeHAPods("prod", []int{0, 1}, []int{0, 1, 2})
+	setReady := func(ordinal int, ready corev1.ConditionStatus) {
+		t.Helper()
+		var pod corev1.Pod
+		if err := h.client.Get(context.Background(), client.ObjectKey{Namespace: fixtureNamespace, Name: ControlPlanePodNameAt("prod", int32(ordinal))}, &pod); err != nil {
+			t.Fatal(err)
+		}
+		pod.Annotations = map[string]string{"fabric.cloudyfolks.io/ip_address": "100.80.0.9", "vpc.kube-system.fabric.cloudyfolks.io/ip_address": testPool[ordinal]}
+		if err := h.client.Update(context.Background(), &pod); err != nil {
+			t.Fatal(err)
+		}
+		pod.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodReady, Status: ready}}
+		if err := h.client.Status().Update(context.Background(), &pod); err != nil {
+			t.Fatal(err)
+		}
+	}
+	setReady(0, corev1.ConditionTrue)
+	setReady(1, corev1.ConditionTrue)
+	setReady(2, corev1.ConditionFalse)
+	if got := endpoints(); !slices.Equal(got, testPool[:2]) {
+		t.Fatalf("pod 2 is not ready: %v", got)
+	}
+	setReady(2, corev1.ConditionTrue)
+	if got := endpoints(); !slices.Equal(got, testPool) {
+		t.Fatalf("all pods are ready: %v", got)
+	}
+	for ordinal := range 3 {
+		setReady(ordinal, corev1.ConditionFalse)
+	}
+	if got := endpoints(); !slices.Equal(got, testPool) {
+		t.Fatalf("no pod is ready: %v", got)
+	}
+}

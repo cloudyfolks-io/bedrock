@@ -201,7 +201,9 @@ It writes them to `status.controlPlane.podAddresses`.
 The pods get them through the Fabric `ip_pool` of the StatefulSet.
 Then Bedrock makes a Fabric `Vip` named `<namespace>-kmc-<cluster>-vip` in the load balancer plane of the Network (`network.load-balancer.cidr`), and one `SwitchLBRule` for each of the ports 6443, 8132 and 9443.
 The endpoints of the rules are the three pod addresses.
-Fabric checks each endpoint, so a pod on a lost host leaves the rotation within about 15 seconds.
+Fabric checks each endpoint, but it runs the check on the host of the pod, so the check of a pod on a lost host never fails.
+Bedrock therefore keeps only the addresses of the ready pods in the rules: the pod of a lost host leaves the rotation when Kubernetes marks it not ready.
+Until any pod is ready, the rules keep all three addresses.
 Bedrock waits for Fabric to give the `Vip` an address, and shows `APIAddressPending` meanwhile.
 It writes the address to `status.controlPlane.address` before it makes the control plane.
 The address is the `externalAddress` of the k0smotron `Cluster`, a name in the certificate of the API server, the server of the kubeconfig and of every join token.

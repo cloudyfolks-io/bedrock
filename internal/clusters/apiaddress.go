@@ -5,7 +5,10 @@ import (
 	"fmt"
 	"slices"
 
+	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/util/retry"
@@ -66,10 +69,63 @@ func (r *Reconciler) ensureAPIAddress(ctx context.Context, cluster v1alpha1.Kube
 		return "", gateOf(ReasonAPIAddressPending, "the Vip %s has the address %s, but the cluster uses %s: delete the Vip so that Bedrock asks Fabric for %s again", desired.GetName(), address, in.Address, in.Address), nil
 	}
 	in.Address = address
+	if in.PodAddresses, err = r.servingAddresses(ctx, cluster, in.PodAddresses); err != nil {
+		return "", nil, err
+	}
 	if err := r.applyAPIRules(ctx, cluster, in); err != nil {
 		return "", nil, err
 	}
 	return address, nil, nil
+}
+
+// servingAddresses are the pod addresses of the ready control plane pods,
+// the endpoints of the API rules. Fabric checks an endpoint from the host of
+// the pod, so the check of a pod on a host that is down never fails and the
+// address stays in the rotation. The node controller marks the pods of that
+// host not ready, and Bedrock then takes their addresses out itself. Before
+// any pod is ready, all addresses stay.
+func (r *Reconciler) servingAddresses(ctx context.Context, cluster v1alpha1.KubernetesCluster, addresses []string) ([]string, error) {
+	k0s := &unstructured.Unstructured{}
+	k0s.SetGroupVersionKind(clusterGVK)
+	err := r.Client.Get(ctx, client.ObjectKeyFromObject(&cluster), k0s)
+	if apierrors.IsNotFound(err) || notFound(err) || (err == nil && !metav1.IsControlledBy(k0s, &cluster)) {
+		return addresses, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var sts appsv1.StatefulSet
+	err = r.Client.Get(ctx, client.ObjectKey{Namespace: cluster.Namespace, Name: StatefulSetName(cluster.Name)}, &sts)
+	if apierrors.IsNotFound(err) || (err == nil && !metav1.IsControlledBy(&sts, k0s)) {
+		return addresses, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	ready := map[string]bool{}
+	for _, name := range ControlPlanePodNames(cluster.Name, Replicas(cluster.Spec)) {
+		var pod corev1.Pod
+		err := r.Client.Get(ctx, client.ObjectKey{Namespace: cluster.Namespace, Name: name}, &pod)
+		if apierrors.IsNotFound(err) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		if !metav1.IsControlledBy(&pod, &sts) || !podReady(pod) {
+			continue
+		}
+		for key, value := range pod.Annotations {
+			if network.IsAddressAnnotation(key) {
+				ready[value] = true
+			}
+		}
+	}
+	serving := slices.DeleteFunc(slices.Clone(addresses), func(address string) bool { return !ready[address] })
+	if len(serving) == 0 {
+		return addresses, nil
+	}
+	return serving, nil
 }
 
 func (r *Reconciler) applyAPIRules(ctx context.Context, cluster v1alpha1.KubernetesCluster, in APIAddressInput) error {
