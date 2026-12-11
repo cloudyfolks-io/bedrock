@@ -184,6 +184,54 @@ type KubernetesWorkerStatus struct {
 	VM string `json:"vm,omitempty"`
 }
 
+const (
+	// KubernetesCertificateSecret is a certificate in a Secret of k0smotron.
+	KubernetesCertificateSecret = "Secret"
+	// KubernetesCertificatePod stands for the certificates that k0s signs
+	// in a control plane pod when it starts.
+	KubernetesCertificatePod = "Pod"
+
+	KubernetesRenewalSecrets      = "RenewSecrets"
+	KubernetesRenewalEtcd         = "RollEtcd"
+	KubernetesRenewalControlPlane = "RollControlPlane"
+
+	// ConditionCertificatesRenewing is True while Bedrock renews the
+	// certificates of the control plane.
+	ConditionCertificatesRenewing = "CertificatesRenewing"
+)
+
+// KubernetesCertificateStatus is the end date of a certificate of the
+// control plane.
+type KubernetesCertificateStatus struct {
+	// Name is the Secret, or the control plane pod whose k0s signed its
+	// certificates when it started.
+	Name string `json:"name"`
+	// +kubebuilder:validation:Enum=Secret;Pod
+	Kind string `json:"kind"`
+	// NotAfter is the end date. For a pod it is the start of k0s plus the
+	// lifetime of the k0s certificates.
+	NotAfter metav1.Time `json:"notAfter"`
+}
+
+// KubernetesCertificateRenewal is the renewal of the control plane
+// certificates that runs.
+type KubernetesCertificateRenewal struct {
+	// +kubebuilder:validation:Enum=RenewSecrets;RollEtcd;RollControlPlane
+	Phase string `json:"phase"`
+	// StartedAt is the start of the renewal.
+	StartedAt metav1.Time `json:"startedAt"`
+	// +optional
+	PhaseStartedAt *metav1.Time `json:"phaseStartedAt,omitempty"`
+	// Pods are the UIDs of the pods that the phase replaces, as they were
+	// when it started.
+	// +kubebuilder:validation:MaxItems=3
+	// +listType=set
+	// +optional
+	Pods []string `json:"pods,omitempty"`
+	// +optional
+	Message string `json:"message,omitempty"`
+}
+
 type KubernetesClusterStatus struct {
 	CommonStatus `json:",inline"`
 	// +kubebuilder:validation:Enum=Pending;Provisioning;Ready;Suspended;Failed;Deleting
@@ -199,6 +247,18 @@ type KubernetesClusterStatus struct {
 	// +listType=map
 	// +listMapKey=name
 	Workers []KubernetesWorkerStatus `json:"workers,omitempty"`
+	// Certificates are the end dates of the certificates of the control
+	// plane that k0smotron does not renew.
+	// +optional
+	// +listType=map
+	// +listMapKey=name
+	Certificates []KubernetesCertificateStatus `json:"certificates,omitempty"`
+	// CertificateRenewal is the renewal that runs.
+	// +optional
+	CertificateRenewal *KubernetesCertificateRenewal `json:"certificateRenewal,omitempty"`
+	// CertificatesRenewedAt is the end of the last renewal.
+	// +optional
+	CertificatesRenewedAt *metav1.Time `json:"certificatesRenewedAt,omitempty"`
 }
 
 // +kubebuilder:object:root=true

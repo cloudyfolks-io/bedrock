@@ -20,6 +20,10 @@ The k0s certificates of the controllers renew on their own (see
 | `bedrock-ca` | Secret `cert-manager/bedrock-ca` | 10 years | By hand with `bedrock cert renew-ca`, see [bedrock-ca](#bedrock-ca). |
 | OVN TLS (`fabric-tls`) | Secret `kube-system/fabric-tls` | 10 years | By hand, with a new CA (the CA key is not kept). See [fabric-tls](#fabric-tls). |
 | Platform certificates (authn, proxy, database CAs and others) | cert-manager `Certificate` objects | Set per Certificate | cert-manager renews them. The alerts `CertManagerCertificate*` watch them. |
+| Child cluster etcd certificates (server, peer, API server client) | Secrets `<cluster>-etcd-server`, `<cluster>-etcd-peer`, `<cluster>-apiserver-etcd-client` in the project namespace, three replicas only | 1 year (cfssl default of k0smotron) | k0smotron signs them once. Bedrock deletes them 60 days before, k0smotron signs them again, and Bedrock replaces the etcd and control plane pods one at a time. See [Child clusters](#child-clusters). |
+| Child cluster k0s certificates (API server, kubelet client, front proxy, konnectivity) | `/var/lib/k0s/pki` in each control plane pod `kmc-<cluster>-<n>` | 1 year from the start of k0s in the pod | k0s signs them again when the pod starts. Bedrock replaces the pods 60 days before. See [Child clusters](#child-clusters). |
+| Child cluster CAs (cluster, front proxy, etcd) | Secrets `<cluster>-ca`, `<cluster>-proxy`, `<cluster>-etcd` | 10 years (cluster-api) | Not renewed. Reported in `status.certificates`. |
+| Child cluster admin kubeconfig | Secret `<cluster>-kubeconfig` | 1 year | k0smotron makes it again when its client certificate passed half of its life, at its next reconcile of the cluster. |
 
 The Host series is the earliest expiry among the files of the k0s and
 kubelet rows on that host, as the agent reports it in
@@ -83,6 +87,111 @@ spec:
   value: "false"
 YAML
 ```
+
+## Child clusters
+
+The alerts `BedrockClusterCertificateExpiringSoon` (30 days),
+`BedrockClusterCertificateExpiresInSevenDays` (7 days) and
+`BedrockClusterCertificateRenewalStalled` watch the control plane of every
+KubernetesCluster through
+`bedrock_cluster_certificate_not_after_timestamp_seconds{namespace,cluster,kind,name}`.
+The KubernetesCluster shows the same dates in `status.certificates`: one
+entry per Secret and one per control plane pod (`kind: Pod`, the start of
+k0s in the pod plus one year).
+
+What k0smotron v2.1.0 does not renew:
+
+- With three replicas, `ensureEtcdCertificates` signs the Secrets
+  `<cluster>-etcd-server`, `<cluster>-etcd-peer` and
+  `<cluster>-apiserver-etcd-client` once from the etcd CA, with the cfssl
+  default of one year (8760h), and makes only a missing Secret again. The
+  etcd pods mount them; each control plane pod copies the client certificate
+  when it starts.
+- k0s in a control plane pod signs its leaf certificates from the cluster
+  CAs when it starts, for one year, and not again while it runs. This holds
+  for one and for three replicas.
+
+Bedrock renews them 60 days before they expire, one cluster at a time
+(Setting `clusters.certificate-auto-renew`, default `true`). It writes each
+phase into `status.certificateRenewal` before it acts, so a new operator
+leader goes on where the last one stopped:
+
+1. `RenewSecrets` (three replicas): Bedrock deletes the etcd Secrets that
+   expire within 60 days, and sets the annotation
+   `bedrock.cloudyfolks.io/certificate-renew` on the k0smotron `Cluster`, so
+   k0smotron reconciles and signs them again from the same etcd CA (the CA
+   does not change, so nothing else has to trust anything new). It waits
+   until the three Secrets exist again, and asks again once a minute. It
+   starts only while the k0smotron controller is available.
+2. `RollEtcd` (three replicas): Bedrock evicts the etcd members that are older
+   than the new Secrets, one at a time, and only while all three are ready,
+   so two of three, a quorum, always stay. The disruption budget
+   `kmc-<cluster>-etcd` (`minAvailable: 2`) refuses an eviction that would
+   break it.
+3. `RollControlPlane`: Bedrock evicts the control plane pods one at a time.
+   With three replicas all three control plane pods and all three etcd
+   members must be ready first, and two pods serve the API through the API
+   address meanwhile. With one replica the API of the child cluster is away
+   for the restart of the pod, about a minute; the workers and their pods
+   keep running.
+
+The condition `CertificatesRenewing` is `True` while it runs. When a renewal
+is due but waits (the Setting, a cluster that is not ready, another cluster
+that renews, k0smotron not available), the condition is `False` with the
+reason `RenewalWaiting` and the message says why. Watch it:
+
+```
+kubectl get kubernetesclusters -A -o custom-columns=NS:.metadata.namespace,NAME:.metadata.name,PHASE:.status.certificateRenewal.phase,RENEWED:.status.certificatesRenewedAt
+kubectl -n <namespace> get kubernetescluster <cluster> -o jsonpath='{range .status.certificates[*]}{.kind}{"\t"}{.name}{"\t"}{.notAfter}{"\n"}{end}'
+```
+
+### Renew a child cluster by hand
+
+Use this when the automatic renewal is off or stuck. Set the names first:
+
+```
+ns=<namespace>; c=<cluster>
+```
+
+With three replicas:
+
+1. Delete the etcd Secrets and ask k0smotron to sign them again. Wait until
+   all three exist again:
+
+   ```
+   kubectl -n $ns delete secret $c-etcd-server $c-etcd-peer $c-apiserver-etcd-client
+   kubectl -n $ns annotate clusters.k0smotron.io $c bedrock.cloudyfolks.io/certificate-renew=$(date -u +%Y-%m-%dT%H:%M:%SZ) --overwrite
+   kubectl -n $ns get secret $c-etcd-server $c-etcd-peer $c-apiserver-etcd-client
+   kubectl -n $ns get secret $c-etcd-server -o jsonpath='{.data.tls\.crt}' | base64 -d | openssl x509 -noout -enddate
+   ```
+
+2. Replace the etcd members one at a time. Before each one, all members must
+   be healthy:
+
+   ```
+   for n in 0 1 2; do
+     kubectl -n $ns exec kmc-$c-etcd-0 -c etcd -- etcdctl endpoint health --cluster || break
+     kubectl -n $ns delete pod kmc-$c-etcd-$n
+     sleep 10
+     kubectl -n $ns wait --for=condition=Ready pod/kmc-$c-etcd-$n --timeout=10m || break
+   done
+   ```
+
+   Run the health check on another member when `kmc-$c-etcd-0` is the one
+   that is away.
+
+3. Replace the control plane pods one at a time:
+
+   ```
+   for n in 0 1 2; do
+     kubectl -n $ns delete pod kmc-$c-$n
+     sleep 10
+     kubectl -n $ns wait --for=condition=Ready pod/kmc-$c-$n --timeout=10m || break
+   done
+   ```
+
+With one replica, only replace the control plane pod (the API is away for
+about a minute): `kubectl -n $ns delete pod kmc-$c-0`.
 
 ## Find the certificate
 

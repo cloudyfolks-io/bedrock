@@ -197,6 +197,27 @@ The operator restarts k0s on a controller 60 days before its k0s certificates ex
 
 To renew at once, restart k0s by hand: see [Renew certificates](runbooks/renew-certificates.md).
 
+### BedrockClusterCertificateExpiringSoon
+
+A control plane certificate of a KubernetesCluster expires in less than 30 days. `kind="Secret"` is an etcd Secret of k0smotron (`<cluster>-etcd-server`, `-etcd-peer`, `-apiserver-etcd-client`), `kind="Pod"` the k0s certificates of a control plane pod, `kind="CA"` a CA Secret of the cluster (10 years). Bedrock renews the first two 60 days before (see BedrockClusterCertificateRenewalStalled). A CA is not renewed. See [Renew certificates](runbooks/renew-certificates.md#child-clusters).
+
+### BedrockClusterCertificateExpiresInSevenDays
+
+The same as BedrockClusterCertificateExpiringSoon, with less than 7 days left. When an etcd certificate expires, the etcd members of the child cluster stop talking to each other and to the API server. Renew now by hand: see [Renew certificates](runbooks/renew-certificates.md#child-clusters).
+
+### BedrockClusterCertificateRenewalStalled
+
+Bedrock renews the control plane certificates of a KubernetesCluster 60 days before they expire, one cluster at a time, but a certificate still expires in less than 45 days, or a phase of the renewal runs for more than 2 hours. Read the condition and the renewal of the cluster:
+
+```
+kubectl -n <namespace> get kubernetescluster <cluster> -o jsonpath='{.status.conditions[?(@.type=="CertificatesRenewing")]}{"\n"}{.status.certificateRenewal}{"\n"}'
+```
+
+- The Setting `clusters.certificate-auto-renew` is `false`.
+- The cluster is not ready, or another cluster renews (the message names it).
+- The k0smotron controller does not run (`kubectl -n k0smotron get deploy k0smotron-controller-manager`), so the etcd Secrets are not signed again.
+- A pod does not come back ready, so the next one waits: check the pods `kmc-<cluster>-etcd-<n>` and `kmc-<cluster>-<n>`.
+
 ## Backup
 
 The agent on each controller host writes the file `/var/lib/node_exporter/textfile_collector/bedrock_etcd_snapshot.prom`. The node exporter reads it with the textfile collector.

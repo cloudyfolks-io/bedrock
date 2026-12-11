@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/x509"
 	"encoding/pem"
+	"slices"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/authn/apiserver"
+	"github.com/cloudyfolks-io/bedrock/internal/clusters"
 	"github.com/cloudyfolks-io/bedrock/internal/network"
 )
 
@@ -31,6 +33,8 @@ var (
 	fencePhaseDesc  = prometheus.NewDesc("bedrock_host_fencing_phase", "1 for the current fencing phase of a Host: Suspected, AwaitingConfirmation, PoweringOff, Isolating, Fenced, Recovering or Failed.", []string{"name", "phase"}, nil)
 	fenceFailDesc   = prometheus.NewDesc("bedrock_host_fencing_failures", "Failed BMC or isolation attempts in a row of the current fence of a Host.", []string{"name"}, nil)
 	renewableDesc   = prometheus.NewDesc("bedrock_certificate_renewable_not_after_timestamp_seconds", "Expiry of the earliest k0s certificate of a controller Host that a restart of k0s renews. The operator restarts k0s 60 days before it (Setting certificates.auto-renew).", []string{"name"}, nil)
+	childCertDesc   = prometheus.NewDesc("bedrock_cluster_certificate_not_after_timestamp_seconds", "Expiry of a control plane certificate of a KubernetesCluster that k0smotron does not renew: an etcd Secret (kind Secret), a CA Secret (kind CA, 10 years, not renewed), or the k0s certificates of a control plane pod, signed when k0s started (kind Pod). Bedrock renews the etcd Secrets and the pods 60 days before (Setting clusters.certificate-auto-renew).", []string{"namespace", "cluster", "kind", "name"}, nil)
+	childRenewDesc  = prometheus.NewDesc("bedrock_cluster_certificate_renewal_phase_start_timestamp_seconds", "Start of the current phase of the certificate renewal of a KubernetesCluster: RenewSecrets, RollEtcd or RollControlPlane.", []string{"namespace", "cluster", "phase"}, nil)
 	notAfterDesc    = prometheus.NewDesc("bedrock_certificate_not_after_timestamp_seconds", "Expiry of a certificate that cert-manager does not renew: the earliest k0s and kubelet certificate of a Host (kind Host), or a platform CA Secret (kind Secret).", []string{"kind", "name"}, nil)
 )
 
@@ -100,6 +104,30 @@ func nodeUpgradeSamples(upgrade v1alpha1.NodeUpgrade) []sample {
 	return samples
 }
 
+// kubernetesClusterSamples exports the control plane certificates of the
+// child clusters and the renewal that runs.
+func kubernetesClusterSamples(children []v1alpha1.KubernetesCluster) []sample {
+	var samples []sample
+	for _, cluster := range children {
+		cas := clusters.CASecretNames(cluster.Name, true)
+		for _, cert := range cluster.Status.Certificates {
+			kind := cert.Kind
+			if kind == v1alpha1.KubernetesCertificateSecret && slices.Contains(cas, cert.Name) {
+				kind = "CA"
+			}
+			samples = append(samples, sample{childCertDesc, float64(cert.NotAfter.Unix()), []string{cluster.Namespace, cluster.Name, kind, cert.Name}})
+		}
+		if renewal := cluster.Status.CertificateRenewal; renewal != nil {
+			started := renewal.StartedAt
+			if renewal.PhaseStartedAt != nil {
+				started = *renewal.PhaseStartedAt
+			}
+			samples = append(samples, sample{childRenewDesc, float64(started.Unix()), []string{cluster.Namespace, cluster.Name, renewal.Phase}})
+		}
+	}
+	return samples
+}
+
 func hostSamples(hosts []v1alpha1.Host) []sample {
 	var samples []sample
 	controllers := 0
@@ -149,7 +177,7 @@ func (c statusCollector) leading() bool {
 }
 
 func (statusCollector) Describe(ch chan<- *prometheus.Desc) {
-	for _, desc := range []*prometheus.Desc{conditionDesc, transitionDesc, phaseDesc, phaseStartDesc, stepFailedDesc, stepAttemptDesc, controllersDesc, etcdHealthyDesc, fencePhaseDesc, fenceFailDesc, notAfterDesc, renewableDesc} {
+	for _, desc := range []*prometheus.Desc{conditionDesc, transitionDesc, phaseDesc, phaseStartDesc, stepFailedDesc, stepAttemptDesc, controllersDesc, etcdHealthyDesc, fencePhaseDesc, fenceFailDesc, notAfterDesc, renewableDesc, childCertDesc, childRenewDesc} {
 		ch <- desc
 	}
 }
@@ -176,6 +204,10 @@ func (c statusCollector) Collect(ch chan<- prometheus.Metric) {
 		for _, upgrade := range upgrades.Items {
 			samples = append(samples, nodeUpgradeSamples(upgrade)...)
 		}
+	}
+	var children v1alpha1.KubernetesClusterList
+	if c.reader.List(ctx, &children) == nil {
+		samples = append(samples, kubernetesClusterSamples(children.Items)...)
 	}
 	samples = append(samples, secretSamples(ctx, c.reader)...)
 	for _, s := range samples {

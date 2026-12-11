@@ -98,6 +98,7 @@ type Observed struct {
 	KubeconfigSecret string
 	Workers          []WorkerView
 	VMNames          map[string]string
+	Certificates     CertificatesObserved
 }
 
 func StatusOf(cluster v1alpha1.KubernetesCluster, gate *Gate, observed Observed, address string, now time.Time) v1alpha1.KubernetesClusterStatus {
@@ -129,7 +130,36 @@ func StatusOf(cluster v1alpha1.KubernetesCluster, gate *Gate, observed Observed,
 	if observed.ControlPlane.Ready {
 		status.KubeconfigSecret = observed.KubeconfigSecret
 	}
+	certificateStatus(&status, cluster, observed.Certificates, now)
 	return status
+}
+
+// certificateStatus writes the certificates and the renewal. Without a new
+// observation it keeps what the status holds.
+func certificateStatus(status *v1alpha1.KubernetesClusterStatus, cluster v1alpha1.KubernetesCluster, observed CertificatesObserved, now time.Time) {
+	previous := cluster.Status
+	if !observed.Observed {
+		status.Certificates, status.CertificateRenewal, status.CertificatesRenewedAt = previous.Certificates, previous.CertificateRenewal, previous.CertificatesRenewedAt
+		for _, condition := range previous.Conditions {
+			if condition.Type == v1alpha1.ConditionCertificatesRenewing {
+				status.Conditions = append(status.Conditions, condition)
+			}
+		}
+		return
+	}
+	status.Certificates, status.CertificateRenewal, status.CertificatesRenewedAt = observed.Certificates, observed.Renewal, observed.RenewedAt
+	if observed.Condition == nil {
+		return
+	}
+	condition := *observed.Condition
+	condition.ObservedGeneration = cluster.Generation
+	condition.LastTransitionTime = metav1.NewTime(now)
+	for _, old := range previous.Conditions {
+		if old.Type == condition.Type && old.Status == condition.Status {
+			condition.LastTransitionTime = old.LastTransitionTime
+		}
+	}
+	status.Conditions = append(status.Conditions, condition)
 }
 
 func workerStatuses(observed Observed) []v1alpha1.KubernetesWorkerStatus {

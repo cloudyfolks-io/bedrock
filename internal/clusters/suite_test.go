@@ -2,6 +2,7 @@ package clusters
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
 
@@ -154,6 +155,9 @@ func (h *harness) interceptors() interceptor.Funcs {
 			}
 			if stamp := obj.GetCreationTimestamp(); stamp.IsZero() {
 				obj.SetCreationTimestamp(metav1.NewTime(h.now))
+			}
+			if obj.GetUID() == "" {
+				obj.SetUID(types.UID(fmt.Sprintf("uid-%s-%d", obj.GetName(), len(*h.events))))
 			}
 			return c.Create(ctx, obj, opts...)
 		},

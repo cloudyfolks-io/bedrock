@@ -62,6 +62,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	if err != nil {
 		return ctrl.Result{}, err
 	}
+	if observed.Certificates, err = r.certificates(ctx, cluster, done.Gate, observed); err != nil {
+		return ctrl.Result{}, fmt.Errorf("renew the control plane certificates: %w", err)
+	}
 	if err := r.writeStatus(ctx, cluster, done.Gate, observed); err != nil {
 		return ctrl.Result{}, fmt.Errorf("write the cluster status: %w", err)
 	}
@@ -69,6 +72,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 }
 
 func requeueAfter(done outcome, observed Observed, suspended bool) time.Duration {
+	if renewal := observed.Certificates.RequeueAfter; renewal > 0 && (done.RequeueAfter == 0 || renewal < done.RequeueAfter) {
+		return renewal
+	}
 	if done.RequeueAfter > 0 {
 		return done.RequeueAfter
 	}

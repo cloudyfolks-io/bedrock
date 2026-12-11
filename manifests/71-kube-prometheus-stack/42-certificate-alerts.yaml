@@ -61,3 +61,30 @@ spec:
             summary: 'The automatic renewal of the k0s certificates of a controller does not progress.'
             description: 'The operator restarts k0s 60 days before the k0s certificates of a controller expire. The k0s certificates of {{ $labels.name }} still expire in less than 45 days. Check the Setting certificates.auto-renew, the etcd health, the maintenance window of the host and the agent log.'
             runbook_url: https://github.com/cloudyfolks-io/bedrock/blob/main/docs/alerts.md#bedrockcertificaterenewalstalled
+        - alert: BedrockClusterCertificateExpiringSoon
+          expr: 'bedrock_cluster_certificate_not_after_timestamp_seconds - time() < 30 * 24 * 3600'
+          for: 1h
+          labels:
+            severity: warning
+          annotations:
+            summary: 'A control plane certificate of a KubernetesCluster expires in less than 30 days.'
+            description: 'The {{ $labels.kind }} {{ $labels.name }} of the KubernetesCluster {{ $labels.namespace }}/{{ $labels.cluster }} expires in less than 30 days. Bedrock renews the etcd Secrets and the control plane pods 60 days before; a CA is renewed by hand.'
+            runbook_url: https://github.com/cloudyfolks-io/bedrock/blob/main/docs/alerts.md#bedrockclustercertificateexpiringsoon
+        - alert: BedrockClusterCertificateExpiresInSevenDays
+          expr: 'bedrock_cluster_certificate_not_after_timestamp_seconds - time() < 7 * 24 * 3600'
+          for: 10m
+          labels:
+            severity: critical
+          annotations:
+            summary: 'A control plane certificate of a KubernetesCluster expires in less than 7 days.'
+            description: 'The {{ $labels.kind }} {{ $labels.name }} of the KubernetesCluster {{ $labels.namespace }}/{{ $labels.cluster }} expires in less than 7 days. When it expires, etcd or the API server of the child cluster stops.'
+            runbook_url: https://github.com/cloudyfolks-io/bedrock/blob/main/docs/alerts.md#bedrockclustercertificateexpiresinsevendays
+        - alert: BedrockClusterCertificateRenewalStalled
+          expr: '(bedrock_cluster_certificate_not_after_timestamp_seconds{kind!="CA"} - time() < 45 * 24 * 3600) or (time() - bedrock_cluster_certificate_renewal_phase_start_timestamp_seconds > 2 * 3600)'
+          for: 1h
+          labels:
+            severity: warning
+          annotations:
+            summary: 'The certificate renewal of a KubernetesCluster does not progress.'
+            description: 'Bedrock renews the control plane certificates of {{ $labels.namespace }}/{{ $labels.cluster }} 60 days before they expire, but a certificate still expires in less than 45 days, or a renewal phase runs for more than 2 hours. Read the condition CertificatesRenewing of the KubernetesCluster.'
+            runbook_url: https://github.com/cloudyfolks-io/bedrock/blob/main/docs/alerts.md#bedrockclustercertificaterenewalstalled

@@ -12,8 +12,13 @@ func OperatorRules() []rbacv1.PolicyRule {
 	return []rbacv1.PolicyRule{
 		rule("k0smotron.io", []string{"clusters", "jointokenrequests"}, "create", "delete", "get", "list", "patch", "watch"),
 		rule("apps", []string{"statefulsets"}, "get", "list", "watch"),
+		// The certificate renewal reads the k0smotron controller.
+		rule("apps", []string{"deployments"}, "get"),
 		rule("", []string{"persistentvolumeclaims"}, "get", "list", "watch"),
 		rule("", []string{"secrets"}, "create", "delete", "get", "patch"),
+		// The certificate renewal replaces the etcd and control plane pods
+		// through the eviction API, so the disruption budgets hold.
+		rule("", []string{"pods/eviction"}, "create"),
 		rule("bedrock.cloudyfolks.io", []string{"kubernetesclusters/finalizers"}, "update"),
 	}
 }

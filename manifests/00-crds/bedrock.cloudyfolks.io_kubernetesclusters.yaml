@@ -229,6 +229,75 @@ spec:
                 has(n.address) || (has(n.address) && o.address != n.address))))'
           status:
             properties:
+              certificateRenewal:
+                description: CertificateRenewal is the renewal that runs.
+                properties:
+                  message:
+                    type: string
+                  phase:
+                    enum:
+                    - RenewSecrets
+                    - RollEtcd
+                    - RollControlPlane
+                    type: string
+                  phaseStartedAt:
+                    format: date-time
+                    type: string
+                  pods:
+                    description: |-
+                      Pods are the UIDs of the pods that the phase replaces, as they were
+                      when it started.
+                    items:
+                      type: string
+                    maxItems: 3
+                    type: array
+                    x-kubernetes-list-type: set
+                  startedAt:
+                    description: StartedAt is the start of the renewal.
+                    format: date-time
+                    type: string
+                required:
+                - phase
+                - startedAt
+                type: object
+              certificates:
+                description: |-
+                  Certificates are the end dates of the certificates of the control
+                  plane that k0smotron does not renew.
+                items:
+                  description: |-
+                    KubernetesCertificateStatus is the end date of a certificate of the
+                    control plane.
+                  properties:
+                    kind:
+                      enum:
+                      - Secret
+                      - Pod
+                      type: string
+                    name:
+                      description: |-
+                        Name is the Secret, or the control plane pod whose k0s signed its
+                        certificates when it started.
+                      type: string
+                    notAfter:
+                      description: |-
+                        NotAfter is the end date. For a pod it is the start of k0s plus the
+                        lifetime of the k0s certificates.
+                      format: date-time
+                      type: string
+                  required:
+                  - kind
+                  - name
+                  - notAfter
+                  type: object
+                type: array
+                x-kubernetes-list-map-keys:
+                - name
+                x-kubernetes-list-type: map
+              certificatesRenewedAt:
+                description: CertificatesRenewedAt is the end of the last renewal.
+                format: date-time
+                type: string
               conditions:
                 items:
                   description: Condition contains details for one aspect of the current

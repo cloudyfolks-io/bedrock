@@ -95,6 +95,8 @@ func TestOperatorRoleHasTheHandKeptListOfVerbsTheClusterControllerUses(t *testin
 		{"fabric.cloudyfolks.io", "subnets", []string{"get"}},
 		{"policy", "poddisruptionbudgets", []string{"get", "create", "patch", "delete"}},
 		{"bedrock.cloudyfolks.io", "hosts", []string{"list"}},
+		{"apps", "deployments", []string{"get"}},
+		{"", "pods/eviction", []string{"create"}},
 	}
 	for _, candidate := range []rbacv1.ClusterRole{role, committed} {
 		for _, entry := range used {

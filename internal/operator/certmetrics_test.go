@@ -98,3 +98,34 @@ func TestHostSamplesExportTheRenewableCertificatesOfControllers(t *testing.T) {
 		t.Fatal("the renewable expiry must not add a second series to the expiry alerts")
 	}
 }
+
+func TestKubernetesClusterSamplesExportTheChildCertificatesAndTheRenewal(t *testing.T) {
+	end := metav1.NewTime(time.Date(2027, 6, 1, 0, 0, 0, 0, time.UTC))
+	caEnd := metav1.NewTime(time.Date(2036, 6, 1, 0, 0, 0, 0, time.UTC))
+	phaseStart := metav1.NewTime(time.Date(2027, 4, 2, 10, 0, 0, 0, time.UTC))
+	cluster := v1alpha1.KubernetesCluster{ObjectMeta: metav1.ObjectMeta{Namespace: "t-acme-web", Name: "prod"}}
+	cluster.Status.Certificates = []v1alpha1.KubernetesCertificateStatus{
+		{Name: "prod-etcd-server", Kind: v1alpha1.KubernetesCertificateSecret, NotAfter: end},
+		{Name: "prod-etcd", Kind: v1alpha1.KubernetesCertificateSecret, NotAfter: caEnd},
+		{Name: "kmc-prod-0", Kind: v1alpha1.KubernetesCertificatePod, NotAfter: end},
+	}
+	cluster.Status.CertificateRenewal = &v1alpha1.KubernetesCertificateRenewal{Phase: v1alpha1.KubernetesRenewalEtcd, StartedAt: metav1.NewTime(phaseStart.Add(-time.Hour)), PhaseStartedAt: &phaseStart}
+	got := map[string]float64{}
+	for _, s := range kubernetesClusterSamples([]v1alpha1.KubernetesCluster{cluster, {}}) {
+		got[strings.Join(s.labels, " ")] = s.value
+	}
+	want := map[string]float64{
+		"t-acme-web prod Secret prod-etcd-server": float64(end.Unix()),
+		"t-acme-web prod CA prod-etcd":            float64(caEnd.Unix()),
+		"t-acme-web prod Pod kmc-prod-0":          float64(end.Unix()),
+		"t-acme-web prod RollEtcd":                float64(phaseStart.Unix()),
+	}
+	if len(got) != len(want) {
+		t.Fatalf("samples %v", got)
+	}
+	for key, value := range want {
+		if got[key] != value {
+			t.Errorf("%s = %v, want %v (all %v)", key, got[key], value, got)
+		}
+	}
+}

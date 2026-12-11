@@ -198,6 +198,15 @@ The etcd pods have eth0 on `tenant-managed` and net1 on the Subnet, like the con
 Fabric picks their address on the Subnet.
 The ports of etcd (2379 and 2380) are not in the security groups, so the workers cannot reach etcd.
 
+### Certificates
+
+The etcd certificates of k0smotron and the k0s certificates in the control plane pods last one year.
+60 days before they expire, Bedrock has k0smotron sign the etcd Secrets again and replaces the etcd pods, then the control plane pods, one at a time, while two of three are ready.
+A cluster with one replica only gets its control plane pod replaced: its API is away for about a minute.
+The condition `CertificatesRenewing` shows a renewal that runs or waits.
+An administrator turns it off with the Setting `clusters.certificate-auto-renew`.
+See [Child clusters](runbooks/renew-certificates.md#child-clusters).
+
 ### Loss of a host
 
 When a host goes, one control plane pod and at most one etcd member go with it.
@@ -289,6 +298,9 @@ The init containers of k0smotron set no requests. A project with a CPU or memory
 | `status.endpoint` | `https://<address>:6443`. |
 | `status.kubeconfigSecret` | The Secret with the kubeconfig. |
 | `status.workers` | One entry for each worker with the phase of its VM. |
+| `status.certificates` | The end dates of the control plane certificates that k0smotron does not renew: the etcd and CA Secrets, and for each control plane pod the start of k0s plus one year. |
+| `status.certificateRenewal` | The renewal of these certificates that runs: `phase` (`RenewSecrets`, `RollEtcd`, `RollControlPlane`), `startedAt`, and the pods that the phase replaces. |
+| `status.certificatesRenewedAt` | The end of the last renewal. |
 
 The phase of a worker follows the VM only.
 Bedrock does not see if the Node joined the child cluster.

@@ -288,9 +288,17 @@ on their own: `bedrock cert renew-ca` renews the k0s CAs and `bedrock-ca` with
 their keys, so no client breaks. See
 [Renew certificates](runbooks/renew-certificates.md).
 
+The control planes of the KubernetesClusters have certificates of one year
+that k0smotron does not renew: the etcd Secrets of a cluster with three
+replicas, and the k0s certificates in every control plane pod. 60 days
+before, Bedrock has k0smotron sign the etcd Secrets again and replaces the
+etcd pods and the control plane pods one at a time while a quorum is ready.
+See [Child clusters](runbooks/renew-certificates.md#child-clusters).
+
 | Setting | Default | Meaning |
 |---|---|---|
 | `certificates.auto-renew` | `true` | Restart k0s on a controller 60 days before its k0s certificates expire. |
+| `clusters.certificate-auto-renew` | `true` | Renew the etcd certificates and replace the control plane pods of a KubernetesCluster 60 days before its certificates expire, one cluster at a time. |
 
 ## Runbooks
 
