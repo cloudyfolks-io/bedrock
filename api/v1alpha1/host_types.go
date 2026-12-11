@@ -21,6 +21,9 @@ const (
 	ConditionTenantLegsPresent  = "TenantLegsPresent"
 	ConditionFenced             = "Fenced"
 	ConditionBMCVerified        = "BMCVerified"
+	// ConditionNMStateAvailable tells, on a managed host, whether the
+	// nmstate handler can run: it needs an active NetworkManager.
+	ConditionNMStateAvailable = "NMStateAvailable"
 
 	// ReasonImagesImporting of ImagesImported: k0s still imports the images
 	// of the bundle that bedrock join gave it. The node keeps the taint
@@ -50,7 +53,11 @@ const (
 )
 
 const (
-	LabelManaged         = "bedrock.cloudyfolks.io/managed"
+	LabelManaged = "bedrock.cloudyfolks.io/managed"
+	// LabelNetworkManager is "true" on the Node of a host whose agent
+	// reports an active NetworkManager. The nmstate handler runs only on
+	// Nodes with it and with LabelManaged.
+	LabelNetworkManager  = "bedrock.cloudyfolks.io/network-manager"
 	AgentFieldManager    = "bedrock-agent"
 	OperatorFieldManager = "bedrock-operator"
 )
@@ -183,6 +190,10 @@ type Inventory struct {
 	PCI []PCIInfo `json:"pci,omitempty"`
 	// +optional
 	Firmware FirmwareInfo `json:"firmware,omitempty"`
+	// NetworkManager is true when NetworkManager.service is active. The
+	// nmstate handler needs it and runs only on such hosts.
+	// +optional
+	NetworkManager bool `json:"networkManager,omitempty"`
 }
 
 type StepResult struct {

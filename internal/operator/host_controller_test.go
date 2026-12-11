@@ -170,11 +170,28 @@ func TestHostReconcileRendersHostConfigAndManagedLabel(t *testing.T) {
 	if err := c.Get(ctx, client.ObjectKey{Name: "hc-node"}, &got); err != nil {
 		t.Fatal(err)
 	}
-	if got.Labels[v1alpha1.LabelManaged] != "true" {
-		t.Fatalf("labels %v", got.Labels)
+	if got.Labels[v1alpha1.LabelManaged] != "true" || got.Labels[v1alpha1.LabelNetworkManager] != "false" {
+		t.Fatalf("labels %v (no inventory: no NetworkManager)", got.Labels)
 	}
 
 	var current v1alpha1.Host
+	if err := c.Get(ctx, client.ObjectKey{Name: "hc-node"}, &current); err != nil {
+		t.Fatal(err)
+	}
+	current.Status.Inventory.NetworkManager = true
+	if err := c.Status().Update(ctx, &current); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: types.NamespacedName{Name: "hc-node"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Get(ctx, client.ObjectKey{Name: "hc-node"}, &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Labels[v1alpha1.LabelNetworkManager] != "true" {
+		t.Fatalf("labels %v: the agent reports NetworkManager", got.Labels)
+	}
+
 	if err := c.Get(ctx, client.ObjectKey{Name: "hc-node"}, &current); err != nil {
 		t.Fatal(err)
 	}

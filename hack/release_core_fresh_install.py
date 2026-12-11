@@ -31,9 +31,11 @@ CRICTL_LIMIT = 128 * 1024**2
 HARNESS_ROOT = Path("source-harness")
 # Git modes and SHA-256 of the harness at the release source. hack/e2e-init.sh
 # changed after the reviewed signed c6685466 source: it installs a k0s kubectl
-# wrapper on a host without kubectl. The other files keep their c6685466 bytes.
+# wrapper on a host without kubectl, and it expects the nmstate handler only
+# on a host with an active NetworkManager. The other files keep their c6685466
+# bytes.
 HARNESS = {
-    "hack/e2e-init.sh": ("100755", "0dc17cd8682004a70abc564dfa8a6ce1686ed9fd894d20e0876c3fd1508cee55"),
+    "hack/e2e-init.sh": ("100755", "8532605693bc7b15a4f74c1ac07bf44a398daad34cc11637efddc4363255612f"),
     "hack/e2e/cluster.yaml.tmpl": ("100644", "2a0f89807c94f9346f1cdaf2566af875de2701e2c7d21854999e7020410a1664"),
     "hack/e2e/lib.sh": ("100644", "1f3ef09530b50a995c5a9eb28104dd16f462121ab7d9c9e26bb6ec1a3ee708b9"),
 }

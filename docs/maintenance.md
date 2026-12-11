@@ -169,6 +169,34 @@ anti-affinity and the budget to the upstream manifest of the snapshot
 controller, and the budget of `virt-operator`. The anti-affinity stays a preference, not a rule: a single-node
 cluster, or a cluster with one ready host, keeps running all replicas.
 
+## nmstate needs NetworkManager
+
+The nmstate handler applies `NodeNetworkConfigurationPolicy` objects through
+NetworkManager. Ubuntu server and cloud images use systemd-networkd instead,
+and the handler crash-loops there. So:
+
+- The agent reports `status.inventory.networkManager: true` when
+  `NetworkManager.service` is active.
+- The operator labels the Node `bedrock.cloudyfolks.io/network-manager` with
+  `true` or `false` from it.
+- The handler DaemonSet runs only on Nodes with both
+  `bedrock.cloudyfolks.io/managed=true` and
+  `bedrock.cloudyfolks.io/network-manager=true`.
+- On a Host with `spec.management.enabled: true` the agent sets the condition
+  `NMStateAvailable`: `True` (reason `NetworkManagerActive`), or `False`
+  (reason `NetworkManagerInactive`) with a message that names the fix.
+
+```
+kubectl get host <host> -o jsonpath='{.status.conditions[?(@.type=="NMStateAvailable")]}{"\n"}'
+kubectl get nodes -L bedrock.cloudyfolks.io/managed,bedrock.cloudyfolks.io/network-manager
+```
+
+Management works without NetworkManager (packages, sysctls, units, reboots);
+only the nmstate policies and `spec.network.nmstate` need it. To use them,
+install NetworkManager, move the host network to it, and enable it
+(`systemctl enable --now NetworkManager`). The agent reports it at its next
+report and the handler starts on the host.
+
 ## Reboots with kured
 
 On a Host with `spec.management.enabled: true`, the agent writes

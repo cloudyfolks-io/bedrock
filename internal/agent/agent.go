@@ -241,6 +241,7 @@ func tick(ctx context.Context, c client.Client, deps Deps) (inventoryErr, writeE
 		next.Applied = applied
 		conditions = append(conditions, managed, maintain(ctx, deps, current))
 		conditions = append(conditions, legsPresence(deps, legs, current.Generation)...)
+		conditions = append(conditions, nmstateAvailable(next.Inventory, current))
 	} else {
 		conditions = append(conditions, condition(v1alpha1.ConditionManagementApplied, metav1.ConditionFalse, "ManagementDisabled", "", current.Generation))
 	}
@@ -283,6 +284,20 @@ func manage(ctx context.Context, c client.Client, deps Deps, current v1alpha1.Ho
 		return applied, condition(v1alpha1.ConditionManagementApplied, metav1.ConditionFalse, "StepFailed", firstFailure(applied.Steps), current.Generation), config.Spec.TenantLegs
 	}
 	return applied, condition(v1alpha1.ConditionManagementApplied, metav1.ConditionTrue, "Applied", "", current.Generation), config.Spec.TenantLegs
+}
+
+// nmstateAvailable tells, on a managed host, whether the nmstate handler
+// runs: the operator labels the Node from the inventory, and the handler
+// is scheduled only where NetworkManager is active.
+func nmstateAvailable(inventory v1alpha1.Inventory, current v1alpha1.Host) metav1.Condition {
+	if inventory.NetworkManager {
+		return condition(v1alpha1.ConditionNMStateAvailable, metav1.ConditionTrue, "NetworkManagerActive", "", current.Generation)
+	}
+	message := "NetworkManager.service is not active on this host, so the nmstate handler does not run here and NodeNetworkConfigurationPolicies are not applied to it. Install and enable NetworkManager to use them"
+	if current.Spec.Network.NMState != nil {
+		message = "spec.network.nmstate is set, but " + message
+	}
+	return condition(v1alpha1.ConditionNMStateAvailable, metav1.ConditionFalse, "NetworkManagerInactive", message, current.Generation)
 }
 
 func legsPresence(deps Deps, legs []v1alpha1.TenantLegSpec, generation int64) []metav1.Condition {

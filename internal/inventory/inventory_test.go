@@ -144,6 +144,7 @@ func TestGatherUsesExecAndRoot(t *testing.T) {
 		"ip -j addr show": `[{"ifname":"lo","mtu":65536,"addr_info":[{"local":"127.0.0.1"}]},{"ifname":"bond0.10","mtu":9000,"addr_info":[{"local":"10.0.10.5"}]}]`,
 		"lspci -Dvmmnn":   string(fixture(t, "lspci.txt")),
 		"uname -r":        "6.8.0-45-generic\n",
+		"systemctl is-active NetworkManager.service": "active\n",
 	}}
 	inv, err := Gather(context.Background(), exec, root)
 	if err != nil {
@@ -151,6 +152,9 @@ func TestGatherUsesExecAndRoot(t *testing.T) {
 	}
 	if inv.MemoryBytes != 1024*1024 || inv.CPU.Cores != 16 || len(inv.Disks) != 2 || len(inv.NICs) != 1 || len(inv.Links) != 1 || inv.Links[0].MTU != 9000 || len(inv.PCI) != 2 {
 		t.Fatalf("inventory %+v", inv)
+	}
+	if !inv.NetworkManager {
+		t.Fatal("an active NetworkManager must be reported")
 	}
 	if inv.Firmware.BIOS != "2.7" || inv.Firmware.SystemUUID != "4c4c4544-0042-3510-8051-b4c04f4e3732" || inv.Firmware.Kernel != "6.8.0-45-generic" || inv.Firmware.OS != "ubuntu" || inv.Firmware.OSVersion != "24.04" {
 		t.Fatalf("firmware %+v", inv.Firmware)
@@ -161,5 +165,27 @@ func TestGatherFailsWhenLscpuMissing(t *testing.T) {
 	exec := &host.FakeExec{Errors: map[string]error{"lscpu -J": &host.ExitError{Code: 127}}, Responses: map[string]string{"lscpu -J": ""}}
 	if _, err := Gather(context.Background(), exec, t.TempDir()); err == nil {
 		t.Fatal("expected error")
+	}
+}
+
+// The 3-node lab ran Ubuntu server with systemd-networkd: systemctl
+// is-active prints inactive and exits 3. Such a host reports no
+// NetworkManager, so the nmstate handler is not scheduled on it.
+func TestNetworkManagerActive(t *testing.T) {
+	cases := map[string]*host.FakeExec{
+		"inactive":        {Responses: map[string]string{"systemctl is-active NetworkManager.service": "inactive\n"}, Errors: map[string]error{"systemctl is-active NetworkManager.service": &host.ExitError{Code: 3}}},
+		"no unit":         {Responses: map[string]string{"systemctl is-active NetworkManager.service": "inactive\n"}, Errors: map[string]error{"systemctl is-active NetworkManager.service": &host.ExitError{Code: 4}}},
+		"failed":          {Responses: map[string]string{"systemctl is-active NetworkManager.service": "failed\n"}, Errors: map[string]error{"systemctl is-active NetworkManager.service": &host.ExitError{Code: 3}}},
+		"no systemctl":    {Errors: map[string]error{"systemctl is-active NetworkManager.service": &host.ExitError{Code: 127}}},
+		"activating, ok0": {Responses: map[string]string{"systemctl is-active NetworkManager.service": "activating\n"}},
+	}
+	for name, exec := range cases {
+		if NetworkManagerActive(context.Background(), exec) {
+			t.Errorf("%s: reported active", name)
+		}
+	}
+	active := &host.FakeExec{Responses: map[string]string{"systemctl is-active NetworkManager.service": "active\n"}}
+	if !NetworkManagerActive(context.Background(), active) {
+		t.Fatal("active must be reported")
 	}
 }

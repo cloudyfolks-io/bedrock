@@ -297,12 +297,28 @@ fi
 grep -q 'a node may only update the status of its own Host' "$workdir/impersonate.err"
 kubectl patch host "$node" --type=merge -p '{"spec":{"management":{"enabled":true}}}'
 kubectl wait --for=condition=ManagementApplied host/"$node" --timeout=180s
+# The nmstate handler runs only where NetworkManager is active; without it
+# the Host says so in NMStateAvailable instead of a crash-looping handler.
+if systemctl is-active --quiet NetworkManager.service; then
+  want_handler=1
+  want_nmstate=True
+else
+  want_handler=0
+  want_nmstate=False
+fi
 for _ in $(seq 1 30); do
-  desired=$(kubectl -n nmstate get ds nmstate-handler -o jsonpath='{.status.desiredNumberScheduled}' 2>/dev/null || true)
-  if [ "${desired:-0}" = "1" ]; then break; fi
+  nmstate=$(kubectl get host "$node" -o jsonpath='{.status.conditions[?(@.type=="NMStateAvailable")].status}' 2>/dev/null || true)
+  if [ "$nmstate" = "$want_nmstate" ]; then break; fi
   sleep 5
 done
-test "${desired:-0}" = "1"
+test "$nmstate" = "$want_nmstate"
+kubectl get node "$node" -o jsonpath='{.metadata.labels.bedrock\.cloudyfolks\.io/network-manager}' | grep -qx "$(test "$want_handler" = 1 && echo true || echo false)"
+for _ in $(seq 1 30); do
+  desired=$(kubectl -n nmstate get ds nmstate-handler -o jsonpath='{.status.desiredNumberScheduled}' 2>/dev/null || true)
+  if [ "${desired:-0}" = "$want_handler" ]; then break; fi
+  sleep 5
+done
+test "${desired:-0}" = "$want_handler"
 test -f /etc/sysctl.d/90-bedrock.conf
 grep -q 'net.ipv4.ip_forward = 1' /etc/sysctl.d/90-bedrock.conf
 kubectl get node "$node" -o jsonpath='{.metadata.labels.bedrock\.cloudyfolks\.io/managed}' | grep -qx true

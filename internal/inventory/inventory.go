@@ -64,7 +64,17 @@ func Gather(ctx context.Context, e host.Exec, root string) (v1alpha1.Inventory, 
 	if err != nil {
 		return v1alpha1.Inventory{}, err
 	}
-	return v1alpha1.Inventory{CPU: cpu, MemoryBytes: memory, Disks: disks, NICs: nics, Links: linkInfos, PCI: pci, Firmware: Firmware(root, strings.TrimSpace(kernel))}, nil
+	return v1alpha1.Inventory{CPU: cpu, MemoryBytes: memory, Disks: disks, NICs: nics, Links: linkInfos, PCI: pci, Firmware: Firmware(root, strings.TrimSpace(kernel)), NetworkManager: NetworkManagerActive(ctx, e)}, nil
+}
+
+// NetworkManagerActive tells whether NetworkManager.service runs. Ubuntu
+// server and cloud images use systemd-networkd instead; the nmstate handler
+// crash-loops there ("org.freedesktop.NetworkManager was not provided").
+// systemctl is-active exits non-zero for every state but active, and a host
+// without systemctl has no NetworkManager the handler could use either.
+func NetworkManagerActive(ctx context.Context, e host.Exec) bool {
+	out, err := e.Run(ctx, "systemctl", "is-active", "NetworkManager.service")
+	return err == nil && strings.TrimSpace(out) == "active"
 }
 
 func Firmware(root string, kernel string) v1alpha1.FirmwareInfo {

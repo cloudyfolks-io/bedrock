@@ -427,6 +427,11 @@ spec:
                   memoryBytes:
                     format: int64
                     type: integer
+                  networkManager:
+                    description: |-
+                      NetworkManager is true when NetworkManager.service is active. The
+                      nmstate handler needs it and runs only on such hosts.
+                    type: boolean
                   nics:
                     items:
                       properties:

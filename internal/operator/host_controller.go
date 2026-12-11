@@ -59,6 +59,7 @@ func (r *HostReconciler) reconcileHost(ctx context.Context, req ctrl.Request) (c
 	}
 	patch := client.MergeFromWithOptions(node.DeepCopy(), client.MergeFromWithOptimisticLock{})
 	changed := ApplyRoles(&node, host.Spec.Roles, host.Spec.Management.Enabled)
+	changed = ApplyNetworkManager(&node, host.Status.Inventory.NetworkManager) || changed
 	lift, waitImports := importsSettled(node, host, time.Now())
 	if lift {
 		node.Spec.Taints = slices.DeleteFunc(node.Spec.Taints, func(t corev1.Taint) bool { return t.Key == roles.ImagesImportingTaint })

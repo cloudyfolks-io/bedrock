@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -341,6 +342,45 @@ func TestTickReportsMissingHostConfig(t *testing.T) {
 		}
 	}
 	t.Fatalf("conditions %+v", h.Status.Conditions)
+}
+
+// On the 3-node lab management was enabled on an Ubuntu host with
+// systemd-networkd and the nmstate handler crash-looped. The agent reports
+// NetworkManager in the inventory and a managed host without it gets a
+// clear condition.
+func TestTickReportsWhetherNMStateCanRunOnAManagedHost(t *testing.T) {
+	createHost(t, "node-a", true, "")
+	deps := newDeps(&host.FakeExec{}, time.Now())
+	if err := Tick(context.Background(), k8sClient, deps); err != nil {
+		t.Fatal(err)
+	}
+	h := getHost(t, "node-a")
+	c := apimeta.FindStatusCondition(h.Status.Conditions, v1alpha1.ConditionNMStateAvailable)
+	if c == nil || c.Status != metav1.ConditionFalse || c.Reason != "NetworkManagerInactive" || !strings.Contains(c.Message, "NetworkManager.service is not active") || h.Status.Inventory.NetworkManager {
+		t.Fatalf("condition %+v inventory %+v", c, h.Status.Inventory)
+	}
+	deps.Inventory = func(ctx context.Context, e host.Exec, root string) (v1alpha1.Inventory, error) {
+		inv, err := fakeInventory(ctx, e, root)
+		inv.NetworkManager = true
+		return inv, err
+	}
+	if err := Tick(context.Background(), k8sClient, deps); err != nil {
+		t.Fatal(err)
+	}
+	h = getHost(t, "node-a")
+	if c := apimeta.FindStatusCondition(h.Status.Conditions, v1alpha1.ConditionNMStateAvailable); c == nil || c.Status != metav1.ConditionTrue || !h.Status.Inventory.NetworkManager {
+		t.Fatalf("condition %+v inventory %+v", c, h.Status.Inventory)
+	}
+}
+
+func TestTickReportsNoNMStateConditionWhenUnmanaged(t *testing.T) {
+	createHost(t, "node-a", false, "")
+	if err := Tick(context.Background(), k8sClient, newDeps(&host.FakeExec{}, time.Now())); err != nil {
+		t.Fatal(err)
+	}
+	if c := apimeta.FindStatusCondition(getHost(t, "node-a").Status.Conditions, v1alpha1.ConditionNMStateAvailable); c != nil {
+		t.Fatalf("an unmanaged host runs no nmstate handler: %+v", c)
+	}
 }
 
 func TestTickRunsSecurityUpdateInWindow(t *testing.T) {
