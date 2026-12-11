@@ -66,17 +66,32 @@ is less than 256 MiB. In that case, find the objects that fill etcd.
 
 ## Control component replicas
 
-The Bedrock operator and cert-manager (controller, webhook and cainjector)
-use leader election. With 3 or more Hosts with the role `control-plane`, the
-operator runs each of them with 2 replicas. Below 3 controllers they keep 1
-replica. The operator changes the count when a controller joins or leaves.
-The replicas prefer different hosts (preferred pod anti-affinity on
-`kubernetes.io/hostname`).
+With 3 or more Hosts with the role `control-plane`, the operator runs these
+components with 2 replicas. Below 3 controllers they keep 1 replica. The
+operator changes the count when a controller joins or leaves, and a release
+apply sets the same count.
 
-Each of them has a PodDisruptionBudget with `maxUnavailable: 1` and
-`unhealthyPodEvictionPolicy: AlwaysAllow`. A drain can always evict a single
-replica, so a single-node cluster drains as before. With 2 replicas a second
-drain waits until the first replica runs again elsewhere.
+| Component | Why a second replica is safe |
+|---|---|
+| Bedrock operator | Leader election (lease `bedrock-system/bedrock-operator`) |
+| cert-manager controller, cainjector | Leader election |
+| cert-manager webhook | No state |
+| metrics-server | No state |
+| Prometheus (`monitoring/kube-prometheus-stack-prometheus`) | Each replica scrapes on its own and keeps its own volume |
+| Alertmanager (`monitoring/kube-prometheus-stack-alertmanager`) | The replicas form a cluster and send each alert once |
+| CDI operator, CDI controller | Leader election |
+| CDI API server, CDI upload proxy | No state |
+
+The CDI controller, API server and upload proxy are scaled through the
+`CDI` resource (`spec.infra.*Replicas`), the others through their
+`spec.replicas`.
+
+The replicas prefer different hosts (preferred pod anti-affinity on
+`kubernetes.io/hostname`). Each has a PodDisruptionBudget with
+`maxUnavailable: 1` and `unhealthyPodEvictionPolicy: AlwaysAllow`. A drain
+can always evict a single replica, so a single-node cluster drains as before.
+With 2 replicas a second drain waits until the first replica runs again
+elsewhere.
 
 Only the operator that holds the lease `bedrock-system/bedrock-operator`
 exports the `bedrock_*` status series, so the alerts do not see them twice.
@@ -86,9 +101,41 @@ Check the leader:
 kubectl -n bedrock-system get lease bedrock-operator -o jsonpath='{.spec.holderIdentity}'
 ```
 
-Still one replica: Prometheus, Alertmanager, metrics-server, the Rook
-operator, CDI, AAQ and nmstate. A host failure stops them until Kubernetes
-starts them elsewhere (about 30 seconds plus the image start).
+### Prometheus and Alertmanager with 2 replicas
+
+- **Storage.** Every Prometheus replica has its own PersistentVolumeClaim
+  (`prometheus-kube-prometheus-stack-prometheus-db-prometheus-kube-prometheus-stack-prometheus-0`
+  and `-1`) of 50 Gi on the `block` StorageClass. With Ceph replica 3 the
+  second replica adds 150 Gi of raw Ceph capacity. Check the free space
+  before the third controller joins (`ceph df` in the Rook toolbox). The
+  claim of the second replica stays when the cluster shrinks below 3
+  controllers; delete it by hand if you need the space.
+- **Data.** The replicas scrape the same targets on their own. A replica
+  that was down has a gap for that time; the other one has not. The panel
+  and kured query `prometheus-operated`, which resolves to both replicas, and
+  the `kube-prometheus-stack-prometheus` Service keeps a client on one replica
+  (`sessionAffinity: ClientIP`).
+- **Alerts.** Both replicas evaluate every rule. The Prometheus operator
+  drops the `prometheus_replica` label before it sends an alert, and the
+  Alertmanager cluster sends each alert once. The upstream alerts
+  `AlertmanagerClusterDown`, `AlertmanagerMembersInconsistent` and
+  `AlertmanagerClusterFailedToSendAlerts` watch the cluster.
+- **Gossip.** The Alertmanager replicas talk over port 9094 (TCP and UDP)
+  through the Service `alertmanager-operated`. No NetworkPolicy in the
+  `monitoring` namespace selects the Alertmanager pods, so nothing blocks it.
+  Silences replicate between the replicas, so a silence survives the restart
+  of one replica (each replica keeps them on an `emptyDir`).
+
+### Still one replica
+
+| Component | Why |
+|---|---|
+| Rook operator | No leader election (Rook 1.21 starts its manager with `LeaderElection: false`, and the chart fixes `replicas` to 1). Two would reconcile at the same time. Ceph itself, the CSI drivers and the mons keep running while it moves. |
+| nmstate operator, nmstate cert-manager | No leader election. The nmstate handler (DaemonSet) applies the policies; the nmstate webhook already scales with the nodes and has its own budget. |
+| AAQ operator, Prometheus operator, Grafana, kube-state-metrics | AAQ and the Prometheus operator only reconcile. Grafana keeps its state in a single SQLite file. Two kube-state-metrics replicas would export every series twice. |
+
+A host failure stops these until Kubernetes starts them elsewhere (about
+30 seconds after the Node is `NotReady`, plus the image start).
 
 ## Reboots with kured
 

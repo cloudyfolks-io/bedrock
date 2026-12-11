@@ -7,6 +7,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
@@ -20,21 +21,47 @@ const (
 	HAReplicas            = 2
 )
 
-// ControlComponent is a Deployment that runs with leader election, so a
-// second replica is a hot standby.
+// ControlComponent is a workload whose second replica is safe: a Deployment
+// with leader election or without state, or a Prometheus or Alertmanager
+// whose operator runs every replica on its own volume. Its spec.replicas sets
+// the count.
 type ControlComponent struct {
+	Kind      string
 	Namespace string
 	Name      string
 }
 
+const (
+	KindDeployment   = "Deployment"
+	KindPrometheus   = "Prometheus"
+	KindAlertmanager = "Alertmanager"
+)
+
 // ControlComponents run with two replicas once the cluster has three
 // controllers. Each has a PodDisruptionBudget of maxUnavailable 1 with the
 // eviction policy AlwaysAllow, so a single replica never blocks a drain.
+//
+// Not listed, on purpose: the Rook operator and the nmstate operator run
+// without leader election, so a second replica would reconcile at the same
+// time as the first. CDI scales its own Deployments from the CDI resource
+// (see the operator's virtualization addon).
 var ControlComponents = []ControlComponent{
-	{SystemNamespace, "bedrock-operator"},
-	{"cert-manager", "cert-manager"},
-	{"cert-manager", "cert-manager-webhook"},
-	{"cert-manager", "cert-manager-cainjector"},
+	{KindDeployment, SystemNamespace, "bedrock-operator"},
+	{KindDeployment, "cert-manager", "cert-manager"},
+	{KindDeployment, "cert-manager", "cert-manager-webhook"},
+	{KindDeployment, "cert-manager", "cert-manager-cainjector"},
+	{KindDeployment, "kube-system", "monitoring-metrics-server"},
+	{KindDeployment, "cdi", "cdi-operator"},
+	{KindPrometheus, "monitoring", "kube-prometheus-stack-prometheus"},
+	{KindAlertmanager, "monitoring", "kube-prometheus-stack-alertmanager"},
+}
+
+// ControlComponentGVK is the type of a control component.
+func ControlComponentGVK(kind string) schema.GroupVersionKind {
+	if kind == KindDeployment {
+		return schema.GroupVersionKind{Group: "apps", Version: "v1", Kind: kind}
+	}
+	return schema.GroupVersionKind{Group: "monitoring.coreos.com", Version: "v1", Kind: kind}
 }
 
 // ControlReplicas is 2 with three or more controllers and 1 below. One or
@@ -56,7 +83,7 @@ func ControlPlaneNodes(ctx context.Context, c client.Reader) (int, error) {
 }
 
 func isControlComponent(obj *unstructured.Unstructured) bool {
-	return obj.GetKind() == "Deployment" && slices.Contains(ControlComponents, ControlComponent{obj.GetNamespace(), obj.GetName()})
+	return slices.Contains(ControlComponents, ControlComponent{obj.GetKind(), obj.GetNamespace(), obj.GetName()})
 }
 
 // SetControlReplicas sets the replicas of the control components to

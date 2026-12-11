@@ -2,12 +2,15 @@ package release
 
 import (
 	"context"
+	"encoding/json"
 	"os"
+	"slices"
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -147,5 +150,165 @@ func TestCertManagerRendersBudgetsAndScalesWithTheControllers(t *testing.T) {
 		if deployment := objectNamed(groupObjects(scaled, "cert-manager"), "Deployment", name); deployment == nil || replicasOf(t, deployment) != 2 {
 			t.Errorf("%s did not scale", name)
 		}
+	}
+}
+
+func TestSetControlReplicasScalesPrometheusAndAlertmanager(t *testing.T) {
+	prometheus := deploymentObject("monitoring", "kube-prometheus-stack-prometheus", 1)
+	prometheus.SetKind(KindPrometheus)
+	alertmanager := deploymentObject("monitoring", "kube-prometheus-stack-alertmanager", 1)
+	alertmanager.SetKind(KindAlertmanager)
+	lookalike := deploymentObject("monitoring", "kube-prometheus-stack-prometheus", 1)
+	bundle := Bundle{Groups: []Group{{Name: "kube-prometheus-stack", Objects: []*unstructured.Unstructured{prometheus, alertmanager, lookalike}}}}
+	scaled := SetControlReplicas(bundle, map[string]string{VarControlReplicas: "2"})
+	objects := scaled.Groups[0].Objects
+	if replicasOf(t, objects[0]) != 2 || replicasOf(t, objects[1]) != 2 {
+		t.Fatal("Prometheus and Alertmanager must get 2 replicas")
+	}
+	if replicasOf(t, objects[2]) != 1 {
+		t.Fatal("a Deployment with the name of the Prometheus is not a control component")
+	}
+}
+
+func maxUnavailableBudget(t *testing.T, objects []*unstructured.Unstructured, name string) map[string]any {
+	t.Helper()
+	budget := objectNamed(objects, "PodDisruptionBudget", name)
+	if budget == nil {
+		t.Fatalf("missing PodDisruptionBudget %s", name)
+	}
+	spec := budget.Object["spec"].(map[string]any)
+	if spec["maxUnavailable"] != int64(1) || spec["unhealthyPodEvictionPolicy"] != "AlwaysAllow" || spec["minAvailable"] != nil {
+		t.Fatalf("%s budget %v: a single replica must stay evictable", name, spec)
+	}
+	return spec
+}
+
+func TestPrometheusAndAlertmanagerHaveBudgetsAndSpreadOverHosts(t *testing.T) {
+	bundle, _ := buildStack(t)
+	objects := groupObjects(bundle, "kube-prometheus-stack")
+	for _, budget := range []struct{ name, selects string }{
+		{"kube-prometheus-stack-prometheus", "prometheus"},
+		{"kube-prometheus-stack-alertmanager", "alertmanager"},
+	} {
+		spec := maxUnavailableBudget(t, objects, budget.name)
+		if labels, _, _ := unstructured.NestedStringMap(spec, "selector", "matchLabels"); labels["app.kubernetes.io/name"] != budget.selects {
+			t.Errorf("%s budget selects %v", budget.name, labels)
+		}
+	}
+	for _, kind := range []string{KindPrometheus, KindAlertmanager} {
+		var cr *unstructured.Unstructured
+		for _, obj := range objects {
+			if obj.GetKind() == kind {
+				cr = obj
+			}
+		}
+		if cr == nil {
+			t.Fatalf("missing %s", kind)
+		}
+		if !slices.Contains(ControlComponents, ControlComponent{kind, cr.GetNamespace(), cr.GetName()}) {
+			t.Errorf("%s %s/%s is not a control component: the operator would not scale it", kind, cr.GetNamespace(), cr.GetName())
+		}
+		terms, _, _ := unstructured.NestedSlice(cr.Object, "spec", "affinity", "podAntiAffinity", "preferredDuringSchedulingIgnoredDuringExecution")
+		if len(terms) != 1 || terms[0].(map[string]any)["podAffinityTerm"].(map[string]any)["topologyKey"] != "kubernetes.io/hostname" {
+			t.Errorf("%s anti-affinity %v", kind, terms)
+		}
+	}
+	service := objectNamed(objects, "Service", "kube-prometheus-stack-prometheus")
+	if affinity, _, _ := unstructured.NestedString(service.Object, "spec", "sessionAffinity"); affinity != "ClientIP" {
+		t.Errorf("a client must stay on one Prometheus replica, sessionAffinity %q", affinity)
+	}
+	scaled := SetControlReplicas(bundle, map[string]string{VarControlReplicas: "2"})
+	if replicasOf(t, objectNamed(groupObjects(scaled, "kube-prometheus-stack"), KindPrometheus, "kube-prometheus-stack-prometheus")) != 2 {
+		t.Error("Prometheus did not scale")
+	}
+}
+
+// The Alertmanager replicas gossip on port 9094 (TCP and UDP). No policy in
+// the monitoring namespace may select them, or the policy has to allow it.
+func TestNoNetworkPolicyCutsTheAlertmanagerGossip(t *testing.T) {
+	bundle, _ := buildStack(t)
+	alertmanager := map[string]string{"app.kubernetes.io/name": "alertmanager", "alertmanager": "kube-prometheus-stack-alertmanager"}
+	for _, obj := range groupObjects(bundle, "kube-prometheus-stack") {
+		if obj.GetKind() != "NetworkPolicy" {
+			continue
+		}
+		selector, _, _ := unstructured.NestedMap(obj.Object, "spec", "podSelector")
+		raw, err := json.Marshal(selector)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var parsed metav1.LabelSelector
+		if err := json.Unmarshal(raw, &parsed); err != nil {
+			t.Fatal(err)
+		}
+		matcher, err := metav1.LabelSelectorAsSelector(&parsed)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if matcher.Matches(labels.Set(alertmanager)) {
+			t.Errorf("NetworkPolicy %s selects the Alertmanager pods: allow port 9094 between them", obj.GetName())
+		}
+	}
+}
+
+func TestMetricsServerHasABudgetAndSpreadsOverHosts(t *testing.T) {
+	bundle, _ := buildReal(t, "monitoring")
+	objects := groupObjects(bundle, "monitoring")
+	maxUnavailableBudget(t, objects, "monitoring-metrics-server")
+	deployment := objectNamed(objects, "Deployment", "monitoring-metrics-server")
+	if deployment == nil || deployment.GetNamespace() != "kube-system" {
+		t.Fatal("missing Deployment kube-system/monitoring-metrics-server")
+	}
+	if !slices.Contains(ControlComponents, ControlComponent{KindDeployment, deployment.GetNamespace(), deployment.GetName()}) {
+		t.Fatal("the rendered metrics-server Deployment is not a control component")
+	}
+	if _, found, _ := unstructured.NestedSlice(deployment.Object, "spec", "template", "spec", "affinity", "podAntiAffinity", "preferredDuringSchedulingIgnoredDuringExecution"); !found {
+		t.Error("metrics-server has no anti-affinity")
+	}
+	scaled := SetControlReplicas(bundle, map[string]string{VarControlReplicas: "2"})
+	if replicasOf(t, objectNamed(groupObjects(scaled, "monitoring"), "Deployment", "monitoring-metrics-server")) != 2 {
+		t.Error("metrics-server did not scale")
+	}
+}
+
+func TestCDIHasBudgetsAndTheOperatorSpreadsOverHosts(t *testing.T) {
+	objects, err := loadObjects(os.DirFS("../.."), "manifests/50-kubevirt", "kubevirt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"cdi-operator", "cdi-deployment", "cdi-apiserver", "cdi-uploadproxy"} {
+		budget := objectNamed(objects, "PodDisruptionBudget", name)
+		if budget == nil || budget.GetNamespace() != "cdi" {
+			t.Fatalf("missing PodDisruptionBudget cdi/%s", name)
+		}
+		maxUnavailableBudget(t, objects, name)
+	}
+	operator := objectNamed(objects, "Deployment", "cdi-operator")
+	if !slices.Contains(ControlComponents, ControlComponent{KindDeployment, operator.GetNamespace(), operator.GetName()}) {
+		t.Fatal("cdi-operator is not a control component")
+	}
+	affinity, _, _ := unstructured.NestedMap(operator.Object, "spec", "template", "spec", "affinity")
+	if _, together := affinity["podAffinity"]; together {
+		t.Fatal("the cdi-operator replicas must not prefer the same host")
+	}
+	if _, apart := affinity["podAntiAffinity"]; !apart {
+		t.Fatalf("cdi-operator affinity %v", affinity)
+	}
+}
+
+// The Rook and nmstate operators run without leader election: a second
+// replica would reconcile next to the first. They stay at 1 replica.
+func TestOperatorsWithoutLeaderElectionKeepOneReplica(t *testing.T) {
+	for _, component := range ControlComponents {
+		if component.Name == "rook-ceph-operator" || component.Name == "nmstate-operator" {
+			t.Errorf("%s has no leader election and must not be a control component", component.Name)
+		}
+	}
+	objects, err := loadObjects(os.DirFS("../.."), "manifests/30-nmstate", "nmstate")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if replicasOf(t, objectNamed(objects, "Deployment", "nmstate-operator")) != 1 {
+		t.Error("nmstate-operator must keep 1 replica")
 	}
 }

@@ -1,0 +1,52 @@
+# Budgets for the CDI Deployments. The operator scales cdi-operator (leader
+# election) and, through the CDI resource, cdi-deployment (leader election),
+# cdi-apiserver and cdi-uploadproxy to 2 replicas with three or more
+# controllers. maxUnavailable 1 with AlwaysAllow never blocks the drain of a
+# single replica.
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: cdi-operator
+  namespace: cdi
+spec:
+  maxUnavailable: 1
+  unhealthyPodEvictionPolicy: AlwaysAllow
+  selector:
+    matchLabels:
+      name: cdi-operator
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: cdi-deployment
+  namespace: cdi
+spec:
+  maxUnavailable: 1
+  unhealthyPodEvictionPolicy: AlwaysAllow
+  selector:
+    matchLabels:
+      cdi.kubevirt.io: cdi-deployment
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: cdi-apiserver
+  namespace: cdi
+spec:
+  maxUnavailable: 1
+  unhealthyPodEvictionPolicy: AlwaysAllow
+  selector:
+    matchLabels:
+      cdi.kubevirt.io: cdi-apiserver
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: cdi-uploadproxy
+  namespace: cdi
+spec:
+  maxUnavailable: 1
+  unhealthyPodEvictionPolicy: AlwaysAllow
+  selector:
+    matchLabels:
+      cdi.kubevirt.io: cdi-uploadproxy
