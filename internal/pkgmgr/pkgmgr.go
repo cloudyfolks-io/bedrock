@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/cloudyfolks-io/bedrock/internal/host"
 )
@@ -32,7 +33,11 @@ func Detect(osID string) (string, error) {
 	return family, nil
 }
 
+// Install installs the packages that are not installed yet. A host that
+// has them all runs no package manager: apt-get refuses any install while
+// dpkg has an interrupted run to finish, even of installed packages.
 func (m Manager) Install(ctx context.Context, packages []string) error {
+	packages = m.missing(ctx, packages)
 	if len(packages) == 0 {
 		return nil
 	}
@@ -49,6 +54,27 @@ func (m Manager) Install(ctx context.Context, packages []string) error {
 	}
 	_, err := m.Exec.Run(ctx, args[0], args[1:]...)
 	return err
+}
+
+// missing keeps the packages that the package database does not list as
+// installed; a failed query counts as missing.
+func (m Manager) missing(ctx context.Context, packages []string) []string {
+	var missing []string
+	for _, name := range packages {
+		var installed bool
+		switch m.Family {
+		case "apt":
+			out, err := m.Exec.Run(ctx, "dpkg-query", "-W", "-f=${Status}", name)
+			installed = err == nil && strings.TrimSpace(out) == "install ok installed"
+		case "dnf", "zypper":
+			_, err := m.Exec.Run(ctx, "rpm", "-q", name)
+			installed = err == nil
+		}
+		if !installed {
+			missing = append(missing, name)
+		}
+	}
+	return missing
 }
 
 func (m Manager) SecurityUpdate(ctx context.Context) error {
