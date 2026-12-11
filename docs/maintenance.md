@@ -213,7 +213,8 @@ maintenance window of the Host. kured then drains and reboots it.
 - kured also waits when it cannot reach Prometheus.
 - The alert lags Ceph by a scrape and a rule evaluation, and the drain takes
   time. So kured's reboot command is
-  `bedrock reboot-gate -- /bin/systemctl reboot`: after the drain it waits
+  `nsenter -t 1 -n -u -- bedrock reboot-gate -- /bin/systemctl reboot`: after
+  the drain it waits
   for a check of the operator made after it started. The operator checks
   every 10 seconds while a Node carries kured's annotation
   `weave.works/kured-reboot-in-progress`: `ceph status` read directly (not a
@@ -229,6 +230,14 @@ maintenance window of the Host. kured then drains and reboots it.
   restarts, uncordons the Node, releases the lock and tries again in its
   next period. A cordoned host (your own maintenance) therefore holds the
   reboots of all others.
+- kured enters only the mount namespace of the host for its reboot command.
+  `nsenter -n -u` runs the gate in the network and the hostname of the host
+  too: it reads the Host with the kubelet identity of
+  `/var/lib/k0s/kubelet.conf`, whose server is `https://localhost:6443` on a
+  controller and is not reachable from the network of the kured pod, and it
+  names the Host after the hostname, which is the pod name in the pod.
+  Without it the gate fails at once, kured uncordons the Node, and no host
+  ever reboots.
 - The Rook PodDisruptionBudgets block the drain of a second host while PGs
   are degraded.
 

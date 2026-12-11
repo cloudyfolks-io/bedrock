@@ -1,6 +1,7 @@
 package release
 
 import (
+	"encoding/json"
 	"os"
 	"regexp"
 	"strings"
@@ -39,7 +40,10 @@ func TestKuredRebootsOneHostAtATimeAndAsksPrometheus(t *testing.T) {
 	// The Prometheus gate runs before the lock and lags Ceph by a scrape:
 	// on the 3-node lab e2e-2 rebooted in that gap. The reboot itself
 	// waits for a fresh check of the operator.
-	if config["rebootCommand"] != "/usr/local/bin/bedrock reboot-gate -- /bin/systemctl reboot" {
+	// kured enters only the mount namespace of the host; the gate reads
+	// kubelet.conf, whose server is https://localhost:6443 on a controller,
+	// so it must also run in the network namespace of the host.
+	if config["rebootCommand"] != "/usr/bin/nsenter -t 1 -n -u -- /usr/local/bin/bedrock reboot-gate -- /bin/systemctl reboot" {
 		t.Errorf("rebootCommand %v", config["rebootCommand"])
 	}
 }
@@ -84,8 +88,9 @@ func TestKuredRendersThePrometheusGate(t *testing.T) {
 	if daemonSet == nil {
 		t.Fatal("missing DaemonSet kured")
 	}
-	raw, _ := yaml.Marshal(daemonSet.Object)
-	for _, want := range []string{"--prometheus-url=http://prometheus-operated.monitoring.svc:9090", "--alert-filter-regexp=^BedrockRebootBlocked.*$", "--alert-filter-match-only=true", "--alert-firing-only=true", "--concurrency=1", "--lock-release-delay=5m", "--reboot-command=/usr/local/bin/bedrock reboot-gate -- /bin/systemctl reboot"} {
+	// JSON, not YAML: the YAML encoder folds the long reboot command.
+	raw, _ := json.Marshal(daemonSet.Object)
+	for _, want := range []string{"--prometheus-url=http://prometheus-operated.monitoring.svc:9090", "--alert-filter-regexp=^BedrockRebootBlocked.*$", "--alert-filter-match-only=true", "--alert-firing-only=true", "--concurrency=1", "--lock-release-delay=5m", "--reboot-command=/usr/bin/nsenter -t 1 -n -u -- /usr/local/bin/bedrock reboot-gate -- /bin/systemctl reboot"} {
 		if !strings.Contains(string(raw), want) {
 			t.Errorf("kured lacks %s", want)
 		}
