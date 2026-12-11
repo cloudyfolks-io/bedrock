@@ -614,6 +614,15 @@ rules:
   - update
   - watch
 - apiGroups:
+  - policy
+  resources:
+  - poddisruptionbudgets
+  verbs:
+  - create
+  - delete
+  - get
+  - patch
+- apiGroups:
   - postgresql.cnpg.io
   resources:
   - backups
