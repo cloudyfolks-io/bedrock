@@ -125,6 +125,9 @@ func setupControllers(mgr ctrl.Manager, cfg *rest.Config, bundle release.Bundle)
 	if err := mgr.Add(&network.OVNTLSRenewer{Client: mgr.GetClient(), Reader: mgr.GetAPIReader(), Exec: network.ExecFunc(exec), Now: time.Now}); err != nil {
 		return err
 	}
+	if err := (&SpreadReconciler{Client: mgr.GetClient(), Interval: DefaultSpreadInterval, Cooldown: DefaultSpreadCooldown, Now: time.Now}).SetupWithManager(mgr); err != nil {
+		return err
+	}
 	if err := (&AddonReconciler{Client: mgr.GetClient(), Bundle: bundle, Addons: DefaultAddons(), Interval: DefaultAddonInterval, ReadyInterval: DefaultAddonReadyInterval, Exec: exec}).SetupWithManager(mgr); err != nil {
 		return err
 	}

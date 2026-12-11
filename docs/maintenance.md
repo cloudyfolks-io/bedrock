@@ -137,6 +137,38 @@ kubectl -n bedrock-system get lease bedrock-operator -o jsonpath='{.spec.holderI
 A host failure stops these until Kubernetes starts them elsewhere (about
 30 seconds after the Node is `NotReady`, plus the image start).
 
+### Replicas that share a host
+
+A preferred anti-affinity counts only when the scheduler places a pod.
+`bedrock init` starts `bedrock-authn` and `bedrock-proxy` with 2 replicas
+on the only host, and the second CoreDNS replica comes with the first join,
+while the new Node is not ready yet. These replicas stayed on the first host
+for good.
+
+The operator now moves them. For each of these Deployments it checks every
+5 minutes, and when a Node becomes ready, schedulable or changes its taints:
+
+`kube-system/coredns`, `bedrock-system/bedrock-authn`,
+`bedrock-system/bedrock-proxy`, `kube-system/snapshot-controller`,
+`kubevirt/virt-operator`, and the Deployments of the table above except the
+Bedrock operator, which would evict itself.
+
+When the rollout is complete, all running replicas are on one host and
+another Node is ready, schedulable, matches the node selector and the
+required node affinity and has no taint that the pods do not tolerate, the
+operator evicts one replica. The eviction respects the PodDisruptionBudget.
+The ReplicaSet makes a new pod, and its anti-affinity puts it on another
+host. The operator writes the time in the annotation
+`bedrock.cloudyfolks.io/spread-evicted-at` of the Deployment and evicts
+again at the earliest one hour later, so a pod that the scheduler puts back
+on the same host (for example for lack of memory elsewhere) does not loop.
+
+Each of these Deployments prefers one replica per host and has a
+PodDisruptionBudget with `maxUnavailable: 1`. Bedrock adds the
+anti-affinity and the budget to the upstream manifest of the snapshot
+controller, and the budget of `virt-operator`. The anti-affinity stays a preference, not a rule: a single-node
+cluster, or a cluster with one ready host, keeps running all replicas.
+
 ## Reboots with kured
 
 On a Host with `spec.management.enabled: true`, the agent writes

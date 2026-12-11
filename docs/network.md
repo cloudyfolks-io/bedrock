@@ -661,6 +661,7 @@ The sweeper deletes rules whose InternetGateway is gone.
 
 Bedrock runs cluster DNS itself. The Deployment `kube-system/coredns` has one replica for each host, up to two.
 The replicas prefer different nodes. A roll starts the new pod before it stops an old one, so one pod stays ready. The PodDisruptionBudget `coredns` lets a drain stop one at a time.
+The second replica comes with the first join, often before the new node is ready, so the scheduler puts it next to the first one. The operator then evicts one of them so that it moves to the new node (see `docs/maintenance.md`, "Replicas that share a host").
 The addon `dns` sets the replica count.
 The Service `kube-system/kube-dns` takes the tenth address of the service network, `10.96.0.10` with the default service network.
 This is the address that the kubelet gives to every pod as its DNS server.
