@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"strings"
@@ -80,8 +81,33 @@ func TestNodeRemoveAsksForTheHostName(t *testing.T) {
 func TestNodeRemoveTellsHowToResume(t *testing.T) {
 	var removed []string
 	var stderr bytes.Buffer
-	code := RunNodeRemove(context.Background(), nodeRemoveOptions{name: "n3", yes: true, timeout: time.Minute}, nodeDeps(&removed, errors.New("n3: drain: boom")), io.Discard, &stderr)
-	if code != 1 || !strings.Contains(stderr.String(), "Run `bedrock node remove n3` again to continue") {
+	err := &operator.RemovalIncompleteError{Host: "n3", Step: "drain", Err: errors.New("boom")}
+	code := RunNodeRemove(context.Background(), nodeRemoveOptions{name: "n3", yes: true, timeout: time.Minute}, nodeDeps(&removed, err), io.Discard, &stderr)
+	if code != 1 || !strings.Contains(stderr.String(), "n3: drain: boom") || !strings.Contains(stderr.String(), "Run `bedrock node remove n3` again to continue") {
+		t.Fatalf("code %d stderr %q", code, stderr.String())
+	}
+}
+
+// A refusal changed nothing: it must say why and never suggest a second run.
+func TestNodeRemoveRefusalDoesNotSuggestRunningAgain(t *testing.T) {
+	var removed []string
+	var stderr bytes.Buffer
+	refused := &operator.RemovalRefusedError{Host: "n3", Problems: []string{"etcd: removing n3 leaves 2 controllers; a highly available control plane needs 3. Join a replacement controller first"}}
+	code := RunNodeRemove(context.Background(), nodeRemoveOptions{name: "n3", yes: true, timeout: time.Minute}, nodeDeps(&removed, fmt.Errorf("wrapped: %w", refused)), io.Discard, &stderr)
+	out := stderr.String()
+	if code != 1 || !strings.Contains(out, "refusing to remove n3") || !strings.Contains(out, "Join a replacement controller first") || !strings.Contains(out, "Nothing was changed") {
+		t.Fatalf("code %d stderr %q", code, out)
+	}
+	if strings.Contains(out, "again") {
+		t.Fatalf("a refusal must not suggest running again: %q", out)
+	}
+}
+
+func TestNodeRemoveErrorBeforeTheStartDoesNotSuggestContinuing(t *testing.T) {
+	var removed []string
+	var stderr bytes.Buffer
+	code := RunNodeRemove(context.Background(), nodeRemoveOptions{name: "n3", yes: true, timeout: time.Minute}, nodeDeps(&removed, errors.New("ceph status: no mon")), io.Discard, &stderr)
+	if code != 1 || !strings.Contains(stderr.String(), "ceph status: no mon") || strings.Contains(stderr.String(), "again to continue") {
 		t.Fatalf("code %d stderr %q", code, stderr.String())
 	}
 }

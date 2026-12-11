@@ -49,9 +49,16 @@ When the checks pass, the command marks the Host with the annotation
     shrinks `ovn-central` to the remaining masters.
 11. Deletes the Node, then the NodeUpgrades and the Host of the host.
 
-Each step reads the live state first. When the command stops (a timeout, a
-lost SSH session, Ctrl-C), run it again with the same name: it continues
-where it stopped and does not run the safety checks a second time.
+A refusal prints `refusing to remove <host>:` and one line per problem, each
+with what to do about it, then `Nothing was changed.` There is nothing to
+continue: fix the problems (for example join a replacement controller, or add
+an OSD host for a size-3 pool) and only then remove the host.
+
+Each step reads the live state first. When the command stops after the checks
+passed (a timeout, a lost SSH session, Ctrl-C), it prints `The removal of
+<host> has started. Run bedrock node remove <host> again to continue.` Run it
+again with the same name: it continues where it stopped and does not run the
+safety checks a second time.
 
 ## Before you start
 

@@ -118,7 +118,18 @@ func RunNodeRemove(ctx context.Context, o nodeRemoveOptions, deps NodeRemoveDeps
 	ctx, cancel := context.WithTimeout(ctx, o.timeout)
 	defer cancel()
 	if err := deps.Remove(ctx, env, o.name); err != nil {
-		fmt.Fprintf(stderr, "%v\nRun `bedrock node remove %s` again to continue.\n", err, o.name)
+		var refused *operator.RemovalRefusedError
+		var incomplete *operator.RemovalIncompleteError
+		switch {
+		case errors.As(err, &refused):
+			// A refusal changed nothing and cannot be continued: each
+			// problem names its fix.
+			fmt.Fprintf(stderr, "%v\nNothing was changed. Fix the problems above before you remove %s.\n", err, o.name)
+		case errors.As(err, &incomplete):
+			fmt.Fprintf(stderr, "%v\nThe removal of %s has started. Run `bedrock node remove %s` again to continue.\n", err, o.name, o.name)
+		default:
+			fmt.Fprintf(stderr, "%v\nThe removal of %s did not start.\n", err, o.name)
+		}
 		return 1
 	}
 	return 0

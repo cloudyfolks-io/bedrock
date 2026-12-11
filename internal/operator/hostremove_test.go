@@ -3,6 +3,7 @@ package operator
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -94,7 +95,7 @@ func TestRemovalGateNeedsTheOtherControllersHealthy(t *testing.T) {
 	nodes[1] = removalNode("n2", "10.0.0.2", false)
 	hosts[3].Status.Checks.EtcdHealthy = false
 	problems := removalProblems(removalFacts{Target: targetOf("n4", &hosts[3], &nodes[3]), Hosts: hosts, Nodes: nodes})
-	want := []string{"etcd: the controller n1 reports etcd as unhealthy", "etcd: the controller n2 is not Ready"}
+	want := []string{"etcd: the controller n1 reports etcd as unhealthy. Repair its etcd member first (see docs/runbooks/replace-etcd-member.md)", "etcd: the controller n2 is not Ready. Bring it back to Ready first"}
 	if !slices.Equal(problems, want) {
 		t.Fatalf("problems %v, want %v (the target's own health must not count)", problems, want)
 	}
@@ -109,9 +110,9 @@ func TestRemovalGateKeepsCephPoolsPlaceable(t *testing.T) {
 		want   string
 	}{
 		"three hosts, size three": {targetOf("n3", &v1alpha1.Host{ObjectMeta: metav1.ObjectMeta{Name: "n3"}, Spec: v1alpha1.HostSpec{Roles: []string{v1alpha1.RoleCephOSD}}}, nil), cephRemovalFacts{Report: removalCleanReport(64), Tree: crushTreeOf("n1", "n2", "n3"), Pools: pools}, "ceph: pool block has size 3, only 2 OSD hosts would remain; lower storage.replicas or add a host first"},
-		"under min_size":          {targetOf("n2", nil, nil), cephRemovalFacts{Report: removalCleanReport(64), Tree: crushTreeOf("n1", "n2"), Pools: pools}, "ceph: pool block needs 2 hosts for min_size, only 1 OSD hosts would remain; I/O would stop"},
+		"under min_size":          {targetOf("n2", nil, nil), cephRemovalFacts{Report: removalCleanReport(64), Tree: crushTreeOf("n1", "n2"), Pools: pools}, "ceph: pool block needs 2 hosts for min_size, only 1 OSD hosts would remain; I/O would stop. Add an OSD host first"},
 		"four hosts":              {targetOf("n4", nil, nil), cephRemovalFacts{Report: removalCleanReport(64), Tree: crushTreeOf("n1", "n2", "n3", "n4"), Pools: pools}, ""},
-		"PGs not clean":           {targetOf("n4", nil, nil), cephRemovalFacts{Report: cephReport{Health: "HEALTH_WARN", PGs: 64, CleanPGs: 60, ActivePGs: 64}, Tree: crushTreeOf("n1", "n2", "n3", "n4"), Pools: pools}, "ceph: 4 of 64 PGs are not active+clean"},
+		"PGs not clean":           {targetOf("n4", nil, nil), cephRemovalFacts{Report: cephReport{Health: "HEALTH_WARN", PGs: 64, CleanPGs: 60, ActivePGs: 64}, Tree: crushTreeOf("n1", "n2", "n3", "n4"), Pools: pools}, "ceph: 4 of 64 PGs are not active+clean. Wait until every PG is active+clean"},
 		"worker without OSDs":     {targetOf("w1", &worker, nil), cephRemovalFacts{Report: cephReport{Health: "HEALTH_WARN", PGs: 64, CleanPGs: 1, ActivePGs: 1}, Tree: crushTreeOf("n1"), Pools: pools}, ""},
 	}
 	for name, tc := range cases {
@@ -135,7 +136,7 @@ func TestRemovalGateAcceptsADeadHostWhilePGsRecover(t *testing.T) {
 	}
 	stuck := cephReport{Health: "HEALTH_ERR", PGs: 64, CleanPGs: 40, ActivePGs: 60}
 	problems := removalProblems(removalFacts{Target: targetOf("n4", nil, nil), Ceph: &cephRemovalFacts{Report: stuck, Tree: tree, Pools: pools}})
-	if len(problems) != 1 || problems[0] != "ceph: 4 of 64 PGs are not active" {
+	if len(problems) != 1 || problems[0] != "ceph: 4 of 64 PGs are not active. Wait until Ceph has recovered them" {
 		t.Fatalf("dead host with inactive PGs: %v", problems)
 	}
 }
@@ -399,8 +400,14 @@ func TestRemoveHostRefusesBeforeChangingAnything(t *testing.T) {
 		return nil, fmt.Errorf("no exec")
 	}, Interval: time.Millisecond, Log: func(string) {}}
 	err = RemoveHost(ctx, env, "n3")
-	if err == nil || !strings.Contains(err.Error(), "refusing to remove n3") || !strings.Contains(err.Error(), "leaves 2 controllers") {
+	var refused *RemovalRefusedError
+	if !errors.As(err, &refused) || !strings.Contains(err.Error(), "refusing to remove n3") || !strings.Contains(err.Error(), "leaves 2 controllers") {
 		t.Fatalf("err %v", err)
+	}
+	for _, problem := range refused.Problems {
+		if !strings.Contains(problem, ". ") {
+			t.Fatalf("problem %q must say what to do", problem)
+		}
 	}
 	var node corev1.Node
 	if err := c.Get(ctx, client.ObjectKey{Name: "n3"}, &node); err != nil || node.Spec.Unschedulable {

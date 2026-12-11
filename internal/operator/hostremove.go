@@ -241,7 +241,7 @@ func etcdRemovalProblems(f removalFacts) []string {
 	var problems []string
 	switch {
 	case left < 1:
-		return []string{fmt.Sprintf("etcd: %s is the only controller", f.Target.Name)}
+		return []string{fmt.Sprintf("etcd: %s is the only controller; the cluster cannot run without it. Join another controller first", f.Target.Name)}
 	case len(controllers) >= minHAControllers && left < minHAControllers:
 		problems = append(problems, fmt.Sprintf("etcd: removing %s leaves %d controllers; a highly available control plane needs %d. Join a replacement controller first", f.Target.Name, left, minHAControllers))
 	}
@@ -252,9 +252,9 @@ func etcdRemovalProblems(f removalFacts) []string {
 		node, ok := findNode(f.Nodes, host.Name)
 		switch {
 		case !ok || !nodeReady(node):
-			problems = append(problems, fmt.Sprintf("etcd: the controller %s is not Ready", host.Name))
+			problems = append(problems, fmt.Sprintf("etcd: the controller %s is not Ready. Bring it back to Ready first", host.Name))
 		case !hostChecks(host).EtcdHealthy:
-			problems = append(problems, fmt.Sprintf("etcd: the controller %s reports etcd as unhealthy", host.Name))
+			problems = append(problems, fmt.Sprintf("etcd: the controller %s reports etcd as unhealthy. Repair its etcd member first (see docs/runbooks/replace-etcd-member.md)", host.Name))
 		}
 	}
 	return problems
@@ -270,7 +270,7 @@ func cephRemovalProblems(target removalTarget, ceph cephRemovalFacts) []string {
 	for _, pool := range ceph.Pools {
 		switch {
 		case left < pool.MinSize:
-			problems = append(problems, fmt.Sprintf("ceph: pool %s needs %d hosts for min_size, only %d OSD hosts would remain; I/O would stop", pool.Name, pool.MinSize, left))
+			problems = append(problems, fmt.Sprintf("ceph: pool %s needs %d hosts for min_size, only %d OSD hosts would remain; I/O would stop. Add an OSD host first", pool.Name, pool.MinSize, left))
 		case left < pool.Size:
 			problems = append(problems, fmt.Sprintf("ceph: pool %s has size %d, only %d OSD hosts would remain; lower storage.replicas or add a host first", pool.Name, pool.Size, left))
 		}
@@ -278,15 +278,44 @@ func cephRemovalProblems(target removalTarget, ceph cephRemovalFacts) []string {
 	dead := len(osds) > 0 && !slices.ContainsFunc(osds, func(osd crushOSD) bool { return osd.Up })
 	switch {
 	case dead && ceph.Report.ActivePGs != ceph.Report.PGs:
-		problems = append(problems, fmt.Sprintf("ceph: %d of %d PGs are not active", ceph.Report.PGs-ceph.Report.ActivePGs, ceph.Report.PGs))
+		problems = append(problems, fmt.Sprintf("ceph: %d of %d PGs are not active. Wait until Ceph has recovered them", ceph.Report.PGs-ceph.Report.ActivePGs, ceph.Report.PGs))
 	case !dead && ceph.Report.CleanPGs != ceph.Report.PGs:
-		problems = append(problems, cephPGProblem(ceph.Report))
+		if problem := cephPGProblem(ceph.Report); problem != "" {
+			problems = append(problems, problem+". Wait until every PG is active+clean")
+		}
 	}
 	return problems
 }
 
+// RemovalRefusedError is the refusal of the safety checks. RemoveHost changed
+// nothing; each problem says what to fix.
+type RemovalRefusedError struct {
+	Host     string
+	Problems []string
+}
+
+func (e *RemovalRefusedError) Error() string {
+	return fmt.Sprintf("refusing to remove %s:\n  %s", e.Host, strings.Join(e.Problems, "\n  "))
+}
+
+// RemovalIncompleteError is a step that failed after the removal started.
+// Running RemoveHost again continues at that step.
+type RemovalIncompleteError struct {
+	Host string
+	Step string
+	Err  error
+}
+
+func (e *RemovalIncompleteError) Error() string {
+	return fmt.Sprintf("%s: %s: %v", e.Host, e.Step, e.Err)
+}
+
+func (e *RemovalIncompleteError) Unwrap() error { return e.Err }
+
 // RemoveHost takes the host name out of the cluster. Every step checks the
 // live state first, so a second run continues where the first one stopped.
+// A refusal is a *RemovalRefusedError, a step that fails after the start a
+// *RemovalIncompleteError.
 func RemoveHost(ctx context.Context, env RemoveEnv, name string) error {
 	host, node, err := readTarget(ctx, env.Client, name)
 	if err != nil {
@@ -295,7 +324,10 @@ func RemoveHost(ctx context.Context, env RemoveEnv, name string) error {
 	target := targetOf(name, host, node)
 	if host == nil && node == nil {
 		env.Log(fmt.Sprintf("%s has no Host and no Node", name))
-		return removeEtcdMember(ctx, env, target)
+		if err := removeEtcdMember(ctx, env, target); err != nil {
+			return &RemovalIncompleteError{Host: name, Step: "etcd member", Err: err}
+		}
+		return nil
 	}
 	ceph, err := cephFacts(ctx, env)
 	if err != nil {
@@ -307,7 +339,7 @@ func RemoveHost(ctx context.Context, env RemoveEnv, name string) error {
 			return err
 		}
 		if problems := removalProblems(removalFacts{Target: target, Hosts: hosts, Nodes: nodes, Ceph: ceph}); len(problems) > 0 {
-			return fmt.Errorf("refusing to remove %s:\n  %s", name, strings.Join(problems, "\n  "))
+			return &RemovalRefusedError{Host: name, Problems: problems}
 		}
 		if err := markRemoving(ctx, env.Client, host); err != nil {
 			return err
@@ -336,7 +368,7 @@ func RemoveHost(ctx context.Context, env RemoveEnv, name string) error {
 	}
 	for _, step := range steps {
 		if err := step.run(); err != nil {
-			return fmt.Errorf("%s: %s: %w", name, step.label, err)
+			return &RemovalIncompleteError{Host: name, Step: step.label, Err: err}
 		}
 	}
 	env.Log(fmt.Sprintf("%s removed. Before you reuse the machine run `bedrock reset --yes` on it and wipe its OSD disks", name))
