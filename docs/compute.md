@@ -26,7 +26,7 @@ The condition `Ready` shows the reason `NotInProject`.
 | `disks` | List of Volumes with an optional bus and an optional `serial`. |
 | `cdroms` | List of ISO image names. |
 | `networks` | List of Subnets with security groups, an optional MAC address and an optional fixed `address`. |
-| `cloudInit` | `userData`, `networkData` or a `secretRef`. |
+| `cloudInit` | `userData`, `networkData` or a `secretRef`. Without it, the VM gets an empty `#cloud-config` document. |
 | `sshKeys` | Names of SSHKey objects. |
 | `running` | The wanted run state. The default is `true`. |
 | `evictionStrategy` | `LiveMigrate`, `LiveMigrateIfPossible` or `None`. |
