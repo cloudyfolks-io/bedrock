@@ -134,6 +134,10 @@ func fakeHost(t *testing.T) (string, *host.FakeExec) {
 		"/usr/local/bin/k0s kubectl get --raw=/readyz": "ok",
 		"sysctl -p " + filepath.Join(root, "etc", "sysctl.d", "80-bedrock-base.conf"): "",
 		"apparmor_parser -r " + filepath.Join(root, host.ContainerdAppArmorFile):      "",
+		"blockdev --getsize64 /dev/sdb":                                               "268435456000",
+	}, ResponsePrefixes: map[string]string{
+		// No copy of a BlueStore label at 1, 10 or 100 GiB.
+		"dd if=/dev/sdb ": "",
 	}, Errors: map[string]error{
 		"blkid -p -o value -s TYPE /dev/sdb": &host.ExitError{Code: 2},
 		"ping -c 1 -W 1 10.0.10.10":          &host.ExitError{Code: 1},

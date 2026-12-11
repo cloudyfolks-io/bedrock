@@ -312,3 +312,17 @@ func TestHostInsideAConfiguredClusterNetworkIsRefused(t *testing.T) {
 		t.Fatalf("10.16.3.4 is outside the configured networks: %+v", got)
 	}
 }
+
+// wipefs -a leaves the copies of the BlueStore label of an old OSD, and
+// Rook skips such a disk: refuse it before the install.
+func TestRunRefusesADeviceWithACopyOfABlueStoreLabel(t *testing.T) {
+	results := Run(context.Background(), goodExec(), goodFacts(), []host.Device{{Path: "/dev/sdb", Block: true, BlueStoreCopyAt: "1 GiB"}}, goodConfig(), []string{"ubuntu-24.04"})
+	if !Blocked(results) {
+		t.Fatalf("a label copy must block: %s", Format(results))
+	}
+	for _, r := range results {
+		if r.Name == "device-/dev/sdb" && (r.OK || !strings.Contains(r.Message, "BlueStore label at 1 GiB") || !strings.Contains(r.Message, "docs/install-datacenter.md")) {
+			t.Fatalf("result %+v", r)
+		}
+	}
+}

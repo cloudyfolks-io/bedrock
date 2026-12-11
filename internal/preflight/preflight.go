@@ -188,6 +188,8 @@ func deviceCheck(device host.Device, adoptFSID string) Result {
 		return Result{Name: name, Fatal: true, Message: fmt.Sprintf("Ceph label fsid %s does not match storage.adopt.fsid", device.CephFSID)}
 	case device.Signature != "" && !labelled:
 		return Result{Name: name, Fatal: true, Message: fmt.Sprintf("has a %s signature, wipe it first", device.Signature)}
+	case device.Signature == "" && device.BlueStoreCopyAt != "":
+		return Result{Name: name, Fatal: true, Message: fmt.Sprintf("has a copy of a BlueStore label at %s that wipefs and sgdisk do not remove, and Rook would skip the disk as an OSD of another Ceph cluster: zero the first MiB at 0, 1, 10, 100 and 1000 GiB (see docs/install-datacenter.md, step 1)", device.BlueStoreCopyAt)}
 	}
 	return Result{Name: name, Fatal: true, OK: true}
 }

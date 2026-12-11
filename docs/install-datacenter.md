@@ -103,7 +103,23 @@ On each host:
 2. Set a unique host name, NTP, the management interface with the default
    route, and the provider network interfaces.
 3. Wipe the OSD disks that held data: `wipefs -a` and `sgdisk --zap-all` on
-   each disk. Check the disk name twice. Bedrock never wipes a disk.
+   each disk. A disk that was a Ceph OSD (Ceph 19 or later) also keeps
+   copies of its BlueStore label at 1, 10, 100 and 1000 GiB, which these
+   tools do not remove; Rook would skip the disk as an OSD of another Ceph
+   cluster and the storage never gets ready. Zero the first MiB at each
+   offset too:
+
+   ```sh
+   disk=/dev/disk/by-id/<disk>
+   size=$(blockdev --getsize64 "$disk")
+   for gib in 0 1 10 100 1000; do
+     [ $((gib * 1073741824 + 1048576)) -le "$size" ] &&
+       dd if=/dev/zero of="$disk" bs=1M seek=$((gib * 1024)) count=1 oflag=direct
+   done
+   ```
+
+   Check the disk name twice. Bedrock never wipes a disk. The preflight of
+   `bedrock init` refuses a disk with a signature or a label copy.
 4. Copy the `bedrock` binary and, for an install without internet access,
    the release bundle (`--bundle`).
 
