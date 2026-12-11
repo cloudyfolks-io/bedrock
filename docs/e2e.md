@@ -444,7 +444,7 @@ The step skips when the cluster has no `block` StorageClass.
 
 The e2e cluster has no internet, so a worker cannot install k0s there.
 The worker join runs in `hack/lab-cluster.sh proof` on a host with KVM and internet.
-The stage makes a security group, the `Cluster`, a `JoinTokenRequest`, the cloud-init Secret and the worker `VirtualMachine`.
+The stage makes a security group, the `Cluster`, a `JoinTokenRequest`, the join Secret `<vm>-join` and the worker `VirtualMachine` that reads it.
 It then waits for the Node to be Ready and runs `logs` and `exec` in the child through the konnectivity agent.
 The stage `down` removes the objects.
 
@@ -452,13 +452,14 @@ The stage `down` removes the objects.
 
 The steps of `hack/e2e/tenant/clusters.sh` run in this order.
 They use the SecurityGroup `web` and the image `cirros`.
+`E2E_CLUSTERS_WORKER_IMAGE` names another worker image: set it to an image that installs k0s (for example `ubuntu-24.04`) on a cluster whose workers have internet egress, and `clusters_provision` also waits for the worker Node.
 The k0smotron and k0s images are in the offline bundle, so no fixture is needed.
 
 | Step | Check |
 | --- | --- |
 | `clusters_addon_off` | The addon `clusters` is off by default. A `KubernetesCluster` has `Ready=False` with the reason `AddonDisabled`, and no k0smotron `Cluster` and no VM exist. The delete releases the finalizer. |
 | `clusters_proof` | The hand-made control plane proof of the section above. It turns the addon on. |
-| `clusters_provision` | A cluster gets a status address inside the Subnet. The control plane becomes ready, and the address is the address of the pod `kmc-kc-0`. The Secret `kc-kubeconfig` exists, and the endpoint is `https://<address>:6443`. The worker VM `kc-a` and the Secret `kc-a-cloudinit` exist, and the VM spec holds no token. |
+| `clusters_provision` | A cluster gets a status address inside the Subnet. The control plane becomes ready, and the address is the address of the pod `kmc-kc-0`. The Secret `kc-kubeconfig` exists, and the endpoint is `https://<address>:6443`. The worker VM `kc-a` reads the join Secret `kc-a-join`, which the cluster owns, and the VM spec holds no token. The VM reaches `Running` within 900 s, and the VM owns its own Secret `kc-a-cloudinit`; otherwise the step fails with the phase and the `Ready` reason of the VM and the `Ready` condition of the cluster. With `E2E_CLUSTERS_WORKER_IMAGE`, the Node `kc-a` becomes Ready in the child cluster within 1200 s; without it the step prints that the join is not checked. |
 | `clusters_duplicate_address` | A second cluster that pins the address of the first has `AddressInUse`, makes no control plane and records no address. |
 | `clusters_suspend` | `suspended: true` stops the worker VM and gives the phase `Suspended`. The control plane keeps running. Resume starts the VM. |
 | `clusters_delete` | The delete leaves no VM, no k0smotron `Cluster`, no StatefulSet, no volume claim, no token request and no Fabric `IP` object of the control plane pod. |
