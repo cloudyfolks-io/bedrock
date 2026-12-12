@@ -65,7 +65,10 @@ func (r *ClusterReconciler) reconcileFabricMasters(ctx context.Context) error {
 	base := release.WithPodMTU(vars, cluster.Spec.PodMTU)
 	err = r.growCentral(ctx, base, steps)
 	if err == nil {
-		err = release.UpgradeGroup(ctx, r.Client, r.Bundle, release.WithMasters(base, steps[len(steps)-1]), r.Gates, r.Interval, r.GroupTimeout, fabricGroupName, beforeGroupHooks(r.Client), prepareComponentRollout(env), componentHook(env, cluster))
+		// The masters changed, not the version: no upgrade hooks. They ran on
+		// every join before, and the pre-upgrade hook failed on the joining
+		// host whose ovs-ovn pod was not up yet.
+		err = release.ReapplyGroup(ctx, r.Client, r.Bundle, release.WithMasters(base, steps[len(steps)-1]), r.Gates, r.Interval, r.GroupTimeout, fabricGroupName, beforeGroupHooks(r.Client), prepareComponentRollout(env), componentHook(env, cluster))
 	}
 	if err != nil {
 		if ctx.Err() != nil {

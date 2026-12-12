@@ -26,7 +26,7 @@ The condition `Ready` shows the reason `NotInProject`.
 | `disks` | List of Volumes with an optional bus and an optional `serial`. |
 | `cdroms` | List of ISO image names. |
 | `networks` | List of Subnets with security groups, an optional MAC address and an optional fixed `address`. |
-| `cloudInit` | `userData`, `networkData` or a `secretRef`. |
+| `cloudInit` | `userData`, `networkData` or a `secretRef`. Without it, the VM gets an empty `#cloud-config` document. |
 | `sshKeys` | Names of SSHKey objects. |
 | `running` | The wanted run state. The default is `true`. |
 | `evictionStrategy` | `LiveMigrate`, `LiveMigrateIfPossible` or `None`. |
@@ -147,7 +147,7 @@ The check fails in these cases:
 - The address is not in the CIDR of the Subnet.
 - The address is the gateway, the network address, the broadcast address or an address in `excludeIPs`.
 - Another NIC holds the address.
-  This is the pinned address of an older VM, or an address that Fabric gave to another VM or pod of the Subnet.
+  This is the pinned address of an older VM, the address of a Database in `status.addresses` or `status.proxyAddress`, or an address that Fabric gave to another VM or pod of the Subnet.
 
 When a check fails, the VM does not start.
 The conditions `Ready` and `NetworkReady` show the reason.
@@ -292,6 +292,18 @@ With `LiveMigrate`, one VM that cannot migrate blocks the reboot of its node.
 With `LiveMigrateIfPossible`, the reboot stops this VM.
 Check the condition `LiveMigratable` of a VM before you plan a reboot.
 
+## Host failure
+
+A VM with `running: true` has the KubeVirt `runStrategy: Always`. When its
+host dies, KubeVirt starts it on another host only after the host is fenced:
+powered off through its BMC, or confirmed off by an admin with
+`bedrock node fence <host> --confirm-powered-off`. Until then the VM stays
+`Running` on the dead host, because a second copy could write the same disk.
+With a verified BMC the restart follows the Setting `fencing.grace-period`
+(5 minutes) plus the VM boot. The guest boots from its disk as after a power
+loss. See [Host fencing](maintenance.md#host-fencing) and the runbook
+[Fence a host](runbooks/fence-host.md).
+
 ## Volume hot-plug
 
 KubeVirt 1.9.0 has the feature gate `DeclarativeHotplugVolumes` in state Beta.
@@ -383,6 +395,24 @@ The operator keeps this catalog on.
 The role `bedrock-instancetype-reader` lets all signed-in users read the catalog.
 The role does not give any other right.
 
+## Container AppArmor profile
+
+containerd confines each container with its AppArmor profile `cri-containerd.apparmor.d`.
+Ubuntu 26.04 sets `kernel.apparmor_restrict_unprivileged_unconfined = 1`.
+With this setting the container processes get the stacked label `cri-containerd.apparmor.d//&unconfined`.
+The profile of containerd allows signals and ptrace only for the label `cri-containerd.apparmor.d`.
+QEMU then cannot signal its own vCPU threads, and every VM stops with `qemu:cpus_kick_thread: Permission denied`.
+
+`bedrock init` and `bedrock join` therefore install the profile before k0s starts, when AppArmor is enabled on the host.
+The profile is the default profile of the containerd that k0s ships, plus two rules.
+The rules allow `signal` and `ptrace` for the peer `cri-containerd.apparmor.d//&unconfined`.
+The file is `/etc/apparmor.d/bedrock-cri-containerd`.
+`apparmor.service` loads it at boot, before k0s.
+containerd does not generate its own profile when a profile of that name is loaded.
+The agent installs the profile again with the HostConfig step `containerdAppArmor`.
+On a host without AppArmor the step is `Skipped`.
+Bedrock does not change the sysctl, and pods stay confined.
+
 ## Limits
 
 - A VM with `cpu.dedicated` needs the static CPU manager policy of the kubelet. Without it the VM has the phase `Failed`.
@@ -410,7 +440,7 @@ Run `kubectl describe virtualmachine <name>` and read the condition `Ready`.
 | `SubnetNotReady` | A Subnet is missing or not ready. | Check the Subnet condition. |
 | `AddressOutsideSubnet` | The `address` of a network is not in the CIDR of its Subnet. | Use an address in the CIDR. |
 | `AddressReserved` | The `address` of a network is the gateway, the network address, the broadcast address or an excluded address. | Use another address. |
-| `AddressInUse` | Another VM pins the `address`, or Fabric gave it to another NIC of the Subnet. | Use another address, or free the address. The operator checks again in 30 seconds. |
+| `AddressInUse` | Another VM pins the `address`, a Database of the Subnet has it, or Fabric gave it to another NIC of the Subnet. | Use another address, or free the address. The operator checks again in 30 seconds. |
 | `SecurityGroupNotReady` | A security group is missing or not ready. | Check the security group condition. |
 | `SSHKeyNotReady` | An SSHKey is missing or not valid. | Check the SSHKey condition. |
 | `VolumeNotFound` | A Volume does not exist. | Create the Volume. |

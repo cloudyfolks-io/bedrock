@@ -202,11 +202,13 @@ func (s *Sweeper) owners(ctx context.Context) (map[OwnerKey]types.UID, error) {
 	var gateways v1alpha1.InternetGatewayList
 	var zones v1alpha1.DNSZoneList
 	var groups v1alpha1.SecurityGroupList
+	var kubernetesClusters v1alpha1.KubernetesClusterList
 	var namespaces corev1.NamespaceList
 	err := errors.Join(
 		s.Client.List(ctx, &namespaces),
 		s.Client.List(ctx, &networks), s.Client.List(ctx, &subnets), s.Client.List(ctx, &eips),
 		s.Client.List(ctx, &balancers), s.Client.List(ctx, &gateways), s.Client.List(ctx, &zones), s.Client.List(ctx, &groups),
+		s.Client.List(ctx, &kubernetesClusters),
 	)
 	if err != nil {
 		return nil, err
@@ -239,6 +241,11 @@ func (s *Sweeper) owners(ctx context.Context) (map[OwnerKey]types.UID, error) {
 	}
 	for i := range groups.Items {
 		record("SecurityGroup", &groups.Items[i])
+	}
+	// The API address of a highly available KubernetesCluster is a Vip with
+	// SwitchLBRules.
+	for i := range kubernetesClusters.Items {
+		record("KubernetesCluster", &kubernetesClusters.Items[i])
 	}
 	return owners, nil
 }

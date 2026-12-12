@@ -52,7 +52,7 @@
         "namespace": "acme-web"
       },
       "spec": {
-        "quotaGB": 0
+        "quotaGB": 5
       },
       "status": {
         "conditions": [

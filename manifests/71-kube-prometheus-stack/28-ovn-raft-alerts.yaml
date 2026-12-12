@@ -1,0 +1,36 @@
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: bedrock-ovn-raft
+  namespace: monitoring
+spec:
+  groups:
+    - name: bedrock.ovn-raft
+      rules:
+        - alert: OVNDatabaseDown
+          expr: 'kube_ovn_db_status == 0'
+          for: 5m
+          labels:
+            severity: critical
+          annotations:
+            summary: 'An OVN database is down.'
+            description: 'The OVN database {{ $labels.db_name }} on {{ $labels.hostname }} does not answer for 5 minutes. The fabric-monitor reads the database of the master it runs on.'
+            runbook_url: https://github.com/cloudyfolks-io/bedrock/blob/main/docs/alerts.md#ovndatabasedown
+        - alert: OVNRaftServerNotClusterMember
+          expr: 'kube_ovn_cluster_status{server_status!="cluster member"} == 1'
+          for: 5m
+          labels:
+            severity: critical
+          annotations:
+            summary: 'An OVN raft server is not a cluster member.'
+            description: 'The {{ $labels.db_name }} server {{ $labels.server_id }} on {{ $labels.hostname }} has the raft status {{ $labels.server_status }} for 5 minutes.'
+            runbook_url: https://github.com/cloudyfolks-io/bedrock/blob/main/docs/alerts.md#ovnraftservernotclustermember
+        - alert: OVNRaftElectionsFrequent
+          expr: 'changes(kube_ovn_cluster_term[30m]) > 3'
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: 'The OVN raft cluster elects leaders often.'
+            description: 'The raft term of {{ $labels.db_name }} on {{ $labels.hostname }} changed {{ $value }} times in 30 minutes. The masters are overloaded, or the network between them drops packets.'
+            runbook_url: https://github.com/cloudyfolks-io/bedrock/blob/main/docs/alerts.md#ovnraftelectionsfrequent

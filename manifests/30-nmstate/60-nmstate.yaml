@@ -5,3 +5,4 @@ metadata:
 spec:
   nodeSelector:
     bedrock.cloudyfolks.io/managed: "true"
+    bedrock.cloudyfolks.io/network-manager: "true"

@@ -47,7 +47,7 @@ func TestBuildpacksPhasesRunInOrderWithTheExporterLast(t *testing.T) {
 			t.Errorf("%s: image %s command %v", c.Name, c.Image, c.Command)
 		}
 	}
-	if pod.Containers[0].Image != "paketobuildpacks/builder-jammy-base:0.4.640" || !reflect.DeepEqual(pod.Containers[0].Command, []string{"/cnb/lifecycle/exporter"}) {
+	if pod.Containers[0].Image != "paketobuildpacks/builder-jammy-base:0.4.640" || !reflect.DeepEqual(pod.Containers[0].Command, []string{"sh", "-c", cnbExporterScript, "exporter"}) {
 		t.Fatalf("exporter %+v", pod.Containers[0])
 	}
 }

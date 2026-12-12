@@ -1852,6 +1852,9 @@ msgstr "مستأجر"
 msgid "inventory.unknownType"
 msgstr "نوع منبع را انتخاب کنید"
 
+msgid "inventory.buildConfigs"
+msgstr "پیکربندی‌های ساخت"
+
 msgid "inventory.vmRestores"
 msgstr "بازیابی‌های ماشین مجازی"
 

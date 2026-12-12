@@ -20,10 +20,11 @@ owned_kinds=(
   kubernetesclusters.bedrock.cloudyfolks.io
   clusters.k0smotron.io
   jointokenrequests.k0smotron.io
-  clusters.postgresql.cnpg.io
-  objectstores.barmancloud.cnpg.io
   certificates.cert-manager.io
 )
+if [ "$legacy_services" = 1 ]; then
+  owned_kinds+=(clusters.postgresql.cnpg.io objectstores.barmancloud.cnpg.io)
+fi
 
 owned_objects_gone() {
   local joined

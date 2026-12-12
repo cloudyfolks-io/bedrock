@@ -66,6 +66,14 @@ done
                     self.assertIn(config, before_build)
                     self.assertIn(config, after_push)
 
+    def test_containerfile_base_images_are_pinned_by_digest(self):
+        # The release image embeds what these stages produce; a moving tag changes it silently.
+        stages = [line for line in (ROOT / "Containerfile").read_text().splitlines() if line.startswith("FROM ")]
+        self.assertEqual(len(stages), 3)
+        for line in stages:
+            with self.subTest(stage=line):
+                self.assertRegex(line, r"^FROM (--platform=\$BUILDPLATFORM )?\S+:\S+@sha256:[0-9a-f]{64}( AS \w+)?$")
+
     def test_host_install_runners_are_supported(self):
         jobs = ci_jobs()
         supported = (ROOT / "release/components.yaml").read_text().splitlines()

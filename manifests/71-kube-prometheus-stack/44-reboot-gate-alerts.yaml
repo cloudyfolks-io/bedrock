@@ -1,0 +1,19 @@
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: bedrock-reboot-gate
+  namespace: monitoring
+spec:
+  groups:
+    - name: bedrock.reboot-gate
+      interval: 10s
+      rules:
+        - alert: BedrockRebootBlockedByCeph
+          expr: 'max(max_over_time(ceph_health_status[2m])) > 0 or (absent(ceph_health_status) and on() count(kube_pod_info{namespace="rook-ceph",pod=~"rook-ceph-mon-.*"}) > 0)'
+          labels:
+            severity: warning
+            purpose: reboot-gate
+          annotations:
+            summary: 'kured holds reboots: Ceph is not HEALTH_OK.'
+            description: 'Ceph was not HEALTH_OK in the last 2 minutes, or its metrics are missing while monitors run. kured reboots no host until Ceph has been healthy for 2 minutes. Before the reboot itself, bedrock reboot-gate checks Ceph again without Prometheus. Alertmanager sends this alert to the receiver null.'
+            runbook_url: https://github.com/cloudyfolks-io/bedrock/blob/main/docs/alerts.md#bedrockrebootblockedbyceph

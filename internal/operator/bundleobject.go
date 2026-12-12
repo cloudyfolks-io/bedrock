@@ -39,7 +39,17 @@ func bundleObject(bundle release.Bundle, group string, gvk schema.GroupVersionKi
 			if err != nil {
 				return nil, false, err
 			}
-			return substituted.Groups[0].Objects[0], true, nil
+			rendered := substituted.Groups[0].Objects[0]
+			if release.IsControlComponent(rendered) {
+				// The replicas of a control component follow the controller
+				// count: the release apply and reconcileControlReplicas set
+				// them. An addon that applied the bundle value would take
+				// them back to 1 at every reconcile on a cluster with three
+				// controllers, and the Deployment would scale up and down
+				// several times a second.
+				unstructured.RemoveNestedField(rendered.Object, "spec", "replicas")
+			}
+			return rendered, true, nil
 		}
 	}
 	return nil, false, nil

@@ -20,13 +20,22 @@ network_underlay() {
   expect_equal "default.$NS.fabric $TENANT" "$(fabric_by_label subnets Subnet default -o jsonpath='{.items[0].spec.provider} {.items[0].spec.vpc}')" "fabric subnet"
 }
 
+# fabric-frr runs on every node with the fabric-gateway role, so the count
+# follows the gateway nodes of the cluster, not a single host.
 network_frr_agent() {
-  local node
+  local node gateways
   node=$(hostname | tr '[:upper:]' '[:lower:]')
   expect_equal true "$(kubectl get node "$node" -o jsonpath='{.metadata.labels.fabric\.cloudyfolks\.io/external-gw}')" "gateway node label"
   expect_equal true "$(kubectl -n kube-system get daemonset fabric-frr -o jsonpath='{.spec.template.spec.nodeSelector.fabric\.cloudyfolks\.io/external-gw}')" "fabric-frr node selector"
-  wait_jsonpath 300 1 -n kube-system get daemonset fabric-frr -o jsonpath='{.status.numberReady}'
-  retry_until 120 frr_pod_running_on "$node"
+  gateways=$(gateway_nodes)
+  wait_jsonpath 300 "$(wc -w <<<"$gateways")" -n kube-system get daemonset fabric-frr -o jsonpath='{.status.numberReady}'
+  for node in $gateways; do
+    retry_until 120 frr_pod_running_on "$node"
+  done
+}
+
+gateway_nodes() {
+  kubectl get nodes -l fabric.cloudyfolks.io/external-gw=true -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}'
 }
 
 frr_pod_running_on() {
@@ -370,6 +379,7 @@ metadata:
   annotations:
     $2: $3
 spec:
+  runtimeClassName: kata
   containers:
     - name: pause
       image: $1
@@ -442,13 +452,13 @@ probe_vm_cleanup() {
     guest_console_log "$name" >&2 || true
     kubectl -n "$NS" get virtualmachine "$name" -o yaml >&2 || true
   fi
-  kubectl -n "$NS" delete virtualmachine "$name" --ignore-not-found
-  wait_gone 180 virtualmachine "$name" -n "$NS"
-  wait_empty 180 -n "$NS" get pods -l "vm.kubevirt.io/name=$name"
+  kubectl -n "$NS" delete virtualmachine "$name" --ignore-not-found --wait=false || return 1
+  wait_gone 180 virtualmachine "$name" -n "$NS" || return 1
+  wait_empty 180 -n "$NS" get pods -l "vm.kubevirt.io/name=$name" || return 1
   wait_gone 180 datavolume "$name-root" -n "$NS"
 }
 
-internet_gateway_manifest() {
+internet_gateway_ip_manifest() {
   cat <<GATEWAY
 apiVersion: bedrock.cloudyfolks.io/v1alpha1
 kind: ElasticIP
@@ -459,7 +469,11 @@ spec:
   target:
     kind: InternetGateway
     name: igw1
----
+GATEWAY
+}
+
+internet_gateway_route_manifest() {
+  cat <<GATEWAY
 apiVersion: bedrock.cloudyfolks.io/v1alpha1
 kind: InternetGateway
 metadata:
@@ -468,6 +482,12 @@ spec:
   networkRef: $TENANT
   elasticIPRef: igw-ip
 GATEWAY
+}
+
+internet_gateway_manifest() {
+  internet_gateway_ip_manifest
+  echo '---'
+  internet_gateway_route_manifest
 }
 
 internet_gateway_cleanup() {
@@ -648,20 +668,52 @@ network_services_identity() {
 guard_namespace=guard-e2e
 guard_leg_address=192.0.2.249
 guard_leg_interface=br-public
+guard_input_port=18022
 guard_node_port=30180
+guard_legs='[{"interface":"br-public"},{"interface":"br-services"}]'
+guard_run_annotation=bedrock.cloudyfolks.io/e2e-host-guard-run
+guard_run_path=/metadata/annotations/${guard_run_annotation//\//~1}
 
-host_default_interface() {
-  ip -json route show default | jq -r '.[0].dev'
-}
-
-host_management_address() {
-  ip -json -4 addr show dev "$(host_default_interface)" | jq -r '.[0].addr_info[0].local'
-}
-
+# The management network is spec.managementCIDR of the Cluster. bedrock init
+# sets it from spec.network.managementInterface, which need not carry the
+# default route (multi-NIC hosts). Without it, the network of the interface
+# that holds the API VIP is the management network, and the network of the
+# default route is the last resort.
 host_management_cidr() {
-  local interface_address
-  interface_address=$(ip -json -4 addr show dev "$(host_default_interface)" | jq -r '.[0].addr_info[0] | "\(.local)/\(.prefixlen)"')
-  python3 -c 'import ipaddress,sys; print(ipaddress.ip_interface(sys.argv[1]).network)' "$interface_address"
+  local cidr
+  cidr=$(kubectl get cluster cluster -o jsonpath='{.spec.managementCIDR}')
+  if [ -n "$cidr" ]; then
+    echo "$cidr"
+    return
+  fi
+  host_management_pick network "$(kubectl get cluster cluster -o jsonpath='{.spec.api.vip}')"
+}
+
+# The address of this host on the management network.
+host_management_address() {
+  host_management_pick address "$(host_management_cidr)"
+}
+
+host_management_pick() {
+  python3 -c '
+import ipaddress, json, sys
+mode, value = sys.argv[1], sys.argv[2]
+links, routes = json.loads(sys.argv[3] or "[]"), json.loads(sys.argv[4] or "[]")
+interfaces = [(link.get("ifname", ""), ipaddress.ip_interface("%s/%s" % (a["local"], a["prefixlen"])))
+              for link in links for a in link.get("addr_info", [])
+              if a.get("family", "inet") == "inet" and a["prefixlen"] < 32]
+if mode == "address":
+    network = ipaddress.ip_network(value)
+    found = [str(i.ip) for _, i in interfaces if i.ip in network]
+else:
+    vip = ipaddress.ip_address(value) if value else None
+    found = [str(i.network) for _, i in interfaces if vip is not None and vip in i.network]
+    default = routes[0].get("dev") if routes else None
+    found += [str(i.network) for name, i in interfaces if name == default]
+if not found:
+    sys.exit("no IPv4 address of this host for %s %s" % (mode, value))
+print(found[0])
+' "$1" "$2" "$(ip -json -4 addr show)" "$(ip -json route show default)"
 }
 
 ensure_management_cidr() {
@@ -676,11 +728,6 @@ ensure_management_cidr() {
 
 guard_backend_manifest() {
   cat <<BACKEND
-apiVersion: v1
-kind: Namespace
-metadata:
-  name: $guard_namespace
----
 apiVersion: v1
 kind: Pod
 metadata:
@@ -715,22 +762,85 @@ spec:
 BACKEND
 }
 
+start_guard_input_listener() {
+  # Bind both the address and the interface: Linux can accept a local IP on other interfaces.
+  exec {guard_input_fd}> >(
+    exec python3 -c '
+import socket
+import sys
+from http.server import BaseHTTPRequestHandler
+from select import select
+from socketserver import ThreadingTCPServer
+
+
+class ProbeHandler(BaseHTTPRequestHandler):
+    timeout = 3
+
+    def do_GET(self):
+        self.send_response(200, "guard-e2e-host")
+        self.end_headers()
+        self.wfile.write(b"guard-e2e-host\n")
+
+
+interface, address, port = sys.argv[1:]
+with ThreadingTCPServer((address, int(port)), ProbeHandler, bind_and_activate=False) as server:
+    server.socket.setsockopt(socket.SOL_SOCKET, socket.SO_BINDTODEVICE, interface.encode() + b"\0")
+    server.allow_reuse_address = True
+    server.daemon_threads = True
+    server.timeout = 0
+    server.server_bind()
+    server.server_activate()
+    while sys.stdin not in select([sys.stdin, server], [], [])[0]:
+        server.handle_request()
+' "$guard_leg_interface" "$guard_leg_address" "$guard_input_port"
+  )
+  guard_input_pid=$!
+}
+
+stop_guard_input_listener() {
+  # Closing the control pipe stops the original child without signaling a PID.
+  exec {guard_input_fd}>&- || return 1
+  wait "$guard_input_pid"
+}
+
+guard_input_listening() {
+  local listener
+  listener=$(ss -Hltnp "sport = :$guard_input_port" |
+    grep -F "$guard_leg_address%$guard_leg_interface:$guard_input_port ") || return 1
+  [[ "$listener" == *"pid=$guard_input_pid,"* ]]
+}
+
 guard_probe_script() {
   cat <<SCRIPT
 #!/bin/sh
 reach() {
-  reply=\$(printf 'GET / HTTP/1.0\r\n\r\n' | nc -w 3 $guard_leg_address \$1 2>/dev/null)
-  if [ -n "\$reply" ]; then echo ok; else echo fail; fi
+  if [ "\$#" -eq 1 ]; then
+    if nc -z -w 3 $guard_leg_address "\$1" >/dev/null 2>&1; then echo connected; else echo fail; fi
+    return
+  fi
+  # The pinned nc runs this shell only after connecting. Bound the first line read.
+  nc -w 3 $guard_leg_address "\$1" -e /bin/sh -c '
+    trap "" PIPE
+    printf "GET / HTTP/1.0\r\n\r\n" || exit 10
+    IFS= read -r -t 4 reply || exit 10
+    [ "\$reply" = "HTTP/1.0 200 \$1\$(printf "\r")" ] || exit 11
+  ' guard-reply "\$2" >/dev/null 2>&1
+  case "\$?" in
+    0) echo ok ;;
+    10) echo no-banner ;;
+    11) echo unexpected ;;
+    *) echo fail ;;
+  esac
 }
 round=0
 while [ \$round -lt 300 ]; do
   round=\$((round + 1))
-  ssh_result=\$(reach 22)
+  input_result=\$(reach $guard_input_port guard-e2e-host)
   api_result=\$(reach 6443)
   port_result=\$(reach $guard_node_port)
   control=fail
   if ping -c 1 -W 2 192.0.2.250 >/dev/null 2>&1; then control=ok; fi
-  echo "GUARD-ROUND \$round p22=\$ssh_result p6443=\$api_result np=\$port_result ctl=\$control" > /dev/console
+  echo "GUARD-ROUND \$round input=\$input_result p6443=\$api_result np=\$port_result ctl=\$control" > /dev/console
   sleep 2
 done
 SCRIPT
@@ -789,7 +899,8 @@ legs_chain_counts_drops() {
 }
 
 legs_table_absent() {
-  ! nft list table inet bedrock_legs >/dev/null 2>&1
+  nft -j list tables | jq -e \
+    'all(.nftables[].table // empty; .family != "inet" or .name != "bedrock_legs")' >/dev/null
 }
 
 host_node_name() {
@@ -802,52 +913,224 @@ enable_host_management() {
   wait_condition 300 host "$node" ManagementApplied True
 }
 
+# TenantLegsGuarded counts every Host, so the guard needs management on all
+# of them, not only on the host that runs the suite.
+cluster_hosts() {
+  kubectl get hosts -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}'
+}
+
+enable_management_on_every_host() {
+  local hosts node
+  hosts=$(cluster_hosts) || return 1
+  if [ -z "$hosts" ]; then
+    echo "No Host objects in the cluster" >&2
+    return 1
+  fi
+  for node in $hosts; do
+    enable_host_management "$node" || return 1
+  done
+}
+
 host_serves_node_port() {
   [ "$(curl -sS --max-time 5 "http://$1:$guard_node_port/")" = guard-e2e ]
 }
 
-host_guard_cleanup() {
-  local status=$1
-  if [ "$status" -ne 0 ]; then
-    guard_line >&2 || true
-    nft list table inet bedrock_legs >&2 || true
-    ip -br addr show "$guard_leg_interface" >&2 || true
-    kubectl -n "$guard_namespace" get pods,svc -o wide >&2 || true
+guard_unowned_cluster() {
+  kubectl get cluster cluster -o json | jq -ce --arg annotation "$guard_run_annotation" '
+    select((.spec.tenantLegs // []) == [] and .metadata.annotations[$annotation] == null)'
+}
+
+guard_interface_up() {
+  ip -json link show dev "$guard_leg_interface" | jq -e '.[0].flags | index("UP") != null'
+}
+
+host_guard_preflight() {
+  underlay_is_ready || return 1
+  retry_until 120 guard_interface_up || return 1
+  if ! ip -json -4 addr show to "$guard_leg_address/32" |
+    jq -e --arg address "$guard_leg_address" 'all(.[].addr_info[]; .local != $address)' >/dev/null; then
+    echo "Cannot verify fixture address $guard_leg_address is unused" >&2
+    return 1
   fi
-  probe_vm_cleanup guard-probe "$status"
-  kubectl patch cluster cluster --type merge -p '{"spec":{"tenantLegs":null}}' || true
-  retry_until 120 legs_table_absent || true
-  ip addr del "$guard_leg_address/24" dev "$guard_leg_interface" 2>/dev/null || true
-  kubectl delete namespace "$guard_namespace" --ignore-not-found
-  wait_gone 180 namespace "$guard_namespace"
-  internet_gateway_cleanup 0
+  if ! guard_unowned_cluster >/dev/null || ! legs_table_absent; then
+    echo "Cannot verify the tenant leg guard is unset" >&2
+    return 1
+  fi
+}
+
+apply_guard_legs() {
+  local cluster patch run
+  cluster=$(guard_unowned_cluster) || return 1
+  guard_cluster_uid=$(jq -er '.metadata.uid | select(length > 0)' <<<"$cluster") || return 1
+  guard_setup_version=$(jq -er '.metadata.resourceVersion | strings | select(length > 0)' <<<"$cluster") || return 1
+  guard_previous_legs=$(jq -c '.spec.tenantLegs // null' <<<"$cluster") || return 1
+  read -r run < /proc/sys/kernel/random/uuid || return 1
+  patch=$(jq -ce --argjson legs "$guard_legs" --arg annotation "$guard_run_annotation" \
+    --arg path "$guard_run_path" --arg run "$run" '[
+      {op:"test", path:"/metadata/uid", value:.metadata.uid},
+      {op:"test", path:"/metadata/resourceVersion", value:.metadata.resourceVersion},
+      (if .metadata.annotations == null then
+         {op:"add", path:"/metadata/annotations", value:{($annotation):$run}}
+       else {op:"add", path:$path, value:$run} end),
+      {op:"add", path:"/spec/tenantLegs", value:$legs}
+    ]' <<<"$cluster") || return 1
+  # The patch may commit even if kubectl never receives a response.
+  guard_run_id=$run
+  kubectl patch cluster cluster --type json -p "$patch"
+}
+
+guard_legs_restored() {
+  jq -e --arg uid "$guard_cluster_uid" --arg version "$guard_setup_version" --arg annotation "$guard_run_annotation" \
+    --argjson previous "$guard_previous_legs" '
+      .metadata.uid == $uid and .metadata.annotations[$annotation] == null
+      and (.spec.tenantLegs // null) == $previous
+      and (.metadata.resourceVersion | strings | length > 0) and .metadata.resourceVersion != $version' \
+    >/dev/null <<<"$1"
+}
+
+reconcile_guard_legs() {
+  local cluster patch
+  cluster=$(kubectl get cluster cluster -o json) || return 1
+  if guard_legs_restored "$cluster"; then
+    legs_table_absent || return 1
+    return 0
+  fi
+  # With the setup version still current, claim only the marker to fence a late setup patch.
+  patch=$(jq -ce --arg uid "$guard_cluster_uid" --arg version "$guard_setup_version" \
+    --arg annotation "$guard_run_annotation" --arg path "$guard_run_path" --arg run "$guard_run_id" \
+    --argjson legs "$guard_legs" --argjson previous "$guard_previous_legs" '
+      select(.metadata.uid == $uid and (.metadata.resourceVersion | strings | length > 0)) |
+      .metadata.annotations[$annotation] as $owner |
+      (.spec.tenantLegs // null) as $current |
+      [
+        {op:"test", path:"/metadata/uid", value:$uid},
+        {op:"test", path:"/metadata/resourceVersion", value:.metadata.resourceVersion}
+      ] + (
+        if $owner == null and $current == $previous and .metadata.resourceVersion == $version then
+          [if .metadata.annotations == null then
+             {op:"add", path:"/metadata/annotations", value:{($annotation):$run}}
+           else {op:"add", path:$path, value:$run} end]
+        elif $owner == $run and ($current == $previous or $current == $legs) then
+          [{op:"test", path:$path, value:$run}] +
+          (if $current == $legs then [
+             {op:"test", path:"/spec/tenantLegs", value:$legs},
+             (if $previous == null then {op:"remove", path:"/spec/tenantLegs"}
+              else {op:"replace", path:"/spec/tenantLegs", value:$previous} end)
+           ] else [] end) +
+          [{op:"remove", path:$path}]
+        else empty end
+      )' <<<"$cluster") || {
+    echo "Refusing to restore tenant legs: cluster identity, marker, or legs changed" >&2
+    return 2
+  }
+  # A conflict or lost response requires another read; a success also needs verification.
+  kubectl patch cluster cluster --type json -p "$patch" >/dev/null || true
+  return 1
+}
+
+restore_guard_legs() {
+  local deadline=$((SECONDS + 120)) status
+  while [ "$SECONDS" -lt "$deadline" ]; do
+    status=0
+    reconcile_guard_legs || status=$?
+    case "$status" in
+      0) return 0 ;;
+      2) return 1 ;;
+    esac
+    sleep 1
+  done
+  echo "Timed out restoring tenant leg guard and verifying nft cleanup" >&2
+  return 1
+}
+
+host_guard_diagnostics() {
+  guard_line >&2 || true
+  nft list table inet bedrock_legs >&2 || true
+  ip -br addr show "$guard_leg_interface" >&2 || true
+  kubectl -n "$guard_namespace" get pods,svc -o wide >&2 || true
+}
+
+guard_cleanup_step() {
+  "$@" && return 0
+  echo "Host guard cleanup failed: $*" >&2
+  cleanup_failed=1
+}
+
+host_guard_cleanup() {
+  local status=$1 cleanup_failed=0
+  if [ -n "$guard_input_fd" ]; then
+    guard_cleanup_step stop_guard_input_listener
+  fi
+  if [ "$status" -ne 0 ]; then
+    host_guard_diagnostics
+  fi
+  if [ "$guard_owns_vm" = 1 ]; then
+    guard_cleanup_step probe_vm_cleanup guard-probe "$status"
+  fi
+  if [ -n "$guard_run_id" ]; then
+    guard_cleanup_step restore_guard_legs
+  fi
+  if [ "$guard_owns_address" = 1 ]; then
+    guard_cleanup_step ip addr del "$guard_leg_address/24" dev "$guard_leg_interface"
+  fi
+  if [ "$guard_owns_namespace" = 1 ]; then
+    guard_cleanup_step kubectl delete namespace "$guard_namespace" --ignore-not-found --wait=false
+    guard_cleanup_step wait_gone 180 namespace "$guard_namespace"
+  fi
+  if [ "$guard_owns_gateway" = 1 ]; then
+    guard_cleanup_step kubectl -n "$NS" delete internetgateway igw1 --ignore-not-found --wait=false
+    guard_cleanup_step wait_gone 180 internetgateway igw1 -n "$NS"
+  fi
+  if [ "$guard_owns_ip" = 1 ]; then
+    guard_cleanup_step kubectl -n "$NS" delete elasticip igw-ip --ignore-not-found --wait=false
+    guard_cleanup_step wait_gone 180 elasticip igw-ip -n "$NS"
+  fi
+  if [ "$guard_owns_gateway" = 1 ]; then
+    guard_cleanup_step wait_empty 180 get ovn-snat-rules.fabric.cloudyfolks.io -l bedrock.cloudyfolks.io/name=igw1
+  fi
+  if [ "$guard_owns_ip" = 1 ]; then
+    guard_cleanup_step wait_empty 180 get ovn-eips.fabric.cloudyfolks.io -l bedrock.cloudyfolks.io/name=igw-ip
+  fi
+  if [ "$cleanup_failed" -ne 0 ]; then
+    host_guard_diagnostics
+    if [ "$status" -eq 0 ]; then status=1; fi
+  fi
+  exit "$status"
 }
 
 host_guard_checks() {
   local management_address before later
   management_address=$(host_management_address)
-  guard_backend_manifest | kubectl apply -f -
-  kubectl -n "$guard_namespace" wait --for=condition=Ready pod/backend --timeout=300s
-  retry_until 120 ip link show "$guard_leg_interface"
+  kubectl create namespace "$guard_namespace"
+  guard_owns_namespace=1
+  guard_backend_manifest | kubectl create -f -
+  wait_condition 300 pod backend Ready True -n "$guard_namespace"
   ip addr add "$guard_leg_address/24" dev "$guard_leg_interface"
-  ip link set "$guard_leg_interface" up
-  internet_gateway_manifest | kubectl -n "$NS" apply -f -
+  guard_owns_address=1
+  start_guard_input_listener
+  retry_until 10 guard_input_listening
+  internet_gateway_ip_manifest | kubectl -n "$NS" create -f -
+  guard_owns_ip=1
+  internet_gateway_route_manifest | kubectl -n "$NS" create -f -
+  guard_owns_gateway=1
   wait_reason 120 elasticip igw-ip Ready Attached -n "$NS"
   wait_reason 180 internetgateway igw1 Ready Programmed -n "$NS"
-  guard_probe_manifest | kubectl -n "$NS" apply -f -
+  guard_probe_manifest | kubectl -n "$NS" create -f -
+  guard_owns_vm=1
   wait_jsonpath 600 Running -n "$NS" get virtualmachine guard-probe -o jsonpath='{.status.phase}'
-  retry_until 600 guard_line_has 1 "p22=ok"
+  retry_until 600 guard_line_has 1 "input=ok"
   ensure_management_cidr "$(host_management_cidr)"
-  enable_host_management "$(host_node_name)"
-  kubectl patch cluster cluster --type merge -p '{"spec":{"tenantLegs":[{"interface":"br-public"},{"interface":"br-services"}]}}'
+  enable_management_on_every_host
+  apply_guard_legs
   wait_condition 300 cluster cluster TenantLegsGuarded True
   wait_condition 300 cluster cluster NodePortsScoped True
   retry_until 600 legs_table_lists_interfaces
   retry_until 120 host_serves_node_port "$management_address"
   before=$(guard_round)
-  retry_until 300 guard_line_has "$((before + 2))" "p22=fail p6443=fail np=fail ctl=ok"
+  retry_until 300 guard_line_has "$((before + 2))" "input=fail p6443=fail np=fail ctl=ok"
   later=$(guard_round)
-  retry_until 300 guard_line_has "$((later + 2))" "p22=fail p6443=fail np=fail ctl=ok"
+  retry_until 300 guard_line_has "$((later + 2))" "input=fail p6443=fail np=fail ctl=ok"
+  guard_input_listening
   retry_until 60 legs_chain_counts_drops leg_input
   retry_until 60 legs_chain_counts_drops prerouting
   host_serves_node_port "$management_address"
@@ -855,6 +1138,12 @@ host_guard_checks() {
 
 network_host_guard() {
   (
+    local guard_input_fd= guard_input_pid= guard_previous_legs= guard_run_id= guard_cluster_uid=
+    local guard_setup_version=
+    local guard_owns_namespace=0 guard_owns_address=0 guard_owns_vm=0
+    local guard_owns_gateway=0 guard_owns_ip=0
+    kubectl() { timeout --kill-after=1s 8s kubectl --request-timeout=5s "$@"; }
+    host_guard_preflight || return 1
     trap 'host_guard_cleanup "$?"' EXIT
     host_guard_checks
   )

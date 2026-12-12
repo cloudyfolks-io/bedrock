@@ -46,7 +46,7 @@ func RenderProxy(in AddonInput) (Rendered, error) {
 	}
 	objects := []*unstructured.Unstructured{
 		proxyIngressRoute(host),
-		proxyNetworkPolicy(joinCIDR(in.Cluster)),
+		proxyNetworkPolicy(hostPeers(in)),
 		proxyPlatformCA(ca),
 	}
 	probe := Probe{GVK: proxyDeploymentGVK, Key: client.ObjectKey{Namespace: release.SystemNamespace, Name: ProxyName}, Gate: release.DefaultGate}
@@ -72,7 +72,7 @@ func proxyIngressRoute(host string) *unstructured.Unstructured {
 	}})
 }
 
-func proxyNetworkPolicy(cidr string) *unstructured.Unstructured {
+func proxyNetworkPolicy(hosts []any) *unstructured.Unstructured {
 	toPort := map[string]any{"protocol": "TCP", "port": proxyServingPort}
 	return authnObject("networking.k8s.io/v1", "NetworkPolicy", ProxyName, map[string]any{"spec": map[string]any{
 		"podSelector": map[string]any{"matchLabels": map[string]any{"app": ProxyName}},
@@ -86,7 +86,7 @@ func proxyNetworkPolicy(cidr string) *unstructured.Unstructured {
 				"ports": []any{toPort},
 			},
 			map[string]any{
-				"from":  []any{map[string]any{"ipBlock": map[string]any{"cidr": cidr}}},
+				"from":  hosts,
 				"ports": []any{toPort},
 			},
 		},

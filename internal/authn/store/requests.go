@@ -44,7 +44,18 @@ func (r AuthRequest) GetAMR() []string {
 }
 
 func (r AuthRequest) GetAudience() []string {
-	return []string{audienceBedrock, r.Object.Spec.ClientID}
+	return accessAudience(r.Object.Spec.ClientID)
+}
+
+// firstPartyClients are the OAuthClients the operator renders for Bedrock itself.
+var firstPartyClients = []string{"bedrock-cli", "bedrock-console"}
+
+// accessAudience gives the bedrock audience, which kube-apiserver accepts, only to first-party clients.
+func accessAudience(clientID string) []string {
+	if slices.Contains(firstPartyClients, clientID) {
+		return []string{audienceBedrock, clientID}
+	}
+	return []string{clientID}
 }
 
 type idTokenAuthRequest struct{ AuthRequest }

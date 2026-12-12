@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/cloudyfolks-io/bedrock/internal/host"
 )
@@ -32,7 +33,11 @@ func Detect(osID string) (string, error) {
 	return family, nil
 }
 
+// Install installs the packages that are not installed yet. A host that
+// has them all runs no package manager: apt-get refuses any install while
+// dpkg has an interrupted run to finish, even of installed packages.
 func (m Manager) Install(ctx context.Context, packages []string) error {
+	packages = m.missing(ctx, packages)
 	if len(packages) == 0 {
 		return nil
 	}
@@ -49,6 +54,27 @@ func (m Manager) Install(ctx context.Context, packages []string) error {
 	}
 	_, err := m.Exec.Run(ctx, args[0], args[1:]...)
 	return err
+}
+
+// missing keeps the packages that the package database does not list as
+// installed; a failed query counts as missing.
+func (m Manager) missing(ctx context.Context, packages []string) []string {
+	var missing []string
+	for _, name := range packages {
+		var installed bool
+		switch m.Family {
+		case "apt":
+			out, err := m.Exec.Run(ctx, "dpkg-query", "-W", "-f=${Status}", name)
+			installed = err == nil && strings.TrimSpace(out) == "install ok installed"
+		case "dnf", "zypper":
+			_, err := m.Exec.Run(ctx, "rpm", "-q", name)
+			installed = err == nil
+		}
+		if !installed {
+			missing = append(missing, name)
+		}
+	}
+	return missing
 }
 
 func (m Manager) SecurityUpdate(ctx context.Context) error {
@@ -74,14 +100,7 @@ func (m Manager) SecurityUpdate(ctx context.Context) error {
 func (m Manager) RebootRequired(ctx context.Context) (bool, error) {
 	switch m.Family {
 	case "apt":
-		_, err := os.Stat(filepath.Join(m.Root, Sentinel))
-		if err == nil {
-			return true, nil
-		}
-		if os.IsNotExist(err) {
-			return false, nil
-		}
-		return false, err
+		return SentinelExists(m.Root)
 	case "dnf":
 		_, err := m.Exec.Run(ctx, "needs-restarting", "-r")
 		return exitMeansReboot(err, 1)
@@ -100,6 +119,19 @@ func exitMeansReboot(err error, code int) (bool, error) {
 	var exit *host.ExitError
 	if errors.As(err, &exit) && exit.Code == code {
 		return true, nil
+	}
+	return false, err
+}
+
+// SentinelExists tells whether the reboot sentinel of kured exists under
+// root.
+func SentinelExists(root string) (bool, error) {
+	_, err := os.Stat(filepath.Join(root, Sentinel))
+	if err == nil {
+		return true, nil
+	}
+	if os.IsNotExist(err) {
+		return false, nil
 	}
 	return false, err
 }

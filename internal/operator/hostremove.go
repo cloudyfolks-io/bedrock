@@ -1,0 +1,888 @@
+package operator
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net"
+	"net/url"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	appsv1 "k8s.io/api/apps/v1"
+	batchv1 "k8s.io/api/batch/v1"
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/client-go/rest"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	"github.com/cloudyfolks-io/bedrock/internal/k0s"
+	"github.com/cloudyfolks-io/bedrock/internal/roles"
+)
+
+// HostRemovingAnnotation marks a Host that `bedrock node remove` is taking
+// out of the cluster. The storage render drops such a host from the
+// CephCluster, so Rook does not start its OSDs again.
+const HostRemovingAnnotation = "bedrock.cloudyfolks.io/removing"
+
+const (
+	hostnameLabel      = "kubernetes.io/hostname"
+	minHAControllers   = 3
+	rookMonApp         = "rook-ceph-mon"
+	rookOSDPrefix      = "rook-ceph-osd-"
+	rookOSDPrepareName = "rook-ceph-osd-prepare-"
+)
+
+var (
+	etcdMemberGVK  = schema.GroupVersionKind{Group: "etcd.k0sproject.io", Version: "v1beta1", Kind: "EtcdMember"}
+	controlNodeGVK = schema.GroupVersionKind{Group: "autopilot.k0sproject.io", Version: "v1beta2", Kind: "ControlNode"}
+	raftServerLine = regexp.MustCompile(`(?m)^\s*([0-9a-f]+) \(([0-9a-f]+) at (?:ssl|tcp):\[?([0-9A-Fa-f.:]+?)\]?:\d+\)`)
+)
+
+// LocalRun runs a command on the controller that runs `bedrock node remove`.
+type LocalRun func(ctx context.Context, name string, args ...string) (string, error)
+
+// RemoveEnv is what RemoveHost needs. Exec runs commands in pods, Local runs
+// k0s on this controller.
+type RemoveEnv struct {
+	Client   client.Client
+	Exec     execFunc
+	Local    LocalRun
+	Interval time.Duration
+	Log      func(string)
+}
+
+// NewRemoveEnv builds a RemoveEnv for a CLI that holds an admin rest.Config.
+func NewRemoveEnv(config *rest.Config, c client.Client, local LocalRun, interval time.Duration, log func(string)) (RemoveEnv, error) {
+	exec, err := podExec(config)
+	if err != nil {
+		return RemoveEnv{}, err
+	}
+	return RemoveEnv{Client: c, Exec: exec, Local: local, Interval: interval, Log: log}, nil
+}
+
+// removalTarget is what RemoveHost knows about the host it removes. It is
+// read once at the start, so the later steps still know the roles and the
+// address after the Node is gone.
+type removalTarget struct {
+	Name       string
+	Host       *v1alpha1.Host
+	Node       *corev1.Node
+	Controller bool
+	OSD        bool
+	Master     bool
+	Address    string
+	CrushHost  string
+}
+
+func targetOf(name string, host *v1alpha1.Host, node *corev1.Node) removalTarget {
+	t := removalTarget{Name: name, Host: host, Node: node, CrushHost: crushName(name)}
+	if host != nil {
+		t.Controller = v1alpha1.HostHasRole(*host, v1alpha1.RoleControlPlane)
+		t.OSD = v1alpha1.HostHasRole(*host, v1alpha1.RoleCephOSD)
+	}
+	if node != nil {
+		nodeRoles := roles.FromLabels(node.Labels)
+		t.Controller = t.Controller || slices.Contains(nodeRoles, v1alpha1.RoleControlPlane)
+		t.OSD = t.OSD || slices.Contains(nodeRoles, v1alpha1.RoleCephOSD)
+		t.Master = node.Labels[roles.FabricRoleLabel] == "master"
+		t.Address = internalIP(*node)
+		if hostname := node.Labels[hostnameLabel]; hostname != "" {
+			t.CrushHost = crushName(hostname)
+		}
+	}
+	return t
+}
+
+// crushName is the CRUSH bucket name that Rook gives a host: the host name
+// with dots replaced.
+func crushName(hostname string) string {
+	return strings.ReplaceAll(hostname, ".", "-")
+}
+
+func internalIP(node corev1.Node) string {
+	for _, address := range node.Status.Addresses {
+		if address.Type == corev1.NodeInternalIP {
+			return address.Address
+		}
+	}
+	return ""
+}
+
+// cephPool is one pool of `ceph osd pool ls detail`.
+type cephPool struct {
+	Name    string `json:"pool_name"`
+	Size    int    `json:"size"`
+	MinSize int    `json:"min_size"`
+}
+
+// crushOSD is an OSD of `ceph osd tree`.
+type crushOSD struct {
+	ID       int
+	Host     string
+	Up       bool
+	Reweight float64
+}
+
+type crushTree struct {
+	Hosts map[string][]crushOSD
+}
+
+func (t crushTree) osds(host string) []crushOSD {
+	return t.Hosts[host]
+}
+
+// dataHosts lists the CRUSH hosts with at least one OSD that is up and in,
+// apart from the target.
+func (t crushTree) dataHosts(except string) []string {
+	var out []string
+	for name, osds := range t.Hosts {
+		if name == except {
+			continue
+		}
+		if slices.ContainsFunc(osds, func(osd crushOSD) bool { return osd.Up && osd.Reweight > 0 }) {
+			out = append(out, name)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+func parseCrushTree(data []byte) (crushTree, error) {
+	var tree struct {
+		Nodes []struct {
+			ID       int     `json:"id"`
+			Name     string  `json:"name"`
+			Type     string  `json:"type"`
+			Children []int   `json:"children"`
+			Status   string  `json:"status"`
+			Reweight float64 `json:"reweight"`
+		} `json:"nodes"`
+	}
+	if err := json.Unmarshal(data, &tree); err != nil {
+		return crushTree{}, fmt.Errorf("parse ceph osd tree: %w", err)
+	}
+	osds := map[int]crushOSD{}
+	for _, node := range tree.Nodes {
+		if node.Type == "osd" {
+			osds[node.ID] = crushOSD{ID: node.ID, Up: node.Status == "up", Reweight: node.Reweight}
+		}
+	}
+	out := crushTree{Hosts: map[string][]crushOSD{}}
+	for _, node := range tree.Nodes {
+		if node.Type != "host" {
+			continue
+		}
+		list := []crushOSD{}
+		for _, child := range node.Children {
+			if osd, ok := osds[child]; ok {
+				osd.Host = node.Name
+				list = append(list, osd)
+			}
+		}
+		slices.SortFunc(list, func(a, b crushOSD) int { return a.ID - b.ID })
+		out.Hosts[node.Name] = list
+	}
+	return out, nil
+}
+
+func parsePools(data []byte) ([]cephPool, error) {
+	var pools []cephPool
+	if err := json.Unmarshal(data, &pools); err != nil {
+		return nil, fmt.Errorf("parse ceph osd pool ls detail: %w", err)
+	}
+	return pools, nil
+}
+
+// cephRemovalFacts is the Ceph state the removal gate needs. A nil value
+// means the cluster has no Ceph.
+type cephRemovalFacts struct {
+	Report cephReport
+	Tree   crushTree
+	Pools  []cephPool
+}
+
+type removalFacts struct {
+	Target removalTarget
+	Hosts  []v1alpha1.Host
+	Nodes  []corev1.Node
+	Ceph   *cephRemovalFacts
+}
+
+// removalProblems lists why the target cannot be removed now. It refuses
+// what would leave etcd, the Ceph pools or the Ceph PGs worse than a single
+// failure can survive.
+func removalProblems(f removalFacts) []string {
+	var problems []string
+	problems = append(problems, etcdRemovalProblems(f)...)
+	if f.Ceph != nil {
+		problems = append(problems, cephRemovalProblems(f.Target, *f.Ceph)...)
+	}
+	return problems
+}
+
+func etcdRemovalProblems(f removalFacts) []string {
+	if !f.Target.Controller {
+		return nil
+	}
+	controllers := hostsWithRole(f.Hosts, v1alpha1.RoleControlPlane)
+	if !slices.ContainsFunc(controllers, func(h v1alpha1.Host) bool { return h.Name == f.Target.Name }) {
+		controllers = append(controllers, v1alpha1.Host{})
+	}
+	left := len(controllers) - 1
+	var problems []string
+	switch {
+	case left < 1:
+		return []string{fmt.Sprintf("etcd: %s is the only controller; the cluster cannot run without it. Join another controller first", f.Target.Name)}
+	case len(controllers) >= minHAControllers && left < minHAControllers:
+		problems = append(problems, fmt.Sprintf("etcd: removing %s leaves %d controllers; a highly available control plane needs %d. Join a replacement controller first", f.Target.Name, left, minHAControllers))
+	}
+	for _, host := range controllers {
+		if host.Name == "" || host.Name == f.Target.Name {
+			continue
+		}
+		node, ok := findNode(f.Nodes, host.Name)
+		switch {
+		case !ok || !nodeReady(node):
+			problems = append(problems, fmt.Sprintf("etcd: the controller %s is not Ready. Bring it back to Ready first", host.Name))
+		case !hostChecks(host).EtcdHealthy:
+			problems = append(problems, fmt.Sprintf("etcd: the controller %s reports etcd as unhealthy. Repair its etcd member first (see docs/runbooks/replace-etcd-member.md)", host.Name))
+		}
+	}
+	return problems
+}
+
+func cephRemovalProblems(target removalTarget, ceph cephRemovalFacts) []string {
+	osds := ceph.Tree.osds(target.CrushHost)
+	if len(osds) == 0 && !target.OSD {
+		return nil
+	}
+	var problems []string
+	left := len(ceph.Tree.dataHosts(target.CrushHost))
+	for _, pool := range ceph.Pools {
+		switch {
+		case left < pool.MinSize:
+			problems = append(problems, fmt.Sprintf("ceph: pool %s needs %d hosts for min_size, only %d OSD hosts would remain; I/O would stop. Add an OSD host first", pool.Name, pool.MinSize, left))
+		case left < pool.Size:
+			problems = append(problems, fmt.Sprintf("ceph: pool %s has size %d, only %d OSD hosts would remain; lower storage.replicas or add a host first", pool.Name, pool.Size, left))
+		}
+	}
+	dead := len(osds) > 0 && !slices.ContainsFunc(osds, func(osd crushOSD) bool { return osd.Up })
+	switch {
+	case dead && ceph.Report.ActivePGs != ceph.Report.PGs:
+		problems = append(problems, fmt.Sprintf("ceph: %d of %d PGs are not active. Wait until Ceph has recovered them", ceph.Report.PGs-ceph.Report.ActivePGs, ceph.Report.PGs))
+	case !dead && ceph.Report.CleanPGs != ceph.Report.PGs:
+		if problem := cephPGProblem(ceph.Report); problem != "" {
+			problems = append(problems, problem+". Wait until every PG is active+clean")
+		}
+	}
+	return problems
+}
+
+// RemovalRefusedError is the refusal of the safety checks. RemoveHost changed
+// nothing; each problem says what to fix.
+type RemovalRefusedError struct {
+	Host     string
+	Problems []string
+}
+
+func (e *RemovalRefusedError) Error() string {
+	return fmt.Sprintf("refusing to remove %s:\n  %s", e.Host, strings.Join(e.Problems, "\n  "))
+}
+
+// RemovalIncompleteError is a step that failed after the removal started.
+// Running RemoveHost again continues at that step.
+type RemovalIncompleteError struct {
+	Host string
+	Step string
+	Err  error
+}
+
+func (e *RemovalIncompleteError) Error() string {
+	return fmt.Sprintf("%s: %s: %v", e.Host, e.Step, e.Err)
+}
+
+func (e *RemovalIncompleteError) Unwrap() error { return e.Err }
+
+// RemoveHost takes the host name out of the cluster. Every step checks the
+// live state first, so a second run continues where the first one stopped.
+// A refusal is a *RemovalRefusedError, a step that fails after the start a
+// *RemovalIncompleteError.
+func RemoveHost(ctx context.Context, env RemoveEnv, name string) error {
+	host, node, err := readTarget(ctx, env.Client, name)
+	if err != nil {
+		return err
+	}
+	target := targetOf(name, host, node)
+	if host == nil && node == nil {
+		env.Log(fmt.Sprintf("%s has no Host and no Node", name))
+		if err := removeEtcdMember(ctx, env, target); err != nil {
+			return &RemovalIncompleteError{Host: name, Step: "etcd member", Err: err}
+		}
+		return nil
+	}
+	ceph, err := cephFacts(ctx, env)
+	if err != nil {
+		return err
+	}
+	if host == nil || host.Annotations[HostRemovingAnnotation] == "" {
+		hosts, nodes, err := hostsAndNodes(ctx, env.Client)
+		if err != nil {
+			return err
+		}
+		if problems := removalProblems(removalFacts{Target: target, Hosts: hosts, Nodes: nodes, Ceph: ceph}); len(problems) > 0 {
+			return &RemovalRefusedError{Host: name, Problems: problems}
+		}
+		if err := markRemoving(ctx, env.Client, host); err != nil {
+			return err
+		}
+		env.Log(fmt.Sprintf("%s: checks passed, removal started", name))
+	} else {
+		env.Log(fmt.Sprintf("%s: resuming the removal", name))
+	}
+	steps := []struct {
+		label string
+		run   func() error
+	}{
+		{"cordon", func() error { return cordon(ctx, env, target) }},
+		{"ceph osd out", func() error { return cephOut(ctx, env, target, ceph) }},
+		{"ceph data", func() error { return waitCephData(ctx, env, target, ceph) }},
+		{"ceph osd purge", func() error { return purgeOSDs(ctx, env, target, ceph) }},
+		{"drain", func() error { return drainTarget(ctx, env, target) }},
+		{"ceph mon", func() error { return moveMon(ctx, env, target) }},
+		{"ceph crush host", func() error { return removeCrushHost(ctx, env, target, ceph) }},
+		{"stop", func() error { return waitStopped(ctx, env, target) }},
+		{"etcd member", func() error { return removeEtcdMember(ctx, env, target) }},
+		{"ovn raft member", func() error { return kickRaftMember(ctx, env, target) }},
+		{"fence blocklist", func() error { return liftFenceBlocklist(ctx, env, target) }},
+		{"node", func() error { return deleteNode(ctx, env, target) }},
+		{"host", func() error { return deleteHostObjects(ctx, env, target) }},
+	}
+	for _, step := range steps {
+		if err := step.run(); err != nil {
+			return &RemovalIncompleteError{Host: name, Step: step.label, Err: err}
+		}
+	}
+	env.Log(fmt.Sprintf("%s removed. Before you reuse the machine run `bedrock reset --yes` on it and wipe its OSD disks", name))
+	return nil
+}
+
+func readTarget(ctx context.Context, c client.Client, name string) (*v1alpha1.Host, *corev1.Node, error) {
+	var host v1alpha1.Host
+	var node corev1.Node
+	hostErr := c.Get(ctx, client.ObjectKey{Name: name}, &host)
+	nodeErr := c.Get(ctx, client.ObjectKey{Name: name}, &node)
+	if err := errors.Join(client.IgnoreNotFound(hostErr), client.IgnoreNotFound(nodeErr)); err != nil {
+		return nil, nil, err
+	}
+	var hostPtr *v1alpha1.Host
+	var nodePtr *corev1.Node
+	if hostErr == nil {
+		hostPtr = &host
+	}
+	if nodeErr == nil {
+		nodePtr = &node
+	}
+	return hostPtr, nodePtr, nil
+}
+
+func markRemoving(ctx context.Context, c client.Client, host *v1alpha1.Host) error {
+	if host == nil {
+		return nil
+	}
+	patched := host.DeepCopy()
+	if patched.Annotations == nil {
+		patched.Annotations = map[string]string{}
+	}
+	patched.Annotations[HostRemovingAnnotation] = time.Now().UTC().Format(time.RFC3339)
+	if err := c.Patch(ctx, patched, client.MergeFrom(host)); err != nil {
+		return err
+	}
+	*host = *patched
+	return nil
+}
+
+func removing(host v1alpha1.Host) bool {
+	return host.Annotations[HostRemovingAnnotation] != ""
+}
+
+func cephFacts(ctx context.Context, env RemoveEnv) (*cephRemovalFacts, error) {
+	report, err := readCeph(ctx, env.Client, env.Exec)
+	if err != nil {
+		return nil, fmt.Errorf("ceph status: %w", err)
+	}
+	if report.Skipped {
+		return nil, nil
+	}
+	tree, err := readCrushTree(ctx, env)
+	if err != nil {
+		return nil, err
+	}
+	raw, err := cephRun(ctx, env, "osd", "pool", "ls", "detail", "--format", "json")
+	if err != nil {
+		return nil, err
+	}
+	pools, err := parsePools(raw)
+	if err != nil {
+		return nil, err
+	}
+	return &cephRemovalFacts{Report: report, Tree: tree, Pools: pools}, nil
+}
+
+func readCrushTree(ctx context.Context, env RemoveEnv) (crushTree, error) {
+	raw, err := cephRun(ctx, env, "osd", "tree", "--format", "json")
+	if err != nil {
+		return crushTree{}, err
+	}
+	return parseCrushTree(raw)
+}
+
+func cephRun(ctx context.Context, env RemoveEnv, args ...string) ([]byte, error) {
+	pod, err := rookOperatorPod(ctx, env.Client)
+	if err != nil {
+		return nil, err
+	}
+	command := append(append([]string{"ceph"}, args...), "--connect-timeout=10", rookConfFlag)
+	return env.Exec(ctx, storageNamespace, pod, rookOperatorContainer, command)
+}
+
+// poll runs check until it reports done, logging each new message once.
+func poll(ctx context.Context, env RemoveEnv, check func() (bool, string, error)) error {
+	interval := env.Interval
+	if interval <= 0 {
+		interval = 10 * time.Second
+	}
+	last := ""
+	for {
+		done, message, err := check()
+		if err != nil {
+			return err
+		}
+		if done {
+			return nil
+		}
+		if message != last {
+			env.Log(message)
+			last = message
+		}
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("%s: %w", message, ctx.Err())
+		case <-time.After(interval):
+		}
+	}
+}
+
+func cordon(ctx context.Context, env RemoveEnv, target removalTarget) error {
+	if target.Node == nil {
+		return nil
+	}
+	err := setUnschedulable(ctx, env.Client, target.Name, true)
+	if apierrors.IsNotFound(err) {
+		return nil
+	}
+	return err
+}
+
+func osdIDs(osds []crushOSD) []string {
+	ids := make([]string, 0, len(osds))
+	for _, osd := range osds {
+		ids = append(ids, strconv.Itoa(osd.ID))
+	}
+	return ids
+}
+
+func cephOut(ctx context.Context, env RemoveEnv, target removalTarget, ceph *cephRemovalFacts) error {
+	if ceph == nil {
+		return nil
+	}
+	if err := waitStorageRendered(ctx, env, target); err != nil {
+		return err
+	}
+	tree, err := readCrushTree(ctx, env)
+	if err != nil {
+		return err
+	}
+	var in []crushOSD
+	for _, osd := range tree.osds(target.CrushHost) {
+		if osd.Reweight > 0 {
+			in = append(in, osd)
+		}
+	}
+	if len(in) == 0 {
+		return nil
+	}
+	env.Log(fmt.Sprintf("marking OSDs %s out", strings.Join(osdIDs(in), ", ")))
+	_, err = cephRun(ctx, env, append([]string{"osd", "out"}, osdIDs(in)...)...)
+	return err
+}
+
+// waitStorageRendered waits until the CephCluster no longer lists the host,
+// so Rook does not start the OSDs again after they are purged.
+func waitStorageRendered(ctx context.Context, env RemoveEnv, target removalTarget) error {
+	return poll(ctx, env, func() (bool, string, error) {
+		var cluster unstructured.Unstructured
+		cluster.SetGroupVersionKind(cephClusterGVK)
+		err := env.Client.Get(ctx, client.ObjectKey{Namespace: storageNamespace, Name: storageNamespace}, &cluster)
+		if apierrors.IsNotFound(err) || meta.IsNoMatchError(err) {
+			return true, "", nil
+		}
+		if err != nil {
+			return false, "", err
+		}
+		nodes, _, _ := unstructured.NestedSlice(cluster.Object, "spec", "storage", "nodes")
+		listed := slices.ContainsFunc(nodes, func(item any) bool {
+			entry, _ := item.(map[string]any)
+			return entry["name"] == target.Name
+		})
+		return !listed, fmt.Sprintf("waiting for the operator to drop %s from the CephCluster", target.Name), nil
+	})
+}
+
+func waitCephData(ctx context.Context, env RemoveEnv, target removalTarget, ceph *cephRemovalFacts) error {
+	if ceph == nil {
+		return nil
+	}
+	return poll(ctx, env, func() (bool, string, error) {
+		tree, err := readCrushTree(ctx, env)
+		if err != nil {
+			return false, "", err
+		}
+		osds := tree.osds(target.CrushHost)
+		if len(osds) == 0 {
+			return true, "", nil
+		}
+		if _, err := cephRun(ctx, env, append([]string{"osd", "safe-to-destroy"}, osdIDs(osds)...)...); err != nil {
+			return false, fmt.Sprintf("waiting for Ceph to move the data off OSDs %s", strings.Join(osdIDs(osds), ", ")), nil
+		}
+		report, err := readCeph(ctx, env.Client, env.Exec)
+		if err != nil {
+			return false, "", err
+		}
+		if problem := cmpOr(cephPGProblem(report), cephMisplacedProblem(report)); problem != "" {
+			return false, "waiting for the rebalance: " + problem, nil
+		}
+		return true, "", nil
+	})
+}
+
+func cmpOr(values ...string) string {
+	for _, value := range values {
+		if value != "" {
+			return value
+		}
+	}
+	return ""
+}
+
+func purgeOSDs(ctx context.Context, env RemoveEnv, target removalTarget, ceph *cephRemovalFacts) error {
+	if ceph == nil {
+		return nil
+	}
+	tree, err := readCrushTree(ctx, env)
+	if err != nil {
+		return err
+	}
+	for _, osd := range tree.osds(target.CrushHost) {
+		id := strconv.Itoa(osd.ID)
+		if err := scaleDeployment(ctx, env.Client, storageNamespace, rookOSDPrefix+id, 0); err != nil {
+			return err
+		}
+		env.Log("purging osd." + id)
+		if _, err := cephRun(ctx, env, "osd", "purge", id, "--yes-i-really-mean-it"); err != nil {
+			return err
+		}
+	}
+	var deployments appsv1.DeploymentList
+	if err := env.Client.List(ctx, &deployments, client.InNamespace(storageNamespace), client.MatchingLabels{"app": "rook-ceph-osd"}); err != nil {
+		return err
+	}
+	for _, deployment := range deployments.Items {
+		if deployment.Spec.Template.Spec.NodeSelector[hostnameLabel] != target.Name && deployment.Labels["topology-location-host"] != target.CrushHost {
+			continue
+		}
+		if err := client.IgnoreNotFound(env.Client.Delete(ctx, &deployment)); err != nil {
+			return err
+		}
+	}
+	job := &batchv1.Job{}
+	job.Namespace, job.Name = storageNamespace, rookOSDPrepareName+target.Name
+	return client.IgnoreNotFound(env.Client.Delete(ctx, job, client.PropagationPolicy("Background")))
+}
+
+func scaleDeployment(ctx context.Context, c client.Client, namespace, name string, replicas int32) error {
+	var deployment appsv1.Deployment
+	err := c.Get(ctx, client.ObjectKey{Namespace: namespace, Name: name}, &deployment)
+	if apierrors.IsNotFound(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if deployment.Spec.Replicas != nil && *deployment.Spec.Replicas == replicas {
+		return nil
+	}
+	patched := deployment.DeepCopy()
+	patched.Spec.Replicas = &replicas
+	return c.Patch(ctx, patched, client.MergeFrom(&deployment))
+}
+
+func drainTarget(ctx context.Context, env RemoveEnv, target removalTarget) error {
+	var node corev1.Node
+	err := env.Client.Get(ctx, client.ObjectKey{Name: target.Name}, &node)
+	if apierrors.IsNotFound(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !nodeReady(node) {
+		env.Log(fmt.Sprintf("%s is not Ready: skipping the drain, its pods go when the Node is deleted", target.Name))
+		return nil
+	}
+	return poll(ctx, env, func() (bool, string, error) {
+		left, err := drainNode(ctx, env.Client, target.Name)
+		if err != nil {
+			return false, "", err
+		}
+		return len(left) == 0, fmt.Sprintf("draining %s: %s", target.Name, strings.Join(left, ", ")), nil
+	})
+}
+
+func monsOn(ctx context.Context, c client.Client, target removalTarget) ([]appsv1.Deployment, error) {
+	var deployments appsv1.DeploymentList
+	if err := c.List(ctx, &deployments, client.InNamespace(storageNamespace), client.MatchingLabels{"app": rookMonApp}); err != nil {
+		return nil, err
+	}
+	var out []appsv1.Deployment
+	for _, deployment := range deployments.Items {
+		selector := deployment.Spec.Template.Spec.NodeSelector[hostnameLabel]
+		if selector == target.Name || (target.Node != nil && selector == target.Node.Labels[hostnameLabel]) {
+			out = append(out, deployment)
+		}
+	}
+	return out, nil
+}
+
+// moveMon stops the monitor of the host. Rook sees it out of quorum and,
+// after its mon health timeout (10 minutes by default), starts a new monitor
+// on another host and removes the old one from the monmap.
+func moveMon(ctx context.Context, env RemoveEnv, target removalTarget) error {
+	mons, err := monsOn(ctx, env.Client, target)
+	if err != nil || len(mons) == 0 {
+		return err
+	}
+	for _, mon := range mons {
+		if err := scaleDeployment(ctx, env.Client, storageNamespace, mon.Name, 0); err != nil {
+			return err
+		}
+	}
+	return poll(ctx, env, func() (bool, string, error) {
+		left, err := monsOn(ctx, env.Client, target)
+		if err != nil {
+			return false, "", err
+		}
+		names := make([]string, 0, len(left))
+		for _, mon := range left {
+			names = append(names, mon.Name)
+		}
+		return len(left) == 0, fmt.Sprintf("waiting for Rook to fail over %s to another host (about 10 minutes)", strings.Join(names, ", ")), nil
+	})
+}
+
+func removeCrushHost(ctx context.Context, env RemoveEnv, target removalTarget, ceph *cephRemovalFacts) error {
+	if ceph == nil {
+		return nil
+	}
+	tree, err := readCrushTree(ctx, env)
+	if err != nil {
+		return err
+	}
+	if _, ok := tree.Hosts[target.CrushHost]; !ok {
+		return nil
+	}
+	env.Log("removing the CRUSH host " + target.CrushHost)
+	_, err = cephRun(ctx, env, "osd", "crush", "rm", target.CrushHost)
+	return err
+}
+
+// waitStopped waits until the host's kubelet stops. A running kubelet would
+// register the Node again, and a running etcd member would keep the
+// cluster waiting for it.
+func waitStopped(ctx context.Context, env RemoveEnv, target removalTarget) error {
+	return poll(ctx, env, func() (bool, string, error) {
+		var node corev1.Node
+		err := env.Client.Get(ctx, client.ObjectKey{Name: target.Name}, &node)
+		if apierrors.IsNotFound(err) {
+			return true, "", nil
+		}
+		if err != nil {
+			return false, "", err
+		}
+		return !nodeReady(node), fmt.Sprintf("%s is drained. Stop it now: run `sudo k0s stop` on %s, or power it off. The removal continues when the Node is NotReady", target.Name, target.Name), nil
+	})
+}
+
+func etcdMembers(ctx context.Context, env RemoveEnv) (map[string]string, error) {
+	out, err := env.Local(ctx, k0s.DefaultBinary, "etcd", "member-list")
+	if err != nil {
+		return nil, err
+	}
+	var list struct {
+		Members map[string]string `json:"members"`
+	}
+	if err := json.Unmarshal([]byte(out), &list); err != nil {
+		return nil, fmt.Errorf("parse k0s etcd member-list: %w", err)
+	}
+	return list.Members, nil
+}
+
+func peerHost(peerURL string) (string, error) {
+	parsed, err := url.Parse(peerURL)
+	if err != nil {
+		return "", err
+	}
+	host, _, err := net.SplitHostPort(parsed.Host)
+	if err != nil {
+		return parsed.Host, nil
+	}
+	return host, nil
+}
+
+func removeEtcdMember(ctx context.Context, env RemoveEnv, target removalTarget) error {
+	if target.Host != nil || target.Node != nil {
+		if !target.Controller {
+			return nil
+		}
+	}
+	members, err := etcdMembers(ctx, env)
+	if err != nil {
+		return err
+	}
+	if peer, ok := members[target.Name]; ok {
+		if len(members) < 2 {
+			return fmt.Errorf("%s is the only etcd member", target.Name)
+		}
+		address, err := peerHost(peer)
+		if err != nil {
+			return err
+		}
+		env.Log(fmt.Sprintf("removing the etcd member %s (%s)", target.Name, address))
+		if _, err := env.Local(ctx, k0s.DefaultBinary, "etcd", "leave", "--peer-address", address); err != nil {
+			return err
+		}
+	}
+	for _, gvk := range []schema.GroupVersionKind{etcdMemberGVK, controlNodeGVK} {
+		var obj unstructured.Unstructured
+		obj.SetGroupVersionKind(gvk)
+		obj.SetName(target.Name)
+		if err := env.Client.Delete(ctx, &obj); err != nil && !apierrors.IsNotFound(err) && !meta.IsNoMatchError(err) {
+			return fmt.Errorf("delete %s %s: %w", gvk.Kind, target.Name, err)
+		}
+	}
+	return nil
+}
+
+type raftMember struct {
+	ID      string
+	Address string
+}
+
+func parseRaftServers(status []byte) []raftMember {
+	var servers []raftMember
+	for _, match := range raftServerLine.FindAllSubmatch(status, -1) {
+		servers = append(servers, raftMember{ID: string(match[2]), Address: string(match[3])})
+	}
+	return servers
+}
+
+// kickRaftMember removes the host from the OVN NB and SB raft clusters. The
+// operator then shrinks ovn-central to the remaining masters and waits for
+// the member count, which a stale member would block.
+func kickRaftMember(ctx context.Context, env RemoveEnv, target removalTarget) error {
+	if !target.Master || target.Address == "" {
+		return nil
+	}
+	var pods corev1.PodList
+	if err := env.Client.List(ctx, &pods, client.InNamespace(fabricNamespace), client.MatchingLabels{"app": ovnCentralDeployment}); err != nil {
+		return err
+	}
+	ready := slices.DeleteFunc(readyPods(pods.Items), func(pod corev1.Pod) bool { return pod.Spec.NodeName == target.Name })
+	if len(ready) == 0 {
+		if len(pods.Items) == 0 {
+			return nil
+		}
+		return errors.New("no ready ovn-central pod on another master to kick the member from")
+	}
+	pod := ready[0].Name
+	for _, db := range raftDatabases {
+		out, err := env.Exec(ctx, fabricNamespace, pod, ovnCentralContainer, []string{"ovn-appctl", "-t", db.control, "cluster/status", db.database})
+		if err != nil {
+			return err
+		}
+		for _, server := range parseRaftServers(out) {
+			if server.Address != target.Address {
+				continue
+			}
+			env.Log(fmt.Sprintf("kicking %s server %s (%s) from the raft cluster", db.database, server.ID, server.Address))
+			if _, err := env.Exec(ctx, fabricNamespace, pod, ovnCentralContainer, []string{"ovn-appctl", "-t", db.control, "cluster/kick", db.database, server.ID}); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// liftFenceBlocklist removes the Ceph blocklist entries of a fenced host,
+// which the fencing would lift only when the host comes back.
+func liftFenceBlocklist(ctx context.Context, env RemoveEnv, target removalTarget) error {
+	var host v1alpha1.Host
+	err := env.Client.Get(ctx, client.ObjectKey{Name: target.Name}, &host)
+	if apierrors.IsNotFound(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if host.Status.Fencing == nil || len(host.Status.Fencing.Blocklist) == 0 {
+		return nil
+	}
+	present, err := cephPresent(ctx, env.Client)
+	if err != nil || !present {
+		return err
+	}
+	env.Log("removing the Ceph blocklist entries of the fence: " + strings.Join(host.Status.Fencing.Blocklist, " "))
+	return fenceCeph{client: env.Client, exec: env.Exec, target: target.Name}.unblocklist(ctx, host.Status.Fencing.Blocklist)
+}
+
+func deleteNode(ctx context.Context, env RemoveEnv, target removalTarget) error {
+	node := &corev1.Node{}
+	node.Name = target.Name
+	return client.IgnoreNotFound(env.Client.Delete(ctx, node))
+}
+
+func deleteHostObjects(ctx context.Context, env RemoveEnv, target removalTarget) error {
+	var upgrades v1alpha1.NodeUpgradeList
+	if err := env.Client.List(ctx, &upgrades); err != nil {
+		return err
+	}
+	for _, upgrade := range upgrades.Items {
+		if upgrade.Spec.Node != target.Name {
+			continue
+		}
+		if err := client.IgnoreNotFound(env.Client.Delete(ctx, &upgrade)); err != nil {
+			return err
+		}
+	}
+	host := &v1alpha1.Host{}
+	host.Name = target.Name
+	return client.IgnoreNotFound(env.Client.Delete(ctx, host, client.PropagationPolicy("Background")))
+}

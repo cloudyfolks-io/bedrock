@@ -1,0 +1,182 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: registry-cache
+  namespace: bedrock-oci-registry
+data:
+  config.yml: |
+    version: 0.1
+    log:
+      level: info
+      formatter: json
+    storage:
+      s3:
+        region: us-east-1
+        regionendpoint: http://rook-ceph-rgw-bedrock-rgw.rook-ceph.svc:80
+        forcepathstyle: true
+        secure: false
+        bucket: ${BEDROCK_REGISTRY_NATIVE_BUCKET}
+        rootdirectory: /cache
+      redirect:
+        disable: true
+      delete:
+        enabled: true
+      cache:
+        blobdescriptor: inmemory
+    auth:
+      token:
+        realm: https://${BEDROCK_REGISTRY_NATIVE_HOST}/token
+        service: bedrock-registry-cache
+        issuer: bedrock-registry-token
+        jwks: /etc/registry/trust/jwks.json
+        signingalgorithms: [EdDSA]
+    http:
+      addr: :5000
+      relativeurls: true
+      debug:
+        addr: :5001
+        prometheus:
+          enabled: true
+    health:
+      storagedriver:
+        enabled: true
+        interval: 30s
+        threshold: 3
+    proxy:
+      remoteurl: ${BEDROCK_REGISTRY_NATIVE_CACHE_UPSTREAM}
+      ttl: ${BEDROCK_REGISTRY_NATIVE_CACHE_TTL}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: registry-cache
+  namespace: bedrock-oci-registry
+  labels:
+    app: registry-cache
+spec:
+  selector:
+    app: registry-cache
+  ports:
+    - name: http
+      port: 5000
+      targetPort: http
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: registry-cache
+  namespace: bedrock-oci-registry
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: registry-cache
+  template:
+    metadata:
+      labels:
+        app: registry-cache
+    spec:
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 120
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10000
+        runAsGroup: 10000
+        seccompProfile:
+          type: RuntimeDefault
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                topologyKey: kubernetes.io/hostname
+                labelSelector:
+                  matchLabels:
+                    app: registry-cache
+      containers:
+        - name: registry
+          image: docker.io/library/registry:3.1.2@sha256:82f6ff4a7f982960c8aa51617fea3aabc485df6e55cce80d22deb1de36f1bc3c
+          command: [registry]
+          args: [serve, /etc/registry/config/config.yml]
+          env:
+            - name: OTEL_TRACES_EXPORTER
+              value: none
+            - name: REGISTRY_HTTP_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: registry-http
+                  key: REGISTRY_HTTP_SECRET
+            - name: REGISTRY_STORAGE_S3_ACCESSKEY
+              valueFrom:
+                secretKeyRef:
+                  name: bedrock-oci-registry
+                  key: REGISTRY_STORAGE_S3_ACCESSKEY
+            - name: REGISTRY_STORAGE_S3_SECRETKEY
+              valueFrom:
+                secretKeyRef:
+                  name: bedrock-oci-registry
+                  key: REGISTRY_STORAGE_S3_SECRETKEY
+            - name: REGISTRY_PROXY_USERNAME
+              valueFrom:
+                secretKeyRef:
+                  name: registry-cache-upstream
+                  key: username
+                  optional: true
+            - name: REGISTRY_PROXY_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: registry-cache-upstream
+                  key: password
+                  optional: true
+          ports:
+            - name: http
+              containerPort: 5000
+            - name: debug
+              containerPort: 5001
+          readinessProbe:
+            httpGet:
+              path: /debug/health
+              port: debug
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 10
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              memory: 1Gi
+          volumeMounts:
+            - name: config
+              mountPath: /etc/registry/config
+              readOnly: true
+            - name: trust
+              mountPath: /etc/registry/trust
+              readOnly: true
+      volumes:
+        - name: config
+          configMap:
+            name: registry-cache
+        - name: trust
+          configMap:
+            name: registry-token-jwks
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: registry-cache
+  namespace: bedrock-oci-registry
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels:
+      app: registry-cache

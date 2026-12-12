@@ -8,6 +8,7 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -39,6 +40,9 @@ const (
 
 	requeueInstalling = 30 * time.Second
 	requeueIdle       = 5 * time.Minute
+	// requeueUnavailable is how often the location is read again while
+	// Velero reports it Unavailable or has not validated it yet.
+	requeueUnavailable = time.Minute
 
 	keyAccessKeyID     = "access-key-id"
 	keySecretAccessKey = "secret-access-key"
@@ -60,12 +64,15 @@ func (r *TargetReconciler) Reconcile(ctx context.Context, _ ctrl.Request) (ctrl.
 		return ctrl.Result{}, err
 	}
 	if rawTarget == "" {
+		if err := r.setAvailable(ctx, nil); err != nil {
+			return ctrl.Result{}, err
+		}
 		return r.finish(r.removeOwned(ctx))
 	}
 	tgt, err := target.Parse(rawTarget)
 	if err != nil {
 		r.warn(TargetSettingKey, ReasonTargetInvalid, err.Error())
-		return ctrl.Result{RequeueAfter: requeueIdle}, nil
+		return ctrl.Result{RequeueAfter: requeueIdle}, r.setAvailable(ctx, unavailable(ReasonTargetInvalid, err.Error()))
 	}
 	secretName, err := settingValue(ctx, r.Client, CredentialsSettingKey)
 	if err != nil {
@@ -77,9 +84,86 @@ func (r *TargetReconciler) Reconcile(ctx context.Context, _ ctrl.Request) (ctrl.
 	}
 	if problem != "" {
 		r.warn(TargetSettingKey, ReasonCredentialsInvalid, problem)
-		return ctrl.Result{RequeueAfter: requeueIdle}, nil
+		return ctrl.Result{RequeueAfter: requeueIdle}, r.setAvailable(ctx, unavailable(ReasonCredentialsInvalid, problem))
 	}
-	return r.finish(r.applyAll(ctx, tgt, secret))
+	result, err := r.finish(r.applyAll(ctx, tgt, secret))
+	if err != nil {
+		return result, err
+	}
+	return r.reportLocation(ctx, result)
+}
+
+func unavailable(reason, message string) *metav1.Condition {
+	return &metav1.Condition{Type: v1alpha1.ConditionBackupTargetAvailable, Status: metav1.ConditionFalse, Reason: reason, Message: message}
+}
+
+// reportLocation mirrors the phase of the BackupStorageLocation in the
+// Cluster condition BackupTargetAvailable. On the 3-node lab the location
+// pointed at a bucket of a deleted test fixture ("NoSuchBucket") and
+// nothing but Velero's own status said so.
+func (r *TargetReconciler) reportLocation(ctx context.Context, result ctrl.Result) (ctrl.Result, error) {
+	location := veleroStub("BackupStorageLocation", LocationName)
+	err := r.APIReader.Get(ctx, client.ObjectKeyFromObject(location), location)
+	if meta.IsNoMatchError(err) {
+		return result, nil
+	}
+	if err != nil && !apierrors.IsNotFound(err) {
+		return ctrl.Result{}, err
+	}
+	condition := locationCondition(location, apierrors.IsNotFound(err))
+	if condition.Status != metav1.ConditionTrue && (result.RequeueAfter == 0 || result.RequeueAfter > requeueUnavailable) {
+		result.RequeueAfter = requeueUnavailable
+	}
+	return result, r.setAvailable(ctx, &condition)
+}
+
+func locationCondition(location *unstructured.Unstructured, missing bool) metav1.Condition {
+	condition := metav1.Condition{Type: v1alpha1.ConditionBackupTargetAvailable}
+	phase, _, _ := unstructured.NestedString(location.Object, "status", "phase")
+	message, _, _ := unstructured.NestedString(location.Object, "status", "message")
+	switch {
+	case missing:
+		condition.Status, condition.Reason, condition.Message = metav1.ConditionFalse, "LocationMissing", "the Velero BackupStorageLocation "+VeleroNamespace+"/"+LocationName+" does not exist"
+	case phase == "Available":
+		condition.Status, condition.Reason = metav1.ConditionTrue, "Available"
+	case phase == "Unavailable":
+		condition.Status, condition.Reason = metav1.ConditionFalse, "Unavailable"
+		condition.Message = "Velero cannot use backup.target: " + cmpOr(message, "the location is unavailable") + ". Check the bucket, the endpoint and the Secret of backup.credentials-secret"
+	default:
+		condition.Status, condition.Reason, condition.Message = metav1.ConditionUnknown, "Validating", "Velero has not validated the location yet"
+	}
+	if len(condition.Message) > 32768 {
+		condition.Message = condition.Message[:32768]
+	}
+	return condition
+}
+
+func cmpOr(value, fallback string) string {
+	if value == "" {
+		return fallback
+	}
+	return value
+}
+
+// setAvailable writes the condition to the Cluster, or removes it for nil.
+// A cluster without its Cluster object has nothing to report on.
+func (r *TargetReconciler) setAvailable(ctx context.Context, condition *metav1.Condition) error {
+	var cluster v1alpha1.Cluster
+	if err := r.Client.Get(ctx, client.ObjectKey{Name: v1alpha1.ClusterName}, &cluster); err != nil {
+		return client.IgnoreNotFound(err)
+	}
+	patched := cluster.DeepCopy()
+	if condition == nil {
+		meta.RemoveStatusCondition(&patched.Status.Conditions, v1alpha1.ConditionBackupTargetAvailable)
+	} else {
+		next := *condition
+		next.ObservedGeneration = cluster.Generation
+		v1alpha1.SetCondition(&patched.Status.Conditions, next)
+	}
+	if equality.Semantic.DeepEqual(cluster.Status, patched.Status) {
+		return nil
+	}
+	return r.Client.Status().Patch(ctx, patched, client.MergeFromWithOptions(&cluster, client.MergeFromWithOptimisticLock{}))
 }
 
 func (r *TargetReconciler) finish(err error) (ctrl.Result, error) {

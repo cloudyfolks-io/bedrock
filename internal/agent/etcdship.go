@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"os"
 	"path"
@@ -215,15 +214,10 @@ func writeShipState(root string, state shipState) error {
 }
 
 func writeShipMetric(root string, state shipState) error {
-	dir := filepath.Join(root, shipMetricDir)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return err
-	}
+	// node-exporter does not run as root: the file must be world-readable,
+	// as writeTextfile makes it, or every scrape of the directory fails.
 	body := fmt.Sprintf("# TYPE bedrock_backup_last_upload_timestamp_seconds gauge\nbedrock_backup_last_upload_timestamp_seconds{kind=\"etcd\"} %d\n", state.LastUploadUnix)
-	return writeAtomic(filepath.Join(dir, shipMetric), func(w io.Writer) error {
-		_, err := io.WriteString(w, body)
-		return err
-	})
+	return writeTextfile(root, shipMetric, body)
 }
 
 func removeShipState(root string) error {

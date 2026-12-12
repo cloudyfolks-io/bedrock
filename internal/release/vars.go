@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"strconv"
 	"time"
 
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -23,6 +24,13 @@ func Vars(ctx context.Context, c client.Reader, vip string) (map[string]string, 
 	if len(masters) > 0 {
 		vars = WithMasters(vars, masters)
 	}
+	controllers, err := ControlPlaneNodes(ctx, c)
+	if err != nil {
+		return nil, err
+	}
+	if controllers > 0 {
+		vars[VarControlReplicas] = strconv.Itoa(ControlReplicas(controllers))
+	}
 	values, err := settingValues(ctx, c)
 	if err != nil {
 		return nil, err
@@ -31,9 +39,13 @@ func Vars(ctx context.Context, c client.Reader, vip string) (map[string]string, 
 	if err != nil {
 		return nil, err
 	}
-	maps.Copy(vars, SettingVars(values, vip))
+	networks, err := ClusterNetworks(ctx, c)
+	if err != nil {
+		return nil, err
+	}
+	maps.Copy(vars, SettingVars(values, vip, networks))
 	maps.Copy(vars, dns)
-	return vars, nil
+	return WithNetworks(vars, networks), nil
 }
 
 func WaitVars(ctx context.Context, c client.Client, vip string, interval time.Duration) (map[string]string, error) {

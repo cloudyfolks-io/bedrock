@@ -128,11 +128,8 @@ func (r *UnderlayReconciler) ensureOVNTLS(ctx context.Context, enabled bool) err
 	if !enabled {
 		return nil
 	}
-	secret, err := OVNTLSSecret(time.Now())
-	if err != nil {
-		return err
-	}
-	return client.IgnoreAlreadyExists(r.Client.Create(ctx, secret))
+	_, err := ensureOVNTLS(ctx, r.Client, time.Now())
+	return err
 }
 
 func (r *UnderlayReconciler) existingCarriers(ctx context.Context) ([]*unstructured.Unstructured, error) {

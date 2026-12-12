@@ -32,6 +32,9 @@ rules:
   - apiGroups: [coordination.k8s.io]
     resources: [leases]
     verbs: [create, delete, get, list, patch, update, watch]
+  - apiGroups: [""]
+    resources: [secrets]
+    verbs: [list, watch]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
@@ -67,6 +70,15 @@ spec:
         app: bedrock-operator
     spec:
       serviceAccountName: bedrock-operator
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                topologyKey: kubernetes.io/hostname
+                labelSelector:
+                  matchLabels:
+                    app: bedrock-operator
       securityContext:
         runAsNonRoot: true
         runAsUser: 65532
@@ -90,3 +102,17 @@ spec:
               memory: 64Mi
             limits:
               memory: 256Mi
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: bedrock-operator
+  namespace: bedrock-system
+  labels:
+    bedrock.cloudyfolks.io/component: bedrock
+spec:
+  maxUnavailable: 1
+  unhealthyPodEvictionPolicy: AlwaysAllow
+  selector:
+    matchLabels:
+      app: bedrock-operator

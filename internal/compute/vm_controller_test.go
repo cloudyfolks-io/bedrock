@@ -3,6 +3,7 @@ package compute
 import (
 	"context"
 	"errors"
+	"fmt"
 	"reflect"
 	"slices"
 	"strings"
@@ -213,6 +214,37 @@ func TestVMRefusesVolumeInUse(t *testing.T) {
 	createVM(t, c, ns, "c", func(vm *v1alpha1.VirtualMachine) { vm.Spec.Disks = []v1alpha1.VMDisk{{VolumeRef: "ghost"}} })
 	reconcileVM(t, r, ns, "c")
 	requireReason(t, getVM(t, c, ns, "c"), "VolumeNotFound")
+}
+
+func TestVMListsVolumeHoldersOncePerReconcile(t *testing.T) {
+	base, plain := watchClient(t)
+	ns := seedPlatform(t, plain)
+	readyVolume(t, plain, ns, "data2")
+	readyVolume(t, plain, ns, "data3")
+	readyVolume(t, plain, ns, "data4")
+	lists := func(name string, disks ...string) map[string]int {
+		createVM(t, plain, ns, name, func(vm *v1alpha1.VirtualMachine) {
+			vm.Spec.Disks = nil
+			for _, disk := range disks {
+				vm.Spec.Disks = append(vm.Spec.Disks, v1alpha1.VMDisk{VolumeRef: disk})
+			}
+		})
+		counts := map[string]int{}
+		counting := interceptor.NewClient(base, interceptor.Funcs{
+			List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+				counts[fmt.Sprintf("%T", list)+list.GetObjectKind().GroupVersionKind().Kind]++
+				return c.List(ctx, list, opts...)
+			},
+		})
+		reconcileVM(t, newVMReconciler(counting), ns, name)
+		requirePresent(t, plain, kubeVirtVMGVK, ns, name)
+		return counts
+	}
+	one := lists("one", "data1")
+	three := lists("three", "data2", "data3", "data4")
+	if !reflect.DeepEqual(one, three) {
+		t.Fatalf("lists grow with the disks: one disk %v, three disks %v", one, three)
+	}
 }
 
 func TestVolumeOwner(t *testing.T) {

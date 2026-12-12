@@ -263,7 +263,7 @@ func egressRules(t *testing.T, policy *unstructured.Unstructured) []map[string]a
 func TestJobserviceEgressPolicy(t *testing.T) {
 	config := baseConfig()
 	config.BlockedCIDRs = []string{"10.0.0.0/8", "169.254.0.0/16"}
-	policy := JobserviceEgressPolicy(config, []string{"192.168.5.10", "fd00::1", "192.168.5.11"})
+	policy := JobserviceEgressPolicy(config, []string{"10.16.0.0/16", "10.96.0.0/12", "100.64.0.0/16"}, []string{"192.168.5.10", "fd00::1", "192.168.5.11"})
 	if policy.GetKind() != "NetworkPolicy" || policy.GetName() != "harbor-jobservice-egress" || policy.GetNamespace() != "bedrock-registry" {
 		t.Fatalf("policy %s %s %s", policy.GetKind(), policy.GetName(), policy.GetNamespace())
 	}
@@ -296,13 +296,13 @@ func TestJobserviceEgressPolicy(t *testing.T) {
 	for _, entry := range block["except"].([]any) {
 		except = append(except, entry.(string))
 	}
-	if block["cidr"] != "0.0.0.0/0" || !slices.Equal(except, []string{"10.0.0.0/8", "169.254.0.0/16", "192.168.5.10/32", "192.168.5.11/32"}) {
+	if block["cidr"] != "0.0.0.0/0" || !slices.Equal(except, []string{"10.0.0.0/8", "169.254.0.0/16", "100.64.0.0/16", "192.168.5.10/32", "192.168.5.11/32"}) {
 		t.Errorf("ip block %v", block)
 	}
 }
 
 func TestJobserviceEgressPolicyWithoutBlockedAddresses(t *testing.T) {
-	rules := egressRules(t, JobserviceEgressPolicy(baseConfig(), nil))
+	rules := egressRules(t, JobserviceEgressPolicy(baseConfig(), nil, nil))
 	block := rules[2]["to"].([]any)[0].(map[string]any)["ipBlock"].(map[string]any)
 	if _, has := block["except"]; has {
 		t.Errorf("ip block %v", block)
@@ -310,11 +310,10 @@ func TestJobserviceEgressPolicyWithoutBlockedAddresses(t *testing.T) {
 }
 
 func TestJobserviceEgressPolicyMatchesTheRenderedJobservicePods(t *testing.T) {
-	cfg, err := release.LoadBuildConfig(filepath.Join("..", "..", "release", "components.yaml"))
+	cfg, err := release.LoadBuildConfig(filepath.Join("testdata", "harbor-chart.yaml"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg.Components = slices.DeleteFunc(cfg.Components, func(component release.ComponentConfig) bool { return component.Name != "registry" })
 	out := t.TempDir()
 	opts := release.BuildOptions{Version: "v9.9.9", Image: "ghcr.io/cloudyfolks-io/bedrock:v9.9.9", Out: out, Helm: "helm", Root: filepath.Join("..", ".."), CacheDir: t.TempDir()}
 	if err := release.Build(cfg, opts); err != nil {
@@ -324,9 +323,12 @@ func TestJobserviceEgressPolicyMatchesTheRenderedJobservicePods(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	policy := JobserviceEgressPolicy(baseConfig(), nil)
+	policy := JobserviceEgressPolicy(baseConfig(), nil, nil)
 	want, _, _ := unstructured.NestedStringMap(policy.Object, "spec", "podSelector", "matchLabels")
 	deployment := find(t, bundle.Addons["registry"], "Deployment", "harbor-jobservice")
+	if deployment.GetNamespace() != policy.GetNamespace() {
+		t.Errorf("the jobservice runs in %q, the policy applies to %q", deployment.GetNamespace(), policy.GetNamespace())
+	}
 	labels, _, _ := unstructured.NestedStringMap(deployment.Object, "spec", "template", "metadata", "labels")
 	for key, value := range want {
 		if labels[key] != value {
@@ -386,5 +388,19 @@ func TestOperatorRoleBindingGrantsTheOperatorServiceAccount(t *testing.T) {
 	if binding.GetKind() != "RoleBinding" || binding.GetNamespace() != "bedrock-registry" || ref["kind"] != "Role" || ref["name"] != "bedrock-registry-operator" ||
 		len(subjects) != 1 || subject["kind"] != "ServiceAccount" || subject["name"] != "bedrock-operator" || subject["namespace"] != "bedrock-system" {
 		t.Fatalf("binding %v", binding.Object)
+	}
+}
+
+func TestJobserviceEgressPolicyBlocksTheConfiguredClusterNetworks(t *testing.T) {
+	config := baseConfig()
+	config.BlockedCIDRs = []string{"10.0.0.0/8"}
+	policy := JobserviceEgressPolicy(config, []string{"30.16.0.0/16", "10.96.0.0/12", "30.64.0.0/16"}, nil)
+	block := egressRules(t, policy)[2]["to"].([]any)[0].(map[string]any)["ipBlock"].(map[string]any)
+	except := []string{}
+	for _, entry := range block["except"].([]any) {
+		except = append(except, entry.(string))
+	}
+	if !slices.Equal(except, []string{"10.0.0.0/8", "30.16.0.0/16", "30.64.0.0/16"}) {
+		t.Fatalf("except %v: a pod or join network outside the blocked list must still be blocked", except)
 	}
 }

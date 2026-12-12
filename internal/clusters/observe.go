@@ -7,6 +7,7 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -30,8 +31,14 @@ func (r *Reconciler) observe(ctx context.Context, cluster v1alpha1.KubernetesClu
 		if err != nil && !errors.As(err, &conflict) {
 			return Observed{}, err
 		}
+		if err != nil {
+			view.Reason, view.Message = ReasonNameConflict, conflict.Error()
+		}
 		if found {
 			view.Exists, view.Phase = true, vm.Status.Phase
+			if ready := meta.FindStatusCondition(vm.Status.Conditions, v1alpha1.ConditionReady); ready != nil && ready.Status != metav1.ConditionTrue {
+				view.Reason, view.Message = ready.Reason, ready.Message
+			}
 			observed.VMNames[worker.Name] = vm.Name
 		}
 		observed.Workers = append(observed.Workers, view)
@@ -40,42 +47,66 @@ func (r *Reconciler) observe(ctx context.Context, cluster v1alpha1.KubernetesClu
 }
 
 func (r *Reconciler) observeControlPlane(ctx context.Context, cluster v1alpha1.KubernetesCluster) (ControlPlaneView, error) {
+	replicas := Replicas(cluster.Spec)
+	view := ControlPlaneView{Replicas: replicas}
 	desired := &unstructured.Unstructured{}
 	desired.SetGroupVersionKind(clusterGVK)
 	err := r.Client.Get(ctx, client.ObjectKey{Namespace: cluster.Namespace, Name: cluster.Name}, desired)
 	if apierrors.IsNotFound(err) || notFound(err) {
-		return ControlPlaneView{}, nil
+		return view, nil
 	}
 	if err != nil {
-		return ControlPlaneView{}, err
+		return view, err
 	}
-	ready, _, _ := unstructured.NestedInt64(desired.Object, "status", "readyReplicas")
-	if ready < 1 || !metav1.IsControlledBy(desired, &cluster) {
-		return ControlPlaneView{}, nil
+	if !metav1.IsControlledBy(desired, &cluster) {
+		return view, nil
 	}
-	podOK, err := r.podOfControlPlane(ctx, cluster, desired)
-	if err != nil || !podOK {
-		return ControlPlaneView{}, err
+	ready, err := r.readyPods(ctx, cluster, desired, StatefulSetName(cluster.Name), ControlPlanePodNames(cluster.Name, replicas))
+	if err != nil {
+		return view, err
+	}
+	view.ReadyReplicas = ready
+	reported, _, _ := unstructured.NestedInt64(desired.Object, "status", "readyReplicas")
+	if reported < int64(Quorum(replicas)) || ready < Quorum(replicas) {
+		return view, nil
+	}
+	if HighlyAvailable(cluster.Spec) {
+		members, err := r.readyPods(ctx, cluster, desired, EtcdStatefulSetName(cluster.Name), EtcdPodNames(cluster.Name, replicas))
+		if err != nil || members < Quorum(replicas) {
+			return view, err
+		}
 	}
 	exists, err := r.kubeconfigExists(ctx, cluster, desired)
-	return ControlPlaneView{Ready: exists}, err
+	view.Ready = exists
+	return view, err
 }
 
-func (r *Reconciler) podOfControlPlane(ctx context.Context, cluster v1alpha1.KubernetesCluster, k0s *unstructured.Unstructured) (bool, error) {
+// readyPods counts the ready pods of a StatefulSet that the k0smotron
+// Cluster owns.
+func (r *Reconciler) readyPods(ctx context.Context, cluster v1alpha1.KubernetesCluster, k0s *unstructured.Unstructured, statefulSet string, pods []string) (int32, error) {
 	var sts appsv1.StatefulSet
-	err := r.Client.Get(ctx, client.ObjectKey{Namespace: cluster.Namespace, Name: StatefulSetName(cluster.Name)}, &sts)
+	err := r.Client.Get(ctx, client.ObjectKey{Namespace: cluster.Namespace, Name: statefulSet}, &sts)
 	if apierrors.IsNotFound(err) || (err == nil && !metav1.IsControlledBy(&sts, k0s)) {
-		return false, nil
+		return 0, nil
 	}
 	if err != nil {
-		return false, err
+		return 0, err
 	}
-	var pod corev1.Pod
-	err = r.Client.Get(ctx, client.ObjectKey{Namespace: cluster.Namespace, Name: ControlPlanePodName(cluster.Name)}, &pod)
-	if apierrors.IsNotFound(err) || (err == nil && !metav1.IsControlledBy(&pod, &sts)) {
-		return false, nil
+	var ready int32
+	for _, name := range pods {
+		var pod corev1.Pod
+		err := r.Client.Get(ctx, client.ObjectKey{Namespace: cluster.Namespace, Name: name}, &pod)
+		if apierrors.IsNotFound(err) {
+			continue
+		}
+		if err != nil {
+			return 0, err
+		}
+		if metav1.IsControlledBy(&pod, &sts) && podReady(pod) {
+			ready++
+		}
 	}
-	return err == nil && podReady(pod), err
+	return ready, nil
 }
 
 func podReady(pod corev1.Pod) bool {

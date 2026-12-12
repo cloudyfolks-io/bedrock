@@ -159,6 +159,9 @@ func Validate(cfg v1alpha1.ClusterConfig) error {
 	if !slices.Contains([]string{"arp", "bgp"}, s.API.VIPMode) {
 		return fmt.Errorf("spec.api.vipMode must be arp or bgp")
 	}
+	if s.API.VIPMode == "bgp" {
+		return fmt.Errorf("spec.api.vipMode bgp is not implemented, kube-vip announces the VIP with ARP: use arp")
+	}
 	if err := validatePlatformHost(s.Platform.Host); err != nil {
 		return err
 	}
@@ -168,18 +171,14 @@ func Validate(cfg v1alpha1.ClusterConfig) error {
 	if s.Network.ManagementInterface == "" {
 		return fmt.Errorf("spec.network.managementInterface is required")
 	}
-	for _, cidr := range []string{s.Network.Fabric.PodCIDR, s.Network.Fabric.ServiceCIDR, s.Network.Fabric.JoinCIDR} {
-		if _, _, err := net.ParseCIDR(cidr); err != nil {
-			return fmt.Errorf("spec.network.fabric cidr %q: %w", cidr, err)
-		}
-	}
-	if s.Network.Fabric.PodCIDR != DefaultPodCIDR || s.Network.Fabric.ServiceCIDR != DefaultServiceCIDR || s.Network.Fabric.JoinCIDR != DefaultJoinCIDR {
-		return fmt.Errorf("custom CIDRs arrive in a later release")
+	networks := NetworksOf(cfg)
+	if err := networks.Validate(); err != nil {
+		return err
 	}
 	if mtu := s.Network.PodMTU; mtu != 0 && (mtu < 576 || mtu > 9000) {
 		return fmt.Errorf("spec.network.podMTU must be from 576 to 9000, got %d", mtu)
 	}
-	if err := validateManagementNetwork(s.Network); err != nil {
+	if err := validateManagementNetwork(s.Network, s.API.VIP, networks); err != nil {
 		return err
 	}
 	if !slices.Contains([]string{"bgp", "l2"}, s.Network.Fabric.EIPMode) {
@@ -191,6 +190,9 @@ func Validate(cfg v1alpha1.ClusterConfig) error {
 		}
 		if _, err := netip.ParseAddr(pn.Gateway); err != nil {
 			return fmt.Errorf("provider network %s gateway: %w", pn.Name, err)
+		}
+		if err := networks.Overlap("provider network "+pn.Name+" cidr", pn.CIDR); err != nil {
+			return err
 		}
 	}
 	if err := settings.ValidateProviderNetworks(s.Network.Fabric.ProviderNetworks); err != nil {
@@ -227,10 +229,16 @@ func Validate(cfg v1alpha1.ClusterConfig) error {
 
 var legInterfacePattern = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,15}$`)
 
-func validateManagementNetwork(network v1alpha1.ClusterNetworkSpec) error {
+func validateManagementNetwork(network v1alpha1.ClusterNetworkSpec, vip string, networks Networks) error {
 	if cidr := network.ManagementCIDR; cidr != "" {
 		if _, err := netip.ParsePrefix(cidr); err != nil {
 			return fmt.Errorf("spec.network.managementCIDR: %w", err)
+		}
+		if err := VIPInManagementNetwork(vip, cidr); err != nil {
+			return err
+		}
+		if err := networks.Overlap("spec.network.managementCIDR", cidr); err != nil {
+			return err
 		}
 	}
 	seen := map[string]bool{}
@@ -254,6 +262,24 @@ func validateManagementNetwork(network v1alpha1.ClusterNetworkSpec) error {
 				return fmt.Errorf("spec.network.tenantLegs %s allowSources: %s matches every address", leg.Interface, source)
 			}
 		}
+	}
+	return nil
+}
+
+// VIPInManagementNetwork refuses a VIP outside the management network.
+// kube-vip announces the VIP with ARP on the management interface, so other
+// hosts reach it only when it is in the subnet of that interface.
+func VIPInManagementNetwork(vip, cidr string) error {
+	prefix, err := netip.ParsePrefix(cidr)
+	if err != nil {
+		return fmt.Errorf("management network %q: %w", cidr, err)
+	}
+	addr, err := netip.ParseAddr(vip)
+	if err != nil {
+		return fmt.Errorf("spec.api.vip %q: %w", vip, err)
+	}
+	if !prefix.Contains(addr) {
+		return fmt.Errorf("spec.api.vip %s is outside the management network %s, kube-vip announces it with ARP on the management interface: choose a free address in %s", vip, prefix.Masked(), prefix.Masked())
 	}
 	return nil
 }
@@ -432,7 +458,9 @@ func ToCluster(cfg v1alpha1.ClusterConfig) v1alpha1.Cluster {
 			NodeConcurrency: 1,
 			Registry:        v1alpha1.RegistrySpec{Mirror: cfg.Spec.Registry.Mirror},
 			Encryption:      *cfg.Spec.Encryption.DeepCopy(),
-			JoinCIDR:        cfg.Spec.Network.Fabric.JoinCIDR,
+			PodCIDR:         NetworksOf(cfg).Pod,
+			ServiceCIDR:     NetworksOf(cfg).Service,
+			JoinCIDR:        NetworksOf(cfg).Join,
 			PodMTU:          cfg.Spec.Network.PodMTU,
 			ManagementCIDR:  cfg.Spec.Network.ManagementCIDR,
 			TenantLegs:      cfg.DeepCopy().Spec.Network.TenantLegs,

@@ -86,3 +86,21 @@ func APIExtraArg(config []byte, name string) (string, error) {
 	}
 	return doc.Spec.API.ExtraArgs[name], nil
 }
+
+type configNetworks struct {
+	Spec struct {
+		Network struct {
+			PodCIDR     string `json:"podCIDR"`
+			ServiceCIDR string `json:"serviceCIDR"`
+		} `json:"network"`
+	} `json:"spec"`
+}
+
+// Networks returns the pod and service networks of a k0s config.
+func Networks(config []byte) (pod, service string, err error) {
+	var doc configNetworks
+	if err := sigyaml.Unmarshal(config, &doc); err != nil {
+		return "", "", fmt.Errorf("parse k0s config: %w", err)
+	}
+	return doc.Spec.Network.PodCIDR, doc.Spec.Network.ServiceCIDR, nil
+}

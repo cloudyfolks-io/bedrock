@@ -19,12 +19,30 @@ prometheusOperator:
     enabled: false
   tls:
     enabled: false
+# Prometheus and Alertmanager are control components: the operator runs them
+# with 2 replicas on three or more controllers (internal/release/controlha.go).
+# Each Prometheus replica scrapes on its own and has its own volume. The
+# Alertmanager replicas form a cluster over port 9094 and deduplicate alerts.
 alertmanager:
+  podDisruptionBudget:
+    enabled: true
+    minAvailable: null
+    maxUnavailable: 1
+    unhealthyPodEvictionPolicy: AlwaysAllow
   alertmanagerSpec:
     useExistingSecret: true
     configSecret: bedrock-alertmanager-config
+    podAntiAffinity: soft
 prometheus:
+  podDisruptionBudget:
+    enabled: true
+    minAvailable: null
+    maxUnavailable: 1
+    unhealthyPodEvictionPolicy: AlwaysAllow
+  service:
+    sessionAffinity: ClientIP
   prometheusSpec:
+    podAntiAffinity: soft
     retention: 15d
     retentionSize: 45GB
     ruleSelectorNilUsesHelmValues: false

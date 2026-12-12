@@ -9,6 +9,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	bedrockconfig "github.com/cloudyfolks-io/bedrock/internal/config"
 	"github.com/cloudyfolks-io/bedrock/internal/release"
 	"github.com/cloudyfolks-io/bedrock/internal/settings"
 )
@@ -53,7 +54,7 @@ func RenderVirtualization(in AddonInput) (Rendered, error) {
 	if err := validateSettings(in.Settings, keyEgressProxy, keyEgressNoProxy); err != nil {
 		return Rendered{}, err
 	}
-	objects := append([]*unstructured.Unstructured{kubeVirt(emulation, tuning, migration, smbios, eviction), cdi(in.Settings[keyEgressProxy], release.NoProxy(in.Settings[keyEgressNoProxy], in.Cluster.Spec.API.VIP))}, policies...)
+	objects := append([]*unstructured.Unstructured{kubeVirt(emulation, tuning, migration, smbios, eviction), cdi(in.Settings[keyEgressProxy], release.NoProxy(in.Settings[keyEgressNoProxy], in.Cluster.Spec.API.VIP, bedrockconfig.ClusterNetworksOf(in.Cluster.Spec)), len(hostsWithRole(in.Hosts, v1alpha1.RoleControlPlane)))}, policies...)
 	probes := []Probe{
 		{GVK: kubeVirtGVK, Key: client.ObjectKey{Namespace: kubevirtNamespace, Name: "kubevirt"}, Gate: release.PhaseGate("Deployed")},
 		{GVK: cdiGVK, Key: client.ObjectKey{Name: "cdi"}, Gate: release.PhaseGate("Deployed")},
@@ -111,13 +112,28 @@ func withSMBIOS(configuration, smbios map[string]any) map[string]any {
 	return configuration
 }
 
-func cdi(proxy, noProxy string) *unstructured.Unstructured {
+func cdi(proxy, noProxy string, controllers int) *unstructured.Unstructured {
 	return object("cdi.kubevirt.io/v1beta1", "CDI", "", "cdi", map[string]any{
 		"imagePullPolicy": "IfNotPresent",
 		"config":          withImportProxy(map[string]any{"featureGates": []any{"HonorWaitForFirstConsumer"}, "podResourceRequirements": importerResources()}, proxy, noProxy),
-		"infra":           linuxNodeSelector(),
+		"infra":           cdiInfra(controllers),
 		"workload":        linuxNodeSelector(),
 	})
+}
+
+// cdiInfra runs the CDI controller (leader election), API server and upload
+// proxy (both stateless) with the replicas of the control components: 2 with
+// three or more controllers, else 1. CDI itself gives every Deployment a
+// preferred anti-affinity on the host name for its own replicas
+// (AddPodPreferredDuringSchedulingIgnoredDuringExecution in CDI). The budgets
+// are in manifests/50-kubevirt.
+func cdiInfra(controllers int) map[string]any {
+	replicas := int64(release.ControlReplicas(controllers))
+	infra := linuxNodeSelector()
+	infra["apiServerReplicas"] = replicas
+	infra["deploymentReplicas"] = replicas
+	infra["uploadProxyReplicas"] = replicas
+	return infra
 }
 
 func importerResources() map[string]any {

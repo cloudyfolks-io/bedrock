@@ -34,3 +34,84 @@ spec:
             summary: 'A certificate expires in less than 3 days.'
             description: 'The Certificate {{ $labels.name }} in the namespace {{ $labels.exported_namespace }} expires in less than 3 days.'
             runbook_url: https://github.com/cloudyfolks-io/bedrock/blob/main/docs/alerts.md#certmanagercertificateexpiresinthreedays
+        - alert: BedrockCertificateExpiringSoon
+          expr: 'bedrock_certificate_not_after_timestamp_seconds - time() < 30 * 24 * 3600'
+          for: 1h
+          labels:
+            severity: warning
+          annotations:
+            summary: 'A certificate that cert-manager does not renew expires in less than 30 days.'
+            description: 'The earliest certificate of the {{ $labels.kind }} {{ $labels.name }} expires in less than 30 days. Upgrades refuse the host at 7 days.'
+            runbook_url: https://github.com/cloudyfolks-io/bedrock/blob/main/docs/alerts.md#bedrockcertificateexpiringsoon
+        - alert: BedrockCertificateExpiresInSevenDays
+          expr: 'bedrock_certificate_not_after_timestamp_seconds - time() < 7 * 24 * 3600'
+          for: 10m
+          labels:
+            severity: critical
+          annotations:
+            summary: 'A certificate that cert-manager does not renew expires in less than 7 days.'
+            description: 'The earliest certificate of the {{ $labels.kind }} {{ $labels.name }} expires in less than 7 days. When it expires, the host leaves the cluster or the component stops talking to it.'
+            runbook_url: https://github.com/cloudyfolks-io/bedrock/blob/main/docs/alerts.md#bedrockcertificateexpiresinsevendays
+        - alert: BedrockCertificateRenewalStalled
+          expr: 'bedrock_certificate_renewable_not_after_timestamp_seconds - time() < 45 * 24 * 3600'
+          for: 1h
+          labels:
+            severity: warning
+          annotations:
+            summary: 'The automatic renewal of the k0s certificates of a controller does not progress.'
+            description: 'The operator restarts k0s 60 days before the k0s certificates of a controller expire. The k0s certificates of {{ $labels.name }} still expire in less than 45 days. Check the Setting certificates.auto-renew, the etcd health, the maintenance window of the host and the agent log.'
+            runbook_url: https://github.com/cloudyfolks-io/bedrock/blob/main/docs/alerts.md#bedrockcertificaterenewalstalled
+        - alert: BedrockClusterCertificateExpiringSoon
+          expr: 'bedrock_cluster_certificate_not_after_timestamp_seconds - time() < 30 * 24 * 3600'
+          for: 1h
+          labels:
+            severity: warning
+          annotations:
+            summary: 'A control plane certificate of a KubernetesCluster expires in less than 30 days.'
+            description: 'The {{ $labels.kind }} {{ $labels.name }} of the KubernetesCluster {{ $labels.namespace }}/{{ $labels.cluster }} expires in less than 30 days. Bedrock renews the etcd Secrets and the control plane pods 60 days before; a CA is renewed by hand.'
+            runbook_url: https://github.com/cloudyfolks-io/bedrock/blob/main/docs/alerts.md#bedrockclustercertificateexpiringsoon
+        - alert: BedrockClusterCertificateExpiresInSevenDays
+          expr: 'bedrock_cluster_certificate_not_after_timestamp_seconds - time() < 7 * 24 * 3600'
+          for: 10m
+          labels:
+            severity: critical
+          annotations:
+            summary: 'A control plane certificate of a KubernetesCluster expires in less than 7 days.'
+            description: 'The {{ $labels.kind }} {{ $labels.name }} of the KubernetesCluster {{ $labels.namespace }}/{{ $labels.cluster }} expires in less than 7 days. When it expires, etcd or the API server of the child cluster stops.'
+            runbook_url: https://github.com/cloudyfolks-io/bedrock/blob/main/docs/alerts.md#bedrockclustercertificateexpiresinsevendays
+        - alert: BedrockClusterCertificateRenewalStalled
+          expr: '(bedrock_cluster_certificate_not_after_timestamp_seconds{kind!="CA"} - time() < 45 * 24 * 3600) or (time() - bedrock_cluster_certificate_renewal_phase_start_timestamp_seconds > 2 * 3600)'
+          for: 1h
+          labels:
+            severity: warning
+          annotations:
+            summary: 'The certificate renewal of a KubernetesCluster does not progress.'
+            description: 'Bedrock renews the control plane certificates of {{ $labels.namespace }}/{{ $labels.cluster }} 60 days before they expire, but a certificate still expires in less than 45 days, or a renewal phase runs for more than 2 hours. Read the condition CertificatesRenewing of the KubernetesCluster.'
+            runbook_url: https://github.com/cloudyfolks-io/bedrock/blob/main/docs/alerts.md#bedrockclustercertificaterenewalstalled
+        - alert: BedrockOVNTLSCAKeyMissing
+          expr: 'bedrock_ovn_tls_ca_key_kept == 0'
+          for: 24h
+          labels:
+            severity: warning
+          annotations:
+            summary: 'Bedrock does not keep the key of the OVN CA, so it cannot renew fabric-tls.'
+            description: 'The certificate in kube-system/fabric-tls is not signed by the CA in bedrock-pki/fabric-tls-ca. The operator moves the cluster to a new CA in three steps while every OVN member is ready (Setting network.ovn-tls-auto-renew). Check the operator log (ovn-tls) or rotate by hand.'
+            runbook_url: https://github.com/cloudyfolks-io/bedrock/blob/main/docs/alerts.md#bedrockovntlscakeymissing
+        - alert: BedrockOVNTLSRotationStalled
+          expr: 'time() - bedrock_ovn_tls_rotation_phase_start_timestamp_seconds > 2 * 3600'
+          for: 10m
+          labels:
+            severity: warning
+          annotations:
+            summary: 'A step of the OVN CA rotation runs for more than 2 hours.'
+            description: 'The step {{ $labels.phase }} waits until every pod of ovn-central, ovs-ovn and fabric-controller loaded the files of fabric-tls. The operator log (ovn-tls) names the pod it waits for.'
+            runbook_url: https://github.com/cloudyfolks-io/bedrock/blob/main/docs/alerts.md#bedrockovntlsrotationstalled
+        - alert: BedrockOVNTLSRenewalStalled
+          expr: 'bedrock_ovn_tls_certificate_not_after_timestamp_seconds{certificate="leaf"} - time() < 395 * 24 * 3600'
+          for: 1h
+          labels:
+            severity: warning
+          annotations:
+            summary: 'The OVN certificate in fabric-tls was not renewed.'
+            description: 'Bedrock renews the OVN certificate 14 months before it expires, but it expires in less than 13 months. Check the Setting network.ovn-tls-auto-renew and the operator log (ovn-tls).'
+            runbook_url: https://github.com/cloudyfolks-io/bedrock/blob/main/docs/alerts.md#bedrockovntlsrenewalstalled

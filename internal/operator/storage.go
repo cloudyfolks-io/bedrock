@@ -74,7 +74,7 @@ func storageSettings(in AddonInput) (string, int, error) {
 func storageObjects(replicas int, hosts []v1alpha1.Host, dnsNames []string, sizing cephSizing) []*unstructured.Unstructured {
 	return []*unstructured.Unstructured{
 		cephBlockPool(replicas),
-		cephFilesystem(replicas, len(hosts) > 1, sizing),
+		cephFilesystem(replicas, len(hosts), sizing),
 		blockStorageClass("block", "Delete", true),
 		blockStorageClass("block-retain", "Retain", false),
 		filesystemStorageClass(),
@@ -113,7 +113,7 @@ func storageProbes(ceph release.Gate, hosts int) []Probe {
 func osdHosts(hosts []v1alpha1.Host) []v1alpha1.Host {
 	var out []v1alpha1.Host
 	for _, host := range hosts {
-		if slices.Contains(host.Spec.Roles, v1alpha1.RoleCephOSD) && len(host.Spec.Storage.Devices) > 0 {
+		if slices.Contains(host.Spec.Roles, v1alpha1.RoleCephOSD) && len(host.Spec.Storage.Devices) > 0 && !removing(host) {
 			out = append(out, *host.DeepCopy())
 		}
 	}
@@ -176,20 +176,29 @@ func cephClusterSpec(image string, hosts []v1alpha1.Host, mons int64, replicas i
 		mgrs = 1
 	}
 	return map[string]any{
-		"cephVersion":        map[string]any{"image": image},
-		"dataDirHostPath":    "/var/lib/rook",
-		"mon":                map[string]any{"count": mons, "allowMultiplePerNode": len(hosts) < 3},
-		"mgr":                map[string]any{"count": mgrs, "allowMultiplePerNode": len(hosts) < 2},
-		"dashboard":          map[string]any{"enabled": false},
-		"monitoring":         map[string]any{"enabled": true},
-		"crashCollector":     map[string]any{"disable": true},
-		"security":           map[string]any{"cephx": plan.Cephx},
-		"healthCheck":        map[string]any{"muteHealthWarning": healthWarnings(plan, replicas)},
-		"storage":            map[string]any{"useAllNodes": false, "useAllDevices": false, "nodes": nodes},
-		"priorityClassNames": map[string]any{"mon": "system-node-critical", "osd": "system-node-critical", "mgr": "system-cluster-critical"},
-		"resources":          map[string]any{"osd": sizing.osd, "mon": sizing.mon, "mgr": sizing.mgr},
-		"cephConfig":         sizing.cephConfig(),
+		"disruptionManagement": disruptionManagement(len(hosts)),
+		"cephVersion":          map[string]any{"image": image},
+		"dataDirHostPath":      "/var/lib/rook",
+		"mon":                  map[string]any{"count": mons, "allowMultiplePerNode": len(hosts) < 3},
+		"mgr":                  map[string]any{"count": mgrs, "allowMultiplePerNode": len(hosts) < 2},
+		"dashboard":            map[string]any{"enabled": false},
+		"monitoring":           map[string]any{"enabled": true},
+		"crashCollector":       map[string]any{"disable": true},
+		"security":             map[string]any{"cephx": plan.Cephx},
+		"healthCheck":          map[string]any{"muteHealthWarning": healthWarnings(plan, replicas)},
+		"storage":              map[string]any{"useAllNodes": false, "useAllDevices": false, "nodes": nodes},
+		"priorityClassNames":   map[string]any{"mon": "system-node-critical", "osd": "system-node-critical", "mgr": "system-cluster-critical"},
+		"resources":            map[string]any{"osd": sizing.osd, "mon": sizing.mon, "mgr": sizing.mgr},
+		"cephConfig":           sizing.cephConfig(),
 	}
+}
+
+// disruptionManagement lets Rook manage the PodDisruptionBudgets of the OSDs
+// and the monitors. Without it a drain or a kured reboot of a second host can
+// start while the PGs of the first are still degraded, and take the PGs under
+// min_size or the monitors out of quorum. One host has nothing to protect.
+func disruptionManagement(hosts int) map[string]any {
+	return map[string]any{"managePodBudgets": hosts > 1}
 }
 
 func replicated(replicas int) map[string]any {
@@ -203,12 +212,16 @@ func cephBlockPool(replicas int) *unstructured.Unstructured {
 	})
 }
 
-func cephFilesystem(replicas int, standby bool, sizing cephSizing) *unstructured.Unstructured {
+func cephFilesystem(replicas, hosts int, sizing cephSizing) *unstructured.Unstructured {
+	mds := map[string]any{"activeCount": int64(1), "activeStandby": hosts > 1, "resources": sizing.mds}
+	if placement := spreadPlacement(hosts, map[string]any{"app": "rook-ceph-mds", "rook_file_system": filesystemName}); placement != nil {
+		mds["placement"] = placement
+	}
 	return object("ceph.rook.io/v1", "CephFilesystem", storageNamespace, filesystemName, map[string]any{
 		"metadataPool":               map[string]any{"replicated": replicated(replicas)},
 		"dataPools":                  []any{map[string]any{"name": "data0", "failureDomain": cephFailureDomain, "replicated": replicated(replicas)}},
 		"preserveFilesystemOnDelete": true,
-		"metadataServer":             map[string]any{"activeCount": int64(1), "activeStandby": standby, "resources": sizing.mds},
+		"metadataServer":             mds,
 	})
 }
 
@@ -219,6 +232,26 @@ func gatewayInstances(hosts int) int64 {
 	return 1
 }
 
+// spreadPlacement keeps the two metadata servers, or the two gateways, on
+// different hosts. Rook creates the second one when the second OSD host
+// registers: that host is not schedulable yet (it imports its bundle
+// images), so the scheduler put both on the first host, and a failure of
+// that host took the file system or the object store down with it (round
+// 4). With three hosts or more the rule is required: a drain or a reboot
+// of one host leaves another host without one. With two hosts it is a
+// preference, so a drain does not leave a metadata server or a gateway
+// Pending. One host has no second daemon.
+func spreadPlacement(hosts int, matchLabels map[string]any) map[string]any {
+	term := map[string]any{"labelSelector": map[string]any{"matchLabels": matchLabels}, "topologyKey": "kubernetes.io/hostname"}
+	switch {
+	case hosts >= 3:
+		return map[string]any{"podAntiAffinity": map[string]any{"requiredDuringSchedulingIgnoredDuringExecution": []any{term}}}
+	case hosts == 2:
+		return map[string]any{"podAntiAffinity": map[string]any{"preferredDuringSchedulingIgnoredDuringExecution": []any{map[string]any{"weight": int64(100), "podAffinityTerm": term}}}}
+	}
+	return nil
+}
+
 func cephObjectStore(replicas, hosts int, dnsNames []string, sizing cephSizing) *unstructured.Unstructured {
 	spec := map[string]any{
 		"metadataPool":           map[string]any{"failureDomain": cephFailureDomain, "replicated": replicated(replicas)},
@@ -227,6 +260,9 @@ func cephObjectStore(replicas, hosts int, dnsNames []string, sizing cephSizing) 
 		"allowUsersInNamespaces": []any{"*"},
 		"gateway":                map[string]any{"port": int64(80), "instances": gatewayInstances(hosts), "resources": sizing.rgw, "rgwConfig": rgwConfigTuning},
 		"protocols":              map[string]any{"enableAPIs": []any{"s3", "admin", "iam"}},
+	}
+	if placement := spreadPlacement(hosts, map[string]any{"app": "rook-ceph-rgw", "rook_object_store": objectStoreName}); placement != nil {
+		spec["gateway"].(map[string]any)["placement"] = placement
 	}
 	if len(dnsNames) > 0 {
 		names := make([]any, len(dnsNames))

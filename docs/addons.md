@@ -1,14 +1,15 @@
 # Addons, audit and monitoring
 
 An addon is an optional part of Bedrock. An admin turns an addon on or off
-with an `Addon` object. This page describes the addons `kata`, `loki`, `clusters`, `cnpg`, `registry`, `percona-ps` and `descheduler`,
-the API server audit log, the monitoring stack and the metering series.
+with an `Addon` object. This page describes the core addons `kata`, `loki`,
+`clusters` and `descheduler`, the API server audit log, monitoring and metering.
+Core releases exclude managed databases and Harbor. The sections for `cnpg`,
+`percona-ps` and the Harbor `registry` addon apply only to legacy releases.
 
 ## Addons
 
 The `Addon` kind has no namespace. The name of the object is the name of
-the addon. Bedrock creates one `Addon` for each addon it knows: `kata`,
-`loki`, `clusters`, `cnpg`, `registry`, `percona-ps` and `descheduler`.
+the addon. The core release provides `kata`, `loki`, `clusters` and `descheduler`.
 
 List the addons:
 
@@ -28,13 +29,13 @@ Turn an addon off:
 kubectl patch addon loki --type merge -p '{"spec":{"enabled":false}}'
 ```
 
-The Settings `kata.enabled`, `loki.enabled`, `clusters.enabled`, `cnpg.enabled`, `registry.enabled`, `percona-ps.enabled` and `descheduler.enabled` set the first state of the
+The Settings `kata.enabled`, `loki.enabled`, `clusters.enabled` and `descheduler.enabled` set the first state of the
 `Addon` objects when Bedrock creates them. After that, only the `Addon`
 object counts. A change of the Setting does not change a live addon.
 Bedrock never changes `spec.enabled` by itself.
 
-Bedrock applies the addon objects in a namespace. `kata` uses
-`kube-system`. `loki` uses `monitoring`. `cnpg` uses `cnpg`. `registry` uses `bedrock-registry`. `percona-ps` uses `ps-operator`. `descheduler` uses `kube-system`. Bedrock records the objects of
+Bedrock applies the addon objects in a namespace. `kata` and `descheduler` use
+`kube-system`. `loki` uses `monitoring`. `clusters` uses `k0smotron`. Bedrock records the objects of
 each addon in the ConfigMap `bedrock-system/bedrock-addon-<name>-inventory`.
 Do not edit this ConfigMap. Bedrock uses it to remove the objects.
 
@@ -47,9 +48,7 @@ An addon can have values. Put them in `spec.values` as flat keys.
 | `kata` | none | | |
 | `loki` | `persistence.size` | `20Gi` | A positive Kubernetes quantity. |
 | `loki` | `persistence.storage-class` | `block` | A DNS-1123 subdomain. |
-| `cnpg` | none | | |
-| `registry` | none | | |
-| `percona-ps` | none | | |
+| `clusters` | none | | |
 | `descheduler` | none | | |
 
 An unknown key is an error. The condition `Ready` then shows the reason
@@ -73,7 +72,7 @@ when the operator starts, with the first state from the Settings.
 
 ### Conditions
 
-The `Addon` has the condition `Ready`. The addons `kata`, `registry` and `descheduler` also have `Preflight`, and `registry` has `RuntimeReady`. The
+The `Addon` has the condition `Ready`. The addons `kata` and `descheduler` also have `Preflight`. The
 field `status.observedGeneration` shows the last generation that Bedrock
 read.
 
@@ -97,10 +96,6 @@ read.
 | `Passed` | `True` | A workload host has `/dev/kvm`. |
 | `NoKVM` | `False` | No workload host has `/dev/kvm`. |
 | `WaitingForHosts` | `Unknown` | A workload host did not report yet. |
-| `HostNotSet` | `Unknown` | The `registry` addon waits for the Setting `registry.host`. |
-| `CNPGAddonOff` | `Unknown` | The `registry` addon waits for the addon `cnpg`. |
-| `DatabaseDisabled` | `Unknown` | The `registry` addon waits for the Setting `database.enabled`. |
-| `CertManagerNotReady` | `Unknown` | The `registry` addon waits for cert-manager. |
 | `EvictionStrategyNotLiveMigrate` | `False` | The `descheduler` addon needs the Setting `virt.eviction-strategy` set to `LiveMigrate`. |
 
 ## Kata
@@ -167,6 +162,8 @@ The condition `Ready` shows the reason `Pruning` during this time.
 
 ## CloudNativePG
 
+**Legacy releases only.** The core release does not provide `cnpg` or its database engine images.
+
 The addon `cnpg` installs the CloudNativePG operator and the Barman Cloud
 plugin in the namespace `cnpg`. The managed PostgreSQL databases of the
 `Database` kind need it. The addon is off by default. The Setting
@@ -189,6 +186,8 @@ kubectl patch addon cnpg --type merge -p '{"spec":{"enabled":true}}'
 ```
 
 ## Registry
+
+**Legacy releases only.** The core release does not provide the Harbor `registry` addon.
 
 The addon `registry` installs one shared Harbor in the namespace
 `bedrock-registry`. The kinds `Registry` and `RegistryCredential` use it.
@@ -271,6 +270,25 @@ The condition `RuntimeReady` shows the state of these objects.
 | `database.enabled` | `false` | Turns on the database platform. |
 | `database.backup.bucket` | `bedrock-database-backups` | Bucket of the platform database backups. |
 
+## Native registry
+
+**Optional component.** The addon `registry-native` is not in `release/components.yaml`.
+The published release is built with `release/optional/registry-native.yaml`, so it ships the addon, off by default.
+A local `make release` without `RELEASE_OPTIONAL=release/optional/registry-native.yaml` does not have it.
+
+The addon installs CNCF Distribution with the Bedrock object store as its
+storage, a token service and an optional pull-through cache, in the namespace
+`bedrock-oci-registry`. It serves the kinds `Registry` and
+`RegistryCredential` without Harbor. The addon is off by default. The Setting
+`registry-native.enabled` sets the first state.
+
+The preflight waits for the Setting `registry-native.host` (`HostNotSet`),
+for the addon `registry` to be off (`HarborEnabled`) and for cert-manager
+(`CertManagerNotReady`).
+
+See `docs/registry-native.md` for the Settings, the logins, the seed command,
+the cache and the key rotation.
+
 ## Egress proxy
 
 Some upstream services are reachable only through an HTTP proxy.
@@ -317,6 +335,8 @@ kubectl patch setting letsencrypt.dns01-nameservers --type merge -p '{"spec":{"v
 ```
 
 ## Percona Server for MySQL
+
+**Legacy releases only.** The core release does not provide `percona-ps` or the MySQL and Valkey runtime images.
 
 The addon `percona-ps` installs the Percona Operator for MySQL in the
 namespace `ps-operator`. The managed MySQL databases of the `Database` kind
@@ -469,6 +489,7 @@ Two Settings belong to the addon:
 |---|---|---|
 | `clusters.enabled` | `false` | First state of the `Addon` object. |
 | `clusters.versions` | `v1.36.3+k0s.1` | Allowed k0s versions, separated by spaces or new lines. The value `any` allows every version of the form `v<major>.<minor>.<patch>+k0s.<n>`. |
+| `clusters.default-control-plane-replicas` | `1` | Control plane replicas of a new KubernetesCluster without `spec.controlPlane.replicas`: `1`, or `3` for a highly available control plane with etcd. See `docs/clusters.md`. |
 
 The k0s image of the default version is in the offline bundle. Another
 version needs the registry mirror.
@@ -551,10 +572,17 @@ allows ingress from these sources only:
 - Pods in the namespaces `monitoring` and `bedrock-system`. Grafana,
   Alertmanager, the Prometheus operator, Alloy and the Bedrock proxy use
   this path.
-- The join subnet `100.64.0.0/16`. The API server and the kubelet reach a
-  pod from the address of their node in this subnet. The API service proxy
-  and the readiness probe of Prometheus use this path. The policies of
-  `bedrock-authn` and `bedrock-proxy` use the same range.
+- The join subnet of the cluster (`spec.joinCIDR` of the `Cluster`, default
+  `100.64.0.0/16`). A host that calls a Service address reaches the pod
+  from the address of its node in this subnet.
+- The InternalIP of each node, through the companion policy
+  `monitoring/bedrock-metrics-readers-hosts` that the operator keeps with
+  the same pod selector. Fabric sends host traffic to a pod address from
+  the InternalIP of the node, so the API service proxy reaches Prometheus
+  or Loki on another node from that address. The pods on the calling node
+  admit their own node through a rule of Fabric. The policies of
+  `bedrock-authn` and `bedrock-proxy` admit the same two kinds of
+  sources.
 
 Egress stays open. A pod of a project cannot connect to Prometheus or Loki,
 because a project namespace is in neither source. Loki has no
@@ -582,7 +610,10 @@ kubectl patch setting alertmanager.webhook-url --type merge \
 ```
 
 The URL must use `http` or `https` and must have a host. An empty value
-sends all alerts to the receiver `null`. The alerts `Watchdog` and
+sends all alerts to the receiver `null`, and the Cluster condition
+`AlertReceiverConfigured` stays `False`. To mail alerts instead of, or as
+well as, a webhook, set `alertmanager.email-to` and the SMTP Settings; see
+[Alert receivers](alerts.md#alert-receivers). The alerts `Watchdog` and
 `InfoInhibitor` always go to `null`. A `critical` alert mutes a `warning`
 alert with the same `alertname` and `namespace`.
 

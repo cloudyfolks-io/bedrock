@@ -83,16 +83,25 @@ rules:
 - apiGroups:
   - apps
   resources:
+  - deployments
   - replicasets
   verbs:
   - get
 - apiGroups:
   - apps
   resources:
+  - statefulsets
+  verbs:
+  - get
+  - list
+  - patch
+  - watch
+- apiGroups:
+  - apps
+  resources:
   - controllerrevisions
   - daemonsets
   - deployments
-  - statefulsets
   verbs:
   - get
   - list
@@ -169,6 +178,7 @@ rules:
   - authcodes/status
   - authrequests
   - authrequests/status
+  - buildconfigs
   - builds
   - builds/status
   - clusterconfigs
@@ -612,6 +622,15 @@ rules:
   - update
   - watch
 - apiGroups:
+  - policy
+  resources:
+  - poddisruptionbudgets
+  verbs:
+  - create
+  - delete
+  - get
+  - patch
+- apiGroups:
   - postgresql.cnpg.io
   resources:
   - backups
@@ -742,6 +761,13 @@ rules:
   - delete
   - get
   - patch
+- apiGroups:
+  - storage.k8s.io
+  resources:
+  - volumeattachments
+  verbs:
+  - delete
+  - list
 - apiGroups:
   - storage.k8s.io
   resources:

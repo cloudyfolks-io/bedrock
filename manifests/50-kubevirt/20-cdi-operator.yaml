@@ -5726,7 +5726,7 @@ spec:
         prometheus.cdi.kubevirt.io: "true"
     spec:
       affinity:
-        podAffinity:
+        podAntiAffinity:
           preferredDuringSchedulingIgnoredDuringExecution:
           - podAffinityTerm:
               labelSelector:
@@ -5736,7 +5736,7 @@ spec:
                   values:
                   - cdi-operator
               topologyKey: kubernetes.io/hostname
-            weight: 1
+            weight: 100
       containers:
       - env:
         - name: DEPLOY_CLUSTER_RESOURCES

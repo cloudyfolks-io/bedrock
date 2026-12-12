@@ -1,6 +1,8 @@
 package clusters
 
 import (
+	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -120,5 +122,48 @@ func TestReasonsAreUnique(t *testing.T) {
 			t.Errorf("the reason %s is listed twice", reason)
 		}
 		seen[reason] = true
+	}
+}
+
+func TestTheReadyMessageNamesWhyAWorkerDoesNotRun(t *testing.T) {
+	conflict := WorkerView{Name: "a", Exists: true, Phase: "Starting", Reason: "NameConflict", Message: `the name of the Secret "q2-a-cloudinit" is used by an object that this resource does not own`}
+	got := DecideCluster(ControlPlaneView{Ready: true}, []WorkerView{conflict, worker("b", "Running"), worker("c", "")}, false)
+	want := `1 of 3 workers are running: worker a: VM Starting: NameConflict: the name of the Secret "q2-a-cloudinit" is used by an object that this resource does not own; worker c: no VM yet`
+	if got.Reason != ReasonWorkersNotReady || got.Message != want {
+		t.Fatalf("got %q, want %q", got.Message, want)
+	}
+	foreign := WorkerView{Name: "a", Reason: ReasonNameConflict, Message: "the name of the VirtualMachine \"prod-a\" is used by an object that this resource does not own"}
+	if got := DecideCluster(ControlPlaneView{Ready: true}, []WorkerView{foreign}, false); got.Message != `0 of 1 workers are running: worker a: no VM: the name of the VirtualMachine "prod-a" is used by an object that this resource does not own` {
+		t.Fatalf("got %q", got.Message)
+	}
+	failed := WorkerView{Name: "b", Exists: true, Phase: "Failed", Reason: "Failed", Message: "the launcher pod failed"}
+	if got := DecideCluster(ControlPlaneView{Ready: true}, []WorkerView{worker("a", "Running"), failed}, false); got.Message != "1 of 2 workers failed: worker b: VM Failed: the launcher pod failed" {
+		t.Fatalf("got %q", got.Message)
+	}
+}
+
+func TestTheReadyMessageStaysShortWithManyWorkers(t *testing.T) {
+	long := WorkerView{Name: "a", Exists: true, Phase: "Starting", Reason: "R", Message: strings.Repeat("x", 1000)}
+	workers := []WorkerView{long, worker("b", ""), worker("c", ""), worker("d", ""), worker("e", "")}
+	got := DecideCluster(ControlPlaneView{Ready: true}, workers, false)
+	if !strings.HasSuffix(got.Message, "; 2 more") || len(got.Message) > 400 || strings.Contains(got.Message, "worker d") {
+		t.Fatalf("message %q", got.Message)
+	}
+}
+
+func TestTheClusterConditionCarriesTheReasonOfTheWorkerVM(t *testing.T) {
+	h := newHarness(t)
+	oneWorker(t, h)
+	vm, _ := h.vm("prod-a")
+	vm.Status.Phase = "Starting"
+	vm.Status.Conditions = []metav1.Condition{{Type: v1alpha1.ConditionReady, Status: metav1.ConditionFalse, Reason: "NameConflict", Message: `the name of the Secret "prod-a-cloudinit" is used by an object that this resource does not own`, LastTransitionTime: metav1.Now()}}
+	if err := h.client.Status().Update(context.Background(), &vm); err != nil {
+		t.Fatal(err)
+	}
+	h.reconcile("prod")
+	condition := h.cluster("prod").Status.Conditions[0]
+	want := `0 of 1 workers are running: worker a: VM Starting: NameConflict: the name of the Secret "prod-a-cloudinit" is used by an object that this resource does not own`
+	if condition.Reason != ReasonWorkersNotReady || condition.Message != want {
+		t.Fatalf("condition %s %q", condition.Reason, condition.Message)
 	}
 }

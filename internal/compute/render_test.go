@@ -350,6 +350,24 @@ func TestRenderLabelsAndOwner(t *testing.T) {
 	}
 }
 
+func TestRenderGivesTheClusterOfAWorkerToItsPod(t *testing.T) {
+	in := renderFixture()
+	out := mustRender(t, in)
+	templateLabels, _, _ := unstructured.NestedStringMap(out.VirtualMachine.Object, "spec", "template", "metadata", "labels")
+	if _, found := templateLabels[v1alpha1.LabelKubernetesCluster]; found {
+		t.Fatalf("a VM of no cluster: %v", templateLabels)
+	}
+	in.VirtualMachine.Labels = map[string]string{v1alpha1.LabelKubernetesCluster: "prod", "other": "x"}
+	out = mustRender(t, in)
+	templateLabels, _, _ = unstructured.NestedStringMap(out.VirtualMachine.Object, "spec", "template", "metadata", "labels")
+	if templateLabels[v1alpha1.LabelKubernetesCluster] != "prod" || templateLabels["other"] != "" {
+		t.Fatalf("template labels %v", templateLabels)
+	}
+	if out.VirtualMachine.GetLabels()[v1alpha1.LabelKubernetesCluster] != "" {
+		t.Fatalf("the KubeVirt VM keeps its owner labels: %v", out.VirtualMachine.GetLabels())
+	}
+}
+
 func TestRenderIsPure(t *testing.T) {
 	first := mustRender(t, renderFixture())
 	if !reflect.DeepEqual(first, mustRender(t, renderFixture())) {

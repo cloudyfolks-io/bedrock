@@ -3,6 +3,8 @@ package release
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"io"
 	"net/http"
@@ -16,6 +18,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"testing/iotest"
+	"testing/synctest"
 	"time"
 
 	"github.com/google/go-containerregistry/pkg/name"
@@ -298,6 +301,230 @@ func TestBlobCacheGivesUpAfterThreeAttemptsWithoutProgress(t *testing.T) {
 	if got := len(hits(hex)); got != 3 {
 		t.Fatalf("%d requests for the blob, want 3", got)
 	}
+}
+
+func TestBlobCacheHandlesRepeated429OnPinnedPull(t *testing.T) {
+	for _, test := range []struct {
+		name      string
+		throttles int
+		attempts  int
+		wantError bool
+	}{
+		{name: "resumes after cooldown", throttles: 4, attempts: 5},
+		{name: "stops and keeps partial", throttles: 6, attempts: 6, wantError: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			host, hits := startCDN(t, func(w http.ResponseWriter, r *http.Request, hex string, blob []byte, hit int) {
+				if len(blob) >= 1000 && hit < test.throttles {
+					w.Header().Set("Retry-After", "0")
+					w.WriteHeader(http.StatusTooManyRequests)
+					return
+				}
+				serveRanges(w, r, hex, blob, hit)
+			})
+			ref, hex, want := pushLayer(t, host, "lib/throttled:1.0")
+			tagged, err := name.ParseReference(ref)
+			if err != nil {
+				t.Fatal(err)
+			}
+			desc, err := remote.Head(tagged)
+			if err != nil {
+				t.Fatal(err)
+			}
+			pinned := ref + "@" + desc.Digest.String()
+			cache := testCache(t.TempDir(), http.DefaultTransport)
+			cache.pause = 0 // Deterministic production delays are covered by the fake-clock test.
+			partial := writePartial(t, cache.dir, hex, want[:100])
+			if test.wantError {
+				_, err := pullLayout(t.Context(), cache, pinned, filepath.Join(t.TempDir(), "throttled.tar"), linuxARM64)
+				if err == nil || !strings.Contains(err.Error(), hex+" failed after 6 attempts: status 429") {
+					t.Fatalf("got %v, want the blob digest and terminal 429", err)
+				}
+				got, err := os.ReadFile(partial)
+				if err != nil || !bytes.Equal(got, want[:100]) {
+					t.Fatalf("partial content after terminal 429: %d bytes, error %v", len(got), err)
+				}
+			} else if got := pullLayer(t, cache, pinned, hex); !bytes.Equal(got, want) {
+				t.Fatal("the layout holds the wrong layer content")
+			}
+			wantRanges := slices.Repeat([]string{"bytes=100-"}, test.attempts)
+			if got := ranges(hits(hex)); !slices.Equal(got, wantRanges) {
+				t.Fatalf("ranges %q, want %q", got, wantRanges)
+			}
+		})
+	}
+}
+
+type blobTestTransport func(*http.Request) (*http.Response, error)
+
+func (f blobTestTransport) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
+
+func TestBlobCache429RetryBounds(t *testing.T) {
+	for _, test := range []struct {
+		name       string
+		retryAfter string
+		cancel     bool
+		deadline   time.Duration
+		stallAt    int
+		attempts   []int
+		elapsed    time.Duration
+		wantError  error
+		wantText   string
+	}{
+		{name: "fallback backs off and stops", attempts: []int{0, 5, 30, 60, 90, 120}, elapsed: 120 * time.Second, wantText: "6 attempts: status 429"},
+		{name: "Retry-After sets a minimum", retryAfter: "20", attempts: []int{0, 20, 45, 75, 105, 135}, elapsed: 135 * time.Second, wantText: "6 attempts: status 429"},
+		{name: "retry window expires", retryAfter: "60", attempts: []int{0, 60, 120}, elapsed: 3 * time.Minute, wantError: context.DeadlineExceeded},
+		{name: "retry window cancels an in-flight request", retryAfter: "59", stallAt: 4, attempts: []int{0, 59, 118, 177}, elapsed: 3 * time.Minute, wantError: context.DeadlineExceeded},
+		{name: "cooldown exceeds cap", retryAfter: "61", attempts: []int{0}, wantText: "Retry-After exceeds 1m0s"},
+		{name: "canceled during cooldown", retryAfter: "20", cancel: true, attempts: []int{0}, elapsed: 2 * time.Second, wantError: context.Canceled},
+		{name: "caller deadline during cooldown", retryAfter: "20", deadline: time.Second, attempts: []int{0}, elapsed: time.Second, wantError: context.DeadlineExceeded},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			dir := t.TempDir()
+			synctest.Test(t, func(t *testing.T) {
+				ctx := t.Context()
+				if test.cancel {
+					var cancel context.CancelFunc
+					ctx, cancel = context.WithCancel(ctx)
+					defer cancel()
+					timer := time.AfterFunc(2*time.Second, cancel)
+					defer timer.Stop()
+				}
+				if test.deadline > 0 {
+					var cancel context.CancelFunc
+					ctx, cancel = context.WithTimeout(ctx, test.deadline)
+					defer cancel()
+				}
+				var attempts []int
+				start := time.Now()
+				transport := blobTestTransport(func(req *http.Request) (*http.Response, error) {
+					attempts = append(attempts, int(time.Since(start)/time.Second))
+					if len(attempts) == test.stallAt {
+						<-req.Context().Done()
+						return nil, req.Context().Err()
+					}
+					return &http.Response{
+						StatusCode: http.StatusTooManyRequests,
+						Header:     http.Header{"Retry-After": {test.retryAfter}},
+						Body:       http.NoBody,
+					}, nil
+				})
+				cache := blobCache{dir: dir, next: transport, idle: blobIdleTimeout, pause: blobPauseBase}
+				req := blobRequest(t, "example.invalid", "lib/throttled", strings.Repeat("a", 64)).WithContext(ctx)
+				_, err := getBlob(cache, req)
+				if test.wantError != nil {
+					if !errors.Is(err, test.wantError) {
+						t.Fatalf("got %v, want %v", err, test.wantError)
+					}
+				} else if err == nil || !strings.Contains(err.Error(), test.wantText) {
+					t.Fatalf("got %v, want %q", err, test.wantText)
+				}
+				if !slices.Equal(attempts, test.attempts) || time.Since(start) != test.elapsed {
+					t.Fatalf("attempts at %v seconds, elapsed %s; want %v after %s", attempts, time.Since(start), test.attempts, test.elapsed)
+				}
+			})
+		})
+	}
+}
+
+func TestRetryAfterDelay(t *testing.T) {
+	now := time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)
+	for _, test := range []struct {
+		value string
+		want  time.Duration
+	}{
+		{" 30 ", 30 * time.Second},
+		{"0", 0},
+		{"", 0},
+		{"-1", 0},
+		{"4294967296000x", 0},
+		{"9999999999999999999999", blobRetryAfterCap + time.Second},
+		{now.Add(45 * time.Second).Format(http.TimeFormat), 45 * time.Second},
+		{now.Add(-time.Minute).Format(http.TimeFormat), 0},
+	} {
+		if got := retryAfterDelay(test.value, now); got != test.want {
+			t.Errorf("Retry-After %q gave %s, want %s", test.value, got, test.want)
+		}
+	}
+}
+
+func TestBlobCacheReturns403And404WithoutRetry(t *testing.T) {
+	for _, code := range []int{http.StatusForbidden, http.StatusNotFound} {
+		t.Run(strconv.Itoa(code), func(t *testing.T) {
+			attempts := 0
+			transport := blobTestTransport(func(*http.Request) (*http.Response, error) {
+				attempts++
+				return &http.Response{
+					StatusCode: code,
+					Header:     http.Header{"Retry-After": {"60"}},
+					Body:       io.NopCloser(strings.NewReader("registry error")),
+				}, nil
+			})
+			cache := testCache(t.TempDir(), transport)
+			req := blobRequest(t, "example.invalid", "lib/missing", strings.Repeat("a", 64))
+			resp, err := cache.RoundTrip(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer resp.Body.Close()
+			body, err := io.ReadAll(resp.Body)
+			if resp.StatusCode != code || string(body) != "registry error" || err != nil || attempts != 1 {
+				t.Fatalf("got status %d, body %q, error %v after %d attempts", resp.StatusCode, body, err, attempts)
+			}
+		})
+	}
+}
+
+type cancelOnSecondCheck struct {
+	context.Context
+	cancel context.CancelFunc
+	checks int
+}
+
+func (c *cancelOnSecondCheck) Err() error {
+	c.checks++
+	if c.checks == 2 {
+		c.cancel()
+	}
+	return c.Context.Err()
+}
+
+func TestBlobCacheCancellationDuringVerification(t *testing.T) {
+	blob := bytes.Repeat([]byte("x"), 96<<10)
+	sum := sha256.Sum256(blob)
+	digest := hex.EncodeToString(sum[:])
+	partial := writePartial(t, t.TempDir(), digest, blob)
+	path := strings.TrimSuffix(partial, ".partial")
+
+	t.Run("promotion keeps partial", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		ctx = &cancelOnSecondCheck{Context: ctx, cancel: cancel}
+		if err := promote(ctx, partial, path, digest); !errors.Is(err, context.Canceled) {
+			t.Fatalf("promote gave %v, want context canceled", err)
+		}
+		got, err := os.ReadFile(partial)
+		if err != nil || !bytes.Equal(got, blob) {
+			t.Fatalf("partial content after cancellation: %d bytes, error %v", len(got), err)
+		}
+	})
+	t.Run("cache hit returns cancellation", func(t *testing.T) {
+		if err := os.WriteFile(path, blob, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		ctx = &cancelOnSecondCheck{Context: ctx, cancel: cancel}
+		req := blobRequest(t, "example.invalid", "lib/cached", digest).WithContext(ctx)
+		resp, err := cachedResponse(req, path, digest)
+		if resp != nil {
+			resp.Body.Close()
+			t.Fatal("returned a cache hit after cancellation")
+		}
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("got %v, want context canceled", err)
+		}
+	})
 }
 
 func TestBlobCacheGivesUpAtTheAttemptLimit(t *testing.T) {

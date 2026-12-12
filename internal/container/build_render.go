@@ -23,6 +23,8 @@ import (
 const (
 	BuildKind         = "Build"
 	BuildRuntimeClass = "kata"
+	// BuildComponent is the release component of the optional Build product.
+	BuildComponent = "build"
 
 	gitCloneContainerName = "git-clone"
 	buildContainerName    = "build"
@@ -32,6 +34,7 @@ const (
 	buildkitVolume     = "buildkit-state"
 	pushSecretVolume   = "push-credentials"
 	mirrorConfigVolume = "buildkitd-config"
+	gitCAVolume        = "git-ca"
 
 	workspaceDir     = "/workspace"
 	layersDir        = "/layers"
@@ -39,12 +42,18 @@ const (
 	dockerConfigDir  = "/docker-config"
 	buildkitdFile    = "buildkitd.toml"
 	buildkitdPath    = "/etc/buildkit/" + buildkitdFile
+	gitCADir         = "/git-ca"
+	gitCAPath        = gitCADir + "/" + gitCAKey
+
+	terminationLog    = "/dev/termination-log"
+	buildMetadataFile = "/tmp/build-metadata.json"
 
 	builderUser  int64 = 1001
 	builderGroup int64 = 1000
 
 	gitUsernameKey = "username"
 	gitTokenKey    = "token"
+	gitCAKey       = v1alpha1.BuildGitSecretCAKey
 	pushConfigKey  = corev1.DockerConfigJsonKey
 	pushConfigFile = "config.json"
 )
@@ -63,6 +72,19 @@ fi
 git clone --no-checkout -- "$GIT_URL" ` + workspaceDir + `
 resolved=$(git rev-parse --verify --end-of-options "${GIT_REVISION}^{commit}" 2>/dev/null || git rev-parse --verify --end-of-options "origin/${GIT_REVISION}^{commit}")
 git checkout --detach "$resolved" --
+printf '%s' "$resolved" > "${TERMINATION_LOG:-` + terminationLog + `}" || true
+`
+
+// buildkitScript runs the build and, only after a successful push, writes the
+// image digest that BuildKit reported to the termination message. A failed
+// build leaves the message empty, so the kubelet falls back to the log.
+const buildkitScript = `set -eu
+metadata="${BUILD_METADATA_FILE:-` + buildMetadataFile + `}"
+buildctl-daemonless.sh "$@" --metadata-file "$metadata"
+digest=$(tr -d ' \t\r\n' < "$metadata" | sed -n 's/.*"containerimage\.digest":"\(sha256:[0-9a-f]\{64\}\)".*/\1/p') || digest=
+if [ -n "$digest" ]; then
+  printf '%s' "$digest" > "${TERMINATION_LOG:-` + terminationLog + `}" || true
+fi
 `
 
 type BuildInput struct {
@@ -71,6 +93,8 @@ type BuildInput struct {
 	NIC            network.NIC
 	DNSServers     []string
 	GitImage       string
+	GitAuth        bool
+	GitCA          bool
 	BuildKitImage  string
 	BuilderImage   string
 	RunImage       string
@@ -202,8 +226,13 @@ func gitCloneContainer(in BuildInput) corev1.Container {
 		{Name: "GIT_URL", Value: git.URL},
 		{Name: "GIT_REVISION", Value: git.Revision},
 	}
-	if git.SecretRef != "" {
+	mounts := []corev1.VolumeMount{workspaceMount()}
+	if git.SecretRef != "" && in.GitAuth {
 		env = append(env, secretEnv("GIT_USERNAME", git.SecretRef, gitUsernameKey), secretEnv("GIT_TOKEN", git.SecretRef, gitTokenKey))
+	}
+	if hasGitCA(in) {
+		env = append(env, corev1.EnvVar{Name: "GIT_SSL_CAINFO", Value: gitCAPath})
+		mounts = append(mounts, corev1.VolumeMount{Name: gitCAVolume, MountPath: gitCADir, ReadOnly: true})
 	}
 	return corev1.Container{
 		Name:            gitCloneContainerName,
@@ -211,12 +240,29 @@ func gitCloneContainer(in BuildInput) corev1.Container {
 		Command:         []string{"sh", "-c", gitCloneScript},
 		WorkingDir:      workspaceDir,
 		Env:             env,
-		VolumeMounts:    []corev1.VolumeMount{workspaceMount()},
+		VolumeMounts:    mounts,
 		Resources:       tierOf(in.Build.Spec.Size).resources(),
 		SecurityContext: nonRootContext(),
 
 		TerminationMessagePolicy: corev1.TerminationMessageFallbackToLogsOnError,
 	}
+}
+
+func hasGitCA(in BuildInput) bool {
+	return in.Build.Spec.Source.Git.SecretRef != "" && in.GitCA
+}
+
+// gitCAVolumes projects only the CA key of the git Secret. The user name and
+// the token never reach a volume.
+func gitCAVolumes(in BuildInput) []corev1.Volume {
+	if !hasGitCA(in) {
+		return nil
+	}
+	return []corev1.Volume{{Name: gitCAVolume, VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{
+		SecretName:  in.Build.Spec.Source.Git.SecretRef,
+		Items:       []corev1.KeyToPath{{Key: gitCAKey, Path: gitCAKey}},
+		DefaultMode: ptr.To(int32(0o440)),
+	}}}}
 }
 
 func secretEnv(name, secret, key string) corev1.EnvVar {
@@ -227,7 +273,7 @@ func buildContainer(in BuildInput) corev1.Container {
 	return corev1.Container{
 		Name:            buildContainerName,
 		Image:           in.BuildKitImage,
-		Command:         []string{"buildctl-daemonless.sh"},
+		Command:         []string{"sh", "-c", buildkitScript, "buildkit"},
 		Args:            buildctlArgs(in.Build.Spec),
 		Env:             buildkitEnv(in),
 		VolumeMounts:    buildkitMounts(in),
@@ -319,7 +365,7 @@ func dockerfileVolumes(in BuildInput) []corev1.Volume {
 			LocalObjectReference: corev1.LocalObjectReference{Name: MirrorConfigName(in.Build.Name)},
 		}}})
 	}
-	return volumes
+	return append(volumes, gitCAVolumes(in)...)
 }
 
 func renderMirrorConfig(in BuildInput) (*unstructured.Unstructured, error) {

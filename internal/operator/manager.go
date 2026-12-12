@@ -11,10 +11,12 @@ import (
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
 	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	"github.com/cloudyfolks-io/bedrock/internal/network"
 	"github.com/cloudyfolks-io/bedrock/internal/release"
 	"github.com/cloudyfolks-io/bedrock/internal/settings"
 )
@@ -42,6 +44,13 @@ func managerOptions(scheme *runtime.Scheme) ctrl.Options {
 		LeaderElectionID:        "bedrock-operator",
 		LeaderElectionNamespace: "bedrock-system",
 		Client:                  client.Options{Cache: &client.CacheOptions{DisableFor: []client.Object{&corev1.ConfigMap{}, &corev1.Secret{}}}},
+		// The fencing controller watches the metadata of the BMC Secrets.
+		// Every Secret informer (typed or metadata) is limited to
+		// bedrock-system, where the namespaced operator Role grants list
+		// and watch; reads of Secrets bypass the cache.
+		Cache: cache.Options{ByObject: map[client.Object]cache.ByObject{
+			&corev1.Secret{}: {Namespaces: map[string]cache.Config{release.SystemNamespace: {}}},
+		}},
 	}
 }
 
@@ -65,7 +74,7 @@ func Run(ctx context.Context, cfg *rest.Config, scheme *runtime.Scheme, opts Run
 	if err := setupControllers(mgr, cfg, bundle); err != nil {
 		return err
 	}
-	if err := registerStatusMetrics(mgr.GetClient()); err != nil {
+	if err := registerStatusMetrics(mgr.GetClient(), mgr.Elected()); err != nil {
 		return err
 	}
 	if err := mgr.Add(seeder{client: mgr.GetClient()}); err != nil {
@@ -115,7 +124,19 @@ func setupControllers(mgr ctrl.Manager, cfg *rest.Config, bundle release.Bundle)
 	if err := (&ClusterReconciler{Client: mgr.GetClient(), APIReader: mgr.GetAPIReader(), Bundle: bundle, Gates: release.Gates{}, Interval: 2 * time.Second, GroupTimeout: 30 * time.Minute, UpgradeInterval: 10 * time.Second, Exec: exec, Dial: dialTCP, Recorder: mgr.GetEventRecorderFor("bedrock-operator")}).SetupWithManager(mgr); err != nil {
 		return err
 	}
+	if err := (&FencingReconciler{Client: mgr.GetClient(), APIReader: mgr.GetAPIReader(), Exec: exec, Recorder: mgr.GetEventRecorderFor(fenceEventComponent)}).SetupWithManager(mgr); err != nil {
+		return err
+	}
+	if err := (&RebootGateReconciler{Client: mgr.GetClient(), Exec: exec}).SetupWithManager(mgr); err != nil {
+		return err
+	}
 	if err := (&StorageTopologyReconciler{Client: mgr.GetClient()}).SetupWithManager(mgr); err != nil {
+		return err
+	}
+	if err := mgr.Add(&network.OVNTLSRenewer{Client: mgr.GetClient(), Reader: mgr.GetAPIReader(), Exec: network.ExecFunc(exec), Now: time.Now}); err != nil {
+		return err
+	}
+	if err := (&SpreadReconciler{Client: mgr.GetClient(), Interval: DefaultSpreadInterval, Cooldown: DefaultSpreadCooldown, Now: time.Now}).SetupWithManager(mgr); err != nil {
 		return err
 	}
 	if err := (&AddonReconciler{Client: mgr.GetClient(), Bundle: bundle, Addons: DefaultAddons(), Interval: DefaultAddonInterval, ReadyInterval: DefaultAddonReadyInterval, Exec: exec}).SetupWithManager(mgr); err != nil {

@@ -75,3 +75,34 @@ func TestNetworkRulesCoverAttachmentsAndPolicies(t *testing.T) {
 		t.Fatalf("daemonsets: %v", got)
 	}
 }
+
+// The renewal of fabric-tls (network.OVNTLSRenewer) keeps the OVN CA in the
+// namespace bedrock-pki, writes both Secrets, checks the Fabric workloads
+// and reads in each OVN pod the hash of the files it loaded. Other areas
+// already grant all of it.
+func TestOperatorRoleLetsTheOVNTLSRenewalWork(t *testing.T) {
+	role, err := OperatorRole(rbacBundle(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []struct {
+		group, resource string
+		verbs           []string
+	}{
+		{"", "secrets", []string{"create", "get", "patch", "update"}},
+		{"", "namespaces", []string{"create"}},
+		{"apps", "deployments", []string{"get"}},
+		{"apps", "daemonsets", []string{"get"}},
+		{"", "pods", []string{"list"}},
+		{"", "pods/exec", []string{"create"}},
+		{"bedrock.cloudyfolks.io", "settings", []string{"get"}},
+		{"bedrock.cloudyfolks.io", "clusters", []string{"get"}},
+	} {
+		got := verbsOn(role.Rules, want.group, want.resource)
+		for _, verb := range want.verbs {
+			if !slices.Contains(got, verb) {
+				t.Errorf("%s/%s: %v lacks %s", want.group, want.resource, got, verb)
+			}
+		}
+	}
+}

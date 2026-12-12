@@ -41,20 +41,19 @@ ssh $NODE sudo systemctl stop k0scontroller
 
 ## 2. Remove the member from the etcd cluster
 
-Run this from a healthy controller. The command removes the member from the
-etcd member list:
+Run this on a healthy controller. Find the peer address of the broken member in
+the member list, then remove the member by its address:
 
 ```
-kubectl patch etcdmembers.etcd.k0sproject.io $NODE --type merge -p '{"spec":{"leave":true}}'
-kubectl wait etcdmembers.etcd.k0sproject.io/$NODE --for=condition=Joined=False --timeout=300s
-```
-
-If the object is not available, use the address of the broken member. Find it
-with `sudo k0s etcd member-list`:
-
-```
+ssh $HEALTHY sudo k0s etcd member-list
 ssh $HEALTHY sudo k0s etcd leave --peer-address <peer address of the broken member>
 ```
+
+Do not set `spec.leave` on the EtcdMember object of the host instead. The k0s of
+the member itself carries out that request, and k0s is stopped on the broken
+host: the object only reports `Member is offline; waiting for it to leave`, and
+the member stays in the list. If you set it already, run the command above; the
+join of step 4 resets the object.
 
 Check that the list has one member less:
 

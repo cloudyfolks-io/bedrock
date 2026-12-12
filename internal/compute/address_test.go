@@ -96,6 +96,19 @@ func TestVMRefusesAnAddressThatAnotherVMPins(t *testing.T) {
 	requireReason(t, getVM(t, c, ns, "b"), "Starting")
 }
 
+func TestVMRefusesAnAddressThatADatabaseRecorded(t *testing.T) {
+	c, _ := startEnv(t)
+	ns := seedPlatform(t, c)
+	db := &v1alpha1.Database{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "orders"}, Spec: v1alpha1.DatabaseSpec{Engine: v1alpha1.DatabaseEnginePostgreSQL, Version: "17", Class: "small", StorageGi: 10, Backup: v1alpha1.DatabaseBackupSpec{Enabled: true}}}
+	must(t, c.Create(context.Background(), db))
+	db.Status.Addresses = []v1alpha1.DatabaseAddress{{Subnet: "default", IP: "10.100.0.70", Port: 5432}}
+	must(t, c.Status().Update(context.Background(), db))
+	createVM(t, c, ns, "web-1", pinnedWithoutDisks("10.100.0.70"))
+	reconcileVM(t, newVMReconciler(c), ns, "web-1")
+	requireAddressGate(t, getVM(t, c, ns, "web-1"), ReasonAddressInUse)
+	requireAbsent(t, c, kubeVirtVMGVK, ns, "web-1")
+}
+
 func TestVMAcceptsTheSameAddressOnAnotherSubnet(t *testing.T) {
 	c, _ := startEnv(t)
 	ns := seedPlatform(t, c)

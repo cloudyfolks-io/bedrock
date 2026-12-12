@@ -5,9 +5,11 @@ import (
 	"strings"
 	"testing"
 
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/validation"
 	sigyaml "sigs.k8s.io/yaml"
@@ -245,9 +247,9 @@ runcmd:
 	}
 }
 
-func TestRenderCloudInitSecret(t *testing.T) {
-	secret := RenderCloudInitSecret(testCluster(), "a", "TOKEN123", testLabels)
-	if secret.Name != "prod-a-cloudinit" || secret.Namespace != testNamespace {
+func TestRenderJoinSecret(t *testing.T) {
+	secret := RenderJoinSecret(testCluster(), "a", "TOKEN123", testLabels)
+	if secret.Name != "prod-a-join" || secret.Namespace != testNamespace {
 		t.Fatalf("secret %s/%s", secret.Namespace, secret.Name)
 	}
 	if string(secret.Data["userdata"]) != RenderCloudInit("TOKEN123", "v1.36.3+k0s.1") {
@@ -290,7 +292,7 @@ func TestRenderWorkerFields(t *testing.T) {
 	if len(networks) != 1 || nic["subnetRef"] != "default" || nic["address"] != "10.100.0.50" || !slices.Equal(nic["securityGroups"].([]any), []any{"k8s", "extra"}) {
 		t.Errorf("networks %v", networks)
 	}
-	if spec["cloudInit"].(map[string]any)["secretRef"] != "prod-a-cloudinit" {
+	if spec["cloudInit"].(map[string]any)["secretRef"] != "prod-a-join" {
 		t.Errorf("cloudInit %v", spec["cloudInit"])
 	}
 	if spec["running"] != true || !slices.Equal(spec["sshKeys"].([]any), []any{"key-a"}) {
@@ -354,22 +356,77 @@ func TestNamesStayWithinTheLimitsForTheLongestAllowedPair(t *testing.T) {
 		"statefulset":   StatefulSetName(cluster),
 		"pod":           ControlPlanePodName(cluster),
 		"kubeconfig":    KubeconfigSecretName(cluster),
-		"cloud-init":    CloudInitSecretName(cluster, worker),
+		"join secret":   JoinSecretName(cluster, worker),
 	} {
-		if problems := validation.IsDNS1123Label(value); len(problems) > 0 && name != "cloud-init" {
+		if problems := validation.IsDNS1123Label(value); len(problems) > 0 {
 			t.Errorf("%s name %q: %v", name, value, problems)
 		}
 	}
 	if len(WorkerName(cluster, worker)) != 52 {
 		t.Errorf("the VM name of the longest pair is %d characters", len(WorkerName(cluster, worker)))
 	}
-	if problems := validation.IsDNS1123Subdomain(CloudInitSecretName(cluster, worker)); len(problems) > 0 {
-		t.Errorf("cloud-init secret name: %v", problems)
+	if problems := validation.IsDNS1123Subdomain(LegacyJoinSecretName(cluster, worker)); len(problems) > 0 {
+		t.Errorf("legacy join secret name: %v", problems)
 	}
 	if len(ControlPlanePodName(cluster)) > 63 {
 		t.Errorf("the pod name %q is above the label limit", ControlPlanePodName(cluster))
 	}
 	if ControlPlaneClaimName("prod") != "kmc-prod-kmc-prod-0" {
 		t.Errorf("claim %q", ControlPlaneClaimName("prod"))
+	}
+}
+
+func workerScheduling(t *testing.T, cluster v1alpha1.KubernetesCluster) *corev1.Affinity {
+	t.Helper()
+	obj, err := RenderWorker(WorkerInput{Cluster: cluster, Worker: cluster.Spec.Workers[0], Labels: testLabels})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var spec v1alpha1.VirtualMachineSpec
+	if err := runtime.DefaultUnstructuredConverter.FromUnstructured(nested[map[string]any](t, obj, "spec"), &spec); err != nil {
+		t.Fatal(err)
+	}
+	if spec.Scheduling == nil || spec.Scheduling.Affinity == nil || spec.Scheduling.Affinity.PodAntiAffinity == nil {
+		t.Fatalf("the workers of a cluster must spread over hosts: %+v", spec.Scheduling)
+	}
+	return spec.Scheduling.Affinity
+}
+
+func TestRenderWorkerSpreadsTheWorkersOverHosts(t *testing.T) {
+	cluster := testCluster()
+	anti := workerScheduling(t, cluster).PodAntiAffinity
+	if len(anti.RequiredDuringSchedulingIgnoredDuringExecution) != 0 || len(anti.PreferredDuringSchedulingIgnoredDuringExecution) != 1 {
+		t.Fatalf("the default spread is a preference: %+v", anti)
+	}
+	term := anti.PreferredDuringSchedulingIgnoredDuringExecution[0].PodAffinityTerm
+	want := map[string]string{v1alpha1.LabelKind: "VirtualMachine", v1alpha1.LabelKubernetesCluster: "prod"}
+	if term.TopologyKey != "kubernetes.io/hostname" || !equality.Semantic.DeepEqual(term.LabelSelector.MatchLabels, want) || len(term.Namespaces) > 0 || term.NamespaceSelector != nil {
+		t.Fatalf("term %+v", term)
+	}
+
+	cluster.Spec.WorkerSpread = v1alpha1.WorkerSpreadRequired
+	anti = workerScheduling(t, cluster).PodAntiAffinity
+	if len(anti.RequiredDuringSchedulingIgnoredDuringExecution) != 1 || len(anti.PreferredDuringSchedulingIgnoredDuringExecution) != 0 {
+		t.Fatalf("Required spread is a rule: %+v", anti)
+	}
+	if got := anti.RequiredDuringSchedulingIgnoredDuringExecution[0]; !equality.Semantic.DeepEqual(got, term) {
+		t.Fatalf("term %+v", got)
+	}
+}
+
+func TestRenderWorkerSpreadDoesNotDependOnTheOtherWorkers(t *testing.T) {
+	cluster := testCluster()
+	before := workerScheduling(t, cluster)
+	cluster.Spec.Workers = append(cluster.Spec.Workers, v1alpha1.KubernetesWorker{Name: "z", SecurityGroups: []string{"k8s"}})
+	if after := workerScheduling(t, cluster); !equality.Semantic.DeepEqual(before, after) {
+		t.Fatal("a new worker must not change the spec of the others")
+	}
+}
+
+func TestValidateClusterRefusesAnUnknownSpread(t *testing.T) {
+	cluster := testCluster()
+	cluster.Spec.WorkerSpread = "Sometimes"
+	if issues := ValidateCluster(cluster); len(issues) != 1 || issues[0].Field != "spec.workerSpread" {
+		t.Fatalf("issues %+v", issues)
 	}
 }

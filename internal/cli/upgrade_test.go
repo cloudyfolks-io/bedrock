@@ -12,6 +12,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
@@ -30,11 +31,16 @@ func writeUpgradeBundle(t *testing.T, version, arch string) string {
 	if err != nil {
 		t.Fatal(err)
 	}
+	crd, err := os.ReadFile(filepath.Join("..", "..", "manifests", "00-crds", "bedrock.cloudyfolks.io_releases.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
 	files := map[string]string{
-		release.BundleFileName:             string(spec),
-		"release/release.yaml":             "version: " + version + "\nimage: ghcr.io/cloudyfolks-io/bedrock:" + version + "\nk0sVersion: v1.36.3+k0s.0\nupgradeFrom: [v0.2.0]\n",
-		"release/images.txt":               "quay.io/a/b:1\n",
-		"release/manifests/00-crds/a.yaml": "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: a\n  namespace: default\n",
+		"release/manifests/00-crds/releases.yaml": string(crd),
+		release.BundleFileName:                    string(spec),
+		"release/release.yaml":                    "version: " + version + "\nimage: ghcr.io/cloudyfolks-io/bedrock:" + version + "\nk0sVersion: v1.36.3+k0s.0\nupgradeFrom: [v0.2.0]\n",
+		"release/images.txt":                      "quay.io/a/b:1\n",
+		"release/manifests/00-crds/a.yaml":        "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: a\n  namespace: default\n",
 	}
 	for path, content := range files {
 		if err := os.MkdirAll(filepath.Dir(filepath.Join(dir, path)), 0o755); err != nil {
@@ -69,7 +75,7 @@ func upgradeClient(t *testing.T, running string, arches ...string) client.Client
 			objects = append(objects, &v1alpha1.Host{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: v1alpha1.HostSpec{Roles: []string{v1alpha1.RoleControlPlane}}})
 		}
 	}
-	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(objects...).WithStatusSubresource(&v1alpha1.Cluster{}, &v1alpha1.Host{}).Build()
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(objects...).WithStatusSubresource(&v1alpha1.Cluster{}, &v1alpha1.Host{}).WithInterceptorFuncs(interceptor.Funcs{Get: establishCRDs}).Build()
 	var host v1alpha1.Host
 	if err := c.Get(context.Background(), client.ObjectKey{Name: "node-" + arches[0]}, &host); err != nil {
 		t.Fatal(err)
@@ -79,6 +85,17 @@ func upgradeClient(t *testing.T, running string, arches ...string) client.Client
 		t.Fatal(err)
 	}
 	return c
+}
+
+// establishCRDs reports every CRD Established, as the API server does once it serves it.
+func establishCRDs(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	if err := c.Get(ctx, key, obj, opts...); err != nil {
+		return err
+	}
+	if u, ok := obj.(*unstructured.Unstructured); ok && u.GetKind() == "CustomResourceDefinition" {
+		u.Object["status"] = map[string]any{"conditions": []any{map[string]any{"type": "Established", "status": "True"}}}
+	}
+	return nil
 }
 
 func withVersion(t *testing.T, version string) {
@@ -215,6 +232,43 @@ func TestUpgradeNeedsABundlePerNodeArchitecture(t *testing.T) {
 	code := RunUpgrade(context.Background(), upgradeOptions{to: "v0.3.0", bundles: []string{writeUpgradeBundle(t, "v0.3.0", "amd64")}, root: t.TempDir(), timeout: time.Second}, upgradeDeps(upgradeClient(t, "v0.2.0", "amd64", "arm64"), ""), &stdout, &stderr)
 	if code == 0 || !strings.Contains(stderr.String(), "no bundle for node architecture arm64") {
 		t.Fatalf("exit %d stderr %q", code, stderr.String())
+	}
+}
+
+func TestUpgradeRefusesToRequestRemovalOfAnEnabledAddon(t *testing.T) {
+	withVersion(t, "v0.3.0")
+	ctx := context.Background()
+	c := upgradeClient(t, "v0.2.0", "amd64")
+	addon := &v1alpha1.Addon{ObjectMeta: metav1.ObjectMeta{Name: "registry"}, Spec: v1alpha1.AddonSpec{Enabled: true}}
+	if err := c.Create(ctx, addon); err != nil {
+		t.Fatal(err)
+	}
+	var stdout, stderr bytes.Buffer
+	opts := upgradeOptions{to: "v0.3.0", bundles: []string{writeUpgradeBundle(t, "v0.3.0", "amd64")}, root: t.TempDir(), timeout: time.Second}
+	if code := RunUpgrade(ctx, opts, upgradeDeps(c, ""), &stdout, &stderr); code != 1 || !strings.Contains(stderr.String(), "registry, which is still enabled") {
+		t.Fatalf("exit %d stderr %q stdout %q", code, stderr.String(), stdout.String())
+	}
+	var cluster v1alpha1.Cluster
+	if err := c.Get(ctx, client.ObjectKey{Name: v1alpha1.ClusterName}, &cluster); err != nil {
+		t.Fatal(err)
+	}
+	if cluster.Spec.DesiredVersion != "v0.2.0" {
+		t.Fatalf("desired version changed to %s", cluster.Spec.DesiredVersion)
+	}
+}
+
+func TestUpgradeRefusesAnUnlistedSourceBeforeCreatingTheRelease(t *testing.T) {
+	withVersion(t, "v0.3.0")
+	ctx := context.Background()
+	c := upgradeClient(t, "v0.2.1", "amd64")
+	var stdout, stderr bytes.Buffer
+	opts := upgradeOptions{to: "v0.3.0", bundles: []string{writeUpgradeBundle(t, "v0.3.0", "amd64")}, root: t.TempDir(), timeout: time.Second}
+	if code := RunUpgrade(ctx, opts, upgradeDeps(c, ""), &stdout, &stderr); code != 1 || !strings.Contains(stderr.String(), "does not support upgrading from v0.2.1") {
+		t.Fatalf("exit %d stderr %q stdout %q", code, stderr.String(), stdout.String())
+	}
+	var release v1alpha1.Release
+	if err := c.Get(ctx, client.ObjectKey{Name: "v0.3.0"}, &release); err == nil || client.IgnoreNotFound(err) != nil {
+		t.Fatalf("target release read returned %v, want NotFound", err)
 	}
 }
 
@@ -486,6 +540,27 @@ func TestUpgradeToABlockedVersionResumesIt(t *testing.T) {
 	}
 	if cluster.Spec.Upgrade.Action != v1alpha1.UpgradeActionResume || cluster.Spec.DesiredVersion != "v0.3.0" {
 		t.Fatalf("spec %+v", cluster.Spec)
+	}
+}
+
+func TestUpgradeRemovesTheDownloadedBundles(t *testing.T) {
+	withVersion(t, "v0.3.0")
+	c := upgradeClient(t, "v0.2.0", "amd64")
+	go playOperator(t, c)
+	deps := upgradeDeps(c, "")
+	var downloads string
+	deps.Pull = func(ctx context.Context, version, arch, dir string) (string, error) {
+		downloads = dir
+		path := filepath.Join(dir, "bundle.tar.zst")
+		return path, os.Rename(writeUpgradeBundle(t, version, arch), path)
+	}
+	var stdout, stderr bytes.Buffer
+	code := RunUpgrade(context.Background(), upgradeOptions{to: "v0.3.0", root: t.TempDir(), timeout: 10 * time.Second}, deps, &stdout, &stderr)
+	if code != 0 {
+		t.Fatalf("exit %d stderr %q stdout %q", code, stderr.String(), stdout.String())
+	}
+	if _, err := os.Stat(downloads); !os.IsNotExist(err) {
+		t.Fatalf("the download directory %q must be removed, stat: %v", downloads, err)
 	}
 }
 

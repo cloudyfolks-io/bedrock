@@ -17,7 +17,6 @@ const runbookBase = "https://github.com/cloudyfolks-io/bedrock/blob/main/docs/al
 var alertRuleSources = []string{
 	"manifests/71-kube-prometheus-stack",
 	"manifests/addons/loki",
-	"manifests/addons/cnpg",
 }
 
 func ruleObjects(t *testing.T, dirs ...string) []*unstructured.Unstructured {
@@ -110,7 +109,7 @@ func TestBedrockAlertsCoverTheBlockerList(t *testing.T) {
 	for _, want := range []string{
 		"CephOSDNearFull", "CephOSDFull", "CephOSDUsageAboveOneLossLimit", "CephPoolNearQuota", "CephPGsNotClean", "CephPGsNotActive", "CephOSDDown", "CephMonQuorumLost", "CephSlowOps",
 		"BedrockUpgradeStuck", "BedrockUpgradeFailed", "BedrockNodeUpgradeStepFailed", "BedrockOperatorNoLeader", "BedrockTenantLegsUnguarded", "BedrockNodePortsUnscoped", "BedrockEncryptionRotationStalled",
-		"BedrockEtcdSnapshotStale", "BedrockEtcdSnapshotFailing", "CertManagerCertificateExpiringSoon",
+		"BedrockEtcdSnapshotStale", "BedrockEtcdSnapshotFailing", "CertManagerCertificateExpiringSoon", "BedrockHostRebootHeld",
 	} {
 		if !slices.Contains(names, want) {
 			t.Errorf("missing alert %s", want)
@@ -151,7 +150,7 @@ func TestStackShipsTheScrapesTheAlertsNeed(t *testing.T) {
 	for kind, names := range map[string][]string{
 		"ServiceMonitor": {"bedrock-fabric-pinger", "bedrock-fabric-frr"},
 		"PodMonitor":     {"bedrock-operator"},
-		"PrometheusRule": {"bedrock-ceph", "bedrock-operator", "bedrock-certificates", "bedrock-backup", "bedrock-etcd"},
+		"PrometheusRule": {"bedrock-ceph", "bedrock-operator", "bedrock-certificates", "bedrock-backup", "bedrock-etcd", "bedrock-etcd-members", "bedrock-ovn-raft"},
 	} {
 		for _, name := range names {
 			if objectNamed(objects, kind, name) == nil {

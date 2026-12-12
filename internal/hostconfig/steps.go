@@ -119,6 +119,22 @@ func devicesStep(_ context.Context, deps Deps, _ v1alpha1.HostConfigSpec) (strin
 	return "", host.EnsureDeviceOwnership(deps.Root)
 }
 
+func lvmFilterStep(_ context.Context, deps Deps, _ v1alpha1.HostConfigSpec) (string, error) {
+	skipped, err := host.EnsureLVMFilter(deps.Root)
+	if err == nil && skipped != "" {
+		return skipped, errSkipped
+	}
+	return "", err
+}
+
+func appArmorStep(ctx context.Context, deps Deps, _ v1alpha1.HostConfigSpec) (string, error) {
+	loaded, err := host.EnsureContainerdAppArmor(ctx, deps.Exec, deps.Root)
+	if err == nil && !loaded {
+		return "apparmor not enabled", errSkipped
+	}
+	return "", err
+}
+
 func skipStep(message string) func(context.Context, Deps, v1alpha1.HostConfigSpec) (string, error) {
 	return func(context.Context, Deps, v1alpha1.HostConfigSpec) (string, error) {
 		return message, errSkipped

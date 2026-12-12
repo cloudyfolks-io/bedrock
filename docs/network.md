@@ -18,6 +18,39 @@ A provisioned Network or Subnet that breaks a range Setting also has a `RangePol
 Read the reason of the condition to find the problem.
 The section "How to read conditions" lists every reason.
 
+## Cluster networks
+
+The cluster has three networks of its own.
+They are chosen once, at install, in `spec.network.fabric` of the `bedrock init` config.
+
+| Network | Init config field | Default | Use |
+|---|---|---|---|
+| Pod | `podCIDR` | `10.16.0.0/16` | The Fabric Subnet `ovn-default`. Its gateway is the first host address. |
+| Service | `serviceCIDR` | `10.96.0.0/12` | Service addresses. The `kubernetes` Service takes the first address, the cluster DNS the tenth. |
+| Join | `joinCIDR` | `100.64.0.0/16` | The Fabric Subnet `join`. Each node gets one address on `ovn0`. A host that calls a Service address reaches the pod from it. A host that calls a pod address directly, such as the service proxy of the API server, reaches it from the InternalIP of its node (see below). |
+
+`bedrock init` writes them into the k0s config, the Fabric values and the `Cluster` (`spec.podCIDR`, `spec.serviceCIDR`, `spec.joinCIDR`).
+The operator, the NetworkPolicies of authn, the proxy and the metrics readers, the proxy exceptions of the egress proxy and the platform ranges below read them from the `Cluster`.
+The join token carries them, so the preflight of `bedrock join` checks a new host against them.
+
+Fabric routes the pod network over `ovn0` with the InternalIP of the node as the source address, and the cluster router does not translate it.
+A pod sees host traffic from its own node through an allow rule of Fabric for that node, whatever the NetworkPolicies say.
+Host traffic from another node arrives with the InternalIP of that node, which can be outside both the join network and `spec.managementCIDR` (the kubelet takes the address of the default route).
+The policies of authn and the proxy therefore admit the join network and the InternalIP of each node (`/32`), and the operator adds the companion policy `monitoring/bedrock-metrics-readers-hosts` with the node addresses next to `bedrock-metrics-readers`.
+The operator updates them when a node joins, leaves or changes its InternalIP.
+
+The `ValidatingAdmissionPolicy` `bedrock-fabric-subnets` keeps the `cidrBlock` of the Fabric Subnets that Bedrock owns: `ovn-default` and `join`, which hold the pod and join networks of the `Cluster`, and every Fabric Subnet with the label `network.bedrock.cloudyfolks.io/managed: "true"` (the Subnets of the Networks, the provider networks and the planes).
+An update that changes the `cidrBlock` to another network is refused for every user, also with `--dry-run=server`; a change to the canonical form of the same network passes.
+The label `network.bedrock.cloudyfolks.io/managed` cannot be taken off, so a Subnet cannot leave the policy first.
+Other updates pass, and the status, which the Fabric controllers write, is not checked.
+The Bedrock operator still writes its managed Subnets, but not `ovn-default` and `join`.
+
+The networks cannot change after the install.
+The API server refuses a change of the three `Cluster` fields.
+A second `bedrock init` with other values stops before it writes anything.
+`bedrock init` refuses networks that overlap each other, the management network, a provider network or the address of the host.
+The install guide lists the allowed prefix lengths.
+
 ## Kinds and Fabric objects
 
 | Bedrock object | Fabric or Kubernetes object | Name |
@@ -111,6 +144,10 @@ A VM with no security group uses the group `default-<namespace>`.
 The pod gets no `sg.bedrock.cloudyfolks.io` label for this group, because it has no Bedrock object.
 The network area creates this group for every project namespace.
 It allows all egress and denies all ingress.
+
+The operator writes `excludeIPs` of a Subnet in the form that Fabric stores.
+It adds the gateway when no entry covers it, writes a range `a..a` as `a`, and sorts the entries as text.
+It merges overlapping entries like Fabric, and it keeps adjacent entries apart, so Fabric does not rewrite the list.
 
 DHCP in the guest comes from the Fabric Subnet.
 The operator writes the DHCP options `mtu` and `dns_server`.
@@ -282,6 +319,13 @@ It is cluster scoped, and only an administrator can create, change or delete it.
 `spec.networkRefs` names the two Networks, and it cannot change.
 A Network cannot peer with itself, and two peerings cannot join the same two Networks.
 If a second peering names the same pair, the older one stays and the other one gets the reason `PeeringExists`.
+The ranges of the two Networks must not overlap.
+A range of one Network also must not be identical to a range of a Network that the other Network already peers with.
+Only a peering that has a connect network counts.
+Fabric keeps one route for each CIDR, so an identical range would lose its route.
+A nested range is allowed, because the longest prefix wins.
+Otherwise a new peering gets the reason `CIDROverlap`, and the operator writes no routes for it.
+A peering that already has a connect network stays, and it shows the same text in the condition `RangePolicy`.
 
 Each peering has a connect network, which is a /30.
 Set `spec.connectCIDR` to choose it.
@@ -524,9 +568,23 @@ It reads the Fabric `IP` object of each pod. A pod without a Fabric `IP` object 
 The endpoints follow the pods when a rolling update changes them.
 When a Container has no ready pod, the operator keeps the rule with no endpoint and sets `Ready=True` with the reason `NoReadyPods`.
 One listener can hold VMs and Containers.
-When `healthCheck` is set, Fabric health checks are on.
-When it is not set, they are off.
-The other health check fields are not used.
+The field `healthCheck` of a listener turns the Fabric health check on or off:
+
+| Listener | Health check |
+|---|---|
+| `healthCheck` set, without `enabled` or with `enabled: true` | On. |
+| `healthCheck: {enabled: false}` | Off. |
+| TCP, no `healthCheck` | The Setting `network.load-balancer.default-health-check`. |
+| UDP, no `healthCheck` | Off. A UDP check takes a backend out on an ICMP port unreachable, which some appliances send on purpose. |
+
+`bedrock init` sets `network.load-balancer.default-health-check` to `true` on a new cluster, so an omitted TCP check is on.
+A cluster installed before the Setting existed has no Setting, and its default `false` keeps an omitted check off, so an upgrade changes no listener.
+A change of the Setting applies to every TCP listener without `healthCheck`.
+Bedrock writes the annotation `fabric.cloudyfolks.io/service_health_check` on every rule, `true` or `false`, so the Fabric default never decides.
+The choice applies to both public and internal rules for the listener.
+Fabric probes every 5 seconds and takes an endpoint out after 3 failures.
+The timing fields of `healthCheck` are not used.
+The managed database frontend is never checked.
 
 A LoadBalancer with `elasticIPRef` also keeps an internal address.
 It has the same `Vip` and `SwitchLBRule` objects as an internal balancer, so tenant traffic reaches it on the load balancer plane.
@@ -609,8 +667,9 @@ The sweeper deletes rules whose InternetGateway is gone.
 
 Bedrock runs cluster DNS itself. The Deployment `kube-system/coredns` has one replica for each host, up to two.
 The replicas prefer different nodes. A roll starts the new pod before it stops an old one, so one pod stays ready. The PodDisruptionBudget `coredns` lets a drain stop one at a time.
+The second replica comes with the first join, often before the new node is ready, so the scheduler puts it next to the first one. The operator then evicts one of them so that it moves to the new node (see `docs/maintenance.md`, "Replicas that share a host").
 The addon `dns` sets the replica count.
-The Service `kube-system/kube-dns` takes the tenth address of the service network, for example `10.96.0.10`.
+The Service `kube-system/kube-dns` takes the tenth address of the service network, `10.96.0.10` with the default service network.
 This is the address that the kubelet gives to every pod as its DNS server.
 
 Bedrock turns off the CoreDNS of k0s with `--disable-components=coredns`.
@@ -716,6 +775,7 @@ To choose the name, set `providerName` on the pools of the interface, for exampl
 All pools of one interface must have the same `providerName`, and two interfaces must not share one.
 A provider network that already exists on the interface keeps its name, and `providerName` does not rename it.
 Make the leg with the `nmstate` field of the Host or with your own unit.
+The `nmstate` field needs NetworkManager on the host; see [nmstate needs NetworkManager](maintenance.md#nmstate-needs-networkmanager).
 Bedrock guards the leg.
 
 ### Host guard
@@ -756,6 +816,8 @@ No packet passes between the delete and the new rules.
 If you remove all legs, the agent removes the unit, the file and the table.
 This is allowed, but the guard is then gone on every host.
 The operator sets the condition `TenantLegsGuarded` of the `Cluster` to `False` with the reason `NoTenantLegs` and raises a Warning event.
+It does so whatever the condition was before, so a `False` of `HostsNotGuarded` or `LegInterfaceMissing` about the removed list does not stay.
+A cluster that never had legs has no condition.
 The agent applies the guard only on a host with management enabled (`spec.management.enabled`).
 While the list is not empty, the condition is `True` only if every `Host` has management enabled and reports `ManagementApplied` and `TenantLegsPresent` as `True`.
 A host with management disabled makes the condition `False` with the reason `HostsNotGuarded` and the message `management disabled`.
@@ -865,17 +927,17 @@ Bedrock builds P from the cluster at each reconcile:
 |---|---|
 | Management range | `spec.managementCIDR` of the `Cluster`. It is not in P when it is empty. |
 | Join range | `spec.joinCIDR` of the `Cluster`, default `100.64.0.0/16`. |
-| Pod range | `10.16.0.0/16`. |
+| Pod range | `spec.podCIDR` of the `Cluster`, default `10.16.0.0/16`. |
 | Transit range | The CIDR of the provider network that has the role `transit`, or that `network.bgp.transit-network` names. |
 | Services range | The CIDR of the provider network that has the role `services`. The identity range and `database.vip-range` are inside it. |
 
-The service range `10.96.0.0/12` is not in P.
+The service range (`spec.serviceCIDR` of the `Cluster`, default `10.96.0.0/12`) is not in P.
 It is blocked on `tenant-workload` only.
 The load balancer plane is not in P.
 Each VPC has its own copy of it, and a pod does not reach it through eth0.
 
 The ranges of P are platform ranges.
-A tenant VPC can overlap some of them, for example `10.16.0.0/16`.
+A tenant VPC can overlap some of them, for example the pod range.
 The ACLs match only on eth0 of the two Subnets above, and never on net1.
 So they do not isolate tenants by the address of a tenant VPC.
 
@@ -898,7 +960,7 @@ A higher number wins.
 - The drop at 3500 is above the allow of the node port group (3000). Without it a pod could open a connection to its own node.
 - `ct.new` means the first packet of a connection. A reply to a connection that the platform started, for example a kubelet probe, is not new and passes.
 - The rule at 1000 makes OVN track the connections that no other rule tracks. It is below the NetworkPolicy default drop (2000), so it never opens what a policy closes.
-- The ACL runs before load balancing. A Service address matches as the Service address. `tenant-managed` pods reach the API server only through the Service address `10.96.0.1`, because the management range is in P. They cannot use the address of a node.
+- The ACL runs before load balancing. A Service address matches as the Service address. `tenant-managed` pods reach the API server only through the Service address, the first address of the service range (`10.96.0.1` with the default), because the management range is in P. They cannot use the address of a node.
 - The drop of ARP requests that are not for the gateway stops address scans on the shared L2.
 - Both Subnets are IPv4 only. The `ip6` drop at 2500 stops IPv6 between pods on the shared L2, which no IPv4 rule covers.
 - `tenant-managed` has no rule between its pods. The pods of one instance must reach each other. Use a NetworkPolicy for each instance to separate tenants.
@@ -924,10 +986,13 @@ Look at `kubectl get networkpolicies -A` before you change the value.
 ### OVN database TLS
 
 The setting `network.ovn-tls` sets `networking.enableSsl` of the Fabric chart.
-The default is `false`.
-To start a new cluster with TLS, set `spec.network.fabric.ovnTLS: true` in the cluster configuration.
+A new cluster starts with TLS: when the cluster configuration omits `spec.network.fabric.ovnTLS`, `bedrock init` turns it on for a Fabric that is not installed yet and records `true` in `network.ovn-tls`.
+Set `spec.network.fabric.ovnTLS: false` to start a new cluster with plain TCP.
+The Setting default stays `false`, so a cluster that has no `network.ovn-tls` Setting keeps plain TCP after an upgrade.
 `bedrock init` creates the Secret `kube-system/fabric-tls` before it applies the Fabric manifests.
-A new Secret holds a CA and a client and server certificate that are valid for 10 years.
+A new Secret holds a CA (10 years) and a client and server certificate (2 years).
+Init keeps the key of the CA in the Secret `bedrock-pki/fabric-tls-ca`, and the operator renews the certificate from it 14 months before it expires (see [fabric-tls](runbooks/renew-certificates.md#fabric-tls)).
+The rotation of the Fabric controller (`networking.kubeOvnTlsRotationInterval`) is off: it would replace the CA.
 If the Secret already exists, init checks its key and certificates and keeps the existing data.
 Init records the configured mode in `network.ovn-tls`.
 On a retry with the field omitted, init keeps the mode of the installed Fabric workloads.
@@ -956,6 +1021,8 @@ The operator compares `NODE_IPS` with the addresses of the nodes that have the l
 When they differ, the operator renders the `fabric` group of the release again and applies it.
 This happens when a control-plane node joins, and when a node object is deleted.
 It does not happen when the list is the same.
+The operator records the applied list in the annotation `bedrock.cloudyfolks.io/fabric-masters-applied` of the Cluster, so each list is applied once.
+This apply has no Helm hooks: the version of Fabric stays, so the `pre-upgrade` and `post-upgrade` Jobs of the chart run only on an upgrade.
 
 When the cluster grows from one node to three nodes, the new pods join the raft cluster through the address of the first node.
 The pod on the first node keeps its database file and stays up until the two new members are ready.
@@ -969,10 +1036,30 @@ Find the server ID in the output of `cluster/status`.
 To check a cluster with three nodes, make sure that `kubectl -n kube-system get deployment ovn-central` shows 3/3.
 The output of `cluster/status` must list three servers for each database.
 
+### kubectl ko
+
+Bedrock installs `kubectl-ko`, the kubectl plugin of Fabric, to `/usr/local/bin/kubectl-ko` on every host.
+`bedrock init` and `bedrock join` take it from the bundle, and an upgrade installs the one of the new release in its agent update step.
+The bundle build reads it out of the Fabric image of the release, pinned by digest, so it has the version of the Fabric that runs.
+`bundle.yaml` records the image and the SHA-256 of the script (`kubectlKo`); every install checks it.
+An install without a bundle (`--bundle` not set) installs no `kubectl-ko`.
+
+The plugin needs `kubectl` on the `PATH` and an admin kubeconfig (see the wrapper in the [datacenter install guide](install-datacenter.md)):
+
+```
+kubectl ko nb status
+kubectl ko sb status
+kubectl ko nb stale     # raft members that are no node any more
+kubectl ko nb backup
+```
+
 ## Client address
 
 Traefik runs on each control-plane node, and the Service of Traefik uses `externalTrafficPolicy: Local`.
 The VIP always sits on a node that has a Traefik pod, and the pod sees the real source address of each client.
+The Service of Traefik has the address of the API VIP.
+kube-vip elects the leader for Services with the lease of the control plane (`svc_leasename: plndr-cp-lock` in the DaemonSet), so the node that holds the API VIP also announces the Service.
+With two leases, the two leaders can be on two nodes after a failover, and both nodes then answer ARP for the VIP.
 With the policy `Cluster`, all clients would look like one node address.
 The Setting `registry.admin-allow-cidrs` and the rate limit of the public object storage route (`objectstorage.rate-limit`) use the source address.
 Without the policy `Local`, they would act on the node address and not on the client.
@@ -999,17 +1086,18 @@ The Traefik of Bedrock reads IngressRoutes, Middlewares, ServersTransports and I
 | `network.bgp.redistribute-tables` | empty | Comma list of host routing table ids from 1 to 999. 253, 254 and 255 are reserved. Ids from 1000 up are the VRF ids of the VPCs, and the agent refuses a host table that equals one of them. The list must not hold a VRF id that a Network pins in `spec.vrfId`. |
 | `network.dns-servers` | empty | Comma list of IPv4 resolvers that DHCP gives to guests. A Subnet that sets `dnsServers` uses its own list. Empty uses `network.services.resolver`. |
 | `network.load-balancer.cidr` | `100.69.0.0/24` | IPv4 network of the load balancer plane. Every Network gets one hidden Fabric Subnet with this range, and internal load balancers take their virtual addresses there. Bedrock reserves it, so no Network range and no Subnet can overlap it. Set it before the first Network exists. BGP never advertises it. |
+| `network.load-balancer.default-health-check` | `false` | Whether a TCP listener of a LoadBalancer without `healthCheck` gets the Fabric health check. A listener that sets `healthCheck` keeps its own choice, and a UDP listener without it is never checked. `bedrock init` sets `true` on a new cluster; a cluster without the Setting keeps `false`. See [Load balancers](#load-balancers). |
 | `network.load-balancer.gateway` | `100.69.0.1` | IPv4 address of the plane gateway. It must be inside `network.load-balancer.cidr` and must not be its network or broadcast address. |
 | `network.tenant-management.enabled` | `false` | Create the Subnets `tenant-workload` and `tenant-managed` in the default VPC, with their switch ACLs, and the NetworkAttachmentDefinition `kube-system/vpc`. `false` removes them. See [Tenant management subnets](#tenant-management-subnets). |
 | `network.tenant-management.workload-cidr` | `100.72.0.0/13` | IPv4 network of `tenant-workload`. The gateway is its first host address. Bedrock reserves it. |
 | `network.tenant-management.managed-cidr` | `100.80.0.0/13` | IPv4 network of `tenant-managed`. The gateway is its first host address. Bedrock reserves it. |
 | `network.policy-enforcement` | `standard` | NetworkPolicy enforcement of Fabric: `standard` blocks all traffic that no policy allows, `lax` also lets ARP, DHCP and ICMP through. A change reaches the cluster at the next upgrade run. |
-| `network.ovn-tls` | `false` | Encrypt the OVN database connections of Fabric with TLS. A change reaches the cluster at the next upgrade run and restarts all OVN components. See [OVN database TLS](#ovn-database-tls). |
+| `network.ovn-tls` | `false` (`bedrock init` records `true` on a new cluster) | Encrypt the OVN database connections of Fabric with TLS. A change reaches the cluster at the next upgrade run and restarts all OVN components. See [OVN database TLS](#ovn-database-tls). |
 | `network.peering.range` | `169.254.0.0/16` | IPv4 network from which each NetworkPeering without `connectCIDR` gets a /30 connect network. The prefix must be 30 or shorter. |
 | `network.services.provider-network` | empty | Name of the provider network with the role `services`. Every external Network attaches to it. Empty turns the services plane off. |
 | `network.services.identity-range` | empty | IPv4 network inside the services provider network. Each Network gets one address from it for source NAT. The prefix must be 30 or shorter. |
 | `network.services.resolver` | empty | IPv4 address of the resolver on the services plane. DHCP gives it to guests when `network.dns-servers` is empty. |
-| `network.reserved-cidrs` | `100.64.0.0/10` | Comma list of IPv4 networks. No Network range and no Subnet can overlap them. They belong to the platform planes. The tenant management ranges and the load balancer plane are reserved also when they are not in this list. |
+| `network.reserved-cidrs` | `100.64.0.0/10` | Comma list of IPv4 networks. No Network range and no Subnet can overlap them. They belong to the platform planes. The tenant management ranges, the load balancer plane and the join range of the cluster are reserved also when they are not in this list. |
 | `network.subnet-allowed-ranges` | `10.0.0.0/8,172.16.0.0/12,192.168.0.0/16` | Comma list of IPv4 networks. Every Subnet must be inside one of them. Use `0.0.0.0/0` to allow every address. |
 | `network.mtu` | empty | MTU in bytes, from 576 to 9000, of every Subnet that sets no `mtu`. Empty lets Fabric choose. A running guest learns a new value at its next DHCP lease, and the pod interface of a VM keeps its MTU until the VM restarts. |
 
@@ -1035,7 +1123,7 @@ Then take the action in the table.
 | `CIDRReserved` | The Subnet CIDR overlaps a provider network, the join subnet, a management range or a range of `network.reserved-cidrs`. A Network gets this reason when one of its ranges overlaps a range of `network.reserved-cidrs`. Use another CIDR. A provisioned Subnet or Network shows the same text in the condition `RangePolicy`, and it stays `Ready`. |
 | `CIDROutsideNetwork` | The Subnet CIDR is not inside any range of the Network. Use another CIDR, or add a range to `cidrs` of the Network. |
 | `CIDROutsideAllowedRanges` | The Subnet CIDR is not inside a range of `network.subnet-allowed-ranges`. Use another CIDR, or ask an administrator to change the Setting. A provisioned Subnet shows the same text in the condition `RangePolicy`, and it stays `Ready`. |
-| `CIDROverlap` | An older Subnet overlaps this one. Use another CIDR. |
+| `CIDROverlap` | An older Subnet overlaps this one, or a NetworkPeering joins Networks whose ranges overlap or repeat a route. Use another CIDR, or do not peer these Networks. |
 | `ConnectCIDRInUse` | An older NetworkPeering holds the connect network, or `network.peering.range` has no free /30. Set another `connectCIDR`, or widen the range. |
 | `Connected` | The external connection works. No action. |
 | `ElasticIPNotFound` | The ElasticIP of the LoadBalancer or of the InternetGateway does not exist, or it is being deleted. Create it. |
@@ -1089,10 +1177,9 @@ Then take the action in the table.
 - A Subnet CIDR must not overlap a provider network, the join subnet, a range of `network.reserved-cidrs`, the API address or a node address. The operator does not check the pod and service ranges, because tenant VPCs are isolated. The management range is known only as single addresses.
 - A VM without an ElasticIP has no route to the internet, unless the Network has an InternetGateway.
 - A Network has one InternetGateway.
-- A health check is on or off. The other health check fields are not used.
+- A health check is on or off. The timing fields of `healthCheck` are not used.
 - L2 mode has one default route, to the first `tenant` provider network by name.
 - You cannot change the elastic IP mode on a cluster that has ElasticIPs.
-- An internal LoadBalancer has no health checks.
 
 ## Upgrade notes
 

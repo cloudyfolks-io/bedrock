@@ -848,6 +848,9 @@ msgstr "Tenant"
 msgid "inventory.unknownType"
 msgstr "Select a resource type"
 
+msgid "inventory.buildConfigs"
+msgstr "Build configs"
+
 msgid "inventory.vmRestores"
 msgstr "Virtual machine restores"
 

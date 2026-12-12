@@ -15,6 +15,7 @@ import (
 	"k8s.io/apimachinery/pkg/util/wait"
 	sigyaml "sigs.k8s.io/yaml"
 
+	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/depot"
 	"github.com/cloudyfolks-io/bedrock/internal/host"
 	"github.com/cloudyfolks-io/bedrock/internal/k0s"
@@ -33,17 +34,56 @@ func preload(ctx context.Context, env StepEnv) (Outcome, error) {
 			return Outcome{}, err
 		}
 	}
+	if err := stageKubectlKo(ctx, deps, env.Upgrade.Spec.Depot, staged, env.Target.Spec); err != nil {
+		return Outcome{}, err
+	}
 	if err := keepPrevious(deps.Root); err != nil {
 		return Outcome{}, err
 	}
 	if !runsContainers(deps.Root) {
 		return Outcome{Message: "k0s and bedrock staged"}, nil
 	}
-	count, err := preloadImages(ctx, deps, env.Upgrade.Spec.Depot, filepath.Join(staged, "images"), env.Target.Spec.Images)
+	count, err := preloadImages(ctx, deps, env.Upgrade.Spec.Depot, filepath.Join(staged, "images"), env.Target.Spec)
 	if err != nil {
 		return Outcome{}, err
 	}
 	return Outcome{Message: fmt.Sprintf("k0s, bedrock and %d images staged", count)}, nil
+}
+
+// stageKubectlKo stages kubectl-ko of the new bundle, the kubectl plugin
+// of its Fabric, with the bundle.yaml that pins it. The agent update step
+// installs it. A bundle without kubectl-ko stages nothing.
+func stageKubectlKo(ctx context.Context, deps Deps, bundleURL, staged string, target v1alpha1.ReleaseSpec) error {
+	manifest := filepath.Join(staged, release.BundleFileName)
+	if err := depot.Download(ctx, deps.HTTP, bundleURL+"/"+release.BundleFileName, manifest); err != nil {
+		return err
+	}
+	spec, err := readBundleSpec(manifest)
+	if err != nil {
+		return err
+	}
+	tool, err := kubectlKoOf(spec, target)
+	if err != nil || tool == nil {
+		return err
+	}
+	return fetchVerified(ctx, deps, bundleURL+"/"+release.KubectlKoBundlePath, filepath.Join(staged, kubectlKoStaged), tool.SHA256)
+}
+
+const kubectlKoStaged = "kubectl-ko"
+
+// kubectlKoOf returns the kubectl-ko of a bundle when it comes from a
+// Fabric image of the target release.
+func kubectlKoOf(spec release.BundleSpec, target v1alpha1.ReleaseSpec) (*release.BundleTool, error) {
+	if spec.Version != target.Version {
+		return nil, fmt.Errorf("%s: version %q, want %q", release.BundleFileName, spec.Version, target.Version)
+	}
+	if spec.KubectlKo == nil {
+		return nil, nil
+	}
+	if !slices.Contains(target.Images, spec.KubectlKo.Image) {
+		return nil, fmt.Errorf("%s: kubectl-ko comes from %q, which is not an image of release %s", release.BundleFileName, spec.KubectlKo.Image, target.Version)
+	}
+	return spec.KubectlKo, nil
 }
 
 func fetchVerified(ctx context.Context, deps Deps, url, dest, checksum string) error {
@@ -78,7 +118,7 @@ func runsContainers(root string) bool {
 	return err == nil
 }
 
-func preloadImages(ctx context.Context, deps Deps, bundleURL, dir string, wanted []string) (int, error) {
+func preloadImages(ctx context.Context, deps Deps, bundleURL, dir string, target v1alpha1.ReleaseSpec) (int, error) {
 	manifest := filepath.Join(dir, release.BundleFileName)
 	if err := depot.Download(ctx, deps.HTTP, bundleURL+"/"+release.BundleFileName, manifest); err != nil {
 		return 0, err
@@ -87,12 +127,17 @@ func preloadImages(ctx context.Context, deps Deps, bundleURL, dir string, wanted
 	if err != nil {
 		return 0, err
 	}
+	if err := checkDepotBundle(spec, target); err != nil {
+		return 0, err
+	}
 	present, err := containerdImages(ctx, deps.Exec)
 	if err != nil {
 		return 0, err
 	}
 	files := []string{airgapFile}
+	refs := map[string]string{}
 	for _, image := range spec.Images {
+		refs[image.File] = image.Ref
 		names, err := release.ContainerdNames(image.Ref)
 		if err != nil {
 			return 0, err
@@ -104,7 +149,17 @@ func preloadImages(ctx context.Context, deps Deps, bundleURL, dir string, wanted
 	archive := archiveVersionDir(deps.Root, spec.Version)
 	for _, file := range files {
 		staged := filepath.Join(dir, file)
-		if err := importImage(ctx, deps, bundleURL+"/images/"+file, staged); err != nil {
+		if err := depot.Download(ctx, deps.HTTP, bundleURL+"/images/"+file, staged); err != nil {
+			return 0, err
+		}
+		if file == airgapFile {
+			if err := depot.Verify(staged, target.K0sAirgapChecksums[runtime.GOARCH]); err != nil {
+				return 0, err
+			}
+		} else if err := checkTarballNames(staged, refs[file]); err != nil {
+			return 0, err
+		}
+		if _, err := deps.Exec.Run(ctx, k0s.DefaultBinary, "ctr", "--namespace", "k8s.io", "images", "import", staged); err != nil {
 			return 0, err
 		}
 		if err := keepTarball(staged, filepath.Join(archive, file)); err != nil {
@@ -117,10 +172,47 @@ func preloadImages(ctx context.Context, deps Deps, bundleURL, dir string, wanted
 	if err := os.RemoveAll(dir); err != nil {
 		return 0, err
 	}
-	if err := requireImages(ctx, deps.Exec, k0s.DefaultBinary, wanted); err != nil {
+	if err := requireImages(ctx, deps.Exec, k0s.DefaultBinary, target.Images); err != nil {
 		return 0, err
 	}
-	return len(wanted), syncHostImages(ctx, deps)
+	return len(target.Images), syncHostImages(ctx, deps)
+}
+
+// checkDepotBundle accepts only the version and images of the target release, because the depot is served over plain HTTP.
+func checkDepotBundle(spec release.BundleSpec, target v1alpha1.ReleaseSpec) error {
+	if spec.Version != target.Version {
+		return fmt.Errorf("%s: version %q, want %q", release.BundleFileName, spec.Version, target.Version)
+	}
+	for _, image := range spec.Images {
+		if !slices.Contains(target.Images, image.Ref) && image.Ref != target.Image {
+			return fmt.Errorf("%s: image %q is not in release %s", release.BundleFileName, image.Ref, target.Version)
+		}
+		if image.File != release.ImageFileName(image.Ref) {
+			return fmt.Errorf("%s: image %q has file %q, want %q", release.BundleFileName, image.Ref, image.File, release.ImageFileName(image.Ref))
+		}
+	}
+	return nil
+}
+
+// checkTarballNames accepts a tarball only when it names no image but ref, because ctr imports every name a tarball holds.
+func checkTarballNames(file, ref string) error {
+	want, err := release.ContainerdNames(ref)
+	if err != nil {
+		return err
+	}
+	names, err := tarballImageNames(file)
+	if err != nil {
+		return err
+	}
+	if len(names) == 0 {
+		return fmt.Errorf("%s: names no image, want %v", filepath.Base(file), want)
+	}
+	for _, name := range names {
+		if !slices.Contains(want, name) {
+			return fmt.Errorf("%s: names image %q, want only %v", filepath.Base(file), name, want)
+		}
+	}
+	return nil
 }
 
 func ArchiveInitBundle(root, bundleDir string) error {
@@ -164,14 +256,6 @@ func readBundleSpec(path string) (release.BundleSpec, error) {
 	return spec, nil
 }
 
-func importImage(ctx context.Context, deps Deps, url, dest string) error {
-	if err := depot.Download(ctx, deps.HTTP, url, dest); err != nil {
-		return err
-	}
-	_, err := deps.Exec.Run(ctx, k0s.DefaultBinary, "ctr", "--namespace", "k8s.io", "images", "import", dest)
-	return err
-}
-
 func containerdImages(ctx context.Context, e host.Exec) ([]string, error) {
 	out, err := e.Run(ctx, k0s.DefaultBinary, "ctr", "--namespace", "k8s.io", "images", "ls", "--quiet")
 	if err != nil {
@@ -190,9 +274,10 @@ func requireImages(ctx context.Context, e host.Exec, binary string, wanted []str
 		if err != nil {
 			return err
 		}
+		// Every name of a pinned ref must resolve to its digest, or a tampered tarball could point the tag elsewhere.
+		_, digest, pinned := strings.Cut(image, "@")
 		for _, name := range names {
 			target, present := targets[name]
-			_, digest, pinned := strings.Cut(name, "@")
 			switch {
 			case !present:
 				return fmt.Errorf("image %s missing after import, want names %v", image, names)

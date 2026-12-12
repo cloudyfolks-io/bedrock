@@ -27,9 +27,16 @@ type HostReconciler struct {
 
 func (r *HostReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	result, hostErr := r.reconcileHost(ctx, req)
-	requeue, grantErr := r.reconcileAuthnRestart(ctx, time.Now())
-	result.RequeueAfter = requeue
-	return result, errors.Join(hostErr, grantErr)
+	now := time.Now()
+	requeue, grantErr := r.reconcileAuthnRestart(ctx, now)
+	if requeue > 0 && (result.RequeueAfter == 0 || requeue < result.RequeueAfter) {
+		result.RequeueAfter = requeue
+	}
+	renewRequeue, renewErr := r.reconcileCertRenewal(ctx, now)
+	if renewRequeue > 0 && (result.RequeueAfter == 0 || renewRequeue < result.RequeueAfter) {
+		result.RequeueAfter = renewRequeue
+	}
+	return result, errors.Join(hostErr, grantErr, renewErr)
 }
 
 func (r *HostReconciler) reconcileHost(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
@@ -51,7 +58,14 @@ func (r *HostReconciler) reconcileHost(ctx context.Context, req ctrl.Request) (c
 		return ctrl.Result{}, err
 	}
 	patch := client.MergeFromWithOptions(node.DeepCopy(), client.MergeFromWithOptimisticLock{})
-	if ApplyRoles(&node, host.Spec.Roles, host.Spec.Management.Enabled) {
+	changed := ApplyRoles(&node, host.Spec.Roles, host.Spec.Management.Enabled)
+	changed = ApplyNetworkManager(&node, host.Status.Inventory.NetworkManager) || changed
+	lift, waitImports := importsSettled(node, host, time.Now())
+	if lift {
+		node.Spec.Taints = slices.DeleteFunc(node.Spec.Taints, func(t corev1.Taint) bool { return t.Key == roles.ImagesImportingTaint })
+		changed = true
+	}
+	if changed {
 		if err := r.Client.Patch(ctx, &node, patch); err != nil {
 			return ctrl.Result{}, err
 		}
@@ -71,7 +85,36 @@ func (r *HostReconciler) reconcileHost(ctx context.Context, req ctrl.Request) (c
 		return ctrl.Result{}, err
 	}
 	next := hostStatus(host, &node, metav1.ConditionTrue, "RolesApplied", "")
-	return ctrl.Result{}, r.updateStatus(ctx, host, next)
+	return ctrl.Result{RequeueAfter: waitImports}, r.updateStatus(ctx, host, next)
+}
+
+const (
+	importsPoll = 15 * time.Second
+	// importsMaxWait lifts the taint of a node whose agent never reports
+	// the import, so a broken agent does not keep a host empty for ever.
+	importsMaxWait = time.Hour
+)
+
+// importsSettled says when the taint bedrock.cloudyfolks.io/images-importing
+// of a joined node goes: when its agent has reported since the node
+// registered and does not report the reason Importing any more. Else it
+// says when to look again.
+func importsSettled(node corev1.Node, host v1alpha1.Host, now time.Time) (bool, time.Duration) {
+	if !slices.ContainsFunc(node.Spec.Taints, func(t corev1.Taint) bool { return t.Key == roles.ImagesImportingTaint }) {
+		return false, 0
+	}
+	if now.Sub(node.CreationTimestamp.Time) >= importsMaxWait {
+		ctrl.Log.WithName("host").Info("lifting the images-importing taint: the agent did not report the import", "node", node.Name, "after", importsMaxWait)
+		return true, 0
+	}
+	reported := host.Status.ReportedAt != nil && !host.Status.ReportedAt.Time.Before(node.CreationTimestamp.Time)
+	importing := slices.ContainsFunc(host.Status.Conditions, func(c metav1.Condition) bool {
+		return c.Type == v1alpha1.ConditionImagesImported && c.Reason == v1alpha1.ReasonImagesImporting
+	})
+	if reported && !importing {
+		return true, 0
+	}
+	return false, importsPoll
 }
 
 func (r *HostReconciler) ensureAdoptDevices(ctx context.Context, host v1alpha1.Host, cluster v1alpha1.Cluster) (v1alpha1.Host, error) {

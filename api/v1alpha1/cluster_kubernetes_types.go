@@ -14,6 +14,24 @@ const (
 
 	KubernetesClusterFieldManager = "bedrock-kubernetescluster"
 	KubernetesClusterFinalizer    = "bedrock.cloudyfolks.io/kubernetescluster"
+
+	// LabelKubernetesCluster names the KubernetesCluster of a worker VM. The
+	// VM pod carries it too, for the spread of the workers.
+	LabelKubernetesCluster = "bedrock.cloudyfolks.io/cluster"
+
+	// WorkerSpreadPreferred places the workers on different hosts while
+	// the hosts have room, and else on a shared host.
+	WorkerSpreadPreferred = "Preferred"
+	// WorkerSpreadRequired never places two workers of one cluster on one
+	// host: a worker with no free host stays Pending.
+	WorkerSpreadRequired = "Required"
+
+	// ControlPlaneReplicasSingle runs the control plane as one pod with
+	// kine on SQLite.
+	ControlPlaneReplicasSingle int32 = 1
+	// ControlPlaneReplicasHighlyAvailable runs three control plane pods and
+	// a three-member etcd behind one API address.
+	ControlPlaneReplicasHighlyAvailable int32 = 3
 )
 
 type KubernetesClusterNetwork struct {
@@ -36,7 +54,17 @@ type KubernetesClusterNetwork struct {
 }
 
 // +kubebuilder:validation:XValidation:rule="has(self.address) == has(oldSelf.address) && (!has(self.address) || self.address == oldSelf.address)",message="address is immutable"
+// +kubebuilder:validation:XValidation:rule="!has(oldSelf.replicas) || (has(self.replicas) && self.replicas == oldSelf.replicas)",message="replicas is immutable"
+// +kubebuilder:validation:XValidation:rule="!has(self.replicas) || self.replicas == 1 || !has(self.address)",message="a control plane with 3 replicas gets its address from the load balancer plane: leave address empty"
 type KubernetesControlPlane struct {
+	// Replicas is the count of control plane pods: 1, or 3 for a highly
+	// available control plane with etcd. When it is empty, Bedrock sets it
+	// from the Setting clusters.default-control-plane-replicas before it
+	// makes the control plane. It is immutable, because the storage of the
+	// control plane cannot change.
+	// +kubebuilder:validation:Enum=1;3
+	// +optional
+	Replicas *int32 `json:"replicas,omitempty"`
 	// +kubebuilder:validation:MaxLength=15
 	// +kubebuilder:validation:XValidation:rule="isIP(self) && ip(self).family() == 4",message="address must be an IPv4 address"
 	// +optional
@@ -116,15 +144,36 @@ type KubernetesClusterSpec struct {
 	// +listType=map
 	// +listMapKey=name
 	Workers []KubernetesWorker `json:"workers,omitempty"`
+	// WorkerSpread places the worker VMs on different hosts, so the loss of
+	// one host takes at most one worker. Preferred (the default) spreads
+	// them while the hosts have room. Required never puts two workers on one
+	// host; use it for a highly available cluster with no more workers than
+	// hosts that run VMs.
+	// +kubebuilder:validation:Enum=Preferred;Required
+	// +kubebuilder:default=Preferred
+	// +optional
+	WorkerSpread string `json:"workerSpread,omitempty"`
 	// +optional
 	Suspended bool `json:"suspended,omitempty"`
 }
 
 type KubernetesControlPlaneStatus struct {
+	// Address is the API address of the cluster: the address of the pod
+	// with one replica, or the virtual address in the load balancer plane
+	// with three replicas.
 	// +optional
 	Address string `json:"address,omitempty"`
+	// PodAddresses are the addresses of the control plane pods on the
+	// Subnet when the control plane has three replicas.
+	// +kubebuilder:validation:MaxItems=3
+	// +listType=atomic
+	// +optional
+	PodAddresses []string `json:"podAddresses,omitempty"`
 	// +optional
 	Ready bool `json:"ready,omitempty"`
+	// ReadyReplicas counts the ready control plane pods.
+	// +optional
+	ReadyReplicas int32 `json:"readyReplicas,omitempty"`
 }
 
 type KubernetesWorkerStatus struct {
@@ -133,6 +182,54 @@ type KubernetesWorkerStatus struct {
 	Phase string `json:"phase,omitempty"`
 	// +optional
 	VM string `json:"vm,omitempty"`
+}
+
+const (
+	// KubernetesCertificateSecret is a certificate in a Secret of k0smotron.
+	KubernetesCertificateSecret = "Secret"
+	// KubernetesCertificatePod stands for the certificates that k0s signs
+	// in a control plane pod when it starts.
+	KubernetesCertificatePod = "Pod"
+
+	KubernetesRenewalSecrets      = "RenewSecrets"
+	KubernetesRenewalEtcd         = "RollEtcd"
+	KubernetesRenewalControlPlane = "RollControlPlane"
+
+	// ConditionCertificatesRenewing is True while Bedrock renews the
+	// certificates of the control plane.
+	ConditionCertificatesRenewing = "CertificatesRenewing"
+)
+
+// KubernetesCertificateStatus is the end date of a certificate of the
+// control plane.
+type KubernetesCertificateStatus struct {
+	// Name is the Secret, or the control plane pod whose k0s signed its
+	// certificates when it started.
+	Name string `json:"name"`
+	// +kubebuilder:validation:Enum=Secret;Pod
+	Kind string `json:"kind"`
+	// NotAfter is the end date. For a pod it is the start of k0s plus the
+	// lifetime of the k0s certificates.
+	NotAfter metav1.Time `json:"notAfter"`
+}
+
+// KubernetesCertificateRenewal is the renewal of the control plane
+// certificates that runs.
+type KubernetesCertificateRenewal struct {
+	// +kubebuilder:validation:Enum=RenewSecrets;RollEtcd;RollControlPlane
+	Phase string `json:"phase"`
+	// StartedAt is the start of the renewal.
+	StartedAt metav1.Time `json:"startedAt"`
+	// +optional
+	PhaseStartedAt *metav1.Time `json:"phaseStartedAt,omitempty"`
+	// Pods are the UIDs of the pods that the phase replaces, as they were
+	// when it started.
+	// +kubebuilder:validation:MaxItems=3
+	// +listType=set
+	// +optional
+	Pods []string `json:"pods,omitempty"`
+	// +optional
+	Message string `json:"message,omitempty"`
 }
 
 type KubernetesClusterStatus struct {
@@ -150,6 +247,18 @@ type KubernetesClusterStatus struct {
 	// +listType=map
 	// +listMapKey=name
 	Workers []KubernetesWorkerStatus `json:"workers,omitempty"`
+	// Certificates are the end dates of the certificates of the control
+	// plane that k0smotron does not renew.
+	// +optional
+	// +listType=map
+	// +listMapKey=name
+	Certificates []KubernetesCertificateStatus `json:"certificates,omitempty"`
+	// CertificateRenewal is the renewal that runs.
+	// +optional
+	CertificateRenewal *KubernetesCertificateRenewal `json:"certificateRenewal,omitempty"`
+	// CertificatesRenewedAt is the end of the last renewal.
+	// +optional
+	CertificatesRenewedAt *metav1.Time `json:"certificatesRenewedAt,omitempty"`
 }
 
 // +kubebuilder:object:root=true

@@ -1,9 +1,13 @@
 package operator
 
 import (
+	"maps"
+	"os"
+	"path/filepath"
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
+	sigyaml "sigs.k8s.io/yaml"
 
 	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/roles"
@@ -80,5 +84,48 @@ func TestApplyRolesGatewayLabelFollowsTheRole(t *testing.T) {
 	}
 	if _, ok := node.Labels[roles.FabricGWLabel]; ok {
 		t.Fatalf("gateway label must go with the role: %v", node.Labels)
+	}
+}
+
+func TestApplyNetworkManagerFollowsTheInventory(t *testing.T) {
+	node := &corev1.Node{}
+	if !ApplyNetworkManager(node, false) || node.Labels[v1alpha1.LabelNetworkManager] != "false" {
+		t.Fatalf("labels %v", node.Labels)
+	}
+	if ApplyNetworkManager(node, false) {
+		t.Fatal("a second apply must report no change")
+	}
+	if !ApplyNetworkManager(node, true) || node.Labels[v1alpha1.LabelNetworkManager] != "true" {
+		t.Fatalf("labels %v", node.Labels)
+	}
+	if ApplyRoles(node, []string{v1alpha1.RoleWorkload}, true) && node.Labels[v1alpha1.LabelNetworkManager] != "true" {
+		t.Fatal("ApplyRoles must keep the NetworkManager label")
+	}
+	if ApplyNetworkManager(node, true) {
+		t.Fatal("ApplyRoles and ApplyNetworkManager must not undo each other")
+	}
+}
+
+// The NMState object puts the nmstate handler only on managed Nodes whose
+// host runs NetworkManager. On the 3-node lab it crash-looped on an Ubuntu
+// host with systemd-networkd ("org.freedesktop.NetworkManager was not
+// provided").
+func TestNMStateHandlerNeedsAManagedNodeWithNetworkManager(t *testing.T) {
+	body, err := os.ReadFile(filepath.Join("..", "..", "manifests", "30-nmstate", "60-nmstate.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var nmstate struct {
+		Kind string
+		Spec struct {
+			NodeSelector map[string]string `json:"nodeSelector"`
+		}
+	}
+	if err := sigyaml.Unmarshal(body, &nmstate); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{v1alpha1.LabelManaged: "true", v1alpha1.LabelNetworkManager: "true"}
+	if nmstate.Kind != "NMState" || !maps.Equal(nmstate.Spec.NodeSelector, want) {
+		t.Fatalf("NMState %+v, want the node selector %v", nmstate, want)
 	}
 }

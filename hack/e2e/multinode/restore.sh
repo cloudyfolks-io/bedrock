@@ -14,10 +14,18 @@ restore_fixture() {
   done
 }
 
+vmi_uid() {
+  kubectl -n "$1" get virtualmachineinstances.kubevirt.io "$2" -o jsonpath='{.metadata.uid}'
+}
+
+# The third field identifies one run of the guest: the VMI UID and the boot id.
+# cirros runs the user-data once per instance, so a guest that KubeVirt starts
+# again in a new VMI prints no boot line. The new VMI UID still marks the restart.
 vm_listing() {
-  local name
+  local name uid
   for name in "${restore_vms[@]}"; do
-    echo "$name $(vm_node "$NS" "$name") $(guest_boot "$NS" "$name")"
+    uid=$(vmi_uid "$NS" "$name" 2>/dev/null) || uid=
+    echo "$name $(vm_node "$NS" "$name") ${uid:+$uid/}$(guest_boot "$NS" "$name")"
   done
 }
 
@@ -63,6 +71,11 @@ take_etcd_snapshot() {
 restore_node_one() {
   local script
   install -m 0755 "$bedrock_bin" /usr/local/bin/bedrock
+  # The documented script refuses a /root/restore that holds an earlier
+  # snapshot. Keep the files of an earlier run aside, so the check can run again.
+  if [ -e /root/restore ]; then
+    mv /root/restore "/root/restore.before-$(date -u +%Y%m%dT%H%M%SZ)"
+  fi
   script=$(mktemp)
   docs_restore_script "For a sealed snapshot, use this script." "$repo/docs/backup.md" >"$script"
   docs_restore_script_valid "$script" || {

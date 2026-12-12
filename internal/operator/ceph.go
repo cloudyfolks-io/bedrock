@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	corev1 "k8s.io/api/core/v1"
@@ -32,6 +33,7 @@ type cephReport struct {
 	Health    string
 	PGs       int64
 	CleanPGs  int64
+	ActivePGs int64
 	UpOSDs    int64
 	Misplaced int64
 }
@@ -41,24 +43,31 @@ func cephCommand() []string {
 }
 
 func readCeph(ctx context.Context, c client.Client, exec execFunc) (cephReport, error) {
+	out, skipped, err := runCeph(ctx, c, exec, cephCommand())
+	if skipped || err != nil {
+		return cephReport{Skipped: skipped}, err
+	}
+	return parseCephStatus(out)
+}
+
+// runCeph runs a ceph command in the Rook operator pod. skipped is true
+// when the cluster has no CephCluster.
+func runCeph(ctx context.Context, c client.Client, exec execFunc, command []string) (out []byte, skipped bool, err error) {
 	var clusters unstructured.UnstructuredList
 	clusters.SetGroupVersionKind(cephClusterGVK.GroupVersion().WithKind(cephClusterGVK.Kind + "List"))
-	err := c.List(ctx, &clusters, client.InNamespace(storageNamespace))
+	err = c.List(ctx, &clusters, client.InNamespace(storageNamespace))
 	if meta.IsNoMatchError(err) || (err == nil && len(clusters.Items) == 0) {
-		return cephReport{Skipped: true}, nil
+		return nil, true, nil
 	}
 	if err != nil {
-		return cephReport{}, err
+		return nil, false, err
 	}
 	pod, err := rookOperatorPod(ctx, c)
 	if err != nil {
-		return cephReport{}, err
+		return nil, false, err
 	}
-	out, err := exec(ctx, storageNamespace, pod, rookOperatorContainer, cephCommand())
-	if err != nil {
-		return cephReport{}, err
-	}
-	return parseCephStatus(out)
+	out, err = exec(ctx, storageNamespace, pod, rookOperatorContainer, command)
+	return out, false, err
 }
 
 func rookOperatorPod(ctx context.Context, c client.Client) (string, error) {
@@ -97,13 +106,16 @@ func parseCephStatus(data []byte) (cephReport, error) {
 	if status.Health.Status == "" {
 		return cephReport{}, errors.New("ceph status has no health")
 	}
-	var clean int64
+	var clean, active int64
 	for _, state := range status.PGMap.ByState {
 		if state.Name == cephActiveClean {
 			clean += state.Count
 		}
+		if slices.Contains(strings.Split(state.Name, "+"), "active") {
+			active += state.Count
+		}
 	}
-	return cephReport{Health: status.Health.Status, PGs: status.PGMap.NumPGs, CleanPGs: clean, UpOSDs: status.OSDMap.NumUpOSDs, Misplaced: status.PGMap.Misplaced}, nil
+	return cephReport{Health: status.Health.Status, PGs: status.PGMap.NumPGs, CleanPGs: clean, ActivePGs: active, UpOSDs: status.OSDMap.NumUpOSDs, Misplaced: status.PGMap.Misplaced}, nil
 }
 
 func cephPGProblem(report cephReport) string {

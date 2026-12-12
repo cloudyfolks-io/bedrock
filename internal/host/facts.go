@@ -31,6 +31,7 @@ type Facts struct {
 	FreeVarLibBytes  uint64
 	IOMMUGroups      int
 	Swaps            []string
+	Firewalls        []string
 }
 
 type route struct {
@@ -101,7 +102,27 @@ func Gather(ctx context.Context, e Exec, root string, freeBytes func(string) (ui
 		FreeVarLibBytes:  free,
 		IOMMUGroups:      countEntries(filepath.Join(root, "sys", "kernel", "iommu_groups")),
 		Swaps:            swaps,
+		Firewalls:        activeFirewalls(ctx, e, root),
 	}, nil
+}
+
+// activeFirewalls names the host firewalls that filter incoming traffic.
+// ufw counts when /etc/ufw/ufw.conf enables it; its unit is active on a
+// stock Ubuntu host even when ufw is off.
+func activeFirewalls(ctx context.Context, e Exec, root string) []string {
+	var active []string
+	if raw, err := os.ReadFile(filepath.Join(root, "etc", "ufw", "ufw.conf")); err == nil {
+		for _, line := range strings.Split(string(raw), "\n") {
+			key, value, ok := strings.Cut(strings.TrimSpace(line), "=")
+			if ok && key == "ENABLED" && strings.EqualFold(strings.Trim(value, "\"' "), "yes") {
+				active = append(active, "ufw")
+			}
+		}
+	}
+	if _, err := e.Run(ctx, "firewall-cmd", "--state"); err == nil {
+		active = append(active, "firewalld")
+	}
+	return active
 }
 
 func readSwaps(path string) ([]string, error) {

@@ -119,6 +119,10 @@ func TestRouterLBRuleBuild(t *testing.T) {
 	if _, found := with.GetAnnotations()[AnnotationServiceHealthCheck]; found || with.GetAnnotations()["a"] != "b" {
 		t.Fatalf("unexpected annotations %v", with.GetAnnotations())
 	}
+	checked := RouterLBRuleWithHealthCheck(Meta{Name: "r", Annotations: map[string]string{"a": "b"}}, "e", "acme", "ns", []string{"10.0.0.2"}, ports)
+	if checked.GetAnnotations()[AnnotationServiceHealthCheck] != "true" || checked.GetAnnotations()["a"] != "b" {
+		t.Fatalf("unexpected annotations %v", checked.GetAnnotations())
+	}
 	without := RouterLBRuleWithoutHealthCheck(Meta{Name: "r"}, "e", "acme", "ns", []string{"10.0.0.2"}, ports)
 	if without.GetAnnotations()[AnnotationServiceHealthCheck] != "false" {
 		t.Fatalf("unexpected annotations %v", without.GetAnnotations())

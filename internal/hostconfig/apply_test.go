@@ -47,7 +47,7 @@ func TestApplyRunsEveryStep(t *testing.T) {
 			t.Fatalf("%s: %+v", name, stateOf(steps, name))
 		}
 	}
-	if stateOf(steps, "kernelCmdline").State != "Skipped" || stateOf(steps, "nmstate").State != "Skipped" {
+	if stateOf(steps, "kernelCmdline").State != "Skipped" || stateOf(steps, "nmstate").State != "Skipped" || stateOf(steps, "containerdAppArmor").State != "Skipped" {
 		t.Fatalf("skipped steps %+v", steps)
 	}
 	modules, _ := os.ReadFile(filepath.Join(root, "etc", "modules-load.d", "bedrock.conf"))
@@ -168,5 +168,48 @@ func TestApplyRemovesMirrorsNoLongerWanted(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Dir(stale)); !os.IsNotExist(err) {
 		t.Fatalf("a mirror no longer in the HostConfig must be removed, stat error %v", err)
+	}
+}
+
+func TestApplyLoadsTheContainerdAppArmorProfile(t *testing.T) {
+	root := t.TempDir()
+	for _, path := range []string{"sys/kernel/security/apparmor/profiles", "sbin/apparmor_parser", "sys/module/apparmor/parameters/enabled"} {
+		if err := os.MkdirAll(filepath.Join(root, filepath.Dir(path)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(root, path), []byte("Y\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	profile := filepath.Join(root, host.ContainerdAppArmorFile)
+	exec := &host.FakeExec{ResponsePrefixes: map[string]string{"sysctl -p ": ""}, Responses: map[string]string{"apparmor_parser -r " + profile: ""}}
+	steps := Apply(context.Background(), Deps{Exec: exec, Root: root, Packages: pkgmgr.Manager{Exec: exec, Family: "apt", Root: root}}, v1alpha1.HostConfigSpec{})
+	if stateOf(steps, "containerdAppArmor").State != "Applied" {
+		t.Fatalf("containerdAppArmor %+v", stateOf(steps, "containerdAppArmor"))
+	}
+	if content, err := os.ReadFile(profile); err != nil || !strings.Contains(string(content), "peer=cri-containerd.apparmor.d//&unconfined,") {
+		t.Fatalf("profile %q %v", content, err)
+	}
+}
+
+func TestApplyKeepsLVMOffTheGuestVolumes(t *testing.T) {
+	root := t.TempDir()
+	exec := &host.FakeExec{ResponsePrefixes: map[string]string{"sysctl -p ": ""}}
+	deps := Deps{Exec: exec, Root: root, Packages: pkgmgr.Manager{Exec: exec, Family: "apt", Root: root}}
+	if got := stateOf(Apply(context.Background(), deps, v1alpha1.HostConfigSpec{}), "lvmFilter"); got.State != "Skipped" || got.Message != "lvm2 is not installed" {
+		t.Fatalf("lvmFilter without lvm2 %+v", got)
+	}
+	if err := os.MkdirAll(filepath.Join(root, "etc", "lvm"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "etc", "lvm", "lvm.conf"), []byte("devices {\n}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := stateOf(Apply(context.Background(), deps, v1alpha1.HostConfigSpec{}), "lvmFilter"); got.State != "Applied" {
+		t.Fatalf("lvmFilter %+v", got)
+	}
+	local, _ := os.ReadFile(filepath.Join(root, "etc", "lvm", "lvmlocal.conf"))
+	if !strings.Contains(string(local), `global_filter = [ "r|^/dev/rbd|", "r|^/dev/nbd|" ]`) {
+		t.Fatalf("lvmlocal.conf %q", local)
 	}
 }

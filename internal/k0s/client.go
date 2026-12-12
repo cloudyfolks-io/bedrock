@@ -24,6 +24,7 @@ type InstallOptions struct {
 	NoTaints          bool
 	DynamicConfig     bool
 	Labels            map[string]string
+	Taints            []string
 	KubeletExtraArgs  []string
 	DataDir           string
 	KubeletRootDir    string
@@ -52,6 +53,9 @@ func InstallArgs(opts InstallOptions) []string {
 	}
 	if len(opts.Labels) > 0 {
 		args = append(args, "--labels", joinLabels(opts.Labels))
+	}
+	if len(opts.Taints) > 0 {
+		args = append(args, "--taints", strings.Join(opts.Taints, ","))
 	}
 	if len(opts.KubeletExtraArgs) > 0 {
 		args = append(args, "--kubelet-extra-args", UnitEscape(strings.Join(opts.KubeletExtraArgs, " ")))

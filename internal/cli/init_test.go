@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/rand"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -111,6 +112,12 @@ func fakeHost(t *testing.T) (string, *host.FakeExec) {
 	_ = os.WriteFile(filepath.Join(root, "etc", "os-release"), []byte("ID=ubuntu\nVERSION_ID=\"24.04\"\n"), 0o644)
 	_ = os.WriteFile(filepath.Join(root, "sys", "fs", "cgroup", "cgroup.controllers"), []byte("cpu\n"), 0o644)
 	_ = os.WriteFile(filepath.Join(root, "dev", "kvm"), nil, 0o600)
+	_ = os.MkdirAll(filepath.Join(root, "etc", "lvm"), 0o755)
+	_ = os.WriteFile(filepath.Join(root, "etc", "lvm", "lvm.conf"), []byte("devices {\n}\n"), 0o644)
+	for _, path := range []string{"sys/kernel/security/apparmor/profiles", "sbin/apparmor_parser", "sys/module/apparmor/parameters/enabled"} {
+		_ = os.MkdirAll(filepath.Join(root, filepath.Dir(path)), 0o755)
+		_ = os.WriteFile(filepath.Join(root, path), []byte("Y\n"), 0o644)
+	}
 	e := &host.FakeExec{Responses: map[string]string{
 		"ip -json route show default":                 `[{"dst":"default","dev":"bond0.10"}]`,
 		"ip -json -4 addr show dev bond0.10":          `[{"addr_info":[{"family":"inet","local":"10.0.10.11","prefixlen":24}]}]`,
@@ -126,6 +133,11 @@ func fakeHost(t *testing.T) (string, *host.FakeExec) {
 		"/usr/local/bin/k0s start":                     "",
 		"/usr/local/bin/k0s kubectl get --raw=/readyz": "ok",
 		"sysctl -p " + filepath.Join(root, "etc", "sysctl.d", "80-bedrock-base.conf"): "",
+		"apparmor_parser -r " + filepath.Join(root, host.ContainerdAppArmorFile):      "",
+		"blockdev --getsize64 /dev/sdb":                                               "268435456000",
+	}, ResponsePrefixes: map[string]string{
+		// No copy of a BlueStore label at 1, 10 or 100 GiB.
+		"dd if=/dev/sdb ": "",
 	}, Errors: map[string]error{
 		"blkid -p -o value -s TYPE /dev/sdb": &host.ExitError{Code: 2},
 		"ping -c 1 -W 1 10.0.10.10":          &host.ExitError{Code: 1},
@@ -283,13 +295,46 @@ func TestRunInitHappyPath(t *testing.T) {
 	}
 	assertAgentInstalled(t, root, dataDir, executable)
 	assertDeviceOwnership(t, root)
+	assertContainerdAppArmorBeforeK0s(t, root, e)
 }
 
 func assertDeviceOwnership(t *testing.T, root string) {
 	t.Helper()
+	assertLVMFilter(t, root)
 	dropIn, err := os.ReadFile(filepath.Join(root, "etc", "k0s", "containerd.d", "cri-devices.toml"))
 	if err != nil || !strings.Contains(string(dropIn), "device_ownership_from_security_context = true") {
 		t.Fatalf("containerd device ownership drop-in %q %v", dropIn, err)
+	}
+}
+
+// assertLVMFilter checks that init and join keep the LVM of the host off
+// the guest volumes without host management.
+func assertLVMFilter(t *testing.T, root string) {
+	t.Helper()
+	local, err := os.ReadFile(filepath.Join(root, "etc", "lvm", "lvmlocal.conf"))
+	if err != nil || !strings.Contains(string(local), `global_filter = [ "r|^/dev/rbd|", "r|^/dev/nbd|" ]`) {
+		t.Fatalf("lvmlocal.conf %q %v", local, err)
+	}
+}
+
+func assertContainerdAppArmorBeforeK0s(t *testing.T, root string, e *host.FakeExec) {
+	t.Helper()
+	path := filepath.Join(root, host.ContainerdAppArmorFile)
+	profile, err := os.ReadFile(path)
+	if err != nil || !strings.Contains(string(profile), "signal (send,receive) peer=cri-containerd.apparmor.d//&unconfined,") {
+		t.Fatalf("containerd apparmor profile %q %v", profile, err)
+	}
+	loaded, installed := -1, -1
+	for i, call := range e.Calls {
+		if call == "apparmor_parser -r "+path && loaded < 0 {
+			loaded = i
+		}
+		if strings.HasPrefix(call, "/usr/local/bin/k0s install ") && installed < 0 {
+			installed = i
+		}
+	}
+	if loaded < 0 || installed < 0 || loaded > installed {
+		t.Fatalf("apparmor profile loaded at call %d, k0s installed at call %d", loaded, installed)
 	}
 }
 
@@ -403,6 +448,19 @@ func TestRunInitRejectsConfigVersionMismatch(t *testing.T) {
 	want := "config version v9.9.9 does not match release v0.1.0-test"
 	if !strings.Contains(errOut.String(), want) {
 		t.Fatalf("stderr %q, want to contain %q", errOut.String(), want)
+	}
+}
+
+func TestRunInitRejectsLegacyProductMissingFromRelease(t *testing.T) {
+	configPath := filepath.Join(t.TempDir(), "cluster.yaml")
+	cfg := strings.Replace(initConfig, "spec:\n", "spec:\n  addons:\n    registry: true\n", 1)
+	if err := os.WriteFile(configPath, []byte(cfg), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var out, errOut bytes.Buffer
+	code := RunInit(context.Background(), []string{"-f", configPath, "--release-dir", filepath.Join("..", "release", "testdata", "good")}, InitDeps{}, &out, &errOut)
+	if code != 1 || !strings.Contains(errOut.String(), "config enables add-on registry, which is not included") {
+		t.Fatalf("exit %d\nstdout %s\nstderr %s", code, out.String(), errOut.String())
 	}
 }
 
@@ -689,6 +747,14 @@ func TestKubeVIPManifestSetsNoLoadBalancerClassEnvironment(t *testing.T) {
 	}
 	if strings.Contains(strings.ToLower(string(manifest)), "lb_class") {
 		t.Fatal("the kube-vip manifest sets a load balancer class option")
+	}
+}
+
+func TestKubeVIPDataKeepsTheDefaultControlPlaneLease(t *testing.T) {
+	// manifests/10-kube-vip elects the Services leader with plndr-cp-lock, the
+	// default control-plane lease; see internal/release/kubevip_test.go.
+	if _, ok := kubeVIPData("10.0.0.250", "eth0")["vip_leasename"]; ok {
+		t.Fatal("kubeVIPData renames the control-plane lease")
 	}
 }
 
@@ -1308,6 +1374,28 @@ func TestRunInitRerunKeepsTheGeneratedKey(t *testing.T) {
 	assertEncryptionSecret(t, run, []byte(first))
 }
 
+func TestRunInitRejectsChangingTheVersionOfARunningCluster(t *testing.T) {
+	run := prepareInit(t)
+	runPreparedInit(t, run)
+	markRunning(run)
+	ctx := context.Background()
+	var cluster v1alpha1.Cluster
+	if err := run.c.Get(ctx, client.ObjectKey{Name: v1alpha1.ClusterName}, &cluster); err != nil {
+		t.Fatal(err)
+	}
+	cluster.Status.Version = "v0.5.0"
+	if err := run.c.Status().Update(ctx, &cluster); err != nil {
+		t.Fatal(err)
+	}
+	var out, errOut bytes.Buffer
+	if code := RunInit(ctx, run.args, run.deps, &out, &errOut); code != 1 || !strings.Contains(errOut.String(), "init cannot apply release v0.1.0-test to a cluster at v0.5.0") {
+		t.Fatalf("exit %d stderr %s", code, errOut.String())
+	}
+	if strings.Contains(out.String(), "installing release") {
+		t.Fatalf("init reached release installation: %s", out.String())
+	}
+}
+
 func TestRunInitRunningWithoutEncryption(t *testing.T) {
 	run := prepareInit(t)
 	writeInitK0sConfig(t, run, nil)
@@ -1503,5 +1591,68 @@ func TestRunInitScopesNodePortsToTheManagementNetwork(t *testing.T) {
 	addresses := proxy["nodePortAddresses"].([]any)
 	if len(addresses) != 1 || addresses[0] != "10.0.10.0/24" || proxy["mode"] != "iptables" {
 		t.Fatalf("kubeProxy %v", proxy)
+	}
+}
+
+func TestRunInitRefusesAVIPOutsideTheManagementNetwork(t *testing.T) {
+	root, e := fakeHost(t)
+	e.Responses["ip -json -4 addr show dev bond0.10"] = `[{"addr_info":[{"family":"inet","local":"192.168.7.11","prefixlen":24}]}]`
+	configPath := filepath.Join(root, "cluster.yaml")
+	if err := os.WriteFile(configPath, []byte(initConfig), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	dataDir := filepath.Join(root, "var", "lib", "k0s")
+	e.Errors["/usr/local/bin/k0s status --data-dir "+dataDir] = &host.ExitError{Code: 1}
+	deps := InitDeps{Exec: e, Uid: 0, FreeBytes: func(string) (uint64, error) { return 100 << 30, nil }, Stat: func(string) (fs.FileInfo, error) { return devInfo{fs.ModeDevice}, nil }, Root: root, Executable: fakeExecutable(t)}
+	var out, errOut bytes.Buffer
+	code := RunInit(context.Background(), []string{"-f", configPath, "--release-dir", filepath.Join("..", "release", "testdata", "good"), "--k0s-bin", "/usr/local/bin/k0s", "--data-dir", dataDir, "--timeout", "30s"}, deps, &out, &errOut)
+	if code != 1 || !strings.Contains(out.String(), "[fail] vip-network: spec.api.vip 10.0.10.10 is outside the management network 192.168.7.0/24") || !strings.Contains(errOut.String(), "preflight failed") {
+		t.Fatalf("exit %d\nstdout %s\nstderr %s", code, out.String(), errOut.String())
+	}
+	// The refusal is part of preflight: init must not reach the k0s step or
+	// write the authn bootstrap, so a corrected rerun starts from a clean host.
+	if strings.Contains(out.String(), "==> k0s ") || strings.Contains(out.String(), "==> authn bootstrap") {
+		t.Fatalf("init went past preflight before it refused the VIP:\n%s", out.String())
+	}
+	if _, err := os.Stat(filepath.Join(root, authnBootstrapDir)); !os.IsNotExist(err) {
+		t.Fatalf("init wrote the authn bootstrap before it refused the VIP: %v", err)
+	}
+	for _, call := range e.Calls {
+		if strings.Contains(call, "ip addr replace") || strings.Contains(call, "k0s install") {
+			t.Fatalf("init must stop before it plumbs the VIP or installs k0s, ran %q", call)
+		}
+	}
+}
+
+func TestInstallKubectlKoFromTheBundle(t *testing.T) {
+	bundleDir, root := t.TempDir(), t.TempDir()
+	script := filepath.Join(bundleDir, filepath.FromSlash(release.KubectlKoBundlePath))
+	if err := os.MkdirAll(filepath.Dir(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(script, []byte("#!/bin/bash\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	sum, err := release.FileSHA256(script)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ref := "ghcr.io/cloudyfolks-io/fabric:v1.2.7@sha256:" + strings.Repeat("d", 64)
+	raw, err := sigyaml.Marshal(release.BundleSpec{Version: "v0.1.0", KubectlKo: &release.BundleTool{Image: ref, SHA256: sum}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(bundleDir, release.BundleFileName), raw, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var stdout bytes.Buffer
+	if err := installKubectlKo(root, bundleDir, &stdout); err != nil {
+		t.Fatal(err)
+	}
+	if info, err := os.Stat(filepath.Join(root, release.KubectlKoBinary)); err != nil || info.Mode().Perm() != 0o755 || !strings.Contains(stdout.String(), "kubectl-ko of "+ref) {
+		t.Fatalf("stat %v stdout %q", err, stdout.String())
+	}
+	if err := installKubectlKo(root, "", io.Discard); err != nil {
+		t.Fatal("no bundle installs nothing")
 	}
 }

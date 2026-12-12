@@ -346,6 +346,7 @@ export const columnsByPlural: Record<string, ColumnDef[]> = {
   virtualmachines: [name, phase, text("node", L.node, "status.node"), addresses, { id: "instanceType", label: L.instanceType, render: (object) => vmSize(object) || dash, sortValue: vmSize }, age],
   containers: [name, phase, ltrText("image", L.image, "spec.image"), replicas, containerAddresses, age],
   builds: [name, phase, text("type", L.type, "spec.type"), ltrText("image", L.image, "spec.output.image"), age],
+  buildconfigs: [name, text("type", L.type, "spec.type"), ltrText("image", L.image, "spec.output.image"), age],
   kubernetesclusters: [name, phase, version("version", L.version, "spec.version"), ltrText("endpoint", L.endpoint, "status.endpoint"), workers, age],
   databases: [name, phase, text("engine", L.engine, "spec.engine"), version("version", L.version, "spec.version"), text("class", L.class, "spec.class"), addresses],
   databaseusers: [name, text("database", L.database, "spec.databaseRef"), text("username", L.username, "status.username"), count("grants", L.grants, (object) => listAt(object, "spec.grants").length), status],

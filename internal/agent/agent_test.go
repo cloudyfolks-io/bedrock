@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -309,8 +310,16 @@ func TestTickAppliesHostConfigWhenManaged(t *testing.T) {
 	if !v1alpha1.IsConditionTrue(h.Status.Conditions, v1alpha1.ConditionManagementApplied) {
 		t.Fatalf("conditions %+v", h.Status.Conditions)
 	}
-	if h.Status.Applied == nil || h.Status.Applied.Generation != hc.Generation || len(h.Status.Applied.Steps) != 9 {
+	if h.Status.Applied == nil || h.Status.Applied.Generation != hc.Generation {
 		t.Fatalf("applied %+v", h.Status.Applied)
+	}
+	want := []string{"packages", "modules", "sysctls", "kernelCmdline", "units", "nmstate", "tenantLegs", "containerdMirrors", "containerdDevices", "containerdAppArmor", "lvmFilter"}
+	var names []string
+	for _, step := range h.Status.Applied.Steps {
+		names = append(names, step.Name)
+	}
+	if !slices.Equal(names, want) {
+		t.Fatalf("applied steps %v, want %v", names, want)
 	}
 	calls := len(hostChanges(exec.Calls))
 	if err := Tick(context.Background(), k8sClient, deps); err != nil {
@@ -333,6 +342,45 @@ func TestTickReportsMissingHostConfig(t *testing.T) {
 		}
 	}
 	t.Fatalf("conditions %+v", h.Status.Conditions)
+}
+
+// On the 3-node lab management was enabled on an Ubuntu host with
+// systemd-networkd and the nmstate handler crash-looped. The agent reports
+// NetworkManager in the inventory and a managed host without it gets a
+// clear condition.
+func TestTickReportsWhetherNMStateCanRunOnAManagedHost(t *testing.T) {
+	createHost(t, "node-a", true, "")
+	deps := newDeps(&host.FakeExec{}, time.Now())
+	if err := Tick(context.Background(), k8sClient, deps); err != nil {
+		t.Fatal(err)
+	}
+	h := getHost(t, "node-a")
+	c := apimeta.FindStatusCondition(h.Status.Conditions, v1alpha1.ConditionNMStateAvailable)
+	if c == nil || c.Status != metav1.ConditionFalse || c.Reason != "NetworkManagerInactive" || !strings.Contains(c.Message, "NetworkManager.service is not active") || h.Status.Inventory.NetworkManager {
+		t.Fatalf("condition %+v inventory %+v", c, h.Status.Inventory)
+	}
+	deps.Inventory = func(ctx context.Context, e host.Exec, root string) (v1alpha1.Inventory, error) {
+		inv, err := fakeInventory(ctx, e, root)
+		inv.NetworkManager = true
+		return inv, err
+	}
+	if err := Tick(context.Background(), k8sClient, deps); err != nil {
+		t.Fatal(err)
+	}
+	h = getHost(t, "node-a")
+	if c := apimeta.FindStatusCondition(h.Status.Conditions, v1alpha1.ConditionNMStateAvailable); c == nil || c.Status != metav1.ConditionTrue || !h.Status.Inventory.NetworkManager {
+		t.Fatalf("condition %+v inventory %+v", c, h.Status.Inventory)
+	}
+}
+
+func TestTickReportsNoNMStateConditionWhenUnmanaged(t *testing.T) {
+	createHost(t, "node-a", false, "")
+	if err := Tick(context.Background(), k8sClient, newDeps(&host.FakeExec{}, time.Now())); err != nil {
+		t.Fatal(err)
+	}
+	if c := apimeta.FindStatusCondition(getHost(t, "node-a").Status.Conditions, v1alpha1.ConditionNMStateAvailable); c != nil {
+		t.Fatalf("an unmanaged host runs no nmstate handler: %+v", c)
+	}
 }
 
 func TestTickRunsSecurityUpdateInWindow(t *testing.T) {
@@ -780,5 +828,75 @@ func TestTickReportsAGuardThatCannotBeRepaired(t *testing.T) {
 	cond := requireCondition(t, "node-guard-b", v1alpha1.ConditionManagementApplied)
 	if cond.Status != metav1.ConditionFalse || cond.Reason != "GuardFailed" {
 		t.Fatalf("condition %+v", cond)
+	}
+}
+
+// kured's sentinel command asks the operator whether a reboot is safe
+// before kured takes its lock. The operator checks the hosts whose agent
+// reports the sentinel; the field must also go when the sentinel goes.
+func TestTickReportsTheRebootSentinelOfAManagedHost(t *testing.T) {
+	createHost(t, "node-a", true, "")
+	deps := newDeps(&host.FakeExec{ResponsePrefixes: map[string]string{"sysctl -p ": ""}}, time.Now())
+	deps.Root = t.TempDir()
+	tick := func() bool {
+		t.Helper()
+		if err := Tick(context.Background(), k8sClient, deps); err != nil {
+			t.Fatal(err)
+		}
+		return getHost(t, "node-a").Status.RebootRequired
+	}
+	if tick() {
+		t.Fatal("no sentinel, no reboot")
+	}
+	if err := pkgmgr.TouchSentinel(deps.Root); err != nil {
+		t.Fatal(err)
+	}
+	if !tick() {
+		t.Fatal("the sentinel must be reported")
+	}
+	if err := os.Remove(filepath.Join(deps.Root, pkgmgr.Sentinel)); err != nil {
+		t.Fatal(err)
+	}
+	if tick() {
+		t.Fatal("the report must go with the sentinel")
+	}
+}
+
+func TestTickReportsNoRebootOfAnUnmanagedHost(t *testing.T) {
+	createHost(t, "node-a", false, "")
+	deps := newDeps(&host.FakeExec{}, time.Now())
+	deps.Root = t.TempDir()
+	if err := pkgmgr.TouchSentinel(deps.Root); err != nil {
+		t.Fatal(err)
+	}
+	if err := Tick(context.Background(), k8sClient, deps); err != nil {
+		t.Fatal(err)
+	}
+	if getHost(t, "node-a").Status.RebootRequired {
+		t.Fatal("kured does not run on an unmanaged host; the operator must not check it")
+	}
+}
+
+// The operator rewrites the reboot checks every 10 seconds while a host
+// needs a reboot; that must not run the whole agent loop (inventory,
+// package updates) each time. Any other change still wakes it.
+func TestOnlyRebootChecksChangedIgnoresTheChecksOfTheOperator(t *testing.T) {
+	before := &v1alpha1.Host{ObjectMeta: metav1.ObjectMeta{Name: "node-a", ResourceVersion: "1"}, Status: v1alpha1.HostStatus{RebootRequired: true}}
+	checked := before.DeepCopy()
+	checked.ResourceVersion = "2"
+	checked.Status.RebootPrecheck = &v1alpha1.RebootGateStatus{Allowed: false, CheckedAt: metav1.Now(), Message: "the Node n1 is cordoned"}
+	checked.Status.RebootGate = &v1alpha1.RebootGateStatus{CheckedAt: metav1.Now()}
+	if !onlyRebootChecksChanged(before, checked) {
+		t.Fatal("a new reboot check alone must not wake the agent")
+	}
+	changed := checked.DeepCopy()
+	changed.Spec.Management.Enabled = true
+	if onlyRebootChecksChanged(checked, changed) {
+		t.Fatal("a spec change must wake the agent")
+	}
+	fenced := checked.DeepCopy()
+	fenced.Status.Fencing = &v1alpha1.HostFencingStatus{Phase: v1alpha1.FencePhaseSuspected}
+	if onlyRebootChecksChanged(checked, fenced) || onlyRebootChecksChanged(nil, checked) {
+		t.Fatal("other status changes and the first event must wake the agent")
 	}
 }

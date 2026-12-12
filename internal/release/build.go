@@ -82,6 +82,39 @@ func LoadBuildConfig(path string) (BuildConfig, error) {
 	return cfg, nil
 }
 
+// WithOptional adds the components of optional product files to a build
+// configuration. An optional file lists add-ons only: it cannot change the
+// core groups, the k0s version or the supported systems.
+func WithOptional(cfg BuildConfig, paths ...string) (BuildConfig, error) {
+	out := cfg
+	out.Components = slices.Clone(cfg.Components)
+	for _, path := range paths {
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			return BuildConfig{}, err
+		}
+		var optional struct {
+			Components []ComponentConfig `json:"components"`
+		}
+		if err := sigyaml.UnmarshalStrict(raw, &optional); err != nil {
+			return BuildConfig{}, fmt.Errorf("parse %s: %w", path, err)
+		}
+		if len(optional.Components) == 0 {
+			return BuildConfig{}, fmt.Errorf("%s lists no components", path)
+		}
+		for _, component := range optional.Components {
+			if !component.Addon || !validComponentName(component) || component.CRDsToGroup != "" {
+				return BuildConfig{}, fmt.Errorf("%s: optional component %q must be an addon that adds no CRDs to a core group", path, component.Name)
+			}
+			if slices.ContainsFunc(out.Components, func(known ComponentConfig) bool { return known.Name == component.Name }) {
+				return BuildConfig{}, fmt.Errorf("%s: component %q is listed twice", path, component.Name)
+			}
+			out.Components = append(out.Components, component)
+		}
+	}
+	return out, nil
+}
+
 func validComponentName(component ComponentConfig) bool {
 	if component.Addon {
 		return AddonNamePattern.MatchString(component.Name)
@@ -146,13 +179,15 @@ func Build(cfg BuildConfig, opts BuildOptions) error {
 		files = append(files, out...)
 	}
 	files = rewriteBedrockImage(files, opts.Image)
+	var pins map[string]string
 	if opts.PinDigests {
 		resolve := opts.Resolve
 		if resolve == nil {
 			resolve = RemoteDigest
 		}
 		provisional := loadRenderedGroups(files)
-		pins, err := ResolveDigests(context.Background(), mergeImages(ImagesOf(provisional), extraImagesOf(cfg)), opts.Image, resolve)
+		var err error
+		pins, err = ResolveDigests(context.Background(), mergeImages(ImagesOf(provisional), extraImagesOf(cfg)), opts.Image, resolve)
 		if err != nil {
 			return err
 		}
@@ -171,14 +206,21 @@ func Build(cfg BuildConfig, opts BuildOptions) error {
 		return err
 	}
 	groups := append(builtGroups, addonGroups(builtAddons)...)
-	images := sortedImages(mergeImages(ImagesOf(groups), extraImagesOf(cfg)))
+	// A keepTags group references its images by tag, but the release lists
+	// them pinned: the bundle then pulls the resolved digest and names it by
+	// both tag and digest, so the tag on the node is the pinned image.
+	images := sortedImages(mergeImages(pinnedRefs(ImagesOf(groups), pins), extraImagesOf(cfg)))
+	components := componentSpecs(cfg, groups, opts.Version)
+	for i := range components {
+		components[i].Image = pinnedRefs([]string{components[i].Image}, pins)[0]
+	}
 	spec := v1alpha1.ReleaseSpec{
 		Version:     opts.Version,
 		Image:       opts.Image,
 		K0sVersion:  cfg.K0sVersion,
 		UpgradeFrom: cfg.UpgradeFrom,
 		SupportedOS: cfg.SupportedOS,
-		Components:  componentSpecs(cfg, groups, opts.Version),
+		Components:  components,
 		Images:      images,
 	}
 	if opts.Binaries != "" {
@@ -194,6 +236,11 @@ func Build(cfg BuildConfig, opts BuildOptions) error {
 			return err
 		}
 		spec.K0sChecksums = sums
+		airgaps, err := K0sAirgapChecksums(context.Background(), opts.K0sBaseURL, cfg.K0sVersion, releaseArches)
+		if err != nil {
+			return err
+		}
+		spec.K0sAirgapChecksums = airgaps
 	}
 	return writeMetadata(opts.Out, spec, images)
 }
@@ -292,6 +339,17 @@ func pinned(image string, pins map[string]string) string {
 		return replacement
 	}
 	return image
+}
+
+func pinnedRefs(images []string, pins map[string]string) []string {
+	out := make([]string, 0, len(images))
+	for _, image := range images {
+		if pinned, found := pins[image]; found {
+			image = pinned
+		}
+		out = append(out, image)
+	}
+	return out
 }
 
 func mergeImages(images, extra []string) []string {

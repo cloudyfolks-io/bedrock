@@ -45,8 +45,11 @@ type Resolver struct {
 
 type Resolved struct {
 	Subnet       v1alpha1.Subnet
+	VPC          string
 	Address      string
 	AddressIsNew bool
+	PodAddresses []string
+	PoolIsNew    bool
 	NIC          network.NIC
 	RuntimeClass string
 }
@@ -59,7 +62,7 @@ func notFound(err error) bool {
 
 func (r Resolver) Resolve(ctx context.Context, cluster v1alpha1.KubernetesCluster) (Resolved, *Gate, error) {
 	var in Resolved
-	steps := []resolveStep{r.stepAddon, r.stepSubnet, r.stepSecurityGroups, r.stepCIDRs, r.stepVersion, r.stepAddress, r.stepPodNetwork}
+	steps := []resolveStep{r.stepAddon, r.stepSubnet, r.stepSecurityGroups, r.stepCIDRs, r.stepVersion, r.stepHighAvailability, r.stepAddress, r.stepPodNetwork}
 	for _, step := range steps {
 		next, gate, err := step(ctx, cluster, in)
 		if err != nil || gate != nil {
@@ -79,7 +82,7 @@ func (r Resolver) stepPodNetwork(ctx context.Context, cluster v1alpha1.Kubernete
 		Namespace: cluster.Namespace, Subnet: in.Subnet.Name, Address: in.Address,
 		SecurityGroups: cluster.Spec.ControlPlane.SecurityGroups, Class: network.NetworkClassManaged,
 	})
-	if err != nil || !cfg.TenantManagement.Enabled {
+	if err != nil {
 		return in, nil, err
 	}
 	name, err := (container.Resolver{Client: r.Client}).RuntimeClassName(ctx)
@@ -87,7 +90,10 @@ func (r Resolver) stepPodNetwork(ctx context.Context, cluster v1alpha1.Kubernete
 		return in, nil, err
 	}
 	if name == "" {
-		return in, gateOf(ReasonRuntimeUnavailable, "the managed control plane needs a RuntimeClass in the Setting %s", container.RuntimeSetting), nil
+		if cfg.TenantManagement.Enabled {
+			return in, gateOf(ReasonRuntimeUnavailable, "the managed control plane needs a RuntimeClass in the Setting %s", container.RuntimeSetting), nil
+		}
+		return in, nil, nil
 	}
 	err = r.Client.Get(ctx, client.ObjectKey{Name: name}, &nodev1.RuntimeClass{})
 	if apierrors.IsNotFound(err) {
@@ -152,7 +158,7 @@ func (r Resolver) stepSubnet(ctx context.Context, cluster v1alpha1.KubernetesClu
 	if !parent.Spec.EnableExternal || !meta.IsStatusConditionTrue(parent.Status.Conditions, network.ConditionExternalReady) {
 		return in, gateOf(ReasonNoExternalPath, "the workers install k0s from the internet: the network %q needs an external connection", parent.Name), nil
 	}
-	in.Subnet = subnet
+	in.Subnet, in.VPC = subnet, parent.Status.VPC
 	return in, nil, nil
 }
 
@@ -271,7 +277,42 @@ func (r Resolver) stepVersion(ctx context.Context, cluster v1alpha1.KubernetesCl
 	return in, nil, nil
 }
 
+// stepHighAvailability refuses a new control plane of three replicas when
+// it cannot survive the loss of a host: it needs three hosts that run
+// workloads, and the tenant management networking that lets the control plane
+// pods reach etcd and the cluster DNS. A control plane that has its API
+// address already keeps running.
+func (r Resolver) stepHighAvailability(ctx context.Context, cluster v1alpha1.KubernetesCluster, in Resolved) (Resolved, *Gate, error) {
+	if !HighlyAvailable(cluster.Spec) || cluster.Status.ControlPlane.Address != "" {
+		return in, nil, nil
+	}
+	cfg, err := network.LoadConfig(ctx, r.Client)
+	if err != nil {
+		return in, nil, err
+	}
+	if !cfg.TenantManagement.Enabled {
+		return in, gateOf(ReasonTenantManagementRequired, "a control plane with 3 replicas needs the Setting network.tenant-management.enabled: its pods reach etcd and the cluster DNS on eth0"), nil
+	}
+	var hosts v1alpha1.HostList
+	if err := r.Client.List(ctx, &hosts); err != nil {
+		return in, nil, err
+	}
+	workload := 0
+	for _, host := range hosts.Items {
+		if v1alpha1.HostHasRole(host, v1alpha1.RoleWorkload) {
+			workload++
+		}
+	}
+	if workload < int(v1alpha1.ControlPlaneReplicasHighlyAvailable) {
+		return in, gateOf(ReasonNotEnoughHosts, "a control plane with 3 replicas needs 3 hosts with the role %s, and the cluster has %d", v1alpha1.RoleWorkload, workload), nil
+	}
+	return in, nil, nil
+}
+
 func (r Resolver) stepAddress(ctx context.Context, cluster v1alpha1.KubernetesCluster, in Resolved) (Resolved, *Gate, error) {
+	if HighlyAvailable(cluster.Spec) {
+		return r.stepPodAddresses(ctx, cluster, in)
+	}
 	if recorded := cluster.Status.ControlPlane.Address; recorded != "" {
 		in.Address = recorded
 		return in, nil, nil
@@ -306,6 +347,48 @@ func (r Resolver) stepAddress(ctx context.Context, cluster v1alpha1.KubernetesCl
 		return in, nil, err
 	}
 	in.Address = addr.String()
+	return in, nil, nil
+}
+
+// stepPodAddresses picks the three addresses of the control plane pods on
+// the Subnet. The API address is a Fabric Vip, so it is not picked here.
+func (r Resolver) stepPodAddresses(ctx context.Context, cluster v1alpha1.KubernetesCluster, in Resolved) (Resolved, *Gate, error) {
+	in.Address = cluster.Status.ControlPlane.Address
+	if recorded := cluster.Status.ControlPlane.PodAddresses; len(recorded) == int(v1alpha1.ControlPlaneReplicasHighlyAvailable) {
+		in.PodAddresses = slices.Clone(recorded)
+		return in, nil, nil
+	}
+	taken, err := AddressReader{Clusters: r.Reader, IPs: r.FabricIPs}.Taken(ctx, cluster, in.Subnet.Name)
+	if err != nil {
+		return in, nil, err
+	}
+	var clusters v1alpha1.KubernetesClusterList
+	if err := r.Reader.List(ctx, &clusters, client.InNamespace(cluster.Namespace)); err != nil {
+		return in, nil, err
+	}
+	taken = append(taken, pinnedAddresses(clusters.Items, cluster.Name)...)
+	prefix, err := netip.ParsePrefix(in.Subnet.Spec.CIDR)
+	if err != nil {
+		return in, gateOf(ReasonSubnetNotReady, "the subnet %q has no valid cidr", in.Subnet.Name), nil
+	}
+	gateway, err := SubnetGateway(in.Subnet)
+	if err != nil {
+		return in, gateOf(ReasonSubnetNotReady, "the subnet %q has no valid gateway", in.Subnet.Name), nil
+	}
+	pool := make([]string, 0, v1alpha1.ControlPlaneReplicasHighlyAvailable)
+	for range v1alpha1.ControlPlaneReplicasHighlyAvailable {
+		addr, err := NextFreeAddress(prefix, gateway, in.Subnet.Spec.ExcludeIPs, taken)
+		var failure *AddressError
+		if errors.As(err, &failure) {
+			return in, gateOf(failure.Reason, "%s", failure.Message), nil
+		}
+		if err != nil {
+			return in, nil, err
+		}
+		taken = append(taken, addr)
+		pool = append(pool, addr.String())
+	}
+	in.PodAddresses, in.PoolIsNew = pool, true
 	return in, nil, nil
 }
 

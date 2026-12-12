@@ -197,6 +197,25 @@ func TestBucketNameTakenInTheSameProject(t *testing.T) {
 	}
 }
 
+func TestBucketNameTakenWhileADeletingBucketHoldsIt(t *testing.T) {
+	fresh(t)
+	store, url := newFakeS3(t)
+	r := bucketReconciler(url)
+	r.MaxPurgePages = 1
+	accountReady(t, "acme-prod")
+	createBucket(t, "acme-prod", "first", v1alpha1.ObjectStorageBucketSpec{BucketName: "acme-assets", ForceDestroy: true})
+	settle(t, r, "acme-prod", "first")
+	store.fill("acme-assets", 2500)
+	deleteBucketObject(t, "acme-prod", "first")
+	reconcileBucket(t, r, "acme-prod", "first")
+	createBucket(t, "acme-prod", "second", v1alpha1.ObjectStorageBucketSpec{BucketName: "acme-assets"})
+	settle(t, r, "acme-prod", "second")
+	requireBucketReason(t, "acme-prod", "second", metav1.ConditionFalse, "NameTaken")
+	if readBucket(t, "acme-prod", "second").Status.BucketName != "" {
+		t.Fatal("the new bucket claimed a name that is still being purged")
+	}
+}
+
 func TestBucketSameObjectNameInTwoProjects(t *testing.T) {
 	fresh(t)
 	store, url := newFakeS3(t)

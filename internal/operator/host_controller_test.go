@@ -170,11 +170,28 @@ func TestHostReconcileRendersHostConfigAndManagedLabel(t *testing.T) {
 	if err := c.Get(ctx, client.ObjectKey{Name: "hc-node"}, &got); err != nil {
 		t.Fatal(err)
 	}
-	if got.Labels[v1alpha1.LabelManaged] != "true" {
-		t.Fatalf("labels %v", got.Labels)
+	if got.Labels[v1alpha1.LabelManaged] != "true" || got.Labels[v1alpha1.LabelNetworkManager] != "false" {
+		t.Fatalf("labels %v (no inventory: no NetworkManager)", got.Labels)
 	}
 
 	var current v1alpha1.Host
+	if err := c.Get(ctx, client.ObjectKey{Name: "hc-node"}, &current); err != nil {
+		t.Fatal(err)
+	}
+	current.Status.Inventory.NetworkManager = true
+	if err := c.Status().Update(ctx, &current); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: types.NamespacedName{Name: "hc-node"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Get(ctx, client.ObjectKey{Name: "hc-node"}, &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Labels[v1alpha1.LabelNetworkManager] != "true" {
+		t.Fatalf("labels %v: the agent reports NetworkManager", got.Labels)
+	}
+
 	if err := c.Get(ctx, client.ObjectKey{Name: "hc-node"}, &current); err != nil {
 		t.Fatal(err)
 	}
@@ -345,4 +362,89 @@ func TestHostReconcileGivesAdoptDevicesToHostsWithoutDevices(t *testing.T) {
 			t.Fatalf("%s: devices %v, want %v", name, got.Spec.Storage.Devices, devices)
 		}
 	}
+}
+
+func TestImportsSettledKeepsTheTaintWhileTheAgentReportsTheImport(t *testing.T) {
+	created := time.Date(2026, 12, 10, 10, 0, 0, 0, time.UTC)
+	tainted := corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "e2e-1", CreationTimestamp: metav1.NewTime(created)},
+		Spec: corev1.NodeSpec{Taints: []corev1.Taint{{Key: roles.ImagesImportingTaint, Value: "true", Effect: corev1.TaintEffectNoSchedule}}}}
+	at := func(d time.Duration) *metav1.Time { reported := metav1.NewTime(created.Add(d)); return &reported }
+	importing := []metav1.Condition{{Type: v1alpha1.ConditionImagesImported, Status: metav1.ConditionFalse, Reason: v1alpha1.ReasonImagesImporting}}
+	failed := []metav1.Condition{{Type: v1alpha1.ConditionImagesImported, Status: metav1.ConditionFalse, Reason: "ImportFailed"}}
+	cases := map[string]struct {
+		node   corev1.Node
+		status v1alpha1.HostStatus
+		now    time.Duration
+		lift   bool
+		wait   bool
+	}{
+		"no taint":                    {node: corev1.Node{}, now: time.Minute},
+		"no report yet":               {node: tainted, now: time.Minute, wait: true},
+		"report of an older node":     {node: tainted, status: v1alpha1.HostStatus{ReportedAt: at(-time.Hour)}, now: time.Minute, wait: true},
+		"importing":                   {node: tainted, status: v1alpha1.HostStatus{ReportedAt: at(time.Minute), Conditions: importing}, now: 2 * time.Minute, wait: true},
+		"imported":                    {node: tainted, status: v1alpha1.HostStatus{ReportedAt: at(5 * time.Minute)}, now: 5 * time.Minute, lift: true},
+		"an upgrade import failure":   {node: tainted, status: v1alpha1.HostStatus{ReportedAt: at(time.Minute), Conditions: failed}, now: time.Minute, lift: true},
+		"the agent never reports":     {node: tainted, now: time.Hour, lift: true},
+		"importing for more than 1 h": {node: tainted, status: v1alpha1.HostStatus{ReportedAt: at(time.Hour), Conditions: importing}, now: time.Hour, lift: true},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			lift, wait := importsSettled(tc.node, v1alpha1.Host{Status: tc.status}, created.Add(tc.now))
+			if lift != tc.lift || (wait > 0) != tc.wait {
+				t.Fatalf("importsSettled = %v, %s", lift, wait)
+			}
+		})
+	}
+}
+
+func TestHostReconcilerLiftsTheImportTaintWhenTheAgentReportsTheImages(t *testing.T) {
+	c, cfg := StartTestEnv(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	mgr, err := ctrl.NewManager(cfg, testManagerOptions(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := (&HostReconciler{Client: mgr.GetClient(), APIReader: mgr.GetAPIReader()}).SetupWithManager(mgr); err != nil {
+		t.Fatal(err)
+	}
+	go func() { _ = mgr.Start(ctx) }()
+
+	node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "node-2"}, Spec: corev1.NodeSpec{Taints: []corev1.Taint{{Key: roles.ImagesImportingTaint, Value: "true", Effect: corev1.TaintEffectNoSchedule}}}}
+	if err := c.Create(ctx, node); err != nil {
+		t.Fatal(err)
+	}
+	host := &v1alpha1.Host{ObjectMeta: metav1.ObjectMeta{Name: "node-2"}, Spec: v1alpha1.HostSpec{Roles: []string{v1alpha1.RoleWorkload}}}
+	if err := c.Create(ctx, host); err != nil {
+		t.Fatal(err)
+	}
+	report := func(conditions []metav1.Condition) {
+		t.Helper()
+		waitFor(t, func() bool {
+			var current v1alpha1.Host
+			if err := c.Get(ctx, client.ObjectKey{Name: "node-2"}, &current); err != nil {
+				return false
+			}
+			now := metav1.NewTime(time.Now().Add(time.Second))
+			current.Status.ReportedAt = &now
+			current.Status.Conditions = append(slices.DeleteFunc(current.Status.Conditions, func(c metav1.Condition) bool {
+				return c.Type == v1alpha1.ConditionImagesImported
+			}), conditions...)
+			return c.Status().Update(ctx, &current) == nil
+		})
+	}
+	tainted := func() bool {
+		var got corev1.Node
+		if err := c.Get(ctx, client.ObjectKey{Name: "node-2"}, &got); err != nil {
+			return true
+		}
+		return slices.ContainsFunc(got.Spec.Taints, func(t corev1.Taint) bool { return t.Key == roles.ImagesImportingTaint })
+	}
+	report([]metav1.Condition{{Type: v1alpha1.ConditionImagesImported, Status: metav1.ConditionFalse, Reason: v1alpha1.ReasonImagesImporting, Message: "3 of the 69 images", LastTransitionTime: metav1.Now()}})
+	time.Sleep(2 * time.Second)
+	if !tainted() {
+		t.Fatal("the taint must stay while the agent reports the import")
+	}
+	report(nil)
+	waitFor(t, func() bool { return !tainted() })
 }

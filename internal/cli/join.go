@@ -105,11 +105,15 @@ func RunJoin(ctx context.Context, args []string, deps InitDeps, stdout, stderr i
 			return fail(stderr, err)
 		}
 	}
+	vipInterface := joinVIPInterface(token, nodeRoles, facts)
 	var cfg v1alpha1.ClusterConfig
 	cfg.Spec.API.VIP = token.VIP
-	cfg.Spec.Network.ManagementInterface = facts.DefaultInterface
+	cfg.Spec.Network.ManagementInterface = vipInterface
 	cfg.Spec.Storage.Adopt = adopt
 	cfg.Spec.Storage.CephxCipher = token.CephxCipher
+	cfg.Spec.Network.Fabric.PodCIDR = token.PodCIDR
+	cfg.Spec.Network.Fabric.ServiceCIDR = token.ServiceCIDR
+	cfg.Spec.Network.Fabric.JoinCIDR = token.JoinCIDR
 	k0sClient := k0s.Client{Exec: deps.Exec, Binary: o.k0sBin, DataDir: o.dataDir}
 	results, err := preflightResults(ctx, deps, k0sClient, preflight.RunJoin, facts, cfg, token.SupportedOS)
 	if err != nil {
@@ -118,6 +122,9 @@ func RunJoin(ctx context.Context, args []string, deps InitDeps, stdout, stderr i
 	fmt.Fprint(stdout, preflight.Format(results))
 	if preflight.Blocked(results) {
 		return fail(stderr, fmt.Errorf("preflight failed"))
+	}
+	if err := guardJoinPKI(deps.Root, func() bool { return k0sClient.Running(ctx) }, token.K0sToken); err != nil {
+		return fail(stderr, err)
 	}
 
 	bundleDir, err := openBundle(initOptions{bundle: o.bundle, workDir: o.workDir}, "", runtime.GOARCH, token.Version)
@@ -147,6 +154,13 @@ func RunJoin(ctx context.Context, args []string, deps InitDeps, stdout, stderr i
 
 	step(stdout, "containerd device ownership")
 	if err := host.EnsureDeviceOwnership(deps.Root); err != nil {
+		return fail(stderr, err)
+	}
+	if err := ensureLVMFilter(stdout, deps.Root); err != nil {
+		return fail(stderr, err)
+	}
+	step(stdout, "containerd apparmor profile")
+	if _, err := host.EnsureContainerdAppArmor(ctx, deps.Exec, deps.Root); err != nil {
 		return fail(stderr, err)
 	}
 	if token.Mirror != "" {
@@ -186,7 +200,7 @@ func RunJoin(ctx context.Context, args []string, deps InitDeps, stdout, stderr i
 		if err := os.WriteFile(configPath, token.K0sConfig, 0o600); err != nil {
 			return fail(stderr, err)
 		}
-		if err := host.EnsureVIPUnit(ctx, deps.Exec, deps.Root, token.VIP, facts.DefaultInterface); err != nil {
+		if err := host.EnsureVIPUnit(ctx, deps.Exec, deps.Root, token.VIP, vipInterface); err != nil {
 			return fail(stderr, err)
 		}
 		opts = k0s.InstallOptions{Role: "controller", ConfigPath: configPath, TokenFile: tokenPath, EnableWorker: true, NoTaints: true, DynamicConfig: true, Labels: roles.Labels(nodeRoles), KubeletExtraArgs: kubeletArgs, DataDir: o.dataDir, KubeletRootDir: k0s.DefaultKubeletRootDir, DisableComponents: k0s.DefaultDisabledComponents}
@@ -194,6 +208,13 @@ func RunJoin(ctx context.Context, args []string, deps InitDeps, stdout, stderr i
 	step(stdout, "installing k0s %s", opts.Role)
 	if !running {
 		opts.Force = true
+		taint, err := holdWorkloadsForImages(deps.Root, bundleDir, stdout)
+		if err != nil {
+			return fail(stderr, err)
+		}
+		if taint {
+			opts.Taints = []string{roles.ImagesImportingRegistration}
+		}
 		if err := k0sClient.Install(ctx, opts); err != nil {
 			return fail(stderr, err)
 		}
@@ -232,9 +253,49 @@ func RunJoin(ctx context.Context, args []string, deps InitDeps, stdout, stderr i
 	if err := installAgent(ctx, deps, o.dataDir); err != nil {
 		return fail(stderr, err)
 	}
+	if err := installKubectlKo(deps.Root, bundleDir, stdout); err != nil {
+		return fail(stderr, err)
+	}
 	fmt.Fprintf(stdout, "joined as %s\n", strings.Join(nodeRoles, ","))
 	removeBundleDir(bundleDir)
 	return 0
+}
+
+// holdWorkloadsForImages records the images of the bundle for the agent and
+// asks for the taint that keeps workloads off the new node until k0s has
+// imported them. Without it the first pods of a joined host sat in
+// ImagePullBackOff for minutes on an air-gapped cluster.
+func holdWorkloadsForImages(root, bundleDir string, stdout io.Writer) (bool, error) {
+	if bundleDir == "" {
+		return false, nil
+	}
+	spec, err := release.LoadBundleSpec(bundleDir)
+	if err != nil {
+		return false, err
+	}
+	if len(spec.Images) == 0 {
+		return false, nil
+	}
+	images := host.JoinImages{Missing: len(spec.Images)}
+	for _, image := range spec.Images {
+		images.Images = append(images.Images, image.Ref)
+	}
+	if err := host.WriteJoinImages(root, images); err != nil {
+		return false, err
+	}
+	fmt.Fprintf(stdout, "    the node has the taint %s until its %d bundle images are imported\n", roles.ImagesImportingTaint, len(images.Images))
+	return true, nil
+}
+
+// joinVIPInterface names the interface for the boot-time VIP of a joining
+// controller. kube-vip uses the interface of the cluster on every controller,
+// so the VIP unit and the preflight use it too. A worker, or a token of an
+// older release, keeps the interface of the default route.
+func joinVIPInterface(token k0s.Token, nodeRoles []string, facts host.Facts) string {
+	if hasRole(nodeRoles, v1alpha1.RoleControlPlane) && token.ManagementInterface != "" {
+		return token.ManagementInterface
+	}
+	return facts.DefaultInterface
 }
 
 func requireOSDRole(adopt v1alpha1.AdoptSpec, hostname string, nodeRoles []string) error {

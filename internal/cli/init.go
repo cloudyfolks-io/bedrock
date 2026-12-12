@@ -19,6 +19,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
@@ -179,6 +180,11 @@ func RunInit(ctx context.Context, args []string, deps InitDeps, stdout, stderr i
 	if cfg.Spec.Version != bundle.Spec.Version {
 		return fail(stderr, fmt.Errorf("config version %s does not match release %s", cfg.Spec.Version, bundle.Spec.Version))
 	}
+	for _, name := range []string{addons.CNPG, addons.PerconaPS, addons.Registry} {
+		if _, included := bundle.Addons[name]; cfg.Spec.Addons[name] && !included {
+			return fail(stderr, fmt.Errorf("config enables add-on %s, which is not included in release %s", name, bundle.Spec.Version))
+		}
+	}
 	usesOVNTLS := release.Uses(bundle, release.VarFabricEnableSSL)
 	if cfg.Spec.Network.Fabric.OVNTLS != nil && !usesOVNTLS {
 		return fail(stderr, fmt.Errorf("this release does not support configuring OVN TLS during init"))
@@ -194,9 +200,23 @@ func RunInit(ctx context.Context, args []string, deps InitDeps, stdout, stderr i
 	if err != nil {
 		return fail(stderr, err)
 	}
+	results = append(results, vipNetworkResult(ctx, deps.Exec, &cfg))
 	fmt.Fprint(stdout, preflight.Format(results))
 	if preflight.Blocked(results) {
 		return fail(stderr, fmt.Errorf("preflight failed"))
+	}
+
+	bootstrapDir := filepath.Join(deps.Root, authnBootstrapDir)
+	running := k0sClient.Running(ctx)
+	if running {
+		if err := checkRunningInit(ctx, k0sClient, deps.NewClient, o.dataDir, bootstrapDir, bundle.Spec.Version, config.NetworksOf(cfg)); err != nil {
+			return fail(stderr, err)
+		}
+	}
+
+	configPath := filepath.Join(deps.Root, "etc", "k0s", "k0s.yaml")
+	if err := checkK0sNetworks(configPath, o.dataDir, running, config.NetworksOf(cfg)); err != nil {
+		return fail(stderr, err)
 	}
 
 	step(stdout, "k0s %s", bundle.Spec.K0sVersion)
@@ -204,20 +224,15 @@ func RunInit(ctx context.Context, args []string, deps InitDeps, stdout, stderr i
 		return fail(stderr, err)
 	}
 
-	step(stdout, "authn bootstrap")
-	bootstrapDir := filepath.Join(deps.Root, authnBootstrapDir)
-	running := k0sClient.Running(ctx)
-	if running {
-		if err := checkRunningAuthn(ctx, k0sClient, deps.NewClient, o.dataDir, bootstrapDir); err != nil {
-			return fail(stderr, err)
-		}
+	if err := guardInitPKI(deps.Root, o.dataDir, running, stderr); err != nil {
+		return fail(stderr, err)
 	}
+	step(stdout, "authn bootstrap")
 	authnInputs, caKey, err := loadOrBootstrapAuthn(bootstrapDir, rand.Reader, time.Now(), cfg.Spec.Platform.Host)
 	if err != nil {
 		return fail(stderr, err)
 	}
 
-	configPath := filepath.Join(deps.Root, "etc", "k0s", "k0s.yaml")
 	encryptionInput, err := readEncryptionFacts(deps.Root, configPath, o.dataDir, running)
 	if err != nil {
 		return fail(stderr, err)
@@ -240,6 +255,12 @@ func RunInit(ctx context.Context, args []string, deps InitDeps, stdout, stderr i
 			return fail(stderr, fmt.Errorf("management network: %w", err))
 		}
 	}
+	if err := config.VIPInManagementNetwork(cfg.Spec.API.VIP, cfg.Spec.Network.ManagementCIDR); err != nil {
+		return fail(stderr, err)
+	}
+	if err := config.NetworksOf(cfg).Overlap("management network", cfg.Spec.Network.ManagementCIDR); err != nil {
+		return fail(stderr, err)
+	}
 
 	step(stdout, "vip %s on %s", cfg.Spec.API.VIP, cfg.Spec.Network.ManagementInterface)
 	if err := host.EnsureAddress(ctx, deps.Exec, cfg.Spec.API.VIP, cfg.Spec.Network.ManagementInterface); err != nil {
@@ -256,6 +277,13 @@ func RunInit(ctx context.Context, args []string, deps InitDeps, stdout, stderr i
 
 	step(stdout, "containerd device ownership")
 	if err := host.EnsureDeviceOwnership(deps.Root); err != nil {
+		return fail(stderr, err)
+	}
+	if err := ensureLVMFilter(stdout, deps.Root); err != nil {
+		return fail(stderr, err)
+	}
+	step(stdout, "containerd apparmor profile")
+	if _, err := host.EnsureContainerdAppArmor(ctx, deps.Exec, deps.Root); err != nil {
 		return fail(stderr, err)
 	}
 	if mirror := cfg.Spec.Registry.Mirror; mirror != "" {
@@ -323,15 +351,23 @@ func RunInit(ctx context.Context, args []string, deps InitDeps, stdout, stderr i
 		return fail(stderr, err)
 	}
 
-	step(stdout, "agent unit")
-	if err := installAgent(ctx, deps, o.dataDir); err != nil {
-		return fail(stderr, err)
-	}
-
 	c, err := deps.NewClient(filepath.Join(o.dataDir, "pki", "admin.conf"))
 	if err != nil {
 		return fail(stderr, err)
 	}
+	if err := checkInitVersion(ctx, c, bundle.Spec.Version); err != nil {
+		return fail(stderr, err)
+	}
+	recordInitIdentity(deps.Root, o.dataDir, stderr)
+
+	step(stdout, "agent unit")
+	if err := installAgent(ctx, deps, o.dataDir); err != nil {
+		return fail(stderr, err)
+	}
+	if err := installKubectlKo(deps.Root, o.bundleDir, stdout); err != nil {
+		return fail(stderr, err)
+	}
+
 	step(stdout, "configuring kube-vip")
 	if err := applyKubeVIPConfig(ctx, c, cfg.Spec.API.VIP, cfg.Spec.Network.ManagementInterface); err != nil {
 		return fail(stderr, err)
@@ -359,16 +395,16 @@ func RunInit(ctx context.Context, args []string, deps InitDeps, stdout, stderr i
 	if err != nil {
 		return fail(stderr, err)
 	}
-	vars = release.WithPodMTU(vars, cfg.Spec.Network.PodMTU)
+	vars = release.WithNetworks(release.WithPodMTU(vars, cfg.Spec.Network.PodMTU), config.NetworksOf(cfg))
 	settingValues := config.SettingValues(cfg)
 	if usesOVNTLS {
-		mode, err := prepareInitOVNTLS(ctx, c, settingValues[initOVNTLSSetting], vars[release.VarFabricEnableSSL], time.Now())
+		mode, err := initOVNTLSMode(ctx, c, settingValues[initOVNTLSSetting], time.Now())
 		if err != nil {
 			return fail(stderr, err)
 		}
 		settingValues[initOVNTLSSetting] = mode
 	}
-	maps.Copy(vars, release.SettingVars(settingValues, cfg.Spec.API.VIP))
+	maps.Copy(vars, release.SettingVars(settingValues, cfg.Spec.API.VIP, config.NetworksOf(cfg)))
 	grafanaHook := grafanaAdminHook(c, rand.Reader)
 	beforeGroup := grafanaHook
 	if o.bundleDir != "" {
@@ -389,6 +425,9 @@ func RunInit(ctx context.Context, args []string, deps InitDeps, stdout, stderr i
 		if err := recordInstalledOVNTLS(ctx, c); err != nil {
 			return fail(stderr, err)
 		}
+	}
+	if err := recordFreshInstallHealthCheck(ctx, c); err != nil {
+		return fail(stderr, err)
 	}
 	nodeName, err := k0sClient.NodeName(ctx)
 	if err != nil {
@@ -412,6 +451,7 @@ func RunInit(ctx context.Context, args []string, deps InitDeps, stdout, stderr i
 	fmt.Fprintf(stdout, "cluster %s ready\n", bundle.Spec.Version)
 	fmt.Fprintf(stdout, "kubeconfig: %s\n", filepath.Join(o.dataDir, "pki", "admin.conf"))
 	fmt.Fprintf(stdout, "join nodes with: bedrock token create --roles %s\n", strings.Join(cfg.Spec.Roles, ","))
+	printOperationalWarnings(stdout, settingValues)
 	removeBundleDir(bundleDir)
 	return 0
 }
@@ -426,6 +466,27 @@ func grafanaAdminHook(c client.Client, random io.Reader) func(context.Context, r
 		}
 		return addons.EnsureGrafanaAdmin(ctx, c, random)
 	}
+}
+
+// installKubectlKo installs kubectl-ko of the bundle, the kubectl plugin
+// of the Fabric version that the cluster runs. An install without a bundle
+// has none.
+func installKubectlKo(root, bundleDir string, stdout io.Writer) error {
+	if bundleDir == "" {
+		return nil
+	}
+	spec, err := release.LoadBundleSpec(bundleDir)
+	if err != nil {
+		return err
+	}
+	installed, err := release.InstallKubectlKo(bundleDir, spec, root)
+	if err != nil {
+		return fmt.Errorf("kubectl-ko: %w", err)
+	}
+	if installed {
+		step(stdout, "kubectl-ko of %s installed to %s", spec.KubectlKo.Image, release.KubectlKoBinary)
+	}
+	return nil
 }
 
 func installAgent(ctx context.Context, deps InitDeps, dataDir string) error {
@@ -476,6 +537,24 @@ func probeDevices(ctx context.Context, deps InitDeps, paths []string) ([]host.De
 		devices = append(devices, device)
 	}
 	return devices, nil
+}
+
+// vipNetworkResult resolves the management network and refuses a VIP outside
+// it during preflight, before init installs k0s or writes any host state.
+// kube-vip announces the VIP with ARP on the management interface.
+func vipNetworkResult(ctx context.Context, e host.Exec, cfg *v1alpha1.ClusterConfig) preflight.Result {
+	const name = "vip-network"
+	if cfg.Spec.Network.ManagementCIDR == "" {
+		cidr, err := host.InterfaceCIDR(ctx, e, cfg.Spec.Network.ManagementInterface)
+		if err != nil {
+			return preflight.Result{Name: name, Fatal: true, Message: fmt.Sprintf("management network: %v", err)}
+		}
+		cfg.Spec.Network.ManagementCIDR = cidr
+	}
+	if err := config.VIPInManagementNetwork(cfg.Spec.API.VIP, cfg.Spec.Network.ManagementCIDR); err != nil {
+		return preflight.Result{Name: name, Fatal: true, Message: err.Error()}
+	}
+	return preflight.Result{Name: name, Fatal: true, OK: true}
 }
 
 func ensureK0s(ctx context.Context, k0sClient k0s.Client, o initOptions, bundle release.Bundle, arch string) error {
@@ -550,7 +629,8 @@ func removeBundleDir(dir string) {
 
 func writeK0sConfig(path string, cfg v1alpha1.ClusterConfig, extra map[string]string) error {
 	sans := []string{cfg.Spec.API.VIP, "api." + cfg.Spec.Platform.Host}
-	raw, err := k0s.RenderConfig(k0s.Config{VIP: cfg.Spec.API.VIP, SANs: sans, PodCIDR: cfg.Spec.Network.Fabric.PodCIDR, ServiceCIDR: cfg.Spec.Network.Fabric.ServiceCIDR, APIExtraArgs: apiExtraArgs(extra), NodePortAddresses: nodePortAddresses(cfg.Spec.Network.ManagementCIDR)})
+	networks := config.NetworksOf(cfg)
+	raw, err := k0s.RenderConfig(k0s.Config{VIP: cfg.Spec.API.VIP, SANs: sans, PodCIDR: networks.Pod, ServiceCIDR: networks.Service, APIExtraArgs: apiExtraArgs(extra), NodePortAddresses: nodePortAddresses(cfg.Spec.Network.ManagementCIDR)})
 	if err != nil {
 		return err
 	}
@@ -558,6 +638,36 @@ func writeK0sConfig(path string, cfg v1alpha1.ClusterConfig, extra map[string]st
 		return err
 	}
 	return os.WriteFile(path, raw, 0o600)
+}
+
+// checkK0sNetworks refuses to rewrite the k0s.yaml of an installed k0s with
+// other pod or service networks: k0s keeps the networks it started with. It
+// runs before init changes the host. k0s reset keeps /etc/k0s/k0s.yaml but
+// removes the data directory, so the k0s.yaml of a reset host belongs to no
+// cluster and a new init may choose other networks.
+func checkK0sNetworks(path, dataDir string, running bool, networks config.Networks) error {
+	installed, err := dirExists(filepath.Join(dataDir, "etcd"))
+	if err != nil {
+		return err
+	}
+	if !running && !installed {
+		return nil
+	}
+	raw, err := os.ReadFile(path)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	pod, service, err := k0s.Networks(raw)
+	if err != nil {
+		return err
+	}
+	if (pod != "" && pod != networks.Pod) || (service != "" && service != networks.Service) {
+		return fmt.Errorf("%s has the pod network %s and the service network %s from an earlier init, the config asks for %s and %s; the cluster networks are set at install and cannot change", path, pod, service, networks.Pod, networks.Service)
+	}
+	return nil
 }
 
 func nodePortAddresses(managementCIDR string) []string {
@@ -857,7 +967,7 @@ func compareAuthnSecrets(ctx context.Context, c client.Client, desired []*corev1
 	return nil
 }
 
-func checkRunningAuthn(ctx context.Context, k0sClient k0s.Client, newClient func(string) (client.Client, error), dataDir, dir string) error {
+func checkRunningInit(ctx context.Context, k0sClient k0s.Client, newClient func(string) (client.Client, error), dataDir, dir, version string, networks config.Networks) error {
 	readyCtx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 	defer cancel()
 	if err := k0sClient.WaitReady(readyCtx); err != nil {
@@ -867,7 +977,41 @@ func checkRunningAuthn(ctx context.Context, k0sClient k0s.Client, newClient func
 	if err != nil {
 		return err
 	}
+	if err := checkInitVersion(readyCtx, c, version); err != nil {
+		return err
+	}
+	if err := checkInitNetworks(readyCtx, c, networks); err != nil {
+		return err
+	}
 	return syncAuthnBootstrap(ctx, c, dir)
+}
+
+// checkInitNetworks refuses a second init whose networks differ from those
+// of the installed cluster. The networks are fixed at install.
+func checkInitNetworks(ctx context.Context, c client.Client, networks config.Networks) error {
+	var cluster v1alpha1.Cluster
+	err := c.Get(ctx, client.ObjectKey{Name: v1alpha1.ClusterName}, &cluster)
+	if errors.IsNotFound(err) || meta.IsNoMatchError(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return networks.ChangedFrom(config.ClusterNetworksOf(cluster.Spec))
+}
+
+func checkInitVersion(ctx context.Context, c client.Client, version string) error {
+	var cluster v1alpha1.Cluster
+	err := c.Get(ctx, client.ObjectKey{Name: v1alpha1.ClusterName}, &cluster)
+	if err := client.IgnoreNotFound(err); err != nil && !meta.IsNoMatchError(err) {
+		return err
+	}
+	for _, current := range []string{cluster.Status.Version, cluster.Spec.DesiredVersion} {
+		if current != "" && current != version {
+			return fmt.Errorf("init cannot apply release %s to a cluster at %s; use bedrock upgrade", version, current)
+		}
+	}
+	return nil
 }
 
 func syncAuthnBootstrap(ctx context.Context, c client.Client, dir string) error {

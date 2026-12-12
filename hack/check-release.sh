@@ -81,6 +81,7 @@ grep -q 'name: k0smotron-controller-manager' "$dir/manifests/addons/clusters/clu
 grep -q 'name: clusters.k0smotron.io' "$dir/manifests/00-crds/clusters-crds.yaml"
 grep -q 'quay.io/k0sproject/k0smotron:v2.1.0' "$dir/images.txt"
 grep -q 'quay.io/k0sproject/k0s:v1.36.3-k0s.1' "$dir/images.txt"
+grep -q 'quay.io/k0sproject/etcd:v3.7.1' "$dir/images.txt"
 grep -q 'name: kata-deploy' "$dir/manifests/addons/kata/kata.yaml"
 grep -q 'name: alloy' "$dir/manifests/addons/loki/"*.yaml
 grep -q 'name: prometheuses.monitoring.coreos.com' "$dir/manifests/00-crds/kube-prometheus-stack-crds.yaml"
