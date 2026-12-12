@@ -31,3 +31,30 @@ func TestReplaceEtcdMemberRunbookRemovesTheOfflineMemberByPeerAddress(t *testing
 		t.Error("step 2 asks the stopped member to leave through its EtcdMember object")
 	}
 }
+
+// The pre-lock check lets a host that an admin cordoned reboot itself.
+// kured drains it, and its Ceph monitor and OSD pods (Deployments) do not
+// start again on the cordoned Node: on the round-5 lab Ceph stayed
+// HEALTH_WARN (mon d and osd.1 Pending, 169 PGs undersized) for 32 minutes,
+// until e2e-2 was uncordoned. The maintenance guide must say so.
+func TestMaintenanceGuideSaysThatACordonedHostKeepsItsCephDaemonsDownAfterItsReboot(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "..", "docs", "maintenance.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := strings.Join(strings.Fields(string(raw)), " ")
+	start := strings.Index(text, "Its own cordon does not count")
+	if start < 0 {
+		t.Fatal("docs/maintenance.md no longer describes the own cordon in the check before the lock")
+	}
+	end := strings.Index(text[start:], "The command waits up to 45 seconds")
+	if end < 0 {
+		t.Fatal("docs/maintenance.md changed its structure")
+	}
+	section := text[start : start+end]
+	for _, want := range []string{"do not start again on a cordoned Node", "until you uncordon the host", "min_size"} {
+		if !strings.Contains(section, want) {
+			t.Errorf("the own-cordon rule does not say %q", want)
+		}
+	}
+}

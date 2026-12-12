@@ -225,7 +225,12 @@ then drains and reboots the host, if the operator finds the reboot safe.
   - the host itself is not fenced. Its own cordon does not count: a host
     that you cordoned for your own maintenance still reboots when all else
     is fine (kured keeps it cordoned afterwards), and the other hosts wait
-    for it.
+    for it. kured drains it first, and the Ceph monitor and OSD pods of
+    the host do not start again on a cordoned Node: Ceph stays
+    `HEALTH_WARN` (monitor and OSDs down, PGs undersized) until you
+    uncordon the host. Uncordon it as soon as your maintenance allows; while
+    it stays cordoned, one more host failure leaves the PGs below
+    `min_size`.
 
   The command waits up to 45 seconds for a check made after it started and
   compares no clocks. Without one (an operator, CRD or agent older than this
