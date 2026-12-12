@@ -146,6 +146,17 @@ On a host where k0s does not run and has no etcd data, they check the PKI that t
 
 To go on, run `sudo bedrock reset --yes`, or move the named paths off the host.
 
+## Placement of the metadata servers and the object gateways
+
+With two or more OSD hosts, the file system has an active and a standby metadata server, and the object store two gateways.
+Rook creates the second of each when the second OSD host registers. That host still imports its bundle images then and takes no pods, so without a rule both would run on the first host, and a failure of that host would stop the file system and the object store.
+Bedrock therefore sets a pod anti-affinity on the host name in the CephFilesystem and the CephObjectStore:
+
+- With three OSD hosts or more, the rule is required: the two never run on one host. A drain or a reboot of one host leaves another host for the moved one.
+- With two OSD hosts, the rule is a preference, so a drain does not leave a metadata server or a gateway `Pending`.
+
+A cluster installed before this rule gets it at the next reconcile of the operator. Rook then replaces the metadata server and gateway pods once, one at a time.
+
 ## Resources of the Ceph pods
 
 Bedrock sets requests and limits on the Ceph pods in the CephCluster, CephFilesystem and CephObjectStore specs. An adopted CephCluster gets the same values.
