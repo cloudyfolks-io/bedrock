@@ -5,7 +5,9 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"os"
 	"os/signal"
+	"path/filepath"
 	"syscall"
 	"time"
 
@@ -112,6 +114,12 @@ func RunReset(ctx context.Context, o resetOptions, deps ResetDeps, stdout, stder
 	if err := k0sCall("stop"); err != nil {
 		fmt.Fprintf(stderr, "    %v\n", err)
 	}
+	// k0s reset removes the k0s unit only when it ends. When it waits for a
+	// device until its timeout, the host is rebooted, and an enabled unit
+	// would start the controller of the old cluster again, with its etcd
+	// data and without the Bedrock PKI that this command already removed.
+	step(stdout, "disabling the k0s service")
+	disableK0sUnits(ctx, deps, o.deviceTimeout, stderr)
 	// kubelet can map a device again until k0s stops.
 	if !release() {
 		fmt.Fprintln(stderr, "some devices are still mapped: k0s reset can wait for them until its timeout")
@@ -133,8 +141,9 @@ func RunReset(ctx context.Context, o resetOptions, deps ResetDeps, stdout, stder
 	if err := k0sCall(resetArgs...); err != nil {
 		fmt.Fprintln(stderr, err)
 		if ids, _ := volumes.RBDDevices(); len(ids) > 0 {
-			fmt.Fprintf(stderr, "RBD devices still mapped: %v. Reboot the host; the LVM filter of /etc/lvm/lvmlocal.conf keeps the shutdown from waiting for them\n", ids)
+			fmt.Fprintf(stderr, "RBD devices still mapped: %v. The LVM filter of /etc/lvm/lvmlocal.conf keeps the shutdown from waiting for them\n", ids)
 		}
+		fmt.Fprintln(stderr, "the reset did not finish: reboot the host, then run bedrock reset --yes again. k0s is disabled and does not start at boot")
 		return 1
 	}
 	step(stdout, "removing the OVN databases")
@@ -167,4 +176,22 @@ func RunReset(ctx context.Context, o resetOptions, deps ResetDeps, stdout, stder
 	}
 	fmt.Fprintln(stdout, "reset done: reboot the host before it joins a cluster again")
 	return 0
+}
+
+// k0sUnits are the systemd units of k0s install controller and worker.
+var k0sUnits = []string{"k0scontroller.service", "k0sworker.service"}
+
+// disableK0sUnits disables the k0s units that exist, so a reboot before k0s
+// reset ends does not start the old cluster.
+func disableK0sUnits(ctx context.Context, deps ResetDeps, timeout time.Duration, stderr io.Writer) {
+	for _, unit := range k0sUnits {
+		if _, err := os.Stat(filepath.Join(deps.Root, "etc", "systemd", "system", unit)); err != nil {
+			continue
+		}
+		unitCtx, cancel := context.WithTimeout(ctx, timeout)
+		if _, err := deps.Exec.Run(unitCtx, "systemctl", "disable", unit); err != nil {
+			fmt.Fprintf(stderr, "    %v\n", err)
+		}
+		cancel()
+	}
 }

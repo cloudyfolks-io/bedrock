@@ -96,14 +96,16 @@ sudo reboot
 
 1. While k0s and Ceph still run, it unmounts (`umount -l`) the mounts of `/dev/rbd*` and `/dev/nbd*`, detaches the loop devices that kubelet holds on them, force-unmaps each RBD device through `/sys/bus/rbd/remove_single_major` (or `/sys/bus/rbd/remove`), and stops the `rbd-nbd` server of each NBD device. Each call has `--device-timeout` (30 s).
 2. It stops `bedrock-agent.service`, removes the units `bedrock-agent.service` and `bedrock-vip.service` and the API VIP address that `bedrock-vip.service` added, and runs `k0s stop`. Without this, the host would put the old API VIP on its interface at every boot when the VIP does not answer a ping.
-3. It releases the devices again, because kubelet can map a volume again until it stops.
+3. It disables the k0s unit (`k0scontroller.service` or `k0sworker.service`), so a reboot before `k0s reset` ends does not start the old cluster again, and releases the devices again, because kubelet can map a volume again until it stops.
 4. It runs `k0s reset --kubelet-root-dir /var/lib/kubelet` with `--k0s-timeout` (10 minutes). Without the flag, `k0s reset` keeps `/var/lib/kubelet` and the kubelet serving certificate of the old cluster, and the API server of a new cluster refuses that kubelet for `kubectl logs`, `exec` and metrics.
 5. It removes the OVN databases `/etc/origin/ovn/ovnnb_db.db` and `ovnsb_db.db`. `ovn-central` trusts an existing database: on a new cluster it would start as a member of the old raft cluster and wait for ever for the old peers. The raft headers (`*.hdr`) stay, so a host that joins the same cluster again (for example after a control-plane restore) rejoins under its old raft server ID.
 6. It removes the CNI configuration of multus and Fabric (`/etc/cni/net.d/00-multus.conf`, `multus.d`, `01-fabric.conflist` and `/etc/cni/multus`). A new cluster installs Fabric before multus; with the old multus configuration, no pod would get a network until multus runs, and the install would stop.
 7. It removes `/var/lib/rook`: the Ceph monitor stores and the Rook files of the host. Rook names the monitors of a new cluster `a`, `b`, `c` again and keeps a monitor store that is already there, so a new cluster would start its first monitor with the monitor map and keys of the old cluster. A host that joins the same cluster again gets a new store from the monitor quorum. The OSD data stays on the OSD disks. To adopt the Ceph cluster of a host later (`docs/runbooks/adopt-ceph.md`), copy `/var/lib/rook` off the host first, as that runbook says, or use `k0s reset`.
 8. It removes the image archive `/var/lib/bedrock/images` and `/var/lib/bedrock/join-images.json`. `init` and `join` archive the images of their bundle again. The etcd snapshots in `/var/lib/bedrock/backups` stay.
 
-When a device does not unmap, the command names it and goes on. When `k0s reset` does not end, the command lists the RBD devices that are still mapped: reboot the host. The LVM filter keeps the shutdown from waiting for them.
+When a device does not unmap, the command names it and goes on. When `k0s reset` does not end, the command lists the RBD devices that are still mapped and stops: reboot the host, then run `sudo bedrock reset --yes` again to finish the steps after `k0s reset`. The LVM filter keeps the shutdown from waiting for the devices, and the disabled k0s unit keeps the old cluster from starting at boot.
+
+A device does not unmap when Ceph has no monitor quorum, for example on the last host when you reset every host of a cluster. Reset the hosts with mapped guest volumes (`ls /sys/bus/rbd/devices`) while the others still run.
 
 Drain the node first. A force unmap under a running VM gives the guest I/O errors.
 

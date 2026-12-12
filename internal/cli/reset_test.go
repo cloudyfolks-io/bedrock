@@ -18,15 +18,16 @@ func resetHost(t *testing.T) string {
 	t.Helper()
 	root := t.TempDir()
 	for path, content := range map[string]string{
-		"proc/self/mountinfo":                    "600 22 252:0 / /var/lib/kubelet/pods/p1/volumes/kubernetes.io~csi/pvc-1/mount rw - ext4 /dev/rbd0 rw\n",
-		"sys/bus/rbd/remove_single_major":        "",
-		"etc/systemd/system/bedrock-vip.service": host.VIPUnit("10.0.10.10", "mgmt0"),
-		"etc/origin/ovn/ovnnb_db.db":             "old cluster",
-		"etc/origin/ovn/ovnnb_db.hdr":            "raft header",
-		"etc/cni/net.d/00-multus.conf":           "old cluster",
-		"var/lib/rook/mon-a/data/keyring":        "old cluster",
-		"var/lib/bedrock/images/dev/amd64/a.tar": "old bundle",
-		"var/lib/bedrock/backups/etcd-1.tar.age": "snapshot",
+		"proc/self/mountinfo":                      "600 22 252:0 / /var/lib/kubelet/pods/p1/volumes/kubernetes.io~csi/pvc-1/mount rw - ext4 /dev/rbd0 rw\n",
+		"sys/bus/rbd/remove_single_major":          "",
+		"etc/systemd/system/bedrock-vip.service":   host.VIPUnit("10.0.10.10", "mgmt0"),
+		"etc/systemd/system/k0scontroller.service": "[Service]\nExecStart=/usr/local/bin/k0s controller\n",
+		"etc/origin/ovn/ovnnb_db.db":               "old cluster",
+		"etc/origin/ovn/ovnnb_db.hdr":              "raft header",
+		"etc/cni/net.d/00-multus.conf":             "old cluster",
+		"var/lib/rook/mon-a/data/keyring":          "old cluster",
+		"var/lib/bedrock/images/dev/amd64/a.tar":   "old bundle",
+		"var/lib/bedrock/backups/etcd-1.tar.age":   "snapshot",
 	} {
 		if err := os.MkdirAll(filepath.Dir(filepath.Join(root, path)), 0o755); err != nil {
 			t.Fatal(err)
@@ -128,10 +129,20 @@ func TestResetReportsTheDevicesThatK0sResetWaitedFor(t *testing.T) {
 	if code := RunReset(context.Background(), o, ResetDeps{Exec: exec, Root: root}, &out, &errOut); code != 1 {
 		t.Fatalf("exit %d", code)
 	}
-	for _, want := range []string{"failed: unmap /dev/rbd0", "RBD devices still mapped: [0]", "Reboot the host"} {
+	for _, want := range []string{"failed: unmap /dev/rbd0", "RBD devices still mapped: [0]", "reboot the host, then run bedrock reset --yes again"} {
 		if !strings.Contains(errOut.String(), want) {
 			t.Fatalf("stderr lacks %q:\n%s", want, errOut.String())
 		}
+	}
+	// Round 4: after the reboot, the enabled k0s unit started the controller
+	// of the old cluster again. It is disabled before k0s reset, which may
+	// not end; the unit of the other role does not exist on this host.
+	disable, reset := indexOf(exec.Calls, "systemctl disable k0scontroller.service"), indexOf(exec.Calls, "/usr/local/bin/k0s reset")
+	if disable < 0 || disable > reset {
+		t.Fatalf("k0scontroller.service must be disabled before k0s reset:\n%s", strings.Join(exec.Calls, "\n"))
+	}
+	if indexOf(exec.Calls, "systemctl disable k0sworker.service") >= 0 {
+		t.Fatalf("only the unit that exists is disabled: %v", exec.Calls)
 	}
 }
 
