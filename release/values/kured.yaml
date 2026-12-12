@@ -1,9 +1,20 @@
 configuration:
   rebootSentinel: /var/run/reboot-required
-  # kured checks the Prometheus gate before it takes the lock, and the alert
-  # lags Ceph by a scrape. After the drain, bedrock reboot-gate waits for a
-  # fresh check of the operator: Ceph HEALTH_OK now, no other host down,
-  # cordoned or fenced. See docs/maintenance.md#reboots-with-kured.
+  # kured 1.23 takes its lock and drains the host before it runs the reboot
+  # command, so a refusal there leaves the host drained. The sentinel command
+  # runs before the lock (and every minute for kured_reboot_required): it
+  # exits 0 only when /var/run/reboot-required exists and a fresh pre-lock
+  # check of the operator allows the reboot (status.rebootPrecheck: Ceph
+  # HEALTH_OK, no other host down, cordoned or fenced). kured runs it with
+  # nsenter -m only, like the reboot command; the chart passes it only
+  # without the sentinel hostPath mount.
+  useRebootSentinelHostPath: false
+  rebootSentinelCommand: /usr/bin/nsenter -t 1 -n -u -- /usr/local/bin/bedrock reboot-gate --check
+  # kured also checks the Prometheus gate before it takes the lock. After
+  # the drain, bedrock reboot-gate waits for a fresh check of the operator
+  # again, against a change between the pre-lock check and the lock; it
+  # accepts the Ceph warnings of the drain of this host only.
+  # See docs/maintenance.md#reboots-with-kured.
   # kured runs the command in the mount namespace of the host only
   # (nsenter -m), so it would reach the API server of kubelet.conf
   # (https://localhost:6443 on a controller) from the network of the pod,

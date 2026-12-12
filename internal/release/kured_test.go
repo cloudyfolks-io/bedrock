@@ -48,6 +48,30 @@ func TestKuredRebootsOneHostAtATimeAndAsksPrometheus(t *testing.T) {
 	}
 }
 
+// kured 1.23 takes the lock and drains the host before its reboot command:
+// a refusal of the post-drain gate left e2e-2 drained for 15 minutes and
+// kured did it again every period. The sentinel command runs before the
+// lock, in the network and hostname of the host like the reboot command.
+// The chart passes it only when the sentinel is not mounted from the host.
+func TestKuredAsksTheOperatorBeforeTheLock(t *testing.T) {
+	config := kuredConfiguration(t)
+	if config["rebootSentinelCommand"] != "/usr/bin/nsenter -t 1 -n -u -- /usr/local/bin/bedrock reboot-gate --check" {
+		t.Errorf("rebootSentinelCommand %v", config["rebootSentinelCommand"])
+	}
+	if config["useRebootSentinelHostPath"] != false {
+		t.Errorf("useRebootSentinelHostPath %v: the chart drops the sentinel command with the hostPath sentinel", config["useRebootSentinelHostPath"])
+	}
+	bundle, _ := buildReal(t, "kured")
+	daemonSet := objectNamed(groupObjects(bundle, "kured"), "DaemonSet", "kured")
+	if daemonSet == nil {
+		t.Fatal("missing DaemonSet kured")
+	}
+	raw, _ := json.Marshal(daemonSet.Object)
+	if !strings.Contains(string(raw), `"--reboot-sentinel-command=/usr/bin/nsenter -t 1 -n -u -- /usr/local/bin/bedrock reboot-gate --check"`) {
+		t.Errorf("kured lacks the sentinel command: %s", raw)
+	}
+}
+
 func TestKuredFilterMatchesTheRebootGateAlerts(t *testing.T) {
 	filter := regexp.MustCompile(kuredConfiguration(t)["alertFilterRegexp"].(string))
 	gate := alertsNamed(t, "bedrock-reboot-gate")

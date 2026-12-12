@@ -352,10 +352,23 @@ type HostStatus struct {
 	// +optional
 	BMCCheckedAt *metav1.Time `json:"bmcCheckedAt,omitempty"`
 	// RebootGate is the check of the operator, right before kured reboots
-	// the host: Ceph HEALTH_OK now and no other host down, cordoned or
-	// fenced. bedrock reboot-gate waits for a check made after it started.
+	// the host: Ceph HEALTH_OK now (or degraded only by the drain of this
+	// host) and no other host down, cordoned or fenced. bedrock reboot-gate
+	// waits for a check made after it started.
 	// +optional
 	RebootGate *RebootGateStatus `json:"rebootGate,omitempty"`
+	// RebootRequired is true while /var/run/reboot-required exists on a
+	// managed host, as its agent reports.
+	// +optional
+	RebootRequired bool `json:"rebootRequired,omitempty"`
+	// RebootPrecheck is the check of the operator while the host needs a
+	// reboot, before kured takes its lock and drains the host: Ceph
+	// HEALTH_OK with every PG active+clean, no other host down, cordoned or
+	// fenced, and the host itself not fenced. kured's sentinel command,
+	// bedrock reboot-gate --check, reports a pending reboot only after a
+	// check made after it started allows it.
+	// +optional
+	RebootPrecheck *RebootGateStatus `json:"rebootPrecheck,omitempty"`
 }
 
 // RebootGateStatus is one check of the reboot gate of a host.

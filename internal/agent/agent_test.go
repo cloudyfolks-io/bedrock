@@ -830,3 +830,73 @@ func TestTickReportsAGuardThatCannotBeRepaired(t *testing.T) {
 		t.Fatalf("condition %+v", cond)
 	}
 }
+
+// kured's sentinel command asks the operator whether a reboot is safe
+// before kured takes its lock. The operator checks the hosts whose agent
+// reports the sentinel; the field must also go when the sentinel goes.
+func TestTickReportsTheRebootSentinelOfAManagedHost(t *testing.T) {
+	createHost(t, "node-a", true, "")
+	deps := newDeps(&host.FakeExec{ResponsePrefixes: map[string]string{"sysctl -p ": ""}}, time.Now())
+	deps.Root = t.TempDir()
+	tick := func() bool {
+		t.Helper()
+		if err := Tick(context.Background(), k8sClient, deps); err != nil {
+			t.Fatal(err)
+		}
+		return getHost(t, "node-a").Status.RebootRequired
+	}
+	if tick() {
+		t.Fatal("no sentinel, no reboot")
+	}
+	if err := pkgmgr.TouchSentinel(deps.Root); err != nil {
+		t.Fatal(err)
+	}
+	if !tick() {
+		t.Fatal("the sentinel must be reported")
+	}
+	if err := os.Remove(filepath.Join(deps.Root, pkgmgr.Sentinel)); err != nil {
+		t.Fatal(err)
+	}
+	if tick() {
+		t.Fatal("the report must go with the sentinel")
+	}
+}
+
+func TestTickReportsNoRebootOfAnUnmanagedHost(t *testing.T) {
+	createHost(t, "node-a", false, "")
+	deps := newDeps(&host.FakeExec{}, time.Now())
+	deps.Root = t.TempDir()
+	if err := pkgmgr.TouchSentinel(deps.Root); err != nil {
+		t.Fatal(err)
+	}
+	if err := Tick(context.Background(), k8sClient, deps); err != nil {
+		t.Fatal(err)
+	}
+	if getHost(t, "node-a").Status.RebootRequired {
+		t.Fatal("kured does not run on an unmanaged host; the operator must not check it")
+	}
+}
+
+// The operator rewrites the reboot checks every 10 seconds while a host
+// needs a reboot; that must not run the whole agent loop (inventory,
+// package updates) each time. Any other change still wakes it.
+func TestOnlyRebootChecksChangedIgnoresTheChecksOfTheOperator(t *testing.T) {
+	before := &v1alpha1.Host{ObjectMeta: metav1.ObjectMeta{Name: "node-a", ResourceVersion: "1"}, Status: v1alpha1.HostStatus{RebootRequired: true}}
+	checked := before.DeepCopy()
+	checked.ResourceVersion = "2"
+	checked.Status.RebootPrecheck = &v1alpha1.RebootGateStatus{Allowed: false, CheckedAt: metav1.Now(), Message: "the Node n1 is cordoned"}
+	checked.Status.RebootGate = &v1alpha1.RebootGateStatus{CheckedAt: metav1.Now()}
+	if !onlyRebootChecksChanged(before, checked) {
+		t.Fatal("a new reboot check alone must not wake the agent")
+	}
+	changed := checked.DeepCopy()
+	changed.Spec.Management.Enabled = true
+	if onlyRebootChecksChanged(checked, changed) {
+		t.Fatal("a spec change must wake the agent")
+	}
+	fenced := checked.DeepCopy()
+	fenced.Status.Fencing = &v1alpha1.HostFencingStatus{Phase: v1alpha1.FencePhaseSuspected}
+	if onlyRebootChecksChanged(checked, fenced) || onlyRebootChecksChanged(nil, checked) {
+		t.Fatal("other status changes and the first event must wake the agent")
+	}
+}

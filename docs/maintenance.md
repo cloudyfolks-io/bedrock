@@ -201,53 +201,100 @@ report and the handler starts on the host.
 
 On a Host with `spec.management.enabled: true`, the agent writes
 `/var/run/reboot-required` when the host needs a reboot, inside the
-maintenance window of the Host. kured then drains and reboots it.
+maintenance window of the Host (apt also writes it after an update). kured
+then drains and reboots the host, if the operator finds the reboot safe.
 
 - kured reboots one host at a time (`--concurrency=1`) and keeps the lock
   for 5 minutes after the host is back (`--lock-release-delay=5m`).
-- kured asks Prometheus (`prometheus-operated.monitoring.svc:9090`) before
-  it takes the lock. It waits while the alert `BedrockRebootBlockedByCeph`
-  fires: Ceph was not `HEALTH_OK` in the last 2 minutes, or the Ceph metrics
-  are missing while monitors run. A degraded cluster after the previous
-  reboot holds the next one.
-- kured also waits when it cannot reach Prometheus.
-- The alert lags Ceph by a scrape and a rule evaluation, and the drain takes
-  time. So kured's reboot command is
-  `nsenter -t 1 -n -u -- bedrock reboot-gate -- /bin/systemctl reboot`: after
-  the drain it waits
-  for a check of the operator made after it started. The operator checks
-  every 10 seconds while a Node carries kured's annotation
-  `weave.works/kured-reboot-in-progress`: `ceph status` read directly (not a
-  scrape) must be `HEALTH_OK` with every PG `active+clean`, and no other
-  Node may be `NotReady` or cordoned, and no other Host fenced. The drain
-  itself stops the monitor and the OSDs of the host, so after it Ceph is
-  `HEALTH_WARN`; the gate accepts that when it comes from this host only:
-  the only checks are `MON_DOWN`, `OSD_DOWN`, `OSD_HOST_DOWN`, `OSD_FLAGS`
-  (the `noout` of the host) and `PG_DEGRADED`, every PG is active, and every
-  OSD that is down and every monitor out of quorum is on this host. The result
-  is `status.rebootGate` of the Host. The host reboots only when the check
-  allows it. After 15 minutes without that, the command fails: kured
-  restarts, uncordons the Node, releases the lock and tries again in its
-  next period. A cordoned host (your own maintenance) therefore holds the
-  reboots of all others.
-- kured enters only the mount namespace of the host for its reboot command.
-  `nsenter -n -u` runs the gate in the network and the hostname of the host
-  too: it reads the Host with the kubelet identity of
+- **Before the lock.** kured takes its lock and drains the host before it
+  runs its reboot command, so the decision must come first. kured's
+  sentinel command (`--reboot-sentinel-command`) is
+  `nsenter -t 1 -n -u -- bedrock reboot-gate --check`. It reports a reboot
+  (exit 0) only when `/var/run/reboot-required` exists **and** a check of the
+  operator made after the command started allows it; otherwise kured sees no
+  pending reboot: it does not take the lock, annotate, cordon or drain the
+  host. The agent reports the sentinel in `status.rebootRequired` of the
+  Host (managed hosts only). While it is set, the operator checks every 10
+  seconds and writes `status.rebootPrecheck`:
+  - `ceph status`, read directly (not a scrape), is `HEALTH_OK` with every PG
+    `active+clean`. Before the drain no Ceph warning is accepted;
+  - no other Node is `NotReady` or cordoned, and no other Host is fenced
+    (any phase of `status.fencing`);
+  - the host itself is not fenced. Its own cordon does not count: a host
+    that you cordoned for your own maintenance still reboots when all else
+    is fine (kured keeps it cordoned afterwards), and the other hosts wait
+    for it.
+
+  The command waits up to 45 seconds for a check made after it started and
+  compares no clocks. Without one (an operator, CRD or agent older than this
+  check, for example during an upgrade), when the Host cannot be read, or
+  when the check holds the reboot, it exits 2: kured logs
+  `sentinel command ended with unexpected exit code: 2` with the reason and
+  reboots nothing. Without the sentinel it exits 1 at once and reads nothing
+  from the API server. kured runs it before each lock attempt (every
+  `--period`, 5 minutes) and once a minute for its metric
+  `kured_reboot_required`, which therefore means "required and allowed".
+- kured also asks Prometheus (`prometheus-operated.monitoring.svc:9090`)
+  before it takes the lock. It waits while the alert
+  `BedrockRebootBlockedByCeph` fires: Ceph was not `HEALTH_OK` in the last 2
+  minutes, or the Ceph metrics are missing while monitors run. kured also
+  waits when it cannot reach Prometheus.
+- **After the drain.** Things can change between the check and the lock
+  (another host cordoned, Ceph degraded). kured's reboot command is
+  `nsenter -t 1 -n -u -- bedrock reboot-gate -- /bin/systemctl reboot`: it
+  waits for a second check of the operator made after it started. The
+  operator makes it every 10 seconds while a Node carries kured's annotation
+  `weave.works/kured-reboot-in-progress` (set right before the lock) and
+  writes `status.rebootGate`: the same rules, except that the drain itself
+  stops the monitor and the OSDs of the host, so Ceph is `HEALTH_WARN`; this
+  check accepts that when it comes from this host only: the only checks are
+  `MON_DOWN`, `OSD_DOWN`, `OSD_HOST_DOWN`, `OSD_FLAGS` (the `noout` of the
+  host) and `PG_DEGRADED`, every PG is active, and every OSD that is down and
+  every monitor out of quorum is on this host. The host reboots only when
+  this check allows it. After 15 minutes without that, the command fails:
+  kured restarts, uncordons the Node, releases the lock and tries again in
+  its next period. With the check before the lock this happens only on a
+  race.
+- kured enters only the mount namespace of the host for both commands.
+  `nsenter -n -u` runs them in the network and the hostname of the host
+  too: they read the Host with the kubelet identity of
   `/var/lib/k0s/kubelet.conf`, whose server is `https://localhost:6443` on a
-  controller and is not reachable from the network of the kured pod, and it
-  names the Host after the hostname, which is the pod name in the pod.
-  Without it the gate fails at once, kured uncordons the Node, and no host
-  ever reboots.
+  controller and is not reachable from the network of the kured pod, and
+  they name the Host after the hostname, which is the pod name in the pod.
 - The Rook PodDisruptionBudgets block the drain of a second host while PGs
   are degraded.
+- The alert `BedrockHostRebootHeld` fires when a host has needed a reboot
+  for 2 hours without an allowing check (see [alerts](alerts.md#bedrockhostrebootheld)).
 
-See which host holds the lock and why kured waits:
+See which host holds the lock and why a reboot waits:
 
 ```
 kubectl -n kube-system get ds kured -o jsonpath='{.metadata.annotations.weave\.works/kured-node-lock}'
 kubectl -n kube-system logs ds/kured | grep -i "blocked\|reboot gate"
+kubectl get host -o custom-columns=NAME:.metadata.name,REQUIRED:.status.rebootRequired,ALLOWED:.status.rebootPrecheck.allowed,CHECKED:.status.rebootPrecheck.checkedAt,WHY:.status.rebootPrecheck.message
 kubectl get host -o custom-columns=NAME:.metadata.name,ALLOWED:.status.rebootGate.allowed,CHECKED:.status.rebootGate.checkedAt,WHY:.status.rebootGate.message
 ```
+
+### Upgrading to the check before the lock
+
+The release changes the arguments of the kured DaemonSet (the sentinel
+command; the sentinel is no longer mounted from the host). Until every part
+is new, reboots are held, not forced:
+
+- kured new, `bedrock` on the host old: the old binary does not know
+  `--check` and exits 2; no reboot.
+- kured new, operator or Host CRD old: no `status.rebootPrecheck` is
+  written (an old CRD drops the field); the command finds no fresh check and
+  exits 2; no reboot.
+- kured new, agent old: no `status.rebootRequired`, so the operator makes no
+  check; no reboot.
+- kured old, the rest new: kured works as before (sentinel file, Prometheus
+  gate, then the reboot command after the drain), and the operator still
+  makes the check after the drain.
+
+Reboots continue once the operator, the CRD, the agents and kured are new.
+A kured pod that the DaemonSet update restarts while it holds the lock
+uncordons its Node and releases the lock, as after any restart.
 
 ## Host fencing
 

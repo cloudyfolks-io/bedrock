@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/fields"
@@ -170,7 +171,16 @@ func watchOwn(ctx context.Context, c client.WithWatch, name string) (<-chan stru
 	forwarding.Add(3)
 	forward := func(in <-chan watch.Event) {
 		defer forwarding.Done()
-		for range in {
+		var previous *v1alpha1.Host
+		for event := range in {
+			host, _ := event.Object.(*v1alpha1.Host)
+			skip := event.Type == watch.Modified && onlyRebootChecksChanged(previous, host)
+			if host != nil {
+				previous = host
+			}
+			if skip {
+				continue
+			}
 			select {
 			case events <- struct{}{}:
 			default:
@@ -185,6 +195,24 @@ func watchOwn(ctx context.Context, c client.WithWatch, name string) (<-chan stru
 		close(events)
 	}()
 	return events, func() { hosts.Stop(); configs.Stop(); upgrades.Stop() }, nil
+}
+
+// onlyRebootChecksChanged is true when a Host changed in nothing but the
+// reboot checks of the operator. The operator writes them every 10 seconds
+// while the host needs a reboot, which can last as long as another host
+// stays cordoned; they must not run the whole agent loop each time.
+func onlyRebootChecksChanged(previous, next *v1alpha1.Host) bool {
+	if previous == nil || next == nil {
+		return false
+	}
+	a, b := previous.DeepCopy(), next.DeepCopy()
+	for _, host := range []*v1alpha1.Host{a, b} {
+		host.ResourceVersion = ""
+		host.ManagedFields = nil
+		host.Status.RebootGate = nil
+		host.Status.RebootPrecheck = nil
+	}
+	return equality.Semantic.DeepEqual(a, b)
 }
 
 type inventoryRead struct {
@@ -237,6 +265,9 @@ func tick(ctx context.Context, c client.Client, deps Deps) (inventoryErr, writeE
 	}
 	var conditions []metav1.Condition
 	if current.Spec.Management.Enabled {
+		// kured runs on managed hosts only; the operator checks whether the
+		// reboot is safe while this is true (status.rebootPrecheck).
+		next.RebootRequired = rebootRequired(deps)
 		applied, managed, legs := manage(ctx, c, deps, current)
 		next.Applied = applied
 		conditions = append(conditions, managed, maintain(ctx, deps, current))
@@ -341,6 +372,17 @@ func maintain(ctx context.Context, deps Deps, current v1alpha1.Host) metav1.Cond
 		return condition(v1alpha1.ConditionRebootPending, metav1.ConditionTrue, "SentinelFailed", err.Error(), current.Generation)
 	}
 	return condition(v1alpha1.ConditionRebootPending, metav1.ConditionTrue, "SecurityUpdate", "reboot handed to kured", current.Generation)
+}
+
+// rebootRequired tells whether the sentinel of kured exists. A read error
+// counts as no reboot: the operator then makes no reboot check, and kured's
+// sentinel command reports no reboot without a check.
+func rebootRequired(deps Deps) bool {
+	required, err := pkgmgr.SentinelExists(deps.Root)
+	if err != nil {
+		logLine(fmt.Sprintf("reboot sentinel: %v", err))
+	}
+	return required
 }
 
 func keepOrFalse(current v1alpha1.Host, conditionType, reason string) metav1.Condition {

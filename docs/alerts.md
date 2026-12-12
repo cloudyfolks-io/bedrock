@@ -384,11 +384,26 @@ OVSDB requests are slow. Check the load and the disk of the hosts that run ovn-c
 
 ## Reboot gate
 
-kured asks Prometheus before it locks a host for a reboot. It reboots no host while an alert whose name starts with `BedrockRebootBlocked` fires. The alerts have the label `purpose="reboot-gate"` and go to the receiver `null`. See [Maintenance](maintenance.md#reboots-with-kured).
+Before kured locks a host for a reboot, its sentinel command `bedrock reboot-gate --check` asks the operator (`status.rebootPrecheck` of the Host), and kured asks Prometheus: it reboots no host while an alert whose name starts with `BedrockRebootBlocked` fires. These alerts have the label `purpose="reboot-gate"` and go to the receiver `null`. See [Maintenance](maintenance.md#reboots-with-kured).
 
 ### BedrockRebootBlockedByCeph
 
-Ceph was not `HEALTH_OK` in the last 2 minutes, or the Ceph metrics are missing while monitors run. kured waits. The rule is evaluated every 10 seconds, but it still lags Ceph by a scrape; the reboot itself waits for `bedrock reboot-gate`, which checks Ceph without Prometheus (see [Reboots with kured](maintenance.md#reboots-with-kured)). Fix the Ceph health (`ceph health detail`); the reboots continue by themselves. A reboot also waits for its own recovery: after a host comes back, the next host waits until its OSDs caught up.
+Ceph was not `HEALTH_OK` in the last 2 minutes, or the Ceph metrics are missing while monitors run. kured waits. The rule is evaluated every 10 seconds, but it still lags Ceph by a scrape; the pre-lock check of the operator and the reboot command `bedrock reboot-gate` read Ceph without Prometheus (see [Reboots with kured](maintenance.md#reboots-with-kured)). Fix the Ceph health (`ceph health detail`); the reboots continue by themselves. A reboot also waits for its own recovery: after a host comes back, the next host waits until its OSDs caught up.
+
+### BedrockHostRebootHeld
+
+A managed host needs a reboot (`/var/run/reboot-required`, usually after a security update), but for 2 hours the operator's check before the kured lock has not allowed it (`bedrock_host_reboot_precheck_allowed` is 0 or missing). kured does not drain or reboot the host while it is held, so the update is not active. See why:
+
+```
+kubectl get host <host> -o jsonpath='{.status.rebootPrecheck}'
+```
+
+- `the Node <other> is cordoned` or `is not Ready`, `the host <other> is <phase>`: another host is in maintenance, down or fenced. Uncordon it or finish its maintenance; a host that you cordoned yourself still reboots by itself.
+- `the host itself is <phase>`: the host is fenced or recovers from a fence. See [Fencing](#fencing).
+- `ceph: ...`: Ceph is not `HEALTH_OK` with every PG `active+clean`. Fix it (`ceph health detail`).
+- no `rebootPrecheck` at all: the operator makes no check. Check `status.rebootRequired` (the agent of the host reports the sentinel; an older agent does not, during an upgrade) and the operator logs.
+
+The reboot continues by itself once the check allows it.
 
 ## Fencing
 

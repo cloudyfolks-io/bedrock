@@ -38,6 +38,9 @@ var (
 	ovnKeptDesc     = prometheus.NewDesc("bedrock_ovn_tls_ca_key_kept", "1 when Bedrock keeps the key of the OVN CA that signed the certificate in kube-system/fabric-tls, so it renews the certificate. 0 until the CA rotation of an older cluster ends.", nil, nil)
 	ovnNotAfterDesc = prometheus.NewDesc("bedrock_ovn_tls_certificate_not_after_timestamp_seconds", "Expiry of the OVN certificate (certificate leaf) and of the earliest OVN CA (certificate ca) in kube-system/fabric-tls. Bedrock renews the certificate 14 months before (Setting network.ovn-tls-auto-renew).", []string{"certificate"}, nil)
 	ovnRotationDesc = prometheus.NewDesc("bedrock_ovn_tls_rotation_phase_start_timestamp_seconds", "Start of the current step of the OVN CA rotation: TrustBoth, NewLeaf or NewCAOnly.", []string{"phase"}, nil)
+	rebootDesc      = prometheus.NewDesc("bedrock_host_reboot_required", "1 while the agent of a managed Host reports /var/run/reboot-required.", []string{"name"}, nil)
+	rebootOKDesc    = prometheus.NewDesc("bedrock_host_reboot_precheck_allowed", "Result of the last pre-lock reboot check of a Host that needs a reboot: 1 when kured may take the lock and drain it, 0 while the reboot is held (status.rebootPrecheck.message says why).", []string{"name"}, nil)
+	rebootAtDesc    = prometheus.NewDesc("bedrock_host_reboot_precheck_timestamp_seconds", "Time of the last pre-lock reboot check of a Host that needs a reboot.", []string{"name"}, nil)
 	notAfterDesc    = prometheus.NewDesc("bedrock_certificate_not_after_timestamp_seconds", "Expiry of a certificate that cert-manager does not renew: the earliest k0s and kubelet certificate of a Host (kind Host), or a platform CA Secret (kind Secret).", []string{"kind", "name"}, nil)
 )
 
@@ -139,6 +142,16 @@ func hostSamples(hosts []v1alpha1.Host) []sample {
 		if fencing := host.Status.Fencing; fencing != nil {
 			samples = append(samples, sample{fencePhaseDesc, 1, []string{host.Name, fencing.Phase}}, sample{fenceFailDesc, float64(fencing.Failures), []string{host.Name}})
 		}
+		if host.Status.RebootRequired {
+			samples = append(samples, sample{rebootDesc, 1, []string{host.Name}})
+		}
+		if check := host.Status.RebootPrecheck; check != nil {
+			allowed := 0.0
+			if check.Allowed {
+				allowed = 1
+			}
+			samples = append(samples, sample{rebootOKDesc, allowed, []string{host.Name}}, sample{rebootAtDesc, float64(check.CheckedAt.Unix()), []string{host.Name}})
+		}
 		if host.Status.Checks != nil && host.Status.Checks.CertificatesNotAfter != nil {
 			samples = append(samples, sample{notAfterDesc, float64(host.Status.Checks.CertificatesNotAfter.Unix()), []string{"Host", host.Name}})
 		}
@@ -180,7 +193,7 @@ func (c statusCollector) leading() bool {
 }
 
 func (statusCollector) Describe(ch chan<- *prometheus.Desc) {
-	for _, desc := range []*prometheus.Desc{conditionDesc, transitionDesc, phaseDesc, phaseStartDesc, stepFailedDesc, stepAttemptDesc, controllersDesc, etcdHealthyDesc, fencePhaseDesc, fenceFailDesc, notAfterDesc, renewableDesc, childCertDesc, childRenewDesc, ovnKeptDesc, ovnNotAfterDesc, ovnRotationDesc} {
+	for _, desc := range []*prometheus.Desc{conditionDesc, transitionDesc, phaseDesc, phaseStartDesc, stepFailedDesc, stepAttemptDesc, controllersDesc, etcdHealthyDesc, fencePhaseDesc, fenceFailDesc, rebootDesc, rebootOKDesc, rebootAtDesc, notAfterDesc, renewableDesc, childCertDesc, childRenewDesc, ovnKeptDesc, ovnNotAfterDesc, ovnRotationDesc} {
 		ch <- desc
 	}
 }

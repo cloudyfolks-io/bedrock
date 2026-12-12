@@ -1,6 +1,7 @@
 package operator
 
 import (
+	"maps"
 	"strings"
 	"testing"
 	"time"
@@ -86,5 +87,33 @@ func TestHostSamplesCountControllersAndExportEtcdHealth(t *testing.T) {
 	}
 	if len(values) != 2 || values["c1"] != 1 || values["c2"] != 0 {
 		t.Fatalf("etcd health %v: workers have no etcd", values)
+	}
+}
+
+// A host that needs a reboot and whose pre-lock check holds it is drained
+// by no one; the alert BedrockHostRebootHeld reads these series.
+func TestHostSamplesExportThePendingRebootAndItsPrecheck(t *testing.T) {
+	at := metav1.NewTime(time.Date(2026, 12, 12, 10, 0, 0, 0, time.UTC))
+	held := v1alpha1.Host{Status: v1alpha1.HostStatus{RebootRequired: true, RebootPrecheck: &v1alpha1.RebootGateStatus{CheckedAt: at, Message: "the Node n1 is cordoned"}}}
+	held.Name = "n2"
+	allowed := v1alpha1.Host{Status: v1alpha1.HostStatus{RebootRequired: true, RebootPrecheck: &v1alpha1.RebootGateStatus{Allowed: true, CheckedAt: at}}}
+	allowed.Name = "n3"
+	idle := v1alpha1.Host{}
+	idle.Name = "n1"
+	values := map[string]float64{}
+	for _, s := range hostSamples([]v1alpha1.Host{held, allowed, idle}) {
+		for _, name := range []string{"bedrock_host_reboot_required", "bedrock_host_reboot_precheck_allowed", "bedrock_host_reboot_precheck_timestamp_seconds"} {
+			if strings.Contains(s.desc.String(), `"`+name+`"`) {
+				values[name+"/"+s.labels[0]] = s.value
+			}
+		}
+	}
+	want := map[string]float64{
+		"bedrock_host_reboot_required/n2": 1, "bedrock_host_reboot_required/n3": 1,
+		"bedrock_host_reboot_precheck_allowed/n2": 0, "bedrock_host_reboot_precheck_allowed/n3": 1,
+		"bedrock_host_reboot_precheck_timestamp_seconds/n2": float64(at.Unix()), "bedrock_host_reboot_precheck_timestamp_seconds/n3": float64(at.Unix()),
+	}
+	if !maps.Equal(values, want) {
+		t.Fatalf("samples %v, want %v", values, want)
 	}
 }

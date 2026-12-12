@@ -488,8 +488,9 @@ spec:
               rebootGate:
                 description: |-
                   RebootGate is the check of the operator, right before kured reboots
-                  the host: Ceph HEALTH_OK now and no other host down, cordoned or
-                  fenced. bedrock reboot-gate waits for a check made after it started.
+                  the host: Ceph HEALTH_OK now (or degraded only by the drain of this
+                  host) and no other host down, cordoned or fenced. bedrock reboot-gate
+                  waits for a check made after it started.
                 properties:
                   allowed:
                     description: Allowed is true when the host may reboot now.
@@ -505,6 +506,34 @@ spec:
                 - allowed
                 - checkedAt
                 type: object
+              rebootPrecheck:
+                description: |-
+                  RebootPrecheck is the check of the operator while the host needs a
+                  reboot, before kured takes its lock and drains the host: Ceph
+                  HEALTH_OK with every PG active+clean, no other host down, cordoned or
+                  fenced, and the host itself not fenced. kured's sentinel command,
+                  bedrock reboot-gate --check, reports a pending reboot only after a
+                  check made after it started allows it.
+                properties:
+                  allowed:
+                    description: Allowed is true when the host may reboot now.
+                    type: boolean
+                  checkedAt:
+                    description: CheckedAt is the time of the check.
+                    format: date-time
+                    type: string
+                  message:
+                    description: Message says why the reboot waits.
+                    type: string
+                required:
+                - allowed
+                - checkedAt
+                type: object
+              rebootRequired:
+                description: |-
+                  RebootRequired is true while /var/run/reboot-required exists on a
+                  managed host, as its agent reports.
+                type: boolean
               reportedAt:
                 format: date-time
                 type: string

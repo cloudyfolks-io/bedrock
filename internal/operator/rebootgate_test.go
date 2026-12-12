@@ -193,3 +193,117 @@ func TestRebootGateHoldsForCephProblemsOfOtherHosts(t *testing.T) {
 		})
 	}
 }
+
+func (w *rebootGateWorld) host(name string, change func(*v1alpha1.Host)) {
+	w.t.Helper()
+	var host v1alpha1.Host
+	must(w.t, w.c.Get(context.Background(), client.ObjectKey{Name: name}, &host))
+	change(&host)
+	must(w.t, w.c.Status().Update(context.Background(), &host))
+}
+
+func (w *rebootGateWorld) precheck(name string) *v1alpha1.RebootGateStatus {
+	w.t.Helper()
+	w.reconcile(name)
+	var host v1alpha1.Host
+	must(w.t, w.c.Get(context.Background(), client.ObjectKey{Name: name}, &host))
+	return host.Status.RebootPrecheck
+}
+
+func rebootRequired(host *v1alpha1.Host) { host.Status.RebootRequired = true }
+
+// kured 1.23 drains the host before its reboot command runs. A refusal
+// there left e2e-2 drained for 15 minutes (VMs moved, OSD down) and kured
+// did it again every period. The pre-lock check runs as soon as the agent
+// reports the sentinel, before kured annotates the Node or takes its lock.
+func TestRebootPrecheckRunsBeforeKuredTakesTheLock(t *testing.T) {
+	w := newRebootGateWorld(t)
+	w.host("n2", rebootRequired)
+	precheck := w.precheck("n2")
+	if precheck == nil || !precheck.Allowed || precheck.Message != "" || !precheck.CheckedAt.Time.Equal(w.now) {
+		t.Fatalf("precheck %+v", precheck)
+	}
+	if gate := w.reconcile("n2"); gate != nil {
+		t.Fatalf("no post-drain gate without kured's annotation: %+v", gate)
+	}
+	w.now = w.now.Add(rebootGateInterval)
+	w.node("n1", func(node *corev1.Node) { node.Spec.Unschedulable = true })
+	if precheck := w.precheck("n2"); precheck.Allowed || precheck.Message != "the Node n1 is cordoned" || !precheck.CheckedAt.Time.Equal(w.now) {
+		t.Fatalf("another cordoned host must hold the reboot before the lock: %+v", precheck)
+	}
+	w.host("n2", func(host *v1alpha1.Host) { host.Status.RebootRequired = false })
+	if precheck := w.precheck("n2"); precheck != nil {
+		t.Fatalf("the precheck must go with the sentinel: %+v", precheck)
+	}
+}
+
+// The drain warnings that the post-drain gate accepts (15c327c6) come from
+// the drain of the host itself. Before the drain they mean that a host is
+// down: the pre-lock check wants HEALTH_OK.
+func TestRebootPrecheckWantsHealthOKAndNotTheDrainWarnings(t *testing.T) {
+	w := newRebootGateWorld(t)
+	w.monitors()
+	w.host("n2", rebootRequired)
+	w.node("n2", pendingReboot)
+	w.status, w.tree = drainedCephStatusJSON, drainedOSDTreeJSON
+	gate := w.reconcile("n2")
+	var host v1alpha1.Host
+	must(t, w.c.Get(context.Background(), client.ObjectKey{Name: "n2"}, &host))
+	if gate == nil || !gate.Allowed {
+		t.Fatalf("the post-drain gate must still accept the own drain: %+v", gate)
+	}
+	if precheck := host.Status.RebootPrecheck; precheck == nil || precheck.Allowed || precheck.Message != "ceph: health is HEALTH_WARN" {
+		t.Fatalf("precheck %+v", precheck)
+	}
+	if w.execs != 2 {
+		t.Fatalf("both checks must share one ceph status (and the osd tree): %d ceph calls", w.execs)
+	}
+	w.status = strings.Replace(cleanCephStatusJSON, `"active+clean"`, `"active+clean+remapped"`, 1)
+	w.now = w.now.Add(rebootGateInterval)
+	if precheck := w.precheck("n2"); precheck.Allowed {
+		t.Fatalf("HEALTH_OK with PGs that are not active+clean must hold: %+v", precheck)
+	}
+}
+
+// An admin cordons a host for maintenance; it may still reboot itself
+// when all else is fine. Other hosts wait for it.
+func TestRebootPrecheckLetsACordonedHostRebootItself(t *testing.T) {
+	w := newRebootGateWorld(t)
+	w.node("n2", func(node *corev1.Node) { node.Spec.Unschedulable = true })
+	w.host("n2", rebootRequired)
+	w.host("n1", rebootRequired)
+	if precheck := w.precheck("n2"); precheck == nil || !precheck.Allowed {
+		t.Fatalf("the own cordon must not hold the reboot: %+v", precheck)
+	}
+	if precheck := w.precheck("n1"); precheck == nil || precheck.Allowed || precheck.Message != "the Node n2 is cordoned" {
+		t.Fatalf("precheck of another host %+v", precheck)
+	}
+}
+
+func TestRebootPrecheckHoldsAFencedHostAndForFencedOrDownHosts(t *testing.T) {
+	w := newRebootGateWorld(t)
+	w.host("n2", func(host *v1alpha1.Host) {
+		host.Status.RebootRequired = true
+		host.Status.Fencing = &v1alpha1.HostFencingStatus{Phase: v1alpha1.FencePhaseRecovering}
+	})
+	w.host("n3", func(host *v1alpha1.Host) {
+		host.Status.Fencing = &v1alpha1.HostFencingStatus{Phase: v1alpha1.FencePhaseSuspected}
+	})
+	var down corev1.Node
+	must(t, w.c.Get(context.Background(), client.ObjectKey{Name: "n3"}, &down))
+	down.Status.Conditions = []corev1.NodeCondition{{Type: corev1.NodeReady, Status: corev1.ConditionUnknown}}
+	must(t, w.c.Status().Update(context.Background(), &down))
+	want := "the Node n3 is not Ready; the host n3 is Suspected; the host itself is Recovering"
+	if precheck := w.precheck("n2"); precheck == nil || precheck.Allowed || precheck.Message != want {
+		t.Fatalf("precheck %+v, want %q", precheck, want)
+	}
+}
+
+func TestRebootPrecheckHoldsWhenCephCannotBeRead(t *testing.T) {
+	w := newRebootGateWorld(t)
+	w.host("n2", rebootRequired)
+	w.status = "not json"
+	if precheck := w.precheck("n2"); precheck == nil || precheck.Allowed || !strings.Contains(precheck.Message, "ceph: cannot read the status") {
+		t.Fatalf("precheck %+v", precheck)
+	}
+}

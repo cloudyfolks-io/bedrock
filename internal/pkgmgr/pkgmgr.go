@@ -100,14 +100,7 @@ func (m Manager) SecurityUpdate(ctx context.Context) error {
 func (m Manager) RebootRequired(ctx context.Context) (bool, error) {
 	switch m.Family {
 	case "apt":
-		_, err := os.Stat(filepath.Join(m.Root, Sentinel))
-		if err == nil {
-			return true, nil
-		}
-		if os.IsNotExist(err) {
-			return false, nil
-		}
-		return false, err
+		return SentinelExists(m.Root)
 	case "dnf":
 		_, err := m.Exec.Run(ctx, "needs-restarting", "-r")
 		return exitMeansReboot(err, 1)
@@ -126,6 +119,19 @@ func exitMeansReboot(err error, code int) (bool, error) {
 	var exit *host.ExitError
 	if errors.As(err, &exit) && exit.Code == code {
 		return true, nil
+	}
+	return false, err
+}
+
+// SentinelExists tells whether the reboot sentinel of kured exists under
+// root.
+func SentinelExists(root string) (bool, error) {
+	_, err := os.Stat(filepath.Join(root, Sentinel))
+	if err == nil {
+		return true, nil
+	}
+	if os.IsNotExist(err) {
+		return false, nil
 	}
 	return false, err
 }

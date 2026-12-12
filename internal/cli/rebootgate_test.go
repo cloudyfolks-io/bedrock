@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"io"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -96,5 +98,97 @@ func TestRebootGateReadsTheHostWithTheNodeIdentity(t *testing.T) {
 func TestRebootGateCommandIsRegistered(t *testing.T) {
 	if _, ok := Commands()["reboot-gate"]; !ok {
 		t.Fatal("Commands() must hold reboot-gate")
+	}
+}
+
+// precheckReader serves the Host with the pre-lock checks one read after
+// the other, and repeats the last one.
+type precheckReader struct {
+	client.Reader
+	mu       sync.Mutex
+	checks   []*v1alpha1.RebootGateStatus
+	required bool
+	reads    int
+}
+
+func (p *precheckReader) Get(_ context.Context, key client.ObjectKey, obj client.Object, _ ...client.GetOption) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	host := obj.(*v1alpha1.Host)
+	host.Name = key.Name
+	host.Status.RebootRequired = p.required
+	host.Status.RebootPrecheck = p.checks[min(p.reads, len(p.checks)-1)]
+	p.reads++
+	return nil
+}
+
+// kured 1.23 runs its sentinel command before it takes the lock and drains
+// the host. --check reports the reboot only for a pre-lock check made after
+// it started: an old allowed check (the operator stopped, or Ceph went bad
+// since) must not let kured drain the host.
+func TestRebootCheckWantsAPrecheckAfterItsStart(t *testing.T) {
+	start := time.Date(2026, 12, 12, 10, 0, 0, 0, time.UTC)
+	reader := &precheckReader{required: true, checks: []*v1alpha1.RebootGateStatus{gateAt(true, start, ""), gateAt(true, start, ""), gateAt(true, start.Add(-time.Hour), "")}}
+	var stdout, stderr bytes.Buffer
+	if code := RunRebootCheck(context.Background(), reader, gateOptions, &stdout, &stderr); code != 0 || !strings.Contains(stdout.String(), "n2 needs a reboot and may take the lock") {
+		t.Fatalf("code %d stdout %q stderr %q", code, stdout.String(), stderr.String())
+	}
+	options := gateOptions
+	options.wait = 30 * time.Millisecond
+	stale := &precheckReader{required: true, checks: []*v1alpha1.RebootGateStatus{gateAt(true, start, "")}}
+	stderr.Reset()
+	if code := RunRebootCheck(context.Background(), stale, options, io.Discard, &stderr); code != 2 || !strings.Contains(stderr.String(), "held before the lock: no check within 30ms: the operator made no check") {
+		t.Fatalf("an allowed check from before the start must not count: code %d stderr %q", code, stderr.String())
+	}
+}
+
+func TestRebootCheckHoldsWhenThePrecheckRefuses(t *testing.T) {
+	start := time.Date(2026, 12, 12, 10, 0, 0, 0, time.UTC)
+	reader := &precheckReader{required: true, checks: []*v1alpha1.RebootGateStatus{nil, gateAt(false, start, "the Node e2e-1 is cordoned")}}
+	var stdout, stderr bytes.Buffer
+	if code := RunRebootCheck(context.Background(), reader, gateOptions, &stdout, &stderr); code != 2 || stdout.Len() != 0 || !strings.Contains(stderr.String(), "n2 needs a reboot, held before the lock: the Node e2e-1 is cordoned") {
+		t.Fatalf("code %d stdout %q stderr %q", code, stdout.String(), stderr.String())
+	}
+}
+
+// During an upgrade the agent may be older than the operator and kured:
+// it does not report the sentinel, so the operator makes no check, and no
+// host reboots until the agents are new.
+func TestRebootCheckHoldsUntilTheAgentReportsTheSentinel(t *testing.T) {
+	start := time.Date(2026, 12, 12, 10, 0, 0, 0, time.UTC)
+	reader := &precheckReader{checks: []*v1alpha1.RebootGateStatus{nil, gateAt(true, start, "")}}
+	options := gateOptions
+	options.wait = 30 * time.Millisecond
+	var stderr bytes.Buffer
+	if code := RunRebootCheck(context.Background(), reader, options, io.Discard, &stderr); code != 2 || !strings.Contains(stderr.String(), "the agent does not report the sentinel") {
+		t.Fatalf("code %d stderr %q", code, stderr.String())
+	}
+	scheme, err := operator.Scheme()
+	if err != nil {
+		t.Fatal(err)
+	}
+	missing := fake.NewClientBuilder().WithScheme(scheme).Build()
+	stderr.Reset()
+	if code := RunRebootCheck(context.Background(), missing, options, io.Discard, &stderr); code != 2 {
+		t.Fatalf("a Host that cannot be read must hold the reboot: code %d stderr %q", code, stderr.String())
+	}
+}
+
+func TestRebootCheckCommandReadsTheSentinelFirst(t *testing.T) {
+	dir := t.TempDir()
+	sentinel := filepath.Join(dir, "reboot-required")
+	kubeconfig := filepath.Join(dir, "missing-kubelet.conf")
+	var stderr bytes.Buffer
+	if code := rebootGateCommand([]string{"--check", "--sentinel", sentinel, "--kubeconfig", kubeconfig, "--node", "n2"}, io.Discard, &stderr); code != 1 || stderr.Len() != 0 {
+		t.Fatalf("no sentinel: code %d stderr %q (exit 1 is a quiet 'no reboot' for kured)", code, stderr.String())
+	}
+	if err := os.WriteFile(sentinel, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if code := rebootGateCommand([]string{"--check", "--sentinel", sentinel, "--kubeconfig", kubeconfig, "--node", "n2"}, io.Discard, &stderr); code != 2 || stderr.Len() == 0 {
+		t.Fatalf("no API server: code %d stderr %q", code, stderr.String())
+	}
+	if code := rebootGateCommand([]string{"--check", "--sentinel", sentinel, "--", "/bin/systemctl", "reboot"}, io.Discard, io.Discard); code != 2 {
+		t.Fatalf("--check must never run a reboot command: code %d", code)
 	}
 }
