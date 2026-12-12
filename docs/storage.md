@@ -183,3 +183,23 @@ Bedrock also carries these settings of the old cluster:
 - The object gateway APIs `s3`, `admin` and `iam`.
 
 Bedrock does not carry `osd_pool_default_pg_autoscale_mode=on` (this is the Ceph default), the crash collector retention (the crash collector is off), the pool option `bulk` and `enableRBDStats` (adopted pools keep them), and the dashboard.
+
+## Monitor sessions after a host failure
+
+Bedrock writes the ConfigMap `rook-config-override` in `rook-ceph` (Rook mounts it as `/etc/ceph/ceph.conf` in every Ceph pod) with:
+
+```
+[mon]
+ms_connection_idle_timeout = 60
+```
+
+A monitor keeps the same address (its Service IP) when it restarts, so the other monitors cannot tell the new process from the old one. When a host stops without closing its connections (power loss, hard reset), they keep the session to its monitor: its packets go to the old pod IP, which nothing answers after the restart, and TCP retries them for about 15 minutes. While that session exists they refuse every connection of the restarted monitor as stale, so it stays `probing` and Rook replaces it after 10 minutes. With the Ceph default of 900 s the cluster had two of three monitors for 10 to 13 minutes after each single-host power loss. With 60 s the dead session is closed one to two minutes after the failure and the monitor joins the quorum as soon as it runs again. Monitors ping each other every second and clients ping them every 10 seconds, so a working session is never idle for a minute.
+
+A monitor reads the file only when it starts, and each connection keeps the value it was created with. On a cluster installed before this setting, it takes effect when each monitor restarts (an upgrade of Ceph or Rook does that). To apply it at once, restart the monitors one at a time and wait for the quorum after each:
+
+```
+kubectl -n rook-ceph rollout restart deploy/rook-ceph-mon-<id>
+kubectl -n rook-ceph rollout status deploy/rook-ceph-mon-<id>
+```
+
+Bedrock owns the `config` key of this ConfigMap and writes it back on each reconcile.

@@ -257,9 +257,9 @@ func TestRenderStorageRejectsInvalidReplicas(t *testing.T) {
 func TestRenderStorageIsPure(t *testing.T) {
 	in := storageInput([]v1alpha1.Host{osdHost("a", "/dev/sdb")}, "1")
 	first, _ := RenderStorage(in)
-	first.Objects[0].Object["spec"] = "changed"
+	findObject(first.Objects, "CephCluster", "rook-ceph").Object["spec"] = "changed"
 	second, _ := RenderStorage(in)
-	if second.Objects[0].Object["spec"] == "changed" || in.Hosts[0].Spec.Storage.Devices[0] != "/dev/sdb" {
+	if findObject(second.Objects, "CephCluster", "rook-ceph").Object["spec"] == "changed" || in.Hosts[0].Spec.Storage.Devices[0] != "/dev/sdb" {
 		t.Fatal("render must not share state between calls")
 	}
 }

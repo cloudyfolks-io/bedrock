@@ -246,7 +246,7 @@ func TestRenderStorageAdoptRejectsBrokenCephx(t *testing.T) {
 	}
 }
 
-func TestRenderStorageAdoptRendersOnlyTheCephClusterBeforeAdopted(t *testing.T) {
+func TestRenderStorageAdoptRendersOnlyTheCephClusterAndItsConfigBeforeAdopted(t *testing.T) {
 	healthy := cephClusterWith("Ready", "HEALTH_OK", map[string]any{"ceph version 20.2.4": int64(4)})
 	for _, reason := range adoptReasons {
 		t.Run("phase "+reason, func(t *testing.T) {
@@ -254,7 +254,7 @@ func TestRenderStorageAdoptRendersOnlyTheCephClusterBeforeAdopted(t *testing.T) 
 			if err != nil {
 				t.Fatal(err)
 			}
-			if out.SkipReason != "" || !reflect.DeepEqual(renderedKinds(out.Objects), []string{"CephCluster"}) {
+			if out.SkipReason != "" || !reflect.DeepEqual(renderedKinds(out.Objects), []string{"ConfigMap", "CephCluster"}) {
 				t.Fatalf("rendered %+v", out)
 			}
 			if len(out.Probes) != 1 || out.Probes[0].Gate(healthy).Ready {
@@ -313,7 +313,7 @@ func TestRenderStorageAdoptedRendersTheSameObjectsAsAFreshCluster(t *testing.T) 
 	if !reflect.DeepEqual(renderedKinds(adopted.Objects), renderedKinds(fresh.Objects)) {
 		t.Fatalf("kinds %v, want %v", renderedKinds(adopted.Objects), renderedKinds(fresh.Objects))
 	}
-	if !reflect.DeepEqual(adopted.Objects[1:], fresh.Objects[1:]) {
+	if !reflect.DeepEqual(withoutCephCluster(adopted.Objects), withoutCephCluster(fresh.Objects)) {
 		t.Fatal("pools and classes of an adopted cluster must match a fresh cluster")
 	}
 	healthy := cephClusterWith("Ready", "HEALTH_OK", map[string]any{"ceph version 20.2.4": int64(4)})
@@ -448,10 +448,11 @@ func TestRenderStorageAdoptAcceptsAMonitorHostWithoutDevices(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if out.SkipReason != "" || len(out.Objects) == 0 || out.Objects[0].GetKind() != "CephCluster" {
+			cluster := findObject(out.Objects, "CephCluster", "rook-ceph")
+			if out.SkipReason != "" || cluster == nil {
 				t.Fatalf("rendered %+v", out)
 			}
-			nodes, _, _ := unstructured.NestedSlice(out.Objects[0].Object, "spec", "storage", "nodes")
+			nodes, _, _ := unstructured.NestedSlice(cluster.Object, "spec", "storage", "nodes")
 			if len(nodes) != 2 {
 				t.Fatalf("storage nodes %v: a host without devices is no storage node", nodes)
 			}
@@ -1896,4 +1897,14 @@ func TestAddonReconcilerAdvancesOnlyAfterAnApply(t *testing.T) {
 			}
 		})
 	}
+}
+
+func withoutCephCluster(objects []*unstructured.Unstructured) []*unstructured.Unstructured {
+	var out []*unstructured.Unstructured
+	for _, obj := range objects {
+		if obj.GetKind() != "CephCluster" {
+			out = append(out, obj)
+		}
+	}
+	return out
 }

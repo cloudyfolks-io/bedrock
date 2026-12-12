@@ -72,7 +72,7 @@ func renderAdopted(in AddonInput, adopt v1alpha1.AdoptSpec) (Rendered, error) {
 	cluster := adoptedCephCluster(image, hosts, adopt, replicas, plan, sizing)
 	switch phase {
 	case v1alpha1.ReasonAdopted:
-		objects := slices.Concat([]*unstructured.Unstructured{cluster}, storageObjects(replicas, hosts, hostingNames(in), sizing))
+		objects := slices.Concat([]*unstructured.Unstructured{cephConfigOverride(), cluster}, storageObjects(replicas, hosts, hostingNames(in), sizing))
 		return Rendered{Objects: objects, Probes: storageProbes(adoptedGate(cephGate(deviceCount(hosts)), in.CephProblems), len(hosts)), Conditions: plan.Conditions}, nil
 	case "", v1alpha1.ReasonWaitingForIdentity, v1alpha1.ReasonWaitingForHosts:
 		quorum := adoptedCondition(v1alpha1.ReasonWaitingForQuorum, "the CephCluster is rendered and waits for every monitor to join the quorum")
@@ -86,7 +86,7 @@ func adoptionPending(cluster *unstructured.Unstructured, phase string, condition
 	gate := func(*unstructured.Unstructured) release.Readiness {
 		return release.Readiness{Reason: phase, Message: fmt.Sprintf("adoption is at %s", phase)}
 	}
-	return Rendered{Objects: []*unstructured.Unstructured{cluster}, Probes: []Probe{cephClusterProbe(gate)}, Conditions: conditions}
+	return Rendered{Objects: []*unstructured.Unstructured{cephConfigOverride(), cluster}, Probes: []Probe{cephClusterProbe(gate)}, Conditions: conditions}
 }
 
 func adoptedCondition(reason, message string) metav1.Condition {

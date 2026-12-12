@@ -51,7 +51,7 @@ func RenderStorage(in AddonInput) (Rendered, error) {
 	}
 	plan := planCephx(in, nil)
 	cluster := cephCluster(image, hosts, monCount(replicas), replicas, plan, sizing)
-	objects := slices.Concat([]*unstructured.Unstructured{cluster}, storageObjects(replicas, hosts, hostingNames(in), sizing))
+	objects := slices.Concat([]*unstructured.Unstructured{cephConfigOverride(), cluster}, storageObjects(replicas, hosts, hostingNames(in), sizing))
 	return Rendered{Objects: objects, Probes: storageProbes(cephGate(deviceCount(hosts)), len(hosts)), Conditions: plan.Conditions}, nil
 }
 
