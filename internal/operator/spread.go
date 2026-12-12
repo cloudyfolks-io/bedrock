@@ -40,7 +40,8 @@ const (
 // init starts, and the second CoreDNS replica that comes with the first join
 // while the new node is not ready yet, all land on the first node and stay
 // there; so do the CDI Deployments that the CDI operator scales when the
-// third controller joins. The bedrock-operator is not listed: it would
+// third controller joins, and the KubeVirt and AAQ Deployments that start
+// with two replicas at init. The bedrock-operator is not listed: it would
 // evict itself.
 func SpreadTargets() []types.NamespacedName {
 	targets := []types.NamespacedName{
@@ -55,6 +56,15 @@ func SpreadTargets() []types.NamespacedName {
 		{Namespace: "cdi", Name: "cdi-apiserver"},
 		{Namespace: "cdi", Name: "cdi-deployment"},
 		{Namespace: "cdi", Name: "cdi-uploadproxy"},
+		// KubeVirt starts two replicas of these, and AAQ two of its
+		// controller and its webhook server, right at bedrock init, when
+		// the first host is the only one: all of them stayed there after
+		// the joins (round 4), so a failure of that host stopped the VM
+		// controllers, the export proxy and the quota webhook.
+		{Namespace: "kubevirt", Name: "virt-controller"},
+		{Namespace: "kubevirt", Name: "virt-exportproxy"},
+		{Namespace: "aaq", Name: "aaq-controller"},
+		{Namespace: "aaq", Name: "aaq-server"},
 	}
 	for _, component := range release.ControlComponents {
 		if component.Kind == release.KindDeployment && component.Name != "bedrock-operator" {
