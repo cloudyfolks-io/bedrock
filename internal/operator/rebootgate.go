@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
@@ -54,6 +55,22 @@ type RebootGateReconciler struct {
 	Client client.Client
 	Exec   execFunc
 	Now    func() time.Time
+
+	// mu guards status, the last ceph status that was read. The pre-lock
+	// checks of all hosts that need a reboot share it for half an interval,
+	// so a cluster whose hosts all wait (apt writes the sentinel on every
+	// host the same night) execs one ceph status per interval, not one per
+	// host: each exec takes about a second in the rook operator pod, and the
+	// checks of all hosts run one after the other.
+	mu     sync.Mutex
+	status *cephRead
+}
+
+// cephRead is a ceph status and when it was read.
+type cephRead struct {
+	at      time.Time
+	out     []byte
+	skipped bool
 }
 
 func (r *RebootGateReconciler) now() time.Time {
@@ -123,8 +140,11 @@ func (r *RebootGateReconciler) check(ctx context.Context, host v1alpha1.Host, pe
 		return nil, nil, err
 	}
 	others := otherHostRebootProblems(host.Name, nodes.Items, hosts.Items)
-	before, after := r.cephProblems(ctx, host.Name, pending)
-	at := metav1.NewTime(r.now())
+	before, after, read := r.cephProblems(ctx, host.Name, pending)
+	// A check is as old as the ceph status it used. The next check of each
+	// host is due an interval after it, so the hosts that share a status
+	// are due together and share the next one too.
+	at := metav1.NewTime(read)
 	result := func(problems []string) *v1alpha1.RebootGateStatus {
 		return &v1alpha1.RebootGateStatus{Allowed: len(problems) == 0, CheckedAt: at, Message: strings.Join(problems, "; ")}
 	}
@@ -152,29 +172,50 @@ func appendProblem(problems []string, problem string) []string {
 // the reboot before the drain: anything but HEALTH_OK with every PG
 // active+clean. after is why it does not allow it after the drain of the
 // host name (see cephProblem); it is judged only when drained is true. A
-// status that cannot be read holds the reboot.
-func (r *RebootGateReconciler) cephProblems(ctx context.Context, name string, drained bool) (before, after string) {
+// status that cannot be read holds the reboot. read is when the status was
+// read: a check after the drain always reads it now, a check before the
+// lock may use the status of another host's check from less than half an
+// interval ago.
+func (r *RebootGateReconciler) cephProblems(ctx context.Context, name string, drained bool) (before, after string, read time.Time) {
 	unreadable := func(err error) string { return "ceph: cannot read the status: " + err.Error() }
-	out, skipped, err := runCeph(ctx, r.Client, r.Exec, cephCommand())
+	status, err := r.cephStatus(ctx, drained)
 	if err != nil {
-		return unreadable(err), unreadable(err)
+		return unreadable(err), unreadable(err), r.now()
 	}
-	if skipped {
-		return "", ""
+	if status.skipped {
+		return "", "", status.at
 	}
-	report, err := parseCephStatus(out)
+	report, err := parseCephStatus(status.out)
 	if err != nil {
-		return unreadable(err), unreadable(err)
+		return unreadable(err), unreadable(err), status.at
 	}
 	before = cephHealthProblem(report)
 	if !drained || report.Health == cephHealthOK {
-		return before, before
+		return before, before, status.at
 	}
-	after, err = r.cephProblem(ctx, name, out, report)
+	after, err = r.cephProblem(ctx, name, status.out, report)
 	if err != nil {
 		after = unreadable(err)
 	}
-	return before, after
+	return before, after, status.at
+}
+
+// cephStatus returns the shared ceph status while it is younger than half
+// an interval, unless fresh is true, and reads it otherwise.
+func (r *RebootGateReconciler) cephStatus(ctx context.Context, fresh bool) (cephRead, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	now := r.now()
+	if !fresh && r.status != nil && now.Sub(r.status.at) < rebootGateInterval/2 && !now.Before(r.status.at) {
+		return *r.status, nil
+	}
+	out, skipped, err := runCeph(ctx, r.Client, r.Exec, cephCommand())
+	if err != nil {
+		r.status = nil
+		return cephRead{}, err
+	}
+	r.status = &cephRead{at: now, out: out, skipped: skipped}
+	return *r.status, nil
 }
 
 // cephDrainChecks are the health checks that the drain of the host that

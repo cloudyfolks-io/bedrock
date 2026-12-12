@@ -217,7 +217,9 @@ then drains and reboots the host, if the operator finds the reboot safe.
   Host (managed hosts only). While it is set, the operator checks every 10
   seconds and writes `status.rebootPrecheck`:
   - `ceph status`, read directly (not a scrape), is `HEALTH_OK` with every PG
-    `active+clean`. Before the drain no Ceph warning is accepted;
+    `active+clean`. Before the drain no Ceph warning is accepted. The hosts
+    that wait share one `ceph status` per interval (a check is dated by the
+    status it used, at most 5 seconds old);
   - no other Node is `NotReady` or cordoned, and no other Host is fenced
     (any phase of `status.fencing`);
   - the host itself is not fenced. Its own cordon does not count: a host

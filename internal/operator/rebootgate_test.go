@@ -307,3 +307,40 @@ func TestRebootPrecheckHoldsWhenCephCannotBeRead(t *testing.T) {
 		t.Fatalf("precheck %+v", precheck)
 	}
 }
+
+// apt writes the sentinel on every host the same night, and the hosts then
+// wait for each other. On the round-5 lab the pre-lock checks of three
+// waiting hosts made three ceph status execs per 10 seconds (one per host,
+// about a second each in the rook operator pod, one after the other).
+// They share one status per interval; the check after the drain still
+// reads its own.
+func TestRebootPrecheckSharesOneCephStatusBetweenTheWaitingHosts(t *testing.T) {
+	w := newRebootGateWorld(t)
+	names := []string{"n1", "n2", "n3"}
+	for _, name := range names {
+		w.host(name, rebootRequired)
+	}
+	round := func() {
+		t.Helper()
+		for _, name := range names {
+			if precheck := w.precheck(name); precheck == nil || !precheck.Allowed || !precheck.CheckedAt.Time.Equal(w.now) {
+				t.Fatalf("precheck of %s %+v", name, precheck)
+			}
+		}
+	}
+	round()
+	if w.execs != 1 {
+		t.Fatalf("three waiting hosts must share one ceph status: %d ceph calls", w.execs)
+	}
+	w.now = w.now.Add(rebootGateInterval)
+	round()
+	if w.execs != 2 {
+		t.Fatalf("the next interval must read ceph status again: %d ceph calls", w.execs)
+	}
+	w.now = w.now.Add(time.Second)
+	w.node("n2", pendingReboot)
+	w.status = warnCephStatusJSON
+	if gate := w.reconcile("n2"); gate == nil || gate.Allowed || w.execs != 3 {
+		t.Fatalf("the check after the drain must read ceph status itself: %+v, %d ceph calls", gate, w.execs)
+	}
+}
