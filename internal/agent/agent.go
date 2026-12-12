@@ -174,7 +174,7 @@ func watchOwn(ctx context.Context, c client.WithWatch, name string) (<-chan stru
 		var previous *v1alpha1.Host
 		for event := range in {
 			host, _ := event.Object.(*v1alpha1.Host)
-			skip := event.Type == watch.Modified && onlyRebootChecksChanged(previous, host)
+			skip := event.Type == watch.Modified && onlyReportsChanged(previous, host)
 			if host != nil {
 				previous = host
 			}
@@ -197,11 +197,16 @@ func watchOwn(ctx context.Context, c client.WithWatch, name string) (<-chan stru
 	return events, func() { hosts.Stop(); configs.Stop(); upgrades.Stop() }, nil
 }
 
-// onlyRebootChecksChanged is true when a Host changed in nothing but the
-// reboot checks of the operator. The operator writes them every 10 seconds
-// while the host needs a reboot, which can last as long as another host
-// stays cordoned; they must not run the whole agent loop each time.
-func onlyRebootChecksChanged(previous, next *v1alpha1.Host) bool {
+// onlyReportsChanged is true when a Host changed in nothing but what
+// the agent measures and reports itself (inventory, checks, report time,
+// the reboot sentinel) or the reboot checks of the operator. The agent
+// never acts on these: its own status write must not wake it again, or a
+// value that changes on every read (the free space of /var/lib on a busy
+// controller) runs the whole loop back to back (round 5: e2e-0 wrote its
+// Host every 1.4 s and its agent used more than one core). The operator
+// writes the reboot checks every 10 seconds while the host needs a reboot,
+// which can last as long as another host stays cordoned.
+func onlyReportsChanged(previous, next *v1alpha1.Host) bool {
 	if previous == nil || next == nil {
 		return false
 	}
@@ -209,6 +214,10 @@ func onlyRebootChecksChanged(previous, next *v1alpha1.Host) bool {
 	for _, host := range []*v1alpha1.Host{a, b} {
 		host.ResourceVersion = ""
 		host.ManagedFields = nil
+		host.Status.Inventory = v1alpha1.Inventory{}
+		host.Status.Checks = nil
+		host.Status.ReportedAt = nil
+		host.Status.RebootRequired = false
 		host.Status.RebootGate = nil
 		host.Status.RebootPrecheck = nil
 	}

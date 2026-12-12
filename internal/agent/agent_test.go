@@ -880,23 +880,51 @@ func TestTickReportsNoRebootOfAnUnmanagedHost(t *testing.T) {
 // The operator rewrites the reboot checks every 10 seconds while a host
 // needs a reboot; that must not run the whole agent loop (inventory,
 // package updates) each time. Any other change still wakes it.
-func TestOnlyRebootChecksChangedIgnoresTheChecksOfTheOperator(t *testing.T) {
+func TestOnlyReportsChangedIgnoresTheChecksOfTheOperator(t *testing.T) {
 	before := &v1alpha1.Host{ObjectMeta: metav1.ObjectMeta{Name: "node-a", ResourceVersion: "1"}, Status: v1alpha1.HostStatus{RebootRequired: true}}
 	checked := before.DeepCopy()
 	checked.ResourceVersion = "2"
 	checked.Status.RebootPrecheck = &v1alpha1.RebootGateStatus{Allowed: false, CheckedAt: metav1.Now(), Message: "the Node n1 is cordoned"}
 	checked.Status.RebootGate = &v1alpha1.RebootGateStatus{CheckedAt: metav1.Now()}
-	if !onlyRebootChecksChanged(before, checked) {
+	if !onlyReportsChanged(before, checked) {
 		t.Fatal("a new reboot check alone must not wake the agent")
 	}
 	changed := checked.DeepCopy()
 	changed.Spec.Management.Enabled = true
-	if onlyRebootChecksChanged(checked, changed) {
+	if onlyReportsChanged(checked, changed) {
 		t.Fatal("a spec change must wake the agent")
 	}
 	fenced := checked.DeepCopy()
 	fenced.Status.Fencing = &v1alpha1.HostFencingStatus{Phase: v1alpha1.FencePhaseSuspected}
-	if onlyRebootChecksChanged(checked, fenced) || onlyRebootChecksChanged(nil, checked) {
+	if onlyReportsChanged(checked, fenced) || onlyReportsChanged(nil, checked) {
 		t.Fatal("other status changes and the first event must wake the agent")
+	}
+}
+
+// Round 5: the agent of e2e-0 wrote its Host every 1.4 s, and each write
+// woke it again, because the free space of /var/lib (etcd, containerd)
+// differed on every read; the loop ran back to back and the agent used
+// more than one core. Its own reports must not wake it.
+func TestOnlyReportsChangedIgnoresTheOwnReportsOfTheAgent(t *testing.T) {
+	reported := metav1.Now()
+	before := &v1alpha1.Host{ObjectMeta: metav1.ObjectMeta{Name: "node-a", ResourceVersion: "1"}, Status: v1alpha1.HostStatus{
+		Checks:    &v1alpha1.HostChecks{VarLibFreeBytes: 42 << 30, TimeSynced: true},
+		Inventory: v1alpha1.Inventory{MemoryBytes: 8 << 30},
+	}}
+	written := before.DeepCopy()
+	written.ResourceVersion = "2"
+	written.Status.Checks.VarLibFreeBytes -= 4096
+	written.Status.Inventory.MemoryBytes = 16 << 30
+	written.Status.ReportedAt = &reported
+	written.Status.RebootRequired = true
+	if !onlyReportsChanged(before, written) {
+		t.Fatal("the own status write of the agent must not wake it")
+	}
+	labelled := written.DeepCopy()
+	labelled.Labels = map[string]string{"a": "b"}
+	conditioned := written.DeepCopy()
+	conditioned.Status.Conditions = []metav1.Condition{{Type: v1alpha1.ConditionManagementApplied, Status: metav1.ConditionTrue}}
+	if onlyReportsChanged(written, labelled) || onlyReportsChanged(written, conditioned) {
+		t.Fatal("metadata and other status changes must wake the agent")
 	}
 }
