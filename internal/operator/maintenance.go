@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -1028,6 +1029,15 @@ func (r *MaintenanceReconciler) leave(ctx context.Context, host *v1alpha1.Host) 
 	switch {
 	case err == nil:
 		node = &current
+		if current.Spec.Unschedulable {
+			canaries, err := monFailoverCanaries(ctx, r.Client)
+			if err != nil {
+				return ctrl.Result{}, err
+			}
+			if len(canaries) > 0 {
+				return requeueAfter(maintenanceStepInterval, r.setStatus(ctx, host, host.Status.Maintenance, metav1.ConditionTrue, v1alpha1.ReasonLeavingMaintenance, fmt.Sprintf("waiting for Rook to end its failover of a monitor (%s) before the uncordon: the host would take the new monitor and Rook would replace the monitor of the host", strings.Join(canaries, ", "))))
+			}
+		}
 		if err := setUnschedulable(ctx, r.Client, host.Name, false); err != nil {
 			return ctrl.Result{}, err
 		}
@@ -1066,6 +1076,30 @@ func (r *MaintenanceReconciler) leave(ctx context.Context, host *v1alpha1.Host) 
 	}
 	r.event(host, corev1.EventTypeNormal, v1alpha1.ReasonNotInMaintenance, message)
 	return ctrl.Result{}, ensureMaintenanceFinalizer(ctx, r.Client, host, false)
+}
+
+// monFailoverCanaries lists the canary Deployments (rook-ceph-mon-<id>-canary)
+// of a monitor failover that Rook runs now. Rook fails over a monitor that
+// is out of quorum for about 20 minutes: it scales the monitor to 0 and
+// places a canary for its replacement on a host without a monitor. On a
+// cluster where only the host in maintenance has none, the canary waits,
+// Pending, until Rook gives up after a few minutes and scales the old
+// monitor back. Uncordoned in that time, the host takes the canary, and
+// Rook replaces the monitor of the host (a new monitor ID and Service IP,
+// the CSI configuration rewritten) instead of keeping it.
+func monFailoverCanaries(ctx context.Context, c client.Client) ([]string, error) {
+	var deployments appsv1.DeploymentList
+	if err := c.List(ctx, &deployments, client.InNamespace(storageNamespace)); err != nil {
+		return nil, err
+	}
+	var names []string
+	for _, deployment := range deployments.Items {
+		if strings.HasPrefix(deployment.Name, rookMonApp+"-") && strings.HasSuffix(deployment.Name, "-canary") {
+			names = append(names, deployment.Name)
+		}
+	}
+	slices.Sort(names)
+	return names, nil
 }
 
 // leaveCeph clears the noout flags once the OSDs of the host are up, then

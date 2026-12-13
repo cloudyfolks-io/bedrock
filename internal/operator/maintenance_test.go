@@ -453,6 +453,46 @@ func TestMaintenanceDrainsAgainWhatStartsOnTheHostWhileItWasUncordoned(t *testin
 	}
 }
 
+// Rook fails over the monitor of a host that is in maintenance for about
+// 20 minutes: its canary for the replacement waits Pending (no other host
+// can take it) until Rook gives up and scales the old monitor back. A host
+// uncordoned in that time takes the canary and loses its monitor to a new
+// one, so leaving waits for the canary to go before it uncordons.
+func TestMaintenanceLeavesOnlyWhenRookRunsNoMonitorFailover(t *testing.T) {
+	w := newMaintWorld(t)
+	w.setMaintenance("n3", true)
+	for range 4 {
+		w.reconcile("n3")
+	}
+	if !v1alpha1.InMaintenance(w.host("n3")) {
+		t.Fatalf("not in maintenance: %+v", w.host("n3").Status.Maintenance)
+	}
+	canary := removalDeployment("rook-ceph-mon-d-canary", rookMonApp, "")
+	canary.Spec.Template.Spec.NodeSelector = nil
+	w.create(canary)
+
+	w.setMaintenance("n3", false)
+	w.reconcile("n3")
+	if !w.node("n3").Spec.Unschedulable {
+		t.Fatal("the host must stay cordoned while Rook places a monitor canary")
+	}
+	if c := w.condition("n3"); c.Reason != v1alpha1.ReasonLeavingMaintenance || !strings.Contains(c.Message, "waiting for Rook to end its failover of a monitor (rook-ceph-mon-d-canary)") {
+		t.Fatalf("condition %+v", c)
+	}
+
+	must(t, w.c.Delete(w.ctx, canary))
+	w.reconcile("n3")
+	if w.node("n3").Spec.Unschedulable {
+		t.Fatal("the host is uncordoned once the canary is gone")
+	}
+	// A canary that appears after the uncordon does not cordon it again.
+	w.create(removalDeployment("rook-ceph-mon-e-canary", rookMonApp, ""))
+	w.reconcile("n3")
+	if w.node("n3").Spec.Unschedulable {
+		t.Fatal("leaving never cordons again")
+	}
+}
+
 func TestMaintenanceProblems(t *testing.T) {
 	base := func() maintenanceFacts {
 		now := time.Date(2026, 12, 13, 9, 0, 0, 0, time.UTC)

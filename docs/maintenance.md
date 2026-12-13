@@ -374,8 +374,14 @@ within a second) are drained again; end the maintenance instead.
 - **The Ceph monitor of the host** is out of quorum. Rook replaces a
   monitor that is out of quorum for about 20 minutes (its 10-minute timeout,
   once more because the pod is not scheduled) when another host without a
-  monitor can take it; on a 3-host cluster no host can, and Rook keeps it.
-  On larger clusters a long maintenance can thus end with the monitor on
+  monitor can take it: it scales the monitor to 0 and places a canary
+  Deployment `rook-ceph-mon-<id>-canary` for the new one. On a 3-host
+  cluster no other host can; the canary waits `Pending` for about 4 minutes,
+  then Rook gives up, scales the old monitor back and tries again later.
+  The maintenance does not uncordon the host while such a canary exists
+  (the host would take it, and Rook would replace the monitor of the host
+  with a new ID and Service IP), so leaving can wait up to those 4 minutes.
+  On larger clusters a long maintenance can end with the monitor on
   another host; that is normal.
 - **Upgrades** refuse to start while a host is in maintenance.
 
@@ -386,7 +392,8 @@ When `spec.maintenance` is `false` again, the operator writes the phase
 
 1. deletes the migrations it created (a cancelled entering stops its
    running migrations; the VMs that moved stay where they are);
-2. uncordons the Node;
+2. uncordons the Node, once no monitor failover of Rook runs (no
+   `rook-ceph-mon-*-canary` Deployment, see below);
 3. waits until the OSDs of the host are up, then clears their `noout`
    (`ceph osd rm-noout`). Cleared earlier, Ceph would mark them out at once:
    they were down longer than `mon_osd_down_out_interval`;
