@@ -105,34 +105,39 @@ func TestMaintenanceInhibitsOnlyWhatTheMaintenanceExplains(t *testing.T) {
 		target map[string]string
 		held   bool
 	}{
-		"an OSD of the host":                          {alert("CephOSDDown", "warning", "ceph_daemon", "osd.1", "host", "e2e-2"), true},
-		"the monitor of the host":                     {alert("CephMonQuorumAtRisk", "warning", "ceph_daemon", "mon.h", "host", "e2e-2"), true},
-		"PGs degraded":                                {alert("CephPGsNotClean", "warning"), true},
-		"HEALTH_WARN of a host down":                  {alert("CephHealthWarning", "warning", "checks", "host-down"), true},
-		"an OSD of another host":                      {alert("CephOSDDown", "warning", "ceph_daemon", "osd.2", "host", "e2e-1"), false},
-		"an OSD without metadata":                     {alert("CephOSDDown", "warning", "ceph_daemon", "osd.7"), false},
-		"the monitor of another host":                 {alert("CephMonQuorumAtRisk", "warning", "ceph_daemon", "mon.g", "host", "e2e-1"), false},
-		"HEALTH_WARN with another check":              {alert("CephHealthWarning", "warning", "checks", "other"), false},
-		"HEALTH_ERR":                                  {alert("CephHealthError", "critical"), false},
-		"the monitor quorum lost":                     {alert("CephMonQuorumLost", "critical"), false},
-		"PGs inactive":                                {alert("CephPGsNotActive", "critical"), false},
-		"slow operations":                             {alert("CephSlowOps", "warning"), false},
-		"an OSD full":                                 {alert("CephOSDFull", "critical"), false},
-		"no Ceph metrics":                             {alert("CephMetricsAbsent", "warning"), false},
-		"the maintenance stuck":                       {alert("BedrockHostMaintenanceStuck", "warning", "name", "e2e-2"), false},
-		"the maintenance itself is not muted by kind": {maintenance, false},
-		"storage with OSDs down":                      {alert("BedrockClusterConditionFalse", "warning", "namespace", "bedrock-system", "type", "StorageReady", "reason", "OSDsNotUp"), true},
-		"storage for another reason":                  {alert("BedrockClusterConditionFalse", "warning", "namespace", "bedrock-system", "type", "StorageReady", "reason", "NotReady"), false},
-		"another condition":                           {alert("BedrockClusterConditionFalse", "warning", "namespace", "bedrock-system", "type", "VirtualizationReady", "reason", "OSDsNotUp"), false},
-		"the OSD Deployment":                          {alert("KubeDeploymentReplicasMismatch", "warning", "deployment", "rook-ceph-osd-1"), true},
-		"the monitor Deployment":                      {alert("KubeDeploymentReplicasMismatch", "warning", "deployment", "rook-ceph-mon-h"), true},
-		"the mgr Deployment":                          {alert("KubeDeploymentReplicasMismatch", "warning", "deployment", "rook-ceph-mgr-a"), false},
-		"a Deployment elsewhere":                      {alert("KubeDeploymentReplicasMismatch", "warning", "namespace", "tenant-a", "deployment", "rook-ceph-osd-1"), false},
-		"the Pending OSD pod":                         {alert("KubePodNotReady", "warning", "pod", "rook-ceph-osd-1-57cf77df46-n6xqm"), true},
-		"a pod elsewhere":                             {alert("KubePodNotReady", "warning", "namespace", "kube-system", "pod", "coredns-1"), false},
-		"the monitor budget":                          {alert("KubePdbNotEnoughHealthyPods", "warning", "poddisruptionbudget", "rook-ceph-mon-pdb"), true},
-		"the mds budget":                              {alert("KubePdbNotEnoughHealthyPods", "warning", "poddisruptionbudget", "rook-ceph-mds-bedrock-fs"), false},
-		"a crash looping OSD container":               {alert("KubePodCrashLooping", "warning", "pod", "rook-ceph-osd-2-abc"), false},
+		"an OSD of the host":          {alert("CephOSDDown", "warning", "ceph_daemon", "osd.1", "host", "e2e-2"), true},
+		"the monitor of the host":     {alert("CephMonQuorumAtRisk", "warning", "ceph_daemon", "mon.h", "host", "e2e-2"), true},
+		"PGs degraded":                {alert("CephPGsNotClean", "warning"), true},
+		"HEALTH_WARN of a host down":  {alert("CephHealthWarning", "warning", "checks", "host-down"), true},
+		"an OSD of another host":      {alert("CephOSDDown", "warning", "ceph_daemon", "osd.2", "host", "e2e-1"), false},
+		"an OSD without metadata":     {alert("CephOSDDown", "warning", "ceph_daemon", "osd.7"), false},
+		"the monitor of another host": {alert("CephMonQuorumAtRisk", "warning", "ceph_daemon", "mon.g", "host", "e2e-1"), false},
+		// Round 6: mon d of e2e-2, its pod Pending during the maintenance,
+		// with the swapped hostnames of a stale mgr; the host now comes
+		// from the Rook pod (promtool case in internal/release).
+		"the monitor of the host after a monitor replacement": {alert("CephMonQuorumAtRisk", "warning", "ceph_daemon", "mon.d", "host", "e2e-2", "pod", "rook-ceph-mgr-a-5b77446f97-l728n"), true},
+		"a monitor without a pod":                             {alert("CephMonQuorumAtRisk", "warning", "ceph_daemon", "mon.e"), false},
+		"HEALTH_WARN with another check":                      {alert("CephHealthWarning", "warning", "checks", "other"), false},
+		"HEALTH_ERR":                                          {alert("CephHealthError", "critical"), false},
+		"the monitor quorum lost":                             {alert("CephMonQuorumLost", "critical"), false},
+		"PGs inactive":                                        {alert("CephPGsNotActive", "critical"), false},
+		"slow operations":                                     {alert("CephSlowOps", "warning"), false},
+		"an OSD full":                                         {alert("CephOSDFull", "critical"), false},
+		"no Ceph metrics":                                     {alert("CephMetricsAbsent", "warning"), false},
+		"the maintenance stuck":                               {alert("BedrockHostMaintenanceStuck", "warning", "name", "e2e-2"), false},
+		"the maintenance itself is not muted by kind":         {maintenance, false},
+		"storage with OSDs down":                              {alert("BedrockClusterConditionFalse", "warning", "namespace", "bedrock-system", "type", "StorageReady", "reason", "OSDsNotUp"), true},
+		"storage for another reason":                          {alert("BedrockClusterConditionFalse", "warning", "namespace", "bedrock-system", "type", "StorageReady", "reason", "NotReady"), false},
+		"another condition":                                   {alert("BedrockClusterConditionFalse", "warning", "namespace", "bedrock-system", "type", "VirtualizationReady", "reason", "OSDsNotUp"), false},
+		"the OSD Deployment":                                  {alert("KubeDeploymentReplicasMismatch", "warning", "deployment", "rook-ceph-osd-1"), true},
+		"the monitor Deployment":                              {alert("KubeDeploymentReplicasMismatch", "warning", "deployment", "rook-ceph-mon-h"), true},
+		"the mgr Deployment":                                  {alert("KubeDeploymentReplicasMismatch", "warning", "deployment", "rook-ceph-mgr-a"), false},
+		"a Deployment elsewhere":                              {alert("KubeDeploymentReplicasMismatch", "warning", "namespace", "tenant-a", "deployment", "rook-ceph-osd-1"), false},
+		"the Pending OSD pod":                                 {alert("KubePodNotReady", "warning", "pod", "rook-ceph-osd-1-57cf77df46-n6xqm"), true},
+		"a pod elsewhere":                                     {alert("KubePodNotReady", "warning", "namespace", "kube-system", "pod", "coredns-1"), false},
+		"the monitor budget":                                  {alert("KubePdbNotEnoughHealthyPods", "warning", "poddisruptionbudget", "rook-ceph-mon-pdb"), true},
+		"the mds budget":                                      {alert("KubePdbNotEnoughHealthyPods", "warning", "poddisruptionbudget", "rook-ceph-mds-bedrock-fs"), false},
+		"a crash looping OSD container":                       {alert("KubePodCrashLooping", "warning", "pod", "rook-ceph-osd-2-abc"), false},
 	}
 	for profile, targets := range profiles {
 		config, _ := alertmanagerFor(t, targets)
@@ -176,6 +181,40 @@ func prometheusAlerts(t *testing.T, files ...string) map[string]map[string]any {
 	return out
 }
 
+// prometheusRecords maps the recording rules of the files to their
+// expressions.
+func prometheusRecords(t *testing.T, files ...string) map[string]string {
+	t.Helper()
+	out := map[string]string{}
+	for _, file := range files {
+		raw, err := os.ReadFile(filepath.Join("..", "..", "manifests", "71-kube-prometheus-stack", file))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var rule struct {
+			Spec struct {
+				Groups []struct {
+					Rules []struct {
+						Record string `json:"record"`
+						Expr   string `json:"expr"`
+					} `json:"rules"`
+				} `json:"groups"`
+			} `json:"spec"`
+		}
+		if err := sigyaml.Unmarshal(raw, &rule); err != nil {
+			t.Fatal(err)
+		}
+		for _, group := range rule.Spec.Groups {
+			for _, record := range group.Rules {
+				if record.Record != "" {
+					out[record.Record] = record.Expr
+				}
+			}
+		}
+	}
+	return out
+}
+
 // The operator ends a maintenance when ceph status says the host is back.
 // The alerts it held (CephOSDDown, CephMonQuorumAtRisk, StorageReady)
 // resolve a scrape and an evaluation later, StorageReady up to two
@@ -192,7 +231,8 @@ func TestMaintenanceInhibitionOutlastsTheMaintenance(t *testing.T) {
 
 // The inhibit rules name labels that the alert rules must carry: the
 // source alert fires at once with the label host, the per-host Ceph alerts
-// carry host from the Ceph metadata (and still fire without it), and
+// carry host (the OSDs from the Ceph metadata, the monitors from their
+// Rook pod) and still fire without it, and
 // CephHealthWarning says with checks whether a host down explains it.
 func TestMaintenanceInhibitRulesMatchTheAlertRules(t *testing.T) {
 	alerts := prometheusAlerts(t, "40-ceph-alerts.yaml", "41-bedrock-alerts.yaml")
@@ -206,11 +246,23 @@ func TestMaintenanceInhibitRulesMatchTheAlertRules(t *testing.T) {
 	if expr := source["expr"].(string); !strings.Contains(expr, "bedrock_host_maintenance_phase_start_timestamp_seconds") || !strings.Contains(expr, `"host", "$1", "name"`) || !strings.Contains(expr, "max by (name)") {
 		t.Errorf("source expr %q", expr)
 	}
-	for name, metadata := range map[string]string{"CephOSDDown": "ceph_osd_metadata", "CephMonQuorumAtRisk": "ceph_mon_metadata"} {
-		expr := alerts[name]["expr"].(string)
-		if !strings.Contains(expr, "group_left(host)") || !strings.Contains(expr, `label_replace(`+metadata+`, "host", "$1", "hostname", "(.*)")`) || !strings.Contains(expr, "unless on(ceph_daemon) "+metadata) || !strings.Contains(expr, "topk by (ceph_daemon) (1,") {
-			t.Errorf("%s: expr %q", name, expr)
-		}
+	osd := alerts["CephOSDDown"]["expr"].(string)
+	if !strings.Contains(osd, "group_left(host)") || !strings.Contains(osd, `label_replace(ceph_osd_metadata, "host", "$1", "hostname", "(.*)")`) || !strings.Contains(osd, "unless on(ceph_daemon) ceph_osd_metadata") || !strings.Contains(osd, "topk by (ceph_daemon) (1,") {
+		t.Errorf("CephOSDDown: expr %q", osd)
+	}
+	// After a monitor replacement the mgr exports the hostnames of
+	// ceph_mon_metadata in the old rank order until it restarts (round 6:
+	// the monitor of the host in maintenance was named on another host and
+	// escaped the inhibition), so the monitor alert takes the host from
+	// the Node of the Rook pod of the monitor (bedrock:ceph_mon_host:info,
+	// tested with promtool in internal/release).
+	mon := alerts["CephMonQuorumAtRisk"]["expr"].(string)
+	if strings.Contains(mon, "ceph_mon_metadata") || !strings.Contains(mon, "group_left(host) bedrock:ceph_mon_host:info") || !strings.Contains(mon, "unless on(ceph_daemon) bedrock:ceph_mon_host:info") {
+		t.Errorf("CephMonQuorumAtRisk: expr %q", mon)
+	}
+	monHost := prometheusRecords(t, "40-ceph-alerts.yaml")["bedrock:ceph_mon_host:info"]
+	if !strings.Contains(monHost, `kube_pod_info{namespace="rook-ceph", pod=~"rook-ceph-mon-[a-z]+-[a-z0-9]+-[a-z0-9]+"`) || !strings.Contains(monHost, `"host", "$1", "node", "(.+)"`) || strings.Contains(monHost, "ceph_mon_metadata") {
+		t.Errorf("bedrock:ceph_mon_host:info: expr %q", monHost)
 	}
 	health := alerts["CephHealthWarning"]["expr"].(string)
 	if !strings.Contains(health, `"checks", "host-down"`) || !strings.Contains(health, `"checks", "other"`) {

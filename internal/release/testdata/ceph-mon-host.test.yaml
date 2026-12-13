@@ -1,0 +1,150 @@
+rule_files:
+  - rules.yaml
+evaluation_interval: 30s
+tests:
+  - name: the host of a monitor is the Node of its Rook pod, not the hostname of stale mgr metadata
+    interval: 1m
+    input_series:
+      - series: 'ceph_mon_metadata{ceph_daemon="mon.c", hostname="e2e-2", rank="1"}'
+        values: '1x20'
+      - series: 'ceph_mon_metadata{ceph_daemon="mon.d", hostname="e2e-1", rank="2"}'
+        values: '1x20'
+      - series: 'ceph_mon_quorum_status{ceph_daemon="mon.c"}'
+        values: '0x20'
+      - series: 'ceph_mon_quorum_status{ceph_daemon="mon.d"}'
+        values: '1x20'
+      - series: 'kube_pod_info{namespace="rook-ceph", pod="rook-ceph-mon-c-775cb6b55f-j6dlk", node="e2e-1"}'
+        values: '1x20'
+      - series: 'kube_pod_info{namespace="rook-ceph", pod="rook-ceph-mon-d-6758cc75dd-cmncb", node="e2e-2"}'
+        values: '1x20'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: CephMonQuorumAtRisk
+        exp_alerts:
+          - exp_labels: {severity: warning, ceph_daemon: mon.c, host: e2e-1}
+  # Round 6, T5: Rook had replaced mon b by d, the active mgr exported
+  # mon.c on e2e-2 and mon.d on e2e-1 (swapped), and mon d was the monitor
+  # of e2e-2, in maintenance: drained, its pod Pending without a Node. The
+  # alert fired with host e2e-1 and escaped the inhibition of e2e-2. The
+  # pod of mon d stays Pending longer than the 1h window to show that the
+  # host is carried for as long as the pod waits.
+  - name: a monitor whose pod is Pending keeps the Node of its last scheduled pod, with stale mgr metadata
+    interval: 1m
+    input_series:
+      - series: 'ceph_mon_metadata{ceph_daemon="mon.a", hostname="e2e-0", rank="0"}'
+        values: '1x130'
+      - series: 'ceph_mon_metadata{ceph_daemon="mon.c", hostname="e2e-2", rank="1"}'
+        values: '1x130'
+      - series: 'ceph_mon_metadata{ceph_daemon="mon.d", hostname="e2e-1", rank="2"}'
+        values: '1x130'
+      - series: 'ceph_mon_quorum_status{ceph_daemon="mon.a"}'
+        values: '1x130'
+      - series: 'ceph_mon_quorum_status{ceph_daemon="mon.c"}'
+        values: '1x130'
+      - series: 'ceph_mon_quorum_status{ceph_daemon="mon.d"}'
+        values: '1x9 0x120'
+      - series: 'kube_pod_info{namespace="rook-ceph", pod="rook-ceph-mon-a-69dc5dd568-tkrwc", node="e2e-0"}'
+        values: '1x130'
+      - series: 'kube_pod_info{namespace="rook-ceph", pod="rook-ceph-mon-c-775cb6b55f-j6dlk", node="e2e-1"}'
+        values: '1x130'
+      - series: 'kube_pod_info{namespace="rook-ceph", pod="rook-ceph-mon-d-6758cc75dd-d7jqs", node="e2e-2"}'
+        values: '1x9 stale'
+      - series: 'kube_pod_info{namespace="rook-ceph", pod="rook-ceph-mon-d-6758cc75dd-nrbjm", node=""}'
+        values: '_x9 1x120'
+      - series: 'kube_pod_info{namespace="rook-ceph", pod="rook-ceph-mon-d-canary-5f6b7c8d9-x7k2q", node="e2e-1"}'
+        values: '_x60 1x10 stale'
+    promql_expr_test:
+      - expr: bedrock:ceph_mon_host:info
+        eval_time: 65m
+        exp_samples:
+          - labels: 'bedrock:ceph_mon_host:info{ceph_daemon="mon.a", host="e2e-0"}'
+            value: 1
+          - labels: 'bedrock:ceph_mon_host:info{ceph_daemon="mon.c", host="e2e-1"}'
+            value: 1
+          - labels: 'bedrock:ceph_mon_host:info{ceph_daemon="mon.d", host="e2e-2"}'
+            value: 1
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: CephMonQuorumAtRisk
+        exp_alerts:
+          - exp_labels: {severity: warning, ceph_daemon: mon.d, host: e2e-2}
+      - eval_time: 125m
+        alertname: CephMonQuorumAtRisk
+        exp_alerts:
+          - exp_labels: {severity: warning, ceph_daemon: mon.d, host: e2e-2}
+  - name: the old pod still on its Node and the new one Pending give one host
+    interval: 1m
+    input_series:
+      - series: 'ceph_mon_quorum_status{ceph_daemon="mon.d"}'
+        values: '0x20'
+      - series: 'kube_pod_info{namespace="rook-ceph", pod="rook-ceph-mon-d-6758cc75dd-d7jqs", node="e2e-2"}'
+        values: '1x20'
+      - series: 'kube_pod_info{namespace="rook-ceph", pod="rook-ceph-mon-d-6758cc75dd-nrbjm", node=""}'
+        values: '1x20'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: CephMonQuorumAtRisk
+        exp_alerts:
+          - exp_labels: {severity: warning, ceph_daemon: mon.d, host: e2e-2}
+  - name: a monitor without a pod still fires, without a host
+    interval: 1m
+    input_series:
+      - series: 'ceph_mon_metadata{ceph_daemon="mon.b", hostname="e2e-2", rank="1"}'
+        values: '1x20'
+      - series: 'ceph_mon_quorum_status{ceph_daemon="mon.b"}'
+        values: '0x20'
+      - series: 'kube_pod_info{namespace="rook-ceph", pod="rook-ceph-mon-b-68789f4798-pbkx7", node="e2e-2"}'
+        values: '1x4 stale'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: CephMonQuorumAtRisk
+        exp_alerts:
+          - exp_labels: {severity: warning, ceph_daemon: mon.b}
+  - name: a monitor whose pod was never scheduled still fires, without a host
+    interval: 1m
+    input_series:
+      - series: 'ceph_mon_quorum_status{ceph_daemon="mon.e"}'
+        values: '0x20'
+      - series: 'kube_pod_info{namespace="rook-ceph", pod="rook-ceph-mon-e-7d9f8b6c44-q2w4z", node=""}'
+        values: '1x20'
+      - series: 'kube_pod_info{namespace="rook-ceph", pod="rook-ceph-mon-e-canary-6c8f9d7b5-z9x8w", node="e2e-1"}'
+        values: '1x20'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: CephMonQuorumAtRisk
+        exp_alerts:
+          - exp_labels: {severity: warning, ceph_daemon: mon.e}
+  - name: a monitor in the quorum does not fire
+    interval: 1m
+    input_series:
+      - series: 'ceph_mon_quorum_status{ceph_daemon="mon.a"}'
+        values: '1x20'
+      - series: 'kube_pod_info{namespace="rook-ceph", pod="rook-ceph-mon-a-69dc5dd568-tkrwc", node="e2e-0"}'
+        values: '1x20'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: CephMonQuorumAtRisk
+        exp_alerts: []
+  - name: a monitor out of the quorum for less than 5 minutes does not fire
+    interval: 1m
+    input_series:
+      - series: 'ceph_mon_quorum_status{ceph_daemon="mon.a"}'
+        values: '1x6 0x4'
+      - series: 'kube_pod_info{namespace="rook-ceph", pod="rook-ceph-mon-a-69dc5dd568-tkrwc", node="e2e-0"}'
+        values: '1x10'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: CephMonQuorumAtRisk
+        exp_alerts: []
+  - name: an OSD keeps the host of its mgr metadata
+    interval: 1m
+    input_series:
+      - series: 'ceph_osd_up{ceph_daemon="osd.2"}'
+        values: '0x20'
+      - series: 'ceph_osd_metadata{ceph_daemon="osd.2", hostname="e2e-2"}'
+        values: '1x20'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: CephOSDDown
+        exp_alerts:
+          - exp_labels: {severity: warning, ceph_daemon: osd.2, host: e2e-2}

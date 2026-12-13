@@ -34,14 +34,16 @@ spec:
             summary: 'Ceph reports HEALTH_WARN for 30 minutes.'
             description: 'The Ceph cluster is in HEALTH_WARN for longer than 30 minutes. The label checks is host-down when every check is one that a host down explains (OSD_DOWN, OSD_HOST_DOWN, PG_DEGRADED, MON_DOWN, OSD_FLAGS), otherwise other.'
             runbook_url: https://github.com/cloudyfolks-io/bedrock/blob/main/docs/alerts.md#cephhealthwarning
+        - record: bedrock:ceph_mon_host:info
+          expr: 'topk by (ceph_daemon) (1, max by (ceph_daemon, host) (label_replace(label_replace(kube_pod_info{namespace="rook-ceph", pod=~"rook-ceph-mon-[a-z]+-[a-z0-9]+-[a-z0-9]+", node!=""}, "ceph_daemon", "mon.$1", "pod", "rook-ceph-mon-([a-z]+)-.*"), "host", "$1", "node", "(.+)")) or on(ceph_daemon) (max by (ceph_daemon, host) (last_over_time(bedrock:ceph_mon_host:info[1h])) and on(ceph_daemon) label_replace(kube_pod_info{namespace="rook-ceph", pod=~"rook-ceph-mon-[a-z]+-[a-z0-9]+-[a-z0-9]+", node=""}, "ceph_daemon", "mon.$1", "pod", "rook-ceph-mon-([a-z]+)-.*")))'
         - alert: CephMonQuorumAtRisk
-          expr: '(ceph_mon_quorum_status == 0) * on(ceph_daemon) group_left(host) topk by (ceph_daemon) (1, label_replace(ceph_mon_metadata, "host", "$1", "hostname", "(.*)")) or ((ceph_mon_quorum_status == 0) unless on(ceph_daemon) ceph_mon_metadata)'
+          expr: '(ceph_mon_quorum_status == 0) * on(ceph_daemon) group_left(host) bedrock:ceph_mon_host:info or ((ceph_mon_quorum_status == 0) unless on(ceph_daemon) bedrock:ceph_mon_host:info)'
           for: 5m
           labels:
             severity: warning
           annotations:
             summary: 'A Ceph monitor is out of quorum.'
-            description: 'The Ceph monitor {{ $labels.ceph_daemon }} on the host {{ $labels.host }} is not in the quorum. One more failure can stop the cluster.'
+            description: 'The Ceph monitor {{ $labels.ceph_daemon }} on the host {{ $labels.host }} is not in the quorum. One more failure can stop the cluster. The host is the Node of the Rook pod of the monitor (empty when the monitor has no pod).'
             runbook_url: https://github.com/cloudyfolks-io/bedrock/blob/main/docs/alerts.md#cephmonquorumatrisk
         - alert: CephMonQuorumLost
           expr: '(count(ceph_mon_quorum_status == 1) or vector(0)) <= count(ceph_mon_quorum_status) / 2'

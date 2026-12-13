@@ -57,7 +57,9 @@ The label `checks` is `host-down` when every active check is one that a host tha
 
 ### CephMonQuorumAtRisk
 
-One alert for each monitor out of the quorum, with the labels `ceph_daemon` and `host` (the `hostname` of `ceph_mon_metadata`). Find the monitor with `ceph quorum_status`. Check the pod rook-ceph-mon-* and its host. Do not restart other monitors until the first one is back. Alertmanager holds the alert of the host in maintenance.
+One alert for each monitor out of the quorum, with the labels `ceph_daemon` and `host`. The `host` is the Node of the Rook pod of the monitor (`kube_pod_info` of `rook-ceph-mon-<id>-*` in `rook-ceph`, recorded as `bedrock:ceph_mon_host:info`). While the pod is `Pending` without a Node (the monitor of a host in maintenance: Rook pins it to its host, which is cordoned), `host` stays the Node of its last scheduled pod. A monitor without any pod (Rook scaled its Deployment to 0 during a failover, or removed it) has no `host`, and its alert still fires. Find the monitor with `ceph quorum_status`. Check the pod rook-ceph-mon-* and its host. Do not restart other monitors until the first one is back. Alertmanager holds the alert of the host in maintenance.
+
+**Known upstream issue.** The alert does not use the `hostname` of `ceph_mon_metadata`: after a monitor replacement (a Rook failover, a host removal) the active Ceph mgr can export the hostnames of the monitors in the old rank order until the mgr restarts (Ceph 20.2.4; seen on the lab: `mon.c` and `mon.d` swapped, so the alert of the monitor of a host in maintenance named another host and escaped the inhibition). `ceph mon metadata` is right. To make the mgr metadata right again, for dashboards that read it, run `ceph mgr fail` once.
 
 ### CephMonQuorumLost
 
@@ -65,7 +67,7 @@ Bring back the monitor hosts first. If the hosts are lost, use the Rook disaster
 
 ### CephOSDDown
 
-The label `host` is the `hostname` of `ceph_osd_metadata`; Alertmanager holds the alert of the host in maintenance. Check the pod rook-ceph-osd-* and the disk of the host. If the disk failed, replace it. Check the usage rule CephOSDUsageAboveOneLossLimit first: a full sibling OSD makes the recovery fail.
+The label `host` is the `hostname` of `ceph_osd_metadata` (the mgr reads the metadata of an OSD again each time the OSD starts, so it follows an OSD to another host, unlike the monitor metadata of [CephMonQuorumAtRisk](#cephmonquorumatrisk)); Alertmanager holds the alert of the host in maintenance. Check the pod rook-ceph-osd-* and the disk of the host. If the disk failed, replace it. Check the usage rule CephOSDUsageAboveOneLossLimit first: a full sibling OSD makes the recovery fail.
 
 ### CephOSDNearFull
 
@@ -443,7 +445,7 @@ While it fires, inhibit rules of Alertmanager hold these alerts, because the mai
 | Alert | Held | Why |
 |---|---|---|
 | `CephOSDDown` | when its `host` is the host in maintenance | The drain stops the OSDs of the host; their `noout` flag keeps them `in`. |
-| `CephMonQuorumAtRisk` | when its `host` is the host in maintenance | The drain stops the monitor of the host; the checks before the maintenance made sure the others hold the quorum. |
+| `CephMonQuorumAtRisk` | when its `host` (the Node of its Rook pod) is the host in maintenance | The drain stops the monitor of the host; the checks before the maintenance made sure the others hold the quorum. |
 | `CephPGsNotClean` | always | Every PG with a copy on the host is undersized and degraded until the host is back and Ceph recovered (the phase `Leaving` waits for that). |
 | `CephHealthWarning` | with `checks="host-down"` | Every check is one of `OSD_DOWN`, `OSD_HOST_DOWN`, `PG_DEGRADED`, `MON_DOWN`, `OSD_FLAGS`. |
 | `BedrockClusterConditionFalse` | for `StorageReady` with the reason `OSDsNotUp` | The OSDs of the host are down. |
