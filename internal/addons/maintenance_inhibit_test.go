@@ -6,6 +6,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	sigyaml "sigs.k8s.io/yaml"
 )
@@ -173,6 +174,20 @@ func prometheusAlerts(t *testing.T, files ...string) map[string]map[string]any {
 		}
 	}
 	return out
+}
+
+// The operator ends a maintenance when ceph status says the host is back.
+// The alerts it held (CephOSDDown, CephMonQuorumAtRisk, StorageReady)
+// resolve a scrape and an evaluation later, StorageReady up to two
+// minutes later: on the lab they were active, not inhibited, for 20 s to
+// 80 s after the maintenance ended. The source must keep firing longer.
+func TestMaintenanceInhibitionOutlastsTheMaintenance(t *testing.T) {
+	source := prometheusAlerts(t, "41-bedrock-alerts.yaml")["BedrockHostInMaintenance"]
+	value, _ := source["keep_firing_for"].(string)
+	keep, err := time.ParseDuration(value)
+	if err != nil || keep < 5*time.Minute {
+		t.Fatalf("BedrockHostInMaintenance keep_firing_for %q, want at least 5m", value)
+	}
 }
 
 // The inhibit rules name labels that the alert rules must carry: the

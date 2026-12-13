@@ -436,7 +436,7 @@ The rules are in the PrometheusRule of the Bedrock alerts, on the operator serie
 
 ### BedrockHostInMaintenance
 
-Information, no action: the host `name` is entering, in or leaving maintenance (`bedrock_host_maintenance_phase_start_timestamp_seconds` exists for it). It fires at once and has the label `host`. Like other `info` alerts it goes to `alertmanager.webhook-url` (the `legacy` profile: the info webhook), never to mail.
+Information, no action: the host `name` is entering, in or leaving maintenance (`bedrock_host_maintenance_phase_start_timestamp_seconds` exists for it). It fires at once and has the label `host`. It keeps firing for 5 minutes after the maintenance ended (`keep_firing_for`): the operator ends the maintenance as soon as `ceph status` says the host is back, and the Ceph metrics, the alerts on them and `StorageReady` follow up to a minute or two later; without the margin they would reach the receivers after every maintenance. Like other `info` alerts it goes to `alertmanager.webhook-url` (the `legacy` profile: the info webhook), never to mail.
 
 While it fires, inhibit rules of Alertmanager hold these alerts, because the maintenance of this one host explains them:
 

@@ -356,8 +356,10 @@ pods left 12 (evictions wait for PodDisruptionBudgets): ...`. The alert
 
 The host can be powered off, rebooted or repaired. Ceph is `HEALTH_WARN`
 (the monitor and the OSDs of the host down, PGs undersized, `noout` on the
-OSDs of the host), and the Ceph alerts of a degraded cluster fire: that is
-expected. The operator keeps the cordon and the flags: an uncordon by hand
+OSDs of the host). Alertmanager holds the Ceph and Kubernetes alerts that
+the maintenance of this host explains, until 5 minutes after it ended (see
+[BedrockHostInMaintenance](alerts.md#bedrockhostinmaintenance)); an OSD or a
+monitor of another host that goes down still fires. The operator keeps the cordon and the flags: an uncordon by hand
 is undone (event `Recordoned`), and the pods that the scheduler put on the
 host meanwhile (its monitor and OSDs wait for it, `Pending`, and start
 within a second) are drained again; end the maintenance instead.
