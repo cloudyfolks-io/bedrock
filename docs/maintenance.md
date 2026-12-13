@@ -197,6 +197,188 @@ install NetworkManager, move the host network to it, and enable it
 (`systemctl enable --now NetworkManager`). The agent reports it at its next
 report and the handler starts on the host.
 
+## Host maintenance
+
+Maintenance mode takes one host out of service for work on it (hardware,
+firmware, a reboot, a power-off) and brings it back. Turn it on with the
+switch on the host page of the panel, or:
+
+```
+kubectl patch host <host> --type merge -p '{"spec":{"maintenance":true}}'    # enter
+kubectl patch host <host> --type merge -p '{"spec":{"maintenance":false}}'   # leave
+kubectl get host                                                             # column Maintenance
+kubectl get host <host> -o jsonpath='{.status.conditions[?(@.type=="MaintenanceMode")]}'
+```
+
+The condition `MaintenanceMode` of the Host shows where it is:
+
+| Status | Reason | Meaning |
+|---|---|---|
+| `False` | `MaintenanceRefused` | Asked for, but the checks refuse it. The message lists the reasons. Nothing was changed. |
+| `False` | `EnteringMaintenance` | The host enters maintenance. The message shows the progress: VMs and pods left. |
+| `True` | `InMaintenance` | The host runs only DaemonSet pods. You may power it off or reboot it. |
+| `True` | `LeavingMaintenance` | The host comes back. The message shows what it waits for. |
+| `False` | `NotInMaintenance` | The host is back in service (or was never in maintenance). |
+
+`status.maintenance` of the Host holds the phase (`Entering`,
+`InMaintenance`, `Leaving`), the times (`startedAt`, `enteredAt`,
+`leavingAt`), the OSDs on which the operator set `noout` (`noOutOSDs`) and
+the number of VMs that live-migrated (`migrated`). The operator writes each
+step there before it acts, and every step reads the live state, so a
+restarted operator (or a new leader) continues where the old one stopped.
+
+### The checks before a maintenance
+
+The operator refuses a maintenance that would leave the cluster without
+the margin for one more failure, or that would run beside another planned
+outage. It refuses when:
+
+- another host is in maintenance (any phase, also `Leaving`): one host at
+  a time;
+- another Node is not `Ready` or is cordoned, another host is fenced (any
+  phase of `status.fencing`), or `bedrock node remove` removes another
+  host;
+- the Node of the host itself is not `Ready` (its VMs cannot migrate and its
+  pods cannot be drained), or the host itself is fenced;
+- no other `Ready` and schedulable Node can take the VMs and pods;
+- kured holds its reboot lock for any host, an upgrade runs
+  (`status.upgrade` of the Cluster) or a NodeUpgrade step runs;
+- the host is a controller and the other controllers would not hold an
+  etcd majority: the controllers that count are `Ready`, report a healthy
+  etcd member and reported in the last minutes, and are not in maintenance
+  themselves. A single controller, or two, are always refused;
+- Ceph is not at full redundancy. The maintenance takes one copy of every
+  PG of the host away for as long as it lasts, so a PG that already misses a
+  copy would go below `min_size` (its I/O stops) or lose its last copy. In
+  detail:
+  - `HEALTH_ERR` refuses;
+  - every health check refuses except the informational ones, which say
+    nothing about the redundancy or the availability of the data:
+    `RECENT_CRASH`, `RECENT_MGR_MODULE_CRASH`,
+    `AUTH_INSECURE_GLOBAL_ID_RECLAIM(_ALLOWED)`, `POOL_APP_NOT_ENABLED`,
+    `TELEMETRY_CHANGED`. So an OSD or monitor down, degraded or undersized
+    PGs, a `noout` or other flag (of another maintenance or of an admin),
+    near-full OSDs or slow operations refuse;
+  - every PG must be `active+clean` (no recovery, backfill or remap);
+  - a monitor of the host in quorum: the quorum without it must keep a
+    majority of the monitor map;
+  - every pool must keep `min_size` other hosts with an OSD up and in
+    (the failure domain is the host); below `size` but at `min_size` is
+    allowed: that is the degradation a maintenance brings;
+  - when the operator cannot read Ceph, it refuses;
+- a VM on the host cannot live-migrate (its `LiveMigratable` condition is
+  not `True`: a local disk, a host device, a ReadWriteOnce volume) and its
+  VirtualMachine lacks the annotation `bedrock.cloudyfolks.io/allow-shutdown=true`.
+  This is the rule of the upgrades: the maintenance never stops a VM
+  without that consent, whatever its KubeVirt eviction strategy. The
+  message lists each such VM.
+
+A refusal is not final. `spec.maintenance` stays `true`, the condition says
+`refused, checked again every 30 s`, and the operator starts the
+maintenance by itself as soon as the checks pass. Set `spec.maintenance:
+false` to cancel. A refused maintenance still holds automatic fencing (see
+[Host fencing](#host-fencing)). The alert `BedrockHostMaintenanceRefused`
+fires after an hour.
+
+### Entering
+
+When the checks pass, the operator writes `status.maintenance` (phase
+`Entering`) and then, step by step:
+
+1. **Cordons the Node.**
+2. **Sets `noout` on the OSDs of the host**, one flag per OSD
+   (`ceph osd add-noout osd.<id>`), and records them in `noOutOSDs`. Ceph
+   then does not mark these OSDs out while they are down, so nothing
+   rebalances during the maintenance, however long. The flag is per OSD,
+   never on the whole cluster and not on the CRUSH host: Rook's disruption
+   controller clears the `noout` of every CRUSH host that it does not drain
+   itself (`ceph osd unset-group noout <host>`), and the one of the host it
+   drains after its `osdMaintenanceTimeout` (30 minutes). An OSD that
+   appears on the host later gets the flag too.
+3. **Live-migrates the VMs** of the host: for each VMI on the Node, a
+   `VirtualMachineInstanceMigration` labelled
+   `bedrock.cloudyfolks.io/maintenance-host=<host>`, one at a time per VM,
+   up to three attempts each. A VM that cannot live-migrate but allows a
+   shutdown is stopped (its virt-launcher pod is deleted) and KubeVirt
+   starts it on another host. A VM that can do neither (it became
+   unmigratable after the checks) waits; the message says so.
+4. **Drains the other pods**, when no VMI runs on the Node any more,
+   through the eviction API: PodDisruptionBudgets hold, and the operator
+   never deletes a pod that a budget protects. DaemonSet pods, mirror pods
+   and finished pods stay. This also stops the Ceph monitor and OSDs of
+   the host gracefully (they tell Ceph that they go down, so client I/O
+   does not stall until a heartbeat timeout), and the Rook operator, the
+   Bedrock operator or any other control pod that ran there moves.
+5. When the Node runs nothing else, the phase is `InMaintenance` and the
+   condition `True`, with the time it took.
+
+While it enters, the message reads for example `Node cordoned; noout on
+osd.1; VMs left 1: tenant-a/web migrating (attempt 1)`, then `VMs left 0;
+pods left 12 (evictions wait for PodDisruptionBudgets): ...`. The alert
+`BedrockHostMaintenanceStuck` fires after 30 minutes.
+
+### In maintenance
+
+The host can be powered off, rebooted or repaired. Ceph is `HEALTH_WARN`
+(the monitor and the OSDs of the host down, PGs undersized, `noout` on the
+OSDs of the host), and the Ceph alerts of a degraded cluster fire: that is
+expected. The operator keeps the cordon and the flags: an uncordon by hand
+is undone (event `Recordoned`); end the maintenance instead.
+
+- **Reboots.** A plain reboot or power-off is fine. kured reboots a managed
+  host in maintenance too (see [Reboots with kured](#reboots-with-kured)):
+  its check accepts the Ceph warnings that come from this host only. The
+  host stays cordoned after the reboot, so its monitor and OSD pods stay
+  `Pending` until the maintenance ends; with `noout` nothing rebalances.
+- **Other hosts** do not reboot through kured and cannot enter maintenance
+  while one is in maintenance. Automatic fencing holds for the host.
+- **The Ceph monitor of the host** is out of quorum. Rook replaces a
+  monitor that is out of quorum for about 20 minutes (its 10-minute timeout,
+  once more because the pod is not scheduled) when another host without a
+  monitor can take it; on a 3-host cluster no host can, and Rook keeps it.
+  On larger clusters a long maintenance can thus end with the monitor on
+  another host; that is normal.
+- **Upgrades** refuse to start while a host is in maintenance.
+
+### Leaving
+
+When `spec.maintenance` is `false` again, the operator writes the phase
+`Leaving` (condition `True`, reason `LeavingMaintenance`) and:
+
+1. deletes the migrations it created (a cancelled entering stops its
+   running migrations; the VMs that moved stay where they are);
+2. uncordons the Node;
+3. waits until the OSDs of the host are up, then clears their `noout`
+   (`ceph osd rm-noout`). Cleared earlier, Ceph would mark them out at once:
+   they were down longer than `mon_osd_down_out_interval`;
+4. waits until the monitors of the host are back in quorum and every PG
+   is `active+clean` again: Ceph recovers the writes the host missed. The
+   message shows the PGs left;
+5. drops `status.maintenance`; the condition is `False`, reason
+   `NotInMaintenance`, with the times.
+
+A host whose Node is gone leaves at once and clears its flags. Asking for
+the maintenance again while the host leaves takes it straight back in,
+without the checks: it never stopped being out of service.
+
+VMs do not move back by themselves. The descheduler addon, when it is on,
+may move VMs to the quiet host later (see [Descheduler](#descheduler)).
+
+### With kured, fencing and node removal
+
+- **kured.** A maintenance waits while kured holds its lock for any host,
+  and kured's checks hold every other host while one is in maintenance.
+  kured keeps a Node cordoned after its reboot when it was cordoned at its
+  lock, as a host in maintenance is.
+- **Fencing.** Automatic fencing holds for a host with `spec.maintenance`
+  and while it leaves. A manual `bedrock node fence` still works.
+- **`bedrock node remove`.** The operator leaves a host that is removed
+  alone (annotation `bedrock.cloudyfolks.io/removing`): it neither
+  uncordons it nor touches its OSDs. A host in maintenance can be removed.
+- **Your own `noout`.** Do not set a cluster-wide `noout` for a host
+  maintenance: Bedrock sets the flag per OSD itself, and a cluster flag
+  makes the checks refuse every maintenance (`OSDMAP_FLAGS`).
+
 ## Reboots with kured
 
 On a Host with `spec.management.enabled: true`, the agent writes
@@ -220,8 +402,9 @@ then drains and reboots the host, if the operator finds the reboot safe.
     `active+clean`. Before the drain no Ceph warning is accepted. The hosts
     that wait share one `ceph status` per interval (a check is dated by the
     status it used, at most 5 seconds old);
-  - no other Node is `NotReady` or cordoned, and no other Host is fenced
-    (any phase of `status.fencing`);
+  - no other Node is `NotReady` or cordoned, no other Host is fenced
+    (any phase of `status.fencing`) or in maintenance (any phase of
+    `status.maintenance`);
   - the host itself is not fenced;
   - **its own cordon.** A host that you cordoned (`kubectl cordon`) and that
     runs a Ceph monitor or OSD does not reboot itself. kured would drain
@@ -233,17 +416,22 @@ then drains and reboots the host, if the operator finds the reboot safe.
     reboot with the message `the host itself is cordoned and runs Ceph
     mon.<id>, osd.<id>, which would not start again after the reboot until
     the host is uncordoned (uncordon it, or set spec.maintenance: true on
-    the Host to reboot it anyway)`. Either uncordon the host (it then
-    reboots like any other), or put the Host in maintenance
-    (`kubectl patch host <host> --type merge -p '{"spec":{"maintenance":true}}'`)
-    to let it reboot while cordoned: in maintenance you expect the outage.
-    kured keeps a host that was cordoned before its lock cordoned after the
-    reboot, so its monitor and OSDs stay down until you uncordon it; end
-    the maintenance with `kubectl uncordon <host>` and
-    `spec.maintenance: false`; Ceph is `HEALTH_OK` again one or two
-    minutes after the uncordon. A cordoned host without a Ceph monitor or OSD reboots
-    itself (kured keeps it cordoned afterwards). In every case the other
-    hosts wait while it is cordoned.
+    the Host to reboot it anyway)`. Either uncordon the host
+    (`kubectl uncordon <host>`; it then reboots like any other), or put
+    the Host in maintenance
+    (`kubectl patch host <host> --type merge -p '{"spec":{"maintenance":true}}'`,
+    see [Host maintenance](#host-maintenance)). Once the maintenance is
+    complete (condition `MaintenanceMode` `True`) the host reboots while
+    cordoned: in maintenance you expect the outage, and its OSDs carry
+    noout. While the maintenance is asked for but not complete (entering,
+    or refused), the check holds the reboot with `the host is entering
+    maintenance` or `its maintenance is not complete`. kured keeps a host
+    that was cordoned before its lock cordoned after the reboot, so its
+    monitor and OSDs stay down until the maintenance ends:
+    `spec.maintenance: false` uncordons the host, and Ceph is `HEALTH_OK`
+    again one or two minutes later. A cordoned host without a Ceph monitor
+    or OSD reboots itself (kured keeps it cordoned afterwards). In every
+    case the other hosts wait while it is cordoned or in maintenance.
 
     The operator finds the monitors and OSDs of a host in the Rook objects
     of `rook-ceph`: a `rook-ceph-mon` or `rook-ceph-osd` Deployment that is
@@ -255,12 +443,13 @@ then drains and reboots the host, if the operator finds the reboot safe.
     host whose disks Rook has not taken runs no OSD, and Rook places its
     monitors on any host.
 
-    Maintenance mode (`spec.maintenance`, the switch on the host page of the
-    panel) does not cordon or drain the host and sets no Ceph flag by
-    itself; it holds automatic fencing (see [Host fencing](#host-fencing))
-    and lets a cordoned host reboot. Do not set `noout` yourself before the
-    reboot: the check wants `HEALTH_OK`, and Rook sets `noout` on the host
-    by itself during kured's drain.
+    A host in maintenance is drained already, so Ceph is `HEALTH_WARN`
+    before the lock (its monitor and OSDs are down and carry noout). For
+    such a host the check before the lock judges Ceph like the check after
+    the drain (below): the reboot may go when only this host degrades Ceph.
+    Outside a maintenance, do not set `noout` yourself before the reboot:
+    the check wants `HEALTH_OK`, and Rook sets `noout` on the host by
+    itself during kured's drain.
 
   The command waits up to 45 seconds for a check made after it started and
   compares no clocks. Without one (an operator, CRD or agent older than this

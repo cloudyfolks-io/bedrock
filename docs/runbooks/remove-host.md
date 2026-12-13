@@ -138,6 +138,11 @@ with one replica per remaining master.
 | `waiting for Rook to fail over rook-ceph-mon-...` | Rook waits for its monitor timeout. | Wait about 10 minutes. Check the operator log if it takes longer. |
 | `... Stop it now ...` | The command needs the host stopped. | Run `sudo k0s stop` on it, or power it off. |
 
+A host in maintenance (`spec.maintenance: true`) can be removed. While the
+annotation `bedrock.cloudyfolks.io/removing` is on the Host, the maintenance
+does nothing on it: it neither uncordons the Node nor touches its OSDs. The
+purge of the OSDs drops their `noout` flags.
+
 ## Undo before step 2
 
 Before the OSDs are out, you can stop and keep the host:
