@@ -904,7 +904,23 @@ func deleteHostObjects(ctx context.Context, env RemoveEnv, target removalTarget)
 			return err
 		}
 	}
-	host := &v1alpha1.Host{}
-	host.Name = target.Name
-	return client.IgnoreNotFound(env.Client.Delete(ctx, host, client.PropagationPolicy("Background")))
+	// The removal owns the host: its Node is deleted and its OSDs purged, so
+	// of a maintenance only the migrations are left to undo. The removal
+	// does it and drops the maintenance finalizer itself, so that the Host
+	// goes also while the operator does not run.
+	if err := deleteMaintenanceMigrations(ctx, env.Client, target.Name); err != nil {
+		return err
+	}
+	var host v1alpha1.Host
+	err := env.Client.Get(ctx, client.ObjectKey{Name: target.Name}, &host)
+	if apierrors.IsNotFound(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if err := ensureMaintenanceFinalizer(ctx, env.Client, &host, false); err != nil {
+		return err
+	}
+	return client.IgnoreNotFound(env.Client.Delete(ctx, &host, client.PropagationPolicy("Background")))
 }

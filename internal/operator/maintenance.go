@@ -122,10 +122,20 @@ func (r *MaintenanceReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 	if err := r.reader().Get(ctx, req.NamespacedName, &host); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
+	if host.DeletionTimestamp != nil {
+		return r.finalize(ctx, &host)
+	}
 	if removing(host) {
 		return ctrl.Result{}, nil
 	}
 	status := host.Status.Maintenance
+	// The finalizer is on a Host exactly while it has status.maintenance:
+	// a Host out of maintenance has nothing to undo and is deleted without
+	// the operator. This also adds it to a Host that entered maintenance
+	// under an operator without the finalizer.
+	if err := ensureMaintenanceFinalizer(ctx, r.Client, &host, status != nil); err != nil {
+		return ctrl.Result{}, err
+	}
 	switch {
 	case host.Spec.Maintenance && status == nil:
 		return r.admit(ctx, &host)
@@ -430,6 +440,9 @@ func (r *MaintenanceReconciler) admit(ctx context.Context, host *v1alpha1.Host) 
 			r.event(host, corev1.EventTypeWarning, v1alpha1.ReasonMaintenanceRefused, message)
 		}
 		return requeueAfter(maintenanceRefusedInterval, r.setStatus(ctx, host, nil, metav1.ConditionFalse, v1alpha1.ReasonMaintenanceRefused, message))
+	}
+	if err := ensureMaintenanceFinalizer(ctx, r.Client, host, true); err != nil {
+		return ctrl.Result{}, err
 	}
 	status := &v1alpha1.HostMaintenanceStatus{Phase: v1alpha1.MaintenancePhaseEntering, StartedAt: metav1.NewTime(facts.Now)}
 	if err := r.setStatus(ctx, host, status, metav1.ConditionFalse, v1alpha1.ReasonEnteringMaintenance, "the checks passed; cordoning the Node"); err != nil {
@@ -1038,7 +1051,7 @@ func (r *MaintenanceReconciler) leave(ctx context.Context, host *v1alpha1.Host) 
 		return ctrl.Result{}, err
 	}
 	r.event(host, corev1.EventTypeNormal, v1alpha1.ReasonNotInMaintenance, message)
-	return ctrl.Result{}, nil
+	return ctrl.Result{}, ensureMaintenanceFinalizer(ctx, r.Client, host, false)
 }
 
 // leaveCeph clears the noout flags once the OSDs of the host are up, then

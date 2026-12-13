@@ -397,7 +397,29 @@ VM):
   and while it leaves. A manual `bedrock node fence` still works.
 - **`bedrock node remove`.** The operator leaves a host that is removed
   alone (annotation `bedrock.cloudyfolks.io/removing`): it neither
-  uncordons it nor touches its OSDs. A host in maintenance can be removed.
+  uncordons it nor touches its OSDs. A host in maintenance can be removed;
+  the removal deletes the migrations of the maintenance and drops the
+  finalizer (below) itself, because its Node is deleted and its OSDs are
+  purged.
+- **Deleting a Host.** While a Host has `status.maintenance`, it carries
+  the finalizer `bedrock.cloudyfolks.io/maintenance`. A Host out of
+  maintenance has none, so Hosts that never enter maintenance, and the
+  Hosts of an existing cluster after an upgrade, are deleted as before; a
+  Host that entered maintenance under an older operator gets the finalizer
+  from the new one. When such a Host is deleted, the operator deletes the
+  `VirtualMachineInstanceMigrations` of the maintenance (KubeVirt cancels a
+  running one), uncordons the Node and clears the `noout` flags of
+  `status.maintenance.noOutOSDs` at once, without waiting for the OSDs to
+  be up: no one would clear them later, and Ceph recovers the copies of an
+  OSD that stays down. Then the Host goes. A step that fails (Ceph does not
+  answer) is tried again every 10 s for 10 minutes after the deletion; then
+  the operator gives up, records the Warning event `MaintenanceLeftovers`
+  on the Host that names what is left and the command to undo it (for
+  example `ceph osd rm-noout osd.2`), and lets the Host go. A `noout` left
+  behind shows as the Ceph health warning `OSD_FLAGS`. Without a running
+  operator the Host stays `Terminating`; the operator ends it when it runs
+  again. The Host controller creates a new Host for a Node that is still
+  there, out of maintenance.
 - **Your own `noout`.** Do not set a cluster-wide `noout` for a host
   maintenance: Bedrock sets the flag per OSD itself, and a cluster flag
   makes the checks refuse every maintenance (`OSDMAP_FLAGS`).
