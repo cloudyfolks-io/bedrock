@@ -704,11 +704,23 @@ msgstr "Up"
 msgid "hostDetail.maintenance"
 msgstr "Maintenance mode"
 
+msgid "hostDetail.maintenance.active"
+msgstr "In maintenance."
+
 msgid "hostDetail.maintenance.confirm"
 msgstr "Enter maintenance"
 
 msgid "hostDetail.maintenance.description"
-msgstr "Virtual machines on this host migrate away. Ceph sets noout for its disks. The host stays out of scheduling until you turn the mode off."
+msgstr "Bedrock first checks that the cluster can spare this host: no other host in maintenance or down, etcd and Ceph keep their quorum, Ceph is healthy, and every virtual machine can live-migrate. Then it cordons the host, sets Ceph noout on its disks, live-migrates its virtual machines and drains its other pods. The host stays out of scheduling until you turn the mode off."
+
+msgid "hostDetail.maintenance.entering"
+msgstr "Entering maintenance."
+
+msgid "hostDetail.maintenance.leaving"
+msgstr "Leaving maintenance."
+
+msgid "hostDetail.maintenance.refused"
+msgstr "Maintenance refused. The operator checks again every 30 seconds and starts it when the checks pass; turn the switch off to cancel."
 
 msgid "hostDetail.maintenance.title"
 msgstr "Enter maintenance mode"
