@@ -42,8 +42,11 @@ const (
 // active+clean (ceph status, not a Prometheus scrape: the alert
 // BedrockRebootBlockedByCeph lags Ceph by a scrape and a rule evaluation),
 // no other host may be down, cordoned or fenced, and the host itself must
-// not be fenced. Its own cordon does not count: an admin who cordoned the
-// host still lets it reboot.
+// not be fenced. Its own cordon counts only for a host that runs a Ceph
+// monitor or OSD (see ownCordonProblem): kured drains the host and its
+// monitor and OSD pods do not start again on the cordoned Node, so Ceph
+// would stay degraded until the uncordon. Such a host reboots only in
+// maintenance (spec.maintenance). Any other cordoned host reboots itself.
 //
 // The post-drain check (status.rebootGate) runs while a Node carries kured's
 // annotation, from before kured takes the lock until after the reboot.
@@ -140,6 +143,24 @@ func (r *RebootGateReconciler) check(ctx context.Context, host v1alpha1.Host, pe
 		return nil, nil, err
 	}
 	others := otherHostRebootProblems(host.Name, nodes.Items, hosts.Items)
+	lock, err := r.kuredLockOf(ctx, host.Name)
+	if err != nil {
+		return nil, nil, err
+	}
+	var node *corev1.Node
+	if i := slices.IndexFunc(nodes.Items, func(n corev1.Node) bool { return n.Name == host.Name }); i >= 0 {
+		node = &nodes.Items[i]
+	}
+	// The host is cordoned by an admin, not by the drain of kured: before
+	// the lock its Node says so, unless kured holds the lock for it (a
+	// reboot in progress, kured cordoned it); after the lock kured's
+	// record of the Node at the time of the lock says so.
+	cordonedBefore := node != nil && node.Spec.Unschedulable && !(lock.held && !lock.cordoned)
+	cordonedAfter := lock.held && lock.cordoned
+	var cordon string
+	if (required && cordonedBefore) || (pending && cordonedAfter) {
+		cordon = r.ownCordonProblem(ctx, host, node)
+	}
 	before, after, read := r.cephProblems(ctx, host.Name, pending)
 	// A check is as old as the ceph status it used. The next check of each
 	// host is due an interval after it, so the hosts that share a status
@@ -149,16 +170,199 @@ func (r *RebootGateReconciler) check(ctx context.Context, host v1alpha1.Host, pe
 		return &v1alpha1.RebootGateStatus{Allowed: len(problems) == 0, CheckedAt: at, Message: strings.Join(problems, "; ")}
 	}
 	if pending {
-		gate = result(appendProblem(slices.Clone(others), after))
+		problems := slices.Clone(others)
+		if cordonedAfter {
+			problems = appendProblem(problems, cordon)
+		}
+		gate = result(appendProblem(problems, after))
 	}
 	if required {
 		problems := slices.Clone(others)
 		if fencing := host.Status.Fencing; fencing != nil {
 			problems = append(problems, fmt.Sprintf("the host itself is %s", fencing.Phase))
 		}
+		if cordonedBefore {
+			problems = appendProblem(problems, cordon)
+		}
 		precheck = result(appendProblem(problems, before))
 	}
 	return precheck, gate, nil
+}
+
+// ownCordonProblem says why the host, cordoned by an admin, must not
+// reboot itself: it runs a Ceph monitor or OSD, and kured's drain stops
+// them. Their pods do not start again on the cordoned Node, so Ceph would
+// stay degraded (a monitor and the OSDs of the host down, every PG with a
+// copy less) until someone uncordons the host, and the Ceph warning would
+// hold the reboots of all other hosts. A host in maintenance
+// (spec.maintenance) reboots: there the admin expects the outage. A host
+// without such a daemon reboots too.
+func (r *RebootGateReconciler) ownCordonProblem(ctx context.Context, host v1alpha1.Host, node *corev1.Node) string {
+	if host.Spec.Maintenance {
+		return ""
+	}
+	daemons, err := cephDaemonsOn(ctx, r.Client, host.Name, node)
+	if err != nil {
+		return "the host itself is cordoned and its Ceph daemons cannot be listed: " + err.Error()
+	}
+	if len(daemons) == 0 {
+		return ""
+	}
+	return fmt.Sprintf("the host itself is cordoned and runs Ceph %s, which would not start again after the reboot until the host is uncordoned (uncordon it, or set spec.maintenance: true on the Host to reboot it anyway)", strings.Join(daemons, ", "))
+}
+
+// rookDaemonApps are the Rook daemons whose pods a cordoned host does not
+// start again after its reboot and whose loss degrades Ceph: monitors and
+// OSDs. The other daemons of a host (mgr, MDS, RGW, CSI) have replicas on
+// other hosts or run as DaemonSets that tolerate the cordon.
+var rookDaemonApps = []string{"rook-ceph-mon", "rook-ceph-osd"}
+
+// cephDaemonsOn lists the Ceph monitors and OSDs that belong to the host
+// name (Node node, nil when it has none), as "mon.<id>" and "osd.<id>". A
+// daemon belongs to the host when Rook pinned its Deployment there (a
+// node selector or a required node affinity on the hostname, or for an
+// OSD its CRUSH host), or when one of its pods runs or waits there: a pod
+// scheduled to the Node, or a Pending pod pinned to it. Rook keeps these
+// Deployments for as long as the daemon exists, also while its pod is
+// Pending or restarting, so they are the record of what the host runs; the
+// pods add a daemon that runs there without such a pin. A Deployment
+// scaled to 0 runs nothing, and its outage does not come from the reboot.
+// The storage roles of the Host are not used: a ceph-osd host whose disks
+// Rook has not taken runs no OSD, and Rook places its monitors on any host.
+func cephDaemonsOn(ctx context.Context, c client.Client, name string, node *corev1.Node) ([]string, error) {
+	names := []string{name}
+	crushHost := crushName(name)
+	if node != nil && node.Labels[corev1.LabelHostname] != "" {
+		names = append(names, node.Labels[corev1.LabelHostname])
+		crushHost = crushName(node.Labels[corev1.LabelHostname])
+	}
+	var daemons []string
+	add := func(meta metav1.ObjectMeta) {
+		daemon := rookDaemonName(meta)
+		if !slices.Contains(daemons, daemon) {
+			daemons = append(daemons, daemon)
+		}
+	}
+	for _, app := range rookDaemonApps {
+		var deployments appsv1.DeploymentList
+		if err := c.List(ctx, &deployments, client.InNamespace(storageNamespace), client.MatchingLabels{"app": app}); err != nil {
+			return nil, err
+		}
+		for _, deployment := range deployments.Items {
+			if deployment.Spec.Replicas != nil && *deployment.Spec.Replicas == 0 {
+				continue
+			}
+			if pinnedTo(deployment.Spec.Template.Spec, names) || (app == "rook-ceph-osd" && deployment.Labels["topology-location-host"] == crushHost) {
+				add(deployment.ObjectMeta)
+			}
+		}
+		var pods corev1.PodList
+		if err := c.List(ctx, &pods, client.InNamespace(storageNamespace), client.MatchingLabels{"app": app}); err != nil {
+			return nil, err
+		}
+		for _, pod := range pods.Items {
+			if pod.Status.Phase == corev1.PodSucceeded || pod.Status.Phase == corev1.PodFailed {
+				continue
+			}
+			if pod.Spec.NodeName == name || (pod.Spec.NodeName == "" && pinnedTo(pod.Spec, names)) {
+				add(pod.ObjectMeta)
+			}
+		}
+	}
+	slices.Sort(daemons)
+	return daemons, nil
+}
+
+// rookDaemonName names a Rook monitor or OSD from the labels that Rook puts
+// on its Deployment and pods.
+func rookDaemonName(meta metav1.ObjectMeta) string {
+	switch {
+	case meta.Labels["app"] == "rook-ceph-mon" && meta.Labels["mon"] != "":
+		return "mon." + meta.Labels["mon"]
+	case meta.Labels["app"] == "rook-ceph-osd" && meta.Labels["ceph-osd-id"] != "":
+		return "osd." + meta.Labels["ceph-osd-id"]
+	}
+	return meta.Name
+}
+
+// pinnedTo tells whether a pod spec can only run on a host with one of the
+// hostnames names: its node selector names the host, or every term of its
+// required node affinity allows only these hostnames (or Node names).
+func pinnedTo(spec corev1.PodSpec, names []string) bool {
+	if hostname, ok := spec.NodeSelector[corev1.LabelHostname]; ok {
+		return slices.Contains(names, hostname)
+	}
+	if spec.Affinity == nil || spec.Affinity.NodeAffinity == nil || spec.Affinity.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution == nil {
+		return false
+	}
+	terms := spec.Affinity.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution.NodeSelectorTerms
+	if len(terms) == 0 {
+		return false
+	}
+	within := func(requirements []corev1.NodeSelectorRequirement, key string) bool {
+		return slices.ContainsFunc(requirements, func(requirement corev1.NodeSelectorRequirement) bool {
+			return requirement.Key == key && requirement.Operator == corev1.NodeSelectorOpIn && len(requirement.Values) > 0 &&
+				!slices.ContainsFunc(requirement.Values, func(value string) bool { return !slices.Contains(names, value) })
+		})
+	}
+	for _, term := range terms {
+		if !within(term.MatchExpressions, corev1.LabelHostname) && !within(term.MatchFields, metav1.ObjectNameField) {
+			return false
+		}
+	}
+	return true
+}
+
+// kuredLock is what kured's lock says about a host: whether kured holds it
+// for the host, and whether the Node was cordoned when kured took it.
+type kuredLock struct {
+	held, cordoned bool
+}
+
+const (
+	kuredNamespace = "kube-system"
+	kuredDaemonSet = "kured"
+	// KuredNodeLockAnnotation is kured's lock on its DaemonSet. kured
+	// records the Node's spec.unschedulable at the time it took the lock in
+	// metadata.unschedulable and leaves such a Node cordoned after the
+	// reboot.
+	KuredNodeLockAnnotation = "weave.works/kured-node-lock"
+)
+
+type kuredLockEntry struct {
+	NodeID   string `json:"nodeID"`
+	Metadata struct {
+		Unschedulable bool `json:"unschedulable"`
+	} `json:"metadata"`
+}
+
+// kuredLockOf reads kured's lock for the host name. kured 1.23 writes one
+// entry ({"nodeID":...,"metadata":{"unschedulable":...}}) with
+// --concurrency=1 and a list of them ({"locks":[...]}) above. Without the
+// DaemonSet, without a lock, or with a lock that cannot be parsed, kured
+// holds no lock for the host.
+func (r *RebootGateReconciler) kuredLockOf(ctx context.Context, name string) (kuredLock, error) {
+	var daemonSet appsv1.DaemonSet
+	err := r.Client.Get(ctx, client.ObjectKey{Namespace: kuredNamespace, Name: kuredDaemonSet}, &daemonSet)
+	if apierrors.IsNotFound(err) {
+		return kuredLock{}, nil
+	}
+	if err != nil {
+		return kuredLock{}, err
+	}
+	var value struct {
+		kuredLockEntry
+		Locks []kuredLockEntry `json:"locks"`
+	}
+	if json.Unmarshal([]byte(daemonSet.Annotations[KuredNodeLockAnnotation]), &value) != nil {
+		return kuredLock{}, nil
+	}
+	for _, entry := range append(value.Locks, value.kuredLockEntry) {
+		if entry.NodeID == name {
+			return kuredLock{held: true, cordoned: entry.Metadata.Unschedulable}, nil
+		}
+	}
+	return kuredLock{}, nil
 }
 
 func appendProblem(problems []string, problem string) []string {
@@ -367,8 +571,8 @@ func downOSDsElsewhere(name string, tree []byte) ([]string, error) {
 }
 
 // otherHostRebootProblems lists the other hosts that are down, cordoned or
-// fenced: one of them is rebooting, recovering or in maintenance. The host
-// itself is cordoned by the drain of kured and does not count.
+// fenced: one of them is rebooting, recovering or in maintenance. The
+// cordon of the host itself is judged by ownCordonProblem.
 func otherHostRebootProblems(name string, nodes []corev1.Node, hosts []v1alpha1.Host) []string {
 	var problems []string
 	for _, node := range nodes {

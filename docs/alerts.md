@@ -398,7 +398,9 @@ A managed host needs a reboot (`/var/run/reboot-required`, usually after a secur
 kubectl get host <host> -o jsonpath='{.status.rebootPrecheck}'
 ```
 
-- `the Node <other> is cordoned` or `is not Ready`, `the host <other> is <phase>`: another host is in maintenance, down or fenced. Uncordon it or finish its maintenance; a host that you cordoned yourself still reboots by itself.
+- `the Node <other> is cordoned` or `is not Ready`, `the host <other> is <phase>`: another host is in maintenance, down or fenced. Uncordon it or finish its maintenance.
+- `the host itself is cordoned and runs Ceph mon.<id>, osd.<id>, ...`: you cordoned this host, and it runs a Ceph monitor or OSD. After kured's drain and the reboot these pods would not start again on the cordoned Node, so Ceph would stay degraded until the uncordon. Uncordon the host (`kubectl uncordon <host>`) and it reboots like any other; or, if it must stay cordoned, put it in maintenance (`kubectl patch host <host> --type merge -p '{"spec":{"maintenance":true}}'`): it reboots, stays cordoned, and its monitor and OSDs stay down until you uncordon it and end the maintenance. A cordoned host without a Ceph monitor or OSD reboots by itself. See [Reboots with kured](maintenance.md#reboots-with-kured).
+- `the host itself is cordoned and its Ceph daemons cannot be listed: ...`: the operator cannot list the Rook Deployments and pods in `rook-ceph`; see its logs.
 - `the host itself is <phase>`: the host is fenced or recovers from a fence. See [Fencing](#fencing).
 - `ceph: ...`: Ceph is not `HEALTH_OK` with every PG `active+clean`. Fix it (`ceph health detail`).
 - no `rebootPrecheck` at all: the operator makes no check. Check `status.rebootRequired` (the agent of the host reports the sentinel; an older agent does not, during an upgrade) and the operator logs.

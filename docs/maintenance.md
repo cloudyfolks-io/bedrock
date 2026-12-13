@@ -222,15 +222,45 @@ then drains and reboots the host, if the operator finds the reboot safe.
     status it used, at most 5 seconds old);
   - no other Node is `NotReady` or cordoned, and no other Host is fenced
     (any phase of `status.fencing`);
-  - the host itself is not fenced. Its own cordon does not count: a host
-    that you cordoned for your own maintenance still reboots when all else
-    is fine (kured keeps it cordoned afterwards), and the other hosts wait
-    for it. kured drains it first, and the Ceph monitor and OSD pods of
-    the host do not start again on a cordoned Node: Ceph stays
-    `HEALTH_WARN` (monitor and OSDs down, PGs undersized) until you
-    uncordon the host. Uncordon it as soon as your maintenance allows; while
-    it stays cordoned, one more host failure leaves the PGs below
-    `min_size`.
+  - the host itself is not fenced;
+  - **its own cordon.** A host that you cordoned (`kubectl cordon`) and that
+    runs a Ceph monitor or OSD does not reboot itself. kured would drain
+    it, and the monitor and OSD pods of the host do not start again on a
+    cordoned Node: Ceph would stay `HEALTH_WARN` (a monitor and the OSDs of
+    the host down, every PG with one copy less) until you uncordon it, one
+    more host failure would leave the PGs below `min_size`, and the
+    warning would hold the reboots of all other hosts. The check holds the
+    reboot with the message `the host itself is cordoned and runs Ceph
+    mon.<id>, osd.<id>, which would not start again after the reboot until
+    the host is uncordoned (uncordon it, or set spec.maintenance: true on
+    the Host to reboot it anyway)`. Either uncordon the host (it then
+    reboots like any other), or put the Host in maintenance
+    (`kubectl patch host <host> --type merge -p '{"spec":{"maintenance":true}}'`)
+    to let it reboot while cordoned: in maintenance you expect the outage.
+    kured keeps a host that was cordoned before its lock cordoned after the
+    reboot, so its monitor and OSDs stay down until you uncordon it; end
+    the maintenance with `kubectl uncordon <host>` and
+    `spec.maintenance: false`; Ceph is `HEALTH_OK` again one or two
+    minutes after the uncordon. A cordoned host without a Ceph monitor or OSD reboots
+    itself (kured keeps it cordoned afterwards). In every case the other
+    hosts wait while it is cordoned.
+
+    The operator finds the monitors and OSDs of a host in the Rook objects
+    of `rook-ceph`: a `rook-ceph-mon` or `rook-ceph-osd` Deployment that is
+    pinned to the host (a node selector or a required node affinity on its
+    hostname, or the OSD label `topology-location-host`) and not scaled to
+    0, or a pod of them that runs on the Node or waits `Pending` pinned to
+    it. Rook keeps these Deployments while the daemon exists, also while
+    its pod is `Pending`. The roles of the Host do not count: a `ceph-osd`
+    host whose disks Rook has not taken runs no OSD, and Rook places its
+    monitors on any host.
+
+    Maintenance mode (`spec.maintenance`, the switch on the host page of the
+    panel) does not cordon or drain the host and sets no Ceph flag by
+    itself; it holds automatic fencing (see [Host fencing](#host-fencing))
+    and lets a cordoned host reboot. Do not set `noout` yourself before the
+    reboot: the check wants `HEALTH_OK`, and Rook sets `noout` on the host
+    by itself during kured's drain.
 
   The command waits up to 45 seconds for a check made after it started and
   compares no clocks. Without one (an operator, CRD or agent older than this
@@ -252,7 +282,9 @@ then drains and reboots the host, if the operator finds the reboot safe.
   waits for a second check of the operator made after it started. The
   operator makes it every 10 seconds while a Node carries kured's annotation
   `weave.works/kured-reboot-in-progress` (set right before the lock) and
-  writes `status.rebootGate`: the same rules, except that the drain itself
+  writes `status.rebootGate`: the same rules (kured cordons the host
+  itself when it takes the lock; for the own cordon the check reads kured's
+  lock, which records whether the Node was already cordoned then), except that the drain itself
   stops the monitor and the OSDs of the host, so Ceph is `HEALTH_WARN`; this
   check accepts that when it comes from this host only: the only checks are
   `MON_DOWN`, `OSD_DOWN`, `OSD_HOST_DOWN`, `OSD_FLAGS` (the `noout` of the

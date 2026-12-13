@@ -245,6 +245,7 @@ func TestRebootPrecheckWantsHealthOKAndNotTheDrainWarnings(t *testing.T) {
 	w.monitors()
 	w.host("n2", rebootRequired)
 	w.node("n2", pendingReboot)
+	w.kuredLock(`{"nodeID":"n2","metadata":{"unschedulable":false}}`)
 	w.status, w.tree = drainedCephStatusJSON, drainedOSDTreeJSON
 	gate := w.reconcile("n2")
 	var host v1alpha1.Host
@@ -265,18 +266,217 @@ func TestRebootPrecheckWantsHealthOKAndNotTheDrainWarnings(t *testing.T) {
 	}
 }
 
-// An admin cordons a host for maintenance; it may still reboot itself
-// when all else is fine. Other hosts wait for it.
-func TestRebootPrecheckLetsACordonedHostRebootItself(t *testing.T) {
+// An admin cordons a host that runs no Ceph monitor or OSD; it may still
+// reboot itself when all else is fine. Other hosts wait for it.
+func TestRebootPrecheckLetsACordonedHostWithoutCephDaemonsRebootItself(t *testing.T) {
 	w := newRebootGateWorld(t)
+	// Daemons that a cordon does not keep down, or that are not on n2.
+	must(t, w.c.Create(context.Background(), removalPod("rook-ceph-mgr-a-1", storageNamespace, "rook-ceph-mgr", "n2")))
+	must(t, w.c.Create(context.Background(), removalDeployment("rook-ceph-osd-0", "rook-ceph-osd", "n1")))
 	w.node("n2", func(node *corev1.Node) { node.Spec.Unschedulable = true })
 	w.host("n2", rebootRequired)
 	w.host("n1", rebootRequired)
 	if precheck := w.precheck("n2"); precheck == nil || !precheck.Allowed {
-		t.Fatalf("the own cordon must not hold the reboot: %+v", precheck)
+		t.Fatalf("the own cordon of a host without Ceph monitor or OSD must not hold the reboot: %+v", precheck)
 	}
 	if precheck := w.precheck("n1"); precheck == nil || precheck.Allowed || precheck.Message != "the Node n2 is cordoned" {
 		t.Fatalf("precheck of another host %+v", precheck)
+	}
+}
+
+// osd places osd.<id> on host the way Rook does: a Deployment pinned with a
+// node selector and labelled with its CRUSH host.
+func (w *rebootGateWorld) osd(id, host string) {
+	w.t.Helper()
+	deployment := removalDeployment("rook-ceph-osd-"+id, "rook-ceph-osd", host)
+	deployment.Labels["ceph-osd-id"] = id
+	deployment.Labels["topology-location-host"] = host
+	must(w.t, w.c.Create(context.Background(), deployment))
+}
+
+func (w *rebootGateWorld) maintenance(name string, on bool) {
+	w.t.Helper()
+	var host v1alpha1.Host
+	must(w.t, w.c.Get(context.Background(), client.ObjectKey{Name: name}, &host))
+	host.Spec.Maintenance = on
+	must(w.t, w.c.Update(context.Background(), &host))
+}
+
+// kuredLock writes kured's lock on its DaemonSet, as kured 1.23 does.
+func (w *rebootGateWorld) kuredLock(value string) {
+	w.t.Helper()
+	var daemonSet appsv1.DaemonSet
+	err := w.c.Get(context.Background(), client.ObjectKey{Namespace: kuredNamespace, Name: kuredDaemonSet}, &daemonSet)
+	if err != nil {
+		daemonSet = appsv1.DaemonSet{ObjectMeta: metav1.ObjectMeta{Namespace: kuredNamespace, Name: kuredDaemonSet}}
+		daemonSet.Annotations = map[string]string{KuredNodeLockAnnotation: value}
+		must(w.t, w.c.Create(context.Background(), &daemonSet))
+		return
+	}
+	daemonSet.Annotations = map[string]string{KuredNodeLockAnnotation: value}
+	must(w.t, w.c.Update(context.Background(), &daemonSet))
+}
+
+const cordonedCephHostMessage = "the host itself is cordoned and runs Ceph mon.b, osd.1, which would not start again after the reboot until the host is uncordoned (uncordon it, or set spec.maintenance: true on the Host to reboot it anyway)"
+
+// Round 5 (T2b): e2e-2, cordoned by an admin, rebooted itself. kured
+// drained it, and after the reboot its monitor and OSD stayed Pending on
+// the cordoned Node: Ceph was HEALTH_WARN (169 PGs undersized, 2 of 3
+// monitors) for 32 minutes, until the uncordon, and that held the reboots
+// of every other host. The check before the lock holds such a host unless
+// it is in maintenance.
+func TestRebootPrecheckHoldsACordonedHostThatRunsACephMonitorOrOSD(t *testing.T) {
+	w := newRebootGateWorld(t)
+	w.monitors()
+	w.osd("1", "n2")
+	w.osd("0", "n1")
+	w.host("n2", rebootRequired)
+	if precheck := w.precheck("n2"); precheck == nil || !precheck.Allowed {
+		t.Fatalf("an uncordoned host with Ceph daemons reboots: %+v", precheck)
+	}
+	w.node("n2", func(node *corev1.Node) { node.Spec.Unschedulable = true })
+	w.now = w.now.Add(rebootGateInterval)
+	if precheck := w.precheck("n2"); precheck == nil || precheck.Allowed || precheck.Message != cordonedCephHostMessage {
+		t.Fatalf("precheck %+v, want the message %q", precheck, cordonedCephHostMessage)
+	}
+	w.maintenance("n2", true)
+	w.now = w.now.Add(rebootGateInterval)
+	if precheck := w.precheck("n2"); precheck == nil || !precheck.Allowed || precheck.Message != "" {
+		t.Fatalf("a cordoned host in maintenance must reboot: %+v", precheck)
+	}
+	w.maintenance("n2", false)
+	w.now = w.now.Add(rebootGateInterval)
+	w.status = warnCephStatusJSON
+	want := cordonedCephHostMessage + "; ceph: health is HEALTH_WARN"
+	if precheck := w.precheck("n2"); precheck == nil || precheck.Allowed || precheck.Message != want {
+		t.Fatalf("precheck %+v, want the message %q", precheck, want)
+	}
+}
+
+// Rook pins its monitor and OSD Deployments to their hosts. A daemon also
+// belongs to the host when its pod runs there, or waits Pending with a
+// node affinity on the host; an OSD Deployment may name its host only by
+// its CRUSH host.
+func TestRebootPrecheckFindsTheCephMonitorsAndOSDsOfACordonedHost(t *testing.T) {
+	affinity := func(values ...string) *corev1.Affinity {
+		return &corev1.Affinity{NodeAffinity: &corev1.NodeAffinity{RequiredDuringSchedulingIgnoredDuringExecution: &corev1.NodeSelector{
+			NodeSelectorTerms: []corev1.NodeSelectorTerm{{MatchExpressions: []corev1.NodeSelectorRequirement{{Key: corev1.LabelHostname, Operator: corev1.NodeSelectorOpIn, Values: values}}}},
+		}}}
+	}
+	pending := func(name, app, label, id string, affinity *corev1.Affinity) *corev1.Pod {
+		pod := removalPod(name, storageNamespace, app, "")
+		pod.Labels[label] = id
+		pod.Spec.Affinity = affinity
+		pod.Status = corev1.PodStatus{Phase: corev1.PodPending}
+		return pod
+	}
+	for _, tc := range []struct {
+		name    string
+		objects func() []client.Object
+		want    string
+	}{
+		{name: "OSD Deployment with its CRUSH host only", want: "osd.4", objects: func() []client.Object {
+			deployment := removalDeployment("rook-ceph-osd-4", "rook-ceph-osd", "")
+			deployment.Spec.Template.Spec.NodeSelector = nil
+			deployment.Labels["ceph-osd-id"], deployment.Labels["topology-location-host"] = "4", "n2"
+			return []client.Object{deployment}
+		}},
+		{name: "Pending monitor pod with a node affinity", want: "mon.e", objects: func() []client.Object {
+			return []client.Object{pending("rook-ceph-mon-e-1", "rook-ceph-mon", "mon", "e", affinity("n2"))}
+		}},
+		{name: "OSD pod running on the Node", want: "osd.7", objects: func() []client.Object {
+			pod := removalPod("rook-ceph-osd-7-1", storageNamespace, "rook-ceph-osd", "n2")
+			pod.Labels["ceph-osd-id"] = "7"
+			return []client.Object{pod}
+		}},
+		{name: "not on the host", objects: func() []client.Object {
+			stopped := removalDeployment("rook-ceph-osd-5", "rook-ceph-osd", "n2")
+			stopped.Spec.Replicas = new(int32)
+			return []client.Object{
+				stopped,
+				removalDeployment("rook-ceph-mon-x", "rook-ceph-mon", "n1"),
+				pending("rook-ceph-mon-y-1", "rook-ceph-mon", "mon", "y", affinity("n1", "n2")),
+				pending("rook-ceph-osd-9-1", "rook-ceph-osd", "ceph-osd-id", "9", nil),
+				removalPod("rook-ceph-mgr-a-1", storageNamespace, "rook-ceph-mgr", "n2"),
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := newRebootGateWorld(t)
+			for _, object := range tc.objects() {
+				must(t, w.c.Create(context.Background(), object))
+			}
+			w.node("n2", func(node *corev1.Node) { node.Spec.Unschedulable = true })
+			w.host("n2", rebootRequired)
+			precheck := w.precheck("n2")
+			if tc.want == "" {
+				if precheck == nil || !precheck.Allowed {
+					t.Fatalf("no monitor or OSD of n2: %+v", precheck)
+				}
+				return
+			}
+			if precheck == nil || precheck.Allowed || !strings.HasPrefix(precheck.Message, "the host itself is cordoned and runs Ceph "+tc.want+", ") {
+				t.Fatalf("precheck %+v, want the hold for %s", precheck, tc.want)
+			}
+		})
+	}
+}
+
+// kured cordons the host itself when it takes the lock, so the post-drain
+// gate cannot tell the cordon of an admin from the Node. kured records
+// whether the Node was cordoned when it took the lock; the gate holds what
+// the check before the lock holds (an admin cordoned the host between the
+// two checks) and the check before the lock does not count kured's own
+// cordon of a reboot in progress.
+func TestRebootGateHoldsAHostThatWasCordonedBeforeKuredTookTheLock(t *testing.T) {
+	w := newRebootGateWorld(t)
+	w.monitors()
+	w.osd("1", "n2")
+	w.host("n2", rebootRequired)
+	w.node("n2", pendingReboot)
+	w.status, w.tree = drainedCephStatusJSON, drainedOSDTreeJSON
+	w.kuredLock(`{"nodeID":"n2","metadata":{"unschedulable":true},"created":"2026-12-11T07:19:58Z","TTL":0}`)
+	gate := w.reconcile("n2")
+	if gate == nil || gate.Allowed || gate.Message != cordonedCephHostMessage {
+		t.Fatalf("gate %+v, want the message %q", gate, cordonedCephHostMessage)
+	}
+
+	w.maintenance("n2", true)
+	w.now = w.now.Add(rebootGateInterval)
+	if gate := w.reconcile("n2"); gate == nil || !gate.Allowed {
+		t.Fatalf("a host in maintenance must reboot: %+v", gate)
+	}
+	w.maintenance("n2", false)
+
+	// kured cordoned the host itself: the lock says the Node was
+	// schedulable. Neither check holds for that cordon.
+	w.kuredLock(`{"nodeID":"n2","metadata":{"unschedulable":false},"created":"2026-12-11T07:19:58Z","TTL":0}`)
+	w.now = w.now.Add(rebootGateInterval)
+	gate = w.reconcile("n2")
+	var host v1alpha1.Host
+	must(t, w.c.Get(context.Background(), client.ObjectKey{Name: "n2"}, &host))
+	if gate == nil || !gate.Allowed {
+		t.Fatalf("kured's own cordon must not hold the reboot: %+v", gate)
+	}
+	if precheck := host.Status.RebootPrecheck; precheck == nil || strings.Contains(precheck.Message, "cordoned") {
+		t.Fatalf("kured's own cordon must not hold the check before the lock: %+v", precheck)
+	}
+
+	// The lock of another host, or with several owners.
+	w.kuredLock(`{"maxOwners":2,"locks":[{"nodeID":"n1","metadata":{"unschedulable":false}},{"nodeID":"n2","metadata":{"unschedulable":true}}]}`)
+	w.now = w.now.Add(rebootGateInterval)
+	if gate := w.reconcile("n2"); gate == nil || gate.Allowed || gate.Message != cordonedCephHostMessage {
+		t.Fatalf("multi-owner lock: gate %+v", gate)
+	}
+	w.kuredLock(`{"nodeID":"n1","metadata":{"unschedulable":false}}`)
+	w.now = w.now.Add(rebootGateInterval)
+	gate = w.reconcile("n2")
+	must(t, w.c.Get(context.Background(), client.ObjectKey{Name: "n2"}, &host))
+	if precheck := host.Status.RebootPrecheck; precheck == nil || precheck.Allowed || !strings.HasPrefix(precheck.Message, cordonedCephHostMessage) {
+		t.Fatalf("without its own lock the cordon of n2 is an admin's: precheck %+v", precheck)
+	}
+	if gate == nil || !gate.Allowed {
+		t.Fatalf("without its own lock kured reboots nothing, the gate judges the cordon as kured's: %+v", gate)
 	}
 }
 

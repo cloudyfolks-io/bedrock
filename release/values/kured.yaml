@@ -5,7 +5,8 @@ configuration:
   # runs before the lock (and every minute for kured_reboot_required): it
   # exits 0 only when /var/run/reboot-required exists and a fresh pre-lock
   # check of the operator allows the reboot (status.rebootPrecheck: Ceph
-  # HEALTH_OK, no other host down, cordoned or fenced). kured runs it with
+  # HEALTH_OK, no other host down, cordoned or fenced, the host itself not
+  # cordoned with a Ceph monitor or OSD unless in maintenance). kured runs it with
   # nsenter -m only, like the reboot command; the chart passes it only
   # without the sentinel hostPath mount.
   useRebootSentinelHostPath: false
