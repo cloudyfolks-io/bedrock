@@ -511,9 +511,13 @@ func TestRookValues(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := map[string]any{
-		"allowLoopDevices":               true,
-		"crds":                           map[string]any{"enabled": true},
-		"csi":                            map[string]any{"installCsiOperator": true},
+		"allowLoopDevices": true,
+		"crds":             map[string]any{"enabled": true},
+		"csi": map[string]any{
+			"installCsiOperator": true,
+			// ceph-csi v3.18.1 fails a second DeleteVolume (plan issue 18)
+			"cephcsi": map[string]any{"repository": "quay.io/cephcsi/cephcsi", "tag": "v3.18.2"},
+		},
 		"enableDiscoveryDaemon":          false,
 		"monitoring":                     map[string]any{"enabled": true},
 		"obcAllowAdditionalConfigFields": "maxObjects,maxSize,bucketMaxObjects,bucketMaxSize,bucketOwner",
