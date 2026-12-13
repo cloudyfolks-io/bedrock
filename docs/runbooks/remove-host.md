@@ -36,7 +36,12 @@ When the checks pass, the command marks the Host with the annotation
    deletes the OSD Deployments and the OSD prepare Job.
 5. Drains the Node. VMs with the `LiveMigrate` eviction strategy migrate. A
    `NotReady` Node is not drained: its pods go when the Node is deleted, and
-   KubeVirt starts the VMs again on other hosts.
+   KubeVirt starts the VMs again on other hosts. DaemonSet pods and pods
+   that tolerate the cordon (ovn-central and the fabric controller tolerate
+   every `NoSchedule` taint) stay: an eviction would put them straight
+   back. The command names them (`<host> drained; ... tolerate the cordon
+   and go with the Node`). They stop with k0s in step 8, and Kubernetes
+   deletes them with the Node; no step waits for them.
 6. Scales the Ceph monitor of the host to 0 and waits until Rook moves it to
    another host. Rook waits for its monitor timeout first (10 minutes).
 7. Removes the empty CRUSH host bucket.

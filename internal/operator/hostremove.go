@@ -648,13 +648,35 @@ func drainTarget(ctx context.Context, env RemoveEnv, target removalTarget) error
 		env.Log(fmt.Sprintf("%s is not Ready: skipping the drain, its pods go when the Node is deleted", target.Name))
 		return nil
 	}
-	return poll(ctx, env, func() (bool, string, error) {
+	err = poll(ctx, env, func() (bool, string, error) {
 		left, err := drainNode(ctx, env.Client, target.Name)
 		if err != nil {
 			return false, "", err
 		}
 		return len(left) == 0, fmt.Sprintf("draining %s: %s", target.Name, strings.Join(left, ", ")), nil
 	})
+	if err != nil {
+		return err
+	}
+	// The pods that tolerate the cordon stay on the host: they stop with
+	// k0s, and the pod garbage collector deletes them once the Node is
+	// deleted; their controllers start them elsewhere. No step waits for
+	// them (the raft member is kicked through an ovn-central pod of
+	// another master).
+	var pods corev1.PodList
+	if err := env.Client.List(ctx, &pods); err != nil {
+		return err
+	}
+	var staying []corev1.Pod
+	for _, pod := range pods.Items {
+		if pod.Spec.NodeName == target.Name && !daemonSetPod(pod) && !mirrorPod(pod) && !finishedPod(pod) && toleratesCordon(pod) {
+			staying = append(staying, pod)
+		}
+	}
+	if len(staying) > 0 {
+		env.Log(fmt.Sprintf("%s drained; %s tolerate the cordon and go with the Node", target.Name, strings.Join(qualifiedNames(staying), ", ")))
+	}
+	return nil
 }
 
 func monsOn(ctx context.Context, c client.Client, target removalTarget) ([]appsv1.Deployment, error) {

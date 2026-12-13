@@ -17,6 +17,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
 )
@@ -299,7 +300,11 @@ func TestRemoveHostWalksEveryStepAndResumes(t *testing.T) {
 	}
 	cluster := &unstructured.Unstructured{Object: map[string]any{"apiVersion": "ceph.rook.io/v1", "kind": "CephCluster", "metadata": map[string]any{"name": storageNamespace, "namespace": storageNamespace},
 		"spec": map[string]any{"storage": map[string]any{"nodes": []any{map[string]any{"name": "n1"}, map[string]any{"name": "n2"}, map[string]any{"name": "n3"}}}}}}
-	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(objects...).WithStatusSubresource(&corev1.Node{}, &corev1.Pod{}).Build()
+	// ovn-central tolerates every NoSchedule taint: an eviction would put it
+	// straight back on the cordoned Node, so nothing may wait for it.
+	tolerant := objects[2].(*corev1.Pod)
+	tolerant.Spec.Tolerations = []corev1.Toleration{{Operator: corev1.TolerationOpExists, Effect: corev1.TaintEffectNoSchedule}}
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(objects...).WithStatusSubresource(&corev1.Node{}, &corev1.Pod{}).WithInterceptorFuncs(comesBackAfterEviction).Build()
 	if err := c.Create(ctx, cluster); err != nil {
 		t.Fatal(err)
 	}
@@ -374,6 +379,9 @@ func TestRemoveHostWalksEveryStepAndResumes(t *testing.T) {
 	if !slices.Contains(local, "/usr/local/bin/k0s etcd leave --peer-address 10.0.0.4") {
 		t.Errorf("etcd leave missing: %v", local)
 	}
+	if !slices.Contains(logs, "n4 drained; kube-system/ovn-central-4 tolerate the cordon and go with the Node") {
+		t.Errorf("the pods that stay must be named: %v", logs)
+	}
 
 	ceph.calls, local, logs = nil, nil, nil
 	if err := RemoveHost(ctx, env, "n4"); err != nil {
@@ -381,6 +389,41 @@ func TestRemoveHostWalksEveryStepAndResumes(t *testing.T) {
 	}
 	if len(ceph.calls) != 0 || !slices.Equal(local, []string{"/usr/local/bin/k0s etcd member-list"}) {
 		t.Fatalf("second run must only check etcd: ceph %v local %v", ceph.calls, local)
+	}
+}
+
+// comesBackAfterEviction is the scheduler for a pod that tolerates the
+// cordon: the eviction succeeds and the pod is back on the same Node at
+// once.
+var comesBackAfterEviction = interceptor.Funcs{SubResourceCreate: func(ctx context.Context, c client.Client, subResource string, obj client.Object, sub client.Object, opts ...client.SubResourceCreateOption) error {
+	if pod, ok := obj.(*corev1.Pod); ok && subResource == "eviction" && toleratesCordon(*pod) {
+		return nil
+	}
+	return c.SubResource(subResource).Create(ctx, obj, sub, opts...)
+}}
+
+func TestRemoveDrainEndsWithThePodsThatTolerateTheCordon(t *testing.T) {
+	scheme, err := Scheme()
+	if err != nil {
+		t.Fatal(err)
+	}
+	node := removalNode("n4", "10.0.0.4", true)
+	controller := removalPod("fabric-controller-1", fabricNamespace, "fabric-controller", "n4")
+	controller.Spec.Tolerations = []corev1.Toleration{{Key: corev1.TaintNodeUnschedulable, Operator: corev1.TolerationOpExists, Effect: corev1.TaintEffectNoSchedule}}
+	web := removalPod("web-1", "tenant-a", "web", "n4")
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(&node, controller, web).WithInterceptorFuncs(comesBackAfterEviction).Build()
+	var logs []string
+	env := RemoveEnv{Client: c, Interval: time.Millisecond, Log: func(line string) { logs = append(logs, line) }}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := drainTarget(ctx, env, targetOf("n4", nil, &node)); err != nil {
+		t.Fatalf("drain: %v\nlogs %v", err, logs)
+	}
+	if err := c.Get(ctx, client.ObjectKeyFromObject(web), &corev1.Pod{}); !apierrors.IsNotFound(err) {
+		t.Fatalf("web-1 must be evicted: %v", err)
+	}
+	if !slices.Contains(logs, "n4 drained; kube-system/fabric-controller-1 tolerate the cordon and go with the Node") {
+		t.Fatalf("logs %v", logs)
 	}
 }
 

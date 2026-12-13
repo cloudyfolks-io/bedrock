@@ -740,10 +740,7 @@ func (r *MaintenanceReconciler) enter(ctx context.Context, host *v1alpha1.Host) 
 		progress = append(progress, fmt.Sprintf("VMs left %d: %s", vms.left, strings.Join(vms.notes, ", ")))
 		return requeueAfter(maintenanceStepInterval, r.setStatus(ctx, host, status, metav1.ConditionFalse, v1alpha1.ReasonEnteringMaintenance, strings.Join(progress, "; ")))
 	}
-	// A pod that tolerates the cordon (ovn-central, the fabric controller)
-	// would come straight back after each eviction: it stays, like a
-	// DaemonSet pod, and stops when the host does.
-	left, err := drainNodeExcept(ctx, r.Client, host.Name, toleratesCordon)
+	left, err := drainNode(ctx, r.Client, host.Name)
 	if err != nil {
 		return ctrl.Result{}, err
 	}

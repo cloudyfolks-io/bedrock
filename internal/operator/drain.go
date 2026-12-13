@@ -19,10 +19,15 @@ const (
 	drainDelete = "delete"
 )
 
+// drainPods lists the pods that a drain of the node moves away. DaemonSet
+// pods, static pods and pods that tolerate the cordon stay: each would come
+// straight back after an eviction (ovn-central and the fabric controller
+// tolerate every NoSchedule taint), so a drain that waited for them would
+// never end. They stop when the host does.
 func drainPods(pods []corev1.Pod, node string) []corev1.Pod {
 	var draining []corev1.Pod
 	for _, pod := range pods {
-		if pod.Spec.NodeName == node && !daemonSetPod(pod) && !mirrorPod(pod) && !finishedPod(pod) {
+		if pod.Spec.NodeName == node && !daemonSetPod(pod) && !mirrorPod(pod) && !finishedPod(pod) && !toleratesCordon(pod) {
 			draining = append(draining, pod)
 		}
 	}
@@ -96,13 +101,11 @@ func setUnschedulable(ctx context.Context, c client.Client, name string, unsched
 	return c.Patch(ctx, patched, client.MergeFrom(&node))
 }
 
+// drainNode evicts (or, for a VM that allows a shutdown and cannot
+// live-migrate, deletes) the pods of drainPods and returns those still on
+// the node. The maintenance, the upgrade and bedrock node remove all drain
+// with it.
 func drainNode(ctx context.Context, c client.Client, node string) ([]string, error) {
-	return drainNodeExcept(ctx, c, node, nil)
-}
-
-// drainNodeExcept drains the node like drainNode but leaves the pods for
-// which keep is true alone.
-func drainNodeExcept(ctx context.Context, c client.Client, node string, keep func(corev1.Pod) bool) ([]string, error) {
 	var pods corev1.PodList
 	if err := c.List(ctx, &pods); err != nil {
 		return nil, err
@@ -116,9 +119,6 @@ func drainNodeExcept(ctx context.Context, c client.Client, node string, keep fun
 		return nil, err
 	}
 	draining := drainPods(pods.Items, node)
-	if keep != nil {
-		draining = slices.DeleteFunc(draining, keep)
-	}
 	for _, pod := range evictablePods(draining) {
 		if err := removePod(ctx, c, pod, drainAction(pod, vmis, vms)); err != nil {
 			return nil, err
