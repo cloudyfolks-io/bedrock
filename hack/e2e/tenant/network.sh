@@ -1070,6 +1070,12 @@ host_guard_cleanup() {
   if [ -n "$guard_run_id" ]; then
     guard_cleanup_step restore_guard_legs
   fi
+  # The guard needs management on every Host, so management (and the
+  # management network, if the step set it) go back only after the legs.
+  # After a failed cleanup the EXIT trap of the suite tries again.
+  if [ "$cleanup_failed" -eq 0 ]; then
+    guard_cleanup_step restore_run host-guard/
+  fi
   if [ "$guard_owns_address" = 1 ]; then
     guard_cleanup_step ip addr del "$guard_leg_address/24" dev "$guard_leg_interface"
   fi
@@ -1119,7 +1125,9 @@ host_guard_checks() {
   guard_owns_vm=1
   wait_jsonpath 600 Running -n "$NS" get virtualmachine guard-probe -o jsonpath='{.status.phase}'
   retry_until 600 guard_line_has 1 "input=ok"
+  record_management_cidr host-guard
   ensure_management_cidr "$(host_management_cidr)"
+  record_host_management host-guard
   enable_management_on_every_host
   apply_guard_legs
   wait_condition 300 cluster cluster TenantLegsGuarded True

@@ -66,6 +66,7 @@ addons_loki_off() {
 }
 
 addons_loki_on() {
+  record_addon loki monitoring
   kubectl patch addon loki --type merge -p '{"spec":{"enabled":true,"values":{"persistence.size":"2Gi","persistence.storage-class":"block"}}}'
   wait_condition 300 addon loki Ready True
   kubectl -n monitoring rollout status statefulset/loki --timeout=300s

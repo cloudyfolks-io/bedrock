@@ -168,6 +168,7 @@ dump() {
     (dump_cluster) || true
     (dump_workloads) || true
     (backup_target_restore) || printf '%s\n' 'Could not restore backup.target; check the Settings backup.target and backup.credentials-secret' >&2
+    (restore_run) || printf '%s\n' 'Could not restore all that the suite changed; the records that failed are above' >&2
     if [ -z "${E2E_FROM:-}${E2E_ONLY:-}" ]; then
       (e2e_cleanup) || true
     fi
@@ -176,6 +177,9 @@ dump() {
   fi
   if declare -F backup_target_restore >/dev/null; then
     backup_target_restore
+  fi
+  if declare -F restore_run >/dev/null; then
+    restore_run
   fi
   if [ -z "${E2E_FROM:-}${E2E_ONLY:-}" ]; then
     e2e_cleanup
@@ -202,7 +206,7 @@ k0s ctr --namespace k8s.io images import "$cache/seaweedfs.tar"
 k0s ctr --namespace k8s.io images import "$cache/aws-cli.tar"
 k0s ctr --namespace k8s.io images import "$cache/busybox.tar"
 
-for step_file in encryption addons tenancy images compute network container build clusters objectstorage objectstorage-iam backup panel metering cascade; do
+for step_file in restore encryption addons tenancy images compute network container build clusters objectstorage objectstorage-iam backup panel metering cascade; do
   source "$steps_dir/$step_file.sh"
 done
 
