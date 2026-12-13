@@ -318,6 +318,9 @@ func blockedNodeActions(node corev1.Node) []string {
 func hostProblems(in preflightInput) []string {
 	var problems []string
 	for _, host := range in.Hosts {
+		if host.Spec.Maintenance || host.Status.Maintenance != nil {
+			problems = append(problems, fmt.Sprintf("hosts: %s is in maintenance; end the maintenance first (spec.maintenance: false)", host.Name))
+		}
 		problems = append(problems, hostCheckProblems(in, host)...)
 	}
 	return problems

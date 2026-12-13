@@ -294,12 +294,21 @@ func (w *rebootGateWorld) osd(id, host string) {
 	must(w.t, w.c.Create(context.Background(), deployment))
 }
 
-func (w *rebootGateWorld) maintenance(name string, on bool) {
+// maintenance sets spec.maintenance of the host and the phase of its
+// maintenance: "" for none (also a refused one), or a phase of
+// status.maintenance.
+func (w *rebootGateWorld) maintenance(name string, on bool, phase string) {
 	w.t.Helper()
 	var host v1alpha1.Host
 	must(w.t, w.c.Get(context.Background(), client.ObjectKey{Name: name}, &host))
 	host.Spec.Maintenance = on
 	must(w.t, w.c.Update(context.Background(), &host))
+	w.host(name, func(host *v1alpha1.Host) {
+		host.Status.Maintenance = nil
+		if phase != "" {
+			host.Status.Maintenance = &v1alpha1.HostMaintenanceStatus{Phase: phase}
+		}
+	})
 }
 
 // kuredLock writes kured's lock on its DaemonSet, as kured 1.23 does.
@@ -339,17 +348,58 @@ func TestRebootPrecheckHoldsACordonedHostThatRunsACephMonitorOrOSD(t *testing.T)
 	if precheck := w.precheck("n2"); precheck == nil || precheck.Allowed || precheck.Message != cordonedCephHostMessage {
 		t.Fatalf("precheck %+v, want the message %q", precheck, cordonedCephHostMessage)
 	}
-	w.maintenance("n2", true)
+	w.maintenance("n2", true, v1alpha1.MaintenancePhaseInMaintenance)
 	w.now = w.now.Add(rebootGateInterval)
 	if precheck := w.precheck("n2"); precheck == nil || !precheck.Allowed || precheck.Message != "" {
 		t.Fatalf("a cordoned host in maintenance must reboot: %+v", precheck)
 	}
-	w.maintenance("n2", false)
+	w.maintenance("n2", false, "")
 	w.now = w.now.Add(rebootGateInterval)
 	w.status = warnCephStatusJSON
 	want := cordonedCephHostMessage + "; ceph: health is HEALTH_WARN"
 	if precheck := w.precheck("n2"); precheck == nil || precheck.Allowed || precheck.Message != want {
 		t.Fatalf("precheck %+v, want the message %q", precheck, want)
+	}
+}
+
+// A host in maintenance is drained before kured comes: its monitor and OSD
+// are down and carry noout, so Ceph is HEALTH_WARN before the lock. The
+// check before the lock judges that like the check after the drain: the
+// reboot may go when only this host degrades Ceph. A maintenance that is
+// asked for but not complete holds the reboot, and the other hosts wait
+// for the host in maintenance.
+func TestRebootPrecheckOfAHostInMaintenance(t *testing.T) {
+	w := newRebootGateWorld(t)
+	w.monitors()
+	w.osd("2", "n2")
+	w.node("n2", func(node *corev1.Node) { node.Spec.Unschedulable = true })
+	w.host("n2", rebootRequired)
+	w.maintenance("n2", true, v1alpha1.MaintenancePhaseEntering)
+	w.status, w.tree = drainedCephStatusJSON, drainedOSDTreeJSON
+	precheck := w.precheck("n2")
+	if precheck == nil || precheck.Allowed || !strings.Contains(precheck.Message, "the host itself is cordoned and runs Ceph mon.b, osd.2; its maintenance is not complete") || !strings.Contains(precheck.Message, "the host is entering maintenance: it reboots once the maintenance is complete") {
+		t.Fatalf("precheck while entering %+v", precheck)
+	}
+	w.maintenance("n2", true, "")
+	w.now = w.now.Add(rebootGateInterval)
+	if precheck := w.precheck("n2"); precheck == nil || precheck.Allowed || !strings.Contains(precheck.Message, "its maintenance is not complete") {
+		t.Fatalf("precheck of a refused maintenance %+v", precheck)
+	}
+	w.maintenance("n2", true, v1alpha1.MaintenancePhaseInMaintenance)
+	w.now = w.now.Add(rebootGateInterval)
+	if precheck := w.precheck("n2"); precheck == nil || !precheck.Allowed || precheck.Message != "" {
+		t.Fatalf("a host in maintenance, Ceph degraded by it only, must reboot: %+v", precheck)
+	}
+	w.tree = strings.Replace(drainedOSDTreeJSON, `"name":"osd.0","type":"osd","status":"up"`, `"name":"osd.0","type":"osd","status":"down"`, 1)
+	w.now = w.now.Add(rebootGateInterval)
+	if precheck := w.precheck("n2"); precheck == nil || precheck.Allowed || !strings.Contains(precheck.Message, "ceph: down: osd.0 on n1") {
+		t.Fatalf("an OSD of another host holds the reboot: %+v", precheck)
+	}
+	w.tree = drainedOSDTreeJSON
+	w.host("n1", rebootRequired)
+	w.now = w.now.Add(rebootGateInterval)
+	if precheck := w.precheck("n1"); precheck == nil || precheck.Allowed || !strings.Contains(precheck.Message, "the Node n2 is cordoned; the host n2 is in maintenance (InMaintenance)") {
+		t.Fatalf("another host waits for the host in maintenance: %+v", precheck)
 	}
 }
 
@@ -441,12 +491,12 @@ func TestRebootGateHoldsAHostThatWasCordonedBeforeKuredTookTheLock(t *testing.T)
 		t.Fatalf("gate %+v, want the message %q", gate, cordonedCephHostMessage)
 	}
 
-	w.maintenance("n2", true)
+	w.maintenance("n2", true, v1alpha1.MaintenancePhaseInMaintenance)
 	w.now = w.now.Add(rebootGateInterval)
 	if gate := w.reconcile("n2"); gate == nil || !gate.Allowed {
 		t.Fatalf("a host in maintenance must reboot: %+v", gate)
 	}
-	w.maintenance("n2", false)
+	w.maintenance("n2", false, "")
 
 	// kured cordoned the host itself: the lock says the Node was
 	// schedulable. Neither check holds for that cordon.

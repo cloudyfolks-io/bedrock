@@ -172,6 +172,14 @@ func TestPreflightProblems(t *testing.T) {
 			in.Hosts[1].Status.Checks = nil
 			return in
 		}, "hosts: node-b reports no checks; etcd: node-b reports 0 of 2 members"},
+		"host in maintenance": {func(in preflightInput) preflightInput {
+			in.Hosts[1].Spec.Maintenance = true
+			return in
+		}, "hosts: node-b is in maintenance; end the maintenance first (spec.maintenance: false)"},
+		"host leaving maintenance": {func(in preflightInput) preflightInput {
+			in.Hosts[1].Status.Maintenance = &v1alpha1.HostMaintenanceStatus{Phase: v1alpha1.MaintenancePhaseLeaving}
+			return in
+		}, "hosts: node-b is in maintenance; end the maintenance first (spec.maintenance: false)"},
 		"etcd member missing": {func(in preflightInput) preflightInput {
 			in.Hosts[1].Status.Checks.EtcdMembers = 1
 			return in

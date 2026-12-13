@@ -551,8 +551,13 @@ func TestFenceAutomaticGates(t *testing.T) {
 		want    string
 		planned bool
 	}{
-		"setting off":   {func(w *fenceWorld) { w.setting(settings.FencingAutomatic, "false") }, "automatic fencing is off", false},
-		"maintenance":   {func(w *fenceWorld) { h := w.host("n3"); h.Spec.Maintenance = true; must(w.t, w.c.Update(w.ctx, &h)) }, "in maintenance", true},
+		"setting off": {func(w *fenceWorld) { w.setting(settings.FencingAutomatic, "false") }, "automatic fencing is off", false},
+		"maintenance": {func(w *fenceWorld) { h := w.host("n3"); h.Spec.Maintenance = true; must(w.t, w.c.Update(w.ctx, &h)) }, "in maintenance", true},
+		"leaving maintenance": {func(w *fenceWorld) {
+			h := w.host("n3")
+			h.Status.Maintenance = &v1alpha1.HostMaintenanceStatus{Phase: v1alpha1.MaintenancePhaseLeaving}
+			must(w.t, w.c.Status().Update(w.ctx, &h))
+		}, "leaves maintenance", true},
 		"cordoned":      {func(w *fenceWorld) { n := w.node("n3"); n.Spec.Unschedulable = true; must(w.t, w.c.Update(w.ctx, &n)) }, "cordoned", true},
 		"osd up":        {func(w *fenceWorld) { w.ceph.osdUp["n3"] = true }, "OSDs [2] of the host are up", false},
 		"mon in quorum": {func(w *fenceWorld) { w.ceph.quorum = []string{"a", "b", "c"} }, "monitor c of the host is in quorum", false},

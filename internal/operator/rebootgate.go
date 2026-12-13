@@ -46,7 +46,8 @@ const (
 // monitor or OSD (see ownCordonProblem): kured drains the host and its
 // monitor and OSD pods do not start again on the cordoned Node, so Ceph
 // would stay degraded until the uncordon. Such a host reboots only in
-// maintenance (spec.maintenance). Any other cordoned host reboots itself.
+// maintenance (spec.maintenance, once the maintenance is complete). Any
+// other cordoned host reboots itself.
 //
 // The post-drain check (status.rebootGate) runs while a Node carries kured's
 // annotation, from before kured takes the lock until after the reboot.
@@ -161,7 +162,11 @@ func (r *RebootGateReconciler) check(ctx context.Context, host v1alpha1.Host, pe
 	if (required && cordonedBefore) || (pending && cordonedAfter) {
 		cordon = r.ownCordonProblem(ctx, host, node)
 	}
-	before, after, read := r.cephProblems(ctx, host.Name, pending)
+	// A host in maintenance is drained already: its monitor and OSDs are
+	// down and carry noout. Before the lock its Ceph state is judged like
+	// after the drain: degraded by this host only.
+	maintained := v1alpha1.InMaintenance(host)
+	before, after, read := r.cephProblems(ctx, host.Name, pending || (required && maintained))
 	// A check is as old as the ceph status it used. The next check of each
 	// host is due an interval after it, so the hosts that share a status
 	// are due together and share the next one too.
@@ -184,7 +189,14 @@ func (r *RebootGateReconciler) check(ctx context.Context, host v1alpha1.Host, pe
 		if cordonedBefore {
 			problems = appendProblem(problems, cordon)
 		}
-		precheck = result(appendProblem(problems, before))
+		if host.Spec.Maintenance && !maintained {
+			problems = append(problems, "the host is entering maintenance: it reboots once the maintenance is complete")
+		}
+		if maintained {
+			precheck = result(appendProblem(problems, after))
+		} else {
+			precheck = result(appendProblem(problems, before))
+		}
 	}
 	return precheck, gate, nil
 }
@@ -194,11 +206,12 @@ func (r *RebootGateReconciler) check(ctx context.Context, host v1alpha1.Host, pe
 // them. Their pods do not start again on the cordoned Node, so Ceph would
 // stay degraded (a monitor and the OSDs of the host down, every PG with a
 // copy less) until someone uncordons the host, and the Ceph warning would
-// hold the reboots of all other hosts. A host in maintenance
-// (spec.maintenance) reboots: there the admin expects the outage. A host
-// without such a daemon reboots too.
+// hold the reboots of all other hosts. A host in maintenance (asked for and
+// complete, see v1alpha1.InMaintenance) reboots: there the admin expects
+// the outage, and its OSDs carry noout. A host without such a daemon
+// reboots too.
 func (r *RebootGateReconciler) ownCordonProblem(ctx context.Context, host v1alpha1.Host, node *corev1.Node) string {
-	if host.Spec.Maintenance {
+	if v1alpha1.InMaintenance(host) {
 		return ""
 	}
 	daemons, err := cephDaemonsOn(ctx, r.Client, host.Name, node)
@@ -207,6 +220,9 @@ func (r *RebootGateReconciler) ownCordonProblem(ctx context.Context, host v1alph
 	}
 	if len(daemons) == 0 {
 		return ""
+	}
+	if host.Spec.Maintenance {
+		return fmt.Sprintf("the host itself is cordoned and runs Ceph %s; its maintenance is not complete (see the condition MaintenanceMode of the Host)", strings.Join(daemons, ", "))
 	}
 	return fmt.Sprintf("the host itself is cordoned and runs Ceph %s, which would not start again after the reboot until the host is uncordoned (uncordon it, or set spec.maintenance: true on the Host to reboot it anyway)", strings.Join(daemons, ", "))
 }
@@ -342,27 +358,58 @@ type kuredLockEntry struct {
 // DaemonSet, without a lock, or with a lock that cannot be parsed, kured
 // holds no lock for the host.
 func (r *RebootGateReconciler) kuredLockOf(ctx context.Context, name string) (kuredLock, error) {
-	var daemonSet appsv1.DaemonSet
-	err := r.Client.Get(ctx, client.ObjectKey{Namespace: kuredNamespace, Name: kuredDaemonSet}, &daemonSet)
-	if apierrors.IsNotFound(err) {
-		return kuredLock{}, nil
-	}
+	entries, err := kuredLockEntries(ctx, r.Client)
 	if err != nil {
 		return kuredLock{}, err
+	}
+	for _, entry := range entries {
+		if entry.NodeID == name {
+			return kuredLock{held: true, cordoned: entry.Metadata.Unschedulable}, nil
+		}
+	}
+	return kuredLock{}, nil
+}
+
+// kuredLockEntries reads the entries of kured's lock. Without the
+// DaemonSet, without a lock, or with a lock that cannot be parsed, there
+// is none.
+func kuredLockEntries(ctx context.Context, c client.Reader) ([]kuredLockEntry, error) {
+	var daemonSet appsv1.DaemonSet
+	err := c.Get(ctx, client.ObjectKey{Namespace: kuredNamespace, Name: kuredDaemonSet}, &daemonSet)
+	if apierrors.IsNotFound(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
 	}
 	var value struct {
 		kuredLockEntry
 		Locks []kuredLockEntry `json:"locks"`
 	}
 	if json.Unmarshal([]byte(daemonSet.Annotations[KuredNodeLockAnnotation]), &value) != nil {
-		return kuredLock{}, nil
+		return nil, nil
 	}
+	var entries []kuredLockEntry
 	for _, entry := range append(value.Locks, value.kuredLockEntry) {
-		if entry.NodeID == name {
-			return kuredLock{held: true, cordoned: entry.Metadata.Unschedulable}, nil
+		if entry.NodeID != "" {
+			entries = append(entries, entry)
 		}
 	}
-	return kuredLock{}, nil
+	return entries, nil
+}
+
+// kuredLocks lists the Nodes for which kured holds its reboot lock.
+func kuredLocks(ctx context.Context, c client.Reader) ([]string, error) {
+	entries, err := kuredLockEntries(ctx, c)
+	if err != nil {
+		return nil, err
+	}
+	var names []string
+	for _, entry := range entries {
+		names = append(names, entry.NodeID)
+	}
+	slices.Sort(names)
+	return names, nil
 }
 
 func appendProblem(problems []string, problem string) []string {
@@ -589,6 +636,9 @@ func otherHostRebootProblems(name string, nodes []corev1.Node, hosts []v1alpha1.
 	for _, host := range hosts {
 		if host.Name != name && host.Status.Fencing != nil {
 			problems = append(problems, fmt.Sprintf("the host %s is %s", host.Name, host.Status.Fencing.Phase))
+		}
+		if host.Name != name && host.Status.Maintenance != nil {
+			problems = append(problems, fmt.Sprintf("the host %s is in maintenance (%s)", host.Name, host.Status.Maintenance.Phase))
 		}
 	}
 	slices.Sort(problems)

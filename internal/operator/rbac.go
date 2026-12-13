@@ -140,6 +140,9 @@ func fixedRules() []rbacv1.PolicyRule {
 		{APIGroups: []string{"k0s.k0sproject.io"}, Resources: []string{"clusterconfigs"}, Verbs: []string{"get", "patch"}},
 		{APIGroups: []string{vmGVK.Group}, Resources: []string{"virtualmachineinstances"}, Verbs: []string{"get", "list"}},
 		{APIGroups: []string{vmGVK.Group}, Resources: []string{"virtualmachines"}, Verbs: []string{"create", "delete", "get", "list", "patch"}},
+		// The maintenance of a host live-migrates its VMs, and stops the
+		// migrations again when the maintenance is cancelled.
+		{APIGroups: []string{vmGVK.Group}, Resources: []string{"virtualmachineinstancemigrations"}, Verbs: []string{"create", "delete", "list", "watch"}},
 		{APIGroups: []string{rbacv1.GroupName}, Resources: []string{"clusterrolebindings", "clusterroles", "rolebindings", "roles"}, Verbs: []string{"bind", "escalate"}},
 		{APIGroups: []string{rbacv1.GroupName}, Resources: []string{"clusterroles"}, Verbs: []string{"patch"}},
 	}

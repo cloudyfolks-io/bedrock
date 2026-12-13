@@ -283,8 +283,11 @@ func automaticProblems(in fenceInput) []string {
 // or reboot, an upgrade. Automatic fencing holds for them without an alert.
 func plannedHolds(in fenceInput) []string {
 	var holds []string
-	if in.Host.Spec.Maintenance {
+	switch {
+	case in.Host.Spec.Maintenance:
 		holds = append(holds, "the host is in maintenance")
+	case in.Host.Status.Maintenance != nil:
+		holds = append(holds, "the host leaves maintenance")
 	}
 	if in.Node != nil && in.Node.Spec.Unschedulable {
 		holds = append(holds, "the Node is cordoned (a drain or a reboot)")
