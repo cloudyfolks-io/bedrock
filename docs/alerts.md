@@ -398,8 +398,9 @@ A managed host needs a reboot (`/var/run/reboot-required`, usually after a secur
 kubectl get host <host> -o jsonpath='{.status.rebootPrecheck}'
 ```
 
-- `the Node <other> is cordoned` or `is not Ready`, `the host <other> is <phase>`: another host is in maintenance, down or fenced. Uncordon it or finish its maintenance.
-- `the host itself is cordoned and runs Ceph mon.<id>, osd.<id>, ...`: you cordoned this host, and it runs a Ceph monitor or OSD. After kured's drain and the reboot these pods would not start again on the cordoned Node, so Ceph would stay degraded until the uncordon. Uncordon the host (`kubectl uncordon <host>`) and it reboots like any other; or, if it must stay cordoned, put it in maintenance (`kubectl patch host <host> --type merge -p '{"spec":{"maintenance":true}}'`): it reboots, stays cordoned, and its monitor and OSDs stay down until you uncordon it and end the maintenance. A cordoned host without a Ceph monitor or OSD reboots by itself. See [Reboots with kured](maintenance.md#reboots-with-kured).
+- `the Node <other> is cordoned` or `is not Ready`, `the host <other> is <phase>`, `the host <other> is in maintenance (<phase>)`: another host is in maintenance, down or fenced. Uncordon it or end its maintenance.
+- `the host itself is cordoned and runs Ceph mon.<id>, osd.<id>, ...`: you cordoned this host, and it runs a Ceph monitor or OSD. After kured's drain and the reboot these pods would not start again on the cordoned Node, so Ceph would stay degraded until the uncordon. Uncordon the host (`kubectl uncordon <host>`) and it reboots like any other; or, if it must stay out of service, put it in maintenance (`kubectl patch host <host> --type merge -p '{"spec":{"maintenance":true}}'`): the operator moves its VMs and pods away and sets noout on its OSDs, and once the condition `MaintenanceMode` is `True` the host reboots and stays cordoned, with its monitor and OSDs down, until you end the maintenance (`spec.maintenance: false`). A cordoned host without a Ceph monitor or OSD reboots by itself. See [Reboots with kured](maintenance.md#reboots-with-kured) and [Host maintenance](maintenance.md#host-maintenance).
+- `the host is entering maintenance` or `its maintenance is not complete`: the maintenance of this host is asked for but not complete, or refused. The reboot waits for it; read the condition `MaintenanceMode` of the Host.
 - `the host itself is cordoned and its Ceph daemons cannot be listed: ...`: the operator cannot list the Rook Deployments and pods in `rook-ceph`; see its logs.
 - `the host itself is <phase>`: the host is fenced or recovers from a fence. See [Fencing](#fencing).
 - `ceph: ...`: Ceph is not `HEALTH_OK` with every PG `active+clean`. Fix it (`ceph health detail`).
@@ -426,6 +427,29 @@ The host is fenced: its workloads run on other hosts. Repair the host and start 
 ### BedrockHostBMCUnverified
 
 The operator cannot use the BMC of the host: it does not answer, the Secret is wrong, the protocol is not Redfish, or its system UUID and MAC addresses do not match the host. Read the message of the condition `BMCVerified`. Automatic fencing of this host is off until it is verified.
+
+## Maintenance
+
+The rules are in the PrometheusRule of the Bedrock alerts, on the operator series `bedrock_host_maintenance_phase_start_timestamp_seconds` and the Host condition `MaintenanceMode`. See [Host maintenance](maintenance.md#host-maintenance). During a maintenance the Ceph alerts of a degraded cluster (`CephOSDDown`, `CephPGsNotClean`, and the noout flag) fire too: the host's monitor and OSDs are down on purpose.
+
+### BedrockHostMaintenanceStuck
+
+A host has entered or left maintenance for more than 30 minutes. Read the progress:
+
+```
+kubectl get host <host> -o jsonpath='{.status.conditions[?(@.type=="MaintenanceMode")].message}'
+```
+
+- `VMs left N: <ns>/<vm> migrating`: a live migration runs. Check it with `kubectl -n <ns> get vmim -l bedrock.cloudyfolks.io/maintenance-host=<host>` and `kubectl -n <ns> describe vmi <vm>`.
+- `<ns>/<vm>: 3 migrations failed`: KubeVirt could not migrate the VM. Read the failed migrations, fix the cause (target capacity, network, a volume that cannot move), then delete them; the operator tries again.
+- `<ns>/<vm> cannot live-migrate (...) and lacks bedrock.cloudyfolks.io/allow-shutdown=true`: the VM became unmigratable after the checks. Annotate its VirtualMachine to allow a shutdown, stop or move it yourself, or end the maintenance.
+- `pods left N (evictions wait for PodDisruptionBudgets): ...`: a PodDisruptionBudget does not allow the eviction. Find it with `kubectl get pdb -A`; scale the workload up, or fix the unhealthy replicas elsewhere. The operator never deletes a pod that a budget protects.
+- `waiting for osd.<id> of the host to be up before noout is cleared`: leaving waits for the OSDs of the host. Is the host up and its Node Ready? Are the OSD pods Running (`kubectl -n rook-ceph get pod -l app=rook-ceph-osd -o wide`)?
+- `noout cleared; waiting for mon.<id> to join the quorum and Ceph to recover`: Ceph recovers the writes the host missed. Follow `ceph -s`; this takes longer the longer the maintenance lasted.
+
+### BedrockHostMaintenanceRefused
+
+The maintenance of a host is asked for (`spec.maintenance: true`) but refused for an hour. The message of the condition `MaintenanceMode` lists the reasons (see [the checks](maintenance.md#the-checks-before-a-maintenance)). The operator checks again every 30 seconds and starts the maintenance by itself once they pass; set `spec.maintenance: false` if you no longer want it.
 
 ## OVN raft
 

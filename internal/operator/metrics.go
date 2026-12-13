@@ -38,6 +38,7 @@ var (
 	ovnKeptDesc     = prometheus.NewDesc("bedrock_ovn_tls_ca_key_kept", "1 when Bedrock keeps the key of the OVN CA that signed the certificate in kube-system/fabric-tls, so it renews the certificate. 0 until the CA rotation of an older cluster ends.", nil, nil)
 	ovnNotAfterDesc = prometheus.NewDesc("bedrock_ovn_tls_certificate_not_after_timestamp_seconds", "Expiry of the OVN certificate (certificate leaf) and of the earliest OVN CA (certificate ca) in kube-system/fabric-tls. Bedrock renews the certificate 14 months before (Setting network.ovn-tls-auto-renew).", []string{"certificate"}, nil)
 	ovnRotationDesc = prometheus.NewDesc("bedrock_ovn_tls_rotation_phase_start_timestamp_seconds", "Start of the current step of the OVN CA rotation: TrustBoth, NewLeaf or NewCAOnly.", []string{"phase"}, nil)
+	maintenanceDesc = prometheus.NewDesc("bedrock_host_maintenance_phase_start_timestamp_seconds", "Start of the current maintenance phase of a Host: Entering, InMaintenance or Leaving (status.maintenance). Absent while the host is not in maintenance, also while the maintenance is refused (condition MaintenanceMode, reason MaintenanceRefused).", []string{"name", "phase"}, nil)
 	rebootDesc      = prometheus.NewDesc("bedrock_host_reboot_required", "1 while the agent of a managed Host reports /var/run/reboot-required.", []string{"name"}, nil)
 	rebootOKDesc    = prometheus.NewDesc("bedrock_host_reboot_precheck_allowed", "Result of the last pre-lock reboot check of a Host that needs a reboot: 1 when kured may take the lock and drain it, 0 while the reboot is held (status.rebootPrecheck.message says why).", []string{"name"}, nil)
 	rebootAtDesc    = prometheus.NewDesc("bedrock_host_reboot_precheck_timestamp_seconds", "Time of the last pre-lock reboot check of a Host that needs a reboot.", []string{"name"}, nil)
@@ -142,6 +143,9 @@ func hostSamples(hosts []v1alpha1.Host) []sample {
 		if fencing := host.Status.Fencing; fencing != nil {
 			samples = append(samples, sample{fencePhaseDesc, 1, []string{host.Name, fencing.Phase}}, sample{fenceFailDesc, float64(fencing.Failures), []string{host.Name}})
 		}
+		if status := host.Status.Maintenance; status != nil {
+			samples = append(samples, sample{maintenanceDesc, float64(maintenancePhaseStart(*status).Unix()), []string{host.Name, status.Phase}})
+		}
 		if host.Status.RebootRequired {
 			samples = append(samples, sample{rebootDesc, 1, []string{host.Name}})
 		}
@@ -173,6 +177,17 @@ func hostSamples(hosts []v1alpha1.Host) []sample {
 	return append(samples, sample{controllersDesc, float64(controllers), nil})
 }
 
+// maintenancePhaseStart is when the current maintenance phase began.
+func maintenancePhaseStart(status v1alpha1.HostMaintenanceStatus) time.Time {
+	switch {
+	case status.Phase == v1alpha1.MaintenancePhaseLeaving && status.LeavingAt != nil:
+		return status.LeavingAt.Time
+	case status.Phase == v1alpha1.MaintenancePhaseInMaintenance && status.EnteredAt != nil:
+		return status.EnteredAt.Time
+	}
+	return status.StartedAt.Time
+}
+
 // statusCollector exports the state of the Bedrock objects. Only the
 // leader exports it, so two operator replicas do not double every series.
 type statusCollector struct {
@@ -193,7 +208,7 @@ func (c statusCollector) leading() bool {
 }
 
 func (statusCollector) Describe(ch chan<- *prometheus.Desc) {
-	for _, desc := range []*prometheus.Desc{conditionDesc, transitionDesc, phaseDesc, phaseStartDesc, stepFailedDesc, stepAttemptDesc, controllersDesc, etcdHealthyDesc, fencePhaseDesc, fenceFailDesc, rebootDesc, rebootOKDesc, rebootAtDesc, notAfterDesc, renewableDesc, childCertDesc, childRenewDesc, ovnKeptDesc, ovnNotAfterDesc, ovnRotationDesc} {
+	for _, desc := range []*prometheus.Desc{conditionDesc, transitionDesc, phaseDesc, phaseStartDesc, stepFailedDesc, stepAttemptDesc, controllersDesc, etcdHealthyDesc, fencePhaseDesc, fenceFailDesc, maintenanceDesc, rebootDesc, rebootOKDesc, rebootAtDesc, notAfterDesc, renewableDesc, childCertDesc, childRenewDesc, ovnKeptDesc, ovnNotAfterDesc, ovnRotationDesc} {
 		ch <- desc
 	}
 }

@@ -117,3 +117,25 @@ func TestHostSamplesExportThePendingRebootAndItsPrecheck(t *testing.T) {
 		t.Fatalf("samples %v, want %v", values, want)
 	}
 }
+
+func TestHostSamplesExportTheMaintenancePhaseStart(t *testing.T) {
+	started := metav1.NewTime(time.Date(2026, 12, 13, 9, 0, 0, 0, time.UTC))
+	entered := metav1.NewTime(started.Add(3 * time.Minute))
+	leaving := metav1.NewTime(started.Add(time.Hour))
+	hosts := []v1alpha1.Host{
+		{ObjectMeta: metav1.ObjectMeta{Name: "n1"}, Status: v1alpha1.HostStatus{Maintenance: &v1alpha1.HostMaintenanceStatus{Phase: v1alpha1.MaintenancePhaseEntering, StartedAt: started}}},
+		{ObjectMeta: metav1.ObjectMeta{Name: "n2"}, Status: v1alpha1.HostStatus{Maintenance: &v1alpha1.HostMaintenanceStatus{Phase: v1alpha1.MaintenancePhaseInMaintenance, StartedAt: started, EnteredAt: &entered}}},
+		{ObjectMeta: metav1.ObjectMeta{Name: "n3"}, Status: v1alpha1.HostStatus{Maintenance: &v1alpha1.HostMaintenanceStatus{Phase: v1alpha1.MaintenancePhaseLeaving, StartedAt: started, EnteredAt: &entered, LeavingAt: &leaving}}},
+		{ObjectMeta: metav1.ObjectMeta{Name: "n4"}},
+	}
+	values := map[string]float64{}
+	for _, s := range hostSamples(hosts) {
+		if strings.Contains(s.desc.String(), `"bedrock_host_maintenance_phase_start_timestamp_seconds"`) {
+			values[s.labels[0]+"/"+s.labels[1]] = s.value
+		}
+	}
+	want := map[string]float64{"n1/Entering": float64(started.Unix()), "n2/InMaintenance": float64(entered.Unix()), "n3/Leaving": float64(leaving.Unix())}
+	if !maps.Equal(values, want) {
+		t.Fatalf("samples %v, want %v", values, want)
+	}
+}
