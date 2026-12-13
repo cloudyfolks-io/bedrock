@@ -346,7 +346,11 @@ func maintenanceEtcdProblems(f maintenanceFacts) []string {
 		}
 	}
 	if len(healthy) < need {
-		return []string{fmt.Sprintf("etcd: without the host only %d of %d controllers are healthy (%s), etcd needs %d for its quorum", len(healthy), len(controllers), cmpOr(strings.Join(healthy, ", "), "none"), need)}
+		verb := "are"
+		if len(healthy) == 1 {
+			verb = "is"
+		}
+		return []string{fmt.Sprintf("etcd: without the host only %d of %d controllers %s healthy (%s), etcd needs %d for its quorum", len(healthy), len(controllers), verb, cmpOr(strings.Join(healthy, ", "), "none"), need)}
 	}
 	return nil
 }
@@ -405,7 +409,11 @@ func maintenanceCephProblems(f maintenanceFacts) []string {
 			if len(pools) > 1 {
 				what = fmt.Sprintf("%d pools (%s) need", len(pools), strings.Join(firstN(pools, 5), ", "))
 			}
-			problems = append(problems, fmt.Sprintf("ceph: %s %d hosts with OSDs up for min_size %d, only %d other hosts have them; the I/O would stop", what, size, size, left))
+			others := countOf(left, "other host") + " have them"
+			if left == 1 {
+				others = "1 other host has them"
+			}
+			problems = append(problems, fmt.Sprintf("ceph: %s %s with OSDs up for min_size %d, only %s; the I/O would stop", what, countOf(size, "host"), size, others))
 		}
 	}
 	return problems
@@ -779,7 +787,7 @@ func inMaintenanceMessage(status v1alpha1.HostMaintenanceStatus) string {
 	if len(status.NoOutOSDs) > 0 {
 		parts = append(parts, "noout on "+strings.Join(osdNames(status.NoOutOSDs), ", "))
 	}
-	parts = append(parts, fmt.Sprintf("%d VMs live-migrated", status.Migrated))
+	parts = append(parts, countOf(int(status.Migrated), "VM")+" live-migrated")
 	if status.EnteredAt != nil {
 		parts = append(parts, fmt.Sprintf("entered in %s", status.EnteredAt.Sub(status.StartedAt.Time).Round(time.Second)))
 	}
@@ -793,6 +801,14 @@ func requeueAfter(after time.Duration, err error) (ctrl.Result, error) {
 		return ctrl.Result{}, err
 	}
 	return ctrl.Result{RequeueAfter: after}, nil
+}
+
+// countOf is "1 VM", "0 VMs", "2 VMs".
+func countOf(n int, noun string) string {
+	if n == 1 {
+		return "1 " + noun
+	}
+	return fmt.Sprintf("%d %ss", n, noun)
 }
 
 func firstN(values []string, n int) []string {

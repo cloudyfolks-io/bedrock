@@ -214,20 +214,27 @@ the work. With `--wait` the command prints each new message of the
 condition `MaintenanceMode` (also the reasons of a refusal; the operator
 checks again every 30 s) until the host is in maintenance (`on`) or back
 in service (`off`), and exits 1 after `--timeout` (default 30 minutes)
-while the operator goes on. `status` shows what is asked for, the phase
+while the operator goes on. `off` on a host whose maintenance was refused
+(or has not started) only cancels the request: the host was not changed.
+`status` shows what is asked for, the phase
 (`NotInMaintenance`, `MaintenanceRefused`, `Entering`, `InMaintenance`,
 `Leaving`), the condition with its message (a refusal as a list of
 reasons), the start, entry and leaving times, the OSDs with `noout` and the
-number of VMs that live-migrated:
+number of VMs that live-migrated. The time of the condition is when its
+status (`True` or `False`) last changed, as for every Kubernetes condition,
+not when its reason changed: after a refused maintenance is cancelled the
+condition stays `False` since the refusal, with the reason
+`NotInMaintenance`; the times of the phases are `started`, `entered` and
+`leaving`:
 
 ```
 host:      e2e-2
 requested: on (spec.maintenance)
 phase:     InMaintenance
-condition: True InMaintenance, since 2026-12-13T12:54:56Z (1s ago)
+condition: True since 2026-12-13T12:54:56Z (1s ago), reason InMaintenance
 progress:  Node cordoned and drained; noout on osd.1; 0 VMs live-migrated; entered in 2m12s
 started:   2026-12-13T12:52:44Z (2m13s ago)
-entered:   2026-12-13T12:54:56Z (1s ago) (took 2m12s)
+entered:   2026-12-13T12:54:56Z (1s ago), took 2m12s
 noout:     osd.1
 migrated:  0 VMs
 ```

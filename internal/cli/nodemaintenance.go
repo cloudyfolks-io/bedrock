@@ -110,9 +110,14 @@ func RunNodeMaintenance(ctx context.Context, o nodeMaintenanceOptions, deps Node
 		if err := c.Patch(ctx, patched, client.MergeFrom(&host)); err != nil {
 			return fail(stderr, err)
 		}
-		if on {
+		switch {
+		case on:
 			fmt.Fprintf(stdout, "maintenance of %s requested; the operator checks that the cluster can spare it, then cordons it, sets noout on its OSDs, live-migrates its VMs and drains it\n", o.name)
-		} else {
+		case host.Status.Maintenance == nil:
+			// A refused (or not yet started) maintenance changed nothing on
+			// the host: there is nothing to undo.
+			fmt.Fprintf(stdout, "maintenance of %s cancelled; it had not started, so the host is unchanged\n", o.name)
+		default:
 			fmt.Fprintf(stdout, "end of the maintenance of %s requested; the operator uncordons it and waits for its OSDs, its monitor and Ceph\n", o.name)
 		}
 	}
@@ -197,7 +202,9 @@ func printMaintenance(w io.Writer, host v1alpha1.Host, now time.Time) {
 	line("requested", requested+" (spec.maintenance)")
 	line("phase", phase)
 	if condition != nil {
-		state := fmt.Sprintf("%s %s, since %s", condition.Status, condition.Reason, since(condition.LastTransitionTime.Time, now))
+		// lastTransitionTime is when the status (True or False) last
+		// changed, not the reason: a refusal that is cancelled stays False.
+		state := fmt.Sprintf("%s since %s, reason %s", condition.Status, since(condition.LastTransitionTime.Time, now), condition.Reason)
 		if condition.ObservedGeneration < host.Generation {
 			state += " (the operator has not seen the last request yet)"
 		}
@@ -214,7 +221,7 @@ func printMaintenance(w io.Writer, host v1alpha1.Host, now time.Time) {
 	if status != nil {
 		line("started", since(status.StartedAt.Time, now))
 		if status.EnteredAt != nil {
-			line("entered", fmt.Sprintf("%s (took %s)", since(status.EnteredAt.Time, now), status.EnteredAt.Sub(status.StartedAt.Time).Round(time.Second)))
+			line("entered", fmt.Sprintf("%s, took %s", since(status.EnteredAt.Time, now), status.EnteredAt.Sub(status.StartedAt.Time).Round(time.Second)))
 		}
 		if status.LeavingAt != nil {
 			line("leaving", since(status.LeavingAt.Time, now))
@@ -228,7 +235,11 @@ func printMaintenance(w io.Writer, host v1alpha1.Host, now time.Time) {
 			noout = strings.Join(names, ", ")
 		}
 		line("noout", noout)
-		line("migrated", fmt.Sprintf("%d VMs", status.Migrated))
+		vms := "VMs"
+		if status.Migrated == 1 {
+			vms = "VM"
+		}
+		line("migrated", fmt.Sprintf("%d %s", status.Migrated, vms))
 	}
 }
 

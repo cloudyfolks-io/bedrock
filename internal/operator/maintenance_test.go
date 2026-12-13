@@ -346,7 +346,7 @@ func TestMaintenanceEntersAndLeavesAHost(t *testing.T) {
 		t.Fatalf("status %+v", host.Status.Maintenance)
 	}
 	c := w.condition("n3")
-	if c.Status != metav1.ConditionTrue || c.Reason != v1alpha1.ReasonInMaintenance || !strings.Contains(c.Message, "1 VMs live-migrated") || !strings.Contains(c.Message, "entered in 20s") {
+	if c.Status != metav1.ConditionTrue || c.Reason != v1alpha1.ReasonInMaintenance || !strings.Contains(c.Message, "1 VM live-migrated") || !strings.Contains(c.Message, "entered in 20s") {
 		t.Fatalf("condition %+v", c)
 	}
 	if !v1alpha1.InMaintenance(host) {
@@ -520,14 +520,14 @@ func TestMaintenanceProblems(t *testing.T) {
 		}, nil},
 		"another host in maintenance": {func(f *maintenanceFacts) {
 			f.Hosts[0].Status.Maintenance = &v1alpha1.HostMaintenanceStatus{Phase: v1alpha1.MaintenancePhaseInMaintenance}
-		}, []string{"the host n1 is in maintenance (InMaintenance): one host at a time", "etcd: without the host only 1 of 3 controllers are healthy (n2), etcd needs 2 for its quorum"}},
+		}, []string{"the host n1 is in maintenance (InMaintenance): one host at a time", "etcd: without the host only 1 of 3 controllers is healthy (n2), etcd needs 2 for its quorum"}},
 		"another host leaving maintenance": {func(f *maintenanceFacts) {
 			f.Hosts[0].Status.Maintenance = &v1alpha1.HostMaintenanceStatus{Phase: v1alpha1.MaintenancePhaseLeaving}
-		}, []string{"the host n1 is in maintenance (Leaving): one host at a time", "etcd: without the host only 1 of 3 controllers are healthy (n2), etcd needs 2 for its quorum"}},
+		}, []string{"the host n1 is in maintenance (Leaving): one host at a time", "etcd: without the host only 1 of 3 controllers is healthy (n2), etcd needs 2 for its quorum"}},
 		"another host not ready": {func(f *maintenanceFacts) {
 			f.Nodes[1].Status.Conditions[0].Status = corev1.ConditionUnknown
 			f.Hosts[1].Status.Checks.EtcdHealthy = false
-		}, []string{"the Node n2 is not Ready", "etcd: without the host only 1 of 3 controllers are healthy (n1), etcd needs 2 for its quorum"}},
+		}, []string{"the Node n2 is not Ready", "etcd: without the host only 1 of 3 controllers is healthy (n1), etcd needs 2 for its quorum"}},
 		"another node cordoned": {func(f *maintenanceFacts) { f.Nodes[0].Spec.Unschedulable = true }, []string{"the Node n1 is cordoned"}},
 		"another host fenced": {func(f *maintenanceFacts) {
 			f.Hosts[0].Status.Fencing = &v1alpha1.HostFencingStatus{Phase: v1alpha1.FencePhaseFenced}
@@ -543,10 +543,10 @@ func TestMaintenanceProblems(t *testing.T) {
 		"upgrade":              {func(f *maintenanceFacts) { f.Upgrades = []string{"the upgrade to v2 runs"} }, []string{"the upgrade to v2 runs"}},
 		"etcd would lose its quorum": {func(f *maintenanceFacts) {
 			f.Hosts[0].Status.Checks.EtcdHealthy = false
-		}, []string{"etcd: without the host only 1 of 3 controllers are healthy (n2), etcd needs 2 for its quorum"}},
+		}, []string{"etcd: without the host only 1 of 3 controllers is healthy (n2), etcd needs 2 for its quorum"}},
 		"stale agent report": {func(f *maintenanceFacts) {
 			f.Hosts[0].Status.ReportedAt = &metav1.Time{Time: f.Now.Add(-time.Hour)}
-		}, []string{"etcd: without the host only 1 of 3 controllers are healthy (n2), etcd needs 2 for its quorum"}},
+		}, []string{"etcd: without the host only 1 of 3 controllers is healthy (n2), etcd needs 2 for its quorum"}},
 		"single controller": {func(f *maintenanceFacts) {
 			f.Hosts = []v1alpha1.Host{f.Host}
 			f.Nodes = []corev1.Node{*f.Node}
@@ -572,6 +572,9 @@ func TestMaintenanceProblems(t *testing.T) {
 		"min_size of several pools": {func(f *maintenanceFacts) {
 			f.Ceph.Pools = append(f.Ceph.Pools, cephPool{Name: "triple", Size: 3, MinSize: 3}, cephPool{Name: "also", Size: 3, MinSize: 3})
 		}, []string{"ceph: 2 pools (also, triple) need 3 hosts with OSDs up for min_size 3, only 2 other hosts have them; the I/O would stop"}},
+		"min_size with one other host": {func(f *maintenanceFacts) {
+			f.Ceph.Tree = crushTreeOf("n1", "n3")
+		}, []string{"ceph: pool bedrock-block needs 2 hosts with OSDs up for min_size 2, only 1 other host has them; the I/O would stop"}},
 		"min_size ignores a host without OSDs": {func(f *maintenanceFacts) {
 			f.Ceph.Pools = append(f.Ceph.Pools, cephPool{Name: "triple", Size: 3, MinSize: 3})
 			f.Ceph.CrushHost = "n4"
@@ -655,7 +658,7 @@ func TestMaintenanceTakesOneHostAtATime(t *testing.T) {
 	w.reconcile("n3")
 	w.reconcile("n2")
 	c = w.condition("n2")
-	for _, want := range []string{"the host n3 is in maintenance (InMaintenance)", "etcd: without the host only 1 of 3 controllers are healthy (n1)"} {
+	for _, want := range []string{"the host n3 is in maintenance (InMaintenance)", "etcd: without the host only 1 of 3 controllers is healthy (n1)"} {
 		if !strings.Contains(c.Message, want) {
 			t.Errorf("n2 refusal %q lacks %q", c.Message, want)
 		}

@@ -111,7 +111,7 @@ func fakeMaintenanceOperator(t *testing.T, ctx context.Context, c client.Client)
 		func(h *v1alpha1.Host) {
 			entered := metav1.NewTime(maintNow.Add(53 * time.Second))
 			h.Status.Maintenance = &v1alpha1.HostMaintenanceStatus{Phase: v1alpha1.MaintenancePhaseInMaintenance, StartedAt: metav1.NewTime(maintNow), EnteredAt: &entered, NoOutOSDs: []int32{2}, Migrated: 1}
-			h.Status.Conditions = []metav1.Condition{maintenanceCondition(metav1.ConditionTrue, v1alpha1.ReasonInMaintenance, "Node cordoned and drained; noout on osd.2; 1 VMs live-migrated; entered in 53s", h.Generation)}
+			h.Status.Conditions = []metav1.Condition{maintenanceCondition(metav1.ConditionTrue, v1alpha1.ReasonInMaintenance, "Node cordoned and drained; noout on osd.2; 1 VM live-migrated; entered in 53s", h.Generation)}
 		},
 	}
 	go func() {
@@ -204,14 +204,30 @@ func TestNodeMaintenanceStatus(t *testing.T) {
 			v1alpha1.Host{ObjectMeta: metav1.ObjectMeta{Name: "n3"}, Spec: v1alpha1.HostSpec{Maintenance: true}, Status: v1alpha1.HostStatus{Conditions: []metav1.Condition{
 				maintenanceCondition(metav1.ConditionFalse, v1alpha1.ReasonMaintenanceRefused, "refused, checked again every 30 s (set spec.maintenance to false to cancel): the host n1 is in maintenance (InMaintenance): one host at a time; ceph: health HEALTH_WARN (OSD_DOWN)", 99),
 			}}},
-			[]string{"requested: on (spec.maintenance)\n", "phase:     MaintenanceRefused\n", "condition: False MaintenanceRefused, since 2026-12-13T11:58:00Z (2m0s ago)\n", "refused:\n  - the host n1 is in maintenance (InMaintenance): one host at a time\n  - ceph: health HEALTH_WARN (OSD_DOWN)\n"},
+			[]string{"requested: on (spec.maintenance)\n", "phase:     MaintenanceRefused\n", "condition: False since 2026-12-13T11:58:00Z (2m0s ago), reason MaintenanceRefused\n", "refused:\n  - the host n1 is in maintenance (InMaintenance): one host at a time\n  - ceph: health HEALTH_WARN (OSD_DOWN)\n"},
 		},
 		"in maintenance": {
 			v1alpha1.Host{ObjectMeta: metav1.ObjectMeta{Name: "n3"}, Spec: v1alpha1.HostSpec{Maintenance: true}, Status: v1alpha1.HostStatus{
 				Maintenance: &v1alpha1.HostMaintenanceStatus{Phase: v1alpha1.MaintenancePhaseInMaintenance, StartedAt: metav1.NewTime(entered.Add(-53 * time.Second)), EnteredAt: &entered, NoOutOSDs: []int32{1, 4}, Migrated: 2},
 				Conditions:  []metav1.Condition{maintenanceCondition(metav1.ConditionTrue, v1alpha1.ReasonInMaintenance, "Node cordoned and drained; noout on osd.1, osd.4; 2 VMs live-migrated; entered in 53s", 99)},
 			}},
-			[]string{"phase:     InMaintenance\n", "progress:  Node cordoned and drained; noout on osd.1, osd.4; 2 VMs live-migrated; entered in 53s\n", "started:   2026-12-13T11:49:07Z (10m53s ago)\n", "entered:   2026-12-13T11:50:00Z (10m0s ago) (took 53s)\n", "noout:     osd.1, osd.4\n", "migrated:  2 VMs\n"},
+			[]string{"phase:     InMaintenance\n", "progress:  Node cordoned and drained; noout on osd.1, osd.4; 2 VMs live-migrated; entered in 53s\n", "started:   2026-12-13T11:49:07Z (10m53s ago)\n", "entered:   2026-12-13T11:50:00Z (10m0s ago), took 53s\n", "noout:     osd.1, osd.4\n", "migrated:  2 VMs\n"},
+		},
+		"one VM": {
+			v1alpha1.Host{ObjectMeta: metav1.ObjectMeta{Name: "n3"}, Spec: v1alpha1.HostSpec{Maintenance: true}, Status: v1alpha1.HostStatus{
+				Maintenance: &v1alpha1.HostMaintenanceStatus{Phase: v1alpha1.MaintenancePhaseInMaintenance, StartedAt: metav1.NewTime(entered.Add(-53 * time.Second)), EnteredAt: &entered, Migrated: 1},
+				Conditions:  []metav1.Condition{maintenanceCondition(metav1.ConditionTrue, v1alpha1.ReasonInMaintenance, "Node cordoned and drained; 1 VM live-migrated; entered in 53s", 99)},
+			}},
+			[]string{"migrated:  1 VM\n", "condition: True since 2026-12-13T11:58:00Z (2m0s ago), reason InMaintenance\n"},
+		},
+		// Round 6: after the cancel of a refusal the condition stays False
+		// since the refusal; the line must not say NotInMaintenance since
+		// then.
+		"refusal cancelled": {
+			v1alpha1.Host{ObjectMeta: metav1.ObjectMeta{Name: "n3"}, Status: v1alpha1.HostStatus{Conditions: []metav1.Condition{
+				maintenanceCondition(metav1.ConditionFalse, v1alpha1.ReasonNotInMaintenance, "the maintenance was refused and is no longer asked for", 99),
+			}}},
+			[]string{"phase:     NotInMaintenance\n", "condition: False since 2026-12-13T11:58:00Z (2m0s ago), reason NotInMaintenance\n"},
 		},
 	}
 	for name, tc := range cases {
@@ -227,5 +243,37 @@ func TestNodeMaintenanceStatus(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// Round 6: off on a host whose maintenance was refused and never started
+// said that the operator uncordons it and waits for Ceph; it only cancels.
+func TestNodeMaintenanceOffOfARefusalSaysItOnlyCancels(t *testing.T) {
+	host := &v1alpha1.Host{ObjectMeta: metav1.ObjectMeta{Name: "n3"}, Spec: v1alpha1.HostSpec{Maintenance: true}}
+	c := maintenanceClient(t, host)
+	refused := getHost(t, c)
+	refused.Status.Conditions = []metav1.Condition{maintenanceCondition(metav1.ConditionFalse, v1alpha1.ReasonMaintenanceRefused, "refused, checked again every 30 s (set spec.maintenance to false to cancel): ceph: health is HEALTH_WARN (OSD_FLAGS)", refused.Generation)}
+	if err := c.Status().Update(context.Background(), &refused); err != nil {
+		t.Fatal(err)
+	}
+	var stdout, stderr bytes.Buffer
+	if code := RunNodeMaintenance(context.Background(), nodeMaintenanceOptions{action: "off", name: "n3"}, maintenanceDeps(c), &stdout, &stderr); code != 0 {
+		t.Fatalf("code %d: %s", code, stderr.String())
+	}
+	if out := stdout.String(); !strings.Contains(out, "maintenance of n3 cancelled; it had not started, so the host is unchanged") || strings.Contains(out, "uncordons") {
+		t.Fatalf("output %q", out)
+	}
+
+	// A maintenance that started is left by the operator.
+	host = &v1alpha1.Host{ObjectMeta: metav1.ObjectMeta{Name: "n3"}, Spec: v1alpha1.HostSpec{Maintenance: true}}
+	c = maintenanceClient(t, host)
+	entered := getHost(t, c)
+	entered.Status.Maintenance = &v1alpha1.HostMaintenanceStatus{Phase: v1alpha1.MaintenancePhaseInMaintenance, StartedAt: metav1.NewTime(maintNow.Add(-time.Hour))}
+	if err := c.Status().Update(context.Background(), &entered); err != nil {
+		t.Fatal(err)
+	}
+	stdout.Reset()
+	if code := RunNodeMaintenance(context.Background(), nodeMaintenanceOptions{action: "off", name: "n3"}, maintenanceDeps(c), &stdout, &stderr); code != 0 || !strings.Contains(stdout.String(), "the operator uncordons it and waits for its OSDs, its monitor and Ceph") {
+		t.Fatalf("code %d, output %q", code, stdout.String())
 	}
 }
