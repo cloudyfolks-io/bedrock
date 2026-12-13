@@ -53,9 +53,11 @@ Run `ceph health detail` in the rook-ceph toolbox or with `kubectl -n rook-ceph 
 
 Run `ceph health detail` and fix the listed checks. Muted checks do not show here.
 
+The label `checks` is `host-down` when every active check is one that a host that is down explains: `OSD_DOWN`, `OSD_HOST_DOWN`, `PG_DEGRADED`, `MON_DOWN` and `OSD_FLAGS` (a `noout` flag of an OSD). Any other check makes it `other`. While a host is in maintenance, Alertmanager holds the alert with `checks="host-down"` (see [BedrockHostInMaintenance](#bedrockhostinmaintenance)). When the label changes, the 30 minutes start again.
+
 ### CephMonQuorumAtRisk
 
-Find the monitor with `ceph quorum_status`. Check the pod rook-ceph-mon-* and its host. Do not restart other monitors until the first one is back.
+One alert for each monitor out of the quorum, with the labels `ceph_daemon` and `host` (the `hostname` of `ceph_mon_metadata`). Find the monitor with `ceph quorum_status`. Check the pod rook-ceph-mon-* and its host. Do not restart other monitors until the first one is back. Alertmanager holds the alert of the host in maintenance.
 
 ### CephMonQuorumLost
 
@@ -63,7 +65,7 @@ Bring back the monitor hosts first. If the hosts are lost, use the Rook disaster
 
 ### CephOSDDown
 
-Check the pod rook-ceph-osd-* and the disk of the host. If the disk failed, replace it. Check the usage rule CephOSDUsageAboveOneLossLimit first: a full sibling OSD makes the recovery fail.
+The label `host` is the `hostname` of `ceph_osd_metadata`; Alertmanager holds the alert of the host in maintenance. Check the pod rook-ceph-osd-* and the disk of the host. If the disk failed, replace it. Check the usage rule CephOSDUsageAboveOneLossLimit first: a full sibling OSD makes the recovery fail.
 
 ### CephOSDNearFull
 
@@ -87,7 +89,7 @@ Raise the quota with `ceph osd pool set-quota <pool> max_bytes <bytes>` or delet
 
 ### CephPGsNotClean
 
-Run `ceph pg dump_stuck` and `ceph health detail`. Check for down OSDs, full OSDs and a recovery that is slow.
+Run `ceph pg dump_stuck` and `ceph health detail`. Check for down OSDs, full OSDs and a recovery that is slow. Alertmanager holds the alert while a host is in maintenance.
 
 ### CephPGsNotActive
 
@@ -430,7 +432,26 @@ The operator cannot use the BMC of the host: it does not answer, the Secret is w
 
 ## Maintenance
 
-The rules are in the PrometheusRule of the Bedrock alerts, on the operator series `bedrock_host_maintenance_phase_start_timestamp_seconds` and the Host condition `MaintenanceMode`. See [Host maintenance](maintenance.md#host-maintenance). During a maintenance the Ceph alerts of a degraded cluster (`CephOSDDown`, `CephPGsNotClean`, and the noout flag) fire too: the host's monitor and OSDs are down on purpose.
+The rules are in the PrometheusRule of the Bedrock alerts, on the operator series `bedrock_host_maintenance_phase_start_timestamp_seconds` and the Host condition `MaintenanceMode`. See [Host maintenance](maintenance.md#host-maintenance). During a maintenance the host's monitor and OSDs are down on purpose. Alertmanager holds the Ceph alerts that this explains, see BedrockHostInMaintenance.
+
+### BedrockHostInMaintenance
+
+Information, no action: the host `name` is entering, in or leaving maintenance (`bedrock_host_maintenance_phase_start_timestamp_seconds` exists for it). It fires at once and has the label `host`. Like other `info` alerts it goes to `alertmanager.webhook-url` (the `legacy` profile: the info webhook), never to mail.
+
+While it fires, inhibit rules of Alertmanager hold these alerts, because the maintenance of this one host explains them:
+
+| Alert | Held | Why |
+|---|---|---|
+| `CephOSDDown` | when its `host` is the host in maintenance | The drain stops the OSDs of the host; their `noout` flag keeps them `in`. |
+| `CephMonQuorumAtRisk` | when its `host` is the host in maintenance | The drain stops the monitor of the host; the checks before the maintenance made sure the others hold the quorum. |
+| `CephPGsNotClean` | always | Every PG with a copy on the host is undersized and degraded until the host is back and Ceph recovered (the phase `Leaving` waits for that). |
+| `CephHealthWarning` | with `checks="host-down"` | Every check is one of `OSD_DOWN`, `OSD_HOST_DOWN`, `PG_DEGRADED`, `MON_DOWN`, `OSD_FLAGS`. |
+| `BedrockClusterConditionFalse` | for `StorageReady` with the reason `OSDsNotUp` | The OSDs of the host are down. |
+| `KubeDeploymentReplicasMismatch`, `KubeDeploymentRolloutStuck` | for the Deployments `rook-ceph-mon-*` and `rook-ceph-osd-*` in `rook-ceph` | Rook pins each monitor and OSD to its host: the new pod stays `Pending` on the cordoned Node. |
+| `KubePodNotReady` | for the pods `rook-ceph-mon-*` and `rook-ceph-osd-*` in `rook-ceph` | The same `Pending` pods. |
+| `KubePdbNotEnoughHealthyPods` | for the budgets `rook-ceph-mon*` and `rook-ceph-osd*` in `rook-ceph` | The monitor of the host is down; Rook moves the OSD budgets itself. |
+
+The Kubernetes alerts and `StorageReady` have no host label, so they are held while any host is in maintenance (one at a time); a monitor or OSD of another host that is down still fires its Ceph alert. What the maintenance does not explain still fires: an OSD or a monitor of another host (`CephOSDDown`, `CephMonQuorumAtRisk` with another `host`), any other Ceph check (`CephHealthWarning` with `checks="other"`), `CephHealthError`, `CephMonQuorumLost`, `CephPGsNotActive` (data not available), `CephSlowOps`, the capacity alerts and `CephMetricsAbsent`. A second host down while one is in maintenance therefore shows as `CephOSDDown` of that host, and usually as `CephPGsNotActive`. A maintenance that does not finish entering or leaving fires [BedrockHostMaintenanceStuck](#bedrockhostmaintenancestuck) after 30 minutes. A host that stays in maintenance keeps the alerts held for as long as it does: end the maintenance when the work is done (set `spec.maintenance` to false).
 
 ### BedrockHostMaintenanceStuck
 

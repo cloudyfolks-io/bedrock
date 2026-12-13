@@ -39,10 +39,10 @@ func legacyAlertmanagerConfig(targets AlertmanagerTargets) map[string]any {
 				{"matchers": []string{`severity = "info"`}, "receiver": "info", "repeat_interval": "7d"},
 			},
 		},
-		"inhibit_rules": []map[string]any{
+		"inhibit_rules": append([]map[string]any{
 			{"source_matchers": []string{`severity = "critical"`}, "target_matchers": []string{`severity =~ "warning|info"`}, "equal": equal},
 			{"source_matchers": []string{`severity = "warning"`}, "target_matchers": []string{`severity = "info"`}, "equal": equal},
-		},
+		}, maintenanceInhibitRules()...),
 		"receivers": []map[string]any{
 			{"name": "critical", "webhook_configs": []map[string]any{{"url": targets.Critical, "timeout": "30s"}}},
 			{"name": "warning", "webhook_configs": []map[string]any{{"url": targets.Warning, "timeout": "30s"}}},

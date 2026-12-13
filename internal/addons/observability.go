@@ -110,6 +110,45 @@ func alertmanagerRoutes(targets AlertmanagerTargets) []map[string]any {
 	return routes
 }
 
+// maintenanceInhibitRules hold the Ceph alerts that the planned
+// maintenance of one host explains while BedrockHostInMaintenance fires
+// for it (docs/alerts.md#bedrockhostinmaintenance):
+//
+//   - CephOSDDown and CephMonQuorumAtRisk of that host (label host): the
+//     maintenance stops its OSDs and its monitor. The same alerts of any
+//     other host still fire.
+//   - CephPGsNotClean: every PG with a copy on the host is undersized for
+//     the whole maintenance. A cause that the maintenance does not explain
+//     fires its own alert: an OSD or monitor of another host down,
+//     PGs not active, full OSDs, HEALTH_ERR.
+//   - CephHealthWarning with checks="host-down": every Ceph check is one
+//     that a host down explains (OSD_DOWN, OSD_HOST_DOWN, PG_DEGRADED,
+//     MON_DOWN, OSD_FLAGS for the noout flags). Any other check makes it
+//     checks="other", which still fires.
+//   - BedrockClusterConditionFalse of StorageReady with the reason
+//     OSDsNotUp: the OSDs of the host are down.
+//   - The Kubernetes alerts on the Deployments, pods and the
+//     PodDisruptionBudgets of the Ceph monitors and OSDs in rook-ceph: Rook
+//     pins each to its host, so their pods stay Pending on the cordoned
+//     Node. The Ceph alerts above still name a monitor or OSD of another
+//     host that is down.
+//
+// CephHealthError, CephMonQuorumLost, CephPGsNotActive, CephSlowOps and
+// the capacity alerts are never held. BedrockHostMaintenanceStuck catches
+// a maintenance that never ends.
+func maintenanceInhibitRules() []map[string]any {
+	source := []string{`alertname = "BedrockHostInMaintenance"`}
+	return []map[string]any{
+		{"source_matchers": source, "target_matchers": []string{`alertname =~ "CephOSDDown|CephMonQuorumAtRisk"`}, "equal": []string{"host"}},
+		{"source_matchers": source, "target_matchers": []string{`alertname = "CephPGsNotClean"`}},
+		{"source_matchers": source, "target_matchers": []string{`alertname = "CephHealthWarning"`, `checks = "host-down"`}},
+		{"source_matchers": source, "target_matchers": []string{`alertname = "BedrockClusterConditionFalse"`, `type = "StorageReady"`, `reason = "OSDsNotUp"`}},
+		{"source_matchers": source, "target_matchers": []string{`alertname =~ "KubeDeploymentReplicasMismatch|KubeDeploymentRolloutStuck"`, `namespace = "rook-ceph"`, `deployment =~ "rook-ceph-(mon|osd)-.+"`}},
+		{"source_matchers": source, "target_matchers": []string{`alertname = "KubePodNotReady"`, `namespace = "rook-ceph"`, `pod =~ "rook-ceph-(mon|osd)-.+"`}},
+		{"source_matchers": source, "target_matchers": []string{`alertname = "KubePdbNotEnoughHealthyPods"`, `namespace = "rook-ceph"`, `poddisruptionbudget =~ "rook-ceph-(mon|osd).*"`}},
+	}
+}
+
 func standardAlertmanagerConfig(targets AlertmanagerTargets) map[string]any {
 	receiver := "null"
 	receivers := []map[string]any{{"name": "null"}}
@@ -136,7 +175,7 @@ func standardAlertmanagerConfig(targets AlertmanagerTargets) map[string]any {
 			"routes":          alertmanagerRoutes(targets),
 		},
 		"receivers":     receivers,
-		"inhibit_rules": []map[string]any{{"source_matchers": []string{`severity = "critical"`}, "target_matchers": []string{`severity = "warning"`}, "equal": []string{"alertname", "namespace"}}},
+		"inhibit_rules": append([]map[string]any{{"source_matchers": []string{`severity = "critical"`}, "target_matchers": []string{`severity = "warning"`}, "equal": []string{"alertname", "namespace"}}}, maintenanceInhibitRules()...),
 	}
 	if email := targets.Email; email != nil {
 		global := map[string]any{"smtp_smarthost": email.Smarthost, "smtp_from": email.From, "smtp_require_tls": email.RequireTLS}

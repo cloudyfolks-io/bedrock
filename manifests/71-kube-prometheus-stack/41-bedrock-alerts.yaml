@@ -137,6 +137,14 @@ spec:
             summary: 'A Host condition is False.'
             description: 'The condition {{ $labels.type }} of the Host {{ $labels.name }} is False for 15 minutes. The reason is {{ $labels.reason }}.'
             runbook_url: https://github.com/cloudyfolks-io/bedrock/blob/main/docs/alerts.md#bedrockhostconditionfalse
+        - alert: BedrockHostInMaintenance
+          expr: 'label_replace(max by (name) (bedrock_host_maintenance_phase_start_timestamp_seconds), "host", "$1", "name", "(.*)")'
+          labels:
+            severity: info
+          annotations:
+            summary: 'A host is in maintenance.'
+            description: 'The host {{ $labels.name }} is entering, in or leaving maintenance. While it is, Alertmanager holds the Ceph alerts that the maintenance of this one host explains: CephOSDDown and CephMonQuorumAtRisk of this host, CephPGsNotClean, CephHealthWarning with checks="host-down", StorageReady with OSDsNotUp, and the Kubernetes alerts on the Pending monitor and OSD pods in rook-ceph.'
+            runbook_url: https://github.com/cloudyfolks-io/bedrock/blob/main/docs/alerts.md#bedrockhostinmaintenance
         - alert: BedrockHostMaintenanceStuck
           expr: 'time() - bedrock_host_maintenance_phase_start_timestamp_seconds{phase=~"Entering|Leaving"} > 1800'
           for: 5m

@@ -78,7 +78,7 @@ func TestEveryBedrockAlertHasARunbookSectionAndTheRequiredFields(t *testing.T) {
 				}
 			}
 			labels, _ := rule["labels"].(map[string]any)
-			if labels["severity"] != "warning" && labels["severity"] != "critical" {
+			if labels["severity"] != "warning" && labels["severity"] != "critical" && (labels["severity"] != "info" || name != "BedrockHostInMaintenance") {
 				t.Errorf("%s: severity %v", name, labels["severity"])
 			}
 			annotations, _ := rule["annotations"].(map[string]any)
@@ -109,7 +109,7 @@ func TestBedrockAlertsCoverTheBlockerList(t *testing.T) {
 	for _, want := range []string{
 		"CephOSDNearFull", "CephOSDFull", "CephOSDUsageAboveOneLossLimit", "CephPoolNearQuota", "CephPGsNotClean", "CephPGsNotActive", "CephOSDDown", "CephMonQuorumLost", "CephSlowOps",
 		"BedrockUpgradeStuck", "BedrockUpgradeFailed", "BedrockNodeUpgradeStepFailed", "BedrockOperatorNoLeader", "BedrockTenantLegsUnguarded", "BedrockNodePortsUnscoped", "BedrockEncryptionRotationStalled",
-		"BedrockEtcdSnapshotStale", "BedrockEtcdSnapshotFailing", "CertManagerCertificateExpiringSoon", "BedrockHostRebootHeld", "BedrockHostMaintenanceStuck",
+		"BedrockEtcdSnapshotStale", "BedrockEtcdSnapshotFailing", "CertManagerCertificateExpiringSoon", "BedrockHostRebootHeld", "BedrockHostMaintenanceStuck", "BedrockHostInMaintenance",
 	} {
 		if !slices.Contains(names, want) {
 			t.Errorf("missing alert %s", want)

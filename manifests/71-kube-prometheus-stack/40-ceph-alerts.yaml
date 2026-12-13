@@ -26,22 +26,22 @@ spec:
             description: 'The Ceph cluster is in HEALTH_ERR. Tenant disks can be blocked.'
             runbook_url: https://github.com/cloudyfolks-io/bedrock/blob/main/docs/alerts.md#cephhealtherror
         - alert: CephHealthWarning
-          expr: 'ceph_health_status == 1'
+          expr: 'label_replace((ceph_health_status == 1) and on() (ceph_health_detail{name=~"OSD_DOWN|OSD_HOST_DOWN|PG_DEGRADED|MON_DOWN|OSD_FLAGS"} > 0) unless on() (ceph_health_detail{name!~"OSD_DOWN|OSD_HOST_DOWN|PG_DEGRADED|MON_DOWN|OSD_FLAGS"} > 0), "checks", "host-down", "", "") or label_replace((ceph_health_status == 1) unless on() ((ceph_health_status == 1) and on() (ceph_health_detail{name=~"OSD_DOWN|OSD_HOST_DOWN|PG_DEGRADED|MON_DOWN|OSD_FLAGS"} > 0) unless on() (ceph_health_detail{name!~"OSD_DOWN|OSD_HOST_DOWN|PG_DEGRADED|MON_DOWN|OSD_FLAGS"} > 0)), "checks", "other", "", "")'
           for: 30m
           labels:
             severity: warning
           annotations:
             summary: 'Ceph reports HEALTH_WARN for 30 minutes.'
-            description: 'The Ceph cluster is in HEALTH_WARN for longer than 30 minutes.'
+            description: 'The Ceph cluster is in HEALTH_WARN for longer than 30 minutes. The label checks is host-down when every check is one that a host down explains (OSD_DOWN, OSD_HOST_DOWN, PG_DEGRADED, MON_DOWN, OSD_FLAGS), otherwise other.'
             runbook_url: https://github.com/cloudyfolks-io/bedrock/blob/main/docs/alerts.md#cephhealthwarning
         - alert: CephMonQuorumAtRisk
-          expr: '(count(ceph_mon_quorum_status == 1) or vector(0)) < count(ceph_mon_quorum_status)'
+          expr: '(ceph_mon_quorum_status == 0) * on(ceph_daemon) group_left(host) topk by (ceph_daemon) (1, label_replace(ceph_mon_metadata, "host", "$1", "hostname", "(.*)")) or ((ceph_mon_quorum_status == 0) unless on(ceph_daemon) ceph_mon_metadata)'
           for: 5m
           labels:
             severity: warning
           annotations:
             summary: 'A Ceph monitor is out of quorum.'
-            description: 'At least one Ceph monitor is not in the quorum. One more failure can stop the cluster.'
+            description: 'The Ceph monitor {{ $labels.ceph_daemon }} on the host {{ $labels.host }} is not in the quorum. One more failure can stop the cluster.'
             runbook_url: https://github.com/cloudyfolks-io/bedrock/blob/main/docs/alerts.md#cephmonquorumatrisk
         - alert: CephMonQuorumLost
           expr: '(count(ceph_mon_quorum_status == 1) or vector(0)) <= count(ceph_mon_quorum_status) / 2'
@@ -53,13 +53,13 @@ spec:
             description: 'Half or more of the Ceph monitors are out of the quorum. Ceph refuses all I/O.'
             runbook_url: https://github.com/cloudyfolks-io/bedrock/blob/main/docs/alerts.md#cephmonquorumlost
         - alert: CephOSDDown
-          expr: 'ceph_osd_up == 0'
+          expr: '(ceph_osd_up == 0) * on(ceph_daemon) group_left(host) topk by (ceph_daemon) (1, label_replace(ceph_osd_metadata, "host", "$1", "hostname", "(.*)")) or ((ceph_osd_up == 0) unless on(ceph_daemon) ceph_osd_metadata)'
           for: 5m
           labels:
             severity: warning
           annotations:
             summary: 'A Ceph OSD is down.'
-            description: 'The OSD {{ $labels.ceph_daemon }} is down for 5 minutes. Ceph starts to copy its data to other OSDs after 10 minutes.'
+            description: 'The OSD {{ $labels.ceph_daemon }} on the host {{ $labels.host }} is down for 5 minutes. Ceph starts to copy its data to other OSDs after 10 minutes, unless the OSD has the noout flag.'
             runbook_url: https://github.com/cloudyfolks-io/bedrock/blob/main/docs/alerts.md#cephosddown
         - alert: CephOSDNearFull
           expr: 'ceph_health_detail{name="OSD_NEARFULL"} > 0'
