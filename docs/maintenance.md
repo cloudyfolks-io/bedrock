@@ -201,7 +201,38 @@ report and the handler starts on the host.
 
 Maintenance mode takes one host out of service for work on it (hardware,
 firmware, a reboot, a power-off) and brings it back. Turn it on with the
-switch on the host page of the panel, or:
+switch on the host page of the panel, or on a controller:
+
+```
+sudo bedrock node maintenance on <host> [--wait] [--timeout 30m]    # enter
+sudo bedrock node maintenance status <host>
+sudo bedrock node maintenance off <host> [--wait] [--timeout 30m]   # leave
+```
+
+`on` and `off` only set `spec.maintenance` and return; the operator does
+the work. With `--wait` the command prints each new message of the
+condition `MaintenanceMode` (also the reasons of a refusal; the operator
+checks again every 30 s) until the host is in maintenance (`on`) or back
+in service (`off`), and exits 1 after `--timeout` (default 30 minutes)
+while the operator goes on. `status` shows what is asked for, the phase
+(`NotInMaintenance`, `MaintenanceRefused`, `Entering`, `InMaintenance`,
+`Leaving`), the condition with its message (a refusal as a list of
+reasons), the start, entry and leaving times, the OSDs with `noout` and the
+number of VMs that live-migrated:
+
+```
+host:      e2e-2
+requested: on (spec.maintenance)
+phase:     InMaintenance
+condition: True InMaintenance, since 2026-12-13T12:54:56Z (1s ago)
+progress:  Node cordoned and drained; noout on osd.1; 0 VMs live-migrated; entered in 2m12s
+started:   2026-12-13T12:52:44Z (2m13s ago)
+entered:   2026-12-13T12:54:56Z (1s ago) (took 2m12s)
+noout:     osd.1
+migrated:  0 VMs
+```
+
+The same with kubectl:
 
 ```
 kubectl patch host <host> --type merge -p '{"spec":{"maintenance":true}}'    # enter

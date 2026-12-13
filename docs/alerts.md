@@ -451,13 +451,14 @@ While it fires, inhibit rules of Alertmanager hold these alerts, because the mai
 | `KubePodNotReady` | for the pods `rook-ceph-mon-*` and `rook-ceph-osd-*` in `rook-ceph` | The same `Pending` pods. |
 | `KubePdbNotEnoughHealthyPods` | for the budgets `rook-ceph-mon*` and `rook-ceph-osd*` in `rook-ceph` | The monitor of the host is down; Rook moves the OSD budgets itself. |
 
-The Kubernetes alerts and `StorageReady` have no host label, so they are held while any host is in maintenance (one at a time); a monitor or OSD of another host that is down still fires its Ceph alert. What the maintenance does not explain still fires: an OSD or a monitor of another host (`CephOSDDown`, `CephMonQuorumAtRisk` with another `host`), any other Ceph check (`CephHealthWarning` with `checks="other"`), `CephHealthError`, `CephMonQuorumLost`, `CephPGsNotActive` (data not available), `CephSlowOps`, the capacity alerts and `CephMetricsAbsent`. A second host down while one is in maintenance therefore shows as `CephOSDDown` of that host, and usually as `CephPGsNotActive`. A maintenance that does not finish entering or leaving fires [BedrockHostMaintenanceStuck](#bedrockhostmaintenancestuck) after 30 minutes. A host that stays in maintenance keeps the alerts held for as long as it does: end the maintenance when the work is done (set `spec.maintenance` to false).
+The Kubernetes alerts and `StorageReady` have no host label, so they are held while any host is in maintenance (one at a time); a monitor or OSD of another host that is down still fires its Ceph alert. What the maintenance does not explain still fires: an OSD or a monitor of another host (`CephOSDDown`, `CephMonQuorumAtRisk` with another `host`), any other Ceph check (`CephHealthWarning` with `checks="other"`), `CephHealthError`, `CephMonQuorumLost`, `CephPGsNotActive` (data not available), `CephSlowOps`, the capacity alerts and `CephMetricsAbsent`. A second host down while one is in maintenance therefore shows as `CephOSDDown` of that host, and usually as `CephPGsNotActive`. A maintenance that does not finish entering or leaving fires [BedrockHostMaintenanceStuck](#bedrockhostmaintenancestuck) after 30 minutes. A host that stays in maintenance keeps the alerts held for as long as it does: end the maintenance when the work is done (`bedrock node maintenance off <host>`).
 
 ### BedrockHostMaintenanceStuck
 
 A host has entered or left maintenance for more than 30 minutes. Read the progress:
 
 ```
+sudo bedrock node maintenance status <host>
 kubectl get host <host> -o jsonpath='{.status.conditions[?(@.type=="MaintenanceMode")].message}'
 ```
 
