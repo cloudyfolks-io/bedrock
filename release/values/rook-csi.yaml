@@ -3,8 +3,16 @@ operatorConfig:
   driverSpecDefaults:
     imageSet:
       name: rook-csi-operator-image-set-configmap
+    # ceph-csi-operator v1.1.0 does not watch the image set ConfigMap: a
+    # changed image reaches the plugins only when the OperatorConfig or a
+    # Driver changes. The annotation carries the ceph-csi image, so an
+    # upgrade that changes it changes the OperatorConfig, and the operator
+    # reconciles both Drivers (node and controller plugins) at once. The
+    # chart renders no annotations for the controller plugin.
     nodePlugin:
       priorityClassName: system-node-critical
+      annotations:
+        bedrock.cloudyfolks.io/cephcsi-image: quay.io/cephcsi/cephcsi:v3.18.2
     controllerPlugin:
       priorityClassName: system-cluster-critical
 drivers:

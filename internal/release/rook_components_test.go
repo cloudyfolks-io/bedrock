@@ -4,8 +4,11 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
+	"strings"
 	"testing"
 
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/yaml"
 )
 
@@ -48,7 +51,7 @@ func TestRookComponentMatchesTheVendoredChartAndItsImages(t *testing.T) {
 		t.Errorf("ceph image %q", rook.Image)
 	}
 	want := []string{
-		"quay.io/cephcsi/cephcsi:v3.18.1",
+		"quay.io/cephcsi/cephcsi:v3.18.2",
 		"registry.k8s.io/sig-storage/csi-node-driver-registrar:v2.18.0",
 		"registry.k8s.io/sig-storage/csi-provisioner:v6.3.0",
 		"registry.k8s.io/sig-storage/csi-snapshotter:v8.6.0",
@@ -64,5 +67,62 @@ func TestRookCSIComponentMatchesTheVendoredChart(t *testing.T) {
 	csi := componentNamed(t, "rook-csi")
 	if csi.Version != "1.1.0" || chartVersion(t, csi.Chart) != csi.Version {
 		t.Errorf("rook-csi version %q, chart %q", csi.Version, chartVersion(t, csi.Chart))
+	}
+}
+
+// The ceph-csi image is set in three places that must agree: the image set
+// ConfigMap that Rook renders from release/values/rook.yaml (what the
+// ceph-csi-operator runs), the image list of the bundle (what an offline
+// install has), and the annotation on the node plugin defaults of the
+// OperatorConfig. ceph-csi-operator v1.1.0 does not watch the ConfigMap, so
+// only the changed OperatorConfig makes an upgrade roll both Drivers onto a
+// new image.
+func TestRookRendersTheBundledCephCSIImageAndRollsTheDriversOnAChange(t *testing.T) {
+	bundle, _ := buildReal(t, "rook", "rook-csi")
+	image := ""
+	for _, extra := range componentNamed(t, "rook").ExtraImages {
+		if strings.HasPrefix(extra, "quay.io/cephcsi/cephcsi:") {
+			image = extra
+		}
+	}
+	// v3.18.1 fails a second DeleteVolume of a deleted RBD volume with
+	// "image ID is empty" (plan issue 18, ceph-csi fd616c91a in v3.18.2).
+	if image != "quay.io/cephcsi/cephcsi:v3.18.2" || !slices.Contains(bundle.Images, image) {
+		t.Fatalf("ceph-csi image %q, bundle images %v", image, bundle.Images)
+	}
+	var imageSet, operatorConfig *unstructured.Unstructured
+	for _, group := range bundle.Groups {
+		for _, obj := range group.Objects {
+			switch {
+			case obj.GetKind() == "ConfigMap" && obj.GetName() == "rook-csi-operator-image-set-configmap":
+				imageSet = obj
+			case obj.GetKind() == "OperatorConfig":
+				operatorConfig = obj
+			}
+		}
+	}
+	if imageSet == nil || operatorConfig == nil {
+		t.Fatalf("image set %v, OperatorConfig %v", imageSet != nil, operatorConfig != nil)
+	}
+	if plugin, _, _ := unstructured.NestedString(imageSet.Object, "data", "plugin"); plugin != image {
+		t.Errorf("image set plugin %q, want %q", plugin, image)
+	}
+	if name, _, _ := unstructured.NestedString(operatorConfig.Object, "spec", "driverSpecDefaults", "imageSet", "name"); name != imageSet.GetName() {
+		t.Errorf("OperatorConfig image set %q", name)
+	}
+	annotations, _, _ := unstructured.NestedStringMap(operatorConfig.Object, "spec", "driverSpecDefaults", "nodePlugin", "annotations")
+	if annotations["bedrock.cloudyfolks.io/cephcsi-image"] != image {
+		t.Errorf("nodePlugin annotations %v, want the image %q", annotations, image)
+	}
+	for _, group := range bundle.Groups {
+		for _, obj := range group.Objects {
+			if obj.GetKind() != "Driver" {
+				continue
+			}
+			// a Driver's own annotations would replace the defaults
+			if own, found, _ := unstructured.NestedMap(obj.Object, "spec", "nodePlugin", "annotations"); found {
+				t.Errorf("Driver %s sets nodePlugin annotations %v", obj.GetName(), own)
+			}
+		}
 	}
 }

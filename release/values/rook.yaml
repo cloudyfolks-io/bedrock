@@ -3,6 +3,14 @@ crds:
   enabled: true
 csi:
   installCsiOperator: true
+  # Rendered into rook-csi-operator-image-set-configmap. Without it the
+  # ceph-csi-operator uses its built-in v3.18.1, which fails a second
+  # DeleteVolume of a deleted RBD volume with "image ID is empty" (fixed in
+  # v3.18.2). Keep in step with extraImages in release/components.yaml and
+  # the bedrock.cloudyfolks.io/cephcsi-image annotation in rook-csi.yaml.
+  cephcsi:
+    repository: quay.io/cephcsi/cephcsi
+    tag: v3.18.2
 enableDiscoveryDaemon: false
 monitoring:
   enabled: true
