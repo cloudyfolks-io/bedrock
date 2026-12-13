@@ -27,6 +27,9 @@ spec:
     - jsonPath: .status.fencing.phase
       name: Fencing
       type: string
+    - jsonPath: .status.maintenance.phase
+      name: Maintenance
+      type: string
     name: v1alpha1
     schema:
       openAPIV3Schema:
@@ -81,6 +84,12 @@ spec:
                 - secretRef
                 type: object
               maintenance:
+                description: |-
+                  Maintenance asks the operator to take the host out of service: it
+                  refuses while that would break the cluster, otherwise it cordons the
+                  Node, sets noout on the OSDs of the host, live-migrates its VMs and
+                  drains its other pods (condition MaintenanceMode). false brings the
+                  host back. See docs/maintenance.md.
                 type: boolean
               maintenanceWindow:
                 type: string
@@ -482,6 +491,50 @@ spec:
                 type: string
               kubernetesVersion:
                 type: string
+              maintenance:
+                description: |-
+                  Maintenance is the progress of the maintenance of the host
+                  (spec.maintenance).
+                properties:
+                  enteredAt:
+                    description: EnteredAt is when the host was drained and the maintenance
+                      complete.
+                    format: date-time
+                    type: string
+                  leavingAt:
+                    description: LeavingAt is when the operator began to leave the
+                      maintenance.
+                    format: date-time
+                    type: string
+                  migrated:
+                    description: Migrated counts the VMs that live-migrated away from
+                      the host.
+                    format: int32
+                    type: integer
+                  noOutOSDs:
+                    description: |-
+                      NoOutOSDs are the OSDs of the host on which the operator set the
+                      noout flag (ceph osd add-noout). Leaving clears it on these OSDs.
+                    items:
+                      format: int32
+                      type: integer
+                    type: array
+                  phase:
+                    enum:
+                    - Entering
+                    - InMaintenance
+                    - Leaving
+                    type: string
+                  startedAt:
+                    description: |-
+                      StartedAt is when the checks passed and the operator began to enter
+                      the maintenance.
+                    format: date-time
+                    type: string
+                required:
+                - phase
+                - startedAt
+                type: object
               observedGeneration:
                 format: int64
                 type: integer

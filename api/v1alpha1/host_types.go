@@ -42,6 +42,30 @@ const (
 	FencePhaseFailed               = "Failed"
 )
 
+// Maintenance phases of HostMaintenanceStatus.Phase.
+const (
+	// MaintenancePhaseEntering: the checks passed; the operator cordons the
+	// Node, sets noout on the OSDs of the host, live-migrates its VMs and
+	// drains its other pods.
+	MaintenancePhaseEntering = "Entering"
+	// MaintenancePhaseInMaintenance: the host runs no workload but its
+	// DaemonSet pods; it may be powered off or rebooted.
+	MaintenancePhaseInMaintenance = "InMaintenance"
+	// MaintenancePhaseLeaving: spec.maintenance is false again; the operator
+	// uncordons the Node, clears noout once the OSDs of the host are up and
+	// waits for Ceph to recover.
+	MaintenancePhaseLeaving = "Leaving"
+)
+
+// Reasons of the MaintenanceMode condition.
+const (
+	ReasonMaintenanceRefused  = "MaintenanceRefused"
+	ReasonEnteringMaintenance = "EnteringMaintenance"
+	ReasonInMaintenance       = "InMaintenance"
+	ReasonLeavingMaintenance  = "LeavingMaintenance"
+	ReasonNotInMaintenance    = "NotInMaintenance"
+)
+
 // Annotations on a Host that ask the operator for a fencing action. The
 // values are RFC 3339 times; bedrock node fence and bedrock node unfence
 // write them.
@@ -114,6 +138,11 @@ type HostSpec struct {
 	Management ManagementSpec `json:"management,omitempty"`
 	// +optional
 	MaintenanceWindow string `json:"maintenanceWindow,omitempty"`
+	// Maintenance asks the operator to take the host out of service: it
+	// refuses while that would break the cluster, otherwise it cordons the
+	// Node, sets noout on the OSDs of the host, live-migrates its VMs and
+	// drains its other pods (condition MaintenanceMode). false brings the
+	// host back. See docs/maintenance.md.
 	// +optional
 	Maintenance bool `json:"maintenance,omitempty"`
 	// +optional
@@ -315,6 +344,31 @@ type HostFencingStatus struct {
 	Tainted bool `json:"tainted,omitempty"`
 }
 
+// HostMaintenanceStatus is the progress of the maintenance of the host. The
+// operator writes each step here before it acts, so a new operator leader
+// resumes. It is absent while the host is not in maintenance, also while
+// the checks refuse the maintenance.
+type HostMaintenanceStatus struct {
+	// +kubebuilder:validation:Enum=Entering;InMaintenance;Leaving
+	Phase string `json:"phase"`
+	// StartedAt is when the checks passed and the operator began to enter
+	// the maintenance.
+	StartedAt metav1.Time `json:"startedAt"`
+	// EnteredAt is when the host was drained and the maintenance complete.
+	// +optional
+	EnteredAt *metav1.Time `json:"enteredAt,omitempty"`
+	// LeavingAt is when the operator began to leave the maintenance.
+	// +optional
+	LeavingAt *metav1.Time `json:"leavingAt,omitempty"`
+	// NoOutOSDs are the OSDs of the host on which the operator set the
+	// noout flag (ceph osd add-noout). Leaving clears it on these OSDs.
+	// +optional
+	NoOutOSDs []int32 `json:"noOutOSDs,omitempty"`
+	// Migrated counts the VMs that live-migrated away from the host.
+	// +optional
+	Migrated int32 `json:"migrated,omitempty"`
+}
+
 type HostStatus struct {
 	// +optional
 	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
@@ -348,6 +402,10 @@ type HostStatus struct {
 	ReportedAt *metav1.Time `json:"reportedAt,omitempty"`
 	// +optional
 	Fencing *HostFencingStatus `json:"fencing,omitempty"`
+	// Maintenance is the progress of the maintenance of the host
+	// (spec.maintenance).
+	// +optional
+	Maintenance *HostMaintenanceStatus `json:"maintenance,omitempty"`
 	// BMCCheckedAt is the last identity check of the BMC.
 	// +optional
 	BMCCheckedAt *metav1.Time `json:"bmcCheckedAt,omitempty"`
@@ -389,6 +447,7 @@ type RebootGateStatus struct {
 // +kubebuilder:printcolumn:name="Managed",type=boolean,JSONPath=`.spec.management.enabled`
 // +kubebuilder:printcolumn:name="Ready",type=string,JSONPath=`.status.conditions[?(@.type=="Ready")].status`
 // +kubebuilder:printcolumn:name="Fencing",type=string,JSONPath=`.status.fencing.phase`
+// +kubebuilder:printcolumn:name="Maintenance",type=string,JSONPath=`.status.maintenance.phase`
 type Host struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`
@@ -401,6 +460,12 @@ type HostList struct {
 	metav1.TypeMeta `json:",inline"`
 	metav1.ListMeta `json:"metadata,omitempty"`
 	Items           []Host `json:"items"`
+}
+
+// InMaintenance tells whether the host is in maintenance: asked for, and
+// entered (drained, cordoned, noout set).
+func InMaintenance(host Host) bool {
+	return host.Spec.Maintenance && host.Status.Maintenance != nil && host.Status.Maintenance.Phase == MaintenancePhaseInMaintenance
 }
 
 func HostHasRole(host Host, role string) bool {
