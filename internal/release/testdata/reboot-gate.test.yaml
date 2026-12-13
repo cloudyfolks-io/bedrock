@@ -1,0 +1,104 @@
+rule_files:
+  - rules.yaml
+evaluation_interval: 10s
+tests:
+  - name: Ceph HEALTH_WARN without a maintenance holds the reboots
+    interval: 1m
+    input_series:
+      - series: 'ceph_health_status'
+        values: '1x10'
+      - series: 'ceph_health_detail{name="OSD_DOWN"}'
+        values: '1x10'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: BedrockRebootBlockedByCeph
+        exp_alerts:
+          - exp_labels: {severity: warning, purpose: reboot-gate}
+  - name: one host in maintenance that alone degrades Ceph does not hold its reboot
+    interval: 1m
+    input_series:
+      - series: 'ceph_health_status'
+        values: '1x10'
+      - series: 'ceph_health_detail{name="OSD_DOWN"}'
+        values: '1x10'
+      - series: 'ceph_health_detail{name="OSD_HOST_DOWN"}'
+        values: '1x10'
+      - series: 'ceph_health_detail{name="MON_DOWN"}'
+        values: '1x10'
+      - series: 'ceph_health_detail{name="PG_DEGRADED"}'
+        values: '1x10'
+      - series: 'ceph_health_detail{name="OSD_FLAGS"}'
+        values: '1x10'
+      - series: 'ceph_health_detail{name="PG_AVAILABILITY"}'
+        values: '0x10'
+      - series: 'bedrock_host_maintenance_phase_start_timestamp_seconds{name="e2e-2", phase="InMaintenance"}'
+        values: '1797176515x10'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: BedrockRebootBlockedByCeph
+        exp_alerts: []
+  - name: another Ceph check during a maintenance holds the reboots
+    interval: 1m
+    input_series:
+      - series: 'ceph_health_status'
+        values: '1x10'
+      - series: 'ceph_health_detail{name="OSD_DOWN"}'
+        values: '1x10'
+      - series: 'ceph_health_detail{name="PG_AVAILABILITY"}'
+        values: '0 0 0 0 1 0 0 0 0 0'
+      - series: 'bedrock_host_maintenance_phase_start_timestamp_seconds{name="e2e-2", phase="InMaintenance"}'
+        values: '1797176515x10'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: BedrockRebootBlockedByCeph
+        exp_alerts:
+          - exp_labels: {severity: warning, purpose: reboot-gate}
+  - name: HEALTH_ERR during a maintenance holds the reboots
+    interval: 1m
+    input_series:
+      - series: 'ceph_health_status'
+        values: '1 1 1 1 2 1 1 1 1 1'
+      - series: 'ceph_health_detail{name="OSD_DOWN"}'
+        values: '1x10'
+      - series: 'bedrock_host_maintenance_phase_start_timestamp_seconds{name="e2e-2", phase="InMaintenance"}'
+        values: '1797176515x10'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: BedrockRebootBlockedByCeph
+        exp_alerts:
+          - exp_labels: {severity: warning, purpose: reboot-gate}
+  - name: a host that enters or leaves maintenance holds the reboots
+    interval: 1m
+    input_series:
+      - series: 'ceph_health_status'
+        values: '1x10'
+      - series: 'ceph_health_detail{name="OSD_DOWN"}'
+        values: '1x10'
+      - series: 'bedrock_host_maintenance_phase_start_timestamp_seconds{name="e2e-2", phase="Leaving"}'
+        values: '1797176515x10'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: BedrockRebootBlockedByCeph
+        exp_alerts:
+          - exp_labels: {severity: warning, purpose: reboot-gate}
+  - name: Ceph metrics missing while monitors run hold the reboots, also in maintenance
+    interval: 1m
+    input_series:
+      - series: 'kube_pod_info{namespace="rook-ceph", pod="rook-ceph-mon-a-1"}'
+        values: '1x10'
+      - series: 'bedrock_host_maintenance_phase_start_timestamp_seconds{name="e2e-2", phase="InMaintenance"}'
+        values: '1797176515x10'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: BedrockRebootBlockedByCeph
+        exp_alerts:
+          - exp_labels: {severity: warning, purpose: reboot-gate}
+  - name: Ceph HEALTH_OK does not hold the reboots
+    interval: 1m
+    input_series:
+      - series: 'ceph_health_status'
+        values: '0x10'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: BedrockRebootBlockedByCeph
+        exp_alerts: []

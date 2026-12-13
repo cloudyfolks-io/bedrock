@@ -539,8 +539,10 @@ then drains and reboots the host, if the operator finds the reboot safe.
 - kured also asks Prometheus (`prometheus-operated.monitoring.svc:9090`)
   before it takes the lock. It waits while the alert
   `BedrockRebootBlockedByCeph` fires: Ceph was not `HEALTH_OK` in the last 2
-  minutes, or the Ceph metrics are missing while monitors run. kured also
-  waits when it cannot reach Prometheus.
+  minutes, or the Ceph metrics are missing while monitors run. While one
+  host is in maintenance and only a host down explains the Ceph checks, the
+  alert does not fire, so that host can reboot; the checks of the operator
+  hold the other hosts. kured also waits when it cannot reach Prometheus.
 - **After the drain.** Things can change between the check and the lock
   (another host cordoned, Ceph degraded). kured's reboot command is
   `nsenter -t 1 -n -u -- bedrock reboot-gate -- /bin/systemctl reboot`: it
