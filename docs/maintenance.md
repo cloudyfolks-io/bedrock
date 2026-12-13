@@ -216,7 +216,7 @@ The condition `MaintenanceMode` of the Host shows where it is:
 |---|---|---|
 | `False` | `MaintenanceRefused` | Asked for, but the checks refuse it. The message lists the reasons. Nothing was changed. |
 | `False` | `EnteringMaintenance` | The host enters maintenance. The message shows the progress: VMs and pods left. |
-| `True` | `InMaintenance` | The host runs only DaemonSet pods. You may power it off or reboot it. |
+| `True` | `InMaintenance` | The host runs only DaemonSet pods and pods that tolerate the cordon. You may power it off or reboot it. |
 | `True` | `LeavingMaintenance` | The host comes back. The message shows what it waits for. |
 | `False` | `NotInMaintenance` | The host is back in service (or was never in maintenance). |
 
@@ -304,8 +304,12 @@ When the checks pass, the operator writes `status.maintenance` (phase
    unmigratable after the checks) waits; the message says so.
 4. **Drains the other pods**, when no VMI runs on the Node any more,
    through the eviction API: PodDisruptionBudgets hold, and the operator
-   never deletes a pod that a budget protects. DaemonSet pods, mirror pods
-   and finished pods stay. This also stops the Ceph monitor and OSDs of
+   never deletes a pod that a budget protects. DaemonSet pods, mirror pods,
+   finished pods and pods that tolerate the cordon (a `NoSchedule`
+   toleration of `node.kubernetes.io/unschedulable` or of every taint, as
+   ovn-central and the fabric controller have) stay: the scheduler would put
+   such a pod straight back after each eviction. They stop when the host
+   does. This also stops the Ceph monitor and OSDs of
    the host gracefully (they tell Ceph that they go down, so client I/O
    does not stall until a heartbeat timeout), and the Rook operator, the
    Bedrock operator or any other control pod that ran there moves.

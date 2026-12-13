@@ -43,6 +43,20 @@ func daemonSetPod(pod corev1.Pod) bool {
 	return slices.ContainsFunc(pod.OwnerReferences, func(ref metav1.OwnerReference) bool { return ref.Kind == "DaemonSet" })
 }
 
+// toleratesCordon reports whether the pod tolerates the taint of a
+// cordoned Node: the scheduler puts it straight back after an eviction.
+func toleratesCordon(pod corev1.Pod) bool {
+	return slices.ContainsFunc(pod.Spec.Tolerations, func(t corev1.Toleration) bool {
+		if t.Effect != "" && t.Effect != corev1.TaintEffectNoSchedule {
+			return false
+		}
+		if t.Key == "" {
+			return t.Operator == corev1.TolerationOpExists
+		}
+		return t.Key == corev1.TaintNodeUnschedulable && (t.Operator == corev1.TolerationOpExists || t.Value == "")
+	})
+}
+
 func mirrorPod(pod corev1.Pod) bool {
 	_, ok := pod.Annotations[corev1.MirrorPodAnnotationKey]
 	return ok
@@ -83,6 +97,12 @@ func setUnschedulable(ctx context.Context, c client.Client, name string, unsched
 }
 
 func drainNode(ctx context.Context, c client.Client, node string) ([]string, error) {
+	return drainNodeExcept(ctx, c, node, nil)
+}
+
+// drainNodeExcept drains the node like drainNode but leaves the pods for
+// which keep is true alone.
+func drainNodeExcept(ctx context.Context, c client.Client, node string, keep func(corev1.Pod) bool) ([]string, error) {
 	var pods corev1.PodList
 	if err := c.List(ctx, &pods); err != nil {
 		return nil, err
@@ -96,6 +116,9 @@ func drainNode(ctx context.Context, c client.Client, node string) ([]string, err
 		return nil, err
 	}
 	draining := drainPods(pods.Items, node)
+	if keep != nil {
+		draining = slices.DeleteFunc(draining, keep)
+	}
 	for _, pod := range evictablePods(draining) {
 		if err := removePod(ctx, c, pod, drainAction(pod, vmis, vms)); err != nil {
 			return nil, err

@@ -489,7 +489,10 @@ func TestMaintenanceProblems(t *testing.T) {
 		"monitor quorum": {func(f *maintenanceFacts) { f.Ceph.Quorum = []string{"b", "c"} }, []string{"ceph: without the monitor c the quorum has 1 of 3 monitors, it needs 2"}},
 		"min_size": {func(f *maintenanceFacts) {
 			f.Ceph.Pools = append(f.Ceph.Pools, cephPool{Name: "triple", Size: 3, MinSize: 3})
-		}, []string{"ceph: pool triple needs 3 hosts for min_size 3, only 2 other hosts have OSDs up; its I/O would stop"}},
+		}, []string{"ceph: pool triple needs 3 hosts with OSDs up for min_size 3, only 2 other hosts have them; the I/O would stop"}},
+		"min_size of several pools": {func(f *maintenanceFacts) {
+			f.Ceph.Pools = append(f.Ceph.Pools, cephPool{Name: "triple", Size: 3, MinSize: 3}, cephPool{Name: "also", Size: 3, MinSize: 3})
+		}, []string{"ceph: 2 pools (also, triple) need 3 hosts with OSDs up for min_size 3, only 2 other hosts have them; the I/O would stop"}},
 		"min_size ignores a host without OSDs": {func(f *maintenanceFacts) {
 			f.Ceph.Pools = append(f.Ceph.Pools, cephPool{Name: "triple", Size: 3, MinSize: 3})
 			f.Ceph.CrushHost = "n4"
@@ -573,10 +576,13 @@ func TestMaintenanceTakesOneHostAtATime(t *testing.T) {
 	w.reconcile("n3")
 	w.reconcile("n2")
 	c = w.condition("n2")
-	for _, want := range []string{"the host n3 is in maintenance (InMaintenance)", "the Node n3 is cordoned", "etcd: without the host only 1 of 3 controllers are healthy (n1)"} {
+	for _, want := range []string{"the host n3 is in maintenance (InMaintenance)", "etcd: without the host only 1 of 3 controllers are healthy (n1)"} {
 		if !strings.Contains(c.Message, want) {
 			t.Errorf("n2 refusal %q lacks %q", c.Message, want)
 		}
+	}
+	if strings.Contains(c.Message, "the Node n3 is cordoned") {
+		t.Errorf("n2 refusal %q repeats the cordon of the host in maintenance", c.Message)
 	}
 	if w.host("n2").Status.Maintenance != nil || w.node("n2").Spec.Unschedulable {
 		t.Fatal("n2 must stay in service")
@@ -724,6 +730,36 @@ func TestMaintenanceReportsThePodsThatAreLeft(t *testing.T) {
 	}
 }
 
+// A pod that tolerates the cordon would come straight back after an
+// eviction (ovn-central, the fabric controller): it stays and does not hold
+// the maintenance.
+func TestMaintenanceLeavesThePodsThatTolerateTheCordon(t *testing.T) {
+	w := newMaintWorld(t)
+	everything := tenantPod("everywhere", "n3")
+	everything.Spec.Tolerations = []corev1.Toleration{{Operator: corev1.TolerationOpExists, Effect: corev1.TaintEffectNoSchedule}}
+	w.create(everything)
+	cordon := tenantPod("cordon", "n3")
+	cordon.Spec.Tolerations = []corev1.Toleration{{Key: corev1.TaintNodeUnschedulable, Operator: corev1.TolerationOpExists}}
+	w.create(cordon)
+	other := tenantPod("other", "n3")
+	other.Spec.Tolerations = []corev1.Toleration{{Operator: corev1.TolerationOpExists, Effect: corev1.TaintEffectNoExecute}, {Key: "CriticalAddonsOnly", Operator: corev1.TolerationOpExists}}
+	w.create(other)
+	w.setMaintenance("n3", true)
+	for range 4 {
+		w.reconcile("n3")
+	}
+	if !v1alpha1.InMaintenance(w.host("n3")) {
+		t.Fatalf("condition %+v", w.condition("n3"))
+	}
+	for name, kept := range map[string]bool{"everywhere": true, "cordon": true, "other": false} {
+		var pod corev1.Pod
+		err := w.c.Get(w.ctx, client.ObjectKey{Namespace: "tenant-a", Name: name}, &pod)
+		if kept != (err == nil) {
+			t.Fatalf("%s: kept %v, get %v", name, kept, err)
+		}
+	}
+}
+
 // bedrock node remove owns a host that it removes: the maintenance does
 // not uncordon it or touch its OSDs.
 func TestMaintenanceLeavesAHostThatIsRemovedAlone(t *testing.T) {
@@ -783,5 +819,35 @@ func TestParseNoOutOSDs(t *testing.T) {
 	got, err := parseNoOutOSDs([]byte(`{"osds":[{"osd":0,"state":["exists","up"]},{"osd":1,"state":["exists","noout","up"]},{"osd":7,"state":["noout"]}]}`))
 	if err != nil || !slices.Equal(got, []int32{1, 7}) {
 		t.Fatalf("%v %v", got, err)
+	}
+}
+
+// The agent and the reboot gate write the Host status every few seconds: a
+// step decided on a Host whose other status fields changed meanwhile is
+// still written, and keeps their values. A step decided on a stale
+// status.maintenance is not.
+func TestMaintenanceStatusSurvivesOtherWriters(t *testing.T) {
+	w := newMaintWorld(t)
+	stale := w.host("n3")
+	other := w.host("n3")
+	other.Status.RebootRequired = true
+	must(t, w.c.Status().Update(w.ctx, &other))
+	entering := &v1alpha1.HostMaintenanceStatus{Phase: v1alpha1.MaintenancePhaseEntering, StartedAt: metav1.NewTime(w.now)}
+	must(t, w.r.setStatus(w.ctx, &stale, entering, metav1.ConditionFalse, v1alpha1.ReasonEnteringMaintenance, "the checks passed"))
+	got := w.host("n3")
+	if !got.Status.RebootRequired || got.Status.Maintenance == nil || w.condition("n3").Reason != v1alpha1.ReasonEnteringMaintenance {
+		t.Fatalf("status %+v", got.Status)
+	}
+
+	decided := w.host("n3")
+	moved := w.host("n3")
+	moved.Status.Maintenance = nil
+	must(t, w.c.Status().Update(w.ctx, &moved))
+	err := w.r.setStatus(w.ctx, &decided, &v1alpha1.HostMaintenanceStatus{Phase: v1alpha1.MaintenancePhaseInMaintenance, StartedAt: metav1.NewTime(w.now)}, metav1.ConditionTrue, v1alpha1.ReasonInMaintenance, "done")
+	if err == nil || !strings.Contains(err.Error(), "changed while the maintenance stepped") {
+		t.Fatalf("a stale step must not be written: %v", err)
+	}
+	if w.host("n3").Status.Maintenance != nil {
+		t.Fatal("status.maintenance overwritten")
 	}
 }

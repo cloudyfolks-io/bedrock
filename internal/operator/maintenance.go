@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -17,6 +18,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/record"
+	"k8s.io/client-go/util/retry"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller"
@@ -146,23 +148,50 @@ func (r *MaintenanceReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 }
 
 // setStatus writes status.maintenance and the condition MaintenanceMode
-// together, with an optimistic lock: a stale Host fails and the reconcile
-// runs again on the new one.
+// together, with an optimistic lock.
+//
+// The agent and the reboot gate write other fields of the Host status every
+// few seconds, so a conflict is common: the write is retried on the latest
+// Host as long as its spec and status.maintenance are still those the step
+// was decided on. Otherwise the conflict is returned and the next reconcile
+// decides again.
 func (r *MaintenanceReconciler) setStatus(ctx context.Context, host *v1alpha1.Host, status *v1alpha1.HostMaintenanceStatus, conditionStatus metav1.ConditionStatus, reason, message string) error {
-	patched := host.DeepCopy()
-	patched.Status.Maintenance = status
 	if len(message) > 32768 {
 		message = message[:32768]
 	}
-	v1alpha1.SetCondition(&patched.Status.Conditions, metav1.Condition{Type: v1alpha1.ConditionMaintenanceMode, Status: conditionStatus, Reason: reason, Message: message, ObservedGeneration: host.Generation})
-	if equalMaintenance(host.Status, patched.Status) {
-		return nil
-	}
-	if err := r.Client.Status().Patch(ctx, patched, client.MergeFromWithOptions(host, client.MergeFromWithOptimisticLock{})); err != nil {
+	base := host.DeepCopy()
+	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		patched := base.DeepCopy()
+		patched.Status.Maintenance = status.DeepCopy()
+		v1alpha1.SetCondition(&patched.Status.Conditions, metav1.Condition{Type: v1alpha1.ConditionMaintenanceMode, Status: conditionStatus, Reason: reason, Message: message, ObservedGeneration: host.Generation})
+		if equalMaintenance(base.Status, patched.Status) {
+			*host = *patched
+			return nil
+		}
+		err := r.Client.Status().Patch(ctx, patched, client.MergeFromWithOptions(base, client.MergeFromWithOptimisticLock{}))
+		if err == nil {
+			*host = *patched
+			return nil
+		}
+		if !apierrors.IsConflict(err) {
+			return err
+		}
+		var latest v1alpha1.Host
+		if getErr := r.reader().Get(ctx, client.ObjectKeyFromObject(host), &latest); getErr != nil {
+			return getErr
+		}
+		if latest.Generation != host.Generation || !equalStatusMaintenance(latest.Status.Maintenance, host.Status.Maintenance) {
+			return fmt.Errorf("the Host %s changed while the maintenance stepped, deciding again: %v", host.Name, err)
+		}
+		base = &latest
 		return err
-	}
-	*host = *patched
-	return nil
+	})
+}
+
+func equalStatusMaintenance(a, b *v1alpha1.HostMaintenanceStatus) bool {
+	ja, _ := json.Marshal(a)
+	jb, _ := json.Marshal(b)
+	return string(ja) == string(jb)
 }
 
 func equalMaintenance(a, b v1alpha1.HostStatus) bool {
@@ -171,9 +200,7 @@ func equalMaintenance(a, b v1alpha1.HostStatus) bool {
 	if before == nil || after == nil || before.Status != after.Status || before.Reason != after.Reason || before.Message != after.Message || before.ObservedGeneration != after.ObservedGeneration {
 		return false
 	}
-	ja, _ := json.Marshal(a.Maintenance)
-	jb, _ := json.Marshal(b.Maintenance)
-	return string(ja) == string(jb)
+	return equalStatusMaintenance(a.Maintenance, b.Maintenance)
 }
 
 // maintenanceFacts is what the checks before a maintenance need.
@@ -258,6 +285,8 @@ func maintenanceOtherProblems(f maintenanceFacts) []string {
 			continue
 		}
 		switch {
+		case slices.ContainsFunc(f.Hosts, func(host v1alpha1.Host) bool { return host.Name == node.Name && host.Status.Maintenance != nil }):
+			// Already named above; its cordon is part of its maintenance.
 		case !nodeReady(node):
 			problems = append(problems, fmt.Sprintf("the Node %s is not Ready", node.Name))
 		case node.Spec.Unschedulable:
@@ -352,10 +381,20 @@ func maintenanceCephProblems(f maintenanceFacts) []string {
 	}
 	if len(ceph.Tree.osds(ceph.CrushHost)) > 0 {
 		left := len(ceph.Tree.dataHosts(ceph.CrushHost))
+		short := map[int][]string{}
 		for _, pool := range ceph.Pools {
 			if left < pool.MinSize {
-				problems = append(problems, fmt.Sprintf("ceph: pool %s needs %d hosts for min_size %d, only %d other hosts have OSDs up; its I/O would stop", pool.Name, pool.MinSize, pool.MinSize, left))
+				short[pool.MinSize] = append(short[pool.MinSize], pool.Name)
 			}
+		}
+		for _, size := range slices.Sorted(maps.Keys(short)) {
+			pools := short[size]
+			slices.Sort(pools)
+			what := "pool " + pools[0] + " needs"
+			if len(pools) > 1 {
+				what = fmt.Sprintf("%d pools (%s) need", len(pools), strings.Join(firstN(pools, 5), ", "))
+			}
+			problems = append(problems, fmt.Sprintf("ceph: %s %d hosts with OSDs up for min_size %d, only %d other hosts have them; the I/O would stop", what, size, size, left))
 		}
 	}
 	return problems
@@ -390,7 +429,7 @@ func (r *MaintenanceReconciler) admit(ctx context.Context, host *v1alpha1.Host) 
 		if previous == nil || previous.Reason != v1alpha1.ReasonMaintenanceRefused {
 			r.event(host, corev1.EventTypeWarning, v1alpha1.ReasonMaintenanceRefused, message)
 		}
-		return ctrl.Result{RequeueAfter: maintenanceRefusedInterval}, r.setStatus(ctx, host, nil, metav1.ConditionFalse, v1alpha1.ReasonMaintenanceRefused, message)
+		return requeueAfter(maintenanceRefusedInterval, r.setStatus(ctx, host, nil, metav1.ConditionFalse, v1alpha1.ReasonMaintenanceRefused, message))
 	}
 	status := &v1alpha1.HostMaintenanceStatus{Phase: v1alpha1.MaintenancePhaseEntering, StartedAt: metav1.NewTime(facts.Now)}
 	if err := r.setStatus(ctx, host, status, metav1.ConditionFalse, v1alpha1.ReasonEnteringMaintenance, "the checks passed; cordoning the Node"); err != nil {
@@ -677,7 +716,7 @@ func (r *MaintenanceReconciler) enter(ctx context.Context, host *v1alpha1.Host) 
 	var node corev1.Node
 	if err := r.reader().Get(ctx, client.ObjectKey{Name: host.Name}, &node); err != nil {
 		if apierrors.IsNotFound(err) {
-			return ctrl.Result{RequeueAfter: maintenanceStepInterval}, r.setStatus(ctx, host, status, metav1.ConditionFalse, v1alpha1.ReasonEnteringMaintenance, "waiting: the host has no Node")
+			return requeueAfter(maintenanceStepInterval, r.setStatus(ctx, host, status, metav1.ConditionFalse, v1alpha1.ReasonEnteringMaintenance, "waiting: the host has no Node"))
 		}
 		return ctrl.Result{}, err
 	}
@@ -687,7 +726,7 @@ func (r *MaintenanceReconciler) enter(ctx context.Context, host *v1alpha1.Host) 
 	progress := []string{"Node cordoned"}
 	ids, err := r.ensureNoOut(ctx, host, &node, v1alpha1.ReasonEnteringMaintenance, "Node cordoned; setting noout", metav1.ConditionFalse)
 	if err != nil {
-		return ctrl.Result{RequeueAfter: maintenanceStepInterval}, r.setStatus(ctx, host, host.Status.Maintenance, metav1.ConditionFalse, v1alpha1.ReasonEnteringMaintenance, "Node cordoned; waiting to set noout: "+err.Error())
+		return requeueAfter(maintenanceStepInterval, r.setStatus(ctx, host, host.Status.Maintenance, metav1.ConditionFalse, v1alpha1.ReasonEnteringMaintenance, "Node cordoned; waiting to set noout: "+err.Error()))
 	}
 	status = host.Status.Maintenance.DeepCopy()
 	if len(ids) > 0 {
@@ -699,15 +738,18 @@ func (r *MaintenanceReconciler) enter(ctx context.Context, host *v1alpha1.Host) 
 	}
 	if vms.left > 0 {
 		progress = append(progress, fmt.Sprintf("VMs left %d: %s", vms.left, strings.Join(vms.notes, ", ")))
-		return ctrl.Result{RequeueAfter: maintenanceStepInterval}, r.setStatus(ctx, host, status, metav1.ConditionFalse, v1alpha1.ReasonEnteringMaintenance, strings.Join(progress, "; "))
+		return requeueAfter(maintenanceStepInterval, r.setStatus(ctx, host, status, metav1.ConditionFalse, v1alpha1.ReasonEnteringMaintenance, strings.Join(progress, "; ")))
 	}
-	left, err := drainNode(ctx, r.Client, host.Name)
+	// A pod that tolerates the cordon (ovn-central, the fabric controller)
+	// would come straight back after each eviction: it stays, like a
+	// DaemonSet pod, and stops when the host does.
+	left, err := drainNodeExcept(ctx, r.Client, host.Name, toleratesCordon)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
 	if len(left) > 0 {
 		progress = append(progress, "VMs left 0", fmt.Sprintf("pods left %d (evictions wait for PodDisruptionBudgets): %s", len(left), strings.Join(firstN(left, 10), ", ")))
-		return ctrl.Result{RequeueAfter: maintenanceStepInterval}, r.setStatus(ctx, host, status, metav1.ConditionFalse, v1alpha1.ReasonEnteringMaintenance, strings.Join(progress, "; "))
+		return requeueAfter(maintenanceStepInterval, r.setStatus(ctx, host, status, metav1.ConditionFalse, v1alpha1.ReasonEnteringMaintenance, strings.Join(progress, "; ")))
 	}
 	now := metav1.NewTime(r.now())
 	status.Phase = v1alpha1.MaintenancePhaseInMaintenance
@@ -731,6 +773,15 @@ func inMaintenanceMessage(status v1alpha1.HostMaintenanceStatus) string {
 		parts = append(parts, fmt.Sprintf("entered in %s", status.EnteredAt.Sub(status.StartedAt.Time).Round(time.Second)))
 	}
 	return strings.Join(parts, "; ")
+}
+
+// requeueAfter asks for the next step after the interval, or at once with
+// the error.
+func requeueAfter(after time.Duration, err error) (ctrl.Result, error) {
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	return ctrl.Result{RequeueAfter: after}, nil
 }
 
 func firstN(values []string, n int) []string {
@@ -917,9 +968,9 @@ func (r *MaintenanceReconciler) hold(ctx context.Context, host *v1alpha1.Host) (
 	}
 	message := inMaintenanceMessage(*host.Status.Maintenance)
 	if _, err := r.ensureNoOut(ctx, host, &node, v1alpha1.ReasonInMaintenance, message, metav1.ConditionTrue); err != nil {
-		return ctrl.Result{RequeueAfter: maintenanceHoldInterval}, r.setStatus(ctx, host, host.Status.Maintenance, metav1.ConditionTrue, v1alpha1.ReasonInMaintenance, message+"; cannot check the noout flags: "+err.Error())
+		return requeueAfter(maintenanceHoldInterval, r.setStatus(ctx, host, host.Status.Maintenance, metav1.ConditionTrue, v1alpha1.ReasonInMaintenance, message+"; cannot check the noout flags: "+err.Error()))
 	}
-	return ctrl.Result{RequeueAfter: maintenanceHoldInterval}, r.setStatus(ctx, host, host.Status.Maintenance, metav1.ConditionTrue, v1alpha1.ReasonInMaintenance, inMaintenanceMessage(*host.Status.Maintenance))
+	return requeueAfter(maintenanceHoldInterval, r.setStatus(ctx, host, host.Status.Maintenance, metav1.ConditionTrue, v1alpha1.ReasonInMaintenance, inMaintenanceMessage(*host.Status.Maintenance)))
 }
 
 // leave brings the host back: it stops the migrations it started, uncordons
@@ -960,7 +1011,7 @@ func (r *MaintenanceReconciler) leave(ctx context.Context, host *v1alpha1.Host) 
 		return ctrl.Result{}, err
 	}
 	waiting := func(message string) (ctrl.Result, error) {
-		return ctrl.Result{RequeueAfter: maintenanceStepInterval}, r.setStatus(ctx, host, host.Status.Maintenance, metav1.ConditionTrue, v1alpha1.ReasonLeavingMaintenance, "Node uncordoned; "+message)
+		return requeueAfter(maintenanceStepInterval, r.setStatus(ctx, host, host.Status.Maintenance, metav1.ConditionTrue, v1alpha1.ReasonLeavingMaintenance, "Node uncordoned; "+message))
 	}
 	present, err := cephPresent(ctx, r.Client)
 	if err != nil {
