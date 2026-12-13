@@ -206,7 +206,7 @@ k0s ctr --namespace k8s.io images import "$cache/seaweedfs.tar"
 k0s ctr --namespace k8s.io images import "$cache/aws-cli.tar"
 k0s ctr --namespace k8s.io images import "$cache/busybox.tar"
 
-for step_file in restore encryption addons tenancy images compute network container build clusters objectstorage objectstorage-iam backup panel metering cascade; do
+for step_file in restore encryption addons tenancy images compute network container build clusters objectstorage objectstorage-iam backup panel metering storage cascade; do
   source "$steps_dir/$step_file.sh"
 done
 
@@ -324,6 +324,7 @@ steps=(
   addons_grafana_and_alerts
   addons_no_legacy_runtime
   network_host_guard
+  storage_parallel_delete
   cascade_project
   cascade_tenant
 )
