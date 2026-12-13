@@ -414,6 +414,45 @@ func TestMaintenanceEntersAndLeavesAHost(t *testing.T) {
 	}
 }
 
+// An admin uncordons a host in maintenance. The scheduler binds the pods
+// that waited for it (the Rook monitor and OSD) at once; the cordon comes
+// back, and the host is drained again, so it does not run them while its
+// status says drained.
+func TestMaintenanceDrainsAgainWhatStartsOnTheHostWhileItWasUncordoned(t *testing.T) {
+	w := newMaintWorld(t)
+	w.setMaintenance("n3", true)
+	for range 4 {
+		w.reconcile("n3")
+	}
+	if !v1alpha1.InMaintenance(w.host("n3")) {
+		t.Fatalf("not in maintenance: %+v", w.host("n3").Status.Maintenance)
+	}
+	node := w.node("n3")
+	node.Spec.Unschedulable = false
+	must(t, w.c.Update(w.ctx, &node))
+	osd := tenantPod("rook-ceph-osd-2-abcde", "n3")
+	osd.Namespace = "rook-ceph"
+	w.create(osd)
+
+	result := w.reconcile("n3")
+	if !w.node("n3").Spec.Unschedulable {
+		t.Fatal("the cordon must come back")
+	}
+	if w.podExists("rook-ceph", "rook-ceph-osd-2-abcde") {
+		t.Fatal("the OSD pod that started while the host was uncordoned must be drained again")
+	}
+	if c := w.condition("n3"); c.Status != metav1.ConditionTrue || c.Reason != v1alpha1.ReasonInMaintenance || !strings.Contains(c.Message, "draining them again (left 1): rook-ceph/rook-ceph-osd-2-abcde") {
+		t.Fatalf("condition %+v", c)
+	}
+	if result.RequeueAfter != maintenanceStepInterval {
+		t.Fatalf("a drain in progress is looked at again soon: %+v", result)
+	}
+	result = w.reconcile("n3")
+	if c := w.condition("n3"); strings.Contains(c.Message, "draining") || result.RequeueAfter != maintenanceHoldInterval {
+		t.Fatalf("drained again: %+v, %+v", c, result)
+	}
+}
+
 func TestMaintenanceProblems(t *testing.T) {
 	base := func() maintenanceFacts {
 		now := time.Date(2026, 12, 13, 9, 0, 0, 0, time.UTC)

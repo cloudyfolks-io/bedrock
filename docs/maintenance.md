@@ -358,7 +358,9 @@ The host can be powered off, rebooted or repaired. Ceph is `HEALTH_WARN`
 (the monitor and the OSDs of the host down, PGs undersized, `noout` on the
 OSDs of the host), and the Ceph alerts of a degraded cluster fire: that is
 expected. The operator keeps the cordon and the flags: an uncordon by hand
-is undone (event `Recordoned`); end the maintenance instead.
+is undone (event `Recordoned`), and the pods that the scheduler put on the
+host meanwhile (its monitor and OSDs wait for it, `Pending`, and start
+within a second) are drained again; end the maintenance instead.
 
 - **Reboots.** A plain reboot or power-off is fine. kured reboots a managed
   host in maintenance too (see [Reboots with kured](#reboots-with-kured)):

@@ -958,9 +958,14 @@ func vmisOn(ctx context.Context, c client.Client, name string) ([]unstructured.U
 	return out, nil
 }
 
-// hold keeps a host in maintenance: cordoned, and noout on its OSDs. An
-// admin who uncordons it by hand gets the cordon back; to end the
-// maintenance, set spec.maintenance to false.
+// hold keeps a host in maintenance: cordoned, drained, and noout on its
+// OSDs. An admin who uncordons it by hand gets the cordon back; to end the
+// maintenance, set spec.maintenance to false. The scheduler binds the pods
+// that wait for the host (the Rook monitor and OSDs, pinned to it and
+// Pending since the drain) within the second the Node is schedulable, and
+// the cordon does not stop them, so the host is drained again: otherwise it
+// runs its monitor and OSDs while its status says drained, and a power-off
+// then stops them without warning.
 func (r *MaintenanceReconciler) hold(ctx context.Context, host *v1alpha1.Host) (ctrl.Result, error) {
 	var node corev1.Node
 	err := r.reader().Get(ctx, client.ObjectKey{Name: host.Name}, &node)
@@ -976,11 +981,20 @@ func (r *MaintenanceReconciler) hold(ctx context.Context, host *v1alpha1.Host) (
 		}
 		r.event(host, corev1.EventTypeWarning, "Recordoned", "the Node of a host in maintenance was uncordoned; set spec.maintenance to false to end the maintenance")
 	}
-	message := inMaintenanceMessage(*host.Status.Maintenance)
-	if _, err := r.ensureNoOut(ctx, host, &node, v1alpha1.ReasonInMaintenance, message, metav1.ConditionTrue); err != nil {
-		return requeueAfter(maintenanceHoldInterval, r.setStatus(ctx, host, host.Status.Maintenance, metav1.ConditionTrue, v1alpha1.ReasonInMaintenance, message+"; cannot check the noout flags: "+err.Error()))
+	left, err := drainNode(ctx, r.Client, host.Name)
+	if err != nil {
+		return ctrl.Result{}, err
 	}
-	return requeueAfter(maintenanceHoldInterval, r.setStatus(ctx, host, host.Status.Maintenance, metav1.ConditionTrue, v1alpha1.ReasonInMaintenance, inMaintenanceMessage(*host.Status.Maintenance)))
+	interval := maintenanceHoldInterval
+	message := inMaintenanceMessage(*host.Status.Maintenance)
+	if len(left) > 0 {
+		interval = maintenanceStepInterval
+		message += fmt.Sprintf("; pods started on the host while it was uncordoned, draining them again (left %d): %s", len(left), strings.Join(firstN(left, 10), ", "))
+	}
+	if _, err := r.ensureNoOut(ctx, host, &node, v1alpha1.ReasonInMaintenance, message, metav1.ConditionTrue); err != nil {
+		return requeueAfter(interval, r.setStatus(ctx, host, host.Status.Maintenance, metav1.ConditionTrue, v1alpha1.ReasonInMaintenance, message+"; cannot check the noout flags: "+err.Error()))
+	}
+	return requeueAfter(interval, r.setStatus(ctx, host, host.Status.Maintenance, metav1.ConditionTrue, v1alpha1.ReasonInMaintenance, message))
 }
 
 // leave brings the host back: it stops the migrations it started, uncordons
