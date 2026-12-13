@@ -368,6 +368,25 @@ without the checks: it never stopped being out of service.
 VMs do not move back by themselves. The descheduler addon, when it is on,
 may move VMs to the quiet host later (see [Descheduler](#descheduler)).
 
+Rook also sets `noout` on the CRUSH host while the host's OSDs are down
+and PGs are not clean (its own drain handling, `host <host> has flags
+noout`). It clears that flag by itself some seconds after the PGs are
+clean; the warning `OSD_FLAGS` can thus outlive the maintenance briefly.
+
+### How long it takes
+
+On a three-host lab (one OSD per host, 3 copies, 8 GiB of data, one small
+VM):
+
+| Step | Time |
+|---|---|
+| Refusal (from `spec.maintenance: true` to the condition) | 3 to 5 s |
+| Refusal lifted (Ceph `HEALTH_OK` again) to `Entering` | 3 s |
+| Entering, from the request to `InMaintenance` | 53 s: VM migration 2 s, drain 38 s |
+| Reboot of a host in maintenance, to Ready | 2 min; OSD kept `in`, no data moved |
+| Leaving, to `NotInMaintenance` | 47 s to 3 min, mostly the OSD start (BlueFS expansion) |
+| Leaving to `HEALTH_OK` | 5 to 20 s more, for Rook to clear its host flag |
+
 ### With kured, fencing and node removal
 
 - **kured.** A maintenance waits while kured holds its lock for any host,
