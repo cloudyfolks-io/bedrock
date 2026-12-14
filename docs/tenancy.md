@@ -177,6 +177,8 @@ Each tenant has one Network with the name of the tenant.
 The Network holds the field `vpcCIDR` of the tenant as the only entry of `spec.cidrs`.
 A new default Network has `enableExternal: true`, so it is routed.
 The operator does not change `enableExternal` of a default Network that already exists.
+The Network defaults to `spec.internetAccess: Shared`. Tenants can set it to `Private` to opt out of shared egress.
+See [Internet access of a Network](network.md#internet-access-of-a-network) for the active mode and the effect of an InternetGateway.
 A Network from an older release has `spec.cidr` with the same range.
 The operator keeps `spec.cidr` on that Network and does not change it.
 When an administrator moves the Network to `spec.cidrs`, the operator keeps the ranges of the administrator.

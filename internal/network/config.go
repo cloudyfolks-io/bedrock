@@ -35,6 +35,15 @@ const (
 	keyServicesIdentityRange   = "network.services.identity-range"
 	keyServicesResolver        = "network.services.resolver"
 
+	keyEgressAddresses       = "network.egress.addresses"
+	keyEgressProviderNetwork = "network.egress.provider-network"
+	keyEgressRouterAddress   = "network.egress.router-address"
+	keyEgressBlockPrefix     = "network.egress.block-prefix"
+	keyEgressVrfID           = "network.egress.vrf-id"
+	keyEgressManagedCIDR     = "network.egress.managed-cidr"
+	keyEgressManagedAddress  = "network.egress.managed-address"
+	keyEgressBlockedPorts    = "network.egress.blocked-ports"
+
 	keyDatabaseVIPRange = "database.vip-range"
 
 	keyLBCIDR    = "network.load-balancer.cidr"
@@ -82,6 +91,21 @@ type TenantManagement struct {
 	ManagedCIDR  netip.Prefix
 }
 
+type Egress struct {
+	Addresses       []netip.Addr
+	ProviderNetwork string
+	RouterAddress   netip.Addr
+	BlockPrefix     int
+	VrfID           uint32
+	ManagedCIDR     netip.Prefix
+	ManagedAddress  netip.Addr
+	BlockedPorts    []int
+}
+
+func (e Egress) Enabled() bool {
+	return len(e.Addresses) > 0
+}
+
 type Config struct {
 	EIPMode          string
 	ProviderNetworks []v1alpha1.ProviderNetworkSpec
@@ -90,6 +114,7 @@ type Config struct {
 	MTU              int
 	PeeringRange     string
 	Services         Services
+	Egress           Egress
 	DatabaseVIPRange string
 	LoadBalancer     LoadBalancerPlane
 	TenantManagement TenantManagement
@@ -138,6 +163,7 @@ func ParseConfig(values map[string]string) (Config, error) {
 		MTU:              mtu,
 		PeeringRange:     effective[keyPeeringRange],
 		Services:         Services{ProviderNetwork: effective[keyServicesProviderNetwork], IdentityRange: effective[keyServicesIdentityRange], Resolver: effective[keyServicesResolver]},
+		Egress:           parseEgress(effective),
 		LoadBalancer:     plane,
 		TenantManagement: tenantManagement,
 		OVNTLS:           ovnTLS,
@@ -146,6 +172,27 @@ func ParseConfig(values map[string]string) (Config, error) {
 		ReservedCIDRs:       splitList(effective[keyReservedCIDRs]),
 		SubnetAllowedRanges: splitList(effective[keySubnetAllowedRanges]),
 	}, nil
+}
+
+func parseEgress(effective map[string]string) Egress {
+	egress := Egress{ProviderNetwork: effective[keyEgressProviderNetwork]}
+	for _, value := range splitList(effective[keyEgressAddresses]) {
+		addr, _ := netip.ParseAddr(value)
+		egress.Addresses = append(egress.Addresses, addr)
+	}
+	egress.RouterAddress, _ = netip.ParseAddr(effective[keyEgressRouterAddress])
+	egress.BlockPrefix, _ = strconv.Atoi(effective[keyEgressBlockPrefix])
+	id, _ := strconv.ParseUint(effective[keyEgressVrfID], 10, 16)
+	egress.VrfID = uint32(id)
+	egress.ManagedCIDR, _ = netip.ParsePrefix(effective[keyEgressManagedCIDR])
+	egress.ManagedAddress, _ = netip.ParseAddr(effective[keyEgressManagedAddress])
+	if ports := effective[keyEgressBlockedPorts]; ports != "none" {
+		for _, value := range splitList(ports) {
+			port, _ := strconv.Atoi(value)
+			egress.BlockedPorts = append(egress.BlockedPorts, port)
+		}
+	}
+	return egress
 }
 
 func parseLoadBalancerPlane(effective map[string]string) (LoadBalancerPlane, error) {
@@ -193,6 +240,8 @@ var networkKeys = []string{
 	keyBGPBFD, keyBGPHoldTime, keyBGPKeepaliveTime, keyBGPGracefulRestart, keyBGPAdvertiseFilter, keyBGPRedistributeTables,
 	keyReservedCIDRs, keySubnetAllowedRanges, keyPeeringRange, keyLBCIDR, keyLBGateway,
 	keyServicesProviderNetwork, keyServicesIdentityRange, keyServicesResolver,
+	keyEgressAddresses, keyEgressProviderNetwork, keyEgressRouterAddress, keyEgressBlockPrefix,
+	keyEgressVrfID, keyEgressManagedCIDR, keyEgressManagedAddress, keyEgressBlockedPorts,
 	keyTenantManagementEnabled, keyTenantManagementWorkloadCIDR, keyTenantManagementManagedCIDR, keyOVNTLS,
 }
 
@@ -231,6 +280,81 @@ func ProviderOf(c Config, name string) (v1alpha1.ProviderNetworkSpec, bool) {
 		return v1alpha1.ProviderNetworkSpec{}, false
 	}
 	return c.ProviderNetworks[index], true
+}
+
+func MissingEgressSettings(cfg Config) []string {
+	e := cfg.Egress
+	if !e.Enabled() {
+		return nil
+	}
+	var missing []string
+	if cfg.EIPMode != EIPModeBGP {
+		missing = append(missing, keyEIPMode+"="+cfg.EIPMode+" (unsupported for shared egress, use bgp)")
+	}
+	missing = append(missing, missingEgressProviderSettings(cfg)...)
+	if cfg.Services.ProviderNetwork == "" {
+		missing = append(missing, keyServicesProviderNetwork)
+	} else {
+		missing = append(missing, MissingServicesSettings(cfg)...)
+	}
+	if !e.RouterAddress.IsValid() {
+		missing = append(missing, keyEgressRouterAddress)
+	} else if pool, found := ProviderOf(cfg, cfg.Services.ProviderNetwork); found {
+		prefix, _ := netip.ParsePrefix(pool.CIDR)
+		first := servicesVIPRange(prefix)
+		router := e.RouterAddress.String()
+		switch {
+		case !first.Contains(e.RouterAddress):
+			missing = append(missing, keyEgressRouterAddress+"="+router+" (outside the first /24 of the services provider network)")
+		case router == pool.Gateway || router == cfg.Services.Resolver:
+			missing = append(missing, keyEgressRouterAddress+"="+router+" (already used by the gateway or resolver)")
+		}
+	}
+	if identity, err := netip.ParsePrefix(cfg.Services.IdentityRange); err == nil {
+		switch {
+		case e.BlockPrefix < identity.Bits():
+			missing = append(missing, fmt.Sprintf("%s=%d (shorter than %s)", keyEgressBlockPrefix, e.BlockPrefix, keyServicesIdentityRange))
+		case e.BlockPrefix-identity.Bits() > maxEgressBlockBits:
+			missing = append(missing, fmt.Sprintf("%s=%d (more than %d blocks in %s)", keyEgressBlockPrefix, e.BlockPrefix, 1<<maxEgressBlockBits, keyServicesIdentityRange))
+		}
+	}
+	if e.VrfID == 0 {
+		missing = append(missing, keyEgressVrfID)
+	} else if slices.Contains(cfg.BGP.RedistributeTables, e.VrfID) {
+		missing = append(missing, fmt.Sprintf("%s=%d (in %s)", keyEgressVrfID, e.VrfID, keyBGPRedistributeTables))
+	}
+	return missing
+}
+
+func missingEgressProviderSettings(cfg Config) []string {
+	e := cfg.Egress
+	pool, found := ProviderOf(cfg, e.ProviderNetwork)
+	switch {
+	case e.ProviderNetwork == "":
+		return []string{keyEgressProviderNetwork}
+	case !found:
+		return []string{keyEgressProviderNetwork + "=" + e.ProviderNetwork + " (not a provider network)"}
+	case !IsTenantPool(pool):
+		return []string{keyEgressProviderNetwork + "=" + e.ProviderNetwork + " (its role is not tenant)"}
+	}
+	var missing []string
+	prefix, _ := netip.ParsePrefix(pool.CIDR)
+	for _, addr := range e.Addresses {
+		if !prefix.Contains(addr) {
+			missing = append(missing, keyEgressAddresses+"="+addr.String()+" (outside the provider network cidr)")
+		} else if !excluded(pool.ExcludeIPs, addr) {
+			missing = append(missing, keyEgressAddresses+"="+addr.String()+" (not in the provider network excludeIPs)")
+		}
+	}
+	if e.ManagedAddress.IsValid() {
+		switch {
+		case slices.Contains(e.Addresses, e.ManagedAddress):
+			missing = append(missing, keyEgressManagedAddress+"="+e.ManagedAddress.String()+" (also in "+keyEgressAddresses+")")
+		case !excluded(pool.ExcludeIPs, e.ManagedAddress):
+			missing = append(missing, keyEgressManagedAddress+"="+e.ManagedAddress.String()+" (not in the provider network excludeIPs)")
+		}
+	}
+	return missing
 }
 
 func MissingBGPSettings(c Config) []string {

@@ -371,7 +371,12 @@ provider_underlay_up() {
   ip link set bdrpub0p netns bdrext
   ip -n bdrext link set lo up
   ip -n bdrext link set bdrpub0p up
-  ip -n bdrext addr add 192.0.2.250/24 dev bdrpub0p
+  if [ "${1:-l2}" = bgp ]; then
+    ip -n bdrext addr add 192.0.2.250/24 dev bdrpub0p noprefixroute
+    ip -n bdrext addr add 198.18.0.1/24 dev bdrpub0p
+  else
+    ip -n bdrext addr add 192.0.2.250/24 dev bdrpub0p
+  fi
   ip link add bdrsvc0 type veth peer name bdrsvc0p
   ip link set bdrsvc0 up
   ip link set bdrsvc0p netns bdrext
@@ -385,12 +390,33 @@ e2e_cleanup() {
   osd_loop_remove
 }
 
+shared_egress_address=192.0.2.240
+shared_egress_router=203.0.112.249
+
 provider_network_entry() {
-  echo "{name: $1, interface: bdrpub0, cidr: 192.0.2.0/24, gateway: 192.0.2.1}"
+  echo "{name: $1, interface: bdrpub0, cidr: 192.0.2.0/24, gateway: 192.0.2.1, excludeIPs: [\"$shared_egress_address\", \"192.0.2.249..192.0.2.250\"]}"
+}
+
+transit_network_entry() {
+  echo "{name: transit, interface: bdrpub0, providerName: $1, cidr: 198.18.0.0/24, gateway: 198.18.0.1, excludeIPs: [\"198.18.0.249\"], role: transit}"
 }
 
 services_network_entry() {
-  echo "{name: services, interface: bdrsvc0, cidr: 203.0.112.0/22, gateway: 203.0.112.1, excludeIPs: [\"203.0.115.240..203.0.115.254\"], role: services}"
+  echo "{name: services, interface: bdrsvc0, cidr: 203.0.112.0/22, gateway: 203.0.112.1, excludeIPs: [\"$shared_egress_router\", \"203.0.115.240..203.0.115.254\"], role: services}"
+}
+
+services_settings() {
+  apply_settings network.services.provider-network=services network.services.identity-range=203.0.115.240/29 network.services.resolver=203.0.112.10
+}
+
+shared_egress_transit() {
+  kubectl get setting network.eip-mode network.bgp.transit-network network.bgp.local-asn network.bgp.peers network.provider-networks --ignore-not-found -o json |
+    jq -r '
+      .items | map({key: .metadata.name, value: .spec.value}) | from_entries |
+      select(."network.eip-mode" == "bgp" and (."network.bgp.local-asn" | length) > 0 and (."network.bgp.peers" | length) > 0) |
+      ."network.bgp.transit-network" as $transit |
+      select(($transit | length) > 0 and $transit != "public" and $transit != "services") |
+      ."network.provider-networks" | fromjson? | .[] | select(.name == $transit) | .name'
 }
 
 docs_restore_script() {

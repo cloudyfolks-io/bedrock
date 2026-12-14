@@ -152,11 +152,18 @@ func TenantManagementSubnets(cfg Config, cluster ClusterRanges) []*unstructured.
 }
 
 func VPCAttachment() *unstructured.Unstructured {
-	config, _ := json.Marshal(map[string]string{"cniVersion": "0.3.1", "type": "fabric", "server_socket": vpcAttachmentSocket, "provider": vpcAttachmentProvider})
-	nad := newObject(attachmentGVK, VPCAttachmentName)
-	nad.SetNamespace(VPCAttachmentNamespace)
-	labels := underlayMeta("NetworkAttachmentDefinition", VPCAttachmentName).Labels
-	nad.SetLabels(labels)
+	return underlayAttachment(VPCAttachmentNamespace, VPCAttachmentName, vpcAttachmentProvider)
+}
+
+func EgressAttachment(_ Config) *unstructured.Unstructured {
+	return underlayAttachment(EgressAttachmentNamespace, EgressAttachmentName, SubnetProvider(EgressAttachmentNamespace, EgressAttachmentName))
+}
+
+func underlayAttachment(namespace, name, provider string) *unstructured.Unstructured {
+	config, _ := json.Marshal(map[string]string{"cniVersion": "0.3.1", "type": "fabric", "server_socket": vpcAttachmentSocket, "provider": provider})
+	nad := newObject(attachmentGVK, name)
+	nad.SetNamespace(namespace)
+	nad.SetLabels(underlayMeta(attachmentGVK.Kind, name).Labels)
 	nad.Object["spec"] = map[string]any{"config": string(config)}
 	return nad
 }

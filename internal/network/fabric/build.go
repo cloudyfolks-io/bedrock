@@ -21,6 +21,13 @@ type Meta struct {
 
 type StaticRoute struct{ CIDR, NextHop string }
 
+type PolicyRoute struct {
+	Priority  int
+	Match     string
+	Action    string
+	NextHopIP string
+}
+
 type DynamicRouting struct {
 	VrfID          uint32
 	ExternalSubnet string
@@ -36,6 +43,7 @@ type VpcSpec struct {
 	ExtraExternalSubnets []string
 	DefaultRoute         *StaticRoute
 	StaticRoutes         []StaticRoute
+	PolicyRoutes         []PolicyRoute
 	Peerings             []Peering
 	Dynamic              *DynamicRouting
 }
@@ -129,6 +137,9 @@ func Vpc(m Meta, s VpcSpec) *unstructured.Unstructured {
 		"enableBfd":            s.EnableBfd,
 		"dynamicRouting":       map[string]any{"enabled": false},
 	}
+	if len(s.PolicyRoutes) != 0 {
+		spec["policyRoutes"] = vpcPolicyRoutes(s.PolicyRoutes)
+	}
 	if s.Dynamic != nil {
 		spec["dynamicRouting"] = dynamicRouting(*s.Dynamic)
 	}
@@ -144,6 +155,18 @@ func vpcRoutes(s VpcSpec) []any {
 	out := make([]any, len(routes))
 	for i, r := range routes {
 		out[i] = map[string]any{"policy": "policyDst", "cidr": r.CIDR, "nextHopIP": r.NextHop}
+	}
+	return out
+}
+
+func vpcPolicyRoutes(routes []PolicyRoute) []any {
+	out := make([]any, len(routes))
+	for i, r := range routes {
+		route := map[string]any{"priority": int64(r.Priority), "match": r.Match, "action": r.Action}
+		if r.Action == "reroute" {
+			route["nextHopIP"] = r.NextHopIP
+		}
+		out[i] = route
 	}
 	return out
 }
@@ -223,7 +246,13 @@ func OvnEip(m Meta, externalSubnet, address string) *unstructured.Unstructured {
 }
 
 func OvnEipLRP(m Meta, externalSubnet string) *unstructured.Unstructured {
-	return object(OvnEipGVK, m, map[string]any{"externalSubnet": externalSubnet, "type": "lrp"})
+	return OvnEipLRPAt(m, externalSubnet, "")
+}
+
+func OvnEipLRPAt(m Meta, externalSubnet, address string) *unstructured.Unstructured {
+	spec := map[string]any{"externalSubnet": externalSubnet, "type": "lrp"}
+	set(spec, "v4Ip", address)
+	return object(OvnEipGVK, m, spec)
 }
 
 func OvnFip(m Meta, eip, ipName string) *unstructured.Unstructured {

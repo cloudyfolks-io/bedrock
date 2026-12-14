@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/netip"
 	"slices"
 	"strconv"
 	"strings"
@@ -85,14 +86,15 @@ func (r *NetworkReconciler) Reconcile(ctx context.Context, req reconcile.Request
 	if err != nil {
 		return reconcile.Result{}, err
 	}
-	spec, external := PlanVpc(VpcInput{Network: network, Config: cfg, VrfID: vrf, Attached: attached, AttachedRoute: route, Peers: peers})
-	vpc := fabric.Vpc(fabric.Meta{Name: VpcName(network.Name), Labels: ObjectLabels("Network", network.Name, network.Spec.TenantRef, ""), Annotations: OwnerAnnotations(&network)}, spec)
-	if conflict, err := r.conflicts(ctx, vpc, &network); err != nil || conflict {
+	vpcName := VpcName(network.Name)
+	if conflict, err := r.conflicts(ctx, newObject(fabric.VpcGVK, vpcName), &network); err != nil || conflict {
 		if err != nil {
 			return reconcile.Result{}, err
 		}
-		return r.publish(ctx, &network, notReadyStatus(network, ReasonFabricConflict, fmt.Sprintf("a Fabric Vpc named %s belongs to another owner", vpc.GetName())))
+		return r.publish(ctx, &network, notReadyStatus(network, ReasonFabricConflict, fmt.Sprintf("a Fabric Vpc named %s belongs to another owner", vpcName)))
 	}
+	in := VpcInput{Network: network, Config: cfg, VrfID: vrf, Attached: attached, AttachedRoute: route, Peers: peers}
+	spec, external := planExternal(in)
 	refused, err := r.attachServices(ctx, &network, cfg, external)
 	if err != nil {
 		return reconcile.Result{}, err
@@ -100,6 +102,16 @@ func (r *NetworkReconciler) Reconcile(ctx context.Context, req reconcile.Request
 	if refused != nil {
 		return r.publish(ctx, &network, notReadyStatus(network, refused.Reason, refused.Message))
 	}
+	in.Network = network
+	in.Network.Status.Subnets, err = r.acceptedSubnets(ctx, network)
+	if err != nil {
+		return reconcile.Result{}, err
+	}
+	if err := r.egressInputs(ctx, &in); err != nil {
+		return reconcile.Result{}, err
+	}
+	spec = withRouting(spec, in)
+	vpc := fabric.Vpc(fabric.Meta{Name: vpcName, Labels: ObjectLabels("Network", network.Name, network.Spec.TenantRef, ""), Annotations: OwnerAnnotations(&network)}, spec)
 	if err := ssa.Apply(ctx, r.Client, vpc, v1alpha1.NetworkFieldManager); err != nil {
 		return reconcile.Result{}, err
 	}
@@ -113,12 +125,169 @@ func (r *NetworkReconciler) Reconcile(ctx context.Context, req reconcile.Request
 	if err != nil {
 		return reconcile.Result{}, err
 	}
-	status, err := r.observedStatus(ctx, network, observed, spec, external, cfg)
+	status, err := r.observedStatus(ctx, in, observed, spec, external)
 	if err != nil {
 		return reconcile.Result{}, err
 	}
 	status.Conditions = withVRFPolicy(withRangePolicy(status.Conditions, network.Generation, breach), network.Generation, vrfBreach)
 	return r.publish(ctx, &network, status)
+}
+
+func (r *NetworkReconciler) readyGateway(ctx context.Context, network v1alpha1.Network) (bool, error) {
+	var all v1alpha1.InternetGatewayList
+	if err := r.Client.List(ctx, &all); err != nil {
+		return false, err
+	}
+	gateways := InternetGatewayReconciler{Client: r.Client}
+	var oldest *v1alpha1.InternetGateway
+	for i := range all.Items {
+		gateway := &all.Items[i]
+		if gateway.Spec.NetworkRef != network.Name || oldest != nil && !Older(gateway, oldest) {
+			continue
+		}
+		owned, err := gateways.ownedByTenantOf(ctx, gateway.Namespace, network)
+		if err != nil {
+			return false, err
+		}
+		if owned {
+			oldest = gateway
+		}
+	}
+	return oldest != nil && v1alpha1.IsConditionTrue(oldest.Status.Conditions, v1alpha1.ConditionReady), nil
+}
+
+func (r *NetworkReconciler) egressInputs(ctx context.Context, in *VpcInput) error {
+	in.EgressReady = false
+	in.FIPSources = nil
+	in.LBSources = nil
+	if !in.Network.Spec.EnableExternal {
+		return nil
+	}
+	gateway, err := r.readyGateway(ctx, in.Network)
+	if err != nil {
+		return err
+	}
+	in.Gateway = gateway
+	if configuredEgressMode(*in) != egressShared || sharedEgressAddress(*in) == "" {
+		return nil
+	}
+	in.EgressReady, _, err = egressRouterReady(ctx, r.live(), in.Config)
+	if err != nil || !in.EgressReady {
+		return err
+	}
+	vpc := VpcName(in.Network.Name)
+	fips, err := listObjects(ctx, r.Client, fabric.OvnFipGVK)
+	if err != nil {
+		return err
+	}
+	for _, fip := range fips {
+		owner, address := fabric.FipLogicalAddress(fip)
+		if owner == vpc && isIPv4Address(address) {
+			in.FIPSources = append(in.FIPSources, address)
+		}
+	}
+	slices.Sort(in.FIPSources)
+	in.FIPSources = slices.Compact(in.FIPSources)
+	rules, err := listObjects(ctx, r.Client, fabric.RouterLBRuleGVK)
+	if err != nil {
+		return err
+	}
+	for _, rule := range rules {
+		if specText(rule, "vpc") == vpc {
+			in.LBSources = append(in.LBSources, routerLBSources(rule)...)
+		}
+	}
+	return nil
+}
+
+func EgressRouterReady(ctx context.Context, reader client.Reader, cfg Config) (bool, string, error) {
+	if !cfg.Egress.Enabled() {
+		return false, "shared egress is disabled", nil
+	}
+	return egressRouterReady(ctx, reader, cfg)
+}
+
+func egressRouterReady(ctx context.Context, reader client.Reader, cfg Config) (bool, string, error) {
+	vpc, err := getObject(ctx, reader, fabric.VpcGVK, EgressVpcName)
+	if err != nil {
+		return false, fmt.Sprintf("the Vpc %q is missing", EgressVpcName), client.IgnoreNotFound(err)
+	}
+	if vpc.GetLabels()[LabelComponent] != ComponentUnderlay || !vpc.GetDeletionTimestamp().IsZero() || !fabric.VpcStandby(vpc) {
+		return false, fmt.Sprintf("the underlay Vpc %q is not ready", EgressVpcName), nil
+	}
+	portName := ServicesPortName(EgressVpcName, ExternalSubnetName(cfg.Services.ProviderNetwork))
+	port, err := getObject(ctx, reader, fabric.OvnEipGVK, portName)
+	if err != nil {
+		return false, fmt.Sprintf("the services port OvnEip %q is missing", portName), client.IgnoreNotFound(err)
+	}
+	if port.GetLabels()[LabelComponent] != ComponentUnderlay || !port.GetDeletionTimestamp().IsZero() || specText(port, "type") != "lrp" ||
+		port.GetAnnotations()[egressTeardownAnnotation] == "true" || !fabric.EipReady(port) || fabric.EipAddress(port) != cfg.Egress.RouterAddress.String() {
+		return false, fmt.Sprintf("the services port OvnEip %q is not ready with address %s", portName, cfg.Egress.RouterAddress), nil
+	}
+	rules, err := listObjects(ctx, reader, fabric.OvnSnatRuleGVK, client.MatchingLabels{LabelComponent: ComponentUnderlay})
+	if err != nil {
+		return false, "", err
+	}
+	ready := make(map[string]bool, len(rules))
+	for _, rule := range rules {
+		if !strings.HasPrefix(rule.GetName(), EgressVpcName+"-") {
+			continue
+		}
+		if !rule.GetDeletionTimestamp().IsZero() || !fabric.SnatRuleReady(rule) {
+			return false, fmt.Sprintf("the OvnSnatRule %q is not ready", rule.GetName()), nil
+		}
+		ready[rule.GetName()] = true
+	}
+	e := cfg.Egress
+	for _, name := range []string{managedServicesSNAT, managedSNATName(e)} {
+		if !ready[name] {
+			return false, fmt.Sprintf("the OvnSnatRule %q is missing", name), nil
+		}
+	}
+	identityRange, _ := netip.ParsePrefix(cfg.Services.IdentityRange)
+	for _, block := range EgressBlocks(identityRange, e.BlockPrefix, e.Addresses) {
+		if name := egressBlockRuleName(block); !ready[name] {
+			return false, fmt.Sprintf("the OvnSnatRule %q is missing", name), nil
+		}
+	}
+	return true, "", nil
+}
+
+func isIPv4Address(address string) bool {
+	addr, err := netip.ParseAddr(address)
+	return err == nil && addr.Is4()
+}
+
+func routerLBSources(rule *unstructured.Unstructured) []LBSource {
+	addresses, _, _ := unstructured.NestedStringSlice(rule.Object, "spec", "endpoints")
+	addresses = slices.DeleteFunc(addresses, func(address string) bool { return !isIPv4Address(address) })
+	if len(addresses) == 0 {
+		return nil
+	}
+	slices.Sort(addresses)
+	addresses = slices.Compact(addresses)
+	ports, _, _ := unstructured.NestedSlice(rule.Object, "spec", "ports")
+	var sources []LBSource
+	for _, entry := range ports {
+		port, _ := entry.(map[string]any)
+		protocol, _ := port["protocol"].(string)
+		protocol = strings.ToUpper(protocol)
+		switch protocol {
+		case "":
+			protocol = "TCP"
+		case "TCP", "UDP", "SCTP":
+		default:
+			continue
+		}
+		target, _ := port["targetPort"].(int64)
+		if target == 0 {
+			target, _ = port["port"].(int64)
+		}
+		if target > 0 && target <= 65535 {
+			sources = append(sources, LBSource{Protocol: protocol, Addresses: addresses, Port: int32(target)})
+		}
+	}
+	return sources
 }
 
 func (r *NetworkReconciler) peerLinks(ctx context.Context, network *v1alpha1.Network) ([]PeerLink, error) {
@@ -171,9 +340,14 @@ func (r *NetworkReconciler) vrfID(ctx context.Context, network *v1alpha1.Network
 	if recorded, err := strconv.ParseUint(network.Annotations[AnnotationVrfID], 10, 32); err == nil {
 		return uint32(recorded), nil
 	}
-	used, err := r.usedVrfIDs(ctx, network)
+	used, err := usedVrfIDs(ctx, r.live(), func(vpc *unstructured.Unstructured) bool {
+		return ownedBy(vpc, network)
+	})
 	if err != nil {
 		return 0, err
+	}
+	if cfg.Egress.Enabled() {
+		used = append(used, cfg.Egress.VrfID)
 	}
 	id, err := NextVrfID(used)
 	if err != nil {
@@ -193,37 +367,44 @@ func (r *NetworkReconciler) vrfBreach(ctx context.Context, network *v1alpha1.Net
 	if err := r.live().List(ctx, &networks); err != nil {
 		return nil, err
 	}
-	foreign, err := r.vpcVrfIDs(ctx, network)
+	foreign, err := vpcVrfIDs(ctx, r.Client, func(vpc *unstructured.Unstructured) bool {
+		return ownedBy(vpc, network)
+	})
 	if err != nil {
 		return nil, err
 	}
 	return VrfInUse(*network, networks.Items, foreign), nil
 }
 
-func (r *NetworkReconciler) vpcVrfIDs(ctx context.Context, except *v1alpha1.Network) ([]uint32, error) {
+func vpcVrfID(vpc *unstructured.Unstructured) (uint32, bool) {
+	id, found, _ := unstructured.NestedInt64(vpc.Object, "spec", "dynamicRouting", "vrfId")
+	return uint32(id), found
+}
+
+func vpcVrfIDs(ctx context.Context, reader client.Reader, exclude func(*unstructured.Unstructured) bool) ([]uint32, error) {
 	var ids []uint32
-	vpcs, err := listObjects(ctx, r.Client, fabric.VpcGVK)
+	vpcs, err := listObjects(ctx, reader, fabric.VpcGVK)
 	if err != nil {
 		return nil, err
 	}
 	for _, vpc := range vpcs {
-		if ownedBy(vpc, except) {
+		if exclude(vpc) {
 			continue
 		}
-		if id, found, _ := unstructured.NestedInt64(vpc.Object, "spec", "dynamicRouting", "vrfId"); found {
-			ids = append(ids, uint32(id))
+		if id, found := vpcVrfID(vpc); found {
+			ids = append(ids, id)
 		}
 	}
 	return ids, nil
 }
 
-func (r *NetworkReconciler) usedVrfIDs(ctx context.Context, network *v1alpha1.Network) ([]uint32, error) {
-	used, err := r.vpcVrfIDs(ctx, network)
+func usedVrfIDs(ctx context.Context, reader client.Reader, exclude func(*unstructured.Unstructured) bool) ([]uint32, error) {
+	used, err := vpcVrfIDs(ctx, reader, exclude)
 	if err != nil {
 		return nil, err
 	}
 	var networks v1alpha1.NetworkList
-	if err := r.live().List(ctx, &networks); err != nil {
+	if err := reader.List(ctx, &networks); err != nil {
 		return nil, err
 	}
 	for _, n := range networks.Items {
@@ -260,11 +441,8 @@ func withAnnotation(annotations map[string]string, key, value string) map[string
 	return out
 }
 
-func (r *NetworkReconciler) observedStatus(ctx context.Context, network v1alpha1.Network, vpc *unstructured.Unstructured, spec fabric.VpcSpec, external External, cfg Config) (v1alpha1.NetworkStatus, error) {
-	subnets, err := r.acceptedSubnets(ctx, network)
-	if err != nil {
-		return v1alpha1.NetworkStatus{}, err
-	}
+func (r *NetworkReconciler) observedStatus(ctx context.Context, in VpcInput, vpc *unstructured.Unstructured, spec fabric.VpcSpec, external External) (v1alpha1.NetworkStatus, error) {
+	network := in.Network
 	conditions := network.Status.Conditions
 	ready := falseCondition(v1alpha1.ConditionReady, network.Generation, ReasonVpcPending, "waiting for Fabric to program the Vpc")
 	if fabric.VpcStandby(vpc) {
@@ -274,18 +452,23 @@ func (r *NetworkReconciler) observedStatus(ctx context.Context, network v1alpha1
 	if !external.Requested {
 		meta.RemoveStatusCondition(&conditions, ConditionExternalReady)
 	} else {
-		condition, err := r.externalCondition(ctx, network, vpc, spec, external, cfg)
+		condition, err := r.externalCondition(ctx, network, vpc, spec, external, in.Config)
 		if err != nil {
 			return v1alpha1.NetworkStatus{}, err
 		}
 		conditions = withCondition(conditions, condition)
 	}
-	return v1alpha1.NetworkStatus{
+	status := v1alpha1.NetworkStatus{
 		CommonStatus:     v1alpha1.CommonStatus{ObservedGeneration: network.Generation, Conditions: conditions},
 		VPC:              vpc.GetName(),
-		Subnets:          subnets,
+		Subnets:          network.Status.Subnets,
 		ServicesIdentity: network.Status.ServicesIdentity,
-	}, nil
+		Egress:           EgressMode(in),
+	}
+	if status.Egress == egressShared {
+		status.EgressAddress = sharedEgressAddress(in)
+	}
+	return status, nil
 }
 
 func (r *NetworkReconciler) externalCondition(ctx context.Context, network v1alpha1.Network, vpc *unstructured.Unstructured, spec fabric.VpcSpec, external External, cfg Config) (metav1.Condition, error) {

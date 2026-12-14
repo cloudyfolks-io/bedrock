@@ -3,16 +3,20 @@ package container
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	nodev1 "k8s.io/api/node/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/addons"
 	"github.com/cloudyfolks-io/bedrock/internal/network"
+	"github.com/cloudyfolks-io/bedrock/internal/network/fabric"
 	"github.com/cloudyfolks-io/bedrock/internal/settings"
 )
 
@@ -129,6 +133,9 @@ func (r BuildResolver) stepTimeout(ctx context.Context, b v1alpha1.Build, in Bui
 
 func (r BuildResolver) stepSubnet(ctx context.Context, b v1alpha1.Build, in BuildInput) (BuildInput, *Gate, error) {
 	name := b.Spec.Network.SubnetRef
+	if name == "" {
+		return r.managedEgress(ctx, in)
+	}
 	subnet, cfg, gate, err := Resolver{Client: r.Client}.resolveSubnet(ctx, b.Namespace, name)
 	if err != nil || gate != nil {
 		return in, gate, err
@@ -145,7 +152,89 @@ func (r BuildResolver) stepSubnet(ctx context.Context, b v1alpha1.Build, in Buil
 	return in, nil, nil
 }
 
+func buildNetworkObject(gvk schema.GroupVersionKind) *unstructured.Unstructured {
+	obj := &unstructured.Unstructured{}
+	obj.SetGroupVersionKind(gvk)
+	return obj
+}
+
+func (r BuildResolver) managedEgress(ctx context.Context, in BuildInput) (BuildInput, *Gate, error) {
+	cfg, err := network.LoadConfig(ctx, r.Client)
+	if err != nil {
+		return in, nil, err
+	}
+	if !cfg.Egress.Enabled() {
+		return in, gateOf(ReasonManagedEgressNotConfigured, "shared egress is disabled because network.egress.addresses is empty"), nil
+	}
+	missing := append(network.MissingEgressSettings(cfg), network.MissingBGPSettings(cfg)...)
+	if len(missing) > 0 {
+		return in, gateOf(ReasonManagedEgressNotConfigured, "shared egress requires the Settings %s", strings.Join(missing, ", ")), nil
+	}
+	if gate, err := r.checkEgressSubnet(ctx, network.EgressManagedSubnetName); err != nil || gate != nil {
+		return in, gate, err
+	}
+	attachment := network.EgressAttachment(cfg)
+	if cfg.TenantManagement.Enabled {
+		attachment = network.VPCAttachment()
+		if gate, err := r.checkEgressSubnet(ctx, network.TenantWorkloadSubnet); err != nil || gate != nil {
+			return in, gate, err
+		}
+	}
+	if gate, err := r.checkEgressObject(ctx, attachment); err != nil || gate != nil {
+		return in, gate, err
+	}
+	ready, message, err := network.EgressRouterReady(ctx, r.Client, cfg)
+	if err != nil {
+		return in, nil, err
+	}
+	if !ready {
+		return in, gateOf(ReasonManagedEgressNotConfigured, "shared egress is waiting because %s", message), nil
+	}
+	if len(cfg.DNSServers) == 0 {
+		return in, gateOf(ReasonNoDNSServers, "the Settings network.dns-servers and network.services.resolver are empty, so the build would use the cluster DNS"), nil
+	}
+	in.NIC, err = network.ResolvePodNIC(ctx, r.Client, cfg, network.NIC{Class: network.NetworkClassWorkload})
+	if err != nil {
+		return in, nil, err
+	}
+	in.DNSServers = cfg.DNSServers
+	return in, nil, nil
+}
+
+func (r BuildResolver) checkEgressSubnet(ctx context.Context, name string) (*Gate, error) {
+	subnet := buildNetworkObject(fabric.SubnetGVK)
+	subnet.SetName(name)
+	if gate, err := r.checkEgressObject(ctx, subnet); err != nil || gate != nil {
+		return gate, err
+	}
+	if !fabric.SubnetReady(subnet) {
+		return gateOf(ReasonManagedEgressNotConfigured, "the Fabric Subnet %q is not ready", name), nil
+	}
+	return nil, nil
+}
+
+func (r BuildResolver) checkEgressObject(ctx context.Context, obj *unstructured.Unstructured) (*Gate, error) {
+	key := client.ObjectKeyFromObject(obj)
+	name := strings.TrimPrefix(key.String(), "/")
+	if err := r.Client.Get(ctx, key, obj); err != nil {
+		if notFound(err) {
+			return gateOf(ReasonManagedEgressNotConfigured, "the %s %q is missing", obj.GetKind(), name), nil
+		}
+		return nil, err
+	}
+	if !obj.GetDeletionTimestamp().IsZero() {
+		return gateOf(ReasonManagedEgressNotConfigured, "the %s %q is being deleted", obj.GetKind(), name), nil
+	}
+	if obj.GetLabels()[network.LabelComponent] != network.ComponentUnderlay {
+		return gateOf(ReasonManagedEgressNotConfigured, "the %s %q needs the label %s=%s", obj.GetKind(), name, network.LabelComponent, network.ComponentUnderlay), nil
+	}
+	return nil, nil
+}
+
 func (r BuildResolver) stepDefaultGroup(ctx context.Context, b v1alpha1.Build, in BuildInput) (BuildInput, *Gate, error) {
+	if b.Spec.Network.SubnetRef == "" {
+		return in, nil, nil
+	}
 	gate, err := Resolver{Client: r.Client}.defaultGroupGate(ctx, b.Namespace)
 	return in, gate, err
 }

@@ -28,7 +28,7 @@ func SetupWithManager(mgr ctrl.Manager) error {
 	}
 	c := mgr.GetClient()
 	for _, r := range []registrar{
-		&UnderlayReconciler{Client: c},
+		&UnderlayReconciler{Client: c, Reader: mgr.GetAPIReader()},
 		&NetworkReconciler{Client: c, Reader: mgr.GetAPIReader()},
 		&NetworkPeeringReconciler{Client: c, Reader: mgr.GetAPIReader()},
 		&SubnetReconciler{Client: c},

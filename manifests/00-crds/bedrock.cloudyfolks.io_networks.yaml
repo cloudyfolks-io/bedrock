@@ -27,6 +27,9 @@ spec:
     - jsonPath: .status.vpc
       name: VPC
       type: string
+    - jsonPath: .status.egress
+      name: Egress
+      type: string
     name: v1alpha1
     schema:
       openAPIV3Schema:
@@ -76,6 +79,12 @@ spec:
                     || !(cidr(a).containsCIDR(b) || cidr(b).containsCIDR(a))))
               enableExternal:
                 type: boolean
+              internetAccess:
+                default: Shared
+                enum:
+                - Shared
+                - Private
+                type: string
               staticRoutes:
                 items:
                   properties:
@@ -196,6 +205,16 @@ spec:
                 x-kubernetes-list-map-keys:
                 - type
                 x-kubernetes-list-type: map
+              egress:
+                enum:
+                - None
+                - Shared
+                - Dedicated
+                - Private
+                type: string
+              egressAddress:
+                maxLength: 45
+                type: string
               observedGeneration:
                 format: int64
                 type: integer

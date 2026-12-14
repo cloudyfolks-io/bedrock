@@ -2,7 +2,7 @@ build_push_secret=build-push
 build_git_secret=build-git
 
 build_manifest() {
-  local name=$1 type=$2 push=$3
+  local name=$1 type=$2 push=$3 subnet=${4-default}
   cat <<BUILD
 apiVersion: bedrock.cloudyfolks.io/v1alpha1
 kind: Build
@@ -18,9 +18,13 @@ spec:
   output:
     image: registry.example.test/acme/shop:$name
     pushSecretRef: $push
-  network:
-    subnetRef: default
 BUILD
+  if [ -n "$subnet" ]; then
+    cat <<BUILD
+  network:
+    subnetRef: $subnet
+BUILD
+  fi
 }
 
 build_kata_ready() {
@@ -70,6 +74,38 @@ build_kata_gate() {
   build_manifest gated-pack buildpacks "$build_push_secret" | kubectl -n "$NS" apply -f -
   wait_reason 120 build gated-pack Ready KataUnavailable -n "$NS"
   expect_equal "" "$(kubectl -n "$NS" get job gated-pack -o name 2>/dev/null || true)" "no job without kata for buildpacks"
+}
+
+build_managed_egress() {
+  local transit selector metadata provider tenant_management
+  transit=$(shared_egress_transit)
+  if [ -z "$transit" ]; then
+    echo "shared egress needs BGP and a separate transit provider network: skipping the managed Build check"
+    return 0
+  fi
+  build_manifest managed-egress dockerfile "$build_push_secret" "" | kubectl -n "$NS" apply -f -
+  if ! build_kata_ready; then
+    wait_reason 180 build managed-egress Ready KataUnavailable -n "$NS"
+    echo "the managed subnet resolved but Kata is unavailable: skipping the Build pod check"
+    return 0
+  fi
+  selector=bedrock.cloudyfolks.io/kind=Build,bedrock.cloudyfolks.io/name=managed-egress
+  wait_not_empty 600 -n "$NS" get pods -l "$selector" -o jsonpath='{.items[0].metadata.name}'
+  metadata=$(kubectl -n "$NS" get pods -l "$selector" -o json | jq -e '.items[0].metadata')
+  tenant_management=$(kubectl get setting network.tenant-management.enabled -o jsonpath='{.spec.value}')
+  if [ "$tenant_management" = true ]; then
+    provider=vpc.kube-system.fabric.cloudyfolks.io
+    expect_equal workload "$(jq -r '.labels["network.cloudyfolks.com/class"]' <<<"$metadata")" "Build network class"
+    expect_equal kube-system/vpc "$(jq -r '.annotations["k8s.v1.cni.cncf.io/networks"]' <<<"$metadata")" "Build net1 attachment"
+    expect_equal tenant-workload "$(jq -r '.annotations["fabric.cloudyfolks.io/logical_switch"]' <<<"$metadata")" "Build eth0 subnet"
+    expect_equal true "$(jq -r '.annotations["fabric.cloudyfolks.io/port_security"]' <<<"$metadata")" "Build eth0 port security"
+  else
+    provider=egress-managed.kube-system.fabric.cloudyfolks.io
+    expect_equal kube-system/egress-managed "$(jq -r '.annotations["v1.multus-cni.io/default-network"]' <<<"$metadata")" "Build default attachment"
+  fi
+  expect_equal bedrock-egress-managed "$(jq -r --arg key "$provider/logical_switch" '.annotations[$key]' <<<"$metadata")" "managed subnet of the Build pod"
+  expect_equal true "$(jq -r --arg key "$provider/port_security" '.annotations[$key]' <<<"$metadata")" "managed Build port security"
+  expect_equal false "$(jq -r --arg key "$provider/security_groups" '.annotations | has($key)' <<<"$metadata")" "managed Build security groups"
 }
 
 build_logs_url() {

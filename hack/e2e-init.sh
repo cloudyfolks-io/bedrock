@@ -116,16 +116,20 @@ if [ -n "${E2E_OSD_DEVICE:-}" ]; then
 fi
 
 provider_entry=""
+eip_mode=${E2E_EIP_MODE:-l2}
 if [ -n "${E2E_PROVIDER_NETWORK:-}" ]; then
-  provider_underlay_up
+  provider_underlay_up "$eip_mode"
   provider_entry="$(provider_network_entry "$E2E_PROVIDER_NETWORK"), $(services_network_entry)"
+  if [ "$eip_mode" = bgp ]; then
+    provider_entry="$provider_entry, $(transit_network_entry "$E2E_PROVIDER_NETWORK")"
+  fi
 fi
 
 case "$ovn_tls" in
 true|false) ;;
 *) printf 'E2E_OVN_TLS must be true or false\n' >&2; exit 1 ;;
 esac
-VERSION=$version VIP=$vip IFACE=$iface EMULATION=$emulation OVN_TLS=$ovn_tls PLATFORM_HOST=$platform_host OSD_DEVICES=$(flow_list "$osd_device") PROVIDER_NETWORKS=$(flow_list "$provider_entry") envsubst < hack/e2e/cluster.yaml.tmpl > "$workdir/cluster.yaml"
+VERSION=$version VIP=$vip IFACE=$iface EMULATION=$emulation OVN_TLS=$ovn_tls EIP_MODE=$eip_mode PLATFORM_HOST=$platform_host OSD_DEVICES=$(flow_list "$osd_device") PROVIDER_NETWORKS=$(flow_list "$provider_entry") envsubst < hack/e2e/cluster.yaml.tmpl > "$workdir/cluster.yaml"
 cat "$workdir/cluster.yaml"
 
 archive_dir=/var/lib/bedrock/images
@@ -182,6 +186,30 @@ else
 fi
 
 apply_settings "${single_vm_sizing_settings[@]}"
+
+egress_vrf_id() {
+  kubectl get networks.bedrock.cloudyfolks.io,vpcs.fabric.cloudyfolks.io,settings.bedrock.cloudyfolks.io -o json |
+    jq -er '
+      [.items[] |
+        if .kind == "Network" then .spec.vrfId // .metadata.annotations["network.bedrock.cloudyfolks.io/vrf-id"]
+        elif .kind == "Vpc" then .spec.dynamicRouting.vrfId
+        elif .metadata.name == "network.bgp.redistribute-tables" then (.spec.value // "" | split(",")[])
+        else empty end | tonumber?] as $used |
+      first(range(900; 65536) | select(. as $id | $used | index($id) == null))'
+}
+
+if [ -n "${E2E_PROVIDER_NETWORK:-}" ]; then
+  if [ "$eip_mode" = bgp ]; then
+    apply_settings network.bgp.local-asn=64512 network.bgp.peers=198.18.0.1@64513 network.bgp.transit-network=transit
+  fi
+  transit=$(shared_egress_transit)
+  if [ -n "$transit" ]; then
+    vrf_id=$(egress_vrf_id)
+    services_settings
+    apply_settings "network.egress.provider-network=$E2E_PROVIDER_NETWORK" "network.egress.router-address=$shared_egress_router" \
+      "network.egress.vrf-id=$vrf_id" network.egress.block-prefix=29 network.egress.blocked-ports=25 "network.egress.addresses=$shared_egress_address"
+  fi
+fi
 
 install -m 0600 /dev/null "$admin_password_file"
 grep '^admin password: ' "$workdir/init.log" | sed 's/^admin password: //' >"$admin_password_file"

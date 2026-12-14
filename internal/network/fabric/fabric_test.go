@@ -64,7 +64,7 @@ func vpcDefaults(overrides map[string]any) map[string]any {
 	return out
 }
 
-func TestVpcWritesEveryManagedFieldWhenEmpty(t *testing.T) {
+func TestVpcWritesDefaultFieldsWhenEmpty(t *testing.T) {
 	got := spec(t, Vpc(Meta{Name: "acme"}, VpcSpec{}))
 	for _, field := range []string{"enableExternal", "enableBfd", "extraExternalSubnets", "staticRoutes", "vpcPeerings", "dynamicRouting"} {
 		if _, found := got[field]; !found {

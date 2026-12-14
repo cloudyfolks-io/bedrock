@@ -28,11 +28,92 @@ func settingsOfNetworkArea() predicate.Predicate {
 	return predicate.NewPredicateFuncs(func(obj client.Object) bool { return strings.HasPrefix(obj.GetName(), settingPrefix) })
 }
 
+func EgressVpcChanged() predicate.Predicate {
+	named := predicate.NewPredicateFuncs(func(obj client.Object) bool { return obj.GetName() == EgressVpcName })
+	return predicate.And(named, predicate.Funcs{UpdateFunc: func(e event.UpdateEvent) bool {
+		old := e.ObjectOld.(*unstructured.Unstructured)
+		current := e.ObjectNew.(*unstructured.Unstructured)
+		return fabric.VpcStandby(old) != fabric.VpcStandby(current) || old.GetLabels()[LabelComponent] != current.GetLabels()[LabelComponent] ||
+			old.GetDeletionTimestamp().IsZero() != current.GetDeletionTimestamp().IsZero()
+	}})
+}
+
+func EgressNATChanged() predicate.Predicate {
+	owned := func(obj client.Object) bool {
+		return strings.HasPrefix(obj.GetName(), EgressVpcName+"-") && obj.GetLabels()[LabelComponent] == ComponentUnderlay
+	}
+	watch := predicate.NewPredicateFuncs(owned)
+	watch.UpdateFunc = func(e event.UpdateEvent) bool {
+		old := e.ObjectOld.(*unstructured.Unstructured)
+		current := e.ObjectNew.(*unstructured.Unstructured)
+		if !owned(old) || !owned(current) {
+			return owned(old) != owned(current)
+		}
+		if old.GetDeletionTimestamp().IsZero() != current.GetDeletionTimestamp().IsZero() {
+			return true
+		}
+		if current.GroupVersionKind() == fabric.OvnEipGVK {
+			return fabric.EipReady(old) != fabric.EipReady(current) || fabric.EipAddress(old) != fabric.EipAddress(current) ||
+				specText(old, "type") != specText(current, "type") || old.GetAnnotations()[egressTeardownAnnotation] != current.GetAnnotations()[egressTeardownAnnotation]
+		}
+		return fabric.SnatRuleReady(old) != fabric.SnatRuleReady(current)
+	}
+	return watch
+}
+
+func externalNetworks(c client.Reader) handler.MapFunc {
+	return func(ctx context.Context, _ client.Object) []reconcile.Request {
+		var networks v1alpha1.NetworkList
+		if err := c.List(ctx, &networks); err != nil {
+			return nil
+		}
+		var requests []reconcile.Request
+		for _, network := range networks.Items {
+			if network.Spec.EnableExternal {
+				requests = append(requests, requestOf("", network.Name))
+			}
+		}
+		return requests
+	}
+}
+
+func egressNetworks(c client.Reader) handler.MapFunc {
+	return func(ctx context.Context, obj client.Object) []reconcile.Request {
+		if gateway, ok := obj.(*v1alpha1.InternetGateway); ok {
+			return []reconcile.Request{requestOf("", gateway.Spec.NetworkRef)}
+		}
+		rule := obj.(*unstructured.Unstructured)
+		name := specText(rule, "vpc")
+		if rule.GroupVersionKind() == fabric.OvnFipGVK {
+			name, _ = fabric.FipLogicalAddress(rule)
+		}
+		if name == "" {
+			return nil
+		}
+		vpc, err := getObject(ctx, c, fabric.VpcGVK, name)
+		if err != nil || vpc.GetLabels()[v1alpha1.LabelKind] != "Network" {
+			return nil
+		}
+		network := vpc.GetLabels()[v1alpha1.LabelName]
+		if VpcName(network) != name {
+			return nil
+		}
+		return []reconcile.Request{requestOf("", network)}
+	}
+}
+
 func (r *NetworkReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	c := mgr.GetClient()
+	egress := handler.EnqueueRequestsFromMapFunc(egressNetworks(c))
 	return ctrl.NewControllerManagedBy(mgr).Named("network-network").
 		For(&v1alpha1.Network{}).
 		Watches(fabricObject("Vpc"), ownerAnnotationHandler(), builder.WithPredicates(managedOnly())).
+		Watches(fabricObject("Vpc"), handler.EnqueueRequestsFromMapFunc(externalNetworks(c)), builder.WithPredicates(EgressVpcChanged())).
+		Watches(fabricObject("OvnEip"), handler.EnqueueRequestsFromMapFunc(externalNetworks(c)), builder.WithPredicates(EgressNATChanged())).
+		Watches(fabricObject("OvnSnatRule"), handler.EnqueueRequestsFromMapFunc(externalNetworks(c)), builder.WithPredicates(EgressNATChanged())).
+		Watches(&v1alpha1.InternetGateway{}, egress).
+		Watches(fabricObject("OvnFip"), egress).
+		Watches(fabricObject("RouterLBRule"), egress).
 		Watches(&v1alpha1.Subnet{}, handler.EnqueueRequestsFromMapFunc(func(_ context.Context, obj client.Object) []reconcile.Request {
 			return NetworkOfSubnet(*obj.(*v1alpha1.Subnet))
 		}), builder.WithPredicates(predicate.GenerationChangedPredicate{})).

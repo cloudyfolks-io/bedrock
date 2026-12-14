@@ -54,10 +54,10 @@ type BuildCache struct {
 }
 
 type BuildNetwork struct {
-	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=63
 	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`
-	SubnetRef string `json:"subnetRef"`
+	// +optional
+	SubnetRef string `json:"subnetRef,omitempty"`
 }
 
 // +kubebuilder:validation:XValidation:rule="self == oldSelf",message="a build is immutable"
@@ -87,7 +87,8 @@ type BuildSpec struct {
 	Size string `json:"size,omitempty"`
 	// +optional
 	Timeout *metav1.Duration `json:"timeout,omitempty"`
-	Network BuildNetwork     `json:"network"`
+	// +optional
+	Network BuildNetwork `json:"network,omitempty"`
 }
 
 type BuildStatus struct {

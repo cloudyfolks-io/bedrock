@@ -2,7 +2,9 @@ package network
 
 import (
 	"context"
+	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -23,17 +25,29 @@ import (
 )
 
 const (
-	settingPrefix        = "network."
-	underlayRetry        = time.Minute
-	underlayControllerID = "network-underlay"
+	settingPrefix            = "network."
+	underlayRetry            = time.Minute
+	underlayControllerID     = "network-underlay"
+	egressTeardownAnnotation = "network.bedrock.cloudyfolks.io/egress-teardown"
 )
 
 var UnderlayRequest = reconcile.Request{NamespacedName: types.NamespacedName{Name: "underlay"}}
 
-var underlayKinds = []schema.GroupVersionKind{fabric.SubnetGVK, fabric.VlanGVK, fabric.ProviderNetworkGVK, fabric.BgpConfGVK}
+var underlayKinds = []schema.GroupVersionKind{
+	attachmentGVK, fabric.OvnSnatRuleGVK, fabric.OvnEipGVK, fabric.SubnetGVK, fabric.VpcGVK,
+	fabric.VlanGVK, fabric.ProviderNetworkGVK, fabric.BgpConfGVK,
+}
 
 type UnderlayReconciler struct {
 	Client client.Client
+	Reader client.Reader
+}
+
+func (r *UnderlayReconciler) live() client.Reader {
+	if r.Reader != nil {
+		return r.Reader
+	}
+	return r.Client
 }
 
 func (r *UnderlayReconciler) Reconcile(ctx context.Context, _ reconcile.Request) (reconcile.Result, error) {
@@ -70,6 +84,14 @@ func (r *UnderlayReconciler) Reconcile(ctx context.Context, _ reconcile.Request)
 		}
 	}
 	objects = append(objects, TenantManagementSubnets(cfg, ranges)...)
+	if cfg.TenantManagement.Enabled {
+		objects = append(objects, VPCAttachment())
+	}
+	egress, egressRetry, err := r.egressRouter(ctx, cfg, ranges)
+	if err != nil {
+		return reconcile.Result{}, err
+	}
+	objects = append(objects, egress...)
 	wanted := map[string]bool{}
 	for _, object := range objects {
 		if err := ssa.Apply(ctx, r.Client, object, v1alpha1.NetworkFieldManager); err != nil {
@@ -81,18 +103,21 @@ func (r *UnderlayReconciler) Reconcile(ctx context.Context, _ reconcile.Request)
 	if err != nil {
 		return reconcile.Result{}, err
 	}
-	if err := r.syncAttachment(ctx, cfg.TenantManagement.Enabled); err != nil {
-		return reconcile.Result{}, err
-	}
 	if err := r.ensureOVNTLS(ctx, cfg.OVNTLS); err != nil {
 		return reconcile.Result{}, err
 	}
-	refused, err := r.prune(ctx, wanted)
+	refused, waiting, err := r.prune(ctx, wanted, egressRetry != 0)
 	if err != nil {
 		return reconcile.Result{}, err
 	}
 	if refused != "" {
 		return reconcile.Result{RequeueAfter: underlayRetry}, warn(ctx, r.Client, settingReference(keyProviderNetwork), ReasonInUse, refused)
+	}
+	if egressRetry != 0 {
+		return reconcile.Result{RequeueAfter: egressRetry}, nil
+	}
+	if waiting {
+		return reconcile.Result{RequeueAfter: waitRequeue}, nil
 	}
 	if !servicesReady {
 		return reconcile.Result{RequeueAfter: underlayRetry}, nil
@@ -109,19 +134,113 @@ func (r *UnderlayReconciler) clusterRanges(ctx context.Context) (ClusterRanges, 
 	return ClusterRangesOf(cluster), err
 }
 
-func (r *UnderlayReconciler) syncAttachment(ctx context.Context, enabled bool) error {
-	if enabled {
-		return ssa.Apply(ctx, r.Client, VPCAttachment(), v1alpha1.NetworkFieldManager)
+func (r *UnderlayReconciler) egressRouter(ctx context.Context, cfg Config, ranges ClusterRanges) ([]*unstructured.Unstructured, time.Duration, error) {
+	objects, missing := egressObjects(cfg, ranges)
+	if len(missing) > 0 {
+		return nil, underlayRetry, warn(ctx, r.Client, settingReference(keyEgressAddresses), "InvalidSettings", strings.Join(missing, ", "))
 	}
-	existing := newObject(attachmentGVK, VPCAttachmentName)
-	err := r.Client.Get(ctx, client.ObjectKey{Namespace: VPCAttachmentNamespace, Name: VPCAttachmentName}, existing)
-	if apierrors.IsNotFound(err) || (err == nil && existing.GetLabels()[LabelComponent] != ComponentUnderlay) {
-		return nil
+	if len(objects) == 0 {
+		return nil, 0, nil
 	}
+	reader := r.live()
+	existing, err := existingEgress(ctx, reader, objects)
 	if err != nil {
-		return err
+		return nil, 0, err
 	}
-	return client.IgnoreNotFound(r.Client.Delete(ctx, existing))
+	tearingDown := false
+	for _, obj := range existing {
+		if !obj.GetDeletionTimestamp().IsZero() {
+			return nil, waitRequeue, nil
+		}
+		if underlayPruneStage(obj) == pruneEgressPort && obj.GetLabels()[LabelComponent] == ComponentUnderlay && obj.GetAnnotations()[egressTeardownAnnotation] == "true" {
+			tearingDown = true
+		}
+	}
+	if tearingDown {
+		return nil, 0, nil
+	}
+	servicesPort := ServicesPortName(EgressVpcName, ExternalSubnetName(cfg.Services.ProviderNetwork))
+	if conflict := egressConflict(objects, existing, servicesPort); conflict != nil {
+		message := fmt.Sprintf("the %s %s belongs to another owner", conflict.GetKind(), client.ObjectKeyFromObject(conflict))
+		return nil, underlayRetry, warn(ctx, r.Client, settingReference(keyEgressAddresses), ReasonFabricConflict, message)
+	}
+	if port := existing["OvnEip/"+servicesPort]; port != nil && specText(port, "v4Ip") != cfg.Egress.RouterAddress.String() {
+		message := fmt.Sprintf("the OvnEip %s is pinned to %s. Please disable shared egress to change the router address", servicesPort, specText(port, "v4Ip"))
+		return nil, underlayRetry, warn(ctx, r.Client, settingReference(keyEgressRouterAddress), "InvalidSettings", message)
+	}
+	established := false
+	used, err := usedVrfIDs(ctx, reader, func(vpc *unstructured.Unstructured) bool {
+		if vpc.GetName() != EgressVpcName || vpc.GetLabels()[LabelComponent] != ComponentUnderlay {
+			return false
+		}
+		id, _ := vpcVrfID(vpc)
+		established = id == cfg.Egress.VrfID
+		return true
+	})
+	if err != nil {
+		return nil, 0, err
+	}
+	if slices.Contains(used, cfg.Egress.VrfID) {
+		message := fmt.Sprintf("%s=%d is held by a Network or another Fabric Vpc", keyEgressVrfID, cfg.Egress.VrfID)
+		if err := warn(ctx, r.Client, settingReference(keyEgressVrfID), ReasonVRFInUse, message); err != nil || !established {
+			return nil, underlayRetry, err
+		}
+	}
+	return objects, 0, nil
+}
+
+func existingEgress(ctx context.Context, reader client.Reader, objects []*unstructured.Unstructured) (map[string]*unstructured.Unstructured, error) {
+	existing := map[string]*unstructured.Unstructured{}
+	for _, gvk := range []schema.GroupVersionKind{fabric.OvnSnatRuleGVK, fabric.OvnEipGVK} {
+		items, err := listObjects(ctx, reader, gvk)
+		if err != nil {
+			return nil, err
+		}
+		for _, obj := range items {
+			if underlayPruneStage(obj) != pruneIndependent {
+				existing[identity(obj)] = obj
+			}
+		}
+	}
+	for _, obj := range objects {
+		gvk := obj.GroupVersionKind()
+		if gvk == fabric.OvnSnatRuleGVK || gvk == fabric.OvnEipGVK {
+			continue
+		}
+		current := newObject(gvk, obj.GetName())
+		err := reader.Get(ctx, client.ObjectKeyFromObject(obj), current)
+		if apierrors.IsNotFound(err) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		existing[identity(current)] = current
+	}
+	return existing, nil
+}
+
+func egressConflict(objects []*unstructured.Unstructured, existing map[string]*unstructured.Unstructured, servicesPort string) *unstructured.Unstructured {
+	for _, obj := range objects {
+		current := existing[identity(obj)]
+		if current != nil && current.GetLabels()[LabelComponent] != ComponentUnderlay {
+			return current
+		}
+		if obj.GroupVersionKind() != fabric.VpcGVK {
+			continue
+		}
+		for _, subnet := range fabric.VpcSpecExternalSubnets(obj) {
+			name := ServicesPortName(obj.GetName(), subnet)
+			if name == servicesPort {
+				continue
+			}
+			port := existing["OvnEip/"+name]
+			if port != nil && (current == nil || specText(port, "type") != "lrp" || specText(port, "externalSubnet") != subnet) {
+				return port
+			}
+		}
+	}
+	return nil
 }
 
 func (r *UnderlayReconciler) ensureOVNTLS(ctx context.Context, enabled bool) error {
@@ -151,29 +270,111 @@ func identity(u *unstructured.Unstructured) string {
 	return u.GetKind() + "/" + u.GetName()
 }
 
-func (r *UnderlayReconciler) prune(ctx context.Context, wanted map[string]bool) (string, error) {
-	var refused []string
+const (
+	pruneIndependent = iota
+	pruneEgressRules
+	pruneEgressAddresses
+	pruneEgressSubnet
+	pruneEgressVpc
+	pruneEgressPort
+	pruneStageCount
+)
+
+func underlayPruneStage(obj *unstructured.Unstructured) int {
+	name := obj.GetName()
+	switch obj.GroupVersionKind() {
+	case fabric.OvnSnatRuleGVK:
+		if strings.HasPrefix(name, EgressVpcName+"-") {
+			return pruneEgressRules
+		}
+	case fabric.OvnEipGVK:
+		if strings.HasPrefix(name, EgressVpcName+"-") {
+			if specText(obj, "type") == "lrp" {
+				return pruneEgressPort
+			}
+			return pruneEgressAddresses
+		}
+	case attachmentGVK:
+		if name == EgressAttachmentName && obj.GetNamespace() == EgressAttachmentNamespace {
+			return pruneEgressSubnet
+		}
+	case fabric.SubnetGVK:
+		if name == EgressManagedSubnetName {
+			return pruneEgressSubnet
+		}
+	case fabric.VpcGVK:
+		if name == EgressVpcName {
+			return pruneEgressVpc
+		}
+	}
+	return pruneIndependent
+}
+
+func (r *UnderlayReconciler) markEgressTeardown(ctx context.Context, port *unstructured.Unstructured) error {
+	if !port.GetDeletionTimestamp().IsZero() || port.GetAnnotations()[egressTeardownAnnotation] == "true" {
+		return nil
+	}
+	before := port.DeepCopy()
+	if err := unstructured.SetNestedField(port.Object, "true", "metadata", "annotations", egressTeardownAnnotation); err != nil {
+		return err
+	}
+	return client.IgnoreNotFound(r.Client.Patch(ctx, port, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{})))
+}
+
+func (r *UnderlayReconciler) prune(ctx context.Context, wanted map[string]bool, keepEgress bool) (string, bool, error) {
+	var stages [pruneStageCount][]*unstructured.Unstructured
 	for _, gvk := range underlayKinds {
-		existing, err := listObjects(ctx, r.Client, gvk, client.MatchingLabels{LabelComponent: ComponentUnderlay})
+		opts := []client.ListOption{client.MatchingLabels{LabelComponent: ComponentUnderlay}}
+		if gvk == attachmentGVK {
+			opts = append(opts, client.InNamespace(EgressAttachmentNamespace))
+		}
+		existing, err := listObjects(ctx, r.Client, gvk, opts...)
 		if err != nil {
-			return "", err
+			return "", false, err
 		}
 		for _, object := range existing {
-			if wanted[identity(object)] {
+			stage := underlayPruneStage(object)
+			if keepEgress && stage != pruneIndependent {
 				continue
 			}
-			if holder, held, err := r.holder(ctx, gvk, object.GetName()); err != nil {
-				return "", err
+			if !wanted[identity(object)] {
+				stages[stage] = append(stages[stage], object)
+			}
+		}
+	}
+	if len(stages[pruneEgressVpc]) != 0 {
+		for _, port := range stages[pruneEgressPort] {
+			if err := r.markEgressTeardown(ctx, port); err != nil {
+				return "", false, err
+			}
+		}
+	}
+	var refused []string
+	for stage, objects := range stages {
+		if stage == pruneEgressPort && len(objects) != 0 {
+			if present, err := exists(ctx, r.live(), fabric.VpcGVK, EgressVpcName); err != nil || present {
+				return strings.Join(refused, "; "), true, err
+			}
+		}
+		for _, object := range objects {
+			if stage != pruneIndependent && !object.GetDeletionTimestamp().IsZero() {
+				continue
+			}
+			if holder, held, err := r.holder(ctx, object.GroupVersionKind(), object.GetName()); err != nil {
+				return "", false, err
 			} else if held {
 				refused = append(refused, identity(object)+": still used by "+holder)
 				continue
 			}
-			if err := deleteObject(ctx, r.Client, gvk, object.GetName()); err != nil {
+			if err := client.IgnoreNotFound(r.Client.Delete(ctx, object)); err != nil {
 				refused = append(refused, identity(object)+": "+err.Error())
 			}
 		}
+		if stage != pruneIndependent && len(objects) != 0 {
+			return strings.Join(refused, "; "), true, nil
+		}
 	}
-	return strings.Join(refused, "; "), nil
+	return strings.Join(refused, "; "), false, nil
 }
 
 func (r *UnderlayReconciler) holder(ctx context.Context, gvk schema.GroupVersionKind, name string) (string, bool, error) {
@@ -205,21 +406,48 @@ func toUnderlay(context.Context, client.Object) []reconcile.Request {
 	return []reconcile.Request{UnderlayRequest}
 }
 
+func (r *UnderlayReconciler) toEgressVrf(ctx context.Context, obj client.Object) []reconcile.Request {
+	var id uint32
+	switch holder := obj.(type) {
+	case *v1alpha1.Network:
+		id, _ = HeldVrfID(*holder)
+	case *unstructured.Unstructured:
+		if holder.GetName() == tenantManagementVPC || holder.GetName() == EgressVpcName {
+			return toUnderlay(ctx, obj)
+		}
+		id, _ = vpcVrfID(holder)
+	}
+	if id == 0 {
+		return nil
+	}
+	var setting v1alpha1.Setting
+	err := r.Client.Get(ctx, client.ObjectKey{Name: keyEgressVrfID}, &setting)
+	if apierrors.IsNotFound(err) {
+		return nil
+	}
+	configured, _ := strconv.ParseUint(setting.Spec.Value, 10, 16)
+	if err != nil || uint32(configured) == id {
+		return toUnderlay(ctx, obj)
+	}
+	return nil
+}
+
 func (r *UnderlayReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	networkSettings := predicate.NewPredicateFuncs(func(obj client.Object) bool { return strings.HasPrefix(obj.GetName(), settingPrefix) })
 	underlayLabel := predicate.NewPredicateFuncs(func(obj client.Object) bool { return obj.GetLabels()[LabelComponent] == ComponentUnderlay })
 	b := ctrl.NewControllerManagedBy(mgr).Named(underlayControllerID).
 		Watches(&v1alpha1.Setting{}, handler.EnqueueRequestsFromMapFunc(toUnderlay), builder.WithPredicates(networkSettings)).
 		Watches(&v1alpha1.Cluster{}, handler.EnqueueRequestsFromMapFunc(toUnderlay))
-	for _, gvk := range append(slices.Clone(underlayKinds), attachmentGVK) {
-		object := newObject(gvk, "")
-		b = b.Watches(object, handler.EnqueueRequestsFromMapFunc(toUnderlay), builder.WithPredicates(underlayLabel))
+	for _, gvk := range underlayKinds {
+		if gvk != fabric.VpcGVK {
+			b = b.Watches(newObject(gvk, ""), handler.EnqueueRequestsFromMapFunc(toUnderlay), builder.WithPredicates(underlayLabel))
+		}
 	}
-	servicesObject := predicate.NewPredicateFuncs(func(obj client.Object) bool {
-		return obj.GetName() == servicesLoadBalancerPoolName || obj.GetName() == tenantManagementVPC
+	servicesPool := predicate.NewPredicateFuncs(func(obj client.Object) bool {
+		return obj.GetName() == servicesLoadBalancerPoolName
 	})
-	for _, gvk := range []schema.GroupVersionKind{fabric.LoadBalancerPoolGVK, fabric.VpcGVK} {
-		b = b.Watches(newObject(gvk, ""), handler.EnqueueRequestsFromMapFunc(toUnderlay), builder.WithPredicates(servicesObject))
-	}
-	return b.Complete(r)
+	return b.Watches(newObject(fabric.LoadBalancerPoolGVK, ""), handler.EnqueueRequestsFromMapFunc(toUnderlay), builder.WithPredicates(servicesPool)).
+		Watches(newObject(fabric.VpcGVK, ""), handler.EnqueueRequestsFromMapFunc(r.toEgressVrf)).
+		Watches(&v1alpha1.Network{}, handler.EnqueueRequestsFromMapFunc(r.toEgressVrf), builder.WithPredicates(predicate.Or(predicate.GenerationChangedPredicate{}, predicate.AnnotationChangedPredicate{}))).
+		Complete(r)
 }

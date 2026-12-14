@@ -25,6 +25,8 @@ const (
 	maxBGPTimer                = 300 * time.Second
 	maxPrefixLength            = 32
 	maxAllocatablePrefixLength = 30
+	maxEgressAddresses         = 16
+	minEgressBlockPrefix       = 20
 	maxTableID                 = 999
 	firstReservedTableID       = 253
 	lastReservedTableID        = 255
@@ -50,6 +52,14 @@ func networkDefinitions() []Definition {
 		{"network.services.provider-network", "", "Name of the provider network with the role services. Every external Network attaches to it, gets a router port on it and a pinned address for source NAT. Empty turns the services plane off.", dnsLabelValue},
 		{"network.services.identity-range", "", "IPv4 network inside the services provider network from which each Network gets one address for source NAT. Keep it in the excludeIPs of the provider network. The prefix must be 30 or shorter.", cidrWithin(maxAllocatablePrefixLength)},
 		{"network.services.resolver", "", "IPv4 address of the resolver on the services plane. DHCP gives it to guests when network.dns-servers is empty.", ipv4Value},
+		{egressAddressesKey, "", "Ordered comma list of up to 16 distinct IPv4 addresses for shared egress. Empty turns shared egress off.", egressAddressesValue},
+		{"network.egress.provider-network", "", "Name of the tenant provider network whose excludeIPs contain the shared and managed egress addresses.", dnsLabelValue},
+		{"network.egress.router-address", "", "IPv4 address of the egress router in the first /24 of the services provider network. Choose an address other than the gateway or resolver.", ipv4Value},
+		{"network.egress.block-prefix", "26", "Prefix length of the blocks of services identities that share an egress address. Use 20 to 30 and at least the prefix length of network.services.identity-range.", intBetween(minEgressBlockPrefix, maxAllocatablePrefixLength)},
+		{"network.egress.vrf-id", "", "VRF ID for the shared egress router. Required whenever network.egress.addresses is nonempty. Choose an unused ID from 1 to 65535, excluding 253 to 255 and all IDs in network.bgp.redistribute-tables.", egressVrfIDValue},
+		{egressManagedCIDRKey, "100.88.0.0/16", "IPv4 network reserved for the managed subnet while shared egress is enabled. The prefix must be 30 or shorter.", cidrWithin(maxAllocatablePrefixLength)},
+		{"network.egress.managed-address", "", "Optional IPv4 address for source NAT of the managed subnet. Reserve it in the provider network's excludeIPs.", ipv4Value},
+		{"network.egress.blocked-ports", "25", "Comma list of distinct TCP destination ports from 1 to 65535 to block on shared egress. The value none blocks no ports.", egressBlockedPortsValue},
 		{"network.reserved-cidrs", "100.64.0.0/10", "Comma list of IPv4 networks that no Subnet and no Network range may overlap. They belong to the platform planes. Empty keeps the default.", cidrListValue},
 		{"network.subnet-allowed-ranges", "10.0.0.0/8,172.16.0.0/12,192.168.0.0/16", "Comma list of IPv4 networks. Every Subnet must be inside one of them. Use 0.0.0.0/0 to allow every address. Empty keeps the default.", cidrListValue},
 		{"network.peering.range", "169.254.0.0/16", "IPv4 network from which each NetworkPeering without connectCIDR gets a /30 connect network. The prefix must be 30 or shorter. Empty keeps the default.", cidrWithin(maxAllocatablePrefixLength)},
@@ -67,6 +77,48 @@ func networkDefinitions() []Definition {
 		{"network.bgp.advertise-filter", "", "Comma list of <cidr> ge <n> le <n> entries, with the mask length <= ge <= le <= 32. The FRR agent advertises only the matching routes and the routes of the elastic IPs. Empty advertises only the elastic IP routes.", advertiseFilterValue},
 		{"network.bgp.redistribute-tables", "", "Comma list of host routing table ids from 1 to 999 that the FRR agent redistributes. 253, 254 and 255 are reserved. Ids from 1000 up are the VRF ids of the VPCs. The list must not hold a VRF id that a Network pins in spec.vrfId.", tableIDsValue},
 	}
+}
+
+func egressAddressesValue(v string) error {
+	items := strings.Split(v, ",")
+	if len(items) > maxEgressAddresses {
+		return fmt.Errorf("shared egress accepts at most %d addresses", maxEgressAddresses)
+	}
+	for i, item := range items {
+		if slices.Contains(items[:i], item) {
+			return fmt.Errorf("egress address %q is listed twice", item)
+		}
+	}
+	return ipv4ListValue(v)
+}
+
+func egressVrfIDValue(v string) error {
+	if v == "" {
+		return nil
+	}
+	id, err := strconv.ParseUint(v, 10, 16)
+	if err != nil || id == 0 || (id >= firstReservedTableID && id <= lastReservedTableID) {
+		return fmt.Errorf("VRF id %q must be an integer from 1 to 65535 outside %d to %d", v, firstReservedTableID, lastReservedTableID)
+	}
+	return nil
+}
+
+func egressBlockedPortsValue(v string) error {
+	if v == "" || v == "none" {
+		return nil
+	}
+	seen := map[uint64]bool{}
+	for _, item := range strings.Split(v, ",") {
+		port, err := strconv.ParseUint(item, 10, 16)
+		if err != nil || port == 0 {
+			return fmt.Errorf("TCP port %q must be an integer from 1 to 65535", item)
+		}
+		if seen[port] {
+			return fmt.Errorf("TCP port %d is listed twice", port)
+		}
+		seen[port] = true
+	}
+	return nil
 }
 
 func intBetween(minimum, maximum int) func(string) error {

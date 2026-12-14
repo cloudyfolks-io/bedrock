@@ -187,6 +187,10 @@ type NetworkSpec struct {
 	// +optional
 	EnableExternal bool `json:"enableExternal,omitempty"`
 	// +optional
+	// +kubebuilder:validation:Enum=Shared;Private
+	// +kubebuilder:default=Shared
+	InternetAccess string `json:"internetAccess,omitempty"`
+	// +optional
 	// +kubebuilder:validation:Minimum=1
 	// +kubebuilder:validation:Maximum=65535
 	// +kubebuilder:validation:XValidation:rule="self < 253 || self > 255",message="vrfId must not be a host routing table: 253, 254 and 255 are reserved"
@@ -239,6 +243,12 @@ type NetworkStatus struct {
 	// +optional
 	// +kubebuilder:validation:MaxLength=45
 	ServicesIdentity string `json:"servicesIdentity,omitempty"`
+	// +optional
+	// +kubebuilder:validation:Enum=None;Shared;Dedicated;Private
+	Egress string `json:"egress,omitempty"`
+	// +optional
+	// +kubebuilder:validation:MaxLength=45
+	EgressAddress string `json:"egressAddress,omitempty"`
 }
 
 // +kubebuilder:object:root=true
@@ -248,6 +258,7 @@ type NetworkStatus struct {
 // +kubebuilder:printcolumn:name="CIDR",type=string,JSONPath=`.spec.cidr`
 // +kubebuilder:printcolumn:name="CIDRs",type=string,JSONPath=`.spec.cidrs`
 // +kubebuilder:printcolumn:name="VPC",type=string,JSONPath=`.status.vpc`
+// +kubebuilder:printcolumn:name="Egress",type=string,JSONPath=`.status.egress`
 // +kubebuilder:validation:XValidation:rule="self.metadata.name.size() <= 30 && self.metadata.name.matches('^[a-z0-9]([-a-z0-9]*[a-z0-9])?$')",message="the name must be a DNS label of at most 30 characters"
 // +kubebuilder:validation:XValidation:rule="!self.metadata.name.startsWith('provider-') && self.metadata.name != 'ovn-cluster'",message="the name is reserved for the Fabric underlay"
 type Network struct {

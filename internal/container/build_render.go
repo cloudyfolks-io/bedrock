@@ -135,7 +135,12 @@ func renderDockerfileBuild(in BuildInput) (Rendered, error) {
 }
 
 func renderJob(in BuildInput, inits []corev1.Container, main corev1.Container, volumes []corev1.Volume) (*unstructured.Unstructured, error) {
-	attachment := network.PodAttachment(in.NIC)
+	var attachment network.PodMetadata
+	if in.Build.Spec.Network.SubnetRef == "" {
+		attachment = network.ManagedEgressPodAttachment(in.NIC)
+	} else {
+		attachment = network.PodAttachment(in.NIC)
+	}
 	job := batchv1.Job{
 		TypeMeta: metav1.TypeMeta{APIVersion: "batch/v1", Kind: "Job"},
 		ObjectMeta: metav1.ObjectMeta{

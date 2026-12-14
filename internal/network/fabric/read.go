@@ -83,6 +83,13 @@ func FipIPName(u *unstructured.Unstructured) string {
 	return text(u, "spec", "ipName")
 }
 
+func FipLogicalAddress(u *unstructured.Unstructured) (vpc, address string) {
+	if vpc = text(u, "status", "vpc"); vpc != "" {
+		return vpc, text(u, "status", "v4Ip")
+	}
+	return text(u, "spec", "vpc"), text(u, "spec", "v4Ip")
+}
+
 func SnatRuleReady(u *unstructured.Unstructured) bool {
 	return flag(u, "status", "ready")
 }

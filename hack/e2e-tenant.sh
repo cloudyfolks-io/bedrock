@@ -221,6 +221,7 @@ steps=(
   network_peering
   network_internal_load_balancer
   network_services_identity
+  network_shared_egress
   network_isolation
   container_network_proof
   container_runtime_gate
@@ -234,6 +235,7 @@ steps=(
   build_roles
   build_missing_secret
   build_kata_gate
+  build_managed_egress
   build_logs
   build_immutable
   build_cleanup

@@ -17,6 +17,21 @@ type PodMetadata struct {
 	Labels      map[string]string
 }
 
+func ManagedEgressPodAttachment(nic NIC) PodMetadata {
+	egress := NIC{
+		Namespace: EgressAttachmentNamespace, Subnet: EgressAttachmentName,
+		Class: nic.Class, ManagementRoutes: nic.ManagementRoutes,
+	}
+	attachment := PodAttachment(egress)
+	prefix := nicPrefix(egress)
+	if egress.Class != "" {
+		prefix = vpcAttachmentProvider + providerAnnotationDomain
+	}
+	delete(attachment.Annotations, prefix+"security_groups")
+	attachment.Annotations[prefix+"logical_switch"] = EgressManagedSubnetName
+	return attachment
+}
+
 func PodAttachment(nic NIC) PodMetadata {
 	annotations, labels := PodNetworkMetadata([]NIC{nic})
 	if nic.Class != "" {

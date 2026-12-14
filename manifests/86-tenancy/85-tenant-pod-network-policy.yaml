@@ -118,7 +118,16 @@ spec:
     - name: owner
       expression: "has(params.metadata.annotations) && 'bedrock.cloudyfolks.io/owner-namespace' in params.metadata.annotations ? params.metadata.annotations['bedrock.cloudyfolks.io/owner-namespace'] : ''"
   validations:
-    - expression: "params.metadata.name != variables.net1Subnet || variables.owner == request.namespace"
+    - expression: >-
+        params.metadata.name != variables.net1Subnet || variables.owner == request.namespace ||
+        (params.metadata.name == 'bedrock-egress-managed' &&
+        has(params.metadata.labels) && 'network.bedrock.cloudyfolks.io/component' in params.metadata.labels &&
+        params.metadata.labels['network.bedrock.cloudyfolks.io/component'] == 'underlay' &&
+        request.userInfo.username == 'system:serviceaccount:kube-system:job-controller' &&
+        has(object.metadata.labels) && 'bedrock.cloudyfolks.io/kind' in object.metadata.labels &&
+        object.metadata.labels['bedrock.cloudyfolks.io/kind'] == 'Build' &&
+        (!('vpc.kube-system.fabric.cloudyfolks.io/security_groups' in variables.annotations) ||
+        variables.annotations['vpc.kube-system.fabric.cloudyfolks.io/security_groups'] == ''))
       message: "net1 logical_switch must name a subnet of the project"
       reason: Forbidden
 ---

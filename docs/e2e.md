@@ -295,15 +295,24 @@ Then `hack/e2e-init.sh` creates this underlay before it starts the cluster.
 | --- | --- |
 | veth pair | `bdrpub0` (host side) and `bdrpub0p` (peer side) |
 | network namespace | `bdrext`, holds `bdrpub0p` with the address `192.0.2.250/24` |
-| provider network | `192.0.2.0/24`, gateway `192.0.2.1`, interface `bdrpub0` |
-| services veth pair | `bdrsvc0` (host side) and `bdrsvc0p` (peer side, in `bdrext` with the address `203.0.113.250/24`) |
-| services provider network | `203.0.113.0/24`, gateway `203.0.113.1`, interface `bdrsvc0`, role `services`, `excludeIPs` `203.0.113.240..203.0.113.254` |
+| provider network | `192.0.2.0/24`, gateway `192.0.2.1`, interface `bdrpub0`, `excludeIPs` `192.0.2.240` and `192.0.2.249..192.0.2.250` |
+| services veth pair | `bdrsvc0` (host side) and `bdrsvc0p` (peer side, in `bdrext` with the address `203.0.112.250/22`) |
+| services provider network | `203.0.112.0/22`, gateway `203.0.112.1`, interface `bdrsvc0`, role `services`, `excludeIPs` `203.0.112.249` and `203.0.115.240..203.0.115.254` |
 
-The services provider network has no effect until the step `network_services_identity` sets the three services Settings.
-
-A ping from `bdrext` to an ElasticIP proves that OVN answers ARP on the provider network and that the NAT reaches the guest.
-The underlay does not prove gateway failover or BGP.
+The default mode is L2. A ping from `bdrext` to an ElasticIP proves that OVN answers ARP on the provider network and that the NAT reaches the guest.
+In this mode `network_services_identity` turns on the services plane.
 When `E2E_PROVIDER_NETWORK` is empty, the cluster config has no provider network.
+
+### Shared egress
+
+Set `E2E_PROVIDER_NETWORK=public` and `E2E_EIP_MODE=bgp` when running `hack/e2e-init.sh` to exercise shared egress.
+The script adds the transit provider network `198.18.0.0/24` on `bdrpub0` with its gateway `198.18.0.1` in `bdrext`.
+It enables the services plane and reserves `203.0.112.249` for the egress router.
+One `/29` block covers the services identity range. Shared and managed traffic use `192.0.2.240`.
+The router uses the first free VRF ID from 900.
+
+The test namespace uses static return routes. The public pool routes through the tenant's transit port and `192.0.2.240/32` routes through the egress router's transit port.
+The steps `network_shared_egress` and `build_managed_egress` skip unless BGP has a local ASN, peers and a separate transit provider network.
 
 ## Fixtures
 
@@ -347,9 +356,9 @@ If a name changes in an area, change it in that file only.
 | `tenancy.sh` | The users and tokens. The tenant `acme` with its Network and owner role. The projects `web` and `data` with quota, the AAQ limit of five VMs, roles and policies. Workload and role checks. Quota edges. |
 | `images.sh` | The ClusterImage `cirros` from the bundle. An image upload through the proxy. |
 | `compute.sh` | An SSH key, a Volume, the SecurityGroup `web` and the VM `vm1`. Hot-plug and expand. A volume snapshot. A custom-size VM with a hot-plugged Volume that the guest reads. A VM that boots from a Volume. The access mode of a block Volume. The proxy actions and the console, which the Go test runs. |
-| `network.sh` | The provider network and the Network status. The fabric-frr agent. Subnet rules. The security group on the VM. A VM with a pinned address, a Subnet MTU and Subnet DNS servers. An ElasticIP in L2 mode with the ARP and ping proof. An ElasticIP without a provider network. The ElasticIP quota. A LoadBalancer and a DNSZone. An InternetGateway, the host guard, a NetworkPeering, an internal LoadBalancer and the services identity. Isolation rules. |
+| `network.sh` | The provider network and the Network status. The fabric-frr agent. Subnet rules. The security group on the VM. A VM with a pinned address, a Subnet MTU and Subnet DNS servers. An ElasticIP with the ARP and ping proof. An ElasticIP without a provider network. The ElasticIP quota. A LoadBalancer and a DNSZone. An InternetGateway, the host guard, a NetworkPeering, an internal LoadBalancer, the services identity and shared egress. Isolation rules. |
 | `container.sh` | The proof of the pod network: a hand-made Pod and a hand-made Deployment get the network metadata of a `Container`. Then the kind itself: the runtime gate, replicas, stop and start, a fixed address, autoscale, a Volume, a LoadBalancer target, logs, exec and restart through the proxy, and the cleanup. |
-| `build.sh` | The project roles on `builds` and `builds/logs`. A Build with a missing push Secret and a Build with a push Secret of the wrong type, with no Job. A Build in a cluster with no Kata, with no Job. The immutable spec. The deletion of every Build, with no child object and no Secret left. |
+| `build.sh` | The project roles on `builds` and `builds/logs`. A Build with a missing push Secret and a Build with a push Secret of the wrong type, with no Job. A Build in a cluster with no Kata, with no Job. Managed egress for a Build without a Subnet. The immutable spec. The deletion of every Build, with no child object and no Secret left. |
 | `clusters.sh` | The proof of the control plane: a hand-made k0smotron `Cluster` with the fields of the `KubernetesCluster` kind. Then the kind itself: the addon off, a cluster, a refused address, suspend and the ordered delete. |
 | `objectstorage.sh` | The object store, two users and one bucket. A put and a get from inside the cluster. A denied read by the other user. |
 | `database.sh` | The database area, which needs `E2E_DATABASE_VIP_RANGE`: a PostgreSQL database with its proxy address, a probe from a VM in the subnet, a user and a logical database, a point-in-time restore into a second database, the role checks for `bedrock-dbaas`, and the cleanup that leaves only the tombstones. |
@@ -413,9 +422,8 @@ The steps of `hack/e2e/tenant/container.sh` use the preloaded busybox image.
 
 ## Build steps
 
-The e2e cluster has no KVM, so the Addon `kata` is not `Ready`.
-The steps of `hack/e2e/tenant/build.sh` do not need a Job.
-They prove that a Build that cannot run makes no Job.
+On the default e2e cluster, KVM is unavailable and the Addon `kata` cannot become `Ready`.
+The steps of `hack/e2e/tenant/build.sh` check that a Build that cannot run makes no Job.
 The lab script `hack/lab-build.sh` proves the builds that run.
 
 | Step | Check |
@@ -423,6 +431,7 @@ The lab script `hack/lab-build.sh` proves the builds that run.
 | `build_roles` | A viewer reads `builds` and `builds/logs` and cannot create a Build. An owner creates a Build and reads its logs. A stranger cannot read the logs. |
 | `build_missing_secret` | A Build with a missing push Secret has `Ready=False` with the reason `SecretNotFound`. A push Secret of the wrong type gives `SecretTypeInvalid`. Neither Build has a Job. The step sets `network.dns-servers`, because a Build with no DNS server waits with `NoDNSServers`. `build_cleanup` empties the Setting. |
 | `build_kata_gate` | With no Kata, a Build of each type has the reason `KataUnavailable` and no Job. The step skips this check when the Addon `kata` is `Ready`. |
+| `build_managed_egress` | With shared egress, the Build omits `spec.network`. With Kata, the pod selects `kube-system/egress-managed` as its default network and `bedrock-egress-managed` as its logical switch. Without Kata, the step checks that subnet resolution reaches the `KataUnavailable` gate and skips the pod check. The fixture uses test git and registry names, so the step does not wait for an image push. |
 | `build_logs` | The owner reads the logs of a Build through the proxy API. With Kata ready, a Build with a pod returns the `git-clone` header. Without Kata, the gated Build returns the answer `the build has no pod yet`. |
 | `build_immutable` | A change of the spec of a Build is refused. |
 | `build_cleanup` | Deleting the Builds leaves no Job, no ConfigMap, no pod and no Secret of a Build. |
@@ -490,7 +499,7 @@ The cleanup deletes both VMs and their Volumes, also when a check fails, because
 
 ## Network parity checks
 
-The steps `network_underlay`, `network_frr_agent`, `network_guest_parity`, `network_elastic_ip_pool_choice`, `network_elastic_ip_quota`, `network_internet_gateway`, `network_host_guard`, `network_peering`, `network_internal_load_balancer` and `network_services_identity` in `hack/e2e/tenant/network.sh` check the features of `docs/network.md`.
+The steps `network_underlay`, `network_frr_agent`, `network_guest_parity`, `network_elastic_ip_pool_choice`, `network_elastic_ip_quota`, `network_internet_gateway`, `network_host_guard`, `network_peering`, `network_internal_load_balancer`, `network_services_identity` and `network_shared_egress` in `hack/e2e/tenant/network.sh` check the features of `docs/network.md`.
 
 | Step | Check |
 | --- | --- |
@@ -499,11 +508,12 @@ The steps `network_underlay`, `network_frr_agent`, `network_guest_parity`, `netw
 | `network_guest_parity` | The Subnet `parity` has `mtu: 1350` and two `dnsServers`. The Fabric `Subnet` has `spec.mtu` 1350 and the DHCP options `mtu=1350` and `dns_server=198.51.100.53;198.51.100.54`. A VM that pins the gateway address has `NetworkReady=False` with the reason `AddressReserved`, and it has no pod. A VM that pins `10.100.16.50` runs, and the VM status, the launcher pod annotations `ip_address` and `allocated`, and the guest agree. |
 | `network_elastic_ip_pool_choice` | An ElasticIP with an empty `spec` is `Reserved`, has `status.providerNetwork` set to `public`, and has an address of the pool. |
 | `network_elastic_ip_quota` | The script sets `quota.elasticIPs` to the number of ElasticIPs of the tenant plus one. The first new ElasticIP is `Reserved`. The second has `QuotaExceeded`, no `status.providerNetwork` and no Fabric `OvnEip`. When the first is deleted, the second becomes `Reserved`. The script then sets the quota to its old value. |
-| `network_internet_gateway` | An ElasticIP with the target `InternetGateway` is `Attached`, and the InternetGateway is `Programmed` with one `OvnSnatRule` for the one range of the Network. The NAT table of the Vpc holds the address. A VM `igw-probe` has no ElasticIP, and its guest pings `192.0.2.250` in `bdrext`. The reply can only come back through the shared source address. |
-| `network_host_guard` | The script gives the host the address `192.0.2.249/24` on `br-public` and starts a NodePort Service `30180` with a busybox pod in the namespace `guard-e2e`. A VM `guard-probe` reaches the internet through the InternetGateway. Its guest tries TCP to `192.0.2.249` on ports 22, 6443 and 30180 in a loop and pings `192.0.2.250`. Before the guard, the guest reaches port 22. Then the script sets `spec.tenantLegs` of the Cluster to `br-public` and `br-services` and sets `spec.managementCIDR` if it is empty. The script enables management on the host first and waits for `ManagementApplied`, because host management applies the guard. `TenantLegsGuarded` and `NodePortsScoped` become `True`, and `nft list table inet bedrock_legs` on the host lists both interfaces. After that the three connects fail in two checked rounds, the ping still works, the drop counters of `leg_input` and `prerouting` are above zero, and the NodePort still answers on the management address of the host. The step runs after `addons_grafana_and_alerts`, before the cascade steps, because the guard changes the host. At the end, it removes `spec.tenantLegs` and waits until the table is gone. Management stays enabled. |
+| `network_internet_gateway` | An ElasticIP with the target `InternetGateway` is `Attached`, and the InternetGateway is `Programmed` with one `OvnSnatRule` for the one range of the Network. The NAT table of the Vpc holds the address. A VM `igw-probe` has no ElasticIP, and its guest pings `192.0.2.250` in `bdrext`. The reply comes back through the gateway address. |
+| `network_host_guard` | On `br-public` the host gets `192.0.2.249/24` in L2 mode or `198.18.0.249/24` in BGP mode. BGP mode adds a temporary return route to the gateway ElasticIP. The script starts a NodePort Service `30180` with a busybox pod in the namespace `guard-e2e`. A VM `guard-probe` reaches the internet through the InternetGateway. Its guest tries TCP to the host address on ports 22, 6443 and 30180 in a loop and pings `192.0.2.250`. Before the guard, the guest reaches port 22. Then the script sets `spec.tenantLegs` of the Cluster to `br-public` and `br-services` and sets `spec.managementCIDR` if it is empty. The script enables management on the host first and waits for `ManagementApplied`, because host management applies the guard. `TenantLegsGuarded` and `NodePortsScoped` become `True`, and `nft list table inet bedrock_legs` on the host lists both interfaces. After that the three connects fail in two checked rounds, the ping still works, the drop counters of `leg_input` and `prerouting` are above zero, and the NodePort still answers on the management address of the host. The step runs after `addons_grafana_and_alerts`, before the cascade steps, because the guard changes the host. At the end, it removes `spec.tenantLegs` and waits until the table is gone. Management stays enabled. |
 | `network_peering` | The step makes the Network `peer` with the range `10.101.0.0/16` and a Subnet, and a `NetworkPeering` of the two Networks. The peering is `Programmed` with a connect network from `169.254.0.0/16`. Both Vpcs list each other, and the tenant Vpc has the route to `10.101.0.0/16`. A VM `peer-probe` on the peer Network pings `vm1` across the peering. After the peering is deleted, both Vpcs have no `vpcPeerings` and no `staticRoutes`. |
 | `network_internal_load_balancer` | A LoadBalancer without an ElasticIP is `Programmed`. Its `status.address` is a `Vip` of the plane Subnet `acme-lb` (`100.69.0.0/24`, gateway `100.69.0.1`), the `Vip` has no type `switch_lb_vip`, and OVN holds the address with port 8080. |
-| `network_services_identity` | The step sets `network.services.provider-network` to `services`, `network.services.identity-range` to `203.0.113.240/29` and `network.services.resolver`. The Network `acme` gets `status.servicesIdentity` from the range. The Fabric `OvnEip` `acme-services-snat` has the same address, three `OvnSnatRule` objects exist, and the Vpc lists `provider-services`. The step keeps the three Settings: a Network that has recorded an identity stays `ExternalReady` only while they are set, and every later step runs with the services plane on. |
+| `network_services_identity` | The step sets `network.services.provider-network` to `services`, `network.services.identity-range` to `203.0.115.240/29` and `network.services.resolver` to `203.0.112.10`. The Network `acme` gets `status.servicesIdentity` from the range. The Fabric `OvnEip` `acme-services-snat` has the same address, three `OvnSnatRule` objects exist, and the Vpc lists `provider-services`. The step keeps the three Settings so the Network stays `ExternalReady`. |
+| `network_shared_egress` | With no gateway, `acme` reports `Shared` and its Vpc reroutes traffic to the egress router. After checking the SNAT rule and OVN NAT table, the step reads the source address echoed by `192.0.2.250` in `bdrext`. On port 8080 it matches `status.egressAddress`. TCP port 25 is blocked. A second VM with an ElasticIP sees its own address on both ports. An InternetGateway takes over both ports in `Dedicated` mode. Deleting it restores `Shared`. In `Private` mode only the VM with the ElasticIP reaches the listener. Both `Dedicated` and `Private` clear the shared address and policy. The step restores `Shared` and deletes both VMs. |
 
 The test VM `vm2` has no SSH key.
 Its user data is a shell script, and cirros runs it at boot.
@@ -536,15 +546,15 @@ The tenant job does not check these items.
 
 - The audit policy restart of the API server.
 - Failover of the gateway chassis, because the cluster has one node.
-- BGP mode of the ElasticIP. The e2e cluster runs in L2 mode, so no BGP Network, `BgpConf` or BGP session exists. Only the fabric-frr agent is checked.
+- BGP peering and route advertisements. The optional BGP topology uses static return routes in `bdrext`.
 - The migration of a VM to a second node, and a full control-plane join of a second node. The [multi-node lab](#multi-node-lab) checks both.
 - The catalog download of the ClusterImage list.
 
 ## Database steps
 
 The steps of `hack/e2e/tenant/database.sh` need the services plane and a kube-vip range.
-Set `E2E_DATABASE_VIP_RANGE` to an IPv4 network inside the services network `203.0.113.0/24`, for example `203.0.113.128/26`.
-The range must not overlap `203.0.113.240/29`. `local-ci.sh` and the CI workflow set it.
+Set `E2E_DATABASE_VIP_RANGE` to an IPv4 network inside the services network `203.0.112.0/22`, for example `203.0.113.128/26`.
+The range must not overlap `203.0.115.240/29`. `local-ci.sh` and the CI workflow set it.
 Without the variable, `database_prepare` fails.
 
 | Step | Check |
