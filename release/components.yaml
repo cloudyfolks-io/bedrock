@@ -66,6 +66,9 @@ components:
     version: 1.1.0
     namespace: rook-ceph
     values: release/values/rook-csi.yaml
+    # ceph-csi-operator renders a Driver with its built-in ceph-csi image
+    # when the OperatorConfig (imageSet, plugin defaults) is not there yet.
+    applyFirst: [OperatorConfig]
   - name: kubevirt
     order: 50
     version: v1.9.0

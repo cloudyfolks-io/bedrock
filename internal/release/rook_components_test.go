@@ -126,3 +126,45 @@ func TestRookRendersTheBundledCephCSIImageAndRollsTheDriversOnAChange(t *testing
 		}
 	}
 }
+
+// Plan issue 34 (round 7 O1): when a Driver is applied before the
+// OperatorConfig, ceph-csi-operator renders the plugins with its built-in
+// ceph-csi image for a few seconds. The image set ConfigMap is applied in an
+// earlier group (rook) and the OperatorConfig before every Driver of its
+// group; the applier applies the objects of a group in this order.
+func TestRookCSIAppliesTheOperatorConfigBeforeTheDrivers(t *testing.T) {
+	bundle, _ := buildReal(t, "rook", "rook-csi")
+	imageSetGroup, operatorConfigAt, drivers := -1, -1, 0
+	for g, group := range bundle.Groups {
+		for i, obj := range group.Objects {
+			switch {
+			case obj.GetKind() == "ConfigMap" && obj.GetName() == "rook-csi-operator-image-set-configmap":
+				imageSetGroup = g
+			case obj.GetKind() == "OperatorConfig":
+				if group.Name != "rook-csi" {
+					t.Fatalf("OperatorConfig in group %s", group.Name)
+				}
+				operatorConfigAt = i
+			case obj.GetKind() == "Driver":
+				if group.Name != "rook-csi" {
+					t.Fatalf("Driver %s in group %s", obj.GetName(), group.Name)
+				}
+				drivers++
+				if operatorConfigAt < 0 {
+					t.Errorf("Driver %s is applied before the OperatorConfig", obj.GetName())
+				}
+			}
+		}
+	}
+	if drivers != 2 || operatorConfigAt < 0 {
+		t.Fatalf("drivers %d, OperatorConfig at %d", drivers, operatorConfigAt)
+	}
+	if imageSetGroup < 0 || bundle.Groups[imageSetGroup].Name != "rook" {
+		t.Fatalf("image set ConfigMap in group %d", imageSetGroup)
+	}
+	for g, group := range bundle.Groups {
+		if group.Name == "rook-csi" && g <= imageSetGroup {
+			t.Fatalf("group rook-csi (%d) is applied before the image set ConfigMap's group (%d)", g, imageSetGroup)
+		}
+	}
+}

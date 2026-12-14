@@ -34,6 +34,10 @@ type ComponentConfig struct {
 	Addon       bool     `json:"addon,omitempty"`
 	NoHooks     bool     `json:"noHooks,omitempty"`
 	Omit        []string `json:"omit,omitempty"`
+	// ApplyFirst lists kinds of the chart's objects that the group applies
+	// before the chart's other objects, in this order. The applier applies
+	// the objects of a group one by one in their order in the bundle.
+	ApplyFirst []string `json:"applyFirst,omitempty"`
 }
 
 type BuildConfig struct {
@@ -380,6 +384,7 @@ func renderComponent(component ComponentConfig, dirs map[string]string, opts Bui
 			return nil, err
 		}
 		templated = withoutOmitted(templated, component.Omit)
+		templated = kindsFirst(templated, component.ApplyFirst)
 		if component.Namespace != "" {
 			templated, err = defaultNamespaces(templated, component.Namespace)
 			if err != nil {
@@ -395,6 +400,21 @@ func withoutOmitted(objects []*unstructured.Unstructured, omit []string) []*unst
 	return slices.DeleteFunc(slices.Clone(objects), func(obj *unstructured.Unstructured) bool {
 		return slices.Contains(omit, obj.GetKind()+"/"+obj.GetName())
 	})
+}
+
+func kindsFirst(objects []*unstructured.Unstructured, kinds []string) []*unstructured.Unstructured {
+	if len(kinds) == 0 {
+		return objects
+	}
+	rank := func(obj *unstructured.Unstructured) int {
+		if i := slices.Index(kinds, obj.GetKind()); i >= 0 {
+			return i
+		}
+		return len(kinds)
+	}
+	sorted := slices.Clone(objects)
+	slices.SortStableFunc(sorted, func(a, b *unstructured.Unstructured) int { return rank(a) - rank(b) })
+	return sorted
 }
 
 func namespaceFirst(component ComponentConfig) []*unstructured.Unstructured {
