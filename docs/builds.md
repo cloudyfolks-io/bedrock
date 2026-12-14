@@ -95,8 +95,10 @@ In Deny mode, the subnet policy allows this shared Subnet only for pods created 
 With tenant management disabled, the pod has a single interface through `kube-system/egress-managed`.
 Enable tenant management before setting `tenancy.pod-network-admission` to `deny`, since that mode requires both interfaces.
 
-The Build waits with `ManagedEgressNotConfigured` until shared egress is enabled and fully configured and the managed Subnet is Ready.
-The single-interface configuration also needs the `kube-system/egress-managed` NetworkAttachmentDefinition.
+The Build waits with `ManagedEgressNotConfigured` until BGP and shared egress are configured, the [egress router](network.md#shared-egress) is ready and the managed Subnet is Ready.
+The router needs a standby Vpc, a ready services port with the configured address and ready SNAT rules.
+The two-interface configuration also needs the `kube-system/vpc` NetworkAttachmentDefinition and a Ready `tenant-workload` Subnet.
+The single-interface configuration needs the `kube-system/egress-managed` NetworkAttachmentDefinition.
 The operator checks that the required objects carry the label `network.bedrock.cloudyfolks.io/component=underlay` and are not being deleted.
 
 If you set `network.subnetRef`, the pod uses the named project Subnet and the default security group of the project.
@@ -185,7 +187,7 @@ The operator tries again every 30 seconds.
 | `InvalidSpec` | The timeout is below 1 second or above `build.max-timeout`, or a build Setting is not valid. | Create a new Build with a valid timeout, or ask an administrator to change the Setting. |
 | `SubnetNotFound` | The Subnet of `network.subnetRef` does not exist. | Create the Subnet or use the name of another one. |
 | `SubnetNotReady` | The Subnet or its network is not ready. | Wait, or read the condition of the Subnet. |
-| `ManagedEgressNotConfigured` | Shared egress is disabled or incomplete, or the managed Subnet or required attachment is unavailable. | Check the `Ready` message for the missing Setting, object, label or condition. Ask an administrator to restore it, or create a new Build with a project Subnet. |
+| `ManagedEgressNotConfigured` | BGP or shared egress is incomplete or disabled, or the router, a required Subnet or the attachment is unavailable. | Check the `Ready` message for the missing Setting, object, label or condition. Ask an administrator to restore it, or create a new Build with a project Subnet. |
 | `NoDNSServers` | No project Subnet supplies DNS servers and the Settings `network.dns-servers` and `network.services.resolver` are empty. | Set one of the two Settings or set `dnsServers` on the project Subnet if the Build names one. |
 | `WaitingForDefaultSecurityGroup` | The default security group of the project does not exist yet. | Wait. The network area makes it. |
 | `SecretNotFound` | The git Secret or the push Secret does not exist in the namespace. | Create the Secret. The operator starts the build when it exists. |

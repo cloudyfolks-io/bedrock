@@ -10,6 +10,7 @@ import (
 	nodev1 "k8s.io/api/node/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
@@ -151,10 +152,10 @@ func (r BuildResolver) stepSubnet(ctx context.Context, b v1alpha1.Build, in Buil
 	return in, nil, nil
 }
 
-func fabricSubnet() *unstructured.Unstructured {
-	subnet := &unstructured.Unstructured{}
-	subnet.SetGroupVersionKind(fabric.SubnetGVK)
-	return subnet
+func buildNetworkObject(gvk schema.GroupVersionKind) *unstructured.Unstructured {
+	obj := &unstructured.Unstructured{}
+	obj.SetGroupVersionKind(gvk)
+	return obj
 }
 
 func (r BuildResolver) managedEgress(ctx context.Context, in BuildInput) (BuildInput, *Gate, error) {
@@ -165,21 +166,29 @@ func (r BuildResolver) managedEgress(ctx context.Context, in BuildInput) (BuildI
 	if !cfg.Egress.Enabled() {
 		return in, gateOf(ReasonManagedEgressNotConfigured, "shared egress is disabled because network.egress.addresses is empty"), nil
 	}
-	if missing := network.MissingEgressSettings(cfg); len(missing) > 0 {
-		return in, gateOf(ReasonManagedEgressNotConfigured, "shared egress needs the following Settings: %s", strings.Join(missing, ", ")), nil
+	missing := append(network.MissingEgressSettings(cfg), network.MissingBGPSettings(cfg)...)
+	if len(missing) > 0 {
+		return in, gateOf(ReasonManagedEgressNotConfigured, "shared egress requires the Settings %s", strings.Join(missing, ", ")), nil
 	}
-	subnet := fabricSubnet()
-	subnet.SetName(network.EgressManagedSubnetName)
-	if gate, err := r.checkEgressObject(ctx, subnet); err != nil || gate != nil {
+	if gate, err := r.checkEgressSubnet(ctx, network.EgressManagedSubnetName); err != nil || gate != nil {
 		return in, gate, err
 	}
-	if !fabric.SubnetReady(subnet) {
-		return in, gateOf(ReasonManagedEgressNotConfigured, "the managed egress subnet %q is not ready", subnet.GetName()), nil
-	}
-	if !cfg.TenantManagement.Enabled {
-		if gate, err := r.checkEgressObject(ctx, network.EgressAttachment(cfg)); err != nil || gate != nil {
+	attachment := network.EgressAttachment(cfg)
+	if cfg.TenantManagement.Enabled {
+		attachment = network.VPCAttachment()
+		if gate, err := r.checkEgressSubnet(ctx, network.TenantWorkloadSubnet); err != nil || gate != nil {
 			return in, gate, err
 		}
+	}
+	if gate, err := r.checkEgressObject(ctx, attachment); err != nil || gate != nil {
+		return in, gate, err
+	}
+	ready, message, err := network.EgressRouterReady(ctx, r.Client, cfg)
+	if err != nil {
+		return in, nil, err
+	}
+	if !ready {
+		return in, gateOf(ReasonManagedEgressNotConfigured, "shared egress is waiting because %s", message), nil
 	}
 	if len(cfg.DNSServers) == 0 {
 		return in, gateOf(ReasonNoDNSServers, "the Settings network.dns-servers and network.services.resolver are empty, so the build would use the cluster DNS"), nil
@@ -190,6 +199,18 @@ func (r BuildResolver) managedEgress(ctx context.Context, in BuildInput) (BuildI
 	}
 	in.DNSServers = cfg.DNSServers
 	return in, nil, nil
+}
+
+func (r BuildResolver) checkEgressSubnet(ctx context.Context, name string) (*Gate, error) {
+	subnet := buildNetworkObject(fabric.SubnetGVK)
+	subnet.SetName(name)
+	if gate, err := r.checkEgressObject(ctx, subnet); err != nil || gate != nil {
+		return gate, err
+	}
+	if !fabric.SubnetReady(subnet) {
+		return gateOf(ReasonManagedEgressNotConfigured, "the Fabric Subnet %q is not ready", name), nil
+	}
+	return nil, nil
 }
 
 func (r BuildResolver) checkEgressObject(ctx context.Context, obj *unstructured.Unstructured) (*Gate, error) {
