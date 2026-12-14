@@ -185,7 +185,7 @@ database_import_reply_is() {
 
 database_import_ovn_withdrawn() {
   local frontends
-  frontends=$(kubectl -n kube-system exec deployment/ovn-central -- ovn-nbctl list Load_Balancer) || return 1
+  frontends=$(ovn_nbctl list Load_Balancer) || return 1
   [[ "$frontends" != *"$address:$port"* ]]
 }
 

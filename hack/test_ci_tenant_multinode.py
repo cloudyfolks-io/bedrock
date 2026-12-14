@@ -142,3 +142,61 @@ echo PASS
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class OVNNorthboundLeaderTest(unittest.TestCase):
+    """ovn-nbctl answers only on the leader of the Raft Northbound database.
+
+    On three hosts an exec into deployment/ovn-central lands on a follower two
+    times in three, and ovn-nbctl fails there with "database connection
+    failed" (round 7: network_elastic_ip failed on its nat row check).
+    """
+
+    def run_nbctl(self, leaders, body="ovn_nbctl lr-nat-list acme"):
+        # leaders: the pod each lookup of the label ovn-nb-leader=true returns
+        # ('' for none); only the last of them answers.
+        script = f"""
+set -euo pipefail
+source hack/e2e/lib.sh
+source hack/e2e/tenant/network.sh
+sleep() {{ :; }}
+leaders=({' '.join(repr(l) for l in leaders)})
+lookups=$(mktemp)
+trap 'rm -f "$lookups"' EXIT
+answers={leaders[-1]!r}
+kubectl() {{
+  case "$*" in
+    '--request-timeout=8s -n kube-system get pods -l app=ovn-central,ovn-nb-leader=true -o jsonpath={{.items[0].metadata.name}}')
+      # a file: the lookup runs in a command substitution
+      n=$(wc -c <"$lookups"); echo -n . >>"$lookups"; echo -n "${{leaders[$n]:-${{leaders[-1]}}}}" ;;
+    "--request-timeout=8s -n kube-system exec $answers -c ovn-central -- ovn-nbctl "*)
+      [ -n "$answers" ] || return 1; echo "TRANSLATED_ROWS of ${{*: -1}}" ;;
+    *'exec '*'ovn-nbctl'*)
+      echo 'ovn-nbctl: unix:/var/run/ovn/ovnnb_db.sock: database connection failed ()' >&2; return 1 ;;
+    *) echo "unexpected kubectl $*" >&2; return 1 ;;
+  esac
+}}
+{body}
+"""
+        return subprocess.run(["bash", "-c", script], cwd=ROOT, capture_output=True, text=True, timeout=60)
+
+    def test_the_leader_answers(self):
+        out = self.run_nbctl(["ovn-central-leader"])
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual(out.stdout.strip(), "TRANSLATED_ROWS of acme")
+
+    def test_a_leader_change_between_lookup_and_exec_is_tried_again(self):
+        out = self.run_nbctl(["ovn-central-old", "ovn-central-new"])
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual(out.stdout.strip(), "TRANSLATED_ROWS of acme")
+
+    def test_no_leader_fails(self):
+        out = self.run_nbctl([""])
+        self.assertNotEqual(out.returncode, 0)
+        self.assertIn("no answer from the leader of the OVN Northbound database", out.stderr)
+
+    def test_no_step_execs_into_any_replica(self):
+        for path in ("hack/e2e-tenant.sh", "hack/e2e/tenant/network.sh",
+                     "hack/e2e/tenant/container.sh", "hack/e2e/tenant/database-import.sh"):
+            text = (ROOT / path).read_text()
+            self.assertNotIn("exec deployment/ovn-central -- ovn-nbctl", text, path)

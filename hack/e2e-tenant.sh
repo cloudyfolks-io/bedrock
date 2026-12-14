@@ -117,8 +117,8 @@ dump_workloads() {
   kubectl -n kube-system logs deployment/fabric-controller --tail=300 --all-containers || true
   kubectl -n kube-system logs daemonset/fabric-cni --tail=100 --all-containers || true
   echo "--- ovn nat and load balancers"
-  kubectl -n kube-system exec deployment/ovn-central -- ovn-nbctl lr-nat-list "$TENANT" 2>&1 || true
-  kubectl -n kube-system exec deployment/ovn-central -- ovn-nbctl list Load_Balancer 2>&1 || true
+  ovn_nbctl lr-nat-list "$TENANT" 2>&1 || true
+  ovn_nbctl list Load_Balancer 2>&1 || true
   echo "--- underlay"
   ip -br addr show bdrpub0 2>&1 || true
   ip -n bdrext -br addr show 2>&1 || true

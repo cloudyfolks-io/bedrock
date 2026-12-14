@@ -1,3 +1,22 @@
+# ovn_nbctl ARG...: ovn-nbctl in the ovn-central pod that leads the
+# Northbound database. ovn-central runs a replica on each control-plane host
+# and the database is a Raft cluster: ovn-nbctl refuses a follower
+# ("database connection failed"), so an exec into deployment/ovn-central
+# fails on two of three hosts. Fabric labels the leader ovn-nb-leader=true; a
+# leader change between the lookup and the exec is tried again.
+ovn_nbctl() {
+  local pod attempt
+  for attempt in 1 2 3 4 5; do
+    pod=$(kubectl --request-timeout=8s -n kube-system get pods -l app=ovn-central,ovn-nb-leader=true -o jsonpath='{.items[0].metadata.name}' 2>/dev/null) || pod=
+    if [ -n "$pod" ] && kubectl --request-timeout=8s -n kube-system exec "$pod" -c ovn-central -- ovn-nbctl "$@"; then
+      return 0
+    fi
+    [ "$attempt" -lt 5 ] && sleep 2
+  done
+  echo "ovn-nbctl $*: no answer from the leader of the OVN Northbound database" >&2
+  return 1
+}
+
 fabric_by_label() {
   local resource=$1 kind=$2 name=$3
   kubectl get "$resource.fabric.cloudyfolks.io" -l "bedrock.cloudyfolks.io/kind=$kind,bedrock.cloudyfolks.io/name=$name,bedrock.cloudyfolks.io/project=$PROJECT" "${@:4}"
@@ -229,8 +248,8 @@ ELASTICIP
   kubectl -n "$NS" patch elasticip ip1 --type merge -p '{"spec":{"target":{"kind":"VirtualMachine","name":"vm1"}}}'
   wait_reason 180 elasticip ip1 Ready Attached -n "$NS"
   retry_until 120 fabric_equals true ovn-fips ElasticIP ip1 '{.items[0].status.ready}'
-  expect_contains "$(kubectl -n kube-system exec deployment/ovn-central -- ovn-nbctl lr-nat-list "$TENANT")" "$address" "nat row"
-  expect_contains "$(kubectl -n kube-system exec deployment/ovn-central -- ovn-nbctl lr-nat-list "$TENANT")" "$(vm_address)" "nat row"
+  expect_contains "$(ovn_nbctl lr-nat-list "$TENANT")" "$address" "nat row"
+  expect_contains "$(ovn_nbctl lr-nat-list "$TENANT")" "$(vm_address)" "nat row"
   expect_equal "$address" "$(kubectl -n "$NS" get virtualmachine vm1 -o jsonpath='{.status.elasticIP}')" "vm elastic ip"
   retry_until 300 provider_peer_resolves "$address"
   retry_until 600 ip netns exec bdrext ping -c 3 -W 2 "$address"
@@ -337,7 +356,7 @@ spec:
 BALANCER
   wait_reason 180 loadbalancer lb1 Ready Programmed -n "$NS"
   address=$(elastic_ip_address lbip)
-  expect_contains "$(kubectl -n kube-system exec deployment/ovn-central -- ovn-nbctl list Load_Balancer)" "\"$address:8080\"" "load balancer vip"
+  expect_contains "$(ovn_nbctl list Load_Balancer)" "\"$address:8080\"" "load balancer vip"
   kubectl -n "$NS" delete loadbalancer lb1
   wait_empty 180 get router-lb-rules.fabric.cloudyfolks.io -l bedrock.cloudyfolks.io/name=lb1
   kubectl -n "$NS" delete elasticip lbip
@@ -508,7 +527,7 @@ internet_gateway_checks() {
   address=$(elastic_ip_address igw-ip)
   provider_pool_address "$address"
   expect_equal 1 "$(fabric_by_label ovn-snat-rules InternetGateway igw1 -o name | wc -l)" "one snat rule for the one range of the Network"
-  expect_contains "$(kubectl -n kube-system exec deployment/ovn-central -- ovn-nbctl lr-nat-list "$TENANT")" "$address" "snat row of the gateway address"
+  expect_contains "$(ovn_nbctl lr-nat-list "$TENANT")" "$address" "snat row of the gateway address"
   probe_vm_succeeds igw-probe default igw 192.0.2.250
 }
 
@@ -626,7 +645,7 @@ BALANCER
     ;;
   esac
   expect_equal "" "$(fabric_by_label vips LoadBalancer ilb1 -o jsonpath='{.items[0].spec.type}')" "vip type"
-  expect_contains "$(kubectl -n kube-system exec deployment/ovn-central -- ovn-nbctl list Load_Balancer)" "\"$address:8080\"" "load balancer vip in OVN"
+  expect_contains "$(ovn_nbctl list Load_Balancer)" "\"$address:8080\"" "load balancer vip in OVN"
 }
 
 network_internal_load_balancer() {

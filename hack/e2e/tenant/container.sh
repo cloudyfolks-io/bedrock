@@ -451,7 +451,7 @@ container_state_kept() {
 
 container_lb_has_vip() {
   local balancers
-  balancers=$(kubectl --request-timeout=8s -n kube-system exec deployment/ovn-central -- ovn-nbctl list Load_Balancer) || return 1
+  balancers=$(ovn_nbctl list Load_Balancer) || return 1
   [[ "$balancers" == *"\"$1:8080\""* ]]
 }
 
@@ -495,9 +495,9 @@ spec:
 BALANCER
   wait_reason 180 loadbalancer clb Ready Programmed -n "$NS"
   address=$(elastic_ip_address clbip)
-  expect_contains "$(kubectl -n kube-system exec deployment/ovn-central -- ovn-nbctl list Load_Balancer)" "\"$address:8080\"" "container load balancer vip"
+  expect_contains "$(ovn_nbctl list Load_Balancer)" "\"$address:8080\"" "container load balancer vip"
   for pod_address in $(container_pod_addresses web); do
-    expect_contains "$(kubectl -n kube-system exec deployment/ovn-central -- ovn-nbctl list Load_Balancer)" "$pod_address:8080" "container load balancer endpoint"
+    expect_contains "$(ovn_nbctl list Load_Balancer)" "$pod_address:8080" "container load balancer endpoint"
   done
   wait_not_empty 180 -n "$NS" get loadbalancer clb -o jsonpath='{.status.internalAddress}'
   internal=$(kubectl -n "$NS" get loadbalancer clb -o jsonpath='{.status.internalAddress}')
@@ -523,7 +523,7 @@ container_lb_probe_vip_check() {
 
 container_lb_has_endpoints() {
   local balancers pod_address
-  balancers=$(kubectl -n kube-system exec deployment/ovn-central -- ovn-nbctl list Load_Balancer)
+  balancers=$(ovn_nbctl list Load_Balancer)
   for pod_address in $(container_pod_addresses web); do
     [[ "$balancers" == *"$pod_address:8080"* ]] || return 1
   done
