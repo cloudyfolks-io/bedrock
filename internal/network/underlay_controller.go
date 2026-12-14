@@ -98,12 +98,15 @@ func (r *UnderlayReconciler) Reconcile(ctx context.Context, _ reconcile.Request)
 	if err := r.ensureOVNTLS(ctx, cfg.OVNTLS); err != nil {
 		return reconcile.Result{}, err
 	}
-	refused, err := r.prune(ctx, wanted)
+	refused, waiting, err := r.prune(ctx, wanted)
 	if err != nil {
 		return reconcile.Result{}, err
 	}
 	if refused != "" {
 		return reconcile.Result{RequeueAfter: underlayRetry}, warn(ctx, r.Client, settingReference(keyProviderNetwork), ReasonInUse, refused)
+	}
+	if waiting {
+		return reconcile.Result{RequeueAfter: waitRequeue}, nil
 	}
 	if !servicesReady {
 		return reconcile.Result{RequeueAfter: underlayRetry}, nil
@@ -132,25 +135,69 @@ func (r *UnderlayReconciler) egressRouter(ctx context.Context, cfg Config, range
 	if reader == nil {
 		reader = r.Client
 	}
-	foreignVpc := false
+	conflict, err := egressConflict(ctx, reader, objects)
+	if err != nil {
+		return nil, err
+	}
+	if conflict != nil {
+		message := fmt.Sprintf("the %s %s belongs to another owner", conflict.GetKind(), client.ObjectKeyFromObject(conflict))
+		return nil, warn(ctx, r.Client, settingReference(keyEgressAddresses), ReasonFabricConflict, message)
+	}
+	established := false
 	used, err := usedVrfIDs(ctx, reader, func(vpc *unstructured.Unstructured) bool {
-		if vpc.GetName() != EgressVpcName {
+		if vpc.GetName() != EgressVpcName || vpc.GetLabels()[LabelComponent] != ComponentUnderlay {
 			return false
 		}
-		foreignVpc = vpc.GetLabels()[LabelComponent] != ComponentUnderlay
-		return !foreignVpc
+		id, _ := vpcVrfID(vpc)
+		established = id == cfg.Egress.VrfID
+		return true
 	})
 	if err != nil {
 		return nil, err
 	}
 	if slices.Contains(used, cfg.Egress.VrfID) {
 		message := fmt.Sprintf("%s=%d is held by a Network or another Fabric Vpc", keyEgressVrfID, cfg.Egress.VrfID)
-		return nil, warn(ctx, r.Client, settingReference(keyEgressVrfID), ReasonVRFInUse, message)
-	}
-	if foreignVpc {
-		return nil, warn(ctx, r.Client, settingReference(keyEgressAddresses), ReasonFabricConflict, "the Fabric Vpc "+EgressVpcName+" belongs to another owner")
+		if err := warn(ctx, r.Client, settingReference(keyEgressVrfID), ReasonVRFInUse, message); err != nil || !established {
+			return nil, err
+		}
 	}
 	return objects, nil
+}
+
+func egressConflict(ctx context.Context, reader client.Reader, objects []*unstructured.Unstructured) (*unstructured.Unstructured, error) {
+	foreign := map[string]bool{}
+	for _, gvk := range []schema.GroupVersionKind{fabric.OvnSnatRuleGVK, fabric.OvnEipGVK} {
+		existing, err := listObjects(ctx, reader, gvk)
+		if err != nil {
+			return nil, err
+		}
+		for _, obj := range existing {
+			if obj.GetLabels()[LabelComponent] != ComponentUnderlay {
+				foreign[identity(obj)] = true
+			}
+		}
+	}
+	for _, obj := range objects {
+		gvk := obj.GroupVersionKind()
+		if gvk == fabric.OvnSnatRuleGVK || gvk == fabric.OvnEipGVK {
+			if foreign[identity(obj)] {
+				return obj, nil
+			}
+			continue
+		}
+		existing := newObject(gvk, obj.GetName())
+		err := reader.Get(ctx, client.ObjectKeyFromObject(obj), existing)
+		if apierrors.IsNotFound(err) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		if existing.GetLabels()[LabelComponent] != ComponentUnderlay {
+			return obj, nil
+		}
+	}
+	return nil, nil
 }
 
 func (r *UnderlayReconciler) ensureOVNTLS(ctx context.Context, enabled bool) error {
@@ -180,8 +227,48 @@ func identity(u *unstructured.Unstructured) string {
 	return u.GetKind() + "/" + u.GetName()
 }
 
-func (r *UnderlayReconciler) prune(ctx context.Context, wanted map[string]bool) (string, error) {
-	var refused []string
+const (
+	pruneIndependent = iota
+	pruneEgressRules
+	pruneEgressAddresses
+	pruneEgressSubnet
+	pruneEgressPort
+	pruneEgressVpc
+	pruneStageCount
+)
+
+func underlayPruneStage(obj *unstructured.Unstructured) int {
+	name := obj.GetName()
+	switch obj.GroupVersionKind() {
+	case fabric.OvnSnatRuleGVK:
+		if strings.HasPrefix(name, EgressVpcName+"-") {
+			return pruneEgressRules
+		}
+	case fabric.OvnEipGVK:
+		if strings.HasPrefix(name, EgressVpcName+"-") {
+			if specText(obj, "type") == "lrp" {
+				return pruneEgressPort
+			}
+			return pruneEgressAddresses
+		}
+	case attachmentGVK:
+		if name == EgressAttachmentName && obj.GetNamespace() == EgressAttachmentNamespace {
+			return pruneEgressSubnet
+		}
+	case fabric.SubnetGVK:
+		if name == EgressManagedSubnetName {
+			return pruneEgressSubnet
+		}
+	case fabric.VpcGVK:
+		if name == EgressVpcName {
+			return pruneEgressVpc
+		}
+	}
+	return pruneIndependent
+}
+
+func (r *UnderlayReconciler) prune(ctx context.Context, wanted map[string]bool) (string, bool, error) {
+	var stages [pruneStageCount][]*unstructured.Unstructured
 	for _, gvk := range underlayKinds {
 		opts := []client.ListOption{client.MatchingLabels{LabelComponent: ComponentUnderlay}}
 		if gvk == attachmentGVK {
@@ -189,14 +276,23 @@ func (r *UnderlayReconciler) prune(ctx context.Context, wanted map[string]bool) 
 		}
 		existing, err := listObjects(ctx, r.Client, gvk, opts...)
 		if err != nil {
-			return "", err
+			return "", false, err
 		}
 		for _, object := range existing {
-			if wanted[identity(object)] {
+			if !wanted[identity(object)] {
+				stage := underlayPruneStage(object)
+				stages[stage] = append(stages[stage], object)
+			}
+		}
+	}
+	var refused []string
+	for stage, objects := range stages {
+		for _, object := range objects {
+			if stage != pruneIndependent && !object.GetDeletionTimestamp().IsZero() {
 				continue
 			}
-			if holder, held, err := r.holder(ctx, gvk, object.GetName()); err != nil {
-				return "", err
+			if holder, held, err := r.holder(ctx, object.GroupVersionKind(), object.GetName()); err != nil {
+				return "", false, err
 			} else if held {
 				refused = append(refused, identity(object)+": still used by "+holder)
 				continue
@@ -205,8 +301,11 @@ func (r *UnderlayReconciler) prune(ctx context.Context, wanted map[string]bool) 
 				refused = append(refused, identity(object)+": "+err.Error())
 			}
 		}
+		if stage != pruneIndependent && len(objects) != 0 {
+			return strings.Join(refused, "; "), true, nil
+		}
 	}
-	return strings.Join(refused, "; "), nil
+	return strings.Join(refused, "; "), false, nil
 }
 
 func (r *UnderlayReconciler) holder(ctx context.Context, gvk schema.GroupVersionKind, name string) (string, bool, error) {

@@ -71,19 +71,20 @@ func TestEgressObjectsBGP(t *testing.T) {
 			"dynamicRouting":       map[string]any{"enabled": true, "vrfId": int64(1201), "externalSubnet": "provider-transit", "redistribute": []any{"nat"}, "localOnly": true},
 			"policyRoutes":         []any{map[string]any{"priority": int64(31000), "action": "drop", "match": "ip4.src == {100.67.0.0/24, 100.88.0.0/16} && tcp.dst == {25, 587}"}},
 		},
-		"OvnEip/bedrock-egress-0":           {"type": "nat", "externalSubnet": "provider-public", "v4Ip": "91.246.31.9"},
-		"OvnEip/bedrock-egress-1":           {"type": "nat", "externalSubnet": "provider-public", "v4Ip": "91.246.31.2"},
-		"OvnSnatRule/bedrock-egress-snat-0": {"ovnEip": "bedrock-egress-0", "vpc": "bedrock-egress", "v4IpCidr": "100.67.0.0/26"},
-		"OvnSnatRule/bedrock-egress-snat-1": {"ovnEip": "bedrock-egress-1", "vpc": "bedrock-egress", "v4IpCidr": "100.67.0.64/26"},
-		"OvnSnatRule/bedrock-egress-snat-2": {"ovnEip": "bedrock-egress-0", "vpc": "bedrock-egress", "v4IpCidr": "100.67.0.128/26"},
-		"OvnSnatRule/bedrock-egress-snat-3": {"ovnEip": "bedrock-egress-1", "vpc": "bedrock-egress", "v4IpCidr": "100.67.0.192/26"},
+		"OvnEip/bedrock-egress-91-246-31-9":             {"type": "nat", "externalSubnet": "provider-public", "v4Ip": "91.246.31.9"},
+		"OvnEip/bedrock-egress-91-246-31-2":             {"type": "nat", "externalSubnet": "provider-public", "v4Ip": "91.246.31.2"},
+		"OvnSnatRule/bedrock-egress-snat-0-91-246-31-9": {"ovnEip": "bedrock-egress-91-246-31-9", "vpc": "bedrock-egress", "v4IpCidr": "100.67.0.0/26"},
+		"OvnSnatRule/bedrock-egress-snat-1-91-246-31-2": {"ovnEip": "bedrock-egress-91-246-31-2", "vpc": "bedrock-egress", "v4IpCidr": "100.67.0.64/26"},
+		"OvnSnatRule/bedrock-egress-snat-2-91-246-31-9": {"ovnEip": "bedrock-egress-91-246-31-9", "vpc": "bedrock-egress", "v4IpCidr": "100.67.0.128/26"},
+		"OvnSnatRule/bedrock-egress-snat-3-91-246-31-2": {"ovnEip": "bedrock-egress-91-246-31-2", "vpc": "bedrock-egress", "v4IpCidr": "100.67.0.192/26"},
 		"Subnet/bedrock-egress-managed": {
 			"vpc": "bedrock-egress", "cidrBlock": "100.88.0.0/16", "gateway": "100.88.0.1", "provider": "egress-managed.kube-system.fabric",
 		},
 		"NetworkAttachmentDefinition/egress-managed": {
 			"config": `{"cniVersion":"0.3.1","provider":"egress-managed.kube-system.fabric","server_socket":"/run/openvswitch/fabric-daemon.sock","type":"fabric"}`,
 		},
-		"OvnSnatRule/bedrock-egress-managed-snat": {"vpcSubnet": "bedrock-egress-managed", "ovnEip": "bedrock-egress-0"},
+		"OvnSnatRule/bedrock-egress-managed-services-snat":    {"vpc": "bedrock-egress", "v4IpCidr": "100.88.0.0/16", "ovnEip": "bedrock-egress-provider-services"},
+		"OvnSnatRule/bedrock-egress-managed-snat-91-246-31-9": {"vpcSubnet": "bedrock-egress-managed", "ovnEip": "bedrock-egress-91-246-31-9"},
 	}
 	if len(objects) != len(want) || len(got) != len(want) {
 		t.Fatalf("got %d objects, want %d distinct objects", len(objects), len(want))
@@ -105,7 +106,11 @@ func TestEgressObjectsBGP(t *testing.T) {
 	cfg.TenantManagement.Enabled = true
 	cfg.TenantManagement.WorkloadCIDR = cfg.Egress.ManagedCIDR
 	workload := TenantManagementSubnets(cfg, DefaultClusterRanges())[0]
-	if acls := aclsOf(t, got["Subnet/bedrock-egress-managed"]); !reflect.DeepEqual(acls, aclsOf(t, workload)) {
+	wantACLs := append(aclsOf(t, workload), map[string]any{
+		"direction": "from-lport", "priority": int64(3501), "action": "allow-related",
+		"match": "ct.new && ip4.src == 100.88.0.0/16 && ip4.dst == {100.66.0.0/24}",
+	})
+	if acls := aclsOf(t, got["Subnet/bedrock-egress-managed"]); !reflect.DeepEqual(acls, wantACLs) {
 		t.Errorf("managed subnet workload ACLs %v", acls)
 	}
 }
@@ -114,8 +119,8 @@ func TestEgressObjectsManagedAddress(t *testing.T) {
 	cfg := configOf(t, bgpValues(egressValues()))
 	cfg.Egress.ManagedAddress = netip.MustParseAddr("91.246.31.10")
 	got := byKindAndName(EgressObjects(cfg))
-	eip := got["OvnEip/bedrock-egress-managed"]
-	rule := got["OvnSnatRule/bedrock-egress-managed-snat"]
+	eip := got["OvnEip/bedrock-egress-managed-91-246-31-10"]
+	rule := got["OvnSnatRule/bedrock-egress-managed-snat-91-246-31-10"]
 	if eip == nil || specOf(eip, "type") != "nat" || specOf(eip, "externalSubnet") != "provider-public" || specOf(eip, "v4Ip") != "91.246.31.10" {
 		t.Fatalf("managed address %v", eip)
 	}
@@ -128,7 +133,39 @@ func TestEgressObjectsNoBlockedPorts(t *testing.T) {
 	cfg := configOf(t, bgpValues(egressValues()))
 	cfg.Egress.BlockedPorts = nil
 	vpc := byKindAndName(EgressObjects(cfg))["Vpc/bedrock-egress"]
-	if vpc == nil || !reflect.DeepEqual(specOf(vpc, "policyRoutes"), []any{}) {
-		t.Fatalf("want an explicit empty policy list, got %v", vpc)
+	if vpc == nil || specOf(vpc, "policyRoutes") != nil {
+		t.Fatalf("want no policyRoutes, got %v", vpc)
+	}
+}
+
+func TestManagedEgressACLsIncludeResolverOutsideVIPRange(t *testing.T) {
+	cfg := configOf(t, bgpValues(egressValues()))
+	cfg.Services.Resolver = "100.66.1.53"
+	subnet := byKindAndName(EgressObjects(cfg))["Subnet/bedrock-egress-managed"]
+	acls := aclsOf(t, subnet)
+	want := map[string]any{
+		"direction": "from-lport", "priority": int64(3501), "action": "allow-related",
+		"match": "ct.new && ip4.src == 100.88.0.0/16 && ip4.dst == {100.66.0.0/24, 100.66.1.53}",
+	}
+	if len(acls) != 6 || !reflect.DeepEqual(acls[5], want) || acls[0]["priority"] != int64(3500) || acls[0]["action"] != "drop" || !strings.Contains(acls[0]["match"].(string), "100.66.0.0/15") {
+		t.Fatalf("managed services ACLs %v", acls)
+	}
+}
+
+func TestEgressAddressChangesReplaceProgrammedObjects(t *testing.T) {
+	cfg := configOf(t, bgpValues(egressValues()))
+	before := byKindAndName(EgressObjects(cfg))
+	cfg.Egress.Addresses[0], cfg.Egress.Addresses[1] = cfg.Egress.Addresses[1], cfg.Egress.Addresses[0]
+	after := byKindAndName(EgressObjects(cfg))
+	for _, name := range []string{"OvnEip/bedrock-egress-91-246-31-2", "OvnEip/bedrock-egress-91-246-31-9", "OvnSnatRule/bedrock-egress-managed-services-snat"} {
+		if before[name] == nil || !reflect.DeepEqual(before[name], after[name]) {
+			t.Errorf("%s changed on reorder", name)
+		}
+	}
+	for _, prefix := range []string{"OvnSnatRule/bedrock-egress-snat-0-", "OvnSnatRule/bedrock-egress-managed-snat-"} {
+		old, next := prefix+"91-246-31-9", prefix+"91-246-31-2"
+		if before[old] == nil || after[old] != nil || after[next] == nil || specOf(after[next], "ovnEip") != "bedrock-egress-91-246-31-2" {
+			t.Errorf("expected %s to be replaced by %s", old, next)
+		}
 	}
 }

@@ -714,7 +714,7 @@ wait_network_egress() {
     wait_jsonpath 180 "$shared_egress_router" get vpcs.fabric.cloudyfolks.io "$TENANT" -o jsonpath='{.spec.policyRoutes[?(@.action=="reroute")].nextHopIP}'
   else
     expect_equal "" "$(kubectl get network "$TENANT" -o jsonpath='{.status.egressAddress}')" "shared address in $mode mode"
-    wait_jsonpath 180 "[]" get vpcs.fabric.cloudyfolks.io "$TENANT" -o jsonpath='{.spec.policyRoutes}'
+    wait_jsonpath 180 "" get vpcs.fabric.cloudyfolks.io "$TENANT" -o jsonpath='{.spec.policyRoutes}'
   fi
 }
 
@@ -736,7 +736,7 @@ shared_egress_checks() {
   shared=$(kubectl get network "$TENANT" -o jsonpath='{.status.egressAddress}')
   router=$(transit_router_address bedrock-egress "$transit")
   ip -n bdrext route replace "$shared/32" via "$router" dev bdrpub0p src 192.0.2.250
-  wait_jsonpath 180 true get ovn-snat-rules.fabric.cloudyfolks.io bedrock-egress-snat-0 -o jsonpath='{.status.ready}'
+  wait_jsonpath 180 true get ovn-snat-rules.fabric.cloudyfolks.io "bedrock-egress-snat-0-${shared_egress_address//./-}" -o jsonpath='{.status.ready}'
   expect_contains "$(kubectl get vpcs.fabric.cloudyfolks.io bedrock-egress -o jsonpath='{.spec.policyRoutes[?(@.action=="drop")].match}')" "tcp.dst == {25}" "blocked port in the egress router policy"
   expect_contains "$(kubectl -n kube-system exec deployment/ovn-central -- ovn-nbctl lr-nat-list bedrock-egress)" "$shared" "shared snat address"
   for name in egress-probe egress-fip; do

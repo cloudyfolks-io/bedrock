@@ -115,6 +115,7 @@ func TestMissingEgressSettings(t *testing.T) {
 		"outside provider":          {map[string]string{"network.egress.addresses": "192.0.2.2,192.0.3.2"}, []string{"network.egress.addresses"}},
 		"not excluded":              {map[string]string{"network.egress.addresses": "192.0.2.2,192.0.2.11"}, []string{"network.egress.addresses"}},
 		"managed excluded":          {map[string]string{"network.egress.managed-address": "192.0.2.10"}, nil},
+		"managed also shared":       {map[string]string{"network.egress.managed-address": "192.0.2.2"}, []string{"network.egress.managed-address"}},
 		"managed not excluded":      {map[string]string{"network.egress.managed-address": "192.0.2.11"}, []string{"network.egress.managed-address"}},
 		"no services plane":         {map[string]string{"network.services.provider-network": ""}, []string{"network.services.provider-network"}},
 		"incomplete services":       {map[string]string{"network.services.identity-range": ""}, []string{"network.services.identity-range"}},
@@ -124,6 +125,8 @@ func TestMissingEgressSettings(t *testing.T) {
 		"resolver":                  {map[string]string{"network.egress.router-address": "100.66.0.53"}, []string{"network.egress.router-address"}},
 		"block too large":           {map[string]string{"network.services.identity-range": "100.67.0.0/27"}, []string{"network.egress.block-prefix"}},
 		"one block":                 {map[string]string{"network.services.identity-range": "100.67.0.0/26"}, nil},
+		"4096 blocks":               {map[string]string{"network.egress.block-prefix": "28"}, nil},
+		"8192 blocks":               {map[string]string{"network.egress.block-prefix": "29"}, []string{"network.egress.block-prefix"}},
 		"no vrf":                    {map[string]string{"network.egress.vrf-id": ""}, []string{"network.egress.vrf-id"}},
 		"redistributed vrf":         {map[string]string{"network.egress.vrf-id": "200", "network.bgp.redistribute-tables": "198,200"}, []string{"network.egress.vrf-id"}},
 	}

@@ -108,11 +108,34 @@ func markEgressRouterStandby(t *testing.T, c client.Client) {
 	}
 }
 
+func readyEgressDependencies(t *testing.T, c client.Client, cfg Config) {
+	t.Helper()
+	ctx := context.Background()
+	for _, obj := range EgressObjects(cfg) {
+		switch obj.GroupVersionKind() {
+		case fabric.OvnEipGVK:
+			if specText(obj, "type") != "lrp" {
+				continue
+			}
+			requireAccepted(t, c, obj)
+			if err := fabrictest.MarkEipAllocated(ctx, c, obj.GetName(), cfg.Egress.RouterAddress.String()); err != nil {
+				t.Fatal(err)
+			}
+		case fabric.OvnSnatRuleGVK:
+			requireAccepted(t, c, obj)
+			if err := fabrictest.MarkSnatRuleReady(ctx, c, obj.GetName()); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+}
+
 func sharedNetworkFixture(t *testing.T) externalFixture {
 	t.Helper()
 	f := networkWithoutEgressRouter(t)
 	requireAccepted(t, f.c, egressRouterVpc())
 	markEgressRouterStandby(t, f.c)
+	readyEgressDependencies(t, f.c, sharedVpcInput(t).Config)
 	return f
 }
 
@@ -122,7 +145,7 @@ func requireNetworkEgress(t *testing.T, f externalFixture, mode string, allows .
 	status := getNetwork(t, f.c, f.network.Name).Status
 	requireCondition(t, status.Conditions, v1alpha1.ConditionReady, metav1.ConditionTrue, ReasonVpcReady)
 	address := ""
-	want := []any{}
+	var want []any
 	if mode == "Shared" {
 		address = "91.246.31.9"
 		want = append(want, allows...)
@@ -135,7 +158,9 @@ func requireNetworkEgress(t *testing.T, f externalFixture, mode string, allows .
 		t.Fatalf("want %s with address %q, got %+v", mode, address, status)
 	}
 	vpc := vpcOf(t, f.c, f.network.Name)
-	if got := specOf(vpc, "policyRoutes"); !reflect.DeepEqual(got, want) {
+	if len(want) == 0 {
+		requireVpcFieldEmpty(t, f.c, vpc.GetName(), "policyRoutes")
+	} else if got := specOf(vpc, "policyRoutes"); !reflect.DeepEqual(got, want) {
 		t.Fatalf("policies %v, want %v", got, want)
 	}
 	if got := specOf(vpc, "staticRoutes"); !reflect.DeepEqual(got, []any{map[string]any{"policy": "policyDst", "cidr": "0.0.0.0/0", "nextHopIP": "100.65.0.1"}}) {
@@ -149,6 +174,8 @@ func TestNetworkSharedEgressWaitsForRouter(t *testing.T) {
 	requireAccepted(t, f.c, egressRouterVpc())
 	requireNetworkEgress(t, f, "None")
 	markEgressRouterStandby(t, f.c)
+	requireNetworkEgress(t, f, "None")
+	readyEgressDependencies(t, f.c, sharedVpcInput(t).Config)
 	requireNetworkEgress(t, f, "Shared")
 	router := vpcOf(t, f.c, EgressVpcName)
 	router.SetLabels(map[string]string{LabelManaged: "true"})
@@ -158,25 +185,42 @@ func TestNetworkSharedEgressWaitsForRouter(t *testing.T) {
 	requireNetworkEgress(t, f, "None")
 }
 
+func createEgressFip(t *testing.T, c client.Client, name, vpc, address string) *unstructured.Unstructured {
+	t.Helper()
+	fip := fabric.OvnFip(fabric.Meta{Name: name}, name, name+"-ip")
+	requireAccepted(t, c, fip)
+	fip.Object["status"] = map[string]any{"ready": true, "vpc": vpc, "v4Ip": address, "v4Eip": "91.246.31.15"}
+	if err := c.Status().Update(context.Background(), fip); err != nil {
+		t.Fatal(err)
+	}
+	return fip
+}
+
 func TestNetworkSharedEgress(t *testing.T) {
 	f := sharedNetworkFixture(t)
 	f.addVM(t, "front", "public", "10.100.1.8")
 	f.createEIP(t, "public", "", vmTarget("front"))
-	f.addVM(t, "backend", "", "10.100.1.6")
-	f.addContainer(t, "web")
-	f.addPod(t, "web", "ready", "10.100.1.5", true)
-	f.addPod(t, "web", "pending", "10.100.1.7", false)
-	lb := loadBalancerFor(f.namespace, "http", "frontend")
-	lb.Spec.Listeners[0].Targets = []v1alpha1.LoadBalancerTarget{{VMRef: "backend", Port: 8080}, containerTargetOf("web", 8080)}
+	requireNetworkEgress(t, f, "Shared")
+	vpc := VpcName(f.network.Name)
+	observed := createEgressFip(t, f.c, "front", vpc, "10.100.1.9")
+	lb := fabric.RouterLBRule(fabric.Meta{Name: "http"}, "frontend", vpc, f.namespace, []string{"10.100.1.6", "10.100.1.5"},
+		[]fabric.RouterLBPort{{Name: "web", Protocol: "TCP", Port: 80, TargetPort: 8080}})
 	requireAccepted(t, f.c, lb)
-	f.createEIP(t, "frontend", "", lbTarget(lb.Name))
-	internal := loadBalancerFor(f.namespace, "internal", "")
-	internal.Spec.Listeners[0].Targets = []v1alpha1.LoadBalancerTarget{{VMRef: "backend", Port: 8000}}
-	requireAccepted(t, f.c, internal)
-	fip := map[string]any{"priority": int64(30000), "action": "allow", "match": "ip4.src == {10.100.1.8}"}
+	fip := map[string]any{"priority": int64(30000), "action": "allow", "match": "ip4.src == {10.100.1.9}"}
 	requireNetworkEgress(t, f, "Shared", fip, map[string]any{"priority": int64(29000), "action": "allow", "match": "ip4.src == {10.100.1.5, 10.100.1.6} && tcp.src == 8080"})
-	f.removePod(t, "ready")
+	if err := unstructured.SetNestedStringSlice(lb.Object, []string{"10.100.1.6"}, "spec", "endpoints"); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.c.Update(context.Background(), lb); err != nil {
+		t.Fatal(err)
+	}
 	requireNetworkEgress(t, f, "Shared", fip, map[string]any{"priority": int64(29000), "action": "allow", "match": "ip4.src == {10.100.1.6} && tcp.src == 8080"})
+	for _, obj := range []*unstructured.Unstructured{observed, lb} {
+		if err := f.c.Delete(context.Background(), obj); err != nil {
+			t.Fatal(err)
+		}
+	}
+	requireNetworkEgress(t, f, "Shared")
 }
 
 func TestNetworkGatewaySwitchesToDedicated(t *testing.T) {
@@ -210,8 +254,7 @@ func TestNetworkPrivateEgress(t *testing.T) {
 
 func TestNetworkEgressDisabledRemovesPolicies(t *testing.T) {
 	f := sharedNetworkFixture(t)
-	f.addVM(t, "front", "public", "10.100.1.8")
-	f.createEIP(t, "public", "", vmTarget("front"))
+	createEgressFip(t, f.c, "front", VpcName(f.network.Name), "10.100.1.8")
 	requireNetworkEgress(t, f, "Shared", map[string]any{"priority": int64(30000), "action": "allow", "match": "ip4.src == {10.100.1.8}"})
 	setSetting(t, "network.egress.addresses", "")
 	requireNetworkEgress(t, f, "None")
@@ -249,66 +292,149 @@ func TestEgressRouterWatch(t *testing.T) {
 	}
 }
 
-func TestEgressInputsChooseTheTargetInterfaceAndNetwork(t *testing.T) {
+func readyEgressClient(t *testing.T, cfg Config) client.Client {
+	t.Helper()
 	scheme, err := testScheme()
 	if err != nil {
 		t.Fatal(err)
 	}
-	in := sharedVpcInput(t)
-	in.Network.Status.VPC = "acme"
-	in.Network.Status.Subnets = []v1alpha1.NetworkSubnetStatus{{Namespace: "project", Name: "public"}}
-	other := networkOf("other", "acme", "10.100.0.0/16")
-	other.Status.VPC = "other"
-	vm := virtualMachineUsing("project", "vm")
-	vm.Spec.Networks = append(vm.Spec.Networks, v1alpha1.VMNetwork{SubnetRef: "public"})
-	eip := elasticIPOf("project", "front", "")
-	eip.Spec.Target = vmTarget("vm")
-	eip.Spec.Target.SubnetRef = "public"
-	otherIP := elasticIPOf("project", "other", "")
-	otherIP.Spec.Target = vmTarget("vm")
-	lb := loadBalancerFor("project", "web", "lb-ip")
-	lb.Spec.Listeners[0].Targets = []v1alpha1.LoadBalancerTarget{{VMRef: "vm", Port: 8080}}
 	router := egressRouterVpc()
-	c := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(router).WithObjects(router, &in.Network, other, vm, eip, otherIP, lb,
-		policySubnet("project", "public", "acme", "10.100.1.0/24"),
-		policySubnet("project", "default", "other", "10.100.1.0/24")).Build()
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(router).WithStatusSubresource(router,
+		newObject(fabric.OvnEipGVK, ""), newObject(fabric.OvnSnatRuleGVK, ""), newObject(fabric.OvnFipGVK, "")).Build()
 	markEgressRouterStandby(t, c)
+	readyEgressDependencies(t, c, cfg)
+	return c
+}
+
+func TestEgressInputsWaitForRouterDependencies(t *testing.T) {
 	ctx := context.Background()
-	for subnet, address := range map[string]string{"default": "10.100.1.5", "public": "10.100.1.6"} {
-		if err := fabrictest.CreateIP(ctx, c, "vm-"+subnet, "project", "vm", FabricName("project", subnet), address); err != nil {
+	in := sharedVpcInput(t)
+	c := readyEgressClient(t, in.Config)
+	r := NetworkReconciler{Client: c}
+	check := func(want bool) {
+		t.Helper()
+		if err := r.egressInputs(ctx, &in); err != nil {
 			t.Fatal(err)
 		}
+		if in.EgressReady != want || (EgressMode(in) == "Shared") != want {
+			t.Fatalf("ready %t, mode %s, want ready %t", in.EgressReady, EgressMode(in), want)
+		}
 	}
-	r := NetworkReconciler{Client: c}
-	if err := r.egressInputs(ctx, &in); err != nil {
-		t.Fatal(err)
-	}
-	if !reflect.DeepEqual(in.FIPSources, []string{"10.100.1.6"}) || len(in.LBSources) != 0 {
-		t.Fatalf("sources %v, listeners %v", in.FIPSources, in.LBSources)
-	}
-	otherInput := sharedVpcInput(t)
-	otherInput.Network.Name = other.Name
-	otherInput.Network.Status.VPC = other.Status.VPC
-	otherInput.Network.Status.Subnets = []v1alpha1.NetworkSubnetStatus{{Namespace: "project", Name: "default"}}
-	if err := r.egressInputs(ctx, &otherInput); err != nil {
-		t.Fatal(err)
-	}
-	wantLB := []LBSource{{Protocol: "TCP", Addresses: []string{"10.100.1.5"}, Port: 8080}}
-	if !reflect.DeepEqual(otherInput.FIPSources, []string{"10.100.1.5"}) || !reflect.DeepEqual(otherInput.LBSources, wantLB) {
-		t.Fatalf("other Network sources %v, listeners %v", otherInput.FIPSources, otherInput.LBSources)
-	}
-	ip, err := getObject(ctx, c, fabric.IPGVK, "vm-public")
+	check(true)
+	port, err := getObject(ctx, c, fabric.OvnEipGVK, "bedrock-egress-provider-services")
 	if err != nil {
 		t.Fatal(err)
 	}
-	container := &v1alpha1.Container{ObjectMeta: metav1.ObjectMeta{Namespace: "project", Name: "web"}}
-	requireAccepted(t, c, container)
-	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: "project", Labels: map[string]string{v1alpha1.LabelName: "web"}}}
-	want := map[client.Object]string{eip: "acme", otherIP: "other", lb: "other", ip: "acme", pod: "other", internetGatewayFor("project", "gw", "acme", "ip"): "acme"}
-	for obj, network := range want {
-		if got := egressNetworks(c)(ctx, obj); !reflect.DeepEqual(got, []reconcile.Request{requestOf("", network)}) {
-			t.Errorf("%T %s enqueued %v, want %s", obj, obj.GetName(), got, network)
+	port.Object["status"] = map[string]any{"ready": false, "v4Ip": "100.66.0.2"}
+	if err := c.Status().Update(ctx, port); err != nil {
+		t.Fatal(err)
+	}
+	check(false)
+	if err := fabrictest.MarkEipAllocated(ctx, c, port.GetName(), "100.66.0.3"); err != nil {
+		t.Fatal(err)
+	}
+	check(false)
+	if err := fabrictest.MarkEipAllocated(ctx, c, port.GetName(), "100.66.0.2"); err != nil {
+		t.Fatal(err)
+	}
+	check(true)
+	for _, name := range []string{"bedrock-egress-snat-3-91-246-31-2", "bedrock-egress-managed-snat-91-246-31-9", "bedrock-egress-managed-services-snat"} {
+		rule, err := getObject(ctx, c, fabric.OvnSnatRuleGVK, name)
+		if err != nil {
+			t.Fatal(err)
 		}
+		rule.Object["status"] = map[string]any{"ready": false}
+		if err := c.Status().Update(ctx, rule); err != nil {
+			t.Fatal(err)
+		}
+		check(false)
+		if err := fabrictest.MarkSnatRuleReady(ctx, c, name); err != nil {
+			t.Fatal(err)
+		}
+		check(true)
+	}
+	requireAccepted(t, c, fabric.OvnSnatRule(underlayMeta("OvnSnatRule", "unrelated"), "eip", "other", "10.0.0.0/8"))
+	check(true)
+	in.Config.Egress.Addresses[0], in.Config.Egress.Addresses[1] = in.Config.Egress.Addresses[1], in.Config.Egress.Addresses[0]
+	check(false)
+	in.Config = sharedVpcInput(t).Config
+	if err := deleteObject(ctx, c, fabric.OvnSnatRuleGVK, "bedrock-egress-snat-0-91-246-31-9"); err != nil {
+		t.Fatal(err)
+	}
+	check(false)
+}
+
+func TestEgressNATWatch(t *testing.T) {
+	watch := egressNATChanged()
+	changed := func(old, current client.Object) bool {
+		return watch.Update(event.UpdateEvent{ObjectOld: old, ObjectNew: current})
+	}
+	for _, obj := range []*unstructured.Unstructured{
+		fabric.OvnEipLRPAt(underlayMeta("OvnEip", "bedrock-egress-provider-services"), "provider-services", "100.66.0.2"),
+		fabric.OvnSnatRule(underlayMeta("OvnSnatRule", managedServicesSNAT), "eip", EgressVpcName, "100.88.0.0/16"),
+	} {
+		ready := obj.DeepCopy()
+		ready.Object["status"] = map[string]any{"ready": true}
+		foreign := ready.DeepCopy()
+		foreign.SetLabels(nil)
+		other := ready.DeepCopy()
+		other.SetName("other")
+		if !watch.Create(event.CreateEvent{Object: obj}) || !watch.Delete(event.DeleteEvent{Object: ready}) ||
+			watch.Create(event.CreateEvent{Object: foreign}) || watch.Delete(event.DeleteEvent{Object: other}) {
+			t.Errorf("incorrect create/delete filter for %s", identity(obj))
+		}
+		if !changed(obj, ready) || !changed(ready, obj) || !changed(ready, foreign) || !changed(foreign, ready) || changed(ready, ready) {
+			t.Errorf("incorrect update filter for %s", identity(obj))
+		}
+		if obj.GroupVersionKind() == fabric.OvnEipGVK {
+			allocated := ready.DeepCopy()
+			allocated.Object["status"] = map[string]any{"ready": true, "v4Ip": "100.66.0.2"}
+			if !changed(ready, allocated) {
+				t.Error("ignored address change")
+			}
+		}
+	}
+}
+
+func TestEgressInputsUseObservedFabricSources(t *testing.T) {
+	ctx := context.Background()
+	in := sharedVpcInput(t)
+	in.Network.Name = "3-acme"
+	vpc := VpcName(in.Network.Name)
+	c := readyEgressClient(t, in.Config)
+	r := NetworkReconciler{Client: c}
+	requireAccepted(t, c, fabric.Vpc(fabric.Meta{Name: vpc, Labels: ObjectLabels("Network", in.Network.Name, "acme", "")}, fabric.VpcSpec{}))
+	fip := createEgressFip(t, c, "front", vpc, "10.100.1.8")
+	createEgressFip(t, c, "duplicate", vpc, "10.100.1.8")
+	createEgressFip(t, c, "other", "other", "10.100.1.7")
+	requireAccepted(t, c, fabric.OvnFip(fabric.Meta{Name: "pending"}, "public", "unresolved"))
+	explicit := newObject(fabric.OvnFipGVK, "explicit")
+	explicit.Object["spec"] = map[string]any{"vpc": vpc, "v4Ip": "10.100.1.3", "ovnEip": "eip"}
+	requireAccepted(t, c, explicit)
+	ports := []fabric.RouterLBPort{{Protocol: "TCP", Port: 80, TargetPort: 8080}, {Protocol: "UDP", Port: 53, TargetPort: 5353}}
+	lb := fabric.RouterLBRule(fabric.Meta{Name: "web"}, "eip", vpc, "project", []string{"10.100.1.6", "10.100.1.5", "10.100.1.6", "::1"}, ports)
+	requireAccepted(t, c, lb)
+	requireAccepted(t, c, fabric.RouterLBRule(fabric.Meta{Name: "foreign"}, "eip", "other", "project", []string{"10.100.1.9"}, ports))
+	if err := r.egressInputs(ctx, &in); err != nil {
+		t.Fatal(err)
+	}
+	wantLB := []LBSource{
+		{Protocol: "TCP", Addresses: []string{"10.100.1.5", "10.100.1.6"}, Port: 8080},
+		{Protocol: "UDP", Addresses: []string{"10.100.1.5", "10.100.1.6"}, Port: 5353},
+	}
+	if !reflect.DeepEqual(in.FIPSources, []string{"10.100.1.3", "10.100.1.8"}) || !reflect.DeepEqual(in.LBSources, wantLB) {
+		t.Fatalf("FIP sources %v, LB sources %+v", in.FIPSources, in.LBSources)
+	}
+	for _, obj := range []client.Object{fip, explicit, lb, internetGatewayFor("project", "gw", in.Network.Name, "ip")} {
+		if got := egressNetworks(c)(ctx, obj); !reflect.DeepEqual(got, []reconcile.Request{requestOf("", in.Network.Name)}) {
+			t.Errorf("%T %s enqueued %v, want %s", obj, obj.GetName(), got, in.Network.Name)
+		}
+	}
+	if err := c.Delete(ctx, lb); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.egressInputs(ctx, &in); err != nil || len(in.LBSources) != 0 {
+		t.Fatalf("deleted RouterLBRule: sources %v, error %v", in.LBSources, err)
 	}
 }
 

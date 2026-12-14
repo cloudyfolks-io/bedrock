@@ -133,10 +133,12 @@ func Vpc(m Meta, s VpcSpec) *unstructured.Unstructured {
 		"enableExternal":       s.EnableExternal,
 		"extraExternalSubnets": anys(s.ExtraExternalSubnets),
 		"staticRoutes":         vpcRoutes(s),
-		"policyRoutes":         vpcPolicyRoutes(s.PolicyRoutes),
 		"vpcPeerings":          vpcPeerings(s.Peerings),
 		"enableBfd":            s.EnableBfd,
 		"dynamicRouting":       map[string]any{"enabled": false},
+	}
+	if len(s.PolicyRoutes) != 0 {
+		spec["policyRoutes"] = vpcPolicyRoutes(s.PolicyRoutes)
 	}
 	if s.Dynamic != nil {
 		spec["dynamicRouting"] = dynamicRouting(*s.Dynamic)

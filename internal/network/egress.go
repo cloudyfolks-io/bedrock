@@ -14,7 +14,20 @@ const (
 	EgressManagedSubnetName   = "bedrock-egress-managed"
 	EgressAttachmentNamespace = "kube-system"
 	EgressAttachmentName      = "egress-managed"
+	managedServicesSNAT       = EgressManagedSubnetName + "-services-snat"
 )
+
+func egressBlockRuleName(index int, address netip.Addr) string {
+	return EgressVpcName + "-snat-" + strconv.Itoa(index) + "-" + sanitize(address.String())
+}
+
+func managedSNATName(e Egress) string {
+	address := e.ManagedAddress
+	if !address.IsValid() {
+		address = e.Addresses[0]
+	}
+	return EgressManagedSubnetName + "-snat-" + sanitize(address.String())
+}
 
 func EgressObjects(cfg Config) []*unstructured.Unstructured {
 	objects, _ := egressObjects(cfg, DefaultClusterRanges())
@@ -34,10 +47,11 @@ func egressObjects(cfg Config, cluster ClusterRanges) ([]*unstructured.Unstructu
 		return nil, []string{keyBGPTransit + " must name a separate transit provider network"}
 	}
 	services := ExternalSubnetName(cfg.Services.ProviderNetwork)
+	servicesPort := ServicesPortName(EgressVpcName, services)
 	transitSubnet := ExternalSubnetName(transit.Name)
 	provider := ExternalSubnetName(e.ProviderNetwork)
 	objects := []*unstructured.Unstructured{
-		fabric.OvnEipLRPAt(underlayMeta("OvnEip", ServicesPortName(EgressVpcName, services)), services, e.RouterAddress.String()),
+		fabric.OvnEipLRPAt(underlayMeta("OvnEip", servicesPort), services, e.RouterAddress.String()),
 		fabric.Vpc(underlayMeta("Vpc", EgressVpcName), fabric.VpcSpec{
 			EnableExternal:       true,
 			EnableBfd:            true,
@@ -48,19 +62,19 @@ func egressObjects(cfg Config, cluster ClusterRanges) ([]*unstructured.Unstructu
 		}),
 	}
 	eips := make(map[netip.Addr]string, len(e.Addresses))
-	for i, addr := range e.Addresses {
-		name := EgressVpcName + "-" + strconv.Itoa(i)
+	for _, addr := range e.Addresses {
+		name := EgressVpcName + "-" + sanitize(addr.String())
 		eips[addr] = name
 		objects = append(objects, fabric.OvnEip(underlayMeta("OvnEip", name), provider, addr.String()))
 	}
 	identityRange, _ := netip.ParsePrefix(cfg.Services.IdentityRange)
 	for i, block := range EgressBlocks(identityRange, e.BlockPrefix, e.Addresses) {
-		name := EgressVpcName + "-snat-" + strconv.Itoa(i)
+		name := egressBlockRuleName(i, block.Address)
 		objects = append(objects, fabric.OvnSnatRule(underlayMeta("OvnSnatRule", name), eips[block.Address], EgressVpcName, block.CIDR.String()))
 	}
 	managedEip := eips[e.Addresses[0]]
 	if e.ManagedAddress.IsValid() {
-		managedEip = EgressManagedSubnetName
+		managedEip = EgressManagedSubnetName + "-" + sanitize(e.ManagedAddress.String())
 		objects = append(objects, fabric.OvnEip(underlayMeta("OvnEip", managedEip), provider, e.ManagedAddress.String()))
 	}
 	subnet := fabric.Subnet(underlayMeta("Subnet", EgressManagedSubnetName), fabric.SubnetSpec{
@@ -69,10 +83,25 @@ func egressObjects(cfg Config, cluster ClusterRanges) ([]*unstructured.Unstructu
 		Gateway:  firstHost(e.ManagedCIDR),
 		Provider: SubnetProvider(EgressAttachmentNamespace, EgressAttachmentName),
 		MTU:      cfg.MTU,
-		ACLs:     workloadACLs(e.ManagedCIDR, PlatformRanges(cfg, cluster), cluster.Service),
+		ACLs:     managedEgressACLs(cfg, cluster),
 	})
-	snat := fabric.OvnSnatRuleForSubnet(underlayMeta("OvnSnatRule", EgressManagedSubnetName+"-snat"), managedEip, EgressManagedSubnetName)
-	return append(objects, subnet, EgressAttachment(cfg), snat), nil
+	snat := fabric.OvnSnatRuleForSubnet(underlayMeta("OvnSnatRule", managedSNATName(e)), managedEip, EgressManagedSubnetName)
+	servicesSNAT := fabric.OvnSnatRule(underlayMeta("OvnSnatRule", managedServicesSNAT), servicesPort, EgressVpcName, e.ManagedCIDR.Masked().String())
+	return append(objects, subnet, EgressAttachment(cfg), snat, servicesSNAT), nil
+}
+
+func managedEgressACLs(cfg Config, cluster ClusterRanges) []fabric.ACL {
+	managed := cfg.Egress.ManagedCIDR.Masked()
+	acls := workloadACLs(managed, PlatformRanges(cfg, cluster), cluster.Service)
+	pool, _ := ProviderOf(cfg, cfg.Services.ProviderNetwork)
+	prefix, _ := netip.ParsePrefix(pool.CIDR)
+	vips := servicesVIPRange(prefix)
+	destinations := []string{vips.String()}
+	if resolver, err := netip.ParseAddr(cfg.Services.Resolver); err == nil && !vips.Contains(resolver) {
+		destinations = append(destinations, resolver.String())
+	}
+	match := "ct.new && ip4.src == " + managed.String() + " && ip4.dst == " + addressSet(destinations...)
+	return append(acls, fabric.ACL{Direction: aclFromLport, Priority: aclPlatformDrop + 1, Match: match, Action: aclAllowRelated})
 }
 
 func egressPolicies(cfg Config) []fabric.PolicyRoute {

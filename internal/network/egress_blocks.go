@@ -5,6 +5,8 @@ import (
 	"net/netip"
 )
 
+const maxEgressBlockBits = 12
+
 type EgressBlock struct {
 	CIDR    netip.Prefix
 	Address netip.Addr
@@ -12,7 +14,7 @@ type EgressBlock struct {
 
 func EgressBlocks(identityRange netip.Prefix, blockPrefix int, addresses []netip.Addr) []EgressBlock {
 	identityRange = identityRange.Masked()
-	if !identityRange.Addr().Is4() || len(addresses) == 0 || blockPrefix < identityRange.Bits() || blockPrefix > 32 {
+	if !identityRange.Addr().Is4() || len(addresses) == 0 || blockPrefix < identityRange.Bits() || blockPrefix > 32 || blockPrefix-identityRange.Bits() > maxEgressBlockBits {
 		return nil
 	}
 	count := uint32(1) << (blockPrefix - identityRange.Bits())

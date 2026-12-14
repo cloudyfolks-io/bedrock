@@ -16,7 +16,15 @@ func TestVpcPolicyRoutes(t *testing.T) {
 			map[string]any{"priority": int64(31020), "match": "tcp.dst == 25", "action": "drop"},
 		},
 	}))
-	equal(t, spec(t, Vpc(m, VpcSpec{})), vpcDefaults(map[string]any{"policyRoutes": []any{}}))
+}
+
+func TestVpcOmitsEmptyPolicyRoutes(t *testing.T) {
+	for _, routes := range [][]PolicyRoute{nil, {}} {
+		got := spec(t, Vpc(Meta{Name: "acme"}, VpcSpec{PolicyRoutes: routes}))
+		if _, found := got["policyRoutes"]; found {
+			t.Fatalf("unexpected policyRoutes in %#v", got)
+		}
+	}
 }
 
 func TestOvnEipLRPAt(t *testing.T) {

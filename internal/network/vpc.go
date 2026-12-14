@@ -80,9 +80,21 @@ func configuredEgressMode(in VpcInput) string {
 		return egressPrivate
 	case !in.Config.Egress.Enabled() || len(MissingEgressSettings(in.Config)) != 0 || len(MissingBGPSettings(in.Config)) != 0:
 		return egressNone
+	case len(sharedEgressRanges(in.Network.Spec)) == 0:
+		return egressNone
 	default:
 		return egressShared
 	}
+}
+
+func sharedEgressRanges(spec v1alpha1.NetworkSpec) []string {
+	var ranges []string
+	for _, cidr := range spec.Ranges() {
+		if prefix, err := netip.ParsePrefix(cidr); err == nil && insideAny(prefix, servicesSnatCIDRs) {
+			ranges = append(ranges, cidr)
+		}
+	}
+	return ranges
 }
 
 func sharedEgressAddress(in VpcInput) string {
@@ -122,7 +134,7 @@ func sharedEgressPolicies(in VpcInput) []fabric.PolicyRoute {
 		routes = append(routes, fabric.PolicyRoute{Priority: 29000, Action: "allow", Match: match})
 	}
 	port := transitRouterPort(in.Network.Name, in.Config.BGP.Transit)
-	match := fmt.Sprintf(`outport == %q && %s && ip4.dst != {10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 100.64.0.0/10}`, port, sourceMatch(in.Network.Spec.Ranges()))
+	match := fmt.Sprintf(`outport == %q && %s && ip4.dst != {10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 100.64.0.0/10}`, port, sourceMatch(sharedEgressRanges(in.Network.Spec)))
 	return append(routes, fabric.PolicyRoute{Priority: 20000, Action: "reroute", Match: match, NextHopIP: in.Config.Egress.RouterAddress.String()})
 }
 

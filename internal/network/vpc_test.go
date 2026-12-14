@@ -123,6 +123,7 @@ func TestPlanVpcBGPIncomplete(t *testing.T) {
 func networkEgressValues() map[string]string {
 	pools := strings.Replace(servicesBGPPools, `"gateway":"91.246.31.1"`, `"gateway":"91.246.31.1","excludeIPs":["91.246.31.2..91.246.31.10"]`, 1)
 	return servicesValues(pools, map[string]string{
+		"network.services.identity-range": "100.67.0.0/24",
 		"network.egress.addresses":        "91.246.31.9,91.246.31.2",
 		"network.egress.provider-network": "public",
 		"network.egress.router-address":   "100.66.0.2",
@@ -181,6 +182,22 @@ func TestPlanVpcSharedEgress(t *testing.T) {
 	slices.Reverse(in.FIPSources)
 	slices.Reverse(in.LBSources)
 	check(want...)
+}
+
+func TestSharedEgressOnlyReroutesServicesSNATRanges(t *testing.T) {
+	in := sharedVpcInput(t)
+	in.Network.Spec.CIDR = ""
+	in.Network.Spec.CIDRs = []string{"192.0.2.0/24", "10.0.0.0/7", "172.32.0.0/16", "100.64.0.0/10"}
+	in.FIPSources = []string{"192.0.2.1"}
+	if spec, _ := PlanVpc(in); EgressMode(in) != "None" || len(spec.PolicyRoutes) != 0 {
+		t.Fatalf("uncovered ranges got %s and %+v", EgressMode(in), spec.PolicyRoutes)
+	}
+	in.FIPSources = nil
+	in.Network.Spec.CIDRs = append(in.Network.Spec.CIDRs, "192.168.1.0/24", "172.16.0.0/12", "10.0.0.0/8")
+	want := `outport == "acme-provider-transit" && ip4.src == {10.0.0.0/8, 172.16.0.0/12, 192.168.1.0/24} && ip4.dst != {10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 100.64.0.0/10}`
+	if spec, _ := PlanVpc(in); EgressMode(in) != "Shared" || len(spec.PolicyRoutes) != 1 || spec.PolicyRoutes[0].Match != want {
+		t.Fatalf("mixed ranges got %s and %+v", EgressMode(in), spec.PolicyRoutes)
+	}
 }
 
 func TestEgressMode(t *testing.T) {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/netip"
 	"slices"
 	"strconv"
 	"strings"
@@ -157,6 +158,8 @@ func (r *NetworkReconciler) readyGateway(ctx context.Context, network v1alpha1.N
 
 func (r *NetworkReconciler) egressInputs(ctx context.Context, in *VpcInput) error {
 	in.EgressReady = false
+	in.FIPSources = nil
+	in.LBSources = nil
 	if !in.Network.Spec.EnableExternal {
 		return nil
 	}
@@ -168,109 +171,114 @@ func (r *NetworkReconciler) egressInputs(ctx context.Context, in *VpcInput) erro
 	if configuredEgressMode(*in) != egressShared || sharedEgressAddress(*in) == "" {
 		return nil
 	}
-	vpc, err := getObject(ctx, r.live(), fabric.VpcGVK, EgressVpcName)
+	in.EgressReady, err = egressRouterReady(ctx, r.live(), in.Config)
+	if err != nil || !in.EgressReady {
+		return err
+	}
+	vpc := VpcName(in.Network.Name)
+	fips, err := listObjects(ctx, r.Client, fabric.OvnFipGVK)
 	if err != nil {
-		return client.IgnoreNotFound(err)
+		return err
 	}
-	in.EgressReady = vpc.GetLabels()[LabelComponent] == ComponentUnderlay && fabric.VpcStandby(vpc)
-	if !in.EgressReady {
-		return nil
-	}
-	byNamespace := map[string][]string{}
-	for _, subnet := range in.Network.Status.Subnets {
-		byNamespace[subnet.Namespace] = append(byNamespace[subnet.Namespace], subnet.Name)
-	}
-	for namespace, subnets := range byNamespace {
-		addresses, err := r.fipSources(ctx, namespace, subnets)
-		if err != nil {
-			return err
+	for _, fip := range fips {
+		owner, address := fabric.FipLogicalAddress(fip)
+		if owner == vpc && isIPv4Address(address) {
+			in.FIPSources = append(in.FIPSources, address)
 		}
-		in.FIPSources = append(in.FIPSources, addresses...)
-		listeners, err := r.lbSources(ctx, namespace, VpcName(in.Network.Name))
-		if err != nil {
-			return err
+	}
+	slices.Sort(in.FIPSources)
+	in.FIPSources = slices.Compact(in.FIPSources)
+	rules, err := listObjects(ctx, r.Client, fabric.RouterLBRuleGVK)
+	if err != nil {
+		return err
+	}
+	for _, rule := range rules {
+		if specText(rule, "vpc") == vpc {
+			in.LBSources = append(in.LBSources, routerLBSources(rule)...)
 		}
-		in.LBSources = append(in.LBSources, listeners...)
 	}
 	return nil
 }
 
-func fipSubnet(ctx context.Context, c client.Reader, eip v1alpha1.ElasticIP) (string, error) {
-	target := eip.Spec.Target
-	if target == nil || target.Kind != v1alpha1.ElasticIPTargetVirtualMachine {
-		return "", nil
+func egressRouterReady(ctx context.Context, reader client.Reader, cfg Config) (bool, error) {
+	vpc, err := getObject(ctx, reader, fabric.VpcGVK, EgressVpcName)
+	if err != nil {
+		return false, client.IgnoreNotFound(err)
 	}
-	var vm v1alpha1.VirtualMachine
-	if err := c.Get(ctx, client.ObjectKey{Namespace: eip.Namespace, Name: target.Name}, &vm); err != nil {
-		return "", client.IgnoreNotFound(err)
+	if vpc.GetLabels()[LabelComponent] != ComponentUnderlay || !vpc.GetDeletionTimestamp().IsZero() || !fabric.VpcStandby(vpc) {
+		return false, nil
 	}
-	nic, found := pickInterface(vm, *target)
-	if !found || nic.ElasticIPRef != "" && nic.ElasticIPRef != eip.Name {
-		return "", nil
+	portName := ServicesPortName(EgressVpcName, ExternalSubnetName(cfg.Services.ProviderNetwork))
+	port, err := getObject(ctx, reader, fabric.OvnEipGVK, portName)
+	if err != nil {
+		return false, client.IgnoreNotFound(err)
 	}
-	return nic.SubnetRef, nil
-}
-
-func (r *NetworkReconciler) fipSources(ctx context.Context, namespace string, subnets []string) ([]string, error) {
-	var eips v1alpha1.ElasticIPList
-	if err := r.Client.List(ctx, &eips, client.InNamespace(namespace)); err != nil {
-		return nil, err
+	if port.GetLabels()[LabelComponent] != ComponentUnderlay || !port.GetDeletionTimestamp().IsZero() || specText(port, "type") != "lrp" ||
+		!fabric.EipReady(port) || fabric.EipAddress(port) != cfg.Egress.RouterAddress.String() {
+		return false, nil
 	}
-	var addresses []string
-	bySubnet := map[string][]*unstructured.Unstructured{}
-	for _, eip := range eips.Items {
-		subnet, err := fipSubnet(ctx, r.Client, eip)
-		if err != nil {
-			return nil, err
-		}
-		if !slices.Contains(subnets, subnet) {
+	rules, err := listObjects(ctx, reader, fabric.OvnSnatRuleGVK, client.MatchingLabels{LabelComponent: ComponentUnderlay})
+	if err != nil {
+		return false, err
+	}
+	ready := make(map[string]bool, len(rules))
+	for _, rule := range rules {
+		if !strings.HasPrefix(rule.GetName(), EgressVpcName+"-") {
 			continue
 		}
-		fabricSubnet := FabricName(namespace, subnet)
-		ips, listed := bySubnet[fabricSubnet]
-		if !listed {
-			ips, err = listObjects(ctx, r.Client, fabric.IPGVK, client.MatchingLabels{labelFabricSubnet: fabricSubnet})
-			if err != nil {
-				return nil, err
-			}
-			bySubnet[fabricSubnet] = ips
+		if !rule.GetDeletionTimestamp().IsZero() || !fabric.SnatRuleReady(rule) {
+			return false, nil
 		}
-		if name, found := FindIP(ips, namespace, eip.Spec.Target.Name, fabricSubnet); found {
-			if address := ipAddress(ips, name); address != "" {
-				addresses = append(addresses, address)
-			}
+		ready[rule.GetName()] = true
+	}
+	e := cfg.Egress
+	if !ready[managedServicesSNAT] || !ready[managedSNATName(e)] {
+		return false, nil
+	}
+	identityRange, _ := netip.ParsePrefix(cfg.Services.IdentityRange)
+	for i, block := range EgressBlocks(identityRange, e.BlockPrefix, e.Addresses) {
+		if !ready[egressBlockRuleName(i, block.Address)] {
+			return false, nil
 		}
 	}
-	return addresses, nil
+	return true, nil
 }
 
-func (r *NetworkReconciler) lbSources(ctx context.Context, namespace, vpc string) ([]LBSource, error) {
-	var balancers v1alpha1.LoadBalancerList
-	if err := r.Client.List(ctx, &balancers, client.InNamespace(namespace)); err != nil {
-		return nil, err
+func isIPv4Address(address string) bool {
+	addr, err := netip.ParseAddr(address)
+	return err == nil && addr.Is4()
+}
+
+func routerLBSources(rule *unstructured.Unstructured) []LBSource {
+	addresses, _, _ := unstructured.NestedStringSlice(rule.Object, "spec", "endpoints")
+	addresses = slices.DeleteFunc(addresses, func(address string) bool { return !isIPv4Address(address) })
+	if len(addresses) == 0 {
+		return nil
 	}
-	resolver := LoadBalancerReconciler{Client: r.Client}
+	slices.Sort(addresses)
+	addresses = slices.Compact(addresses)
+	ports, _, _ := unstructured.NestedSlice(rule.Object, "spec", "ports")
 	var sources []LBSource
-	for _, lb := range balancers.Items {
-		if lb.Spec.ElasticIPRef == "" {
+	for _, entry := range ports {
+		port, _ := entry.(map[string]any)
+		protocol, _ := port["protocol"].(string)
+		protocol = strings.ToUpper(protocol)
+		switch protocol {
+		case "":
+			protocol = "TCP"
+		case "TCP", "UDP", "SCTP":
+		default:
 			continue
 		}
-		targets, violation, err := resolver.resolve(ctx, lb)
-		if err != nil {
-			return nil, err
+		target, _ := port["targetPort"].(int64)
+		if target == 0 {
+			target, _ = port["port"].(int64)
 		}
-		if violation != nil || targets.vpc != vpc {
-			continue
-		}
-		listeners, _, violation := BuildListeners(lb.Spec.Listeners, targets.addresses)
-		if violation != nil {
-			continue
-		}
-		for _, listener := range programmable(listeners) {
-			sources = append(sources, LBSource{Protocol: listener.Protocol, Addresses: listener.Endpoints, Port: listener.TargetPort})
+		if target > 0 && target <= 65535 {
+			sources = append(sources, LBSource{Protocol: protocol, Addresses: addresses, Port: int32(target)})
 		}
 	}
-	return sources, nil
+	return sources
 }
 
 func (r *NetworkReconciler) peerLinks(ctx context.Context, network *v1alpha1.Network) ([]PeerLink, error) {
@@ -328,6 +336,9 @@ func (r *NetworkReconciler) vrfID(ctx context.Context, network *v1alpha1.Network
 	})
 	if err != nil {
 		return 0, err
+	}
+	if cfg.Egress.Enabled() {
+		used = append(used, cfg.Egress.VrfID)
 	}
 	id, err := NextVrfID(used)
 	if err != nil {

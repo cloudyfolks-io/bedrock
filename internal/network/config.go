@@ -301,7 +301,7 @@ func MissingEgressSettings(cfg Config) []string {
 		missing = append(missing, keyEgressRouterAddress)
 	} else if pool, found := ProviderOf(cfg, cfg.Services.ProviderNetwork); found {
 		prefix, _ := netip.ParsePrefix(pool.CIDR)
-		first := netip.PrefixFrom(prefix.Addr(), max(prefix.Bits(), servicesVIPPrefixBits))
+		first := servicesVIPRange(prefix)
 		router := e.RouterAddress.String()
 		switch {
 		case !first.Contains(e.RouterAddress):
@@ -310,8 +310,13 @@ func MissingEgressSettings(cfg Config) []string {
 			missing = append(missing, keyEgressRouterAddress+"="+router+" (already used by the gateway or resolver)")
 		}
 	}
-	if identity, err := netip.ParsePrefix(cfg.Services.IdentityRange); err == nil && e.BlockPrefix < identity.Bits() {
-		missing = append(missing, fmt.Sprintf("%s=%d (shorter than %s)", keyEgressBlockPrefix, e.BlockPrefix, keyServicesIdentityRange))
+	if identity, err := netip.ParsePrefix(cfg.Services.IdentityRange); err == nil {
+		switch {
+		case e.BlockPrefix < identity.Bits():
+			missing = append(missing, fmt.Sprintf("%s=%d (shorter than %s)", keyEgressBlockPrefix, e.BlockPrefix, keyServicesIdentityRange))
+		case e.BlockPrefix-identity.Bits() > maxEgressBlockBits:
+			missing = append(missing, fmt.Sprintf("%s=%d (more than %d blocks in %s)", keyEgressBlockPrefix, e.BlockPrefix, 1<<maxEgressBlockBits, keyServicesIdentityRange))
+		}
 	}
 	if e.VrfID == 0 {
 		missing = append(missing, keyEgressVrfID)
@@ -341,8 +346,13 @@ func missingEgressProviderSettings(cfg Config) []string {
 			missing = append(missing, keyEgressAddresses+"="+addr.String()+" (not in the provider network excludeIPs)")
 		}
 	}
-	if e.ManagedAddress.IsValid() && !excluded(pool.ExcludeIPs, e.ManagedAddress) {
-		missing = append(missing, keyEgressManagedAddress+"="+e.ManagedAddress.String()+" (not in the provider network excludeIPs)")
+	if e.ManagedAddress.IsValid() {
+		switch {
+		case slices.Contains(e.Addresses, e.ManagedAddress):
+			missing = append(missing, keyEgressManagedAddress+"="+e.ManagedAddress.String()+" (also in "+keyEgressAddresses+")")
+		case !excluded(pool.ExcludeIPs, e.ManagedAddress):
+			missing = append(missing, keyEgressManagedAddress+"="+e.ManagedAddress.String()+" (not in the provider network excludeIPs)")
+		}
 	}
 	return missing
 }

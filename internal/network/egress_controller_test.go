@@ -104,7 +104,9 @@ func TestUnderlayPrunesEgressRouter(t *testing.T) {
 	reconcileUnderlay(t, c)
 	requireEgressObjects(t, c, objects, true)
 	setSetting(t, keyEgressAddresses, "")
-	reconcileUnderlay(t, c)
+	for range 5 {
+		reconcileUnderlay(t, c)
+	}
 	requireEgressObjects(t, c, objects, false)
 	for _, obj := range []*unstructured.Unstructured{VPCAttachment(), newObject(fabric.SubnetGVK, "provider-public")} {
 		if err := c.Get(context.Background(), client.ObjectKeyFromObject(obj), obj); err != nil {
@@ -119,7 +121,9 @@ func TestUnderlayEgressInvalidSettings(t *testing.T) {
 	reconcileUnderlay(t, c)
 	requireEgressObjects(t, c, objects, true)
 	setSetting(t, keyEgressRouterAddress, "100.66.1.2")
-	reconcileUnderlay(t, c)
+	for range 5 {
+		reconcileUnderlay(t, c)
+	}
 	requireEgressWarning(t, c, keyEgressAddresses, "InvalidSettings", keyEgressRouterAddress)
 	requireEgressObjects(t, c, objects, false)
 	publicSettings(t)
@@ -190,5 +194,180 @@ func TestEgressVrfWatch(t *testing.T) {
 	network.Annotations[AnnotationVrfID] = "1202"
 	if got := r.toEgressVrf(context.Background(), network); len(got) != 0 {
 		t.Errorf("unexpected requests for an unrelated VRF: %v", got)
+	}
+}
+
+func TestEgressVrfReservedBeforeRouterCreation(t *testing.T) {
+	scheme, err := testScheme()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, enabled := range []bool{false, true} {
+		cfg := configOf(t, bgpValues(egressValues()))
+		cfg.Egress.VrfID = firstVrfID
+		want := uint32(firstVrfID)
+		if enabled {
+			want++
+		} else {
+			cfg.Egress.Addresses = nil
+		}
+		n := networkOf("new", "acme", "10.0.0.0/16")
+		n.Spec.EnableExternal = true
+		c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(n).Build()
+		r := NetworkReconciler{Client: c}
+		id, err := r.vrfID(context.Background(), n, cfg)
+		if err != nil || id != want {
+			t.Fatalf("enabled %t: got VRF %d, want %d, error %v", enabled, id, want, err)
+		}
+	}
+}
+
+func TestEgressVrfClaimKeepsEstablishedRouter(t *testing.T) {
+	scheme, err := testScheme()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := configOf(t, bgpValues(egressValues()))
+	claim := networkOf("claim", "acme", "10.100.0.0/16")
+	id := int32(cfg.Egress.VrfID)
+	claim.Spec.VrfID = &id
+	for _, existing := range []uint32{0, 1200, 1201} {
+		builder := fake.NewClientBuilder().WithScheme(scheme).WithObjects(claim)
+		if existing != 0 {
+			builder.WithObjects(fabric.Vpc(underlayMeta("Vpc", EgressVpcName), fabric.VpcSpec{Dynamic: &fabric.DynamicRouting{VrfID: existing}}))
+		}
+		c := builder.Build()
+		r := UnderlayReconciler{Client: c}
+		objects, err := r.egressRouter(context.Background(), cfg, DefaultClusterRanges())
+		want := 0
+		if existing == cfg.Egress.VrfID {
+			want = len(EgressObjects(cfg))
+		}
+		if err != nil || len(objects) != want {
+			t.Fatalf("existing VRF %d: rendered %d objects, want %d, error %v", existing, len(objects), want, err)
+		}
+		requireEgressWarning(t, c, keyEgressVrfID, ReasonVRFInUse, "1201")
+	}
+}
+
+func TestEgressRefusesEveryForeignObject(t *testing.T) {
+	scheme, err := testScheme()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := configOf(t, bgpValues(egressValues()))
+	for _, obj := range EgressObjects(cfg) {
+		t.Run(identity(obj), func(t *testing.T) {
+			obj.SetLabels(map[string]string{LabelManaged: "true"})
+			c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(obj).Build()
+			r := UnderlayReconciler{Client: c}
+			objects, err := r.egressRouter(context.Background(), cfg, DefaultClusterRanges())
+			if err != nil || len(objects) != 0 {
+				t.Fatalf("rendered %d objects, error %v", len(objects), err)
+			}
+			requireEgressWarning(t, c, keyEgressAddresses, ReasonFabricConflict, client.ObjectKeyFromObject(obj).String())
+		})
+	}
+}
+
+func TestEgressPruneWaitsForFinalizers(t *testing.T) {
+	ctx := context.Background()
+	scheme, err := testScheme()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := configOf(t, bgpValues(egressValues()))
+	objects := byKindAndName(EgressObjects(cfg))
+	stages := [][]string{
+		{"OvnSnatRule/bedrock-egress-snat-0-91-246-31-9", "OvnSnatRule/bedrock-egress-managed-services-snat"},
+		{"OvnEip/bedrock-egress-91-246-31-9"},
+		{"NetworkAttachmentDefinition/egress-managed", "Subnet/bedrock-egress-managed"},
+		{"OvnEip/bedrock-egress-provider-services"},
+		{"Vpc/bedrock-egress"},
+	}
+	builder := fake.NewClientBuilder().WithScheme(scheme).WithObjects(VPCAttachment())
+	for _, stage := range stages {
+		for _, key := range stage {
+			obj := objects[key]
+			obj.SetFinalizers([]string{"fabric.cloudyfolks.io/test"})
+			builder.WithObjects(obj)
+		}
+	}
+	c := builder.Build()
+	r := UnderlayReconciler{Client: c}
+	for i, stage := range stages {
+		for range 2 {
+			result, err := r.Reconcile(ctx, UnderlayRequest)
+			if err != nil || result.RequeueAfter != waitRequeue {
+				t.Fatalf("stage %d: result %+v, error %v", i, result, err)
+			}
+			got := underlayObjects(t, c)
+			if got["NetworkAttachmentDefinition/vpc"] != nil {
+				t.Fatal("unrelated attachment was held back")
+			}
+			for j, group := range stages {
+				for _, key := range group {
+					obj := got[key]
+					if (obj == nil) != (j < i) || obj != nil && obj.GetDeletionTimestamp().IsZero() != (j > i) {
+						t.Fatalf("stage %d: unexpected state of %s: %v", i, key, obj)
+					}
+				}
+			}
+		}
+		got := underlayObjects(t, c)
+		for _, key := range stage {
+			obj := got[key]
+			obj.SetFinalizers(nil)
+			if err := c.Update(ctx, obj); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if result, err := r.Reconcile(ctx, UnderlayRequest); err != nil || result.RequeueAfter != 0 || len(underlayObjects(t, c)) != 0 {
+		t.Fatalf("after teardown: result %+v, error %v", result, err)
+	}
+}
+
+func TestEgressPruneReplacedAddresses(t *testing.T) {
+	scheme, err := testScheme()
+	if err != nil {
+		t.Fatal(err)
+	}
+	values := bgpValues(egressValues())
+	values[keyEgressManagedAddress] = "91.246.31.10"
+	previous := byKindAndName(EgressObjects(configOf(t, values)))
+	values[keyEgressAddresses] = "91.246.31.2,91.246.31.3"
+	values[keyEgressManagedAddress] = "91.246.31.4"
+	current := byKindAndName(EgressObjects(configOf(t, values)))
+	builder := fake.NewClientBuilder().WithScheme(scheme)
+	wanted := map[string]bool{}
+	for name, obj := range current {
+		wanted[name] = true
+		builder.WithObjects(obj)
+	}
+	for name, obj := range previous {
+		if !wanted[name] {
+			builder.WithObjects(obj)
+		}
+	}
+	c := builder.Build()
+	r := UnderlayReconciler{Client: c}
+	for pass := range 3 {
+		refused, waiting, err := r.prune(context.Background(), wanted)
+		if err != nil || refused != "" || waiting != (pass < 2) {
+			t.Fatalf("pass %d: refused %q, waiting %t, error %v", pass, refused, waiting, err)
+		}
+		got := underlayObjects(t, c)
+		for name := range current {
+			if got[name] == nil {
+				t.Errorf("pass %d removed desired %s", pass, name)
+			}
+		}
+		for name, old := range previous {
+			keep := wanted[name] || pass == 0 && old.GroupVersionKind() == fabric.OvnEipGVK
+			if (got[name] != nil) != keep {
+				t.Errorf("pass %d: expected %s present=%t", pass, name, keep)
+			}
+		}
 	}
 }
