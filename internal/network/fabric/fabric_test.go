@@ -57,6 +57,7 @@ func vpcDefaults(overrides map[string]any) map[string]any {
 		"enableBfd":            false,
 		"extraExternalSubnets": []any{},
 		"staticRoutes":         []any{},
+		"policyRoutes":         []any{},
 		"vpcPeerings":          []any{},
 		"dynamicRouting":       map[string]any{"enabled": false},
 	}
@@ -66,7 +67,7 @@ func vpcDefaults(overrides map[string]any) map[string]any {
 
 func TestVpcWritesEveryManagedFieldWhenEmpty(t *testing.T) {
 	got := spec(t, Vpc(Meta{Name: "acme"}, VpcSpec{}))
-	for _, field := range []string{"enableExternal", "enableBfd", "extraExternalSubnets", "staticRoutes", "vpcPeerings", "dynamicRouting"} {
+	for _, field := range []string{"enableExternal", "enableBfd", "extraExternalSubnets", "staticRoutes", "policyRoutes", "vpcPeerings", "dynamicRouting"} {
 		if _, found := got[field]; !found {
 			t.Fatalf("spec.%s is missing: %#v", field, got)
 		}
