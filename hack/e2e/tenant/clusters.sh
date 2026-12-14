@@ -9,7 +9,6 @@ clusters_proof_service_cidr=100.65.0.0/16
 clusters_worker_image=${E2E_CLUSTERS_WORKER_IMAGE:-cirros}
 
 clusters_proof_enable_addon() {
-  record_addon clusters
   kubectl patch addon clusters --type merge -p '{"spec":{"enabled":true}}'
   wait_condition 300 addon clusters Ready True
   wait_jsonpath 120 1 -n k0smotron get deployment k0smotron-controller-manager -o jsonpath='{.status.availableReplicas}'

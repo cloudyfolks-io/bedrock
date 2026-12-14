@@ -27,6 +27,8 @@ kubectl() {
       cat "$STATE/addon-$3.json" ;;
     'patch addon '*' --type json -p '*)
       jq --argjson patch "$7" '.spec = $patch[0].value' "$STATE/addon-$3.json" >"$STATE/tmp" && mv "$STATE/tmp" "$STATE/addon-$3.json" ;;
+    'patch addon '*' --type merge -p '*)
+      jq --argjson patch "$7" '.spec += $patch.spec' "$STATE/addon-$3.json" >"$STATE/tmp" && mv "$STATE/tmp" "$STATE/addon-$3.json" ;;
     'get addon '*'.reason}')
       jq -r 'if .spec.enabled then "Ready" else "Disabled" end' "$STATE/addon-$3.json" ;;
     '-n monitoring get pvc -o json')
@@ -203,7 +205,6 @@ class TenantRestoreTest(unittest.TestCase):
         steps = ROOT / "hack/e2e/tenant"
         for file, record, change in [
             ("addons.sh", "record_addon loki monitoring", "kubectl patch addon loki --type merge -p '{\"spec\":{\"enabled\":true"),
-            ("clusters.sh", "record_addon clusters", "kubectl patch addon clusters"),
             ("objectstorage.sh", "record_namespace objectstorage-e2e", "kubectl create namespace objectstorage-e2e"),
             ("objectstorage-iam.sh", 'record_namespace "$spike_namespace"', 'kubectl create namespace "$spike_namespace"'),
             ("network.sh", "record_host_management host-guard", "\n  enable_management_on_every_host"),
@@ -215,6 +216,26 @@ class TenantRestoreTest(unittest.TestCase):
         network = (steps / "network.sh").read_text()
         cleanup = network[network.index("host_guard_cleanup() {"):network.index("host_guard_checks() {")]
         self.assertLess(cleanup.index("restore_guard_legs"), cleanup.index("restore_run host-guard/"))
+
+    # clusters.sh is pinned by the release smoke harness (SQLITE_HARNESS),
+    # which sources it without restore.sh: the record lives in e2e-tenant.sh.
+    def test_the_pinned_clusters_step_is_recorded_by_the_suite(self):
+        pinned = (ROOT / "hack/e2e/tenant/clusters.sh").read_text()
+        self.assertNotIn("record_", pinned)
+        harness = (ROOT / "hack/e2e-tenant.sh").read_text()
+        wrapper = harness[harness.index("if declare -F clusters_proof_enable_addon"):harness.index("run_step() {")]
+        self.addon("clusters", {"enabled": False})
+        self.run_script("""
+            source hack/e2e/tenant/clusters.sh
+            wait_condition() { :; }
+            wait_jsonpath() { :; }
+        """ + wrapper + """
+            clusters_proof_enable_addon
+            restore_run
+        """)
+        calls = self.calls.read_text()
+        self.assertLess(calls.index("get addon clusters -o json"), calls.index("patch addon clusters --type merge"))
+        self.assertEqual(self.addon_spec("clusters"), {"enabled": False})
 
     def test_the_exit_trap_restores_on_success_and_failure(self):
         harness = (ROOT / "hack/e2e-tenant.sh").read_text()

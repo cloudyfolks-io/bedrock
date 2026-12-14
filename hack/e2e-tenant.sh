@@ -210,6 +210,17 @@ for step_file in restore encryption addons tenancy images compute network contai
   source "$steps_dir/$step_file.sh"
 done
 
+# e2e/tenant/clusters.sh is pinned by the release smoke harness, which sources
+# it without restore.sh, so the suite records the clusters addon here, before
+# clusters_proof turns it on.
+if declare -F clusters_proof_enable_addon >/dev/null; then
+  eval "unrecorded_$(declare -f clusters_proof_enable_addon)"
+  clusters_proof_enable_addon() {
+    record_addon clusters
+    unrecorded_clusters_proof_enable_addon
+  }
+fi
+
 run_step() {
   local started=$SECONDS
   if [ "$legacy_services" = 1 ]; then
