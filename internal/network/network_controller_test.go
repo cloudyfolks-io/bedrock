@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -13,6 +14,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
@@ -71,6 +73,198 @@ func bgpSettings(t *testing.T) {
 	t.Helper()
 	for key, value := range bgpValues(nil) {
 		setSetting(t, key, value)
+	}
+}
+
+func sharedNetworkFixture(t *testing.T) externalFixture {
+	t.Helper()
+	c := cleanEnv(t)
+	bgpSettings(t)
+	for key, value := range networkEgressValues() {
+		setSetting(t, key, value)
+	}
+	network := createExternalNetwork(t, c)
+	if network.Spec.InternetAccess != "Shared" {
+		t.Fatalf("default internetAccess %q", network.Spec.InternetAccess)
+	}
+	reconcileNetwork(t, c, network.Name)
+	if err := fabrictest.MarkVpcStandby(context.Background(), c, network.Name); err != nil {
+		t.Fatal(err)
+	}
+	ns := newNamespace(t, network.Spec.TenantRef, unique(t, "p"))
+	requireAccepted(t, c, policySubnet(ns, "default", network.Name, "10.100.1.0/24"))
+	return externalFixture{c: c, tenant: network.Spec.TenantRef, network: network, namespace: ns}
+}
+
+func requireNetworkEgress(t *testing.T, f externalFixture, mode string, allows ...any) {
+	t.Helper()
+	reconcileNetwork(t, f.c, f.network.Name)
+	status := getNetwork(t, f.c, f.network.Name).Status
+	requireCondition(t, status.Conditions, v1alpha1.ConditionReady, metav1.ConditionTrue, ReasonVpcReady)
+	address := ""
+	want := []any{}
+	if mode == "Shared" {
+		address = "91.246.31.9"
+		want = append(want, allows...)
+		want = append(want, map[string]any{
+			"priority": int64(20000), "action": "reroute", "nextHopIP": "100.66.0.2",
+			"match": `outport == "` + f.network.Name + `-provider-transit" && ip4.src == {10.100.0.0/16} && ip4.dst != {10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 100.64.0.0/10}`,
+		})
+	}
+	if status.Egress != mode || status.EgressAddress != address || status.ServicesIdentity != "100.67.0.1" {
+		t.Fatalf("want %s with address %q, got %+v", mode, address, status)
+	}
+	vpc := vpcOf(t, f.c, f.network.Name)
+	if got := specOf(vpc, "policyRoutes"); !reflect.DeepEqual(got, want) {
+		t.Fatalf("policies %v, want %v", got, want)
+	}
+	if got := specOf(vpc, "staticRoutes"); !reflect.DeepEqual(got, []any{map[string]any{"policy": "policyDst", "cidr": "0.0.0.0/0", "nextHopIP": "100.65.0.1"}}) {
+		t.Fatalf("static routes %v", got)
+	}
+}
+
+func TestNetworkSharedEgress(t *testing.T) {
+	f := sharedNetworkFixture(t)
+	f.addVM(t, "front", "public", "10.100.1.8")
+	f.createEIP(t, "public", "", vmTarget("front"))
+	f.addVM(t, "backend", "", "10.100.1.6")
+	f.addContainer(t, "web")
+	f.addPod(t, "web", "ready", "10.100.1.5", true)
+	f.addPod(t, "web", "pending", "10.100.1.7", false)
+	lb := loadBalancerFor(f.namespace, "http", "frontend")
+	lb.Spec.Listeners[0].Targets = []v1alpha1.LoadBalancerTarget{{VMRef: "backend", Port: 8080}, containerTargetOf("web", 8080)}
+	requireAccepted(t, f.c, lb)
+	f.createEIP(t, "frontend", "", lbTarget(lb.Name))
+	internal := loadBalancerFor(f.namespace, "internal", "")
+	internal.Spec.Listeners[0].Targets = []v1alpha1.LoadBalancerTarget{{VMRef: "backend", Port: 8000}}
+	requireAccepted(t, f.c, internal)
+	fip := map[string]any{"priority": int64(30000), "action": "allow", "match": "ip4.src == {10.100.1.8}"}
+	requireNetworkEgress(t, f, "Shared", fip, map[string]any{"priority": int64(29000), "action": "allow", "match": "ip4.src == {10.100.1.5, 10.100.1.6} && tcp.src == 8080"})
+	f.removePod(t, "ready")
+	requireNetworkEgress(t, f, "Shared", fip, map[string]any{"priority": int64(29000), "action": "allow", "match": "ip4.src == {10.100.1.6} && tcp.src == 8080"})
+}
+
+func TestNetworkGatewaySwitchesToDedicated(t *testing.T) {
+	f := sharedNetworkFixture(t)
+	requireNetworkEgress(t, f, "Shared")
+	gateway := internetGatewayFor(f.namespace, "gw", f.network.Name, "ip")
+	gateway.Spec.SubnetRef = "default"
+	requireAccepted(t, f.c, gateway)
+	requireNetworkEgress(t, f, "Shared")
+	gateway.Status.Conditions = withCondition(nil, trueCondition(v1alpha1.ConditionReady, gateway.Generation, ReasonProgrammed))
+	if err := f.c.Status().Update(context.Background(), gateway); err != nil {
+		t.Fatal(err)
+	}
+	requireNetworkEgress(t, f, "Dedicated")
+	if err := f.c.Delete(context.Background(), gateway); err != nil {
+		t.Fatal(err)
+	}
+	requireNetworkEgress(t, f, "Shared")
+}
+
+func TestNetworkPrivateEgress(t *testing.T) {
+	f := sharedNetworkFixture(t)
+	requireNetworkEgress(t, f, "Shared")
+	network := getNetwork(t, f.c, f.network.Name)
+	network.Spec.InternetAccess = "Private"
+	if err := f.c.Update(context.Background(), &network); err != nil {
+		t.Fatal(err)
+	}
+	requireNetworkEgress(t, f, "Private")
+}
+
+func TestNetworkEgressDisabledRemovesPolicies(t *testing.T) {
+	f := sharedNetworkFixture(t)
+	f.addVM(t, "front", "public", "10.100.1.8")
+	f.createEIP(t, "public", "", vmTarget("front"))
+	requireNetworkEgress(t, f, "Shared", map[string]any{"priority": int64(30000), "action": "allow", "match": "ip4.src == {10.100.1.8}"})
+	setSetting(t, "network.egress.addresses", "")
+	requireNetworkEgress(t, f, "None")
+}
+
+func TestEgressInputsChooseTheTargetInterfaceAndNetwork(t *testing.T) {
+	scheme, err := testScheme()
+	if err != nil {
+		t.Fatal(err)
+	}
+	in := sharedVpcInput(t)
+	in.Network.Status.VPC = "acme"
+	in.Network.Status.Subnets = []v1alpha1.NetworkSubnetStatus{{Namespace: "project", Name: "public"}}
+	other := networkOf("other", "acme", "10.100.0.0/16")
+	other.Status.VPC = "other"
+	vm := virtualMachineUsing("project", "vm")
+	vm.Spec.Networks = append(vm.Spec.Networks, v1alpha1.VMNetwork{SubnetRef: "public"})
+	eip := elasticIPOf("project", "front", "")
+	eip.Spec.Target = vmTarget("vm")
+	eip.Spec.Target.SubnetRef = "public"
+	otherIP := elasticIPOf("project", "other", "")
+	otherIP.Spec.Target = vmTarget("vm")
+	lb := loadBalancerFor("project", "web", "lb-ip")
+	lb.Spec.Listeners[0].Targets = []v1alpha1.LoadBalancerTarget{{VMRef: "vm", Port: 8080}}
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(&in.Network, other, vm, eip, otherIP, lb,
+		policySubnet("project", "public", "acme", "10.100.1.0/24"),
+		policySubnet("project", "default", "other", "10.100.1.0/24")).Build()
+	ctx := context.Background()
+	for subnet, address := range map[string]string{"default": "10.100.1.5", "public": "10.100.1.6"} {
+		if err := fabrictest.CreateIP(ctx, c, "vm-"+subnet, "project", "vm", FabricName("project", subnet), address); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r := NetworkReconciler{Client: c}
+	if err := r.egressInputs(ctx, &in); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(in.FIPSources, []string{"10.100.1.6"}) || len(in.LBSources) != 0 {
+		t.Fatalf("sources %v, listeners %v", in.FIPSources, in.LBSources)
+	}
+	otherInput := sharedVpcInput(t)
+	otherInput.Network.Name = other.Name
+	otherInput.Network.Status.VPC = other.Status.VPC
+	otherInput.Network.Status.Subnets = []v1alpha1.NetworkSubnetStatus{{Namespace: "project", Name: "default"}}
+	if err := r.egressInputs(ctx, &otherInput); err != nil {
+		t.Fatal(err)
+	}
+	wantLB := []LBSource{{Protocol: "TCP", Addresses: []string{"10.100.1.5"}, Port: 8080}}
+	if !reflect.DeepEqual(otherInput.FIPSources, []string{"10.100.1.5"}) || !reflect.DeepEqual(otherInput.LBSources, wantLB) {
+		t.Fatalf("other Network sources %v, listeners %v", otherInput.FIPSources, otherInput.LBSources)
+	}
+	ip, err := getObject(ctx, c, fabric.IPGVK, "vm-public")
+	if err != nil {
+		t.Fatal(err)
+	}
+	container := &v1alpha1.Container{ObjectMeta: metav1.ObjectMeta{Namespace: "project", Name: "web"}}
+	requireAccepted(t, c, container)
+	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: "project", Labels: map[string]string{v1alpha1.LabelName: "web"}}}
+	want := map[client.Object]string{eip: "acme", otherIP: "other", lb: "other", ip: "acme", pod: "other", internetGatewayFor("project", "gw", "acme", "ip"): "acme"}
+	for obj, network := range want {
+		if got := egressNetworks(c)(ctx, obj); !reflect.DeepEqual(got, []reconcile.Request{requestOf("", network)}) {
+			t.Errorf("%T %s enqueued %v, want %s", obj, obj.GetName(), got, network)
+		}
+	}
+}
+
+func TestEgressGatewayRequiresTheOldestOfTheTenantToBeReady(t *testing.T) {
+	scheme, err := testScheme()
+	if err != nil {
+		t.Fatal(err)
+	}
+	owned := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "project", Labels: map[string]string{v1alpha1.LabelTenant: "acme"}}}
+	foreign := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "foreign", Labels: map[string]string{v1alpha1.LabelTenant: "other"}}}
+	blocker := internetGatewayFor("project", "a", "acme", "first")
+	ready := internetGatewayFor("project", "b", "acme", "second")
+	ready.Status.Conditions = withCondition(nil, trueCondition(v1alpha1.ConditionReady, 1, ReasonProgrammed))
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(owned, foreign, blocker, ready, internetGatewayFor("foreign", "a", "acme", "ip")).Build()
+	r := NetworkReconciler{Client: c}
+	ctx := context.Background()
+	network := sharedVpcInput(t).Network
+	if served, err := r.readyGateway(ctx, network); err != nil || served {
+		t.Fatalf("a younger gateway cannot take over: served %t, error %v", served, err)
+	}
+	if err := c.Delete(ctx, blocker); err != nil {
+		t.Fatal(err)
+	}
+	if served, err := r.readyGateway(ctx, network); err != nil || !served {
+		t.Fatalf("the other tenant cannot block the gateway: served %t, error %v", served, err)
 	}
 }
 

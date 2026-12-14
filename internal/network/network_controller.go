@@ -85,14 +85,15 @@ func (r *NetworkReconciler) Reconcile(ctx context.Context, req reconcile.Request
 	if err != nil {
 		return reconcile.Result{}, err
 	}
-	spec, external := PlanVpc(VpcInput{Network: network, Config: cfg, VrfID: vrf, Attached: attached, AttachedRoute: route, Peers: peers})
-	vpc := fabric.Vpc(fabric.Meta{Name: VpcName(network.Name), Labels: ObjectLabels("Network", network.Name, network.Spec.TenantRef, ""), Annotations: OwnerAnnotations(&network)}, spec)
-	if conflict, err := r.conflicts(ctx, vpc, &network); err != nil || conflict {
+	vpcName := VpcName(network.Name)
+	if conflict, err := r.conflicts(ctx, newObject(fabric.VpcGVK, vpcName), &network); err != nil || conflict {
 		if err != nil {
 			return reconcile.Result{}, err
 		}
-		return r.publish(ctx, &network, notReadyStatus(network, ReasonFabricConflict, fmt.Sprintf("a Fabric Vpc named %s belongs to another owner", vpc.GetName())))
+		return r.publish(ctx, &network, notReadyStatus(network, ReasonFabricConflict, fmt.Sprintf("a Fabric Vpc named %s belongs to another owner", vpcName)))
 	}
+	in := VpcInput{Network: network, Config: cfg, VrfID: vrf, Attached: attached, AttachedRoute: route, Peers: peers}
+	spec, external := planExternal(in)
 	refused, err := r.attachServices(ctx, &network, cfg, external)
 	if err != nil {
 		return reconcile.Result{}, err
@@ -100,6 +101,16 @@ func (r *NetworkReconciler) Reconcile(ctx context.Context, req reconcile.Request
 	if refused != nil {
 		return r.publish(ctx, &network, notReadyStatus(network, refused.Reason, refused.Message))
 	}
+	in.Network = network
+	in.Network.Status.Subnets, err = r.acceptedSubnets(ctx, network)
+	if err != nil {
+		return reconcile.Result{}, err
+	}
+	if err := r.egressInputs(ctx, &in); err != nil {
+		return reconcile.Result{}, err
+	}
+	spec = withRouting(spec, in)
+	vpc := fabric.Vpc(fabric.Meta{Name: vpcName, Labels: ObjectLabels("Network", network.Name, network.Spec.TenantRef, ""), Annotations: OwnerAnnotations(&network)}, spec)
 	if err := ssa.Apply(ctx, r.Client, vpc, v1alpha1.NetworkFieldManager); err != nil {
 		return reconcile.Result{}, err
 	}
@@ -113,12 +124,144 @@ func (r *NetworkReconciler) Reconcile(ctx context.Context, req reconcile.Request
 	if err != nil {
 		return reconcile.Result{}, err
 	}
-	status, err := r.observedStatus(ctx, network, observed, spec, external, cfg)
+	status, err := r.observedStatus(ctx, in, observed, spec, external)
 	if err != nil {
 		return reconcile.Result{}, err
 	}
 	status.Conditions = withVRFPolicy(withRangePolicy(status.Conditions, network.Generation, breach), network.Generation, vrfBreach)
 	return r.publish(ctx, &network, status)
+}
+
+func (r *NetworkReconciler) readyGateway(ctx context.Context, network v1alpha1.Network) (bool, error) {
+	var all v1alpha1.InternetGatewayList
+	if err := r.Client.List(ctx, &all); err != nil {
+		return false, err
+	}
+	gateways := InternetGatewayReconciler{Client: r.Client}
+	var oldest *v1alpha1.InternetGateway
+	for i := range all.Items {
+		gateway := &all.Items[i]
+		if gateway.Spec.NetworkRef != network.Name || oldest != nil && !Older(gateway, oldest) {
+			continue
+		}
+		owned, err := gateways.ownedByTenantOf(ctx, gateway.Namespace, network)
+		if err != nil {
+			return false, err
+		}
+		if owned {
+			oldest = gateway
+		}
+	}
+	return oldest != nil && v1alpha1.IsConditionTrue(oldest.Status.Conditions, v1alpha1.ConditionReady), nil
+}
+
+func (r *NetworkReconciler) egressInputs(ctx context.Context, in *VpcInput) error {
+	if !in.Network.Spec.EnableExternal {
+		return nil
+	}
+	gateway, err := r.readyGateway(ctx, in.Network)
+	if err != nil {
+		return err
+	}
+	in.Gateway = gateway
+	if EgressMode(*in) != egressShared {
+		return nil
+	}
+	byNamespace := map[string][]string{}
+	for _, subnet := range in.Network.Status.Subnets {
+		byNamespace[subnet.Namespace] = append(byNamespace[subnet.Namespace], subnet.Name)
+	}
+	for namespace, subnets := range byNamespace {
+		addresses, err := r.fipSources(ctx, namespace, subnets)
+		if err != nil {
+			return err
+		}
+		in.FIPSources = append(in.FIPSources, addresses...)
+		listeners, err := r.lbSources(ctx, namespace, VpcName(in.Network.Name))
+		if err != nil {
+			return err
+		}
+		in.LBSources = append(in.LBSources, listeners...)
+	}
+	return nil
+}
+
+func fipSubnet(ctx context.Context, c client.Reader, eip v1alpha1.ElasticIP) (string, error) {
+	target := eip.Spec.Target
+	if target == nil || target.Kind != v1alpha1.ElasticIPTargetVirtualMachine {
+		return "", nil
+	}
+	var vm v1alpha1.VirtualMachine
+	if err := c.Get(ctx, client.ObjectKey{Namespace: eip.Namespace, Name: target.Name}, &vm); err != nil {
+		return "", client.IgnoreNotFound(err)
+	}
+	nic, found := pickInterface(vm, *target)
+	if !found || nic.ElasticIPRef != "" && nic.ElasticIPRef != eip.Name {
+		return "", nil
+	}
+	return nic.SubnetRef, nil
+}
+
+func (r *NetworkReconciler) fipSources(ctx context.Context, namespace string, subnets []string) ([]string, error) {
+	var eips v1alpha1.ElasticIPList
+	if err := r.Client.List(ctx, &eips, client.InNamespace(namespace)); err != nil {
+		return nil, err
+	}
+	var addresses []string
+	bySubnet := map[string][]*unstructured.Unstructured{}
+	for _, eip := range eips.Items {
+		subnet, err := fipSubnet(ctx, r.Client, eip)
+		if err != nil {
+			return nil, err
+		}
+		if !slices.Contains(subnets, subnet) {
+			continue
+		}
+		fabricSubnet := FabricName(namespace, subnet)
+		ips, listed := bySubnet[fabricSubnet]
+		if !listed {
+			ips, err = listObjects(ctx, r.Client, fabric.IPGVK, client.MatchingLabels{labelFabricSubnet: fabricSubnet})
+			if err != nil {
+				return nil, err
+			}
+			bySubnet[fabricSubnet] = ips
+		}
+		if name, found := FindIP(ips, namespace, eip.Spec.Target.Name, fabricSubnet); found {
+			if address := ipAddress(ips, name); address != "" {
+				addresses = append(addresses, address)
+			}
+		}
+	}
+	return addresses, nil
+}
+
+func (r *NetworkReconciler) lbSources(ctx context.Context, namespace, vpc string) ([]LBSource, error) {
+	var balancers v1alpha1.LoadBalancerList
+	if err := r.Client.List(ctx, &balancers, client.InNamespace(namespace)); err != nil {
+		return nil, err
+	}
+	resolver := LoadBalancerReconciler{Client: r.Client}
+	var sources []LBSource
+	for _, lb := range balancers.Items {
+		if lb.Spec.ElasticIPRef == "" {
+			continue
+		}
+		targets, violation, err := resolver.resolve(ctx, lb)
+		if err != nil {
+			return nil, err
+		}
+		if violation != nil || targets.vpc != vpc {
+			continue
+		}
+		listeners, _, violation := BuildListeners(lb.Spec.Listeners, targets.addresses)
+		if violation != nil {
+			continue
+		}
+		for _, listener := range programmable(listeners) {
+			sources = append(sources, LBSource{Protocol: listener.Protocol, Addresses: listener.Endpoints, Port: listener.TargetPort})
+		}
+	}
+	return sources, nil
 }
 
 func (r *NetworkReconciler) peerLinks(ctx context.Context, network *v1alpha1.Network) ([]PeerLink, error) {
@@ -269,11 +412,8 @@ func withAnnotation(annotations map[string]string, key, value string) map[string
 	return out
 }
 
-func (r *NetworkReconciler) observedStatus(ctx context.Context, network v1alpha1.Network, vpc *unstructured.Unstructured, spec fabric.VpcSpec, external External, cfg Config) (v1alpha1.NetworkStatus, error) {
-	subnets, err := r.acceptedSubnets(ctx, network)
-	if err != nil {
-		return v1alpha1.NetworkStatus{}, err
-	}
+func (r *NetworkReconciler) observedStatus(ctx context.Context, in VpcInput, vpc *unstructured.Unstructured, spec fabric.VpcSpec, external External) (v1alpha1.NetworkStatus, error) {
+	network := in.Network
 	conditions := network.Status.Conditions
 	ready := falseCondition(v1alpha1.ConditionReady, network.Generation, ReasonVpcPending, "waiting for Fabric to program the Vpc")
 	if fabric.VpcStandby(vpc) {
@@ -283,18 +423,23 @@ func (r *NetworkReconciler) observedStatus(ctx context.Context, network v1alpha1
 	if !external.Requested {
 		meta.RemoveStatusCondition(&conditions, ConditionExternalReady)
 	} else {
-		condition, err := r.externalCondition(ctx, network, vpc, spec, external, cfg)
+		condition, err := r.externalCondition(ctx, network, vpc, spec, external, in.Config)
 		if err != nil {
 			return v1alpha1.NetworkStatus{}, err
 		}
 		conditions = withCondition(conditions, condition)
 	}
-	return v1alpha1.NetworkStatus{
+	status := v1alpha1.NetworkStatus{
 		CommonStatus:     v1alpha1.CommonStatus{ObservedGeneration: network.Generation, Conditions: conditions},
 		VPC:              vpc.GetName(),
-		Subnets:          subnets,
+		Subnets:          network.Status.Subnets,
 		ServicesIdentity: network.Status.ServicesIdentity,
-	}, nil
+		Egress:           EgressMode(in),
+	}
+	if status.Egress == egressShared {
+		status.EgressAddress = sharedEgressAddress(in)
+	}
+	return status, nil
 }
 
 func (r *NetworkReconciler) externalCondition(ctx context.Context, network v1alpha1.Network, vpc *unstructured.Unstructured, spec fabric.VpcSpec, external External, cfg Config) (metav1.Condition, error) {

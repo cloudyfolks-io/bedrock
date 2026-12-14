@@ -1,6 +1,7 @@
 package network
 
 import (
+	"cmp"
 	"context"
 	"strings"
 
@@ -28,11 +29,66 @@ func settingsOfNetworkArea() predicate.Predicate {
 	return predicate.NewPredicateFuncs(func(obj client.Object) bool { return strings.HasPrefix(obj.GetName(), settingPrefix) })
 }
 
+func egressNetworks(c client.Client) handler.MapFunc {
+	resolver := LoadBalancerReconciler{Client: c}
+	return func(ctx context.Context, obj client.Object) []reconcile.Request {
+		var subnetName string
+		switch o := obj.(type) {
+		case *v1alpha1.InternetGateway:
+			return []reconcile.Request{requestOf("", o.Spec.NetworkRef)}
+		case *v1alpha1.ElasticIP:
+			subnetName, _ = fipSubnet(ctx, c, *o)
+		case *v1alpha1.LoadBalancer:
+			keys := targetKeys(*o)
+			if o.Spec.ElasticIPRef == "" || len(keys) == 0 {
+				return nil
+			}
+			target, violation, err := resolver.resolveTarget(ctx, *o, keys[0], nil)
+			if err != nil || violation != nil {
+				return nil
+			}
+			subnetName = target.subnet
+		case *corev1.Pod:
+			var container v1alpha1.Container
+			if err := c.Get(ctx, client.ObjectKey{Namespace: o.Namespace, Name: o.Labels[v1alpha1.LabelName]}, &container); err != nil {
+				return nil
+			}
+			subnetName = cmp.Or(container.Spec.Network.SubnetRef, defaultSubnetName)
+		case *unstructured.Unstructured:
+			namespace, _, subnet := fabric.IPOwner(o)
+			subnet = cmp.Or(o.GetLabels()[labelFabricSubnet], subnet)
+			var subnets v1alpha1.SubnetList
+			if namespace == "" || subnet == "" || c.List(ctx, &subnets, client.InNamespace(namespace)) != nil {
+				return nil
+			}
+			for _, s := range subnets.Items {
+				if FabricName(namespace, s.Name) == subnet {
+					return NetworkOfSubnet(s)
+				}
+			}
+			return nil
+		}
+		var subnet v1alpha1.Subnet
+		if subnetName == "" || c.Get(ctx, client.ObjectKey{Namespace: obj.GetNamespace(), Name: subnetName}, &subnet) != nil {
+			return nil
+		}
+		return NetworkOfSubnet(subnet)
+	}
+}
+
 func (r *NetworkReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	c := mgr.GetClient()
+	egress := handler.EnqueueRequestsFromMapFunc(egressNetworks(c))
 	return ctrl.NewControllerManagedBy(mgr).Named("network-network").
 		For(&v1alpha1.Network{}).
 		Watches(fabricObject("Vpc"), ownerAnnotationHandler(), builder.WithPredicates(managedOnly())).
+		Watches(&v1alpha1.InternetGateway{}, egress).
+		Watches(&v1alpha1.ElasticIP{}, egress).
+		Watches(&v1alpha1.LoadBalancer{}, egress).
+		Watches(fabricObject("IP"), egress).
+		Watches(&corev1.Pod{}, egress, builder.WithPredicates(containerPodsOnly(), predicate.Funcs{UpdateFunc: func(e event.UpdateEvent) bool {
+			return PodReady(*e.ObjectOld.(*corev1.Pod)) != PodReady(*e.ObjectNew.(*corev1.Pod))
+		}})).
 		Watches(&v1alpha1.Subnet{}, handler.EnqueueRequestsFromMapFunc(func(_ context.Context, obj client.Object) []reconcile.Request {
 			return NetworkOfSubnet(*obj.(*v1alpha1.Subnet))
 		}), builder.WithPredicates(predicate.GenerationChangedPredicate{})).

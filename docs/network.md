@@ -272,8 +272,7 @@ The Subnet must name a Network of its own tenant.
 The Subnet reconciler makes the same checks, and it also checks the reserved ranges and the allowed ranges.
 When two Subnets overlap, the older Subnet wins.
 
-A Network does not give a VM access to the internet.
-A VM without an ElasticIP has no route to the internet, unless the Network has an InternetGateway.
+A VM without an ElasticIP can reach the internet through [shared egress](#internet-access-of-a-network) or an InternetGateway that covers its Subnet.
 
 ## Peering and static routes
 
@@ -448,6 +447,30 @@ If the egress configuration fails the router checks, the controller reports `Inv
 If a Network or another Fabric Vpc holds the VRF ID, the controller reports `VRFInUse` on `network.egress.vrf-id`.
 If another owner already has a Vpc named `bedrock-egress`, the controller leaves that Vpc alone and reports `FabricConflict`.
 In each case it removes the underlay's egress objects until the problem is resolved.
+
+### Internet access of a Network
+
+Tenants can set `spec.internetAccess` to `Shared` (the default) or `Private`.
+The `Egress` column of the Network shows `status.egress`.
+
+| `status.egress` | When it applies |
+|---|---|
+| `None` | The Network has `enableExternal: false`, or shared egress was requested but is unavailable. Check the BGP and shared egress settings and the Network's services identity. |
+| `Dedicated` | The oldest InternetGateway of the tenant for this external Network has `Ready=True`. Its ElasticIP takes precedence over either value of `spec.internetAccess`. |
+| `Private` | The external Network opts out of shared egress and has no serving InternetGateway. Individual ElasticIPs and public LoadBalancers still work. |
+| `Shared` | The external Network requests shared egress, has a services identity in the configured range and has no serving InternetGateway. BGP and shared egress must both be configured. |
+
+Only `Shared` sets `status.egressAddress`. It gives the public address for the block containing `status.servicesIdentity`.
+When an InternetGateway becomes ready, Bedrock removes the shared policies for the **whole Network**, even if the gateway names a `subnetRef`.
+In that case only the named Subnet gets the gateway's source address. Other Subnets have no shared fallback.
+Deleting the gateway restores the Network's configured choice. Clearing `network.egress.addresses` removes the shared policies and address without changing Network readiness.
+
+The default route stays on transit. In shared mode a router policy sends traffic from the Network's ranges to the shared router only when it would leave through the transit port and its destination is outside the private IPv4 ranges and `100.64.0.0/10`.
+OVN evaluates this policy before it restores public source addresses on replies.
+Higher-priority rules keep the original route for VM interfaces targeted by ElasticIPs.
+For a public LoadBalancer, the same exception applies when the source is a backend address, the protocol matches the listener and the source port is the target port.
+The backend list includes VM addresses and addresses of ready Container pods.
+These exceptions also cover new connections with matching sources. Verify reply traffic for both ElasticIPs and public LoadBalancers end to end before production use.
 
 ## Elastic IPs
 
@@ -1135,8 +1158,8 @@ Then take the action in the table.
 - Only IPv4 works.
 - A Network range is checked only against `network.reserved-cidrs`. A wide range can hold a provider network or the join subnet, and the Subnet check refuses the Subnets that overlap them.
 - A Subnet CIDR must not overlap a provider network, the join subnet, a range of `network.reserved-cidrs`, the API address or a node address. The operator does not check the pod and service ranges, because tenant VPCs are isolated. The management range is known only as single addresses.
-- A VM without an ElasticIP has no route to the internet, unless the Network has an InternetGateway.
-- A Network has one InternetGateway.
+- A VM without an ElasticIP needs shared egress or an InternetGateway that covers its Subnet for outbound internet access.
+- At most one InternetGateway serves a Network. A ready gateway scoped to one Subnet disables shared egress for all Subnets of the Network.
 - A health check is on or off. The other health check fields are not used.
 - L2 mode has one default route, to the first `tenant` provider network by name.
 - You cannot change the elastic IP mode on a cluster that has ElasticIPs.

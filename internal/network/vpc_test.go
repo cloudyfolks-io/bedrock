@@ -120,6 +120,105 @@ func TestPlanVpcBGPIncomplete(t *testing.T) {
 	}
 }
 
+func networkEgressValues() map[string]string {
+	pools := strings.Replace(servicesBGPPools, `"gateway":"91.246.31.1"`, `"gateway":"91.246.31.1","excludeIPs":["91.246.31.2..91.246.31.10"]`, 1)
+	return servicesValues(pools, map[string]string{
+		"network.egress.addresses":        "91.246.31.9,91.246.31.2",
+		"network.egress.provider-network": "public",
+		"network.egress.router-address":   "100.66.0.2",
+		"network.egress.vrf-id":           "40000",
+	})
+}
+
+func sharedVpcInput(t *testing.T) VpcInput {
+	t.Helper()
+	in := vpcInput(t, true, bgpValues(networkEgressValues()), 1000)
+	in.Network.Status.ServicesIdentity = "100.67.0.65"
+	return in
+}
+
+func TestVpcTransitRouterPort(t *testing.T) {
+	if got := transitRouterPort("3-acme", "wan-east"); got != "v-3-acme-provider-wan-east" {
+		t.Fatalf("transit router port %q", got)
+	}
+}
+
+func TestPlanVpcSharedEgress(t *testing.T) {
+	in := sharedVpcInput(t)
+	in.Network.Spec.CIDR = ""
+	in.Network.Spec.CIDRs = []string{"172.20.0.0/16", "10.100.0.0/16"}
+	reroute := fabric.PolicyRoute{
+		Priority: 20000, Action: "reroute", NextHopIP: "100.66.0.2",
+		Match: `outport == "acme-provider-transit" && ip4.src == {10.100.0.0/16, 172.20.0.0/16} && ip4.dst != {10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 100.64.0.0/10}`,
+	}
+	check := func(want ...fabric.PolicyRoute) {
+		t.Helper()
+		spec, ext := PlanVpc(in)
+		if ext.Reason != ReasonConnected || spec.DefaultRoute == nil || *spec.DefaultRoute != (fabric.StaticRoute{CIDR: "0.0.0.0/0", NextHop: "100.65.0.1"}) {
+			t.Fatalf("default route %+v, external %+v", spec.DefaultRoute, ext)
+		}
+		if !slices.Equal(spec.PolicyRoutes, want) {
+			t.Fatalf("policies %+v, want %+v", spec.PolicyRoutes, want)
+		}
+	}
+	check(reroute)
+	in.FIPSources = []string{"10.100.1.8", "10.100.1.8", "10.100.1.3"}
+	in.LBSources = []LBSource{
+		{Protocol: "UDP", Addresses: []string{"10.100.1.9"}, Port: 5353},
+		{Protocol: "TCP", Addresses: []string{"10.100.1.6", "10.100.1.5", "10.100.1.6"}, Port: 8080},
+		{Protocol: "TCP", Addresses: []string{"10.100.1.5", "10.100.1.6"}, Port: 8080},
+		{Protocol: "TCP", Port: 8443},
+	}
+	want := []fabric.PolicyRoute{
+		{Priority: 30000, Action: "allow", Match: "ip4.src == {10.100.1.3, 10.100.1.8}"},
+		{Priority: 29000, Action: "allow", Match: "ip4.src == {10.100.1.5, 10.100.1.6} && tcp.src == 8080"},
+		{Priority: 29000, Action: "allow", Match: "ip4.src == {10.100.1.9} && udp.src == 5353"},
+		reroute,
+	}
+	check(want...)
+	slices.Reverse(in.Network.Spec.CIDRs)
+	slices.Reverse(in.FIPSources)
+	slices.Reverse(in.LBSources)
+	check(want...)
+}
+
+func TestEgressMode(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		change func(*VpcInput)
+		want   string
+	}{
+		{"default", func(in *VpcInput) {}, "Shared"},
+		{"shared", func(in *VpcInput) { in.Network.Spec.InternetAccess = "Shared" }, "Shared"},
+		{"private", func(in *VpcInput) { in.Network.Spec.InternetAccess = "Private" }, "Private"},
+		{"gateway", func(in *VpcInput) { in.Gateway = true }, "Dedicated"},
+		{"gateway with private", func(in *VpcInput) {
+			in.Gateway = true
+			in.Network.Spec.InternetAccess = "Private"
+		}, "Dedicated"},
+		{"disabled", func(in *VpcInput) { in.Config.Egress.Addresses = nil }, "None"},
+		{"incomplete", func(in *VpcInput) { in.Config.Egress.VrfID = 0 }, "None"},
+		{"incomplete bgp", func(in *VpcInput) { in.Config.BGP.Transit = "" }, "None"},
+		{"l2", func(in *VpcInput) { in.Config.EIPMode = EIPModeL2 }, "None"},
+		{"no identity", func(in *VpcInput) { in.Network.Status.ServicesIdentity = "" }, "None"},
+		{"unmapped identity", func(in *VpcInput) { in.Network.Status.ServicesIdentity = "100.68.0.1" }, "None"},
+		{"no external", func(in *VpcInput) { in.Network.Spec.EnableExternal = false }, "None"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			in := sharedVpcInput(t)
+			in.FIPSources = []string{"10.100.1.3"}
+			tc.change(&in)
+			if got := EgressMode(in); got != tc.want {
+				t.Fatalf("egress %q, want %q", got, tc.want)
+			}
+			spec, _ := PlanVpc(in)
+			if (len(spec.PolicyRoutes) > 0) != (tc.want == "Shared") {
+				t.Fatalf("policies for %s: %+v", tc.want, spec.PolicyRoutes)
+			}
+		})
+	}
+}
+
 func TestNextVrfIDStartsAt1000(t *testing.T) {
 	if id, err := NextVrfID(nil); err != nil || id != 1000 {
 		t.Fatal(id, err)

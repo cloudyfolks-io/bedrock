@@ -3,6 +3,7 @@ package network
 import (
 	"cmp"
 	"fmt"
+	"net/netip"
 	"slices"
 	"strings"
 
@@ -14,6 +15,11 @@ const (
 	firstVrfID  = 1000
 	lastVrfID   = 65535
 	defaultCIDR = "0.0.0.0/0"
+
+	egressNone      = "None"
+	egressShared    = "Shared"
+	egressDedicated = "Dedicated"
+	egressPrivate   = "Private"
 )
 
 type VpcInput struct {
@@ -24,6 +30,15 @@ type VpcInput struct {
 	Attached      []string
 	AttachedRoute string
 	Peers         []PeerLink
+	Gateway       bool
+	FIPSources    []string
+	LBSources     []LBSource
+}
+
+type LBSource struct {
+	Protocol  string
+	Addresses []string
+	Port      int32
 }
 
 type External struct {
@@ -40,7 +55,68 @@ func PlanVpc(in VpcInput) (fabric.VpcSpec, External) {
 func withRouting(spec fabric.VpcSpec, in VpcInput) fabric.VpcSpec {
 	spec.Peerings = vpcPeerings(in.Peers)
 	spec.StaticRoutes = vpcStaticRoutes(in)
+	if EgressMode(in) == egressShared {
+		spec.PolicyRoutes = sharedEgressPolicies(in)
+	}
 	return spec
+}
+
+func EgressMode(in VpcInput) string {
+	switch {
+	case !in.Network.Spec.EnableExternal:
+		return egressNone
+	case in.Gateway:
+		return egressDedicated
+	case in.Network.Spec.InternetAccess == egressPrivate:
+		return egressPrivate
+	case !in.Config.Egress.Enabled() || len(MissingEgressSettings(in.Config)) != 0 || len(MissingBGPSettings(in.Config)) != 0:
+		return egressNone
+	case sharedEgressAddress(in) == "":
+		return egressNone
+	default:
+		return egressShared
+	}
+}
+
+func sharedEgressAddress(in VpcInput) string {
+	identity, err := netip.ParseAddr(in.Network.Status.ServicesIdentity)
+	if err != nil {
+		return ""
+	}
+	address, ok := EgressAddressFor(identity, in.Config)
+	if !ok {
+		return ""
+	}
+	return address.String()
+}
+
+func transitRouterPort(network, transit string) string {
+	return VpcName(network) + "-" + ExternalSubnetName(transit)
+}
+
+func sourceMatch(addresses []string) string {
+	sorted := slices.Sorted(slices.Values(addresses))
+	return "ip4.src == {" + strings.Join(slices.Compact(sorted), ", ") + "}"
+}
+
+func sharedEgressPolicies(in VpcInput) []fabric.PolicyRoute {
+	var routes []fabric.PolicyRoute
+	if len(in.FIPSources) != 0 {
+		routes = append(routes, fabric.PolicyRoute{Priority: 30000, Action: "allow", Match: sourceMatch(in.FIPSources)})
+	}
+	var matches []string
+	for _, source := range in.LBSources {
+		if len(source.Addresses) != 0 {
+			matches = append(matches, fmt.Sprintf("%s && %s.src == %d", sourceMatch(source.Addresses), strings.ToLower(source.Protocol), source.Port))
+		}
+	}
+	slices.Sort(matches)
+	for _, match := range slices.Compact(matches) {
+		routes = append(routes, fabric.PolicyRoute{Priority: 29000, Action: "allow", Match: match})
+	}
+	port := transitRouterPort(in.Network.Name, in.Config.BGP.Transit)
+	match := fmt.Sprintf(`outport == %q && %s && ip4.dst != {10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 100.64.0.0/10}`, port, sourceMatch(in.Network.Spec.Ranges()))
+	return append(routes, fabric.PolicyRoute{Priority: 20000, Action: "reroute", Match: match, NextHopIP: in.Config.Egress.RouterAddress.String()})
 }
 
 func vpcPeerings(links []PeerLink) []fabric.Peering {
