@@ -11,15 +11,19 @@ var bucketKeys = []string{"registry.bucket", "database.backup.bucket"}
 
 var retentionKeys = []string{"database.backup.retention-days-min", "database.backup.retention-days-max"}
 
-const tenantManagementEnabledKey = "network.tenant-management.enabled"
+const (
+	tenantManagementEnabledKey = "network.tenant-management.enabled"
+	egressAddressesKey         = "network.egress.addresses"
+	egressManagedCIDRKey       = "network.egress.managed-cidr"
+)
 
 var tenantManagementRangeKeys = []string{"network.tenant-management.workload-cidr", "network.tenant-management.managed-cidr"}
 
-var addressRangeKeys = append([]string{"database.vip-range", "network.services.identity-range", "network.load-balancer.cidr"}, tenantManagementRangeKeys...)
+var addressRangeKeys = append([]string{"database.vip-range", "network.services.identity-range", "network.load-balancer.cidr", egressManagedCIDRKey}, tenantManagementRangeKeys...)
 
 func Conflict(key string, values map[string]string) error {
 	switch {
-	case slices.Contains(addressRangeKeys, key) || key == tenantManagementEnabledKey:
+	case slices.Contains(addressRangeKeys, key) || key == tenantManagementEnabledKey || key == egressAddressesKey:
 		return RangeConflict(values)
 	case slices.Contains(bucketKeys, key):
 		return BucketConflict(values)
@@ -45,10 +49,13 @@ func BucketConflict(values map[string]string) error {
 }
 
 func RangeConflict(values map[string]string) error {
-	enabled := effectiveValue(tenantManagementEnabledKey, values) == "true"
+	tenantManagementEnabled := effectiveValue(tenantManagementEnabledKey, values) == "true"
 	prefixes := make([]netip.Prefix, len(addressRangeKeys))
 	for i, key := range addressRangeKeys {
-		if !enabled && slices.Contains(tenantManagementRangeKeys, key) {
+		if !tenantManagementEnabled && slices.Contains(tenantManagementRangeKeys, key) {
+			continue
+		}
+		if key == egressManagedCIDRKey && values[egressAddressesKey] == "" {
 			continue
 		}
 		prefixes[i], _ = netip.ParsePrefix(effectiveValue(key, values))

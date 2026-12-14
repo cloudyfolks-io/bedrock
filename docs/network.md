@@ -410,6 +410,19 @@ A slow lease write must not move an address, because each move resets every flow
 A node that stops still loses its addresses to another node in 15 seconds.
 The DaemonSet sets these values itself, so they win over the ConfigMap `kube-vip` of an older release.
 
+## Shared egress
+
+Shared egress is off until you set `network.egress.addresses`.
+It requires `network.eip-mode` set to `bgp` and a configured [services plane](#services-plane).
+Set `network.egress.vrf-id` to an unused routing table ID.
+Choose a provider network with the `tenant` role for `network.egress.provider-network`.
+Reserve each shared address and the optional `network.egress.managed-address` in its `excludeIPs`.
+Keep the shared addresses in a stable order because the order determines which address each block of services identities uses.
+
+Choose an unused `network.egress.router-address` in the first /24 of the services provider network, distinct from the gateway and resolver.
+For an identity range of `100.67.0.0/17`, the default `network.egress.block-prefix` of `26` gives 512 blocks of 64 addresses.
+While shared egress is enabled, Bedrock reserves `network.egress.managed-cidr` for the managed subnet even if `network.reserved-cidrs` does not cover it.
+
 ## Elastic IPs
 
 An `ElasticIP` reserves an address from a provider network.
@@ -853,6 +866,7 @@ No Network range and no Subnet can overlap them, even when you set `network.rese
 The two ranges must not overlap each other.
 They must not overlap the other ranges of Bedrock.
 These are the ranges of the settings `network.load-balancer.cidr`, `network.services.identity-range` and `database.vip-range`, the provider networks, the peering range, and the management, join, pod and service ranges of the cluster.
+When shared egress is enabled, the tenant management ranges must also avoid `network.egress.managed-cidr`.
 Bedrock refuses an overlap with the event reason `InvalidSettings`.
 The prefix of each range must be 30 or shorter.
 
@@ -1009,6 +1023,14 @@ The Traefik of Bedrock reads IngressRoutes, Middlewares, ServersTransports and I
 | `network.services.provider-network` | empty | Name of the provider network with the role `services`. Every external Network attaches to it. Empty turns the services plane off. |
 | `network.services.identity-range` | empty | IPv4 network inside the services provider network. Each Network gets one address from it for source NAT. The prefix must be 30 or shorter. |
 | `network.services.resolver` | empty | IPv4 address of the resolver on the services plane. DHCP gives it to guests when `network.dns-servers` is empty. |
+| `network.egress.addresses` | empty | Ordered comma list of up to 16 distinct IPv4 addresses for [shared egress](#shared-egress). Empty turns it off. |
+| `network.egress.provider-network` | empty | DNS label of the tenant provider network. Its CIDR and `excludeIPs` must contain all shared addresses. |
+| `network.egress.router-address` | empty | IPv4 address in the first /24 of the services provider network, distinct from its gateway and the resolver. |
+| `network.egress.block-prefix` | `26` | Prefix length for blocks of services identities, from 20 to 30. It must be at least the prefix length of `network.services.identity-range`. |
+| `network.egress.vrf-id` | empty | VRF ID for the shared egress router. Required whenever `network.egress.addresses` is nonempty. Choose an unused ID from 1 to 65535, excluding 253 to 255 and all IDs in `network.bgp.redistribute-tables`. |
+| `network.egress.managed-cidr` | `100.88.0.0/16` | IPv4 range of the managed subnet. The prefix must be 30 or shorter. No Network range or Subnet may overlap it while shared egress is enabled. |
+| `network.egress.managed-address` | empty | Optional IPv4 address for source NAT of the managed subnet. It must be in the tenant provider network's `excludeIPs`. |
+| `network.egress.blocked-ports` | `25` | Comma list of distinct TCP destination ports from 1 to 65535 to block on shared egress. `none` blocks no ports. |
 | `network.reserved-cidrs` | `100.64.0.0/10` | Comma list of IPv4 networks. No Network range and no Subnet can overlap them. They belong to the platform planes. The tenant management ranges and the load balancer plane are reserved also when they are not in this list. |
 | `network.subnet-allowed-ranges` | `10.0.0.0/8,172.16.0.0/12,192.168.0.0/16` | Comma list of IPv4 networks. Every Subnet must be inside one of them. Use `0.0.0.0/0` to allow every address. |
 | `network.mtu` | empty | MTU in bytes, from 576 to 9000, of every Subnet that sets no `mtu`. Empty lets Fabric choose. A running guest learns a new value at its next DHCP lease, and the pod interface of a VM keeps its MTU until the VM restarts. |
@@ -1032,7 +1054,7 @@ Then take the action in the table.
 | `Applied` | The Subnet is programmed. No action. |
 | `Attached` | The ElasticIP is attached to its target. No action. |
 | `BGPNotConfigured` | Bgp mode misses a Setting. Set the keys that the message names. |
-| `CIDRReserved` | The Subnet CIDR overlaps a provider network, the join subnet, a management range or a range of `network.reserved-cidrs`. A Network gets this reason when one of its ranges overlaps a range of `network.reserved-cidrs`. Use another CIDR. A provisioned Subnet or Network shows the same text in the condition `RangePolicy`, and it stays `Ready`. |
+| `CIDRReserved` | The Network or Subnet overlaps a range in `network.reserved-cidrs`, the load balancer plane or the managed subnet of shared egress when enabled. A Subnet can also overlap a provider network, the join subnet or a management range. Use another CIDR. A provisioned Subnet or Network shows the same text in the condition `RangePolicy`, and it stays `Ready`. |
 | `CIDROutsideNetwork` | The Subnet CIDR is not inside any range of the Network. Use another CIDR, or add a range to `cidrs` of the Network. |
 | `CIDROutsideAllowedRanges` | The Subnet CIDR is not inside a range of `network.subnet-allowed-ranges`. Use another CIDR, or ask an administrator to change the Setting. A provisioned Subnet shows the same text in the condition `RangePolicy`, and it stays `Ready`. |
 | `CIDROverlap` | An older Subnet overlaps this one. Use another CIDR. |

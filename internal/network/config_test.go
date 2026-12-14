@@ -2,7 +2,9 @@ package network
 
 import (
 	"context"
+	"maps"
 	"net/netip"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -43,6 +45,122 @@ func TestParseConfigLoadBalancerPlane(t *testing.T) {
 	cfg, err = ParseConfig(map[string]string{"network.load-balancer.cidr": "100.70.0.0/16", "network.load-balancer.gateway": "100.70.0.254"})
 	if err != nil || cfg.LoadBalancer != (LoadBalancerPlane{CIDR: netip.MustParsePrefix("100.70.0.0/16"), Gateway: netip.MustParseAddr("100.70.0.254")}) {
 		t.Fatalf("custom %+v, error %v", cfg.LoadBalancer, err)
+	}
+}
+
+func TestParseConfigEgressDisabledByDefault(t *testing.T) {
+	cfg := configOf(t, nil)
+	want := Egress{BlockPrefix: 26, ManagedCIDR: netip.MustParsePrefix("100.88.0.0/16"), BlockedPorts: []int{25}}
+	if cfg.Egress.Enabled() || !reflect.DeepEqual(cfg.Egress, want) {
+		t.Fatalf("unexpected egress defaults %+v", cfg.Egress)
+	}
+	if got := MissingEgressSettings(cfg); len(got) != 0 {
+		t.Fatalf("disabled egress requires %v", got)
+	}
+}
+
+func TestParseConfigEgress(t *testing.T) {
+	cfg := configOf(t, map[string]string{
+		"network.eip-mode":                "bgp",
+		"network.egress.addresses":        "192.0.2.9,192.0.2.2",
+		"network.egress.provider-network": "public",
+		"network.egress.router-address":   "100.66.0.2",
+		"network.egress.block-prefix":     "27",
+		"network.egress.vrf-id":           "40000",
+		"network.egress.managed-cidr":     "100.89.0.0/16",
+		"network.egress.managed-address":  "192.0.2.10",
+		"network.egress.blocked-ports":    "587,25",
+	})
+	want := Egress{
+		Addresses:       []netip.Addr{netip.MustParseAddr("192.0.2.9"), netip.MustParseAddr("192.0.2.2")},
+		ProviderNetwork: "public",
+		RouterAddress:   netip.MustParseAddr("100.66.0.2"),
+		BlockPrefix:     27,
+		VrfID:           40000,
+		ManagedCIDR:     netip.MustParsePrefix("100.89.0.0/16"),
+		ManagedAddress:  netip.MustParseAddr("192.0.2.10"),
+		BlockedPorts:    []int{587, 25},
+	}
+	if !cfg.Egress.Enabled() || !reflect.DeepEqual(cfg.Egress, want) {
+		t.Fatalf("egress %+v, want %+v", cfg.Egress, want)
+	}
+}
+
+func TestParseConfigEgressBlockedPorts(t *testing.T) {
+	cfg := configOf(t, map[string]string{"network.egress.blocked-ports": "none"})
+	if len(cfg.Egress.BlockedPorts) != 0 {
+		t.Fatalf("blocked ports for none = %v, want []", cfg.Egress.BlockedPorts)
+	}
+	cfg = configOf(t, map[string]string{"network.egress.blocked-ports": ""})
+	if !slices.Equal(cfg.Egress.BlockedPorts, []int{25}) {
+		t.Fatalf("default blocked ports %v, want [25]", cfg.Egress.BlockedPorts)
+	}
+}
+
+func TestMissingEgressSettings(t *testing.T) {
+	const pools = `[{"name":"public","role":"tenant","interface":"b","cidr":"192.0.2.0/24","gateway":"192.0.2.1","excludeIPs":["192.0.2.2..192.0.2.9","192.0.2.10"]},` + servicesPool + `]`
+	cases := map[string]struct {
+		overrides map[string]string
+		want      []string
+	}{
+		"complete":                  {nil, nil},
+		"default tenant role":       {map[string]string{"network.provider-networks": strings.Replace(pools, `"role":"tenant",`, "", 1)}, nil},
+		"disabled":                  {map[string]string{"network.egress.addresses": "", "network.eip-mode": "l2", "network.egress.vrf-id": ""}, nil},
+		"l2 unsupported":            {map[string]string{"network.eip-mode": "l2"}, []string{"network.eip-mode"}},
+		"l2 without vrf":            {map[string]string{"network.eip-mode": "l2", "network.egress.vrf-id": ""}, []string{"network.eip-mode", "network.egress.vrf-id"}},
+		"l2 with redistributed vrf": {map[string]string{"network.eip-mode": "l2", "network.egress.vrf-id": "200", "network.bgp.redistribute-tables": "198,200"}, []string{"network.eip-mode", "network.egress.vrf-id"}},
+		"missing provider":          {map[string]string{"network.egress.provider-network": ""}, []string{"network.egress.provider-network"}},
+		"unknown provider":          {map[string]string{"network.egress.provider-network": "ghost"}, []string{"network.egress.provider-network"}},
+		"wrong role":                {map[string]string{"network.provider-networks": strings.Replace(pools, "tenant", "platform", 1)}, []string{"network.egress.provider-network"}},
+		"outside provider":          {map[string]string{"network.egress.addresses": "192.0.2.2,192.0.3.2"}, []string{"network.egress.addresses"}},
+		"not excluded":              {map[string]string{"network.egress.addresses": "192.0.2.2,192.0.2.11"}, []string{"network.egress.addresses"}},
+		"managed excluded":          {map[string]string{"network.egress.managed-address": "192.0.2.10"}, nil},
+		"managed not excluded":      {map[string]string{"network.egress.managed-address": "192.0.2.11"}, []string{"network.egress.managed-address"}},
+		"no services plane":         {map[string]string{"network.services.provider-network": ""}, []string{"network.services.provider-network"}},
+		"incomplete services":       {map[string]string{"network.services.identity-range": ""}, []string{"network.services.identity-range"}},
+		"missing router":            {map[string]string{"network.egress.router-address": ""}, []string{"network.egress.router-address"}},
+		"outside first /24":         {map[string]string{"network.egress.router-address": "100.66.1.2"}, []string{"network.egress.router-address"}},
+		"gateway":                   {map[string]string{"network.egress.router-address": "100.66.0.1"}, []string{"network.egress.router-address"}},
+		"resolver":                  {map[string]string{"network.egress.router-address": "100.66.0.53"}, []string{"network.egress.router-address"}},
+		"block too large":           {map[string]string{"network.services.identity-range": "100.67.0.0/27"}, []string{"network.egress.block-prefix"}},
+		"one block":                 {map[string]string{"network.services.identity-range": "100.67.0.0/26"}, nil},
+		"no vrf":                    {map[string]string{"network.egress.vrf-id": ""}, []string{"network.egress.vrf-id"}},
+		"redistributed vrf":         {map[string]string{"network.egress.vrf-id": "200", "network.bgp.redistribute-tables": "198,200"}, []string{"network.egress.vrf-id"}},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			values := servicesValues(pools, map[string]string{
+				"network.eip-mode":                "bgp",
+				"network.egress.addresses":        "192.0.2.9,192.0.2.2",
+				"network.egress.provider-network": "public",
+				"network.egress.router-address":   "100.66.0.2",
+				"network.egress.vrf-id":           "40000",
+			})
+			maps.Copy(values, tc.overrides)
+			got := MissingEgressSettings(configOf(t, values))
+			keys := make([]string, len(got))
+			for i, issue := range got {
+				keys[i], _, _ = strings.Cut(issue, "=")
+			}
+			if !slices.Equal(keys, tc.want) {
+				t.Fatalf("missing %v, want keys %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestManagedCIDRReserved(t *testing.T) {
+	cfg := configOf(t, map[string]string{"network.reserved-cidrs": "192.0.2.0/24", "network.egress.addresses": "192.0.2.2"})
+	got := NetworkReservedOverlap([]string{"100.88.1.0/24"}, append(SettingReserved(cfg), PlaneReserved(cfg)...))
+	if got == nil || got.Reason != ReasonCIDRReserved {
+		t.Fatalf("Network overlapping the managed egress range: %+v", got)
+	}
+	if got := ReservedOverlap("100.88.1.0/24", ReservedRanges(cfg, "", "", nil)); got == nil || got.Reason != ReasonCIDRReserved {
+		t.Fatalf("Subnet overlapping the managed egress range: %+v", got)
+	}
+	cfg.Egress.Addresses = nil
+	if got := NetworkReservedOverlap([]string{"100.88.1.0/24"}, ReservedRanges(cfg, "", "", nil)); got != nil {
+		t.Fatalf("disabled egress reserved a range: %+v", got)
 	}
 }
 
