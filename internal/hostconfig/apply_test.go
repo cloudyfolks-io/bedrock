@@ -154,12 +154,20 @@ func TestApplyRestartsChangedEnabledUnits(t *testing.T) {
 
 func TestApplyRemovesMirrorsNoLongerWanted(t *testing.T) {
 	root := t.TempDir()
-	stale := filepath.Join(root, "etc", "k0s", "containerd.d", "certs.d", "_default", "hosts.toml")
-	if err := os.MkdirAll(filepath.Dir(stale), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(stale, []byte("[host.\"https://old.example\"]\n"), 0o644); err != nil {
-		t.Fatal(err)
+	certs := filepath.Join(root, "etc", "k0s", "containerd.d", "certs.d")
+	stale := filepath.Join(certs, "quay.io", "hosts.toml")
+	handWritten := filepath.Join(certs, "_default", "hosts.toml")
+	for path, content := range map[string]string{
+		stale: "[host.\"https://old.example\"]\n",
+		filepath.Join(certs, "quay.io", host.RegistryMarker): "registry = \"quay.io\"\n",
+		handWritten: "server = \"https://127.0.0.1:1\"\n",
+	} {
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
 	}
 	exec := &host.FakeExec{ResponsePrefixes: map[string]string{"sysctl -p ": ""}}
 	steps := Apply(context.Background(), Deps{Exec: exec, Root: root, Packages: pkgmgr.Manager{Exec: exec, Family: "apt", Root: root}}, v1alpha1.HostConfigSpec{})
@@ -167,7 +175,31 @@ func TestApplyRemovesMirrorsNoLongerWanted(t *testing.T) {
 		t.Fatalf("containerdMirrors %+v", stateOf(steps, "containerdMirrors"))
 	}
 	if _, err := os.Stat(filepath.Dir(stale)); !os.IsNotExist(err) {
-		t.Fatalf("a mirror no longer in the HostConfig must be removed, stat error %v", err)
+		t.Fatalf("a mirror Bedrock wrote and no longer in the HostConfig must be removed, stat error %v", err)
+	}
+	if got, err := os.ReadFile(handWritten); err != nil || string(got) != "server = \"https://127.0.0.1:1\"\n" {
+		t.Fatalf("a hand-written registry dir must stay: %q %v", got, err)
+	}
+}
+
+func TestApplyReportsAHandWrittenMirrorDir(t *testing.T) {
+	root := t.TempDir()
+	handWritten := filepath.Join(root, "etc", "k0s", "containerd.d", "certs.d", "_default", "hosts.toml")
+	if err := os.MkdirAll(filepath.Dir(handWritten), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(handWritten, []byte("server = \"https://127.0.0.1:1\"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	exec := &host.FakeExec{ResponsePrefixes: map[string]string{"sysctl -p ": ""}}
+	spec := v1alpha1.HostConfigSpec{ContainerdMirrors: []v1alpha1.MirrorSpec{{Registry: "_default", Endpoint: "https://mirror.example"}}}
+	steps := Apply(context.Background(), Deps{Exec: exec, Root: root, Packages: pkgmgr.Manager{Exec: exec, Family: "apt", Root: root}}, spec)
+	got := stateOf(steps, "containerdMirrors")
+	if got.State != StateFailed || !strings.Contains(got.Message, filepath.Dir(handWritten)) || !strings.Contains(got.Message, "hand-written") {
+		t.Fatalf("containerdMirrors %+v", got)
+	}
+	if b, _ := os.ReadFile(handWritten); string(b) != "server = \"https://127.0.0.1:1\"\n" {
+		t.Fatalf("hand-written hosts.toml changed: %q", b)
 	}
 }
 

@@ -307,6 +307,9 @@ func TestRunJoinWritesMirror(t *testing.T) {
 	if !strings.Contains(string(got), "https://m.example") {
 		t.Fatalf("hosts.toml %q", got)
 	}
+	if _, err := os.Stat(filepath.Join(root, "etc", "k0s", "containerd.d", "certs.d", "_default", host.RegistryMarker)); err != nil {
+		t.Fatalf("the mirror dir must carry the Bedrock marker so host management owns it: %v", err)
+	}
 }
 
 type filesAtStart struct {

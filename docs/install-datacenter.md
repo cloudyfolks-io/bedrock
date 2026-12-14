@@ -290,6 +290,40 @@ kubectl get cluster cluster -o jsonpath='{range .status.conditions[*]}{.type}={.
 - To take k0s off a host, run `sudo bedrock reset --yes`, not `k0s reset`
   alone. See `docs/storage.md#reset-a-host-with-guest-volumes`.
 
+## Registry configuration on the hosts
+
+containerd on a host reads its registry configuration from
+`/etc/k0s/containerd.d/certs.d/<registry>/hosts.toml` (`_default` is for
+every registry without its own directory). You can write your own
+directories there, for example an air-gap block that keeps the host off the
+internet (`_default/hosts.toml` with `server = "https://127.0.0.1:1"`) or a
+private CA for one registry. Bedrock never changes or removes them.
+
+Bedrock writes a directory only for `spec.registry.mirror` of the Cluster
+(the registry `_default`): `bedrock init` and `bedrock join` write it, and
+the agent of a Host with `spec.management.enabled: true` writes it, changes
+it when the mirror changes and removes it when the mirror is unset. Each
+directory Bedrock writes holds a file `.bedrock-managed` (containerd reads
+only `hosts.toml` there); Bedrock changes and removes only directories with
+this file. Bedrock also writes `/etc/k0s/containerd.d/cri-registry.toml`
+(it only points containerd at `certs.d`) when a mirror is set.
+
+- **A directory of yours where Bedrock would write the mirror.** If
+  `certs.d/_default` exists without `.bedrock-managed` and differs from
+  what Bedrock would write, Bedrock leaves it alone: it does not overwrite
+  registry configuration it did not write. `bedrock init` and `bedrock join`
+  stop with an error that names the directory. On a managed Host the step
+  `containerdMirrors` fails and the condition `ManagementApplied` is
+  `False` with the reason `StepFailed` and the same message; the agent
+  tries again each interval. Remove the directory to let Bedrock write the
+  mirror, or unset `spec.registry.mirror` to keep your configuration.
+- **A directory Bedrock wrote before the marker existed.** A `_default`
+  directory that holds only the `hosts.toml` Bedrock writes for the current
+  mirror is Bedrock's: Bedrock adds `.bedrock-managed` to it.
+- **To take over a directory of Bedrock**, delete `.bedrock-managed` and
+  change `hosts.toml`. If the mirror is still set, the agent then reports
+  the directory as in the first case.
+
 ## Not covered yet
 
 - Bedrock renews the k0s control-plane certificates (1 year) by itself: it

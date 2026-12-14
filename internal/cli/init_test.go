@@ -715,6 +715,9 @@ func TestRunInitWritesMirror(t *testing.T) {
 	if !strings.Contains(string(hosts), `[host."https://mirror.example.com"]`) {
 		t.Fatalf("hosts.toml %q", hosts)
 	}
+	if _, err := os.Stat(filepath.Join(root, "etc", "k0s", "containerd.d", "certs.d", "_default", host.RegistryMarker)); err != nil {
+		t.Fatalf("the mirror dir must carry the Bedrock marker so host management owns it: %v", err)
+	}
 }
 
 func TestKubeVIPDataEnablesServicesMode(t *testing.T) {
