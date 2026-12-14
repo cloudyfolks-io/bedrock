@@ -2,7 +2,7 @@ build_push_secret=build-push
 build_git_secret=build-git
 
 build_manifest() {
-  local name=$1 type=$2 push=$3
+  local name=$1 type=$2 push=$3 subnet=${4-default}
   cat <<BUILD
 apiVersion: bedrock.cloudyfolks.io/v1alpha1
 kind: Build
@@ -18,9 +18,13 @@ spec:
   output:
     image: registry.example.test/acme/shop:$name
     pushSecretRef: $push
-  network:
-    subnetRef: default
 BUILD
+  if [ -n "$subnet" ]; then
+    cat <<BUILD
+  network:
+    subnetRef: $subnet
+BUILD
+  fi
 }
 
 build_kata_ready() {
@@ -70,6 +74,24 @@ build_kata_gate() {
   build_manifest gated-pack buildpacks "$build_push_secret" | kubectl -n "$NS" apply -f -
   wait_reason 120 build gated-pack Ready KataUnavailable -n "$NS"
   expect_equal "" "$(kubectl -n "$NS" get job gated-pack -o name 2>/dev/null || true)" "no job without kata for buildpacks"
+}
+
+build_managed_egress() {
+  local transit selector
+  transit=$(shared_egress_transit)
+  if [ -z "$transit" ]; then
+    echo "shared egress needs BGP and a separate transit provider network: skipping the managed Build check"
+    return 0
+  fi
+  build_manifest managed-egress dockerfile "$build_push_secret" "" | kubectl -n "$NS" apply -f -
+  if ! build_kata_ready; then
+    wait_reason 180 build managed-egress Ready KataUnavailable -n "$NS"
+    echo "the managed subnet resolved but Kata is unavailable: skipping the Build pod check"
+    return 0
+  fi
+  selector=bedrock.cloudyfolks.io/kind=Build,bedrock.cloudyfolks.io/name=managed-egress
+  wait_jsonpath 600 kube-system/egress-managed -n "$NS" get pods -l "$selector" -o jsonpath='{.items[0].metadata.annotations.v1\.multus-cni\.io/default-network}'
+  expect_equal bedrock-egress-managed "$(kubectl -n "$NS" get pods -l "$selector" -o jsonpath='{.items[0].metadata.annotations.egress-managed\.kube-system\.fabric\.cloudyfolks\.io/logical_switch}')" "managed subnet of the Build pod"
 }
 
 build_logs_url() {
