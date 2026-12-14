@@ -3,12 +3,17 @@ package container
 import (
 	"context"
 	"testing"
+	"time"
 
 	batchv1 "k8s.io/api/batch/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/wait"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 
 	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	"github.com/cloudyfolks-io/bedrock/internal/network"
+	"github.com/cloudyfolks-io/bedrock/internal/network/fabrictest"
 )
 
 func buildPhase(t *testing.T, c client.Client, namespace, name string) (string, string) {
@@ -51,4 +56,51 @@ func TestSetupRunsBuildsAndFollowsTheirJobs(t *testing.T) {
 		phase, _ := buildPhase(t, c, ns, "shop")
 		return phase == v1alpha1.BuildPhaseSucceeded
 	})
+}
+
+func TestSetupStartsBuildWhenManagedEgressBecomesReady(t *testing.T) {
+	c, cfg := startFreshEnv(t)
+	ns := seedBuildWithoutNetwork(t, c)
+	setSetting(t, c, "network.dns-servers", "10.100.0.2")
+	createObject(t, c, managedBuildSubnet())
+	startManager(t, cfg)
+	createBuild(t, c, ns, "shop", withoutSubnet)
+	eventually(t, "the managed egress gate", func() bool {
+		phase, reason := buildPhase(t, c, ns, "shop")
+		return phase == v1alpha1.BuildPhasePending && reason == ReasonManagedEgressNotConfigured
+	})
+	ctx := context.Background()
+	must(t, fabrictest.MarkSubnetReady(ctx, c, network.EgressManagedSubnetName))
+	must(t, wait.PollUntilContextTimeout(ctx, 200*time.Millisecond, buildGateRetry/2, true, func(ctx context.Context) (bool, error) {
+		var job batchv1.Job
+		err := c.Get(ctx, client.ObjectKey{Namespace: ns, Name: "shop"}, &job)
+		return err == nil, client.IgnoreNotFound(err)
+	}))
+}
+
+func TestBuildManagedEgressWatch(t *testing.T) {
+	ctx := context.Background()
+	c := buildNetworkClient(t)
+	subnet := managedBuildSubnet()
+	createObject(t, c, subnet)
+	changes := managedEgressSubnetChanged()
+	other := subnet.DeepCopy()
+	other.SetName("other")
+	if changes.Create(event.CreateEvent{Object: other}) || changes.Update(event.UpdateEvent{ObjectOld: subnet, ObjectNew: subnet}) {
+		t.Fatal("an unrelated subnet or unchanged readiness triggered the watch")
+	}
+	must(t, fabrictest.MarkSubnetReady(ctx, c, subnet.GetName()))
+	ready := subnet.DeepCopy()
+	must(t, c.Get(ctx, client.ObjectKeyFromObject(subnet), ready))
+	if !changes.Update(event.UpdateEvent{ObjectOld: subnet, ObjectNew: ready}) {
+		t.Fatal("the watch missed the managed subnet becoming ready")
+	}
+	pending := createBuild(t, c, "acme-web", "pending", withoutSubnet)
+	createBuild(t, c, "acme-web", "project", noBuildMutation)
+	started := createBuild(t, c, "acme-api", "started", withoutSubnet)
+	updateStatus(t, c, &started, func(b *v1alpha1.Build) { b.Status.JobName = b.Name })
+	got := newBuildReconciler(c).pendingBuilds(ctx, ready)
+	if len(got) != 1 || got[0].NamespacedName != client.ObjectKeyFromObject(&pending) {
+		t.Fatalf("managed egress requests %v", got)
+	}
 }

@@ -8,11 +8,13 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	nodev1 "k8s.io/api/node/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/addons"
 	"github.com/cloudyfolks-io/bedrock/internal/network"
+	"github.com/cloudyfolks-io/bedrock/internal/network/fabric"
 	"github.com/cloudyfolks-io/bedrock/internal/settings"
 )
 
@@ -129,6 +131,9 @@ func (r BuildResolver) stepTimeout(ctx context.Context, b v1alpha1.Build, in Bui
 
 func (r BuildResolver) stepSubnet(ctx context.Context, b v1alpha1.Build, in BuildInput) (BuildInput, *Gate, error) {
 	name := b.Spec.Network.SubnetRef
+	if name == "" {
+		return r.managedEgress(ctx, in)
+	}
 	subnet, cfg, gate, err := Resolver{Client: r.Client}.resolveSubnet(ctx, b.Namespace, name)
 	if err != nil || gate != nil {
 		return in, gate, err
@@ -145,7 +150,36 @@ func (r BuildResolver) stepSubnet(ctx context.Context, b v1alpha1.Build, in Buil
 	return in, nil, nil
 }
 
+func fabricSubnet() *unstructured.Unstructured {
+	subnet := &unstructured.Unstructured{}
+	subnet.SetGroupVersionKind(fabric.SubnetGVK)
+	return subnet
+}
+
+func (r BuildResolver) managedEgress(ctx context.Context, in BuildInput) (BuildInput, *Gate, error) {
+	subnet := fabricSubnet()
+	err := r.Client.Get(ctx, client.ObjectKey{Name: network.EgressManagedSubnetName}, subnet)
+	if err != nil && !notFound(err) {
+		return in, nil, err
+	}
+	if err != nil || !fabric.SubnetReady(subnet) {
+		return in, gateOf(ReasonManagedEgressNotConfigured, "the managed egress subnet %q is missing or not ready", network.EgressManagedSubnetName), nil
+	}
+	cfg, err := network.LoadConfig(ctx, r.Client)
+	if err != nil {
+		return in, nil, err
+	}
+	if len(cfg.DNSServers) == 0 {
+		return in, gateOf(ReasonNoDNSServers, "the Settings network.dns-servers and network.services.resolver are empty, so the build would use the cluster DNS"), nil
+	}
+	in.DNSServers = cfg.DNSServers
+	return in, nil, nil
+}
+
 func (r BuildResolver) stepDefaultGroup(ctx context.Context, b v1alpha1.Build, in BuildInput) (BuildInput, *Gate, error) {
+	if b.Spec.Network.SubnetRef == "" {
+		return in, nil, nil
+	}
 	gate, err := Resolver{Client: r.Client}.defaultGroupGate(ctx, b.Namespace)
 	return in, gate, err
 }
