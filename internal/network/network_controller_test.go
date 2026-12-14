@@ -16,6 +16,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
@@ -76,7 +77,7 @@ func bgpSettings(t *testing.T) {
 	}
 }
 
-func sharedNetworkFixture(t *testing.T) externalFixture {
+func networkWithoutEgressRouter(t *testing.T) externalFixture {
 	t.Helper()
 	c := cleanEnv(t)
 	bgpSettings(t)
@@ -94,6 +95,25 @@ func sharedNetworkFixture(t *testing.T) externalFixture {
 	ns := newNamespace(t, network.Spec.TenantRef, unique(t, "p"))
 	requireAccepted(t, c, policySubnet(ns, "default", network.Name, "10.100.1.0/24"))
 	return externalFixture{c: c, tenant: network.Spec.TenantRef, network: network, namespace: ns}
+}
+
+func egressRouterVpc() *unstructured.Unstructured {
+	return fabric.Vpc(underlayMeta("Vpc", EgressVpcName), fabric.VpcSpec{})
+}
+
+func markEgressRouterStandby(t *testing.T, c client.Client) {
+	t.Helper()
+	if err := fabrictest.MarkVpcStandby(context.Background(), c, EgressVpcName); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func sharedNetworkFixture(t *testing.T) externalFixture {
+	t.Helper()
+	f := networkWithoutEgressRouter(t)
+	requireAccepted(t, f.c, egressRouterVpc())
+	markEgressRouterStandby(t, f.c)
+	return f
 }
 
 func requireNetworkEgress(t *testing.T, f externalFixture, mode string, allows ...any) {
@@ -121,6 +141,21 @@ func requireNetworkEgress(t *testing.T, f externalFixture, mode string, allows .
 	if got := specOf(vpc, "staticRoutes"); !reflect.DeepEqual(got, []any{map[string]any{"policy": "policyDst", "cidr": "0.0.0.0/0", "nextHopIP": "100.65.0.1"}}) {
 		t.Fatalf("static routes %v", got)
 	}
+}
+
+func TestNetworkSharedEgressWaitsForRouter(t *testing.T) {
+	f := networkWithoutEgressRouter(t)
+	requireNetworkEgress(t, f, "None")
+	requireAccepted(t, f.c, egressRouterVpc())
+	requireNetworkEgress(t, f, "None")
+	markEgressRouterStandby(t, f.c)
+	requireNetworkEgress(t, f, "Shared")
+	router := vpcOf(t, f.c, EgressVpcName)
+	router.SetLabels(map[string]string{LabelManaged: "true"})
+	if err := f.c.Update(context.Background(), router); err != nil {
+		t.Fatal(err)
+	}
+	requireNetworkEgress(t, f, "None")
 }
 
 func TestNetworkSharedEgress(t *testing.T) {
@@ -182,6 +217,38 @@ func TestNetworkEgressDisabledRemovesPolicies(t *testing.T) {
 	requireNetworkEgress(t, f, "None")
 }
 
+func TestEgressRouterWatch(t *testing.T) {
+	scheme, err := testScheme()
+	if err != nil {
+		t.Fatal(err)
+	}
+	external := networkOf("external", "acme", "10.100.0.0/16")
+	external.Spec.EnableExternal = true
+	internal := networkOf("internal", "acme", "10.101.0.0/16")
+	pending := egressRouterVpc()
+	c := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(pending).WithObjects(pending, external, internal).Build()
+	markEgressRouterStandby(t, c)
+	ready := vpcOf(t, c, EgressVpcName)
+	watch := egressVpcChanged()
+	if !watch.Create(event.CreateEvent{Object: pending}) || !watch.Delete(event.DeleteEvent{Object: ready}) {
+		t.Fatal("the watch must detect creation and deletion of the egress Vpc")
+	}
+	if watch.Create(event.CreateEvent{Object: newObject(fabric.VpcGVK, "other")}) {
+		t.Fatal("an unrelated Vpc triggered the egress watch")
+	}
+	changed := func(old, current client.Object) bool {
+		return watch.Update(event.UpdateEvent{ObjectOld: old, ObjectNew: current})
+	}
+	foreign := ready.DeepCopy()
+	foreign.SetLabels(nil)
+	if !changed(pending, ready) || !changed(ready, pending) || !changed(ready, foreign) || changed(ready, ready) {
+		t.Fatal("the watch must detect changes in standby and underlay ownership")
+	}
+	if got := externalNetworks(c)(context.Background(), ready); !reflect.DeepEqual(got, []reconcile.Request{requestOf("", external.Name)}) {
+		t.Fatalf("expected only the external Network, got %v", got)
+	}
+}
+
 func TestEgressInputsChooseTheTargetInterfaceAndNetwork(t *testing.T) {
 	scheme, err := testScheme()
 	if err != nil {
@@ -201,9 +268,11 @@ func TestEgressInputsChooseTheTargetInterfaceAndNetwork(t *testing.T) {
 	otherIP.Spec.Target = vmTarget("vm")
 	lb := loadBalancerFor("project", "web", "lb-ip")
 	lb.Spec.Listeners[0].Targets = []v1alpha1.LoadBalancerTarget{{VMRef: "vm", Port: 8080}}
-	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(&in.Network, other, vm, eip, otherIP, lb,
+	router := egressRouterVpc()
+	c := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(router).WithObjects(router, &in.Network, other, vm, eip, otherIP, lb,
 		policySubnet("project", "public", "acme", "10.100.1.0/24"),
 		policySubnet("project", "default", "other", "10.100.1.0/24")).Build()
+	markEgressRouterStandby(t, c)
 	ctx := context.Background()
 	for subnet, address := range map[string]string{"default": "10.100.1.5", "public": "10.100.1.6"} {
 		if err := fabrictest.CreateIP(ctx, c, "vm-"+subnet, "project", "vm", FabricName("project", subnet), address); err != nil {

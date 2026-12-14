@@ -156,6 +156,7 @@ func (r *NetworkReconciler) readyGateway(ctx context.Context, network v1alpha1.N
 }
 
 func (r *NetworkReconciler) egressInputs(ctx context.Context, in *VpcInput) error {
+	in.EgressReady = false
 	if !in.Network.Spec.EnableExternal {
 		return nil
 	}
@@ -164,7 +165,15 @@ func (r *NetworkReconciler) egressInputs(ctx context.Context, in *VpcInput) erro
 		return err
 	}
 	in.Gateway = gateway
-	if EgressMode(*in) != egressShared {
+	if configuredEgressMode(*in) != egressShared || sharedEgressAddress(*in) == "" {
+		return nil
+	}
+	vpc, err := getObject(ctx, r.live(), fabric.VpcGVK, EgressVpcName)
+	if err != nil {
+		return client.IgnoreNotFound(err)
+	}
+	in.EgressReady = vpc.GetLabels()[LabelComponent] == ComponentUnderlay && fabric.VpcStandby(vpc)
+	if !in.EgressReady {
 		return nil
 	}
 	byNamespace := map[string][]string{}

@@ -31,6 +31,7 @@ type VpcInput struct {
 	AttachedRoute string
 	Peers         []PeerLink
 	Gateway       bool
+	EgressReady   bool
 	FIPSources    []string
 	LBSources     []LBSource
 }
@@ -62,6 +63,14 @@ func withRouting(spec fabric.VpcSpec, in VpcInput) fabric.VpcSpec {
 }
 
 func EgressMode(in VpcInput) string {
+	mode := configuredEgressMode(in)
+	if mode == egressShared && (!in.EgressReady || sharedEgressAddress(in) == "") {
+		return egressNone
+	}
+	return mode
+}
+
+func configuredEgressMode(in VpcInput) string {
 	switch {
 	case !in.Network.Spec.EnableExternal:
 		return egressNone
@@ -70,8 +79,6 @@ func EgressMode(in VpcInput) string {
 	case in.Network.Spec.InternetAccess == egressPrivate:
 		return egressPrivate
 	case !in.Config.Egress.Enabled() || len(MissingEgressSettings(in.Config)) != 0 || len(MissingBGPSettings(in.Config)) != 0:
-		return egressNone
-	case sharedEgressAddress(in) == "":
 		return egressNone
 	default:
 		return egressShared

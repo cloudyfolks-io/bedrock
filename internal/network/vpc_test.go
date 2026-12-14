@@ -133,6 +133,7 @@ func networkEgressValues() map[string]string {
 func sharedVpcInput(t *testing.T) VpcInput {
 	t.Helper()
 	in := vpcInput(t, true, bgpValues(networkEgressValues()), 1000)
+	in.EgressReady = true
 	in.Network.Status.ServicesIdentity = "100.67.0.65"
 	return in
 }
@@ -200,6 +201,7 @@ func TestEgressMode(t *testing.T) {
 		{"incomplete", func(in *VpcInput) { in.Config.Egress.VrfID = 0 }, "None"},
 		{"incomplete bgp", func(in *VpcInput) { in.Config.BGP.Transit = "" }, "None"},
 		{"l2", func(in *VpcInput) { in.Config.EIPMode = EIPModeL2 }, "None"},
+		{"router not ready", func(in *VpcInput) { in.EgressReady = false }, "None"},
 		{"no identity", func(in *VpcInput) { in.Network.Status.ServicesIdentity = "" }, "None"},
 		{"unmapped identity", func(in *VpcInput) { in.Network.Status.ServicesIdentity = "100.68.0.1" }, "None"},
 		{"no external", func(in *VpcInput) { in.Network.Spec.EnableExternal = false }, "None"},

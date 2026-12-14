@@ -29,6 +29,31 @@ func settingsOfNetworkArea() predicate.Predicate {
 	return predicate.NewPredicateFuncs(func(obj client.Object) bool { return strings.HasPrefix(obj.GetName(), settingPrefix) })
 }
 
+func egressVpcChanged() predicate.Predicate {
+	named := predicate.NewPredicateFuncs(func(obj client.Object) bool { return obj.GetName() == EgressVpcName })
+	return predicate.And(named, predicate.Funcs{UpdateFunc: func(e event.UpdateEvent) bool {
+		old := e.ObjectOld.(*unstructured.Unstructured)
+		current := e.ObjectNew.(*unstructured.Unstructured)
+		return fabric.VpcStandby(old) != fabric.VpcStandby(current) || old.GetLabels()[LabelComponent] != current.GetLabels()[LabelComponent]
+	}})
+}
+
+func externalNetworks(c client.Reader) handler.MapFunc {
+	return func(ctx context.Context, _ client.Object) []reconcile.Request {
+		var networks v1alpha1.NetworkList
+		if err := c.List(ctx, &networks); err != nil {
+			return nil
+		}
+		var requests []reconcile.Request
+		for _, network := range networks.Items {
+			if network.Spec.EnableExternal {
+				requests = append(requests, requestOf("", network.Name))
+			}
+		}
+		return requests
+	}
+}
+
 func egressNetworks(c client.Client) handler.MapFunc {
 	resolver := LoadBalancerReconciler{Client: c}
 	return func(ctx context.Context, obj client.Object) []reconcile.Request {
@@ -82,6 +107,7 @@ func (r *NetworkReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).Named("network-network").
 		For(&v1alpha1.Network{}).
 		Watches(fabricObject("Vpc"), ownerAnnotationHandler(), builder.WithPredicates(managedOnly())).
+		Watches(fabricObject("Vpc"), handler.EnqueueRequestsFromMapFunc(externalNetworks(c)), builder.WithPredicates(egressVpcChanged())).
 		Watches(&v1alpha1.InternetGateway{}, egress).
 		Watches(&v1alpha1.ElasticIP{}, egress).
 		Watches(&v1alpha1.LoadBalancer{}, egress).

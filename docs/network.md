@@ -460,6 +460,9 @@ The `Egress` column of the Network shows `status.egress`.
 | `Private` | The external Network opts out of shared egress and has no serving InternetGateway. Individual ElasticIPs and public LoadBalancers still work. |
 | `Shared` | The external Network requests shared egress, has a services identity in the configured range and has no serving InternetGateway. BGP and shared egress must both be configured. |
 
+For a Network eligible for shared egress, `status.egress` stays `None` until Fabric programs the egress router and reports `status.standby: true` on the underlay's `bedrock-egress` Vpc.
+If the router disappears or loses standby, Bedrock removes the reroute policy and returns the Network to `None`.
+
 Only `Shared` sets `status.egressAddress`. It gives the public address for the block containing `status.servicesIdentity`.
 When an InternetGateway becomes ready, Bedrock removes the shared policies for the **whole Network**, even if the gateway names a `subnetRef`.
 In that case only the named Subnet gets the gateway's source address. Other Subnets have no shared fallback.
