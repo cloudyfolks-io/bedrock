@@ -663,7 +663,12 @@ services_settings() {
 }
 
 services_checks() {
-  local identity
+  local identity setting
+  # The later steps run with the services plane on; the EXIT trap of the
+  # suite puts the Settings back, or the next run finds the plane in the Vpc.
+  for setting in network.services.provider-network network.services.identity-range network.services.resolver; do
+    record_setting "$setting"
+  done
   services_settings services 203.0.115.240/29 203.0.112.10
   wait_not_empty 180 get network "$TENANT" -o jsonpath='{.status.servicesIdentity}'
   wait_reason 180 network "$TENANT" ExternalReady Connected

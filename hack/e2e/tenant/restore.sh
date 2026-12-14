@@ -118,6 +118,21 @@ restore_namespace_absent() {
   kubectl delete namespace "$1" --ignore-not-found --wait=false && wait_gone 300 namespace "$1"
 }
 
+# record_setting NAME: record the spec of the Setting NAME before a step
+# changes it and keeps the change for later steps.
+record_setting() {
+  local spec
+  restore_recorded "setting/$1" && return 0
+  spec=$(kubectl get setting "$1" -o json | jq -c '.spec // {}') || return 1
+  restore_record "setting/$1" restore_setting "$1" "$spec"
+}
+
+# restore_setting NAME SPEC: put back the spec of a Setting.
+restore_setting() {
+  kubectl patch setting "$1" --type json \
+    -p "$(jq -cn --argjson spec "$2" '[{op: "add", path: "/spec", value: $spec}]')"
+}
+
 # record_management_cidr PREFIX: record that spec.managementCIDR of the
 # Cluster is to be removed again when it is empty before a step sets it.
 record_management_cidr() {

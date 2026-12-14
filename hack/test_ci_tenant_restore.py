@@ -41,6 +41,12 @@ kubectl() {
       grep -qxF -- "$3" "$STATE/namespaces" ;;
     'delete namespace '*)
       grep -vxF -- "$3" "$STATE/namespaces" >"$STATE/tmp" || true; mv "$STATE/tmp" "$STATE/namespaces" ;;
+    'get setting '*' -o json')
+      cat "$STATE/setting-$3.json" ;;
+    'patch setting '*' --type json -p '*)
+      jq --argjson patch "$7" '.spec = $patch[0].value' "$STATE/setting-$3.json" >"$STATE/tmp" && mv "$STATE/tmp" "$STATE/setting-$3.json" ;;
+    'patch setting '*' --type merge -p '*)
+      jq --argjson patch "$7" '.spec = ((.spec // {}) + $patch.spec)' "$STATE/setting-$3.json" >"$STATE/tmp" && mv "$STATE/tmp" "$STATE/setting-$3.json" ;;
     'get cluster cluster -o jsonpath={.spec.managementCIDR}')
       cat "$STATE/cidr" ;;
     'patch cluster cluster --type merge -p '*)
@@ -201,6 +207,34 @@ class TenantRestoreTest(unittest.TestCase):
         """)
         self.assertEqual((self.state / "namespaces").read_text().split(), ["objectstorage-e2e"])
 
+    # Round 7: the next run failed at network_underlay ("vpc external" with
+    # provider-services) because network_services_identity kept its Settings.
+    def test_the_services_settings_go_back_to_what_they_were(self):
+        for name, spec in (("network.services.provider-network", {}), ("network.services.identity-range", {"value": ""}),
+                           ("network.services.resolver", {"value": "198.51.100.1"})):
+            (self.state / f"setting-{name}.json").write_text(json.dumps({"metadata": {"name": name}, "spec": spec}))
+        self.run_script("""
+            source hack/e2e/tenant/network.sh
+            TENANT=acme
+            wait_not_empty() { :; }
+            wait_reason() { :; }
+            kubectl_real=$(declare -f kubectl)
+            eval "fake_$kubectl_real"
+            kubectl() {
+              case "$*" in
+                'get network '*|'get ovn-eips'*|'get ovn-snat-rules'*|'get vpcs'*) return 0 ;;
+                *) fake_kubectl "$@" ;;
+              esac
+            }
+            services_checks || true
+            test "$(jq -r .spec.value "$STATE/setting-network.services.provider-network.json")" = services
+            restore_run
+        """)
+        specs = {name: json.loads((self.state / f"setting-{name}.json").read_text())["spec"]
+                 for name in ("network.services.provider-network", "network.services.identity-range", "network.services.resolver")}
+        self.assertEqual(specs, {"network.services.provider-network": {}, "network.services.identity-range": {"value": ""},
+                                 "network.services.resolver": {"value": "198.51.100.1"}})
+
     def test_the_steps_record_before_they_change(self):
         steps = ROOT / "hack/e2e/tenant"
         for file, record, change in [
@@ -209,6 +243,7 @@ class TenantRestoreTest(unittest.TestCase):
             ("objectstorage-iam.sh", 'record_namespace "$spike_namespace"', 'kubectl create namespace "$spike_namespace"'),
             ("network.sh", "record_host_management host-guard", "\n  enable_management_on_every_host"),
             ("network.sh", "record_management_cidr host-guard", '\n  ensure_management_cidr "$(host_management_cidr)"\n  record_host_management'),
+            ("network.sh", "record_setting \"$setting\"", "\n  services_settings services "),
         ]:
             text = (steps / file).read_text()
             self.assertIn(record, text, file)
