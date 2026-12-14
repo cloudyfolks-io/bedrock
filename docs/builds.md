@@ -85,7 +85,19 @@ You can omit `spec.network` or just `spec.network.subnetRef`.
 The build pod then uses the managed Fabric Subnet `bedrock-egress-managed` in the `bedrock-egress` VPC.
 These builds share the outbound address set by `network.egress.managed-address`.
 When that Setting is empty, they use the first shared address in `network.egress.addresses`.
-The Build waits with the reason `ManagedEgressNotConfigured` until the managed Subnet is ready.
+The Subnet's ACLs block direct traffic between build pods, including pods from different projects.
+Managed builds use port security without project security groups.
+
+With `network.tenant-management.enabled` set to `true`, the build pod has class `workload`.
+It uses `tenant-workload` on `eth0` for management routes and `kube-system/vpc` on `net1` for the default route through `bedrock-egress-managed`.
+Both interfaces have port security enabled.
+In Deny mode, the subnet policy allows this shared Subnet only for pods created by the Job controller with the label `bedrock.cloudyfolks.io/kind=Build` and no security groups on `net1`.
+With tenant management disabled, the pod has a single interface through `kube-system/egress-managed`.
+Enable tenant management before setting `tenancy.pod-network-admission` to `deny`, since that mode requires both interfaces.
+
+The Build waits with `ManagedEgressNotConfigured` until shared egress is enabled and fully configured and the managed Subnet is Ready.
+The single-interface configuration also needs the `kube-system/egress-managed` NetworkAttachmentDefinition.
+The operator checks that the required objects carry the label `network.bedrock.cloudyfolks.io/component=underlay` and are not being deleted.
 
 If you set `network.subnetRef`, the pod uses the named project Subnet and the default security group of the project.
 The pod uses the Subnet's `dnsServers` when set.
@@ -173,7 +185,7 @@ The operator tries again every 30 seconds.
 | `InvalidSpec` | The timeout is below 1 second or above `build.max-timeout`, or a build Setting is not valid. | Create a new Build with a valid timeout, or ask an administrator to change the Setting. |
 | `SubnetNotFound` | The Subnet of `network.subnetRef` does not exist. | Create the Subnet or use the name of another one. |
 | `SubnetNotReady` | The Subnet or its network is not ready. | Wait, or read the condition of the Subnet. |
-| `ManagedEgressNotConfigured` | The Build has no `network.subnetRef` and the Fabric Subnet `bedrock-egress-managed` is missing or not ready. | Ask an administrator to check the `network.egress.*` Settings and the Subnet's Ready condition, or create a new Build with a project Subnet. |
+| `ManagedEgressNotConfigured` | Shared egress is disabled or incomplete, or the managed Subnet or required attachment is unavailable. | Check the `Ready` message for the missing Setting, object, label or condition. Ask an administrator to restore it, or create a new Build with a project Subnet. |
 | `NoDNSServers` | No project Subnet supplies DNS servers and the Settings `network.dns-servers` and `network.services.resolver` are empty. | Set one of the two Settings or set `dnsServers` on the project Subnet if the Build names one. |
 | `WaitingForDefaultSecurityGroup` | The default security group of the project does not exist yet. | Wait. The network area makes it. |
 | `SecretNotFound` | The git Secret or the push Secret does not exist in the namespace. | Create the Secret. The operator starts the build when it exists. |

@@ -61,8 +61,10 @@ func TestSetupRunsBuildsAndFollowsTheirJobs(t *testing.T) {
 func TestSetupStartsBuildWhenManagedEgressBecomesReady(t *testing.T) {
 	c, cfg := startFreshEnv(t)
 	ns := seedBuildWithoutNetwork(t, c)
+	setBuildEgressSettings(t, c)
 	setSetting(t, c, "network.dns-servers", "10.100.0.2")
 	createObject(t, c, managedBuildSubnet())
+	createObject(t, c, network.EgressAttachment(network.Config{}))
 	startManager(t, cfg)
 	createBuild(t, c, ns, "shop", withoutSubnet)
 	eventually(t, "the managed egress gate", func() bool {
