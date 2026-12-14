@@ -171,7 +171,9 @@ func (r *NetworkReconciler) vrfID(ctx context.Context, network *v1alpha1.Network
 	if recorded, err := strconv.ParseUint(network.Annotations[AnnotationVrfID], 10, 32); err == nil {
 		return uint32(recorded), nil
 	}
-	used, err := r.usedVrfIDs(ctx, network)
+	used, err := usedVrfIDs(ctx, r.live(), func(vpc *unstructured.Unstructured) bool {
+		return ownedBy(vpc, network)
+	})
 	if err != nil {
 		return 0, err
 	}
@@ -193,37 +195,44 @@ func (r *NetworkReconciler) vrfBreach(ctx context.Context, network *v1alpha1.Net
 	if err := r.live().List(ctx, &networks); err != nil {
 		return nil, err
 	}
-	foreign, err := r.vpcVrfIDs(ctx, network)
+	foreign, err := vpcVrfIDs(ctx, r.Client, func(vpc *unstructured.Unstructured) bool {
+		return ownedBy(vpc, network)
+	})
 	if err != nil {
 		return nil, err
 	}
 	return VrfInUse(*network, networks.Items, foreign), nil
 }
 
-func (r *NetworkReconciler) vpcVrfIDs(ctx context.Context, except *v1alpha1.Network) ([]uint32, error) {
+func vpcVrfID(vpc *unstructured.Unstructured) (uint32, bool) {
+	id, found, _ := unstructured.NestedInt64(vpc.Object, "spec", "dynamicRouting", "vrfId")
+	return uint32(id), found
+}
+
+func vpcVrfIDs(ctx context.Context, reader client.Reader, exclude func(*unstructured.Unstructured) bool) ([]uint32, error) {
 	var ids []uint32
-	vpcs, err := listObjects(ctx, r.Client, fabric.VpcGVK)
+	vpcs, err := listObjects(ctx, reader, fabric.VpcGVK)
 	if err != nil {
 		return nil, err
 	}
 	for _, vpc := range vpcs {
-		if ownedBy(vpc, except) {
+		if exclude(vpc) {
 			continue
 		}
-		if id, found, _ := unstructured.NestedInt64(vpc.Object, "spec", "dynamicRouting", "vrfId"); found {
-			ids = append(ids, uint32(id))
+		if id, found := vpcVrfID(vpc); found {
+			ids = append(ids, id)
 		}
 	}
 	return ids, nil
 }
 
-func (r *NetworkReconciler) usedVrfIDs(ctx context.Context, network *v1alpha1.Network) ([]uint32, error) {
-	used, err := r.vpcVrfIDs(ctx, network)
+func usedVrfIDs(ctx context.Context, reader client.Reader, exclude func(*unstructured.Unstructured) bool) ([]uint32, error) {
+	used, err := vpcVrfIDs(ctx, reader, exclude)
 	if err != nil {
 		return nil, err
 	}
 	var networks v1alpha1.NetworkList
-	if err := r.live().List(ctx, &networks); err != nil {
+	if err := reader.List(ctx, &networks); err != nil {
 		return nil, err
 	}
 	for _, n := range networks.Items {

@@ -414,14 +414,40 @@ The DaemonSet sets these values itself, so they win over the ConfigMap `kube-vip
 
 Shared egress is off until you set `network.egress.addresses`.
 It requires `network.eip-mode` set to `bgp` and a configured [services plane](#services-plane).
+Use a separate transit provider network for `network.bgp.transit-network`.
 Set `network.egress.vrf-id` to an unused routing table ID.
 Choose a provider network with the `tenant` role for `network.egress.provider-network`.
 Reserve each shared address and the optional `network.egress.managed-address` in its `excludeIPs`.
-Keep the shared addresses in a stable order because the order determines which address each block of services identities uses.
-
 Choose an unused `network.egress.router-address` in the first /24 of the services provider network, distinct from the gateway and resolver.
+
+The underlay controller creates one Fabric `Vpc` named `bedrock-egress`.
+Before applying the Vpc, it pins the services router port to `network.egress.router-address` with the `lrp` OvnEip `bedrock-egress-provider-<services>`, where `<services>` is the services provider network name.
+The router attaches only to `provider-<services>` and `provider-<transit>`.
+It enables BFD, routes `0.0.0.0/0` to the transit gateway and redistributes local NAT addresses over BGP on transit.
+The tenant provider network supplies the addresses and stays unattached so Fabric uses the transit port for NAT.
+
+Each shared address has a NAT OvnEip named `bedrock-egress-<i>`, numbered from zero in list order.
+Bedrock splits `network.services.identity-range` into equal blocks in ascending address order.
+The OvnSnatRule `bedrock-egress-snat-<n>` maps block `n` to address `n % len(addresses)` in round-robin order.
 For an identity range of `100.67.0.0/17`, the default `network.egress.block-prefix` of `26` gives 512 blocks of 64 addresses.
-While shared egress is enabled, Bedrock reserves `network.egress.managed-cidr` for the managed subnet even if `network.reserved-cidrs` does not cover it.
+With two addresses, `100.67.0.65` falls in block 1 and uses the second address.
+The mapping stays stable across reconciles and restarts while the range, block prefix and ordered address list stay the same.
+
+The Vpc always owns the Fabric Subnet `bedrock-egress-managed` because Fabric needs an internal subnet for BGP redistribution.
+Bedrock reserves `network.egress.managed-cidr` while shared egress is enabled, even if `network.reserved-cidrs` does not cover it.
+The first host is the gateway. The workload ACLs block traffic between workloads and new connections to platform ranges.
+Pods select the NetworkAttachmentDefinition `kube-system/egress-managed` with `v1.multus-cni.io/default-network`.
+The attachment and Subnet share the provider `egress-managed.kube-system.fabric`.
+The OvnSnatRule `bedrock-egress-managed-snat` uses the OvnEip `bedrock-egress-managed` when you set `network.egress.managed-address`. Otherwise it uses `bedrock-egress-0`.
+
+Before source NAT, a priority 31000 drop rule in the router's `spec.policyRoutes` blocks the TCP destination ports in `network.egress.blocked-ports` for both the services identity range and the managed subnet.
+The default blocks TCP port 25. Set the value to `none` to remove the rule.
+
+Clearing `network.egress.addresses` removes the router and its egress objects.
+If the egress configuration fails the router checks, the controller reports `InvalidSettings` on `network.egress.addresses` and lists the affected keys.
+If a Network or another Fabric Vpc holds the VRF ID, the controller reports `VRFInUse` on `network.egress.vrf-id`.
+If another owner already has a Vpc named `bedrock-egress`, the controller leaves that Vpc alone and reports `FabricConflict`.
+In each case it removes the underlay's egress objects until the problem is resolved.
 
 ## Elastic IPs
 

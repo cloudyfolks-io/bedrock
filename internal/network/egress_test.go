@@ -1,0 +1,134 @@
+package network
+
+import (
+	"net/netip"
+	"reflect"
+	"strings"
+	"testing"
+
+	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+)
+
+func egressValues() map[string]string {
+	pools := strings.TrimSuffix(publicNetworks, "]") + `,{"name":"transit","interface":"b","vlan":30,"cidr":"100.65.0.0/16","gateway":"100.65.0.1"},` + servicesPool + `]`
+	return servicesValues(pools, map[string]string{
+		keyServicesIdentityRange: "100.67.0.0/24",
+		keyEgressAddresses:       "91.246.31.9,91.246.31.2",
+		keyEgressProviderNetwork: "public",
+		keyEgressRouterAddress:   "100.66.0.2",
+		keyEgressVrfID:           "1201",
+		keyEgressBlockedPorts:    "25,587",
+	})
+}
+
+func TestEgressObjectsDisabled(t *testing.T) {
+	cfg := configOf(t, bgpValues(egressValues()))
+	cfg.Egress.Addresses = nil
+	if got := EgressObjects(cfg); got != nil {
+		t.Fatalf("disabled egress rendered %d objects", len(got))
+	}
+}
+
+func TestEgressObjectsIncomplete(t *testing.T) {
+	for _, key := range []string{keyEgressRouterAddress, keyEgressVrfID, keyServicesIdentityRange, keyBGPTransit} {
+		values := bgpValues(egressValues())
+		delete(values, key)
+		if got := EgressObjects(configOf(t, values)); got != nil {
+			t.Errorf("rendered %d objects without %s", len(got), key)
+		}
+	}
+	for _, transit := range []string{"public", "services"} {
+		values := bgpValues(egressValues())
+		values[keyBGPTransit] = transit
+		if got := EgressObjects(configOf(t, values)); got != nil {
+			t.Errorf("rendered %d objects with %s as the transit network", len(got), transit)
+		}
+	}
+}
+
+func TestEgressObjectsBGP(t *testing.T) {
+	cfg := configOf(t, bgpValues(egressValues()))
+	objects := EgressObjects(cfg)
+	got := byKindAndName(objects)
+	if !reflect.DeepEqual(objects, EgressObjects(cfg)) {
+		t.Fatal("the same egress settings must produce identical objects")
+	}
+	if len(objects) < 2 || identity(objects[0]) != "OvnEip/bedrock-egress-provider-services" || identity(objects[1]) != "Vpc/bedrock-egress" {
+		t.Fatal("expected the pinned services port followed by the egress Vpc")
+	}
+	for _, obj := range objects {
+		labels := obj.GetLabels()
+		if labels[LabelComponent] != ComponentUnderlay || labels[LabelManaged] != "true" || labels[v1alpha1.LabelKind] != obj.GetKind() || labels[v1alpha1.LabelName] != obj.GetName() {
+			t.Errorf("%s labels %v", identity(obj), labels)
+		}
+	}
+	want := map[string]map[string]any{
+		"OvnEip/bedrock-egress-provider-services": {"type": "lrp", "externalSubnet": "provider-services", "v4Ip": "100.66.0.2"},
+		"Vpc/bedrock-egress": {
+			"enableExternal": true, "enableBfd": true,
+			"extraExternalSubnets": []any{"provider-services", "provider-transit"},
+			"staticRoutes":         []any{map[string]any{"policy": "policyDst", "cidr": "0.0.0.0/0", "nextHopIP": "100.65.0.1"}},
+			"dynamicRouting":       map[string]any{"enabled": true, "vrfId": int64(1201), "externalSubnet": "provider-transit", "redistribute": []any{"nat"}, "localOnly": true},
+			"policyRoutes":         []any{map[string]any{"priority": int64(31000), "action": "drop", "match": "ip4.src == {100.67.0.0/24, 100.88.0.0/16} && tcp.dst == {25, 587}"}},
+		},
+		"OvnEip/bedrock-egress-0":           {"type": "nat", "externalSubnet": "provider-public", "v4Ip": "91.246.31.9"},
+		"OvnEip/bedrock-egress-1":           {"type": "nat", "externalSubnet": "provider-public", "v4Ip": "91.246.31.2"},
+		"OvnSnatRule/bedrock-egress-snat-0": {"ovnEip": "bedrock-egress-0", "vpc": "bedrock-egress", "v4IpCidr": "100.67.0.0/26"},
+		"OvnSnatRule/bedrock-egress-snat-1": {"ovnEip": "bedrock-egress-1", "vpc": "bedrock-egress", "v4IpCidr": "100.67.0.64/26"},
+		"OvnSnatRule/bedrock-egress-snat-2": {"ovnEip": "bedrock-egress-0", "vpc": "bedrock-egress", "v4IpCidr": "100.67.0.128/26"},
+		"OvnSnatRule/bedrock-egress-snat-3": {"ovnEip": "bedrock-egress-1", "vpc": "bedrock-egress", "v4IpCidr": "100.67.0.192/26"},
+		"Subnet/bedrock-egress-managed": {
+			"vpc": "bedrock-egress", "cidrBlock": "100.88.0.0/16", "gateway": "100.88.0.1", "provider": "egress-managed.kube-system.fabric",
+		},
+		"NetworkAttachmentDefinition/egress-managed": {
+			"config": `{"cniVersion":"0.3.1","provider":"egress-managed.kube-system.fabric","server_socket":"/run/openvswitch/fabric-daemon.sock","type":"fabric"}`,
+		},
+		"OvnSnatRule/bedrock-egress-managed-snat": {"vpcSubnet": "bedrock-egress-managed", "ovnEip": "bedrock-egress-0"},
+	}
+	if len(objects) != len(want) || len(got) != len(want) {
+		t.Fatalf("got %d objects, want %d distinct objects", len(objects), len(want))
+	}
+	for name, fields := range want {
+		obj := got[name]
+		if obj == nil {
+			t.Fatalf("missing %s", name)
+		}
+		for key, value := range fields {
+			if field := specOf(obj, key); !reflect.DeepEqual(field, value) {
+				t.Errorf("%s spec.%s = %v, want %v", name, key, field, value)
+			}
+		}
+	}
+	if ns := got["NetworkAttachmentDefinition/egress-managed"].GetNamespace(); ns != "kube-system" {
+		t.Errorf("attachment namespace %q", ns)
+	}
+	cfg.TenantManagement.Enabled = true
+	cfg.TenantManagement.WorkloadCIDR = cfg.Egress.ManagedCIDR
+	workload := TenantManagementSubnets(cfg, DefaultClusterRanges())[0]
+	if acls := aclsOf(t, got["Subnet/bedrock-egress-managed"]); !reflect.DeepEqual(acls, aclsOf(t, workload)) {
+		t.Errorf("managed subnet workload ACLs %v", acls)
+	}
+}
+
+func TestEgressObjectsManagedAddress(t *testing.T) {
+	cfg := configOf(t, bgpValues(egressValues()))
+	cfg.Egress.ManagedAddress = netip.MustParseAddr("91.246.31.10")
+	got := byKindAndName(EgressObjects(cfg))
+	eip := got["OvnEip/bedrock-egress-managed"]
+	rule := got["OvnSnatRule/bedrock-egress-managed-snat"]
+	if eip == nil || specOf(eip, "type") != "nat" || specOf(eip, "externalSubnet") != "provider-public" || specOf(eip, "v4Ip") != "91.246.31.10" {
+		t.Fatalf("managed address %v", eip)
+	}
+	if rule == nil || specOf(rule, "ovnEip") != eip.GetName() || specOf(rule, "vpcSubnet") != "bedrock-egress-managed" {
+		t.Fatalf("managed SNAT %v", rule)
+	}
+}
+
+func TestEgressObjectsNoBlockedPorts(t *testing.T) {
+	cfg := configOf(t, bgpValues(egressValues()))
+	cfg.Egress.BlockedPorts = nil
+	vpc := byKindAndName(EgressObjects(cfg))["Vpc/bedrock-egress"]
+	if vpc == nil || !reflect.DeepEqual(specOf(vpc, "policyRoutes"), []any{}) {
+		t.Fatalf("want an explicit empty policy list, got %v", vpc)
+	}
+}
