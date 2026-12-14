@@ -171,7 +171,7 @@ func (r *NetworkReconciler) egressInputs(ctx context.Context, in *VpcInput) erro
 	if configuredEgressMode(*in) != egressShared || sharedEgressAddress(*in) == "" {
 		return nil
 	}
-	in.EgressReady, err = egressRouterReady(ctx, r.live(), in.Config)
+	in.EgressReady, _, err = egressRouterReady(ctx, r.live(), in.Config)
 	if err != nil || !in.EgressReady {
 		return err
 	}
@@ -200,26 +200,33 @@ func (r *NetworkReconciler) egressInputs(ctx context.Context, in *VpcInput) erro
 	return nil
 }
 
-func egressRouterReady(ctx context.Context, reader client.Reader, cfg Config) (bool, error) {
+func EgressRouterReady(ctx context.Context, reader client.Reader, cfg Config) (bool, string, error) {
+	if !cfg.Egress.Enabled() {
+		return false, "shared egress is disabled", nil
+	}
+	return egressRouterReady(ctx, reader, cfg)
+}
+
+func egressRouterReady(ctx context.Context, reader client.Reader, cfg Config) (bool, string, error) {
 	vpc, err := getObject(ctx, reader, fabric.VpcGVK, EgressVpcName)
 	if err != nil {
-		return false, client.IgnoreNotFound(err)
+		return false, fmt.Sprintf("the Vpc %q is missing", EgressVpcName), client.IgnoreNotFound(err)
 	}
 	if vpc.GetLabels()[LabelComponent] != ComponentUnderlay || !vpc.GetDeletionTimestamp().IsZero() || !fabric.VpcStandby(vpc) {
-		return false, nil
+		return false, fmt.Sprintf("the underlay Vpc %q is not ready", EgressVpcName), nil
 	}
 	portName := ServicesPortName(EgressVpcName, ExternalSubnetName(cfg.Services.ProviderNetwork))
 	port, err := getObject(ctx, reader, fabric.OvnEipGVK, portName)
 	if err != nil {
-		return false, client.IgnoreNotFound(err)
+		return false, fmt.Sprintf("the services port OvnEip %q is missing", portName), client.IgnoreNotFound(err)
 	}
 	if port.GetLabels()[LabelComponent] != ComponentUnderlay || !port.GetDeletionTimestamp().IsZero() || specText(port, "type") != "lrp" ||
-		!fabric.EipReady(port) || fabric.EipAddress(port) != cfg.Egress.RouterAddress.String() {
-		return false, nil
+		port.GetAnnotations()[egressTeardownAnnotation] == "true" || !fabric.EipReady(port) || fabric.EipAddress(port) != cfg.Egress.RouterAddress.String() {
+		return false, fmt.Sprintf("the services port OvnEip %q is not ready with address %s", portName, cfg.Egress.RouterAddress), nil
 	}
 	rules, err := listObjects(ctx, reader, fabric.OvnSnatRuleGVK, client.MatchingLabels{LabelComponent: ComponentUnderlay})
 	if err != nil {
-		return false, err
+		return false, "", err
 	}
 	ready := make(map[string]bool, len(rules))
 	for _, rule := range rules {
@@ -227,21 +234,23 @@ func egressRouterReady(ctx context.Context, reader client.Reader, cfg Config) (b
 			continue
 		}
 		if !rule.GetDeletionTimestamp().IsZero() || !fabric.SnatRuleReady(rule) {
-			return false, nil
+			return false, fmt.Sprintf("the OvnSnatRule %q is not ready", rule.GetName()), nil
 		}
 		ready[rule.GetName()] = true
 	}
 	e := cfg.Egress
-	if !ready[managedServicesSNAT] || !ready[managedSNATName(e)] {
-		return false, nil
-	}
-	identityRange, _ := netip.ParsePrefix(cfg.Services.IdentityRange)
-	for i, block := range EgressBlocks(identityRange, e.BlockPrefix, e.Addresses) {
-		if !ready[egressBlockRuleName(i, block.Address)] {
-			return false, nil
+	for _, name := range []string{managedServicesSNAT, managedSNATName(e)} {
+		if !ready[name] {
+			return false, fmt.Sprintf("the OvnSnatRule %q is missing", name), nil
 		}
 	}
-	return true, nil
+	identityRange, _ := netip.ParsePrefix(cfg.Services.IdentityRange)
+	for _, block := range EgressBlocks(identityRange, e.BlockPrefix, e.Addresses) {
+		if name := egressBlockRuleName(block); !ready[name] {
+			return false, fmt.Sprintf("the OvnSnatRule %q is missing", name), nil
+		}
+	}
+	return true, "", nil
 }
 
 func isIPv4Address(address string) bool {

@@ -30,7 +30,7 @@ func TestEgressObjectsDisabled(t *testing.T) {
 }
 
 func TestEgressObjectsIncomplete(t *testing.T) {
-	for _, key := range []string{keyEgressRouterAddress, keyEgressVrfID, keyServicesIdentityRange, keyBGPTransit} {
+	for _, key := range []string{keyEgressRouterAddress, keyEgressVrfID, keyServicesIdentityRange, keyBGPTransit, keyBGPLocalASN, keyBGPPeers} {
 		values := bgpValues(egressValues())
 		delete(values, key)
 		if got := EgressObjects(configOf(t, values)); got != nil {
@@ -71,12 +71,12 @@ func TestEgressObjectsBGP(t *testing.T) {
 			"dynamicRouting":       map[string]any{"enabled": true, "vrfId": int64(1201), "externalSubnet": "provider-transit", "redistribute": []any{"nat"}, "localOnly": true},
 			"policyRoutes":         []any{map[string]any{"priority": int64(31000), "action": "drop", "match": "ip4.src == {100.67.0.0/24, 100.88.0.0/16} && tcp.dst == {25, 587}"}},
 		},
-		"OvnEip/bedrock-egress-91-246-31-9":             {"type": "nat", "externalSubnet": "provider-public", "v4Ip": "91.246.31.9"},
-		"OvnEip/bedrock-egress-91-246-31-2":             {"type": "nat", "externalSubnet": "provider-public", "v4Ip": "91.246.31.2"},
-		"OvnSnatRule/bedrock-egress-snat-0-91-246-31-9": {"ovnEip": "bedrock-egress-91-246-31-9", "vpc": "bedrock-egress", "v4IpCidr": "100.67.0.0/26"},
-		"OvnSnatRule/bedrock-egress-snat-1-91-246-31-2": {"ovnEip": "bedrock-egress-91-246-31-2", "vpc": "bedrock-egress", "v4IpCidr": "100.67.0.64/26"},
-		"OvnSnatRule/bedrock-egress-snat-2-91-246-31-9": {"ovnEip": "bedrock-egress-91-246-31-9", "vpc": "bedrock-egress", "v4IpCidr": "100.67.0.128/26"},
-		"OvnSnatRule/bedrock-egress-snat-3-91-246-31-2": {"ovnEip": "bedrock-egress-91-246-31-2", "vpc": "bedrock-egress", "v4IpCidr": "100.67.0.192/26"},
+		"OvnEip/bedrock-egress-91-246-31-9":                           {"type": "nat", "externalSubnet": "provider-public", "v4Ip": "91.246.31.9"},
+		"OvnEip/bedrock-egress-91-246-31-2":                           {"type": "nat", "externalSubnet": "provider-public", "v4Ip": "91.246.31.2"},
+		"OvnSnatRule/bedrock-egress-snat-100-67-0-0-26-91-246-31-9":   {"ovnEip": "bedrock-egress-91-246-31-9", "vpc": "bedrock-egress", "v4IpCidr": "100.67.0.0/26"},
+		"OvnSnatRule/bedrock-egress-snat-100-67-0-64-26-91-246-31-2":  {"ovnEip": "bedrock-egress-91-246-31-2", "vpc": "bedrock-egress", "v4IpCidr": "100.67.0.64/26"},
+		"OvnSnatRule/bedrock-egress-snat-100-67-0-128-26-91-246-31-9": {"ovnEip": "bedrock-egress-91-246-31-9", "vpc": "bedrock-egress", "v4IpCidr": "100.67.0.128/26"},
+		"OvnSnatRule/bedrock-egress-snat-100-67-0-192-26-91-246-31-2": {"ovnEip": "bedrock-egress-91-246-31-2", "vpc": "bedrock-egress", "v4IpCidr": "100.67.0.192/26"},
 		"Subnet/bedrock-egress-managed": {
 			"vpc": "bedrock-egress", "cidrBlock": "100.88.0.0/16", "gateway": "100.88.0.1", "provider": "egress-managed.kube-system.fabric",
 		},
@@ -162,10 +162,31 @@ func TestEgressAddressChangesReplaceProgrammedObjects(t *testing.T) {
 			t.Errorf("%s changed on reorder", name)
 		}
 	}
-	for _, prefix := range []string{"OvnSnatRule/bedrock-egress-snat-0-", "OvnSnatRule/bedrock-egress-managed-snat-"} {
+	for _, prefix := range []string{"OvnSnatRule/bedrock-egress-snat-100-67-0-0-26-", "OvnSnatRule/bedrock-egress-managed-snat-"} {
 		old, next := prefix+"91-246-31-9", prefix+"91-246-31-2"
 		if before[old] == nil || after[old] != nil || after[next] == nil || specOf(after[next], "ovnEip") != "bedrock-egress-91-246-31-2" {
 			t.Errorf("expected %s to be replaced by %s", old, next)
 		}
+	}
+}
+
+func TestEgressBlockPrefixReplacesRules(t *testing.T) {
+	cfg := configOf(t, bgpValues(egressValues()))
+	before := byKindAndName(EgressObjects(cfg))
+	cfg.Egress.BlockPrefix = 25
+	after := byKindAndName(EgressObjects(cfg))
+	for _, name := range []string{"OvnSnatRule/bedrock-egress-snat-100-67-0-0-25-91-246-31-9", "OvnSnatRule/bedrock-egress-snat-100-67-0-128-25-91-246-31-2"} {
+		if before[name] != nil || after[name] == nil {
+			t.Errorf("expected a new rule %s", name)
+		}
+	}
+	for name := range before {
+		if strings.HasPrefix(name, "OvnSnatRule/bedrock-egress-snat-") && after[name] != nil {
+			t.Errorf("reused rule %s after changing the block prefix", name)
+		}
+	}
+	block := EgressBlock{CIDR: netip.MustParsePrefix("255.255.255.252/30"), Address: netip.MustParseAddr("255.255.255.254")}
+	if name := egressBlockRuleName(block); len(name) > labelValueMax {
+		t.Errorf("rule name %q exceeds the label limit", name)
 	}
 }

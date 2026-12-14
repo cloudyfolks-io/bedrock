@@ -125,11 +125,11 @@ func TestUnderlayEgressInvalidSettings(t *testing.T) {
 		reconcileUnderlay(t, c)
 	}
 	requireEgressWarning(t, c, keyEgressAddresses, "InvalidSettings", keyEgressRouterAddress)
-	requireEgressObjects(t, c, objects, false)
+	requireEgressObjects(t, c, objects, true)
 	publicSettings(t)
 	reconcileUnderlay(t, c)
 	requireEgressWarning(t, c, keyEgressAddresses, "InvalidSettings", keyServicesProviderNetwork)
-	requireEgressObjects(t, c, objects, false)
+	requireEgressObjects(t, c, objects, true)
 }
 
 func TestUnderlayEgressRefusesHeldVrfID(t *testing.T) {
@@ -168,8 +168,8 @@ func TestEgressKeepsForeignVpc(t *testing.T) {
 	foreign := fabric.Vpc(fabric.Meta{Name: EgressVpcName}, fabric.VpcSpec{})
 	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(foreign).Build()
 	r := UnderlayReconciler{Client: c}
-	objects, err := r.egressRouter(context.Background(), configOf(t, bgpValues(egressValues())), DefaultClusterRanges())
-	if err != nil || len(objects) != 0 {
+	objects, retry, err := r.egressRouter(context.Background(), configOf(t, bgpValues(egressValues())), DefaultClusterRanges())
+	if err != nil || len(objects) != 0 || retry != underlayRetry {
 		t.Fatalf("foreign Vpc: rendered %d objects, err %v", len(objects), err)
 	}
 	requireEgressWarning(t, c, keyEgressAddresses, ReasonFabricConflict, EgressVpcName)
@@ -238,12 +238,12 @@ func TestEgressVrfClaimKeepsEstablishedRouter(t *testing.T) {
 		}
 		c := builder.Build()
 		r := UnderlayReconciler{Client: c}
-		objects, err := r.egressRouter(context.Background(), cfg, DefaultClusterRanges())
+		objects, retry, err := r.egressRouter(context.Background(), cfg, DefaultClusterRanges())
 		want := 0
 		if existing == cfg.Egress.VrfID {
 			want = len(EgressObjects(cfg))
 		}
-		if err != nil || len(objects) != want {
+		if err != nil || len(objects) != want || (retry == underlayRetry) != (want == 0) {
 			t.Fatalf("existing VRF %d: rendered %d objects, want %d, error %v", existing, len(objects), want, err)
 		}
 		requireEgressWarning(t, c, keyEgressVrfID, ReasonVRFInUse, "1201")
@@ -261,8 +261,8 @@ func TestEgressRefusesEveryForeignObject(t *testing.T) {
 			obj.SetLabels(map[string]string{LabelManaged: "true"})
 			c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(obj).Build()
 			r := UnderlayReconciler{Client: c}
-			objects, err := r.egressRouter(context.Background(), cfg, DefaultClusterRanges())
-			if err != nil || len(objects) != 0 {
+			objects, retry, err := r.egressRouter(context.Background(), cfg, DefaultClusterRanges())
+			if err != nil || len(objects) != 0 || retry != underlayRetry {
 				t.Fatalf("rendered %d objects, error %v", len(objects), err)
 			}
 			requireEgressWarning(t, c, keyEgressAddresses, ReasonFabricConflict, client.ObjectKeyFromObject(obj).String())
@@ -279,11 +279,11 @@ func TestEgressPruneWaitsForFinalizers(t *testing.T) {
 	cfg := configOf(t, bgpValues(egressValues()))
 	objects := byKindAndName(EgressObjects(cfg))
 	stages := [][]string{
-		{"OvnSnatRule/bedrock-egress-snat-0-91-246-31-9", "OvnSnatRule/bedrock-egress-managed-services-snat"},
+		{"OvnSnatRule/bedrock-egress-snat-100-67-0-0-26-91-246-31-9", "OvnSnatRule/bedrock-egress-managed-services-snat"},
 		{"OvnEip/bedrock-egress-91-246-31-9"},
 		{"NetworkAttachmentDefinition/egress-managed", "Subnet/bedrock-egress-managed"},
-		{"OvnEip/bedrock-egress-provider-services"},
 		{"Vpc/bedrock-egress"},
+		{"OvnEip/bedrock-egress-provider-services"},
 	}
 	builder := fake.NewClientBuilder().WithScheme(scheme).WithObjects(VPCAttachment())
 	for _, stage := range stages {
@@ -353,7 +353,7 @@ func TestEgressPruneReplacedAddresses(t *testing.T) {
 	c := builder.Build()
 	r := UnderlayReconciler{Client: c}
 	for pass := range 3 {
-		refused, waiting, err := r.prune(context.Background(), wanted)
+		refused, waiting, err := r.prune(context.Background(), wanted, false)
 		if err != nil || refused != "" || waiting != (pass < 2) {
 			t.Fatalf("pass %d: refused %q, waiting %t, error %v", pass, refused, waiting, err)
 		}
@@ -369,5 +369,174 @@ func TestEgressPruneReplacedAddresses(t *testing.T) {
 				t.Errorf("pass %d: expected %s present=%t", pass, name, keep)
 			}
 		}
+	}
+}
+
+func TestUnderlayEgressConflictKeepsEstablishedRouter(t *testing.T) {
+	c := cleanEnv(t)
+	objects := egressSettings(t)
+	requireAccepted(t, c, fabric.Vpc(fabric.Meta{Name: tenantManagementVPC}, fabric.VpcSpec{}))
+	reconcileUnderlay(t, c)
+	requireEgressObjects(t, c, objects, true)
+
+	foreign := fabric.OvnEip(fabric.Meta{Name: "bedrock-egress-91-246-31-3"}, "provider-public", "91.246.31.3")
+	requireAccepted(t, c, foreign)
+	setSetting(t, keyEgressAddresses, "91.246.31.3")
+	r := UnderlayReconciler{Client: c}
+	result, err := r.Reconcile(t.Context(), UnderlayRequest)
+	if err != nil || result.RequeueAfter != underlayRetry {
+		t.Fatalf("conflict: result %+v, error %v", result, err)
+	}
+	requireEgressWarning(t, c, keyEgressAddresses, ReasonFabricConflict, foreign.GetName())
+	requireEgressObjects(t, c, objects, true)
+	if err := c.Delete(t.Context(), foreign); err != nil {
+		t.Fatal(err)
+	}
+	reconcileUnderlay(t, c)
+	requireEgressObjects(t, c, []*unstructured.Unstructured{foreign}, true)
+}
+
+func TestUnderlayEgressRefusesRouterAddressChange(t *testing.T) {
+	c := cleanEnv(t)
+	objects := egressSettings(t)
+	reconcileUnderlay(t, c)
+	setSetting(t, keyEgressRouterAddress, "100.66.0.3")
+	result, err := (&UnderlayReconciler{Client: c}).Reconcile(t.Context(), UnderlayRequest)
+	if err != nil || result.RequeueAfter != underlayRetry {
+		t.Fatalf("address change: result %+v, error %v", result, err)
+	}
+	requireEgressWarning(t, c, keyEgressRouterAddress, "InvalidSettings", "disable shared egress to change the router address")
+	requireEgressObjects(t, c, objects, true)
+	port, err := getObject(t.Context(), c, fabric.OvnEipGVK, "bedrock-egress-provider-services")
+	if err != nil || specText(port, "v4Ip") != "100.66.0.2" {
+		t.Fatalf("pinned port %v, error %v", port, err)
+	}
+}
+
+func TestEgressPreflightsImplicitTransitPort(t *testing.T) {
+	scheme, err := testScheme()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := configOf(t, bgpValues(egressValues()))
+	port := fabric.OvnEipLRP(fabric.Meta{Name: "bedrock-egress-provider-transit"}, "provider-transit")
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(port).Build()
+	r := UnderlayReconciler{Client: c}
+	objects, retry, err := r.egressRouter(t.Context(), cfg, DefaultClusterRanges())
+	if err != nil || len(objects) != 0 || retry != underlayRetry {
+		t.Fatalf("pre-existing transit port: rendered %d objects, retry %v, error %v", len(objects), retry, err)
+	}
+	requireEgressWarning(t, c, keyEgressAddresses, ReasonFabricConflict, port.GetName())
+	requireAccepted(t, c, byKindAndName(EgressObjects(cfg))["Vpc/bedrock-egress"])
+	objects, retry, err = r.egressRouter(t.Context(), cfg, DefaultClusterRanges())
+	if err != nil || len(objects) != len(EgressObjects(cfg)) || retry != 0 {
+		t.Fatalf("Fabric transit port: rendered %d objects, retry %v, error %v", len(objects), retry, err)
+	}
+}
+
+func TestEgressWaitsForDeletingObjects(t *testing.T) {
+	scheme, err := testScheme()
+	if err != nil {
+		t.Fatal(err)
+	}
+	values := bgpValues(egressValues())
+	cfg := configOf(t, values)
+	objects := EgressObjects(cfg)
+	stale := fabric.OvnSnatRule(underlayMeta("OvnSnatRule", "bedrock-egress-snat-obsolete"), "eip", EgressVpcName, "100.67.0.0/25")
+	for _, obj := range append(objects, stale) {
+		t.Run(identity(obj), func(t *testing.T) {
+			ctx := t.Context()
+			obj.SetFinalizers([]string{"fabric.cloudyfolks.io/test"})
+			c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(obj).Build()
+			for key, value := range values {
+				putSetting(t, c, key, value)
+			}
+			if err := c.Delete(ctx, obj); err != nil {
+				t.Fatal(err)
+			}
+			r := UnderlayReconciler{Client: c}
+			result, err := r.Reconcile(ctx, UnderlayRequest)
+			if err != nil || result.RequeueAfter != waitRequeue {
+				t.Fatalf("deleting: result %+v, error %v", result, err)
+			}
+			got := underlayObjects(t, c)
+			for name, current := range got {
+				if underlayPruneStage(current) != pruneIndependent && name != identity(obj) {
+					t.Fatalf("created %s during teardown", name)
+				}
+			}
+			deleting := got[identity(obj)]
+			if deleting == nil || deleting.GetDeletionTimestamp().IsZero() {
+				t.Fatal("expected teardown to still be in progress")
+			}
+			deleting.SetFinalizers(nil)
+			if err := c.Update(ctx, deleting); err != nil {
+				t.Fatal(err)
+			}
+			reconcileUnderlay(t, c)
+			got = underlayObjects(t, c)
+			for _, want := range objects {
+				if got[identity(want)] == nil {
+					t.Errorf("missing %s after teardown", identity(want))
+				}
+			}
+		})
+	}
+}
+
+func TestEgressReenableFinishesTeardownBeforeRebuilding(t *testing.T) {
+	scheme, err := testScheme()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := t.Context()
+	values := bgpValues(egressValues())
+	objects := EgressObjects(configOf(t, values))
+	builder := fake.NewClientBuilder().WithScheme(scheme)
+	for _, obj := range objects {
+		if obj.GetName() == managedServicesSNAT {
+			obj.SetFinalizers([]string{"fabric.cloudyfolks.io/test"})
+		}
+		builder.WithObjects(obj)
+	}
+	c := builder.Build()
+	reconcileUnderlay(t, c)
+	values[keyEgressRouterAddress] = "100.66.0.3"
+	for key, value := range values {
+		putSetting(t, c, key, value)
+	}
+	for stage := pruneEgressRules; stage <= pruneEgressPort; stage++ {
+		result, err := (&UnderlayReconciler{Client: c}).Reconcile(ctx, UnderlayRequest)
+		if err != nil || result.RequeueAfter != waitRequeue {
+			t.Fatalf("stage %d: result %+v, error %v", stage, result, err)
+		}
+		got := underlayObjects(t, c)
+		for _, obj := range objects {
+			current := got[identity(obj)]
+			if stage == pruneEgressRules && obj.GetName() == managedServicesSNAT {
+				if current == nil || current.GetDeletionTimestamp().IsZero() {
+					t.Fatal("expected a terminating SNAT rule")
+				}
+				current.SetFinalizers(nil)
+				if err := c.Update(ctx, current); err != nil {
+					t.Fatal(err)
+				}
+				continue
+			}
+			if (current != nil) != (underlayPruneStage(obj) > stage) {
+				t.Fatalf("stage %d: unexpected state of %s: %v", stage, identity(obj), current)
+			}
+		}
+	}
+	reconcileUnderlay(t, c)
+	got := underlayObjects(t, c)
+	for _, obj := range objects {
+		if got[identity(obj)] == nil {
+			t.Fatalf("missing %s after re-enabling", identity(obj))
+		}
+	}
+	port := got["OvnEip/bedrock-egress-provider-services"]
+	if specText(port, "v4Ip") != "100.66.0.3" || port.GetAnnotations()[egressTeardownAnnotation] != "" {
+		t.Fatalf("expected a fresh services port, got %v", port)
 	}
 }

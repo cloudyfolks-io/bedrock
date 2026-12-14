@@ -17,8 +17,8 @@ const (
 	managedServicesSNAT       = EgressManagedSubnetName + "-services-snat"
 )
 
-func egressBlockRuleName(index int, address netip.Addr) string {
-	return EgressVpcName + "-snat-" + strconv.Itoa(index) + "-" + sanitize(address.String())
+func egressBlockRuleName(block EgressBlock) string {
+	return EgressVpcName + "-snat-" + sanitize(block.CIDR.String()) + "-" + sanitize(block.Address.String())
 }
 
 func managedSNATName(e Egress) string {
@@ -39,7 +39,7 @@ func egressObjects(cfg Config, cluster ClusterRanges) ([]*unstructured.Unstructu
 	if !e.Enabled() {
 		return nil, nil
 	}
-	if missing := MissingEgressSettings(cfg); len(missing) > 0 {
+	if missing := append(MissingEgressSettings(cfg), MissingBGPSettings(cfg)...); len(missing) > 0 {
 		return nil, missing
 	}
 	transit, found := ProviderOf(cfg, cfg.BGP.Transit)
@@ -68,8 +68,8 @@ func egressObjects(cfg Config, cluster ClusterRanges) ([]*unstructured.Unstructu
 		objects = append(objects, fabric.OvnEip(underlayMeta("OvnEip", name), provider, addr.String()))
 	}
 	identityRange, _ := netip.ParsePrefix(cfg.Services.IdentityRange)
-	for i, block := range EgressBlocks(identityRange, e.BlockPrefix, e.Addresses) {
-		name := egressBlockRuleName(i, block.Address)
+	for _, block := range EgressBlocks(identityRange, e.BlockPrefix, e.Addresses) {
+		name := egressBlockRuleName(block)
 		objects = append(objects, fabric.OvnSnatRule(underlayMeta("OvnSnatRule", name), eips[block.Address], EgressVpcName, block.CIDR.String()))
 	}
 	managedEip := eips[e.Addresses[0]]

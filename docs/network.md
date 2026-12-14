@@ -431,9 +431,10 @@ The tenant provider network supplies the addresses and stays unattached so Fabri
 
 Each shared address has a NAT OvnEip named `bedrock-egress-<a-b-c-d>`, with hyphens in place of dots.
 Bedrock splits `network.services.identity-range` into at most 4096 equal blocks in ascending address order, starting at block zero.
-The OvnSnatRule `bedrock-egress-snat-<n>-<a-b-c-d>` maps block `n` to address `n % len(addresses)` in round-robin order.
-For example, if the first address is `192.0.2.240`, `bedrock-egress-snat-0-192-0-2-240` uses `bedrock-egress-192-0-2-240`.
-When the list changes, Bedrock creates objects for new addresses and mappings, then removes obsolete rules and addresses.
+Block `n` uses address `n % len(addresses)` in round-robin order.
+The OvnSnatRule name includes the source CIDR and the address, with hyphens in place of dots and the slash.
+For example, the rule for `100.67.0.0/26` and `192.0.2.240` is `bedrock-egress-snat-100-67-0-0-26-192-0-2-240`.
+When the range, block prefix or address list changes, Bedrock creates the new mappings before removing obsolete rules and addresses.
 For an identity range of `100.67.0.0/17`, the default `network.egress.block-prefix` of `26` gives 512 blocks of 64 addresses.
 With two addresses, `100.67.0.65` falls in block 1 and uses the second address.
 The mapping stays stable across reconciles and restarts while the range, block prefix and ordered address list stay the same.
@@ -444,20 +445,33 @@ The first host is the gateway. The workload ACLs block traffic between workloads
 A higher-priority ACL allows new connections from the managed CIDR to the first /24 of the services provider network and to `network.services.resolver`.
 This lets managed workloads reach the resolver, image cache and SNI proxy.
 The OvnSnatRule `bedrock-egress-managed-services-snat` translates the managed CIDR to the services router port address on that leg.
-Pods select the NetworkAttachmentDefinition `kube-system/egress-managed` with `v1.multus-cni.io/default-network`.
-The attachment and Subnet share the provider `egress-managed.kube-system.fabric`.
+
+[Builds without a Subnet reference](builds.md#network) use this Subnet for their default route.
+With `network.tenant-management.enabled` set to `true`, the pod uses `tenant-workload` on `eth0` for management routes and the NetworkAttachmentDefinition `kube-system/vpc` on `net1` for the default route through `bedrock-egress-managed`.
+With tenant management disabled, the pod has a single interface. It selects `kube-system/egress-managed` with `v1.multus-cni.io/default-network` and uses the provider `egress-managed.kube-system.fabric`.
+Both modes enable port security without project security groups.
+
 For internet traffic the OvnSnatRule `bedrock-egress-managed-snat-<a-b-c-d>` uses the OvnEip `bedrock-egress-managed-<a-b-c-d>` when you set `network.egress.managed-address`.
 Otherwise the rule uses the first shared OvnEip and takes its address as the suffix.
 
 Before source NAT, a priority 31000 drop rule in the router's `spec.policyRoutes` blocks the TCP destination ports in `network.egress.blocked-ports` for both the services identity range and the managed subnet.
 The default blocks TCP port 25. Set the value to `none` to remove the rule.
 
-Clearing `network.egress.addresses` removes the router and its egress objects.
-The underlay controller waits for each group to disappear before deleting the next. It removes SNAT rules, NAT addresses, the attachment and managed Subnet, the services router port address, then the Vpc.
+Only clearing `network.egress.addresses` removes the router and its egress objects.
+The underlay controller waits for each group to disappear before deleting the next. It removes SNAT rules, NAT addresses, the managed attachment and Subnet, then the Vpc.
+Fabric disconnects the external ports when it deletes the Vpc. Bedrock removes any remaining services port OvnEip only after the Vpc is gone.
+Bedrock records the teardown on the services port OvnEip with the annotation `network.bedrock.cloudyfolks.io/egress-teardown=true`.
+If you re-enable shared egress during teardown, Bedrock finishes deleting the old objects before provisioning the router again.
+To change `network.egress.router-address`, disable shared egress, wait for the router and its port addresses to disappear, set the new address and restore `network.egress.addresses`.
+Fabric cannot change an allocated OvnEip address in place.
+
+If settings are incomplete or the controller refuses a change, it keeps the existing router, rules, addresses, managed Subnet and attachment and retries after a minute.
 If the egress configuration fails the router checks, the controller reports `InvalidSettings` on `network.egress.addresses` and lists the affected keys.
+An attempt to change the pinned address produces an `InvalidSettings` warning on `network.egress.router-address`.
 If a Network or another Fabric Vpc holds the VRF ID, the controller reports `VRFInUse` on `network.egress.vrf-id`.
 It refuses to create a router with a conflicting ID. If the underlay already owns `bedrock-egress` with that ID, the controller keeps the router running and reports the conflict.
-If any required egress object already exists without the underlay component label, the controller reports `FabricConflict` naming the object and skips the entire egress configuration. It leaves the foreign object alone.
+If an object Bedrock needs to manage already exists without the underlay component label, the controller reports `FabricConflict` and leaves the object alone.
+The transit port OvnEip `bedrock-egress-provider-<transit>` also causes a conflict if it exists before the Vpc. Once Bedrock owns the Vpc, Fabric creates and manages that port.
 
 ### Internet access of a Network
 

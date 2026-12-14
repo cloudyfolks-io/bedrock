@@ -272,7 +272,7 @@ func TestEgressRouterWatch(t *testing.T) {
 	c := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(pending).WithObjects(pending, external, internal).Build()
 	markEgressRouterStandby(t, c)
 	ready := vpcOf(t, c, EgressVpcName)
-	watch := egressVpcChanged()
+	watch := EgressVpcChanged()
 	if !watch.Create(event.CreateEvent{Object: pending}) || !watch.Delete(event.DeleteEvent{Object: ready}) {
 		t.Fatal("the watch must detect creation and deletion of the egress Vpc")
 	}
@@ -338,7 +338,7 @@ func TestEgressInputsWaitForRouterDependencies(t *testing.T) {
 		t.Fatal(err)
 	}
 	check(true)
-	for _, name := range []string{"bedrock-egress-snat-3-91-246-31-2", "bedrock-egress-managed-snat-91-246-31-9", "bedrock-egress-managed-services-snat"} {
+	for _, name := range []string{"bedrock-egress-snat-100-67-0-192-26-91-246-31-2", "bedrock-egress-managed-snat-91-246-31-9", "bedrock-egress-managed-services-snat"} {
 		rule, err := getObject(ctx, c, fabric.OvnSnatRuleGVK, name)
 		if err != nil {
 			t.Fatal(err)
@@ -358,14 +358,20 @@ func TestEgressInputsWaitForRouterDependencies(t *testing.T) {
 	in.Config.Egress.Addresses[0], in.Config.Egress.Addresses[1] = in.Config.Egress.Addresses[1], in.Config.Egress.Addresses[0]
 	check(false)
 	in.Config = sharedVpcInput(t).Config
-	if err := deleteObject(ctx, c, fabric.OvnSnatRuleGVK, "bedrock-egress-snat-0-91-246-31-9"); err != nil {
+	in.Config.Egress.BlockPrefix = 25
+	check(false)
+	r.Client = readyEgressClient(t, in.Config)
+	check(true)
+	r.Client = c
+	in.Config = sharedVpcInput(t).Config
+	if err := deleteObject(ctx, c, fabric.OvnSnatRuleGVK, "bedrock-egress-snat-100-67-0-0-26-91-246-31-9"); err != nil {
 		t.Fatal(err)
 	}
 	check(false)
 }
 
 func TestEgressNATWatch(t *testing.T) {
-	watch := egressNATChanged()
+	watch := EgressNATChanged()
 	changed := func(old, current client.Object) bool {
 		return watch.Update(event.UpdateEvent{ObjectOld: old, ObjectNew: current})
 	}
@@ -387,6 +393,11 @@ func TestEgressNATWatch(t *testing.T) {
 			t.Errorf("incorrect update filter for %s", identity(obj))
 		}
 		if obj.GroupVersionKind() == fabric.OvnEipGVK {
+			tearingDown := ready.DeepCopy()
+			tearingDown.SetAnnotations(map[string]string{egressTeardownAnnotation: "true"})
+			if !changed(ready, tearingDown) {
+				t.Fatal("the watch missed the start of egress teardown")
+			}
 			allocated := ready.DeepCopy()
 			allocated.Object["status"] = map[string]any{"ready": true, "v4Ip": "100.66.0.2"}
 			if !changed(ready, allocated) {

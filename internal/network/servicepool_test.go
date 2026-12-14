@@ -138,7 +138,7 @@ func TestServicesPoolKeepsItsSubnetWhenConfigurationIsRemoved(t *testing.T) {
 	if ready, err := r.syncServicesPool(ctx, Config{}); err != nil || !ready {
 		t.Fatalf("ready %t err %v", ready, err)
 	}
-	if refused, _, err := r.prune(ctx, map[string]bool{}); err != nil || refused == "" {
+	if refused, _, err := r.prune(ctx, map[string]bool{}, false); err != nil || refused == "" {
 		t.Fatalf("prune must refuse an attached subnet: %q %v", refused, err)
 	}
 	for _, obj := range []*unstructured.Unstructured{pool, subnet} {

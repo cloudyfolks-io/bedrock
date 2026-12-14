@@ -28,7 +28,7 @@ func settingsOfNetworkArea() predicate.Predicate {
 	return predicate.NewPredicateFuncs(func(obj client.Object) bool { return strings.HasPrefix(obj.GetName(), settingPrefix) })
 }
 
-func egressVpcChanged() predicate.Predicate {
+func EgressVpcChanged() predicate.Predicate {
 	named := predicate.NewPredicateFuncs(func(obj client.Object) bool { return obj.GetName() == EgressVpcName })
 	return predicate.And(named, predicate.Funcs{UpdateFunc: func(e event.UpdateEvent) bool {
 		old := e.ObjectOld.(*unstructured.Unstructured)
@@ -38,7 +38,7 @@ func egressVpcChanged() predicate.Predicate {
 	}})
 }
 
-func egressNATChanged() predicate.Predicate {
+func EgressNATChanged() predicate.Predicate {
 	owned := func(obj client.Object) bool {
 		return strings.HasPrefix(obj.GetName(), EgressVpcName+"-") && obj.GetLabels()[LabelComponent] == ComponentUnderlay
 	}
@@ -54,7 +54,7 @@ func egressNATChanged() predicate.Predicate {
 		}
 		if current.GroupVersionKind() == fabric.OvnEipGVK {
 			return fabric.EipReady(old) != fabric.EipReady(current) || fabric.EipAddress(old) != fabric.EipAddress(current) ||
-				specText(old, "type") != specText(current, "type")
+				specText(old, "type") != specText(current, "type") || old.GetAnnotations()[egressTeardownAnnotation] != current.GetAnnotations()[egressTeardownAnnotation]
 		}
 		return fabric.SnatRuleReady(old) != fabric.SnatRuleReady(current)
 	}
@@ -108,9 +108,9 @@ func (r *NetworkReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).Named("network-network").
 		For(&v1alpha1.Network{}).
 		Watches(fabricObject("Vpc"), ownerAnnotationHandler(), builder.WithPredicates(managedOnly())).
-		Watches(fabricObject("Vpc"), handler.EnqueueRequestsFromMapFunc(externalNetworks(c)), builder.WithPredicates(egressVpcChanged())).
-		Watches(fabricObject("OvnEip"), handler.EnqueueRequestsFromMapFunc(externalNetworks(c)), builder.WithPredicates(egressNATChanged())).
-		Watches(fabricObject("OvnSnatRule"), handler.EnqueueRequestsFromMapFunc(externalNetworks(c)), builder.WithPredicates(egressNATChanged())).
+		Watches(fabricObject("Vpc"), handler.EnqueueRequestsFromMapFunc(externalNetworks(c)), builder.WithPredicates(EgressVpcChanged())).
+		Watches(fabricObject("OvnEip"), handler.EnqueueRequestsFromMapFunc(externalNetworks(c)), builder.WithPredicates(EgressNATChanged())).
+		Watches(fabricObject("OvnSnatRule"), handler.EnqueueRequestsFromMapFunc(externalNetworks(c)), builder.WithPredicates(EgressNATChanged())).
 		Watches(&v1alpha1.InternetGateway{}, egress).
 		Watches(fabricObject("OvnFip"), egress).
 		Watches(fabricObject("RouterLBRule"), egress).
