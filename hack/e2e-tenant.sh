@@ -206,9 +206,14 @@ k0s ctr --namespace k8s.io images import "$cache/seaweedfs.tar"
 k0s ctr --namespace k8s.io images import "$cache/aws-cli.tar"
 k0s ctr --namespace k8s.io images import "$cache/busybox.tar"
 
-for step_file in restore encryption addons tenancy images compute network container build clusters objectstorage objectstorage-iam backup panel metering storage cascade; do
+for step_file in restore node-images encryption addons tenancy images compute network container build clusters objectstorage objectstorage-iam backup panel metering storage cascade; do
   source "$steps_dir/$step_file.sh"
 done
+
+# The pods of the steps start on every host, not only on this one.
+if declare -F node_images_import >/dev/null; then
+  node_images_import "$cache/seaweedfs.tar" "$cache/aws-cli.tar" "$cache/busybox.tar"
+fi
 
 # e2e/tenant/clusters.sh is pinned by the release smoke harness, which sources
 # it without restore.sh, so the suite records the clusters addon here, before

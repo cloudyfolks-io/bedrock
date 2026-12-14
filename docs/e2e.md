@@ -345,6 +345,7 @@ If a name changes in an area, change it in that file only.
 | Area file | Steps |
 | --- | --- |
 | `restore.sh` | No step. The record of the cluster state that a step changes and its restore (see the cleanup above). |
+| `node-images.sh` | No step. On a cluster of more hosts, the import of the test images (seaweedfs, aws-cli, busybox) into every other Ready Node before the first step: the pods of the steps start on any host, and an offline host cannot pull them. A privileged pod of the image of `daemonset/fabric-cni` on each Node enters the host and runs `k0s ctr images import` on the archive that `kubectl exec` streams to it, then the pod is deleted. |
 | `encryption.sh` | The fetch of the encryption file with a control-plane token. This step runs first. |
 | `addons.sh` | Seeded addons. `kata` is blocked by the preflight when no KVM exists. `loki` is off, then on, then refuses wrong values. Grafana dashboards and the Alertmanager webhook. The core install has no managed database or Harbor runtime. |
 | `tenancy.sh` | The users and tokens. The tenant `acme` with its Network and owner role. The projects `web` and `data` with quota, the AAQ limit of five VMs, roles and policies. Workload and role checks. Quota edges. |
