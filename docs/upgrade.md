@@ -39,6 +39,16 @@ The operator of N refuses the upgrade in `Preflight` when the Release of N+1 doe
 
 If a bug in the code of N that runs in an upgrade is found after N is tagged, the fix ships as the patch release N.1. The `upgradeFrom` list of N+1 can then leave out N.0, so that N.1 is the required source: a cluster on N.0 upgrades to N.1 first.
 
+### Before the upgrade starts
+
+`Preflight` refuses to start the upgrade while another planned outage runs, because the upgrade drains every host and then uncordons it:
+
+- kured holds its reboot lock (the annotation `weave.works/kured-node-lock` on the DaemonSet `kube-system/kured`). Wait until kured has rebooted the host and released the lock.
+- A Node is cordoned. Finish the work that cordoned it, then run `kubectl uncordon <node>`.
+- A Host is in maintenance, or enters or leaves it. End the maintenance first (`spec.maintenance: false`), and wait until `status.maintenance` is gone.
+
+The upgrade then has the condition `UpgradeBlocked` with a message that names each problem. Fix them, then run `bedrock upgrade resume`.
+
 ## Releases that remove managed databases or Harbor
 
 The first lean release supports fresh installs and a separately qualified

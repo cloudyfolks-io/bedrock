@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -128,11 +129,32 @@ func TestPreflightProblems(t *testing.T) {
 		"one schedulable node of two": {func(in preflightInput) preflightInput {
 			in.Nodes[1].Spec.Unschedulable = true
 			return in
-		}, "nodes: a drain needs 2 schedulable Nodes, found 1 of 2: node-b: uncordon it, or join another Node with the workload role"},
+		}, "nodes: a drain needs 2 schedulable Nodes, found 1 of 2: node-b: uncordon it, or join another Node with the workload role; nodes: node-b is cordoned; finish the work that cordoned it and uncordon it (kubectl uncordon node-b), because the upgrade uncordons every Node it drains"},
 		"a node cordoned only by its taint": {func(in preflightInput) preflightInput {
 			in.Nodes[1].Spec.Taints = []corev1.Taint{{Key: corev1.TaintNodeUnschedulable, Effect: corev1.TaintEffectNoSchedule}}
 			return in
-		}, "nodes: a drain needs 2 schedulable Nodes, found 1 of 2: node-b: uncordon it, or join another Node with the workload role"},
+		}, "nodes: a drain needs 2 schedulable Nodes, found 1 of 2: node-b: uncordon it, or join another Node with the workload role; nodes: node-b is cordoned; finish the work that cordoned it and uncordon it (kubectl uncordon node-b), because the upgrade uncordons every Node it drains"},
+		"a cordoned node while others can take its load": {func(in preflightInput) preflightInput {
+			in.Nodes = append(in.Nodes, readyNode("node-c", "amd64"))
+			in.Hosts = healthyEtcd(append(in.Hosts, healthyHost("node-c")))
+			in.Nodes[1].Spec.Unschedulable = true
+			return in
+		}, "nodes: node-b is cordoned; finish the work that cordoned it and uncordon it (kubectl uncordon node-b), because the upgrade uncordons every Node it drains"},
+		"a node with the unschedulable taint as PreferNoSchedule is not cordoned": {func(in preflightInput) preflightInput {
+			in.Nodes[1].Spec.Taints = []corev1.Taint{{Key: corev1.TaintNodeUnschedulable, Effect: corev1.TaintEffectPreferNoSchedule}}
+			return in
+		}, ""},
+		"the cordon of a host in maintenance is named once": {func(in preflightInput) preflightInput {
+			in.Nodes = append(in.Nodes, readyNode("node-c", "amd64"))
+			in.Hosts = healthyEtcd(append(in.Hosts, healthyHost("node-c")))
+			in.Nodes[1].Spec.Unschedulable = true
+			in.Hosts[1].Status.Maintenance = &v1alpha1.HostMaintenanceStatus{Phase: v1alpha1.MaintenancePhaseInMaintenance}
+			return in
+		}, "hosts: node-b is in maintenance; end the maintenance first (spec.maintenance: false)"},
+		"kured holds its lock": {func(in preflightInput) preflightInput {
+			in.KuredLocks = []string{"node-b"}
+			return in
+		}, "kured: kured holds its reboot lock for node-b (annotation weave.works/kured-node-lock on the DaemonSet kube-system/kured); wait until kured has rebooted the host and released the lock"},
 		"a node without the workload role": {func(in preflightInput) preflightInput {
 			in.Nodes[0].Spec.Taints = []corev1.Taint{{Key: roles.NoWorkloadTaint, Effect: corev1.TaintEffectNoSchedule}}
 			return in
@@ -148,7 +170,7 @@ func TestPreflightProblems(t *testing.T) {
 			in.Nodes[0].Spec.Taints = []corev1.Taint{{Key: roles.NoWorkloadTaint, Effect: corev1.TaintEffectNoSchedule}}
 			in.Nodes[1].Spec.Taints = []corev1.Taint{{Key: "example.com/prefer", Effect: corev1.TaintEffectPreferNoSchedule}, {Key: "example.com/busy", Value: "backup", Effect: corev1.TaintEffectNoExecute}, {Key: "node.kubernetes.io/disk-pressure", Effect: corev1.TaintEffectNoSchedule}}
 			return in
-		}, "nodes: a drain needs 2 schedulable Nodes, found 1 of 3: node-a: uncordon it, node-a: give its Host the workload role, node-b: remove the taint example.com/busy=backup:NoExecute, node-b: remove the taint node.kubernetes.io/disk-pressure:NoSchedule, or join another Node with the workload role"},
+		}, "nodes: a drain needs 2 schedulable Nodes, found 1 of 3: node-a: uncordon it, node-a: give its Host the workload role, node-b: remove the taint example.com/busy=backup:NoExecute, node-b: remove the taint node.kubernetes.io/disk-pressure:NoSchedule, or join another Node with the workload role; nodes: node-a is cordoned; finish the work that cordoned it and uncordon it (kubectl uncordon node-a), because the upgrade uncordons every Node it drains"},
 		"one-node cluster": {func(in preflightInput) preflightInput {
 			in.Nodes = in.Nodes[:1]
 			in.Hosts = healthyEtcd(in.Hosts[:1])
@@ -159,7 +181,7 @@ func TestPreflightProblems(t *testing.T) {
 			in.Nodes[0].Spec.Unschedulable = true
 			in.Hosts = healthyEtcd(in.Hosts[:1])
 			return in
-		}, ""},
+		}, "nodes: node-a is cordoned; finish the work that cordoned it and uncordon it (kubectl uncordon node-a), because the upgrade uncordons every Node it drains"},
 		"hostname differs": {func(in preflightInput) preflightInput {
 			in.Hosts[1].Status.Hostname = "worker-7"
 			return in
@@ -174,6 +196,10 @@ func TestPreflightProblems(t *testing.T) {
 		}, "hosts: node-b reports no checks; etcd: node-b reports 0 of 2 members"},
 		"host in maintenance": {func(in preflightInput) preflightInput {
 			in.Hosts[1].Spec.Maintenance = true
+			return in
+		}, "hosts: node-b is in maintenance; end the maintenance first (spec.maintenance: false)"},
+		"host entering maintenance": {func(in preflightInput) preflightInput {
+			in.Hosts[1].Status.Maintenance = &v1alpha1.HostMaintenanceStatus{Phase: v1alpha1.MaintenancePhaseEntering}
 			return in
 		}, "hosts: node-b is in maintenance; end the maintenance first (spec.maintenance: false)"},
 		"host leaving maintenance": {func(in preflightInput) preflightInput {
@@ -409,6 +435,32 @@ func TestPreflightPhase(t *testing.T) {
 	if err != nil || result.Blocked != "ceph: 3 of 33 PGs are not active+clean" {
 		t.Fatalf("result %+v err %v", result, err)
 	}
+	createKuredWithLock(t, ctx, c, `{"nodeID":"node-a","metadata":{"unschedulable":false},"created":"2026-10-01T10:00:00Z","TTL":0}`)
+	result, err = preflight(ctx, env, getCluster(t, ctx, c))
+	want := "kured: kured holds its reboot lock for node-a (annotation weave.works/kured-node-lock on the DaemonSet kube-system/kured); wait until kured has rebooted the host and released the lock; ceph: 3 of 33 PGs are not active+clean"
+	if err != nil || result.Blocked != want {
+		t.Fatalf("result %+v err %v", result, err)
+	}
+}
+
+// createKuredWithLock creates kured's DaemonSet with its reboot lock, as
+// kured 1.23 writes it.
+func createKuredWithLock(t *testing.T, ctx context.Context, c client.Client, lock string) {
+	t.Helper()
+	labels := map[string]string{"name": kuredDaemonSet}
+	daemonSet := appsv1.DaemonSet{
+		ObjectMeta: metav1.ObjectMeta{Name: kuredDaemonSet, Namespace: kuredNamespace, Annotations: map[string]string{KuredNodeLockAnnotation: lock}},
+		Spec: appsv1.DaemonSetSpec{
+			Selector: &metav1.LabelSelector{MatchLabels: labels},
+			Template: corev1.PodTemplateSpec{
+				ObjectMeta: metav1.ObjectMeta{Labels: labels},
+				Spec:       corev1.PodSpec{Containers: []corev1.Container{{Name: "kured", Image: "ghcr.io/kubereboot/kured:1.23.0"}}},
+			},
+		},
+	}
+	if err := c.Create(ctx, &daemonSet); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestPreflightRunsInBothOperators(t *testing.T) {
@@ -416,3 +468,4 @@ func TestPreflightRunsInBothOperators(t *testing.T) {
 		t.Fatal("both operators must run Preflight")
 	}
 }
+

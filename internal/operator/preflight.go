@@ -46,6 +46,8 @@ type preflightInput struct {
 	VMs       []unstructured.Unstructured
 	Now       time.Time
 
+	// KuredLocks are the Nodes for which kured holds its reboot lock.
+	KuredLocks  []string
 	CephxCipher string
 }
 
@@ -96,6 +98,10 @@ func gatherPreflight(ctx context.Context, env upgradeEnv, cluster v1alpha1.Clust
 	if err != nil {
 		return preflightInput{}, err
 	}
+	locks, err := kuredLocks(ctx, env.reader())
+	if err != nil {
+		return preflightInput{}, err
+	}
 	ceph, cephErr := readCeph(ctx, env.Client, env.Exec)
 	return preflightInput{
 		Cluster:   cluster,
@@ -110,6 +116,7 @@ func gatherPreflight(ctx context.Context, env upgradeEnv, cluster v1alpha1.Clust
 		VMs:       vms,
 		Now:       time.Now(),
 
+		KuredLocks:  locks,
 		CephxCipher: values[cephxCipherKey],
 	}, nil
 }
@@ -144,7 +151,7 @@ func errorText(err error) string {
 }
 
 func preflightProblem(in preflightInput) string {
-	checks := []func(preflightInput) []string{adoptionProblems, releaseProblems, depotProblems, nodeProblems, spareProblems, hostProblems, etcdProblems, cephProblems, cephxProblems, vmProblems}
+	checks := []func(preflightInput) []string{adoptionProblems, releaseProblems, depotProblems, nodeProblems, spareProblems, cordonProblems, kuredProblems, hostProblems, etcdProblems, cephProblems, cephxProblems, vmProblems}
 	var problems []string
 	for _, check := range checks {
 		problems = append(problems, check(in)...)
@@ -315,10 +322,45 @@ func blockedNodeActions(node corev1.Node) []string {
 	return actions
 }
 
+// cordonProblems refuses an upgrade while a Node is cordoned. Someone
+// cordoned it for a reason (kured, an admin, a removal), and the upgrade
+// would uncordon it after its drain. A Node of a Host in maintenance is
+// named once, by hostProblems.
+func cordonProblems(in preflightInput) []string {
+	var problems []string
+	for _, node := range in.Nodes {
+		if !nodeCordoned(node) || slices.ContainsFunc(in.Hosts, func(host v1alpha1.Host) bool { return host.Name == node.Name && inMaintenance(host) }) {
+			continue
+		}
+		problems = append(problems, fmt.Sprintf("nodes: %s is cordoned; finish the work that cordoned it and uncordon it (kubectl uncordon %s), because the upgrade uncordons every Node it drains", node.Name, node.Name))
+	}
+	return problems
+}
+
+func nodeCordoned(node corev1.Node) bool {
+	return node.Spec.Unschedulable || slices.ContainsFunc(node.Spec.Taints, func(taint corev1.Taint) bool {
+		return taint.Key == corev1.TaintNodeUnschedulable && blocksScheduling(taint)
+	})
+}
+
+// kuredProblems refuses an upgrade while kured holds its reboot lock: kured
+// then drains and reboots a host while the upgrade drains another one.
+func kuredProblems(in preflightInput) []string {
+	var problems []string
+	for _, node := range in.KuredLocks {
+		problems = append(problems, fmt.Sprintf("kured: kured holds its reboot lock for %s (annotation %s on the DaemonSet %s/%s); wait until kured has rebooted the host and released the lock", node, KuredNodeLockAnnotation, kuredNamespace, kuredDaemonSet))
+	}
+	return problems
+}
+
+func inMaintenance(host v1alpha1.Host) bool {
+	return host.Spec.Maintenance || host.Status.Maintenance != nil
+}
+
 func hostProblems(in preflightInput) []string {
 	var problems []string
 	for _, host := range in.Hosts {
-		if host.Spec.Maintenance || host.Status.Maintenance != nil {
+		if inMaintenance(host) {
 			problems = append(problems, fmt.Sprintf("hosts: %s is in maintenance; end the maintenance first (spec.maintenance: false)", host.Name))
 		}
 		problems = append(problems, hostCheckProblems(in, host)...)
