@@ -83,9 +83,11 @@ Plan these before you write `cluster.yaml`.
   - The cluster DNS Service takes the tenth address of the service network
     (`10.96.0.10` with the default), and the Kubernetes API Service the
     first.
-- **Optional VLANs.** `spec.network.storageVlan` and
-  `spec.network.migrationVlan` set the Settings `storage.network` and
-  `migration.network`.
+- **No storage or migration VLAN.** Ceph and live migration use the pod
+  network on the management network. `spec.network.storageVlan` and
+  `spec.network.migrationVlan` are not supported in this release and config
+  validation refuses them; size the management bonds and MTU for Ceph (see
+  [Storage and migration networks](network-reference.md#storage-and-migration-networks)).
 
 ### Firewall
 

@@ -154,8 +154,8 @@ func Catalog() []Definition {
 		{"letsencrypt.solver", "http01", "ACME challenge solver.", oneOf("http01", "dns01")},
 		{"storage.replicas", "1", "Ceph pool replica count.", intMin(1)},
 		{"storage.cephx-cipher", "aes", "Key type of the Ceph cephx keys. aes256k needs Linux kernel 7.0 or newer on every host, because the CSI drivers mount with the kernel clients.", oneOf("aes", "aes256k")},
-		{"storage.network", "", "VLAN id of the dedicated storage network.", free},
-		{"migration.network", "", "VLAN id of the dedicated live migration network.", free},
+		{"storage.network", "", "Not supported in this release: Ceph uses the pod network on the management network. Only the empty value is accepted.", unsupported("storage.network", "Ceph runs on the pod network and a dedicated storage network needs host addresses on it, which a VLAN id does not give")},
+		{"migration.network", "", "Not supported in this release: live migration uses the pod network on the management network. Only the empty value is accepted.", unsupported("migration.network", "a KubeVirt migration network needs a NetworkAttachmentDefinition with cluster-wide address management, which the release does not ship")},
 		{"migration.parallel", "2", "Parallel live migrations per cluster.", intMin(1)},
 		{"virt.emulation", "false", "Run virtual machines with software emulation on hosts without KVM.", boolean},
 		{"overcommit.cpu", "4", "CPU overcommit ratio.", intMin(1)},
@@ -215,4 +215,15 @@ func Seed(ctx context.Context, c client.Client) error {
 		}
 	}
 	return nil
+}
+
+// unsupported accepts only the empty value of a Setting that the release
+// does not implement, so a value never looks like it takes effect.
+func unsupported(key, why string) func(string) error {
+	return func(v string) error {
+		if v == "" {
+			return nil
+		}
+		return fmt.Errorf("%s is not supported in this release: %s; leave it empty", key, why)
+	}
 }

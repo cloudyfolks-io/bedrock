@@ -385,7 +385,7 @@ To keep other values, set the four Settings before the upgrade.
 
 A wrong value stops the render of the KubeVirt object.
 The live object does not change.
-The Setting `migration.network` is not used yet.
+The Setting `migration.network` is not supported in this release and accepts only the empty value: live migration uses the pod network on the management network.
 Migrations use the pod network.
 
 ## Instance types and preferences

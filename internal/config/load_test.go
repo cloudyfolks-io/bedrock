@@ -1012,3 +1012,25 @@ func TestManagementProviderConflictSeesTheBondMembersOfTheHost(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// P3: storageVlan and migrationVlan were accepted and did nothing.
+func TestValidateRefusesTheDedicatedStorageAndMigrationVlans(t *testing.T) {
+	base, err := Load(filepath.Join("testdata", "single-node.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, mutate := range map[string]func(*v1alpha1.ClusterConfig){
+		"storage":   func(c *v1alpha1.ClusterConfig) { c.Spec.Network.StorageVlan = 20 },
+		"migration": func(c *v1alpha1.ClusterConfig) { c.Spec.Network.MigrationVlan = 30 },
+	} {
+		cfg := *base.DeepCopy()
+		mutate(&cfg)
+		if err := Validate(cfg); err == nil || !strings.Contains(err.Error(), "not supported in this release") {
+			t.Fatalf("%s: %v", name, err)
+		}
+	}
+	values := SettingValues(base)
+	if values["storage.network"] != "" || values["migration.network"] != "" {
+		t.Fatalf("settings %v", values)
+	}
+}

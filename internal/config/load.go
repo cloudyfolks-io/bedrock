@@ -175,6 +175,9 @@ func Validate(cfg v1alpha1.ClusterConfig) error {
 	if err := networks.Validate(); err != nil {
 		return err
 	}
+	if err := refuseDedicatedNetworks(s.Network); err != nil {
+		return err
+	}
 	if mtu := s.Network.PodMTU; mtu != 0 && (mtu < 576 || mtu > 9000) {
 		return fmt.Errorf("spec.network.podMTU must be from 576 to 9000, got %d", mtu)
 	}
@@ -226,6 +229,20 @@ func Validate(cfg v1alpha1.ClusterConfig) error {
 	}
 	if !slices.Contains(s.Roles, v1alpha1.RoleCephOSD) {
 		return fmt.Errorf("the first node must carry the ceph-osd role")
+	}
+	return nil
+}
+
+// refuseDedicatedNetworks refuses storageVlan and migrationVlan. They were
+// copied to Settings that nothing read: Ceph and live migration kept using
+// the pod network on the management network, so the install looked like
+// it had a storage or migration network that it did not have.
+func refuseDedicatedNetworks(network v1alpha1.ClusterNetworkSpec) error {
+	if network.StorageVlan != 0 {
+		return fmt.Errorf("spec.network.storageVlan is not supported in this release: Ceph runs on the pod network over the management network, and a dedicated storage network needs host addresses on it (Rook host networking with address ranges), which a VLAN id does not give; remove it and size the management bonds for Ceph (docs/network-reference.md#storage-and-migration-networks)")
+	}
+	if network.MigrationVlan != 0 {
+		return fmt.Errorf("spec.network.migrationVlan is not supported in this release: KubeVirt needs a NetworkAttachmentDefinition with cluster-wide address management for a migration network, which the release does not ship; remove it, live migration uses the pod network (docs/network-reference.md#storage-and-migration-networks)")
 	}
 	return nil
 }
