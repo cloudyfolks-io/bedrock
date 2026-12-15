@@ -107,3 +107,41 @@ func TestK0sReconfigureAppliesTheKubeletSettingsOfTheCluster(t *testing.T) {
 		t.Fatalf("calls %v", fake.calls)
 	}
 }
+
+// F2 of the A5 rehearsal: the first upgrade replaced the reservations that
+// bedrock join --kubelet-setting gave a host with the cluster defaults.
+func TestK0sReconfigureKeepsTheKubeletSettingsTheHostWasJoinedWith(t *testing.T) {
+	env, fake := k0sStepEnv(t, "k0s-kubelet-join", v1alpha1.RoleControlPlane)
+	root := env.Deps.Root
+	writeFixtureFile(t, filepath.Join(root, "usr/local/bin/k0s"), "new k0s")
+	fake.running = newK0s
+	writeFixtureFile(t, filepath.Join(root, "etc/k0s/k0s.yaml"), "apiVersion: k0s.k0sproject.io/v1beta1\n")
+	joined := map[string]string{"kubelet.system-reserved-memory": "512Mi", "kubelet.kube-reserved-memory": "1Gi", "kubelet.eviction-memory-available": "256Mi"}
+	if err := k0s.WriteHostKubeletSettings(root, joined); err != nil {
+		t.Fatal(err)
+	}
+	joinArgs, err := k0s.InstallKubeletArgs(root, joined)
+	if err != nil {
+		t.Fatal(err)
+	}
+	unit, _ := withKubeletArgs(strings.Replace(controllerUnit, "helm ", "helm,coredns ", 1), joinArgs)
+	writeFixtureFile(t, controllerUnitPath(root), unit)
+	createSetting(t, "kubelet.system-reserved-cpu", "750m")
+	if _, err := k0sReconfigure(context.Background(), env); err != nil {
+		t.Fatal(err)
+	}
+	got := readFixtureFile(t, controllerUnitPath(root))
+	for _, want := range []string{"--system-reserved=cpu=750m,memory=512Mi", "--kube-reserved=cpu=1,memory=1Gi", "memory.available<256Mi"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("the join kubelet settings were replaced, want %s in:\n%s", want, got)
+		}
+	}
+}
+
+func TestKubeletValuesRefuseABrokenHostRecord(t *testing.T) {
+	root := t.TempDir()
+	writeFixtureFile(t, filepath.Join(root, k0s.HostKubeletSettingsFile), `{"kubelet.unknown": "1"}`)
+	if _, err := k0s.ReadHostKubeletSettings(root); err == nil || !strings.Contains(err.Error(), "unknown kubelet setting") {
+		t.Fatalf("err %v", err)
+	}
+}

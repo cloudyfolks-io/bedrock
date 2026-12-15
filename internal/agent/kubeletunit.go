@@ -72,7 +72,14 @@ func unitWordValue(raw string) string {
 	return strings.NewReplacer("%%", "%", `\x20`, " ").Replace(raw)
 }
 
-func kubeletValues(ctx context.Context, c client.Reader) (map[string]string, error) {
+// kubeletValues returns the kubelet settings of the cluster with the
+// join-time settings of this host (bedrock join --kubelet-setting) laid over
+// them, so an upgrade keeps the reservations the host was joined with.
+func kubeletValues(ctx context.Context, c client.Reader, root string) (map[string]string, error) {
+	hostValues, err := k0s.ReadHostKubeletSettings(root)
+	if err != nil {
+		return nil, err
+	}
 	values := map[string]string{}
 	for _, key := range k0s.KubeletSettingKeys {
 		var setting v1alpha1.Setting
@@ -81,7 +88,7 @@ func kubeletValues(ctx context.Context, c client.Reader) (map[string]string, err
 		}
 		values[key] = setting.Spec.Value
 	}
-	return values, nil
+	return k0s.WithHostKubeletSettings(values, hostValues), nil
 }
 
 func ensureKubeletArgs(ctx context.Context, env StepEnv, service k0sService) (bool, error) {
@@ -93,7 +100,7 @@ func ensureKubeletArgs(ctx context.Context, env StepEnv, service k0sService) (bo
 	if err != nil {
 		return false, err
 	}
-	values, err := kubeletValues(ctx, env.Client)
+	values, err := kubeletValues(ctx, env.Client, env.Deps.Root)
 	if err != nil {
 		return false, err
 	}

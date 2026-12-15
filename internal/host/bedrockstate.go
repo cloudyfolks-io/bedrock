@@ -48,6 +48,8 @@ var BedrockClusterStatePaths = []string{
 	"var/lib/bedrock/image-links",
 	"var/lib/bedrock/staged",
 	"var/lib/bedrock/previous",
+	// k0s.HostKubeletSettingsFile: the bedrock join --kubelet-setting values.
+	"etc/bedrock/kubelet-settings.json",
 }
 
 // PresentPaths returns the paths of the list that exist under the root.

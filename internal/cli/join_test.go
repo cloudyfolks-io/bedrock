@@ -894,3 +894,52 @@ func TestRunJoinRefusesAHostInsideTheNetworksOfTheToken(t *testing.T) {
 		t.Fatal("k0s must not be installed on a host inside a cluster network")
 	}
 }
+
+func TestRunJoinRecordsTheKubeletSettingsOfTheHost(t *testing.T) {
+	root, e := fakeHost(t)
+	dataDir := filepath.Join(root, "var", "lib", "k0s")
+	e.Errors["/usr/local/bin/k0s status --data-dir "+dataDir] = &host.ExitError{Code: 1}
+	values := map[string]string{"kubelet.system-reserved-memory": "512Mi", "kubelet.kube-reserved-memory": "1Gi", "kubelet.eviction-memory-available": "256Mi"}
+	kubeletArgs, err := k0s.InstallKubeletArgs(root, values)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tokenPath := filepath.Join(root, "etc", "k0s", "join-token")
+	installArgs := k0s.InstallArgs(k0s.InstallOptions{Role: "worker", Force: true, TokenFile: tokenPath, Labels: roles.Labels([]string{"workload"}), KubeletExtraArgs: kubeletArgs, DataDir: dataDir, KubeletRootDir: k0s.DefaultKubeletRootDir})
+	install := "/usr/local/bin/k0s " + strings.Join(installArgs, " ")
+	e.Responses[install] = ""
+	deps := InitDeps{Exec: e, Uid: 0, FreeBytes: func(string) (uint64, error) { return 100 << 30, nil }, Root: root, Executable: fakeExecutable(t)}
+	args := []string{"--token", joinToken(t), "--data-dir", dataDir, "--k0s-bin", "/usr/local/bin/k0s"}
+	for key, value := range values {
+		args = append(args, "--kubelet-setting", key+"="+value)
+	}
+	var out, errOut bytes.Buffer
+	if code := RunJoin(context.Background(), args, deps, &out, &errOut); code != 0 {
+		t.Fatalf("exit %d\nstdout %s\nstderr %s", code, out.String(), errOut.String())
+	}
+	if !slices.Contains(e.Calls, install) {
+		t.Fatalf("k0s install did not get the join kubelet flags: %v", e.Calls)
+	}
+	got, err := k0s.ReadHostKubeletSettings(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fmt.Sprint(got) != fmt.Sprint(values) {
+		t.Fatalf("the join kubelet settings were not recorded for the upgrades: %v", got)
+	}
+}
+
+func TestRunJoinWithoutKubeletSettingsRecordsNone(t *testing.T) {
+	root, e := fakeHost(t)
+	dataDir := filepath.Join(root, "var", "lib", "k0s")
+	installArgs := k0s.InstallArgs(k0s.InstallOptions{Role: "worker", Force: true, TokenFile: filepath.Join(root, "etc", "k0s", "join-token"), Labels: roles.Labels([]string{"workload"}), KubeletExtraArgs: defaultKubeletArgs, DataDir: dataDir, KubeletRootDir: k0s.DefaultKubeletRootDir})
+	e.Responses["/usr/local/bin/k0s "+strings.Join(installArgs, " ")] = ""
+	deps := InitDeps{Exec: e, Uid: 0, FreeBytes: func(string) (uint64, error) { return 100 << 30, nil }, Root: root, Executable: fakeExecutable(t)}
+	var out, errOut bytes.Buffer
+	if code := RunJoin(context.Background(), []string{"--token", joinToken(t), "--data-dir", dataDir, "--k0s-bin", "/usr/local/bin/k0s"}, deps, &out, &errOut); code != 0 {
+		t.Fatalf("exit %d\nstderr %s", code, errOut.String())
+	}
+	if _, err := os.Stat(filepath.Join(root, k0s.HostKubeletSettingsFile)); !os.IsNotExist(err) {
+		t.Fatalf("a join without --kubelet-setting wrote %s: %v", k0s.HostKubeletSettingsFile, err)
+	}
+}

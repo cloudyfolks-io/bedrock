@@ -201,6 +201,7 @@ The OSD, mon, mgr, mds and rgw pods are not part of the reservation. They have t
 
 The agent writes the values as `--system-reserved`, `--kube-reserved`, `--eviction-hard` and, when set, `--max-pods` and `--resolv-conf` in `--kubelet-extra-args` of the k0s unit. `bedrock init` and `bedrock join` write them on a new host. Use `--kubelet-setting` to pass the supported Settings as `key=value` pairs during installation. Bedrock checks that a configured resolver file exists before it writes the flag.
 An existing host gets them in the `K0sReconfigure` step of the Workers phase. The step reads the settings of the cluster, changes the unit, runs `systemctl daemon-reload` and restarts k0s one node at a time, after the drain. Flags that an administrator added to `--kubelet-extra-args` stay.
+`bedrock init --kubelet-setting` creates cluster Settings. `bedrock join --kubelet-setting` is for one host only: the join records the values in `/etc/bedrock/kubelet-settings.json` on that host, and the agent lays them over the cluster Settings each time it writes the flags (`K0sUpdate` and `K0sReconfigure`). An upgrade keeps the reservations a host was joined with. To give such a host the cluster values again, remove the key from the file (or the file); the next `K0sReconfigure` applies the change. A file with an unknown key or a bad value stops the step with an error instead of dropping the host's values. `bedrock reset` removes the file.
 
 ## Release image pin
 
