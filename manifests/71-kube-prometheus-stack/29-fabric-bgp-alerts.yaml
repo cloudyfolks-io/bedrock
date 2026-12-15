@@ -1,0 +1,41 @@
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: bedrock-fabric-bgp
+  namespace: monitoring
+spec:
+  groups:
+    - name: bedrock.fabric-bgp
+      rules:
+        # fabric-frr exports one series per configured peer on each gateway
+        # node, 1 while the session is Established. In l2 mode there is no
+        # peer and no series, so these alerts stay quiet.
+        - alert: FabricBGPPeerDown
+          expr: 'max by (node, peer) (fabric_frr_bgp_peer_up) == 0'
+          for: 2m
+          labels:
+            severity: warning
+          annotations:
+            summary: 'A BGP session of a gateway node is down.'
+            description: 'The BGP session of {{ $labels.node }} to the peer {{ $labels.peer }} is not Established for 2 minutes. The node advertises its elastic IPs to the other peers only; with BFD a flapping session points at the link or the switch.'
+            runbook_url: https://github.com/cloudyfolks-io/bedrock/blob/main/docs/alerts.md#fabricbgppeerdown
+        - alert: FabricBGPNodeIsolated
+          expr: 'max by (node) (fabric_frr_bgp_peer_up) == 0'
+          for: 1m
+          labels:
+            severity: critical
+          annotations:
+            summary: 'A gateway node has no BGP session.'
+            description: 'Every BGP session of {{ $labels.node }} is down for 1 minute. The elastic IPs and load balancer addresses of the gateway ports on this node are not advertised and cannot be reached from outside.'
+            runbook_url: https://github.com/cloudyfolks-io/bedrock/blob/main/docs/alerts.md#fabricbgpnodeisolated
+        # The Bedrock operator exports the Node label that the Fabric daemon
+        # sets while the provider interface of a gateway node has no carrier.
+        - alert: FabricProviderUplinkDown
+          expr: 'max by (node, provider) (bedrock_fabric_provider_uplink_down) == 1'
+          for: 1m
+          labels:
+            severity: warning
+          annotations:
+            summary: 'The provider uplink of a gateway node is down.'
+            description: 'The interface of the provider network {{ $labels.provider }} on {{ $labels.node }} has no carrier for 1 minute. Fabric moved the external gateways of that provider network to other gateway nodes; the node has lost its share of the gateway redundancy.'
+            runbook_url: https://github.com/cloudyfolks-io/bedrock/blob/main/docs/alerts.md#fabricprovideruplinkdown

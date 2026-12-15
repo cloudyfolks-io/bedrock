@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
@@ -137,5 +138,22 @@ func TestHostSamplesExportTheMaintenancePhaseStart(t *testing.T) {
 	want := map[string]float64{"n1/Entering": float64(started.Unix()), "n2/InMaintenance": float64(entered.Unix()), "n3/Leaving": float64(leaving.Unix())}
 	if !maps.Equal(values, want) {
 		t.Fatalf("samples %v, want %v", values, want)
+	}
+}
+
+// H2: Fabric labels a gateway node whose provider uplink lost carrier; the
+// label key names the provider network, so the operator exports it.
+func TestUplinkSamplesExportTheProviderUplinksThatFabricMarksDown(t *testing.T) {
+	node := func(name string, labels map[string]string) corev1.Node {
+		return corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: labels}}
+	}
+	samples := uplinkSamples([]corev1.Node{
+		node("e2e-0", map[string]string{"public.provider-network.cloudyfolks.io/uplink_down": "true", "public.provider-network.cloudyfolks.io/ready": "true"}),
+		node("e2e-1", map[string]string{"services.provider-network.cloudyfolks.io/uplink_down": "false"}),
+		node("e2e-2", map[string]string{".provider-network.cloudyfolks.io/uplink_down": "true"}),
+	})
+	got := labelsOf(samples, "bedrock_fabric_provider_uplink_down")
+	if len(got) != 1 || strings.Join(got[0], "/") != "e2e-0/public" || samples[0].value != 1 {
+		t.Fatalf("samples %v", got)
 	}
 }

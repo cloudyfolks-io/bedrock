@@ -386,6 +386,31 @@ The pinger cannot resolve an internal name. Check CoreDNS and the DNS Service ad
 
 OVSDB requests are slow. Check the load and the disk of the hosts that run ovn-central. Check the size of the database.
 
+## Fabric BGP and uplinks
+
+Bedrock creates these rules (PrometheusRule `monitoring/bedrock-fabric-bgp`) from the metric `fabric_frr_bgp_peer_up` of the FRR agent and from the provider uplink state of the gateway nodes.
+
+### FabricBGPPeerDown
+
+A BGP session of the FRR agent (`kube-system/fabric-frr`) on a gateway node to one of `network.bgp.peers` is not Established for 2 minutes (`fabric_frr_bgp_peer_up == 0`). The node still advertises its elastic IPs to the other peers, so traffic goes on through the other switch, but the redundancy is gone. The alert exists only in bgp mode: in l2 mode the agent has no peer and exports no series.
+
+1. Read the state on the node: `kubectl -n kube-system exec <fabric-frr pod on the node> -- vtysh -c 'show bgp summary' -c 'show bfd peers'`. `Active` or `Connect` means no TCP session: check the transit leg, the VLAN on the switch port and the address of the peer. `OpenSent` that falls back, or a `NOTIFICATION` in `show bgp neighbor <peer>`, means a mismatch: the ASN (`network.bgp.local-asn` against the switch), the password (`network.bgp.password-secret`), or the router id (each gateway node needs its own; leave `network.bgp.router-id` empty).
+2. A session that flaps with BFD on points at the link or the switch: check the bond and the switch port for errors, and the BFD timers (`network.bgp.bfd-*`) against the switch. See [the network reference design](network-reference.md#bgp-and-bfd).
+3. Check the switch side: the neighbor state, its max-prefix limit (a peer that sent too many /32s is shut down by the switch), and the prefix filter.
+4. A session that stays down after the fix comes back with `vtysh -c 'clear bgp <peer>'` on the node.
+
+### FabricBGPNodeIsolated
+
+Every BGP session of a gateway node is down for 1 minute. The elastic IPs and load balancer addresses whose gateway port is on this node are not advertised, so they cannot be reached from outside, until the sessions come back or the gateway moves to another node. This is the case of [FabricBGPPeerDown](#fabricbgppeerdown) for all peers at once: look first for what the peers share, the transit leg of the node (its bond, its VLAN, the tenant leg guard `allowSources`) or the `fabric-frr` pod itself (`kubectl -n kube-system get pods -l app.kubernetes.io/name=fabric-frr -o wide`, its log). When the node cannot be fixed quickly, take it out of service with host maintenance (`docs/maintenance.md`): the gateway ports move to another gateway node, which advertises them.
+
+### FabricProviderUplinkDown
+
+The interface of a provider network on a gateway node has no carrier for 1 minute. The Fabric daemon sets the Node label `<provider>.provider-network.cloudyfolks.io/uplink_down=true` at the first second without carrier and removes it after 10 s of carrier; the Bedrock operator exports it as `bedrock_fabric_provider_uplink_down`. Fabric moves the external gateways of that provider network to the other gateway nodes, so the elastic IPs keep working, but the node no longer backs them up. When every gateway node lost the uplink, the gateways stay where they are and the elastic IPs are down.
+
+1. Find the interface: `kubectl get provider-networks <provider> -o jsonpath='{.spec.defaultInterface}'`, then on the node `ip link show <interface>` and, for a bond, `cat /proc/net/bonding/<bond>`.
+2. A bond loses carrier only when all members are down. The label only follows carrier: a link that keeps carrier and drops traffic is not seen. Bonds need `miimon 100` (and `arp_ip_target` for active-backup) so a failed member is taken out; see [Bonds](network-reference.md#bonds).
+3. Check the switch ports, the cables and the VLAN trunk of the node. The gateways move back by themselves 10 s after the carrier returns.
+
 ## Reboot gate
 
 Before kured locks a host for a reboot, its sentinel command `bedrock reboot-gate --check` asks the operator (`status.rebootPrecheck` of the Host), and kured asks Prometheus: it reboots no host while an alert whose name starts with `BedrockRebootBlocked` fires. These alerts have the label `purpose="reboot-gate"` and go to the receiver `null`. See [Maintenance](maintenance.md#reboots-with-kured).

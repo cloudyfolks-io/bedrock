@@ -5,6 +5,7 @@ import (
 	"crypto/x509"
 	"encoding/pem"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -42,6 +43,7 @@ var (
 	rebootDesc      = prometheus.NewDesc("bedrock_host_reboot_required", "1 while the agent of a managed Host reports /var/run/reboot-required.", []string{"name"}, nil)
 	rebootOKDesc    = prometheus.NewDesc("bedrock_host_reboot_precheck_allowed", "Result of the last pre-lock reboot check of a Host that needs a reboot: 1 when kured may take the lock and drain it, 0 while the reboot is held (status.rebootPrecheck.message says why).", []string{"name"}, nil)
 	rebootAtDesc    = prometheus.NewDesc("bedrock_host_reboot_precheck_timestamp_seconds", "Time of the last pre-lock reboot check of a Host that needs a reboot.", []string{"name"}, nil)
+	uplinkDownDesc  = prometheus.NewDesc("bedrock_fabric_provider_uplink_down", "1 while Fabric marks the provider uplink of a gateway node down (Node label <provider>.provider-network.cloudyfolks.io/uplink_down=true): the interface of the provider network has no carrier. Fabric then moves the external gateways off the node.", []string{"node", "provider"}, nil)
 	notAfterDesc    = prometheus.NewDesc("bedrock_certificate_not_after_timestamp_seconds", "Expiry of a certificate that cert-manager does not renew: the earliest k0s and kubelet certificate of a Host (kind Host), or a platform CA Secret (kind Secret).", []string{"kind", "name"}, nil)
 )
 
@@ -208,7 +210,7 @@ func (c statusCollector) leading() bool {
 }
 
 func (statusCollector) Describe(ch chan<- *prometheus.Desc) {
-	for _, desc := range []*prometheus.Desc{conditionDesc, transitionDesc, phaseDesc, phaseStartDesc, stepFailedDesc, stepAttemptDesc, controllersDesc, etcdHealthyDesc, fencePhaseDesc, fenceFailDesc, maintenanceDesc, rebootDesc, rebootOKDesc, rebootAtDesc, notAfterDesc, renewableDesc, childCertDesc, childRenewDesc, ovnKeptDesc, ovnNotAfterDesc, ovnRotationDesc} {
+	for _, desc := range []*prometheus.Desc{conditionDesc, transitionDesc, phaseDesc, phaseStartDesc, stepFailedDesc, stepAttemptDesc, controllersDesc, etcdHealthyDesc, fencePhaseDesc, fenceFailDesc, maintenanceDesc, rebootDesc, rebootOKDesc, rebootAtDesc, notAfterDesc, renewableDesc, childCertDesc, childRenewDesc, ovnKeptDesc, ovnNotAfterDesc, ovnRotationDesc, uplinkDownDesc} {
 		ch <- desc
 	}
 }
@@ -229,6 +231,10 @@ func (c statusCollector) Collect(ch chan<- prometheus.Metric) {
 	var hosts v1alpha1.HostList
 	if c.reader.List(ctx, &hosts) == nil {
 		samples = append(samples, hostSamples(hosts.Items)...)
+	}
+	var nodes corev1.NodeList
+	if c.reader.List(ctx, &nodes) == nil {
+		samples = append(samples, uplinkSamples(nodes.Items)...)
 	}
 	var upgrades v1alpha1.NodeUpgradeList
 	if c.reader.List(ctx, &upgrades) == nil {
@@ -310,6 +316,29 @@ func earliestNotAfter(data []byte) (time.Time, bool) {
 			earliest = cert.NotAfter
 		}
 	}
+}
+
+// uplinkDownSuffix ends the Node label that the Fabric daemon sets while
+// the provider interface of a provider network has no carrier.
+const uplinkDownSuffix = ".provider-network.cloudyfolks.io/uplink_down"
+
+// uplinkSamples exports the provider uplinks that Fabric marks down. The
+// label key holds the provider network, so kube-state-metrics, which needs
+// fixed label names, cannot export it.
+func uplinkSamples(nodes []corev1.Node) []sample {
+	var samples []sample
+	for _, node := range nodes {
+		for key, value := range node.Labels {
+			provider, found := strings.CutSuffix(key, uplinkDownSuffix)
+			if found && provider != "" && value == "true" {
+				samples = append(samples, sample{uplinkDownDesc, 1, []string{node.Name, provider}})
+			}
+		}
+	}
+	slices.SortFunc(samples, func(a, b sample) int {
+		return strings.Compare(strings.Join(a.labels, "/"), strings.Join(b.labels, "/"))
+	})
+	return samples
 }
 
 func registerStatusMetrics(reader client.Reader, elected <-chan struct{}) error {
