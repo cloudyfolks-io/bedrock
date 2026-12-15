@@ -58,6 +58,7 @@ const (
 	keyBGPBFDMultiplier      = "network.bgp.bfd-detect-multiplier"
 	keyBGPBFDReceive         = "network.bgp.bfd-receive-interval-ms"
 	keyBGPBFDTransmit        = "network.bgp.bfd-transmit-interval-ms"
+	keyBGPPasswordSecret     = "network.bgp.password-secret"
 )
 
 type Peer = settings.BGPPeer
@@ -76,6 +77,14 @@ type BGP struct {
 	// BFDTimers are the BFD timers of the peers; a zero field keeps the
 	// FRR default.
 	BFDTimers fabric.BFDTimers
+	// PasswordSecret names the Secret in bedrock-system with the TCP-MD5
+	// password of the peers. The reconciler reads it into Password; it is
+	// never a Setting value.
+	PasswordSecret string
+	Password       Password
+	// PasswordProblem says why the password could not be read; the
+	// BgpConf is then left as it is.
+	PasswordProblem string
 }
 
 type LoadBalancerPlane struct {
@@ -196,14 +205,15 @@ func parseBGP(effective map[string]string) (BGP, error) {
 	return BGP{
 		LocalASN: uint32(asn), RouterID: effective[keyBGPRouterID], Peers: peers, Transit: effective[keyBGPTransit],
 		BFD: bfd, HoldTime: hold, KeepaliveTime: keepalive, GracefulRestart: graceful, AdvertiseFilter: filter, RedistributeTables: tables,
-		BFDTimers: fabric.BFDTimers{DetectMultiplier: number(keyBGPBFDMultiplier), ReceiveIntervalMs: number(keyBGPBFDReceive), TransmitIntervalMs: number(keyBGPBFDTransmit)},
+		PasswordSecret: effective[keyBGPPasswordSecret],
+		BFDTimers:      fabric.BFDTimers{DetectMultiplier: number(keyBGPBFDMultiplier), ReceiveIntervalMs: number(keyBGPBFDReceive), TransmitIntervalMs: number(keyBGPBFDTransmit)},
 	}, nil
 }
 
 var networkKeys = []string{
 	keyEIPMode, keyProviderNetwork, keyBGPLocalASN, keyBGPRouterID, keyBGPPeers, keyBGPTransit, keyDNSServers, keyMTU,
 	keyBGPBFD, keyBGPHoldTime, keyBGPKeepaliveTime, keyBGPGracefulRestart, keyBGPAdvertiseFilter, keyBGPRedistributeTables,
-	keyBGPBFDMultiplier, keyBGPBFDReceive, keyBGPBFDTransmit,
+	keyBGPBFDMultiplier, keyBGPBFDReceive, keyBGPBFDTransmit, keyBGPPasswordSecret,
 	keyReservedCIDRs, keySubnetAllowedRanges, keyPeeringRange, keyLBCIDR, keyLBGateway,
 	keyServicesProviderNetwork, keyServicesIdentityRange, keyServicesResolver, SettingDefaultHealthCheck,
 	keyTenantManagementEnabled, keyTenantManagementWorkloadCIDR, keyTenantManagementManagedCIDR, keyOVNTLS,

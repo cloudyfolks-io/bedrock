@@ -86,6 +86,8 @@ type BgpConfSpec struct {
 	AdvertiseFilter    []string
 	RedistributeTables []uint32
 	BFD                BFDTimers
+	// Password is the TCP-MD5 password of every peer (spec.password).
+	Password string
 }
 
 // BFDTimers render to spec.bfd of a Fabric BgpConf: one FRR BFD profile for
@@ -377,6 +379,7 @@ func BgpConf(m Meta, s BgpConfSpec) *unstructured.Unstructured {
 	}
 	spec := map[string]any{"localASN": int64(s.LocalASN), "peers": rendered, "neighbours": neighbours, "nodeSelector": stringMap(s.NodeSelector)}
 	set(spec, "routerId", s.RouterID)
+	set(spec, "password", s.Password)
 	set(spec, "holdTime", durationText(s.HoldTime))
 	set(spec, "keepaliveTime", durationText(s.KeepaliveTime))
 	if s.GracefulRestart {

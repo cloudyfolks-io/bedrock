@@ -181,7 +181,7 @@ func bgpConf(cfg Config) *unstructured.Unstructured {
 		LocalASN: cfg.BGP.LocalASN, RouterID: cfg.BGP.RouterID, Peers: peers, NodeSelector: gatewayNodes(),
 		HoldTime: cfg.BGP.HoldTime, KeepaliveTime: cfg.BGP.KeepaliveTime, GracefulRestart: cfg.BGP.GracefulRestart,
 		AdvertiseFilter: FilterWithout(cfg.BGP.AdvertiseFilter, cfg.LoadBalancer.CIDR), RedistributeTables: cfg.BGP.RedistributeTables,
-		BFD: bfdTimers(cfg.BGP),
+		BFD: bfdTimers(cfg.BGP), Password: string(cfg.BGP.Password),
 	})
 }
 
@@ -230,6 +230,9 @@ func renderBGP(cfg Config, existing []*unstructured.Unstructured) ([]*unstructur
 	objects := append(rendered, overlay...)
 	if missing := MissingBGPSettings(cfg); len(missing) > 0 {
 		return objects, []string{fmt.Sprintf("BGP mode needs these settings before the BgpConf is rendered: %s", strings.Join(missing, ", "))}, nil
+	}
+	if cfg.BGP.PasswordProblem != "" {
+		return objects, []string{cfg.BGP.PasswordProblem + "; the BgpConf stays as it is"}, nil
 	}
 	return append(objects, bgpConf(cfg)), nil, nil
 }

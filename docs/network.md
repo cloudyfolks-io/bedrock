@@ -576,6 +576,24 @@ An empty filter therefore advertises only the ElasticIP routes, and with no Elas
 An entry that overlaps the plane is split into the parts outside the plane, and an entry inside the plane is dropped.
 When nothing is left, the filter is the same single entry `0.0.0.0/32`.
 
+#### BGP password
+
+Fabric takes the TCP-MD5 password of the peers from `spec.password` of the `BgpConf`, as plain text.
+Bedrock keeps the source in a Secret and copies it there:
+
+```sh
+kubectl -n bedrock-system create secret generic bgp-password --from-literal=password='<one word, at most 80 bytes>'
+bedrock setting set network.bgp.password-secret bgp-password
+```
+
+The password must be one word without spaces or control characters, at most 80 bytes: FRR takes it as one word and Linux refuses a longer TCP-MD5 key.
+Bedrock checks this before it writes the `BgpConf`.
+When the Secret is missing, has no key `password` or breaks a rule, Bedrock reports `BGPNotConfigured` with the reason (never the value) and leaves the `BgpConf`, with its last password, as it is, so the sessions stay up.
+Secrets are not watched: Bedrock reads the Secret again every 5 minutes, so a new password reaches the `BgpConf` within 5 minutes; change it on the switches in the same window.
+An empty Setting removes the password.
+Bedrock never logs the password and never puts it in an event or a condition.
+Read access to `bgp-confs` is the access to the password: only cluster administrators, the Fabric components, the `fabric-frr` agent and the Bedrock operator have it. Do not grant `fabric.cloudyfolks.io` read access to anybody else.
+
 Do not change `network.eip-mode` on a cluster that has ElasticIPs.
 The mode is an install-time choice.
 
@@ -1107,6 +1125,7 @@ The Traefik of Bedrock reads IngressRoutes, Middlewares, ServersTransports and I
 | `network.bgp.bfd-detect-multiplier` | empty | BFD packets that may be lost before a session goes down, from 2 to 255. Empty keeps the FRR default 3. |
 | `network.bgp.bfd-receive-interval-ms` | empty | Shortest interval in milliseconds, from 10 to 60000, at which a gateway node wants BFD packets. Empty keeps the FRR default 300. |
 | `network.bgp.bfd-transmit-interval-ms` | empty | Shortest interval in milliseconds, from 10 to 60000, at which a gateway node sends BFD packets. Empty keeps the FRR default 300. |
+| `network.bgp.password-secret` | empty | Name of a Secret in `bedrock-system` whose key `password` is the TCP-MD5 password of every BGP peer. Empty uses no password. See [BGP password](#bgp-password). |
 | `network.bgp.hold-time` | `9s` | BGP hold time in whole seconds, from `3s` to `300s`. A peer refuses a hold time of `1s` or `2s`. |
 | `network.bgp.keepalive-time` | `3s` | BGP keepalive time in whole seconds, from `1s` to `300s`. |
 | `network.bgp.graceful-restart` | `true` | Keep the BGP routes while a peer restarts. |

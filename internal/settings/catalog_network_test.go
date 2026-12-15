@@ -313,3 +313,11 @@ func TestBFDTimerSettingsValidation(t *testing.T) {
 		}
 	}
 }
+
+func TestBGPPasswordSecretSettingNamesASecret(t *testing.T) {
+	for value, valid := range map[string]bool{"": true, "bgp-password": true, "Bad_Name": false, "a b": false} {
+		if (validates(t, "network.bgp.password-secret", value) == nil) != valid {
+			t.Errorf("%q valid=%v", value, valid)
+		}
+	}
+}
