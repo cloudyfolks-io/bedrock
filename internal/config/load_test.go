@@ -276,7 +276,7 @@ func TestToSettingsCarriesProviderNetworks(t *testing.T) {
 	for _, s := range ToSettings(cfg) {
 		got[s.Name] = s.Spec.Value
 	}
-	want := `[{"name":"public","interface":"bond0","vlan":100,"cidr":"91.246.31.0/24","gateway":"91.246.31.1"}]`
+	want := `[{"name":"public","interface":"bond1","vlan":100,"cidr":"91.246.31.0/24","gateway":"91.246.31.1"}]`
 	if got["network.eip-mode"] != "l2" || got["network.provider-networks"] != want {
 		t.Fatalf("settings %v", got)
 	}
@@ -943,5 +943,72 @@ func TestNetworksChangedFrom(t *testing.T) {
 	custom := Networks{Pod: "172.20.0.0/16", Service: "10.96.0.0/12", Join: "100.64.0.0/16"}
 	if err := custom.ChangedFrom(DefaultNetworks()); err == nil || !strings.Contains(err.Error(), "cannot change") {
 		t.Fatalf("err %v", err)
+	}
+}
+
+// P1: Fabric puts a provider interface into an OVS bridge, so a management
+// interface on it loses the host at every ovs-ovn restart.
+func TestValidateRefusesAManagementInterfaceOnAProviderInterface(t *testing.T) {
+	base, err := Load(filepath.Join("testdata", "single-node.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool := func(iface string, vlan int32, kept ...string) v1alpha1.ProviderNetworkSpec {
+		return v1alpha1.ProviderNetworkSpec{Name: "public", Interface: iface, Vlan: vlan, CIDR: "91.246.31.0/24", Gateway: "91.246.31.1", VlanInterfaces: kept}
+	}
+	for name, tc := range map[string]struct {
+		management string
+		pool       v1alpha1.ProviderNetworkSpec
+		want       string
+	}{
+		"same interface":               {"bond0", pool("bond0", 100), "is the interface of provider network public"},
+		"vlan of the provider bond":    {"bond0.10", pool("bond0", 100), "add bond0.10 to vlanInterfaces"},
+		"kept vlan of another network": {"bond0.10", pool("bond0", 100, "bond0.20"), "is not in its vlanInterfaces"},
+		"parent of a provider vlan":    {"bond0", pool("bond0.100", 0), "is under bond0.100"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg := *base.DeepCopy()
+			cfg.Spec.Network.ManagementInterface = tc.management
+			cfg.Spec.Network.Fabric.ProviderNetworks = []v1alpha1.ProviderNetworkSpec{tc.pool}
+			err := Validate(cfg)
+			if err == nil || !strings.Contains(err.Error(), tc.want) || !strings.Contains(err.Error(), "docs/network-reference.md") {
+				t.Fatalf("err %v, want %q", err, tc.want)
+			}
+		})
+	}
+	for name, tc := range map[string]struct {
+		management string
+		pool       v1alpha1.ProviderNetworkSpec
+	}{
+		"two bonds":                  {"bond0", pool("bond1", 100)},
+		"one bond with kept vlan":    {"bond0.10", pool("bond0", 100, "bond0.10")},
+		"vlan of another bond":       {"bond0.10", pool("bond1", 100)},
+		"no provider network at all": {"bond0", v1alpha1.ProviderNetworkSpec{}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg := *base.DeepCopy()
+			cfg.Spec.Network.ManagementInterface = tc.management
+			cfg.Spec.Network.Fabric.ProviderNetworks = []v1alpha1.ProviderNetworkSpec{tc.pool}
+			if tc.pool.Name == "" {
+				cfg.Spec.Network.Fabric.ProviderNetworks = nil
+			}
+			if err := Validate(cfg); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+func TestManagementProviderConflictSeesTheBondMembersOfTheHost(t *testing.T) {
+	pools := []v1alpha1.ProviderNetworkSpec{{Name: "public", Interface: "bond1"}}
+	lowers := map[string][]string{"bond1": {"eno1", "eno2"}, "mgmt10": {"bond1"}}
+	if err := ManagementProviderConflict("eno1", pools, lowers); err == nil || !strings.Contains(err.Error(), "is under bond1") {
+		t.Fatalf("a member of the provider bond: %v", err)
+	}
+	if err := ManagementProviderConflict("mgmt10", pools, lowers); err == nil || !strings.Contains(err.Error(), "sits on bond1") {
+		t.Fatalf("a VLAN interface of the provider bond with another name: %v", err)
+	}
+	if err := ManagementProviderConflict("eno3", pools, lowers); err != nil {
+		t.Fatal(err)
 	}
 }

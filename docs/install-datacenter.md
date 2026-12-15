@@ -35,7 +35,12 @@ Plan these before you write `cluster.yaml`.
   Put the default route of each host on this interface. k0s picks the API
   and etcd peer address, and the kubelet its node address, from the default
   route. The preflight check `management-route` warns when the default route
-  is on another interface.
+  is on another interface. The management interface must not be a provider
+  interface, a member or VLAN parent of one, or a VLAN interface of one
+  (except in the one-bond layout): Fabric puts provider interfaces into OVS,
+  and every OVS restart would cut the host off. Config validation and the
+  preflight check `management-provider` refuse it; see
+  [Management and provider interfaces](network-reference.md#management-and-provider-interfaces).
 - **API VIP.** A free IPv4 address in the management network, in
   `spec.api.vip`. kube-vip announces it with ARP, so it must be in the subnet
   of the management interface. `bedrock init` refuses a VIP outside that

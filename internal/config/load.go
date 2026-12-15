@@ -198,6 +198,9 @@ func Validate(cfg v1alpha1.ClusterConfig) error {
 	if err := settings.ValidateProviderNetworks(s.Network.Fabric.ProviderNetworks); err != nil {
 		return fmt.Errorf("spec.network.fabric.providerNetworks: %w", err)
 	}
+	if err := ManagementProviderConflict(s.Network.ManagementInterface, s.Network.Fabric.ProviderNetworks, nil); err != nil {
+		return err
+	}
 	if err := validateClusterServices(cfg); err != nil {
 		return err
 	}

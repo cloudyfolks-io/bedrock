@@ -32,6 +32,10 @@ type Facts struct {
 	IOMMUGroups      int
 	Swaps            []string
 	Firewalls        []string
+	// InterfaceLowers maps an interface to the devices under it: the
+	// parent of a VLAN interface, the members of a bond
+	// (/sys/class/net/<name>/lower_*).
+	InterfaceLowers map[string][]string
 }
 
 type route struct {
@@ -99,11 +103,29 @@ func Gather(ctx context.Context, e Exec, root string, freeBytes func(string) (ui
 		DefaultInterface: iface,
 		DefaultIP:        ip,
 		Interfaces:       links,
+		InterfaceLowers:  interfaceLowers(root, links),
 		FreeVarLibBytes:  free,
 		IOMMUGroups:      countEntries(filepath.Join(root, "sys", "kernel", "iommu_groups")),
 		Swaps:            swaps,
 		Firewalls:        activeFirewalls(ctx, e, root),
 	}, nil
+}
+
+// interfaceLowers reads the lower devices of each interface from sysfs.
+func interfaceLowers(root string, links []string) map[string][]string {
+	lowers := map[string][]string{}
+	for _, name := range links {
+		entries, err := os.ReadDir(filepath.Join(root, "sys", "class", "net", name))
+		if err != nil {
+			continue
+		}
+		for _, entry := range entries {
+			if lower, ok := strings.CutPrefix(entry.Name(), "lower_"); ok {
+				lowers[name] = append(lowers[name], lower)
+			}
+		}
+	}
+	return lowers
 }
 
 // activeFirewalls names the host firewalls that filter incoming traffic.

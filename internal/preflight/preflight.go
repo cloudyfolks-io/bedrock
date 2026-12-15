@@ -56,6 +56,7 @@ func checks(facts host.Facts, devices []host.Device, cfg v1alpha1.ClusterConfig,
 		check("ntp", false, facts.NTPSynced, "clock is not NTP synchronized"),
 		check("disk", false, facts.FreeVarLibBytes >= minFree, fmt.Sprintf("%d GiB free on /var/lib, at least %d GiB recommended", facts.FreeVarLibBytes>>30, minFree>>30)),
 		check("management-interface", true, slices.Contains(facts.Interfaces, cfg.Spec.Network.ManagementInterface), fmt.Sprintf("interface %s not found", cfg.Spec.Network.ManagementInterface)),
+		managementProviderCheck(facts, cfg),
 		hostnameCheck(facts.Hostname),
 		clusterNetworksCheck(facts.DefaultIP, config.NetworksOf(cfg)),
 		check("management-route", false, managementRoute(facts, cfg), fmt.Sprintf("the default route is on %s, not on the management interface %s; k0s, etcd and the kubelet advertise the address of %s", facts.DefaultInterface, cfg.Spec.Network.ManagementInterface, facts.DefaultInterface)),
@@ -68,6 +69,17 @@ func checks(facts host.Facts, devices []host.Device, cfg v1alpha1.ClusterConfig,
 		results = append(results, deviceCheck(device, adoptedFSID(cfg)))
 	}
 	return results
+}
+
+// managementProviderCheck refuses a management interface that Fabric would
+// take into the OVS bridge of a provider network, also through the VLAN and
+// bond relations of this host that the names do not show.
+func managementProviderCheck(facts host.Facts, cfg v1alpha1.ClusterConfig) Result {
+	err := config.ManagementProviderConflict(cfg.Spec.Network.ManagementInterface, cfg.Spec.Network.Fabric.ProviderNetworks, facts.InterfaceLowers)
+	if err != nil {
+		return Result{Name: "management-provider", Fatal: true, Message: err.Error()}
+	}
+	return Result{Name: "management-provider", Fatal: true, OK: true}
 }
 
 // hostnameCheck refuses a host name that cannot be a Node name. The kubelet

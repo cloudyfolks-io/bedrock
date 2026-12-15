@@ -326,3 +326,21 @@ func TestRunRefusesADeviceWithACopyOfABlueStoreLabel(t *testing.T) {
 		}
 	}
 }
+
+func TestManagementInterfaceInAProviderBondIsRefused(t *testing.T) {
+	facts := goodFacts()
+	facts.Interfaces = append(facts.Interfaces, "bond1", "eno1")
+	facts.InterfaceLowers = map[string][]string{"bond1": {"eno1"}}
+	cfg := goodConfig()
+	cfg.Spec.Network.ManagementInterface = "eno1"
+	cfg.Spec.Network.Fabric.ProviderNetworks = []v1alpha1.ProviderNetworkSpec{{Name: "public", Interface: "bond1", Vlan: 100}}
+	results := Run(context.Background(), goodExec(), facts, nil, cfg, []string{"ubuntu-24.04"})
+	got := resultNamed(t, results, "management-provider")
+	if got.OK || !got.Fatal || !strings.Contains(got.Message, "eno1 is under bond1") {
+		t.Fatalf("%+v", got)
+	}
+	cfg.Spec.Network.ManagementInterface = "bond0"
+	if got := resultNamed(t, Run(context.Background(), goodExec(), facts, nil, cfg, []string{"ubuntu-24.04"}), "management-provider"); !got.OK {
+		t.Fatalf("two bonds must pass: %+v", got)
+	}
+}
