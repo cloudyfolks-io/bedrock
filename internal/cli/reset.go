@@ -48,7 +48,7 @@ func parseResetFlags(args []string, stderr io.Writer) (resetOptions, error) {
 	flags.SetOutput(stderr)
 	var o resetOptions
 	flags.BoolVar(&o.yes, "yes", false, "remove k0s and the cluster state from this host")
-	flags.BoolVar(&o.volumesOnly, "volumes-only", false, "only release the RBD and NBD devices of guest volumes, keep k0s")
+	flags.BoolVar(&o.volumesOnly, "volumes-only", false, "only release the CephFS mounts and the RBD and NBD devices of guest volumes, keep k0s")
 	flags.DurationVar(&o.deviceTimeout, "device-timeout", 30*time.Second, "timeout of each unmount and unmap")
 	flags.DurationVar(&o.k0sTimeout, "k0s-timeout", 10*time.Minute, "timeout of k0s stop and of k0s reset")
 	flags.StringVar(&o.k0sBin, "k0s-bin", k0s.DefaultBinary, "k0s binary path")
@@ -65,13 +65,14 @@ func parseResetFlags(args []string, stderr io.Writer) (resetOptions, error) {
 }
 
 // RunReset removes a host from its cluster without hanging on guest volumes.
-// It releases the RBD and NBD devices while k0s still runs, because k0s
-// reset stops the network and Ceph first: a device that is still mapped then
-// waits for ever, and k0s reset and later the shutdown (lvm2-monitor) hang.
+// It releases the CephFS mounts and the RBD and NBD devices while k0s and the
+// Ceph monitors still run, because k0s reset stops the network and Ceph
+// first: a device that is still mapped or a CephFS mount that is still there
+// then waits for ever, and k0s reset, a later sync and the shutdown hang.
 func RunReset(ctx context.Context, o resetOptions, deps ResetDeps, stdout, stderr io.Writer) int {
 	volumes := host.VolumeRelease{Root: deps.Root, Exec: deps.Exec, Timeout: o.deviceTimeout}
 	release := func() bool {
-		step(stdout, "releasing the RBD and NBD devices of guest volumes")
+		step(stdout, "releasing the CephFS mounts and the RBD and NBD devices of guest volumes")
 		report, err := volumes.Release(ctx)
 		for _, line := range report.Released {
 			fmt.Fprintf(stdout, "    %s\n", line)
@@ -142,6 +143,9 @@ func RunReset(ctx context.Context, o resetOptions, deps ResetDeps, stdout, stder
 		fmt.Fprintln(stderr, err)
 		if ids, _ := volumes.RBDDevices(); len(ids) > 0 {
 			fmt.Fprintf(stderr, "RBD devices still mapped: %v. The LVM filter of /etc/lvm/lvmlocal.conf keeps the shutdown from waiting for them\n", ids)
+		}
+		if mounts, _ := volumes.CephFSMounts(); len(mounts) > 0 {
+			fmt.Fprintf(stderr, "CephFS mounts still there: %v. Do not run sync, umount or a disk wipe before the reboot: they wait for the gone Ceph cluster\n", mounts)
 		}
 		fmt.Fprintln(stderr, "the reset did not finish: reboot the host, then run bedrock reset --yes again. k0s is disabled and does not start at boot")
 		return 1

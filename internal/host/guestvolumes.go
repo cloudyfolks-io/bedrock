@@ -51,8 +51,8 @@ var (
 	guestDevice = regexp.MustCompile(`^/(rbd|nbd)[0-9]+(p[0-9]+)?$`)
 )
 
-// VolumeRelease removes the RBD and NBD devices of guest volumes from a
-// host while its network and Ceph still work. Hosts have no rbd CLI, so the
+// VolumeRelease removes the CephFS mounts and the RBD and NBD devices of
+// guest volumes from a host while its network and Ceph still work. Hosts have no rbd CLI, so the
 // RBD devices go through /sys/bus/rbd. Every command has a timeout.
 type VolumeRelease struct {
 	Root    string
@@ -66,11 +66,24 @@ type VolumeReport struct {
 	Failed   []string
 }
 
-// Release lazily unmounts the mounts of guest devices, detaches the loop
+// Release force-unmounts the CephFS mounts, lazily unmounts the mounts of
+// guest devices, detaches the loop
 // devices that kubelet holds on them, force-unmaps the RBD devices and stops
 // the servers of the NBD devices.
 func (v VolumeRelease) Release(ctx context.Context) (VolumeReport, error) {
 	var report VolumeReport
+	cephfs, err := v.CephFSMounts()
+	if err != nil {
+		return report, err
+	}
+	for _, target := range cephfs {
+		// -f aborts the requests that wait for the cluster (the kernel
+		// calls umount_begin), -l detaches the mount even when a process
+		// still has a file open. Without it a CephFS kernel mount outlives
+		// the monitors: k0s reset times out and the next sync or umount
+		// waits for ever in wait_caps_flush (D state).
+		v.run(ctx, &report, "unmount CephFS "+target, "umount", "-f", "-l", target)
+	}
 	mounts, err := v.guestMounts()
 	if err != nil {
 		return report, err
@@ -157,6 +170,37 @@ func (v VolumeRelease) guestMounts() ([]string, error) {
 		root, target, fstype, source := fields[3], fields[4], fields[separator+1], fields[separator+2]
 		if rbdDevice.MatchString(source) || nbdDevice.MatchString(source) || (fstype == "devtmpfs" && guestDevice.MatchString(root)) {
 			targets = append(targets, unescapeMount(target))
+		}
+	}
+	if err := scanner.Err(); err != nil {
+		return nil, err
+	}
+	slices.SortFunc(targets, func(a, b string) int { return strings.Compare(b, a) })
+	return slices.Compact(targets), nil
+}
+
+// CephFS kernel and ceph-fuse mounts of the host, the volume mounts of
+// pods and the hot-plug staging mounts of VMs alike. A mount comes before
+// the mounts that it is under.
+func (v VolumeRelease) CephFSMounts() ([]string, error) {
+	file, err := os.Open(filepath.Join(v.Root, "proc", "self", "mountinfo"))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	var targets []string
+	scanner := bufio.NewScanner(file)
+	for scanner.Scan() {
+		fields := strings.Fields(scanner.Text())
+		separator := slices.Index(fields, "-")
+		if separator < 5 || separator+1 >= len(fields) {
+			continue
+		}
+		if fstype := fields[separator+1]; fstype == "ceph" || fstype == "fuse.ceph-fuse" {
+			targets = append(targets, unescapeMount(fields[4]))
 		}
 	}
 	if err := scanner.Err(); err != nil {

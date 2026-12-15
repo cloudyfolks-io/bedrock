@@ -155,3 +155,47 @@ func TestResetNeedsYes(t *testing.T) {
 		t.Fatalf("parse = %+v, %v", o, err)
 	}
 }
+
+// L1 of the A5 rehearsal: a CephFS kernel mount (a Volume hot-plugged into a
+// VM) outlived the monitors, k0s reset timed out and the next sync hung in
+// the kernel for hours.
+func TestResetUnmountsCephFSWhileTheMonitorsRun(t *testing.T) {
+	root := resetHost(t)
+	mountinfo := "600 22 252:0 / /var/lib/kubelet/pods/p1/volumes/kubernetes.io~csi/pvc-1/mount rw - ext4 /dev/rbd0 rw\n" +
+		"610 22 0:60 /volumes/csi/v1 /var/lib/kubelet/pods/p2/volumes/kubernetes.io~csi/pvc-2/mount rw - ceph 10.201.0.10:6789:/volumes/csi/v1 rw,name=csi-cephfs-node\n"
+	if err := os.WriteFile(filepath.Join(root, "proc", "self", "mountinfo"), []byte(mountinfo), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	exec := &host.FakeExec{ResponsePrefixes: map[string]string{"": ""}}
+	var out, errOut bytes.Buffer
+	o := resetOptions{yes: true, deviceTimeout: time.Second, k0sTimeout: time.Second, k0sBin: "/usr/local/bin/k0s", kubeletDir: "/var/lib/kubelet"}
+	if code := RunReset(context.Background(), o, ResetDeps{Exec: exec, Root: root}, &out, &errOut); code != 0 {
+		t.Fatalf("exit %d\n%s", code, errOut.String())
+	}
+	cephfs, agent, stop := indexOf(exec.Calls, "umount -f -l /var/lib/kubelet/pods/p2"), indexOf(exec.Calls, "systemctl disable --now bedrock-agent"), indexOf(exec.Calls, "/usr/local/bin/k0s stop")
+	if cephfs < 0 || cephfs > agent || cephfs > stop {
+		t.Fatalf("the CephFS mount must be force-unmounted before k0s stops the monitors:\n%s", strings.Join(exec.Calls, "\n"))
+	}
+}
+
+func TestResetReportsTheCephFSMountsThatK0sResetWaitedFor(t *testing.T) {
+	root := resetHost(t)
+	mountinfo := "610 22 0:60 /volumes/csi/v1 /mnt/fs rw - ceph 10.201.0.10:6789:/volumes/csi/v1 rw\n"
+	if err := os.WriteFile(filepath.Join(root, "proc", "self", "mountinfo"), []byte(mountinfo), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	exec := &host.FakeExec{
+		ResponsePrefixes: map[string]string{"sh -c ": "", "systemctl ": "", "/usr/local/bin/k0s stop": ""},
+		ErrorPrefixes:    map[string]error{"umount ": errors.New("no answer within 1s"), "/usr/local/bin/k0s reset": errors.New("no end within 1s")},
+	}
+	var out, errOut bytes.Buffer
+	o := resetOptions{yes: true, deviceTimeout: time.Second, k0sTimeout: time.Second, k0sBin: "/usr/local/bin/k0s"}
+	if code := RunReset(context.Background(), o, ResetDeps{Exec: exec, Root: root}, &out, &errOut); code != 1 {
+		t.Fatalf("exit %d", code)
+	}
+	for _, want := range []string{"failed: unmount CephFS /mnt/fs", "CephFS mounts still there: [/mnt/fs]"} {
+		if !strings.Contains(errOut.String(), want) {
+			t.Fatalf("stderr lacks %q:\n%s", want, errOut.String())
+		}
+	}
+}

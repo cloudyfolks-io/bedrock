@@ -17,6 +17,9 @@ const guestMountinfo = `22 1 8:1 / / rw,relatime shared:1 - ext4 /dev/sda1 rw
 602 22 0:5 /rbd1 /var/lib/kubelet/plugins/kubernetes.io/csi/volumeDevices/publish/pvc-2/p2 rw shared:2 - devtmpfs udev rw
 603 22 43:0 / /mnt/nbd\040disk rw - xfs /dev/nbd0p1 rw
 604 22 8:2 / /var/lib/osd rw - xfs /dev/sdb1 rw
+605 22 0:60 /volumes/csi/csi-vol-1/x /var/lib/kubelet/plugins/kubernetes.io/csi/rook-ceph.cephfs.csi.ceph.com/def/globalmount rw - ceph 10.201.0.10:6789,10.201.0.11:6789:/volumes/csi/csi-vol-1/x rw,name=csi-cephfs-node
+606 22 0:60 /volumes/csi/csi-vol-1/x /var/lib/kubelet/pods/p3/volumes/kubernetes.io~csi/pvc-3/mount rw - ceph 10.201.0.10:6789,10.201.0.11:6789:/volumes/csi/csi-vol-1/x rw,name=csi-cephfs-node
+607 22 0:61 / /var/lib/kubelet/pods/p4/volumes/kubernetes.io~csi/pvc-4/mount rw - fuse.ceph-fuse ceph-fuse rw
 `
 
 func guestHost(t *testing.T) string {
@@ -39,12 +42,15 @@ func guestHost(t *testing.T) string {
 func TestVolumeReleaseUnmapsTheGuestDevicesThroughSysfs(t *testing.T) {
 	root := guestHost(t)
 	remove := filepath.Join(root, "sys", "bus", "rbd", "remove_single_major")
-	exec := &FakeExec{ResponsePrefixes: map[string]string{"umount -l ": "", "losetup -d ": "", "sh -c ": "", "kill -TERM ": ""}}
+	exec := &FakeExec{ResponsePrefixes: map[string]string{"umount -f -l ": "", "umount -l ": "", "losetup -d ": "", "sh -c ": "", "kill -TERM ": ""}}
 	report, err := VolumeRelease{Root: root, Exec: exec, Timeout: time.Second}.Release(context.Background())
 	if err != nil || len(report.Failed) > 0 {
 		t.Fatalf("Release = %+v, %v", report, err)
 	}
 	want := []string{
+		"umount -f -l /var/lib/kubelet/pods/p4/volumes/kubernetes.io~csi/pvc-4/mount",
+		"umount -f -l /var/lib/kubelet/pods/p3/volumes/kubernetes.io~csi/pvc-3/mount",
+		"umount -f -l /var/lib/kubelet/plugins/kubernetes.io/csi/rook-ceph.cephfs.csi.ceph.com/def/globalmount",
 		"umount -l /var/lib/kubelet/pods/p1/volumes/kubernetes.io~csi/pvc-1/mount",
 		"umount -l /var/lib/kubelet/plugins/kubernetes.io/csi/volumeDevices/publish/pvc-2/p2",
 		"umount -l /var/lib/kubelet/plugins/kubernetes.io/csi/rook-ceph.rbd.csi.ceph.com/abc/globalmount",
