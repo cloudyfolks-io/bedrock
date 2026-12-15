@@ -35,11 +35,16 @@ type Result struct {
 }
 
 func Run(ctx context.Context, e host.Exec, facts host.Facts, devices []host.Device, cfg v1alpha1.ClusterConfig, supportedOS []string) []Result {
-	return checks(facts, devices, cfg, supportedOS, vipCheck(cfg.Spec.API.VIP, facts.DefaultIP), vipFreeCheck(ctx, e, cfg.Spec.API.VIP))
+	// The first host has no peer yet: probe the path to the gateway of the
+	// management network, the first switch hop.
+	iface := cfg.Spec.Network.ManagementInterface
+	return checks(facts, devices, cfg, supportedOS, vipCheck(cfg.Spec.API.VIP, facts.DefaultIP), vipFreeCheck(ctx, e, cfg.Spec.API.VIP), pathMTUCheck(ctx, e, iface, managementGateway(ctx, e, iface)))
 }
 
-func RunJoin(_ context.Context, _ host.Exec, facts host.Facts, devices []host.Device, cfg v1alpha1.ClusterConfig, supportedOS []string) []Result {
-	return checks(facts, devices, cfg, supportedOS, vipCheck(cfg.Spec.API.VIP, facts.DefaultIP))
+// RunJoin probes the path MTU to the API VIP, which a controller of the
+// cluster holds: the path that etcd, the kubelet and Geneve take.
+func RunJoin(ctx context.Context, e host.Exec, facts host.Facts, devices []host.Device, cfg v1alpha1.ClusterConfig, supportedOS []string) []Result {
+	return checks(facts, devices, cfg, supportedOS, vipCheck(cfg.Spec.API.VIP, facts.DefaultIP), pathMTUCheck(ctx, e, cfg.Spec.Network.ManagementInterface, cfg.Spec.API.VIP))
 }
 
 func checks(facts host.Facts, devices []host.Device, cfg v1alpha1.ClusterConfig, supportedOS []string, vipResults ...Result) []Result {

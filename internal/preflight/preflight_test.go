@@ -23,10 +23,20 @@ func goodConfig() v1alpha1.ClusterConfig {
 }
 
 func goodExec() *host.FakeExec {
-	return &host.FakeExec{
+	e := &host.FakeExec{
 		Responses: map[string]string{"ip -json addr": `[{"addr_info":[{"family":"inet","local":"10.0.10.11"}]}]`},
 		Errors:    map[string]error{"ping -c 1 -W 1 10.0.10.10": &host.ExitError{Code: 1}},
 	}
+	goodPath(e, "10.0.10.1")
+	return e
+}
+
+// goodPath answers the path MTU probes from bond0 (MTU 9000) to target.
+func goodPath(e *host.FakeExec, target string) {
+	e.Responses["ip -json link show dev bond0"] = `[{"ifname":"bond0","mtu":9000}]`
+	e.Responses["ip -json route show default dev bond0"] = `[{"dst":"default","gateway":"10.0.10.1","dev":"bond0"}]`
+	e.Responses["ping -c 1 -W 1 -I bond0 "+target] = ""
+	e.Responses["ping -M do -s 8972 -c 3 -W 1 -I bond0 "+target] = ""
 }
 
 func TestRunAllGood(t *testing.T) {
@@ -188,8 +198,8 @@ func TestRunJoinAcceptsAVIPThatAnswersPing(t *testing.T) {
 		}
 	}
 	for _, call := range e.Calls {
-		if strings.HasPrefix(call, "ping ") {
-			t.Fatalf("a joining host must not ping the vip, ran %q", call)
+		if call == "ping -c 1 -W 1 10.0.10.10" {
+			t.Fatalf("a joining host must not probe that the vip is free, ran %q", call)
 		}
 	}
 }
@@ -342,5 +352,62 @@ func TestManagementInterfaceInAProviderBondIsRefused(t *testing.T) {
 	cfg.Spec.Network.ManagementInterface = "bond0"
 	if got := resultNamed(t, Run(context.Background(), goodExec(), facts, nil, cfg, []string{"ubuntu-24.04"}), "management-provider"); !got.OK {
 		t.Fatalf("two bonds must pass: %+v", got)
+	}
+}
+
+func pathMTUResult(t *testing.T, results []Result) Result {
+	t.Helper()
+	for _, r := range results {
+		if r.Name == "path-mtu" {
+			return r
+		}
+	}
+	t.Fatalf("no path-mtu check: %s", Format(results))
+	return Result{}
+}
+
+// P9: a switch port with a smaller MTU drops large frames without an error;
+// init and join must refuse a path that does not carry the MTU.
+func TestPathMTUMismatchBlocksInitAndJoin(t *testing.T) {
+	devices := []host.Device{{Path: "/dev/sdb", Block: true}}
+	e := goodExec()
+	e.Errors["ping -M do -s 8972 -c 3 -W 1 -I bond0 10.0.10.1"] = &host.ExitError{Code: 1}
+	results := Run(context.Background(), e, goodFacts(), devices, goodConfig(), []string{"ubuntu-24.04"})
+	if r := pathMTUResult(t, results); r.OK || !r.Fatal || !strings.Contains(r.Message, "MTU 9000") || !Blocked(results) {
+		t.Fatalf("init: %+v", r)
+	}
+
+	join := &host.FakeExec{Responses: map[string]string{}, Errors: map[string]error{}}
+	goodPath(join, "10.0.10.10")
+	join.Errors["ping -M do -s 8972 -c 3 -W 1 -I bond0 10.0.10.10"] = &host.ExitError{Code: 1}
+	results = RunJoin(context.Background(), join, goodFacts(), nil, goodConfig(), []string{"ubuntu-24.04"})
+	if r := pathMTUResult(t, results); r.OK || !r.Fatal || !strings.Contains(r.Message, "10.0.10.10") {
+		t.Fatalf("join: %+v", r)
+	}
+}
+
+func TestPathMTUPassesOnAPathThatCarriesTheMTU(t *testing.T) {
+	join := &host.FakeExec{Responses: map[string]string{}, Errors: map[string]error{}}
+	goodPath(join, "10.0.10.10")
+	results := RunJoin(context.Background(), join, goodFacts(), nil, goodConfig(), []string{"ubuntu-24.04"})
+	if r := pathMTUResult(t, results); !r.OK {
+		t.Fatalf("join: %+v", r)
+	}
+}
+
+// A target that does not answer ping (a gateway that filters ICMP) only
+// warns: the path cannot be probed, which is no proof of a mismatch.
+func TestPathMTUWarnsWhenTheTargetDoesNotAnswer(t *testing.T) {
+	for name, mutate := range map[string]func(*host.FakeExec){
+		"no answer":  func(e *host.FakeExec) { e.Errors["ping -c 1 -W 1 -I bond0 10.0.10.1"] = &host.ExitError{Code: 1} },
+		"no gateway": func(e *host.FakeExec) { e.Responses["ip -json route show default dev bond0"] = "[]" },
+		"no MTU":     func(e *host.FakeExec) { e.Errors["ip -json link show dev bond0"] = errors.New("no device") },
+	} {
+		e := goodExec()
+		mutate(e)
+		results := Run(context.Background(), e, goodFacts(), []host.Device{{Path: "/dev/sdb", Block: true}}, goodConfig(), []string{"ubuntu-24.04"})
+		if r := pathMTUResult(t, results); r.OK || r.Fatal || Blocked(results) {
+			t.Fatalf("%s: %+v", name, r)
+		}
 	}
 }
