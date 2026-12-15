@@ -46,7 +46,10 @@ profile uses 24 CPUs, 32 GiB RAM, and a 160 GiB root disk.
    cleanup, including `forward-native-teardown.json` for forward. An absent
    runner or failed cleanup cannot produce a passing receipt.
 
-The forward launcher prepares the exact files in [the approved forward
+The forward stage belongs to the schema-1 grouped receipt only. It upgrades
+the published v0.5.0, and the lean release, with `upgradeFrom: []`, is not
+such a target: see [the forward contract](e2e-upgrade-exact.md). The forward
+launcher prepares the exact files in [the approved forward
 contract](e2e-upgrade-exact.md). Reuse the authenticated published v0.5.0 and
 verified staged archives and binaries. Run the existing input checker with the
 held forward lock descriptor, and populate `source-harness` and `target-harness`

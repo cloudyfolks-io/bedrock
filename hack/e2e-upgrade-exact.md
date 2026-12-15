@@ -1,5 +1,14 @@
 # Exact forward smoke contract
 
+This smoke upgrades the published v0.5.0 in place. Its checker accepts only a
+target whose `upgradeFrom` lists v0.5.0. The lean release has `upgradeFrom: []`
+(`release/components.yaml`), so this smoke is not part of its release gate.
+The fresh-only core smoke (`release_fresh_smoke.py`, checked by
+`release_core_evidence.py`) qualifies the lean release.
+`test_ci_release_lean_gate.py` keeps the two in line.
+`e2e-upgrade-exact-guest.sh` stays: the core smoke uses it as its pinned
+runtime sampler.
+
 `release_smoke_forward.py` handles offline input and result checks. It cannot
 launch or reserve a guest. The grouped coordinator owns authorization, host
 lifecycle, and evidence signing. `e2e-upgrade-exact-guest.sh` runs only inside

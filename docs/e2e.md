@@ -108,7 +108,7 @@ It requires the prefix `k8s:enc:aesgcm:v1:key1:` on the stored value.
 The upgrade script checks the encrypted Secret after the upgrade only when `/etc/bedrock/encryption/encryption.yaml` exists.
 The check of the opened backup always runs.
 The job `e2e-upgrade-from-release` starts from the tag in `CI_RELEASE_REF`.
-The default tag is `v0.5.0`. This release already has encryption, so the job runs this check.
+It has no default tag. With a tag that already has encryption, such as `v0.5.0`, the job runs this check.
 The job `e2e-upgrade-abort` ends at the rollback, before this check.
 
 ## Sealed backup archives
