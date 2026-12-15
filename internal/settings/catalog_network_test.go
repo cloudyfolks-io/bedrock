@@ -299,3 +299,17 @@ func TestTenantManagementAndFabricSettingsValidation(t *testing.T) {
 		}
 	}
 }
+
+func TestBFDTimerSettingsValidation(t *testing.T) {
+	for key, cases := range map[string]map[string]bool{
+		"network.bgp.bfd-detect-multiplier":    {"": true, "2": true, "255": true, "1": false, "256": false, "x": false},
+		"network.bgp.bfd-receive-interval-ms":  {"": true, "10": true, "60000": true, "9": false, "60001": false, "300ms": false},
+		"network.bgp.bfd-transmit-interval-ms": {"": true, "300": true, "0": false},
+	} {
+		for value, valid := range cases {
+			if (validates(t, key, value) == nil) != valid {
+				t.Errorf("%s=%q valid=%v", key, value, valid)
+			}
+		}
+	}
+}

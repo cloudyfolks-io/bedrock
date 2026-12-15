@@ -85,6 +85,25 @@ type BgpConfSpec struct {
 	GracefulRestart    bool
 	AdvertiseFilter    []string
 	RedistributeTables []uint32
+	BFD                BFDTimers
+}
+
+// BFDTimers render to spec.bfd of a Fabric BgpConf: one FRR BFD profile for
+// every peer with bfd. A zero field keeps the FRR default (3 x 300 ms).
+type BFDTimers struct {
+	DetectMultiplier   uint32
+	ReceiveIntervalMs  uint32
+	TransmitIntervalMs uint32
+}
+
+func (t BFDTimers) spec() map[string]any {
+	spec := map[string]any{}
+	for key, value := range map[string]uint32{"detectMultiplier": t.DetectMultiplier, "receiveIntervalMs": t.ReceiveIntervalMs, "transmitIntervalMs": t.TransmitIntervalMs} {
+		if value > 0 {
+			spec[key] = int64(value)
+		}
+	}
+	return spec
 }
 
 func object(kind schema.GroupVersionKind, m Meta, spec map[string]any) *unstructured.Unstructured {
@@ -362,6 +381,9 @@ func BgpConf(m Meta, s BgpConfSpec) *unstructured.Unstructured {
 	set(spec, "keepaliveTime", durationText(s.KeepaliveTime))
 	if s.GracefulRestart {
 		spec["gracefulRestart"] = true
+	}
+	if bfd := s.BFD.spec(); len(bfd) > 0 {
+		spec["bfd"] = bfd
 	}
 	if len(s.AdvertiseFilter) > 0 {
 		spec["advertiseFilter"] = anys(s.AdvertiseFilter)

@@ -20,6 +20,10 @@ const (
 	maxProviderNameLength      = 30
 	maxInterfaceLength         = 15
 	maxVlanInterfaces          = 8
+	minBFDMultiplier           = 2
+	maxBFDMultiplier           = 255
+	minBFDIntervalMs           = 10
+	maxBFDIntervalMs           = 60000
 	maxVlan                    = 4094
 	rangeSeparator             = ".."
 	minHoldTime                = 3 * time.Second
@@ -64,6 +68,9 @@ func networkDefinitions() []Definition {
 		{"network.policy-enforcement", "standard", "NetworkPolicy enforcement of Fabric. standard blocks all traffic that no policy allows. lax also lets ARP, DHCP and ICMP through. A change reaches the cluster at the next upgrade run.", oneOf("standard", "lax")},
 		{"network.ovn-tls", "false", "Encrypt the OVN database connections of Fabric with TLS. Bedrock makes the Secret fabric-tls in kube-system when it is missing. A change reaches the cluster at the next upgrade run and restarts ovn-central, the controller, the monitor, the pinger and every ovs-ovn pod, so plan a window.", boolean},
 		{"network.bgp.bfd", "true", "Enable BFD on the BGP peers of the FRR agent. The Fabric Vpc of a Network in bgp mode always has BFD, and this Setting does not change it.", boolean},
+		{"network.bgp.bfd-detect-multiplier", "", "BFD detect multiplier of the BGP peers, from 2 to 255: the number of BFD packets that may be lost before the session goes down. Empty keeps the FRR default 3. Written to spec.bfd of the Fabric BgpConf.", intBetween(minBFDMultiplier, maxBFDMultiplier)},
+		{"network.bgp.bfd-receive-interval-ms", "", "Shortest interval in milliseconds, from 10 to 60000, at which a gateway node wants BFD packets from a peer. Empty keeps the FRR default 300.", intBetween(minBFDIntervalMs, maxBFDIntervalMs)},
+		{"network.bgp.bfd-transmit-interval-ms", "", "Shortest interval in milliseconds, from 10 to 60000, at which a gateway node sends BFD packets. Empty keeps the FRR default 300.", intBetween(minBFDIntervalMs, maxBFDIntervalMs)},
 		{"network.bgp.hold-time", "9s", "BGP hold time in whole seconds, from 3s to 300s. A peer refuses a hold time of 1s or 2s.", wholeSecondsBetween(minHoldTime, maxBGPTimer)},
 		{"network.bgp.keepalive-time", "3s", "BGP keepalive time in whole seconds, from 1s to 300s.", wholeSecondsBetween(minKeepaliveTime, maxBGPTimer)},
 		{"network.bgp.graceful-restart", "true", "Keep the BGP routes while a peer restarts.", boolean},

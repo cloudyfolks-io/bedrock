@@ -347,3 +347,26 @@ func TestRenderUnderlayKeepsTheHostVlanInterfacesOfTheProviderInterface(t *testi
 		t.Fatalf("bond1 keeps no VLAN interface: %v", other.Object["spec"])
 	}
 }
+
+// P6: the BFD timers of the peers were always the FRR defaults (3 x 300 ms).
+// The Settings render to spec.bfd of the BgpConf, the field of the Fabric
+// agent (detectMultiplier, receiveIntervalMs, transmitIntervalMs).
+func TestRenderUnderlayBGPConfCarriesTheBFDTimers(t *testing.T) {
+	spec := bgpConfSpecOf(t, nil)
+	if _, found := spec["bfd"]; found {
+		t.Fatalf("no timer Setting must leave spec.bfd out (FRR defaults): %v", spec)
+	}
+	spec = bgpConfSpecOf(t, map[string]string{"network.bgp.bfd-detect-multiplier": "4", "network.bgp.bfd-receive-interval-ms": "150", "network.bgp.bfd-transmit-interval-ms": "200"})
+	want := map[string]any{"detectMultiplier": int64(4), "receiveIntervalMs": int64(150), "transmitIntervalMs": int64(200)}
+	if !reflect.DeepEqual(spec["bfd"], want) {
+		t.Fatalf("spec.bfd %v, want %v", spec["bfd"], want)
+	}
+	spec = bgpConfSpecOf(t, map[string]string{"network.bgp.bfd-receive-interval-ms": "100"})
+	if !reflect.DeepEqual(spec["bfd"], map[string]any{"receiveIntervalMs": int64(100)}) {
+		t.Fatalf("a timer left empty keeps the FRR default: %v", spec["bfd"])
+	}
+	spec = bgpConfSpecOf(t, map[string]string{"network.bgp.bfd": "false", "network.bgp.bfd-detect-multiplier": "4"})
+	if _, found := spec["bfd"]; found {
+		t.Fatalf("timers without BFD on the peers: %v", spec)
+	}
+}

@@ -561,6 +561,7 @@ It runs only on the nodes that have the label `fabric.cloudyfolks.io/external-gw
 Bedrock puts this label on each Host that has the role `fabric-gateway`, and removes it when the role is removed.
 The ElasticIP and the `ExternalReady` condition of the Network report `FRRAgentMissing` until one agent pod is ready on a gateway node.
 
+The BFD timers `network.bgp.bfd-detect-multiplier`, `network.bgp.bfd-receive-interval-ms` and `network.bgp.bfd-transmit-interval-ms` go to `spec.bfd` of the `BgpConf` (Fabric renders them into one FRR BFD profile for every peer); they apply only while `network.bgp.bfd` is `true`, and an empty one keeps the FRR default (3 x 300 ms, about 0.9 s to detect a dead link). Match them with the switch: the session runs at the slower of the two sides. This needs the Fabric release with `BgpConf.spec.bfd`; an older Fabric drops the field and keeps the FRR defaults.
 The Settings `network.bgp.bfd`, `network.bgp.hold-time`, `network.bgp.keepalive-time`, `network.bgp.graceful-restart`, `network.bgp.advertise-filter` and `network.bgp.redistribute-tables` tune the BGP sessions.
 Bedrock writes them to the `BgpConf` named `bedrock`.
 Bedrock updates the `BgpConf` when one of them changes.
@@ -1103,6 +1104,9 @@ The Traefik of Bedrock reads IngressRoutes, Middlewares, ServersTransports and I
 | `network.bgp.peers` | empty | Comma list of `<ipv4>@<asn>`. |
 | `network.bgp.transit-network` | empty | Provider network that carries the router ports in bgp mode. |
 | `network.bgp.bfd` | `true` | Enable BFD on the BGP peers of the FRR agent. The Fabric `Vpc` of a Network in bgp mode always has BFD, and this Setting does not change it. |
+| `network.bgp.bfd-detect-multiplier` | empty | BFD packets that may be lost before a session goes down, from 2 to 255. Empty keeps the FRR default 3. |
+| `network.bgp.bfd-receive-interval-ms` | empty | Shortest interval in milliseconds, from 10 to 60000, at which a gateway node wants BFD packets. Empty keeps the FRR default 300. |
+| `network.bgp.bfd-transmit-interval-ms` | empty | Shortest interval in milliseconds, from 10 to 60000, at which a gateway node sends BFD packets. Empty keeps the FRR default 300. |
 | `network.bgp.hold-time` | `9s` | BGP hold time in whole seconds, from `3s` to `300s`. A peer refuses a hold time of `1s` or `2s`. |
 | `network.bgp.keepalive-time` | `3s` | BGP keepalive time in whole seconds, from `1s` to `300s`. |
 | `network.bgp.graceful-restart` | `true` | Keep the BGP routes while a peer restarts. |

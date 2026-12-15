@@ -181,7 +181,16 @@ func bgpConf(cfg Config) *unstructured.Unstructured {
 		LocalASN: cfg.BGP.LocalASN, RouterID: cfg.BGP.RouterID, Peers: peers, NodeSelector: gatewayNodes(),
 		HoldTime: cfg.BGP.HoldTime, KeepaliveTime: cfg.BGP.KeepaliveTime, GracefulRestart: cfg.BGP.GracefulRestart,
 		AdvertiseFilter: FilterWithout(cfg.BGP.AdvertiseFilter, cfg.LoadBalancer.CIDR), RedistributeTables: cfg.BGP.RedistributeTables,
+		BFD: bfdTimers(cfg.BGP),
 	})
+}
+
+// bfdTimers are rendered only when the peers have BFD.
+func bfdTimers(bgp BGP) fabric.BFDTimers {
+	if !bgp.BFD {
+		return fabric.BFDTimers{}
+	}
+	return bgp.BFDTimers
 }
 
 func RenderUnderlay(cfg Config) ([]*unstructured.Unstructured, []string) {
