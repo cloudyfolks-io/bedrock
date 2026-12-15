@@ -48,7 +48,7 @@ func networkDefinitions() []Definition {
 		{"network.eip-mode", "l2", "How elastic IPs reach the physical network.", oneOf("l2", "bgp")},
 		{"network.provider-networks", "", "JSON list of provider networks with name, interface, vlan, cidr, gateway and excludeIPs.", providerNetworksValue},
 		{"network.bgp.local-asn", "", "Local AS number of the FRR agent.", asnValue},
-		{"network.bgp.router-id", "", "BGP router id.", ipv4Value},
+		{"network.bgp.router-id", "", "Not supported: every gateway node needs its own BGP router id, and one cluster-wide id gave all of them the same. Keep it empty: each gateway node uses its InternalIP. A Node annotation fabric.cloudyfolks.io/bgp_router_id sets the id of one node.", routerIDValue},
 		{"network.bgp.peers", "", "Comma list of <ipv4>@<asn> BGP peers.", bgpPeersValue},
 		{"network.bgp.transit-network", "", "Provider network that carries the router ports in bgp mode.", dnsLabelValue},
 		{"network.dns-servers", "", "Comma list of IPv4 resolvers that DHCP gives to guests. A Subnet that sets dnsServers uses its own list.", ipv4ListValue},
@@ -408,6 +408,15 @@ func cidrWithin(maxBits int) func(string) error {
 		}
 		return nil
 	}
+}
+
+// routerIDValue refuses a router id: as one Setting it would be the id of
+// every gateway node, and BGP peers refuse speakers with the same id.
+func routerIDValue(v string) error {
+	if v == "" {
+		return nil
+	}
+	return fmt.Errorf("network.bgp.router-id would give every gateway node the same BGP router id %s, which the peers refuse; leave it empty (each node uses its InternalIP) or set the Node annotation fabric.cloudyfolks.io/bgp_router_id on each gateway node", v)
 }
 
 func dnsLabelValue(v string) error {

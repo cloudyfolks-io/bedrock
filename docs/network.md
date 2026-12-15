@@ -1118,7 +1118,7 @@ The Traefik of Bedrock reads IngressRoutes, Middlewares, ServersTransports and I
 | `network.eip-mode` | `l2` | How elastic IPs reach the physical network: `l2` or `bgp`. |
 | `network.provider-networks` | empty | JSON list of provider networks with name, interface, vlan, cidr, gateway, excludeIPs, role, providerName and vlanInterfaces. |
 | `network.bgp.local-asn` | empty | Local AS number of the FRR agent. |
-| `network.bgp.router-id` | empty | BGP router id. |
+| `network.bgp.router-id` | empty | Must stay empty. One cluster-wide router id gave every gateway node the same id, which BGP peers refuse; each gateway node uses its InternalIP. To choose the id of a node, set the Node annotation `fabric.cloudyfolks.io/bgp_router_id` (Fabric v1.2.8 and later) with a different address on each gateway node. |
 | `network.bgp.peers` | empty | Comma list of `<ipv4>@<asn>`. |
 | `network.bgp.transit-network` | empty | Provider network that carries the router ports in bgp mode. |
 | `network.bgp.bfd` | `true` | Enable BFD on the BGP peers of the FRR agent. The Fabric `Vpc` of a Network in bgp mode always has BFD, and this Setting does not change it. |

@@ -25,7 +25,6 @@ const (
 	keyEIPMode         = "network.eip-mode"
 	keyProviderNetwork = SettingProviderNetworks
 	keyBGPLocalASN     = "network.bgp.local-asn"
-	keyBGPRouterID     = "network.bgp.router-id"
 	keyBGPPeers        = "network.bgp.peers"
 	keyBGPTransit      = "network.bgp.transit-network"
 	keyDNSServers      = "network.dns-servers"
@@ -65,7 +64,6 @@ type Peer = settings.BGPPeer
 
 type BGP struct {
 	LocalASN           uint32
-	RouterID           string
 	Peers              []Peer
 	Transit            string
 	BFD                bool
@@ -203,7 +201,7 @@ func parseBGP(effective map[string]string) (BGP, error) {
 		return uint32(n)
 	}
 	return BGP{
-		LocalASN: uint32(asn), RouterID: effective[keyBGPRouterID], Peers: peers, Transit: effective[keyBGPTransit],
+		LocalASN: uint32(asn), Peers: peers, Transit: effective[keyBGPTransit],
 		BFD: bfd, HoldTime: hold, KeepaliveTime: keepalive, GracefulRestart: graceful, AdvertiseFilter: filter, RedistributeTables: tables,
 		PasswordSecret: effective[keyBGPPasswordSecret],
 		BFDTimers:      fabric.BFDTimers{DetectMultiplier: number(keyBGPBFDMultiplier), ReceiveIntervalMs: number(keyBGPBFDReceive), TransmitIntervalMs: number(keyBGPBFDTransmit)},
@@ -211,7 +209,7 @@ func parseBGP(effective map[string]string) (BGP, error) {
 }
 
 var networkKeys = []string{
-	keyEIPMode, keyProviderNetwork, keyBGPLocalASN, keyBGPRouterID, keyBGPPeers, keyBGPTransit, keyDNSServers, keyMTU,
+	keyEIPMode, keyProviderNetwork, keyBGPLocalASN, keyBGPPeers, keyBGPTransit, keyDNSServers, keyMTU,
 	keyBGPBFD, keyBGPHoldTime, keyBGPKeepaliveTime, keyBGPGracefulRestart, keyBGPAdvertiseFilter, keyBGPRedistributeTables,
 	keyBGPBFDMultiplier, keyBGPBFDReceive, keyBGPBFDTransmit, keyBGPPasswordSecret,
 	keyReservedCIDRs, keySubnetAllowedRanges, keyPeeringRange, keyLBCIDR, keyLBGateway,

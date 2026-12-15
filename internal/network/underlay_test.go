@@ -147,7 +147,7 @@ const twoNetworks = `[{"name":"transit","interface":"bond0","vlan":10,"cidr":"19
 func bgpValues(extra map[string]string) map[string]string {
 	values := map[string]string{
 		"network.eip-mode": "bgp", "network.provider-networks": twoNetworks, "network.bgp.local-asn": "65001",
-		"network.bgp.peers": "10.0.0.1@65000,10.0.0.2@65001", "network.bgp.transit-network": "transit", "network.bgp.router-id": "10.0.0.9",
+		"network.bgp.peers": "10.0.0.1@65000,10.0.0.2@65001", "network.bgp.transit-network": "transit",
 	}
 	for k, v := range extra {
 		values[k] = v
@@ -182,7 +182,7 @@ func TestRenderUnderlayBGPConf(t *testing.T) {
 	spec, _, _ := unstructured.NestedMap(byKindAndName(objects)["BgpConf/bedrock"].Object, "spec")
 	peers, _ := spec["peers"].([]any)
 	neighbours, _ := spec["neighbours"].([]any)
-	if len(peers) != 2 || len(neighbours) != 2 || spec["peerASN"] != int64(65000) || spec["localASN"] != int64(65001) || spec["routerId"] != "10.0.0.9" {
+	if len(peers) != 2 || len(neighbours) != 2 || spec["peerASN"] != int64(65000) || spec["localASN"] != int64(65001) || spec["routerId"] != nil {
 		t.Fatalf("spec %v", spec)
 	}
 }
@@ -368,5 +368,15 @@ func TestRenderUnderlayBGPConfCarriesTheBFDTimers(t *testing.T) {
 	spec = bgpConfSpecOf(t, map[string]string{"network.bgp.bfd": "false", "network.bgp.bfd-detect-multiplier": "4"})
 	if _, found := spec["bfd"]; found {
 		t.Fatalf("timers without BFD on the peers: %v", spec)
+	}
+}
+
+// P5: a router id in the BgpConf was the id of every gateway node. Even a
+// value left in the Setting store from before is not rendered.
+func TestRenderUnderlayBGPConfHasNoClusterWideRouterID(t *testing.T) {
+	cfg := configOf(t, bgpValues(map[string]string{"network.bgp.router-id": "10.0.0.9"}))
+	objects, _ := RenderUnderlay(cfg)
+	if spec, _, _ := unstructured.NestedMap(byKindAndName(objects)["BgpConf/bedrock"].Object, "spec"); spec["routerId"] != nil {
+		t.Fatalf("spec.routerId %v", spec["routerId"])
 	}
 }

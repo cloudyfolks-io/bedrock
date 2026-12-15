@@ -131,8 +131,9 @@ func TestIPv4ListValidation(t *testing.T) {
 			t.Fatalf("dns-servers %q valid=%v", value, valid)
 		}
 	}
-	if validates(t, "network.bgp.router-id", "10.0.0.9") != nil || validates(t, "network.bgp.router-id", "x") == nil {
-		t.Fatal("router id must be an IPv4 address")
+	// P5: one Setting gave every gateway node the same router id.
+	if validates(t, "network.bgp.router-id", "") != nil || validates(t, "network.bgp.router-id", "10.0.0.9") == nil {
+		t.Fatal("a cluster-wide router id must be refused")
 	}
 }
 

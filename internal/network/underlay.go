@@ -178,7 +178,7 @@ func bgpConf(cfg Config) *unstructured.Unstructured {
 		peers[i] = fabric.BgpPeer{Address: p.Address, ASN: p.ASN, BFD: cfg.BGP.BFD}
 	}
 	return fabric.BgpConf(underlayMeta("BgpConf", bgpConfName), fabric.BgpConfSpec{
-		LocalASN: cfg.BGP.LocalASN, RouterID: cfg.BGP.RouterID, Peers: peers, NodeSelector: gatewayNodes(),
+		LocalASN: cfg.BGP.LocalASN, Peers: peers, NodeSelector: gatewayNodes(),
 		HoldTime: cfg.BGP.HoldTime, KeepaliveTime: cfg.BGP.KeepaliveTime, GracefulRestart: cfg.BGP.GracefulRestart,
 		AdvertiseFilter: FilterWithout(cfg.BGP.AdvertiseFilter, cfg.LoadBalancer.CIDR), RedistributeTables: cfg.BGP.RedistributeTables,
 		BFD: bfdTimers(cfg.BGP), Password: string(cfg.BGP.Password),
