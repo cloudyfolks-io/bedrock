@@ -74,7 +74,7 @@ func recheckRetiredProducts(ctx context.Context, env upgradeEnv, cluster v1alpha
 
 func gatherPreflight(ctx context.Context, env upgradeEnv, cluster v1alpha1.Cluster) (preflightInput, error) {
 	to := cluster.Status.Upgrade.To
-	target, err := optionalRelease(ctx, env.Client, to)
+	target, err := optionalRelease(ctx, env.reader(), to)
 	if err != nil {
 		return preflightInput{}, err
 	}
@@ -121,7 +121,10 @@ func gatherPreflight(ctx context.Context, env upgradeEnv, cluster v1alpha1.Clust
 	}, nil
 }
 
-func optionalRelease(ctx context.Context, c client.Client, name string) (*v1alpha1.Release, error) {
+// optionalRelease reads the Release name. Preflight and the switch read
+// the Release of the target with the API reader: bedrock upgrade creates
+// it just before it sets spec.desiredVersion, and the cache can miss it.
+func optionalRelease(ctx context.Context, c client.Reader, name string) (*v1alpha1.Release, error) {
 	var found v1alpha1.Release
 	err := c.Get(ctx, client.ObjectKey{Name: name}, &found)
 	if errors.IsNotFound(err) {

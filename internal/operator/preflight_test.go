@@ -8,6 +8,7 @@ import (
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -469,3 +470,48 @@ func TestPreflightRunsInBothOperators(t *testing.T) {
 	}
 }
 
+// staleReleaseCache is the cache of an operator that has not seen a new
+// Release yet.
+type staleReleaseCache struct {
+	client.Client
+}
+
+func (c staleReleaseCache) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	if _, ok := obj.(*v1alpha1.Release); ok {
+		return apierrors.NewNotFound(v1alpha1.GroupVersion.WithResource("releases").GroupResource(), key.Name)
+	}
+	return c.Client.Get(ctx, key, obj, opts...)
+}
+
+// bedrock upgrade creates Release/<to> and then sets spec.desiredVersion
+// at once. The cache of the old operator can still miss the Release when
+// Preflight or the switch runs: a miss blocks the upgrade, or fails it
+// after Preload. Both read the Release from the API server.
+func TestPreflightAndTheSwitchReadTheTargetReleaseFromTheAPIServer(t *testing.T) {
+	c, _ := startTestEnvWithCRDs(t, filepath.Join("testdata", "crds"))
+	ctx := context.Background()
+	createOperatorDeployment(t, ctx, c, oldImage)
+	createDepotHost(t, ctx, c, "node-a", v1alpha1.RoleControlPlane)
+	setEtcd(t, ctx, c, "node-a", 1, true)
+	createClusterWithStatus(t, ctx, c, "v2", upgradeStatusIn(v1alpha1.PhasePreflight))
+	target := &v1alpha1.Release{ObjectMeta: metav1.ObjectMeta{Name: "v2"}, Spec: v1alpha1.ReleaseSpec{Version: "v2", Image: newImage, UpgradeFrom: []string{"v1"}}}
+	if err := c.Create(ctx, target); err != nil {
+		t.Fatal(err)
+	}
+	var calls []recordedExec
+	env := upgradeEnv{Client: staleReleaseCache{c}, APIReader: c, Exec: fakeExec(cephStatusJSON, nil, &calls)}
+
+	if result, err := preflight(ctx, env, getCluster(t, ctx, c)); err != nil || !result.Done {
+		t.Fatalf("result %+v err %v", result, err)
+	}
+	if result, err := preloadThenSwitch(ctx, env, getCluster(t, ctx, c)); err != nil || result != (phaseResult{Message: "preload 0/1 nodes, waiting for node-a"}) {
+		t.Fatalf("result %+v err %v", result, err)
+	}
+	reportStep(t, ctx, c, "node-a", v1alpha1.NodeUpgradeStepStatus{Name: v1alpha1.StepPreload, State: v1alpha1.StepSucceeded, Attempt: 1})
+	if result, err := preloadThenSwitch(ctx, env, getCluster(t, ctx, c)); err != nil || result != (phaseResult{Message: "preload done, operator switching to " + newImage}) {
+		t.Fatalf("result %+v err %v", result, err)
+	}
+	if image := operatorImage(t, ctx, c).Spec.Template.Spec.Containers[1].Image; image != newImage {
+		t.Fatalf("operator image %s", image)
+	}
+}
