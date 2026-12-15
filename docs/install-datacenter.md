@@ -52,7 +52,11 @@ Plan these before you write `cluster.yaml`.
   `spec.network.fabric.providerNetworks`. Each entry names a host interface
   and an optional VLAN. See `docs/network.md`. Bedrock renders one interface
   name per provider network for all gateway hosts: give the provider NIC or
-  bond the same name on every host with the `fabric-gateway` role.
+  bond the same name on every host with the `fabric-gateway` role. Two host
+  layouts are supported: two bonds (management on `bond0`, provider networks
+  on `bond1`), or one bond with the management network as a VLAN interface
+  of it (`bond0.10`) named in `vlanInterfaces` of the provider networks. See
+  the [network reference design](network-reference.md).
 - **Cluster networks.** The pod network (default `10.16.0.0/16`), the
   service network (default `10.96.0.0/12`) and the Fabric join network
   (default `100.64.0.0/16`) are chosen at install in

@@ -480,6 +480,30 @@ The field `elasticIPRef` of a VM interface is a back reference.
 The operator never writes it.
 When it names another ElasticIP, the ElasticIP reports `TargetMismatch`.
 
+### One bond with VLANs
+
+A host can carry the management network and the provider networks on one bond.
+The management network is then a host VLAN interface of the bond, for example `bond0.10`, and the provider networks are VLANs of `bond0`.
+Name the management VLAN interface in `vlanInterfaces` of the provider networks on `bond0`:
+
+```yaml
+spec:
+  network:
+    managementInterface: bond0.10
+    fabric:
+      providerNetworks:
+        - {name: public, interface: bond0, vlan: 100, cidr: 192.0.2.0/24, gateway: 192.0.2.1, vlanInterfaces: [bond0.10]}
+        - {name: services, interface: bond0, vlan: 200, cidr: 203.0.112.0/22, gateway: 203.0.112.1, role: services, vlanInterfaces: [bond0.10]}
+```
+
+The operator writes the list to `spec.vlanInterfaces` of the Fabric `ProviderNetwork` of `bond0`; provider networks on one interface share the list.
+When Fabric puts `bond0` into the OVS bridge on a gateway host, it moves the addresses and routes of each listed VLAN interface to an OVS internal port with the same VLAN tag, so the host stays reachable.
+Each entry is `<interface>.<vlan id>` on the interface of the provider network, at most 15 characters, with a VLAN id from 1 to 4094 that no provider network on the same interface uses.
+Without the entry, `bedrock init` refuses a management interface that is a VLAN interface of a provider interface (see [Management and provider interfaces](network-reference.md#management-and-provider-interfaces)).
+In this layout the management traffic of a gateway host passes through OVS: a restart of `ovs-ovn` on that host (a Fabric upgrade restarts it) also interrupts the management network of that host for its duration.
+The layout with two bonds (`bond0` for management, `bond1` for the provider networks) does not have this cost.
+See [the network reference design](network-reference.md) for both layouts and the switch configuration.
+
 ### Provider network roles
 
 Each provider network has a `role` in the cluster configuration: `tenant` (the default), `platform`, `transit` or `services`.
@@ -1073,7 +1097,7 @@ The Traefik of Bedrock reads IngressRoutes, Middlewares, ServersTransports and I
 | Key | Default | Meaning |
 |---|---|---|
 | `network.eip-mode` | `l2` | How elastic IPs reach the physical network: `l2` or `bgp`. |
-| `network.provider-networks` | empty | JSON list of provider networks with name, interface, vlan, cidr, gateway, excludeIPs and role. |
+| `network.provider-networks` | empty | JSON list of provider networks with name, interface, vlan, cidr, gateway, excludeIPs, role, providerName and vlanInterfaces. |
 | `network.bgp.local-asn` | empty | Local AS number of the FRR agent. |
 | `network.bgp.router-id` | empty | BGP router id. |
 | `network.bgp.peers` | empty | Comma list of `<ipv4>@<asn>`. |

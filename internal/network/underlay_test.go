@@ -320,3 +320,30 @@ func TestRenderUnderlayBGPUnknownTransit(t *testing.T) {
 		t.Fatal("no BgpConf without a transit network")
 	}
 }
+
+// P2: one bond carries the management VLAN and the provider VLANs. Fabric
+// must keep the management VLAN interface working when it puts the bond into
+// OVS, so the ProviderNetwork names it in spec.vlanInterfaces.
+func TestRenderUnderlayKeepsTheHostVlanInterfacesOfTheProviderInterface(t *testing.T) {
+	networks := `[{"name":"public","interface":"bond0","vlan":100,"cidr":"192.0.2.0/24","gateway":"192.0.2.1","vlanInterfaces":["bond0.10"]},` +
+		`{"name":"services","interface":"bond0","vlan":200,"cidr":"203.0.112.0/22","gateway":"203.0.112.1","role":"services","vlanInterfaces":["bond0.20","bond0.10"]},` +
+		`{"name":"other","interface":"bond1","vlan":300,"cidr":"198.51.100.0/24","gateway":"198.51.100.1"}]`
+	cfg := configOf(t, map[string]string{"network.provider-networks": networks})
+	objects, warnings := RenderUnderlay(cfg)
+	if len(warnings) != 0 {
+		t.Fatalf("warnings %v", warnings)
+	}
+	got := byKindAndName(objects)
+	pn := got["ProviderNetwork/public"]
+	if pn == nil {
+		t.Fatalf("no ProviderNetwork for bond0: %v", got)
+	}
+	kept, _, _ := unstructured.NestedStringSlice(pn.Object, "spec", "vlanInterfaces")
+	if !slices.Equal(kept, []string{"bond0.10", "bond0.20"}) {
+		t.Fatalf("spec.vlanInterfaces %v, want the union of the networks on bond0", kept)
+	}
+	other := got["ProviderNetwork/other"]
+	if _, found, _ := unstructured.NestedFieldNoCopy(other.Object, "spec", "vlanInterfaces"); found {
+		t.Fatalf("bond1 keeps no VLAN interface: %v", other.Object["spec"])
+	}
+}

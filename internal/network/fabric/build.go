@@ -330,8 +330,15 @@ func SecurityGroup(m Meta, ingress, egress []SGRule) *unstructured.Unstructured 
 	return object(SecurityGroupGVK, m, spec)
 }
 
-func ProviderNetwork(m Meta, iface string, nodeSelector map[string]string) *unstructured.Unstructured {
-	return object(ProviderNetworkGVK, m, map[string]any{"defaultInterface": iface, "nodeSelector": selector(nodeSelector)})
+// ProviderNetwork renders a Fabric ProviderNetwork on iface. vlanInterfaces
+// are the host VLAN interfaces on iface that Fabric keeps working when it
+// puts iface into the OVS bridge (spec.vlanInterfaces).
+func ProviderNetwork(m Meta, iface string, nodeSelector map[string]string, vlanInterfaces ...string) *unstructured.Unstructured {
+	spec := map[string]any{"defaultInterface": iface, "nodeSelector": selector(nodeSelector)}
+	if len(vlanInterfaces) > 0 {
+		spec["vlanInterfaces"] = anys(vlanInterfaces)
+	}
+	return object(ProviderNetworkGVK, m, spec)
 }
 
 func Vlan(m Meta, id int, provider string) *unstructured.Unstructured {

@@ -126,7 +126,7 @@ func providerObjects(cfg Config, pns []v1alpha1.ProviderNetworkSpec, existing []
 	emitProvider := func(name, iface string) {
 		if !emitted[name] {
 			emitted[name] = true
-			objects = append(objects, fabric.ProviderNetwork(underlayMeta("ProviderNetwork", name), iface, gatewayNodes()))
+			objects = append(objects, fabric.ProviderNetwork(underlayMeta("ProviderNetwork", name), iface, gatewayNodes(), VlanInterfacesOf(iface, cfg.ProviderNetworks)...))
 		}
 	}
 	for _, pn := range pns {
@@ -151,6 +151,19 @@ func providerObjects(cfg Config, pns []v1alpha1.ProviderNetworkSpec, existing []
 		objects = append(objects, subnet)
 	}
 	return objects, nil
+}
+
+// VlanInterfacesOf returns the sorted host VLAN interfaces that the provider
+// networks on iface ask Fabric to keep working (one-bond layout).
+func VlanInterfacesOf(iface string, pns []v1alpha1.ProviderNetworkSpec) []string {
+	var out []string
+	for _, pn := range pns {
+		if pn.Interface == iface {
+			out = append(out, pn.VlanInterfaces...)
+		}
+	}
+	slices.Sort(out)
+	return slices.Compact(out)
 }
 
 func poolMeta(pn v1alpha1.ProviderNetworkSpec) fabric.Meta {

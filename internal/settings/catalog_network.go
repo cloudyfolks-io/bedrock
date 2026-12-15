@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/netip"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -18,6 +19,7 @@ import (
 const (
 	maxProviderNameLength      = 30
 	maxInterfaceLength         = 15
+	maxVlanInterfaces          = 8
 	maxVlan                    = 4094
 	rangeSeparator             = ".."
 	minHoldTime                = 3 * time.Second
@@ -198,6 +200,9 @@ func ValidateProviderNetworks(list []v1alpha1.ProviderNetworkSpec) error {
 			return fmt.Errorf("provider network %q: %w", pn.Name, err)
 		}
 	}
+	if err := validateVlanInterfaceIDs(list); err != nil {
+		return err
+	}
 	return validateProviderNames(list)
 }
 
@@ -254,6 +259,49 @@ func validateProviderNetwork(pn v1alpha1.ProviderNetworkSpec) error {
 		first, last, err := ParseAddressRange(exclude)
 		if err != nil || !prefix.Contains(first) || !prefix.Contains(last) {
 			return fmt.Errorf("excludeIPs entry %q must be an address or a range inside the cidr", exclude)
+		}
+	}
+	return validateVlanInterfaces(pn)
+}
+
+var vlanInterfacePattern = regexp.MustCompile(`^[a-zA-Z0-9_-]+\.[0-9]{1,4}$`)
+
+// validateVlanInterfaces checks the host VLAN interfaces that Fabric keeps
+// on the provider interface: each is <interface>.<id> on this interface,
+// with an id that no provider network uses on it.
+func validateVlanInterfaces(pn v1alpha1.ProviderNetworkSpec) error {
+	if len(pn.VlanInterfaces) > maxVlanInterfaces {
+		return fmt.Errorf("vlanInterfaces has %d entries, at most %d", len(pn.VlanInterfaces), maxVlanInterfaces)
+	}
+	for _, name := range pn.VlanInterfaces {
+		parent, id, _ := strings.Cut(name, ".")
+		if !vlanInterfacePattern.MatchString(name) || len(name) > maxInterfaceLength {
+			return fmt.Errorf("vlanInterfaces entry %q must be <interface>.<vlan id> with at most %d characters", name, maxInterfaceLength)
+		}
+		if parent != pn.Interface {
+			return fmt.Errorf("vlanInterfaces entry %q is not a VLAN interface of %s", name, pn.Interface)
+		}
+		vlan, err := strconv.Atoi(id)
+		if err != nil || vlan < 1 || vlan > maxVlan {
+			return fmt.Errorf("vlanInterfaces entry %q must have a VLAN id from 1 to %d", name, maxVlan)
+		}
+	}
+	return nil
+}
+
+// validateVlanInterfaceIDs refuses a kept host VLAN interface whose VLAN id
+// a provider network on the same interface also uses: OVS would switch the
+// VLAN both to the host interface and to the provider network.
+func validateVlanInterfaceIDs(list []v1alpha1.ProviderNetworkSpec) error {
+	for _, pn := range list {
+		for _, name := range pn.VlanInterfaces {
+			_, id, _ := strings.Cut(name, ".")
+			vlan, _ := strconv.Atoi(id)
+			for _, other := range list {
+				if other.Interface == pn.Interface && int(other.Vlan) == vlan {
+					return fmt.Errorf("provider network %q: vlanInterfaces entry %q uses VLAN %d of provider network %q on %s; a host VLAN and a provider network cannot share a VLAN id", pn.Name, name, other.Vlan, other.Name, pn.Interface)
+				}
+			}
 		}
 	}
 	return nil
