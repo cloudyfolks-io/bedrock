@@ -50,6 +50,31 @@ func TestWithKubeletArgsKeepsFlagsOfTheAdminAndChangesManagedOnes(t *testing.T) 
 	}
 }
 
+// k0s install writes the kubelet flags as one systemd word with the spaces
+// escaped as \x20 (unit written by bedrock init and join on the lab).
+const k0sInstalledKubeletUnit = "[Service]\nExecStart=/usr/local/bin/k0s controller --config=/etc/k0s/k0s.yaml --enable-worker=true --kubelet-extra-args=--node-status-update-frequency=4s\\x20--system-reserved=cpu=500m,memory=2Gi\\x20--kube-reserved=cpu=1,memory=4205820416\\x20--eviction-hard=memory.available<1Gi,nodefs.available<10%%,nodefs.inodesFree<5%%,imagefs.available<15%%\\x20--max-pods=200 --kubelet-root-dir=/var/lib/kubelet --no-taints=true\n"
+
+func TestWithKubeletArgsReadsTheFlagsThatK0sInstallEscaped(t *testing.T) {
+	got, changed := withKubeletArgs(k0sInstalledKubeletUnit, wantedKubeletArgs)
+	if !changed {
+		t.Fatal("the escaped form must be rewritten in the quoted form")
+	}
+	if !strings.Contains(got, "--max-pods=200") {
+		t.Fatalf("the flag of the admin was dropped:\n%s", got)
+	}
+	for _, flag := range []string{"--node-status-update-frequency", "--system-reserved", "--kube-reserved", "--eviction-hard"} {
+		if n := strings.Count(got, flag); n != 1 {
+			t.Errorf("%s appears %d times:\n%s", flag, n, got)
+		}
+	}
+	if strings.Contains(got, `\x20`) || !strings.Contains(got, " --kubelet-root-dir=/var/lib/kubelet --no-taints=true\n") {
+		t.Fatalf("unit:\n%s", got)
+	}
+	if again, changed := withKubeletArgs(got, wantedKubeletArgs); changed || again != got {
+		t.Fatalf("a second pass must not change the unit:\n%s", again)
+	}
+}
+
 func TestWithKubeletArgsLeavesAUnitWithoutExecStart(t *testing.T) {
 	if got, changed := withKubeletArgs("[Service]\n", wantedKubeletArgs); changed || got != "[Service]\n" {
 		t.Fatalf("changed %v: %q", changed, got)

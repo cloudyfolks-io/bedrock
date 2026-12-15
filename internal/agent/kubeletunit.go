@@ -57,12 +57,19 @@ func withKubeletArgs(unit string, wanted []string) (string, bool) {
 			raw = unit[match[2*group]:match[2*group+1]]
 		}
 	}
-	existing := strings.Fields(strings.ReplaceAll(raw, "%%", "%"))
+	existing := strings.Fields(unitWordValue(raw))
 	next := renderKubeletFlag(mergeKubeletArgs(existing, wanted))
 	if unit[match[0]:match[1]] == next {
 		return unit, false
 	}
 	return unit[:match[0]] + next + unit[match[1]:], true
+}
+
+// unitWordValue undoes the escaping of a word of an ExecStart line: k0s
+// install writes the kubelet flags as one word with each space as \x20,
+// and every unit doubles %.
+func unitWordValue(raw string) string {
+	return strings.NewReplacer("%%", "%", `\x20`, " ").Replace(raw)
 }
 
 func kubeletValues(ctx context.Context, c client.Reader) (map[string]string, error) {
