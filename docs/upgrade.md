@@ -6,6 +6,39 @@ The steps of an upgrade to this release are in the section "Cluster DNS" of `doc
 `bedrock bundle pull` and automatic upgrade downloads require Cosign v3.0.0 or newer to verify the release signature.
 For an offline upgrade, verify the downloaded bundle on a connected host, then pass the verified file with `--bundle`.
 
+## Upgrade to the next release
+
+An upgrade from release N to release N+1 runs code of both releases.
+The code of N cannot change after N is tagged, so release N+1 must keep the contract of this section.
+The tests `upgrade_future_test.go` of the operator and `future_release_test.go` of the agent give the code of this release a Release and a `bundle.yaml` of a later release.
+
+### What each side runs
+
+| Side | Runs |
+| --- | --- |
+| Operator of N | The phases `Preflight`, `Backup` and `Preload`, and the switch of the operator Deployment to the image of N+1 at the end of `Preload`. An abort before the switch: the step `Cleanup` on every host and the switch back. The wait for a restore that the operator of N+1 started. |
+| Agent of N | The steps `Preload`, `Backup`, `K0sUpdate` of the `ControlPlane` phase, `AgentUpdate`, `Cleanup` and `Restore`. `AgentUpdate` installs the agent of N+1. The agent of N+1 runs every later step. |
+| CRDs of N | Every Bedrock CRD except `Release`, until the group `crds` of the `Components` phase applies the CRDs of N+1. |
+| `bedrock upgrade` of N+1 | Stages the bundle in the depot, applies the Release CRD of N+1, and creates the Release object of N+1. |
+| Operator of N+1 | The phases `ControlPlane`, `Components`, `Workers` and `Verify`, and an abort after the switch. |
+
+### Rules for release N+1
+
+- **CRDs.** The Bedrock API stays `v1alpha1`, with no conversion. A change of a CRD only adds optional fields. It does not remove or rename a field, change its type, add a required field, add a default to a field, or add a validation that an existing object fails. Until the `Components` phase, the API server removes every field that the CRDs of N do not know, so the operator of N+1 does not rely on a new field of a Bedrock object other than `Release` before it applies its CRDs.
+- **Release.** The operator of N reads `spec.version`, `spec.image`, `spec.upgradeFrom` and the condition `Ready` of the Release of N+1. The agent of N reads `spec.k0sVersion`, `spec.k0sChecksums`, `spec.bedrockChecksums`, `spec.k0sAirgapChecksums`, `spec.image` and `spec.images`. These fields keep their meaning.
+- **Bundle and depot.** The format of the bundle only adds fields. The depot keeps the layout `<version>/<arch>/` with `bundle.yaml`, `k0s/k0s`, `bedrock/bedrock`, `fabric/kubectl-ko`, `images/k0s-airgap.tar` and `images/<file>`. `<file>` is the name that Bedrock derives from the image reference. In `bundle.yaml`, the fields `version`, `arch`, `images[].ref`, `images[].file`, `kubectlKo.image` and `kubectlKo.sha256` keep their meaning. Every image of `bundle.yaml` is in `spec.images` or `spec.image` of the Release.
+- **Steps.** Until `AgentUpdate` has run on a host, the operator of N+1 gives that host only the steps that the agent of N knows: `Preload`, `Backup`, `K0sUpdate`, `K0sReconfigure`, `AgentUpdate`, `OSUpdate`, `Reboot`, `Prune`, `Cleanup` and `Restore`. The agent of N fails any other step.
+- **Operator and agent.** The switch changes only the image of the container `operator` of the Deployment `bedrock-system/bedrock-operator`. The operator of N+1 starts with the arguments, environment and RBAC of N. The agent of N+1 starts with the systemd unit and configuration of N. Release N+1 changes these itself, after it starts.
+- **k0s.** The agent of N replaces the k0s binary and restarts k0s. It does not check the version skew. Release N+1 names a k0s version that k0s supports as an upgrade from the k0s of every release in its `upgradeFrom`.
+
+### Supported upgrades
+
+An upgrade goes from the previous minor release only. The `upgradeFrom` list of release N+1 names every released patch of release N, and nothing older. To skip a release, upgrade twice.
+The `upgradeFrom` list of this release is empty: it is a fresh install only (see [Releases that remove managed databases or Harbor](#releases-that-remove-managed-databases-or-harbor)).
+The operator of N refuses the upgrade in `Preflight` when the Release of N+1 does not list the running version, and when N+1 is older than N.
+
+If a bug in the code of N that runs in an upgrade is found after N is tagged, the fix ships as the patch release N.1. The `upgradeFrom` list of N+1 can then leave out N.0, so that N.1 is the required source: a cluster on N.0 upgrades to N.1 first.
+
 ## Releases that remove managed databases or Harbor
 
 The first lean release supports fresh installs and a separately qualified
