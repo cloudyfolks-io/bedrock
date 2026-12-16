@@ -1,7 +1,9 @@
 # Cluster config for an install on the simulated fabric (S1). Render with envsubst:
 #   VERSION PLATFORM_HOST OSD_DEVICES EMULATION OVN_TLS EIP_MODE (l2|bgp)
 #   MGMT_IF      bond0.10 (both layouts)
-#   PROVIDER_IF  bond1 (layout "two"); bond0 (layout "one", needs product gap P2: Fabric must keep bond0.10)
+#   PROVIDER_IF  bond1 (layout "two"); bond0 (layout "one")
+#   PROVIDER_VLAN_IFS  empty (layout "two"); [bond0.10] (layout "one": Fabric keeps the management
+#                VLAN interface on an OVS internal port; without it bedrock init refuses bond0.10 on bond0)
 # Addresses follow topo.env: management 172.31.10.0/24 (VRRP gateway .1, ToRs .2/.3, VIP .250),
 # public VLAN 100 192.0.2.0/24, services VLAN 200 203.0.112.0/22, transit VLAN 30 100.65.0.0/24.
 # podMTU stays empty: with 9000 cables the pod MTU is 8900. For bgp mode also set the Settings
@@ -32,6 +34,7 @@ spec:
         - name: public
           interface: ${PROVIDER_IF}
           providerName: public
+          vlanInterfaces: ${PROVIDER_VLAN_IFS}
           vlan: 100
           cidr: 192.0.2.0/24
           gateway: 192.0.2.1
@@ -39,6 +42,7 @@ spec:
         - name: services
           interface: ${PROVIDER_IF}
           providerName: public
+          vlanInterfaces: ${PROVIDER_VLAN_IFS}
           vlan: 200
           cidr: 203.0.112.0/22
           gateway: 203.0.112.1
@@ -47,6 +51,7 @@ spec:
         - name: transit
           interface: ${PROVIDER_IF}
           providerName: public
+          vlanInterfaces: ${PROVIDER_VLAN_IFS}
           vlan: 30
           cidr: 100.65.0.0/24
           gateway: 100.65.0.2
