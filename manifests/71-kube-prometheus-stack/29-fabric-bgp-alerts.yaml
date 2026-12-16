@@ -7,9 +7,6 @@ spec:
   groups:
     - name: bedrock.fabric-bgp
       rules:
-        # fabric-frr exports one series per configured peer on each gateway
-        # node, 1 while the session is Established. In l2 mode there is no
-        # peer and no series, so these alerts stay quiet.
         - alert: FabricBGPPeerDown
           expr: 'max by (node, peer) (fabric_frr_bgp_peer_up) == 0'
           for: 2m
@@ -28,8 +25,6 @@ spec:
             summary: 'A gateway node has no BGP session.'
             description: 'Every BGP session of {{ $labels.node }} is down for 1 minute. The elastic IPs and load balancer addresses of the gateway ports on this node are not advertised and cannot be reached from outside.'
             runbook_url: https://github.com/cloudyfolks-io/bedrock/blob/main/docs/alerts.md#fabricbgpnodeisolated
-        # The Bedrock operator exports the Node label that the Fabric daemon
-        # sets while the provider interface of a gateway node has no carrier.
         - alert: FabricProviderUplinkDown
           expr: 'max by (node, provider) (bedrock_fabric_provider_uplink_down) == 1'
           for: 1m
