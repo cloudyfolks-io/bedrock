@@ -113,10 +113,13 @@ every host.
 | Option | LACP to an MLAG pair (recommended) | Active-backup to two independent ToRs |
 |---|---|---|
 | Mode | `802.3ad` | `active-backup` |
-| Link failure detection | `lacp_rate fast` (LACPDU every second, member out after 3 s of silence), `miimon 100` | `miimon 100`, and `arp_ip_target` (the gateway of the management network) with `arp_interval 1000` |
+| Link failure detection | `lacp_rate fast` (LACPDU every second, member out after 3 s of silence), `miimon 100` | `miimon 100` |
+| Fail-back | not needed: both members forward | `primary_reselect failure` (stay on the new member), or `updelay` at least the forwarding delay of the switch port |
+| Gratuitous ARP on failover | not needed | `num_grat_arp 3` and `num_unsol_na 3` |
 | Hash | `xmit_hash_policy layer3+4` | not used |
 | Switch side | One LACP port channel across the MLAG pair, `lacp rate fast`, no LACP fallback needed (no PXE) | Two access or trunk ports, the VLANs on both ToRs and on the inter-switch link |
-| Silent link failure (carrier up, no traffic) | Detected by LACP in 3 s | Not detected by `miimon`; detected by `arp_ip_target` in about 3 s |
+| Silent link failure (carrier up, no traffic) | Detected by LACP in 3 s | Not detected: the host blackholes for the whole fault |
+| Measured on the simulated fabric (S0) | member cut: no loss; member back: at most 170 ms | member cut: 90 ms |
 
 Example (netplan, LACP):
 
@@ -131,8 +134,21 @@ network:
     bond0.10: {id: 10, link: bond0, mtu: 9000, addresses: [172.31.10.11/24], routes: [{to: default, via: 172.31.10.1}]}
 ```
 
-With active-backup and `miimon` only, a link that keeps its carrier but drops
-traffic blackholes the host until someone notices: add `arp_ip_target`.
+Use 802.3ad with `lacp_rate fast` wherever the switches form an MLAG pair:
+it is the only option that detects a member that keeps its carrier but stops
+forwarding. Use active-backup with `miimon 100` only when the ToRs are
+independent, and accept that limit; ARP monitoring (`arp_interval 1000`,
+`arp_ip_target` the management gateway, `arp_validate all`) detects it, but
+it replaces `miimon` (the kernel runs one of the two) and makes every
+failover depend on the gateway answering ARP.
+
+Do not use `primary_reselect always` (the default) with active-backup: the
+bond moves back to the primary member the moment its carrier returns, with a
+single gratuitous ARP, while the switch port may not forward yet and the
+other ToR still has the host MAC on the old port. Traffic blackholes until
+the MAC tables age out. `primary_reselect failure`, or an `updelay` of at
+least the forwarding delay of the switch port, and three gratuitous ARPs and
+unsolicited neighbour advertisements avoid it.
 
 Fabric (v1.2.8) watches the carrier of the provider interface of each
 gateway node and moves the external gateways off a node that lost it; the
@@ -260,7 +276,11 @@ before tenants use it (about half a day). Record each result.
    the active gateway host: VM, VIP and elastic IP pings lose at most 1 s;
    no etcd leader change; no Ceph OSD down.
 5. **Silent failure.** Shut a member on the switch side only (carrier may
-   stay up on some optics): the bond takes it out within 3 s.
+   stay up on some optics): with LACP the bond takes it out within 3 s; with
+   active-backup and `miimon` record that the host loses traffic until the
+   port is back (the known limit). Bring the member back: with
+   active-backup the bond must not fail back before the switch port
+   forwards (`primary_reselect failure` or `updelay`).
 6. **Reload one ToR.** All pings recover within 2 to 4 s; etcd keeps its
    quorum; Ceph marks no OSD down; with BGP, routes converge on the other ToR
    within 2 s. Watch the ToR boot: ports must not come up before routing and

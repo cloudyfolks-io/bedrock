@@ -408,7 +408,7 @@ Every BGP session of a gateway node is down for 1 minute. The elastic IPs and lo
 The interface of a provider network on a gateway node has no carrier for 1 minute. The Fabric daemon sets the Node label `<provider>.provider-network.cloudyfolks.io/uplink_down=true` at the first second without carrier and removes it after 10 s of carrier; the Bedrock operator exports it as `bedrock_fabric_provider_uplink_down`. Fabric moves the external gateways of that provider network to the other gateway nodes, so the elastic IPs keep working, but the node no longer backs them up. When every gateway node lost the uplink, the gateways stay where they are and the elastic IPs are down.
 
 1. Find the interface: `kubectl get provider-networks <provider> -o jsonpath='{.spec.defaultInterface}'`, then on the node `ip link show <interface>` and, for a bond, `cat /proc/net/bonding/<bond>`.
-2. A bond loses carrier only when all members are down. The label only follows carrier: a link that keeps carrier and drops traffic is not seen. Bonds need `miimon 100` (and `arp_ip_target` for active-backup) so a failed member is taken out; see [Bonds](network-reference.md#bonds).
+2. A bond loses carrier only when all members are down. The label only follows carrier: a link that keeps carrier and drops traffic is not seen. Bonds need `miimon 100` (LACP with `lacp_rate fast` also takes out a member that keeps carrier but stops forwarding) so a failed member is taken out; see [Bonds](network-reference.md#bonds).
 3. Check the switch ports, the cables and the VLAN trunk of the node. The gateways move back by themselves 10 s after the carrier returns.
 
 ## Reboot gate
