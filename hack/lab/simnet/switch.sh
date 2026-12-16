@@ -268,10 +268,17 @@ sw_ext() {
   sn_ip sn-ext addr replace 10.254.0.2/30 dev sn-egw
   sn_link_up sn-ext sn-egw
   sn_ip sn-ext route replace default via 10.254.0.1
+  sn_will_load nft_masq
+  sn_will_load xt_comment
   ip netns exec sn-ext nft -f - <<EOF
 table ip sn_nat
 delete table ip sn_nat
-table ip sn_nat { chain post { type nat hook postrouting priority srcnat; oifname "sn-egw" masquerade; } }
+table ip sn_nat {
+  chain post {
+    type nat hook postrouting priority srcnat; policy accept;
+    oifname "sn-egw" masquerade
+  }
+}
 EOF
   iptables -C DOCKER-USER -i sn-egress -m comment --comment sn-egress -j ACCEPT 2>/dev/null ||
     iptables -I DOCKER-USER -i sn-egress -m comment --comment sn-egress -j ACCEPT
@@ -482,8 +489,17 @@ sw_fault() {
       [ "$f" = bgp-drop ] && ports="3784, 4784, 179"
       ip netns exec "sn-tor$x-rt" nft -f - <<EOF
 table inet sn_fault {
-  chain in { type filter hook input priority 0; ip saddr $2 udp dport { $ports } drop; ip saddr $2 tcp dport { $ports } drop; ip saddr $2 tcp sport 179 drop; }
-  chain out { type filter hook output priority 0; ip daddr $2 udp dport { $ports } drop; ip daddr $2 tcp dport { $ports } drop; }
+  chain in {
+    type filter hook input priority 0; policy accept;
+    ip saddr $2 udp dport { $ports } drop
+    ip saddr $2 tcp dport { $ports } drop
+    ip saddr $2 tcp sport 179 drop
+  }
+  chain out {
+    type filter hook output priority 0; policy accept;
+    ip daddr $2 udp dport { $ports } drop
+    ip daddr $2 tcp dport { $ports } drop
+  }
 }
 EOF
       ;;
@@ -493,11 +509,16 @@ EOF
       return 0 ;;
     garp-ignore) # IP...: drop gratuitous ARP for these addresses on the ToR routers and sn-ext
       local rules="" a
-      for a in "$@"; do rules="$rules arp saddr ip $a arp daddr ip $a drop;"; done
+      for a in "$@"; do rules="$rules    arp saddr ip $a arp daddr ip $a drop
+"; done
       for ns in sn-tora-rt sn-torb-rt sn-ext; do
         sn_has_netns "$ns" || continue
         ip netns exec "$ns" nft -f - <<EOF
-table arp sn_fault { chain in { type filter hook input priority 0; $rules } }
+table arp sn_fault {
+  chain in {
+    type filter hook input priority 0; policy accept;
+$rules  }
+}
 EOF
       done ;;
     mtu) # I B MTU: the ToR port(s) of host I bond B

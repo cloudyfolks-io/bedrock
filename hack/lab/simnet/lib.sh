@@ -15,8 +15,8 @@ SN_SNAP_EPHEMERAL=${SN_SNAP_EPHEMERAL:-'^(veth|lxc|tap|vnet|cali|genev_sys|vxlan
 # Addresses that may move between hosts while the harness runs (the API VIP).
 SN_SNAP_IGNORE=${SN_SNAP_IGNORE:-'^$'}
 # Kernel modules the harness may load; `down` unloads the ones that were not loaded before.
-# (tcpdump loads ib_core through libibverbs when it lists interfaces.)
-SN_MODULES_WATCH="fou ip_gre gre ip_tunnel bonding 8021q garp mrp sch_netem act_mirred act_police cls_matchall cls_flower sch_ingress vxlan macvlan ib_core"
+# (tcpdump loads ib_core through libibverbs when it lists interfaces; egress loads nft_masq, xt_comment.)
+SN_MODULES_WATCH="fou ip_gre gre ip_tunnel bonding 8021q garp mrp sch_netem act_mirred act_police cls_matchall cls_flower sch_ingress vxlan macvlan ib_core nft_masq xt_comment"
 
 sn_log() { printf '%s simnet[%s] %s\n' "$(date +%H:%M:%S)" "${SN_ROLE:-?}" "$*" >&2; }
 sn_die() { sn_log "ERROR: $*"; exit 1; }

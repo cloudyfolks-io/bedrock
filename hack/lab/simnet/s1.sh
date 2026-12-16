@@ -135,7 +135,12 @@ scenario() {
 
 F="$drv_here/fault.sh"
 
-s1_00() { "$drv_here/simnet.sh" check | tee "$DIR/check.txt"; }
+s1_00() {
+  local v=PASS
+  "$drv_here/simnet.sh" check >"$DIR/check.txt" 2>&1 || v=FAIL
+  printf 'S1-00\t%s\t%s checks passed, %s failed (%s)\n' "$v" "$(grep -c '^PASS' "$DIR/check.txt")" \
+    "$(grep -c '^FAIL' "$DIR/check.txt")" "$DIR/check.txt" | tee -a "$OUT/results.tsv"
+}
 s1_10_body() { local h; h=$(vip_holder); "$F" link-down "$h" a0; sleep "$HOLD"; "$F" link-up "$h" a0; sleep 10
   "$F" link-down "$h" b0; sleep "$HOLD"; "$F" link-up "$h" b0; sleep "$POST"; }
 s1_10() { scenario S1-10 "$DIR" $((PRE + 2 * HOLD + 10 + POST + 10)) 1000 s1_10_body; }
