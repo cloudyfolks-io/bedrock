@@ -274,6 +274,29 @@ The builds need a route to the internet for the base images, the buildpacks and 
 The stage `all` runs `prepare` to `cancel`. Run `down` after it.
 Set `LAB_API_TOKEN` to read the logs through the proxy. Without it the script reads the logs of the pod containers.
 
+## Simulated switch fabric
+
+`hack/lab/simnet/` simulates the datacenter switches of a real deployment for the lab hosts: two
+ToRs, a spine and an "internet" (`sn-ext`) run on the build host as FRR containers and Linux bridges
+with VLAN filtering, and each lab host gets simulated cables (GRE in UDP with `ignore-df`, so the
+inner MTU is 9000 over the 1500 VPC; fallback `--cable vxlan` at 1450) that end in bonds.
+The design is `.docs/plans/2026-12-15-switch-simulation-design.md`.
+
+| Command | What it does |
+| --- | --- |
+| `simnet.sh [--mode L\|I] [--layout two\|one] up` | Mode L: 802.3ad (`lacp_rate fast`) to a ToR pair modelled as one switch. Mode I: active-backup to two independent ToRs. Layout two: `bond0` (management VLAN 10, `bond0.10`) and `bond1` (provider trunk VLANs 100, 200, 30); layout one: `bond0` carries all VLANs. |
+| `simnet.sh check` | LACP, VRRP masters on ToR-A, BGP, BFD and ECMP on the spine, no BPDU/LLDP/CDP, VLAN tagging and isolation, DF ping at the exact MTU and +1. |
+| `simnet.sh status`, `simnet.sh heal` | State of the switches and bonds; undo every fault. |
+| `simnet.sh down` | Removes everything `up` made and compares each machine with the snapshot taken before the first `up` (rc 3 and a diff when it differs). |
+| `fault.sh NAME ...` | Link down/up and flap (both cable ends at once), silent member failure, ToR and spine down/up, partition, BGP clear, BFD drop, ARP/MAC flush, GARP ignored, netem, MTU mismatch, VLAN mis-tag, storm control. |
+| `s1.sh list\|run ID...` | The S1 scenarios with their pass criteria; the fabric scenarios run with probes (`probe/probe.py`: 100 ms ICMP and TCP, guest ping output, GARP capture) and a verdict on the longest gap. |
+
+Every object is named `sn-*` or listed in `/run/simnet.state`; `bond0`/`bond1` are removed only when
+the harness made them. With `--route oob` (default) the hosts keep their default route on `enp1s0`
+and only `198.51.100.0/24` goes through the fabric; `--route fabric` moves the default route to the
+VRRP gateway. `sn-host.service` rebuilds the host side after a reboot. `cluster.yaml.tmpl` is the
+cluster config for an install on the fabric (VIP `172.31.10.250`, `managementInterface: bond0.10`).
+
 ## Cleanup and teardown
 
 Each job run writes markers into the directory `/run/bedrock-e2e`.

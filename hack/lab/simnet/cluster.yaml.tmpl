@@ -1,0 +1,59 @@
+# Cluster config for an install on the simulated fabric (S1). Render with envsubst:
+#   VERSION PLATFORM_HOST OSD_DEVICES EMULATION OVN_TLS EIP_MODE (l2|bgp)
+#   MGMT_IF      bond0.10 (both layouts)
+#   PROVIDER_IF  bond1 (layout "two"); bond0 (layout "one", needs product gap P2: Fabric must keep bond0.10)
+# Addresses follow topo.env: management 172.31.10.0/24 (VRRP gateway .1, ToRs .2/.3, VIP .250),
+# public VLAN 100 192.0.2.0/24, services VLAN 200 203.0.112.0/22, transit VLAN 30 100.65.0.0/24.
+# podMTU stays empty: with 9000 cables the pod MTU is 8900. For bgp mode also set the Settings
+# network.bgp.local-asn 65010, network.bgp.peers (100.65.0.2 AS 65101, 100.65.0.3 AS 65102) and
+# network.bgp.transit-network transit after the install.
+apiVersion: bedrock.cloudyfolks.io/v1alpha1
+kind: ClusterConfig
+metadata:
+  name: simnet
+spec:
+  version: ${VERSION}
+  api:
+    vip: 172.31.10.250
+  platform:
+    host: ${PLATFORM_HOST}
+  network:
+    managementInterface: ${MGMT_IF}
+    managementCIDR: 172.31.10.0/24
+    tenantLegs:
+      # Host legs (VLAN interfaces of br-public) are made by the S1 harness, not by Bedrock.
+      - interface: br-public.30
+        allowSources: [100.65.0.2/32, 100.65.0.3/32]
+      - interface: br-public.200
+    fabric:
+      ovnTLS: ${OVN_TLS}
+      eipMode: ${EIP_MODE}
+      providerNetworks:
+        - name: public
+          interface: ${PROVIDER_IF}
+          providerName: public
+          vlan: 100
+          cidr: 192.0.2.0/24
+          gateway: 192.0.2.1
+          excludeIPs: [192.0.2.1..192.0.2.3]
+        - name: services
+          interface: ${PROVIDER_IF}
+          providerName: public
+          vlan: 200
+          cidr: 203.0.112.0/22
+          gateway: 203.0.112.1
+          excludeIPs: [203.0.112.1..203.0.112.3, 203.0.113.0..203.0.113.255, 203.0.115.240..203.0.115.254]
+          role: services
+        - name: transit
+          interface: ${PROVIDER_IF}
+          providerName: public
+          vlan: 30
+          cidr: 100.65.0.0/24
+          gateway: 100.65.0.2
+          excludeIPs: [100.65.0.1..100.65.0.3]
+          role: transit
+  storage:
+    devices: ${OSD_DEVICES}
+  virtualization:
+    emulation: ${EMULATION}
+  roles: [control-plane, ceph-osd, fabric-gateway, workload]
