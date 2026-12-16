@@ -77,7 +77,7 @@ func ManagementProviderConflict(management string, pns []v1alpha1.ProviderNetwor
 				continue
 			}
 			if strings.HasPrefix(management, p+".") {
-				return fmt.Errorf("spec.network.managementInterface %s is a VLAN interface of %s, the interface of provider network %s, and is not in its vlanInterfaces: Fabric takes %s into an OVS bridge and the management network stops; add %s to vlanInterfaces of the provider networks on %s (one-bond layout), or %s", management, p, pn.Name, p, management, p, fix)
+				return fmt.Errorf("spec.network.managementInterface %s is a VLAN interface of %s, the interface of provider network %s, and is not in its vlanInterfaces: Fabric takes %s into an OVS bridge and the management network stops; add %s to vlanInterfaces of the provider networks on %s (one-bond layout), or use a separate interface or bond for the provider networks (two bonds); see docs/network-reference.md", management, p, pn.Name, p, management, p)
 			}
 			return fmt.Errorf("spec.network.managementInterface %s sits on %s, the interface of provider network %s: Fabric takes %s into an OVS bridge on the gateway hosts, and every ovs-ovn restart cuts the management network, etcd and Ceph of the host; %s", management, p, pn.Name, p, fix)
 		case slices.Contains(below(p), management):
