@@ -24,6 +24,8 @@ func resetHost(t *testing.T) string {
 		"etc/systemd/system/k0scontroller.service": "[Service]\nExecStart=/usr/local/bin/k0s controller\n",
 		"etc/origin/ovn/ovnnb_db.db":               "old cluster",
 		"etc/origin/ovn/ovnnb_db.hdr":              "raft header",
+		"etc/origin/openvswitch/conf.db":           "bridges of the old cluster",
+		"etc/origin/openvswitch/system-id.conf":    "chassis id",
 		"etc/cni/net.d/00-multus.conf":             "old cluster",
 		"var/lib/rook/mon-a/data/keyring":          "old cluster",
 		"var/lib/bedrock/images/dev/amd64/a.tar":   "old bundle",
@@ -84,6 +86,14 @@ func TestResetUnmapsTheGuestDevicesBeforeK0sStopsCeph(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(root, "etc", "origin", "ovn", "ovnnb_db.hdr")); err != nil {
 		t.Fatalf("the raft header must stay: %v", err)
+	}
+	// ovs-ovn loads its database again: a new cluster must not get the
+	// provider bridges and ports of the old one.
+	if _, err := os.Stat(filepath.Join(root, "etc", "origin", "openvswitch", "conf.db")); !os.IsNotExist(err) {
+		t.Fatalf("the Open vSwitch database of the old cluster must be removed: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "etc", "origin", "openvswitch", "system-id.conf")); err != nil {
+		t.Fatalf("the system id must stay: %v", err)
 	}
 	// A new cluster installs Fabric before multus: the old multus config
 	// would send every pod network to a multus daemon that does not run yet.

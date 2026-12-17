@@ -41,6 +41,30 @@ func TestRemoveOVNDatabasesKeepsTheRaftHeaders(t *testing.T) {
 	}
 }
 
+func TestRemoveOVSDatabaseKeepsTheSystemID(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "etc", "origin", "openvswitch")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"conf.db", ".conf.db.~lock~", "system-id.conf"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	removed, err := RemoveOVSDatabase(root)
+	if err != nil || len(removed) != 2 {
+		t.Fatalf("removed %v, %v", removed, err)
+	}
+	left, err := os.ReadDir(dir)
+	if err != nil || len(left) != 1 || left[0].Name() != "system-id.conf" {
+		t.Fatalf("left %v, %v", left, err)
+	}
+	if removed, err := RemoveOVSDatabase(t.TempDir()); err != nil || len(removed) != 0 {
+		t.Fatalf("a host without OVS: %v %v", removed, err)
+	}
+}
+
 func TestRemoveCNIConfigRemovesMultusAndFabric(t *testing.T) {
 	root := t.TempDir()
 	for _, rel := range []string{"etc/cni/net.d/00-multus.conf", "etc/cni/net.d/multus.d/daemon-config.json", "etc/cni/net.d/01-fabric.conflist", "etc/cni/net.d/10-other.conflist", "etc/cni/multus/net.d/multus.kubeconfig"} {

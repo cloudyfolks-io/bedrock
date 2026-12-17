@@ -34,6 +34,33 @@ func RemoveOVNDatabases(root string) ([]string, error) {
 	return removed, errors.Join(errs...)
 }
 
+// OVSDatabaseFiles are the Open vSwitch configuration database of the ovs-ovn
+// DaemonSet and its lock, relative to the root. The system id
+// (system-id.conf) stays: it names the chassis, not a bridge.
+var OVSDatabaseFiles = []string{"etc/origin/openvswitch/conf.db", "etc/origin/openvswitch/.conf.db.~lock~"}
+
+// RemoveOVSDatabase removes the Open vSwitch database of a host that leaves its
+// cluster. ovs-ovn keeps it on the host and loads it again at the next start,
+// so a new cluster on the host got the bridges and ports of the old one: the
+// provider bridges of providers the new cluster does not have, with ports on
+// interfaces that may now serve something else. ovs-ovn creates an empty
+// database when there is none.
+func RemoveOVSDatabase(root string) ([]string, error) {
+	var removed []string
+	var errs []error
+	for _, rel := range OVSDatabaseFiles {
+		path := filepath.Join(root, rel)
+		err := os.Remove(path)
+		switch {
+		case err == nil:
+			removed = append(removed, path)
+		case !errors.Is(err, fs.ErrNotExist):
+			errs = append(errs, err)
+		}
+	}
+	return removed, errors.Join(errs...)
+}
+
 // CNIConfigPaths are the CNI configurations that the multus and Fabric
 // DaemonSets write on every host, relative to the root.
 var CNIConfigPaths = []string{
