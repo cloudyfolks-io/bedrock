@@ -38,7 +38,14 @@ func existingShapes() map[string]RenderInput {
 	windows.VirtualMachine.Spec.Preference = "windows.2k22"
 	windows.NetworkData = "version: 2\n"
 
-	return map[string]RenderInput{"full": full, "plain": plain, "blank": blank, "windows": windows}
+	// These shapes were rendered before the default disk bus became virtio,
+	// and their KubeVirt VMs carry no default-disk-bus annotation.
+	shapes := map[string]RenderInput{"full": full, "plain": plain, "blank": blank, "windows": windows}
+	for name, in := range shapes {
+		in.LegacyDiskBus = true
+		shapes[name] = in
+	}
+	return shapes
 }
 
 func renderedJSON(t *testing.T, in RenderInput) []byte {

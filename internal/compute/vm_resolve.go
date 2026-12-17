@@ -62,7 +62,7 @@ func (r *VirtualMachineReconciler) resolve(ctx context.Context, vm v1alpha1.Virt
 			return step(ctx, vm, in, holders)
 		}
 	}
-	steps := []resolveStep{r.stepRootImage, r.stepRootDisk, withHolders(r.stepRootVolume), r.stepCompute, r.stepEvictionStrategy, r.stepCDROMs, r.stepInstanceType, r.stepPreference, r.stepSubnets, r.stepAddresses, r.stepSecurityGroups, r.stepDefaultGroup, r.stepSSHKeys, r.stepCloudInit, withHolders(r.stepVolumes)}
+	steps := []resolveStep{r.stepRootImage, r.stepRootDisk, withHolders(r.stepRootVolume), r.stepCompute, r.stepEvictionStrategy, r.stepCDROMs, r.stepInstanceType, r.stepPreference, r.stepLegacyDiskBus, r.stepSubnets, r.stepAddresses, r.stepSecurityGroups, r.stepDefaultGroup, r.stepSSHKeys, r.stepCloudInit, withHolders(r.stepVolumes)}
 	for _, step := range steps {
 		next, gate, err := step(ctx, vm, in)
 		if err != nil || gate != nil {
@@ -247,6 +247,24 @@ func (r *VirtualMachineReconciler) stepPreference(ctx context.Context, vm v1alph
 		return in, nil, err
 	}
 	in.PreferenceTopology, _, _ = unstructured.NestedString(preference.Object, "spec", "cpu", "preferredCPUTopology")
+	in.PreferredDiskBus, _, _ = unstructured.NestedString(preference.Object, "spec", "devices", "preferredDiskBus")
+	return in, nil, nil
+}
+
+// stepLegacyDiskBus keeps the disk bus of a KubeVirt VM that an older release
+// rendered with KubeVirt's default bus: a new bus renames the boot disk of the
+// guest, and a guest without the driver does not boot.
+func (r *VirtualMachineReconciler) stepLegacyDiskBus(ctx context.Context, vm v1alpha1.VirtualMachine, in RenderInput) (RenderInput, *Gate, error) {
+	existing := emptyOf(kubeVirtVMGVK)
+	err := r.Client.Get(ctx, client.ObjectKeyFromObject(&vm), existing)
+	if notFound(err) {
+		return in, nil, nil
+	}
+	if err != nil {
+		return in, nil, err
+	}
+	_, marked := existing.GetAnnotations()[AnnotationDefaultDiskBus]
+	in.LegacyDiskBus = !marked
 	return in, nil, nil
 }
 

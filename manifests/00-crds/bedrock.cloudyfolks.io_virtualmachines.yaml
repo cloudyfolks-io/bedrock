@@ -230,6 +230,15 @@ spec:
                 type: string
               rootDisk:
                 properties:
+                  bus:
+                    description: |-
+                      Bus of the root disk. Without it, the bus of the root Volume, or else
+                      the preferred bus of the preference, or else virtio.
+                    enum:
+                    - virtio
+                    - sata
+                    - scsi
+                    type: string
                   serial:
                     maxLength: 36
                     pattern: ^[A-Za-z0-9._-]+$

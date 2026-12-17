@@ -769,6 +769,65 @@ func TestVMCustomSizeFollowsThePreferenceTopology(t *testing.T) {
 	}
 }
 
+func renderedDiskBuses(t *testing.T, c client.Client, ns, name string) (root, cloudInit any) {
+	t.Helper()
+	disks, _, _ := unstructured.NestedSlice(requirePresent(t, c, kubeVirtVMGVK, ns, name).Object, "spec", "template", "spec", "domain", "devices", "disks")
+	for _, item := range disks {
+		disk := item.(map[string]any)
+		bus := disk["disk"].(map[string]any)["bus"]
+		switch disk["name"] {
+		case "rootdisk":
+			root = bus
+		case "cloudinit":
+			cloudInit = bus
+		}
+	}
+	return root, cloudInit
+}
+
+func TestVMRootDiskBusDefaultsToVirtioUnlessThePreferenceChooses(t *testing.T) {
+	c, _ := startEnv(t)
+	ns := seedPlatform(t, c)
+	ensureUnstructured(t, c, preferenceGVK, "sata-disks",
+		map[string]any{"devices": map[string]any{"preferredDiskBus": "sata"}})
+	r := newVMReconciler(c)
+	createVM(t, c, ns, "plain", func(vm *v1alpha1.VirtualMachine) { vm.Spec.Disks = nil })
+	createVM(t, c, ns, "legacy-os", func(vm *v1alpha1.VirtualMachine) {
+		vm.Spec.Disks = nil
+		vm.Spec.Preference = "sata-disks"
+	})
+	reconcileVM(t, r, ns, "plain")
+	reconcileVM(t, r, ns, "legacy-os")
+	if root, cloudInit := renderedDiskBuses(t, c, ns, "plain"); root != "virtio" || cloudInit != "virtio" {
+		t.Fatalf("plain: root bus %v, cloud-init bus %v", root, cloudInit)
+	}
+	if root, cloudInit := renderedDiskBuses(t, c, ns, "legacy-os"); root != nil || cloudInit != nil {
+		t.Fatalf("preference: root bus %v, cloud-init bus %v", root, cloudInit)
+	}
+}
+
+func TestVMRenderedByAnOlderReleaseKeepsItsDiskBus(t *testing.T) {
+	c, _ := startEnv(t)
+	ns := seedPlatform(t, c)
+	r := newVMReconciler(c)
+	createVM(t, c, ns, "web-1", func(*v1alpha1.VirtualMachine) {})
+	reconcileVM(t, r, ns, "web-1")
+	kubeVirt := requirePresent(t, c, kubeVirtVMGVK, ns, "web-1")
+	kubeVirt.SetAnnotations(nil)
+	must(t, c.Update(context.Background(), kubeVirt))
+	reconcileVM(t, r, ns, "web-1")
+	if root, cloudInit := renderedDiskBuses(t, c, ns, "web-1"); root != nil || cloudInit != nil {
+		t.Fatalf("root bus %v, cloud-init bus %v", root, cloudInit)
+	}
+	vm := getVM(t, c, ns, "web-1")
+	vm.Spec.RootDisk.Bus = v1alpha1.DiskBusVirtio
+	must(t, c.Update(context.Background(), &vm))
+	reconcileVM(t, r, ns, "web-1")
+	if root, cloudInit := renderedDiskBuses(t, c, ns, "web-1"); root != "virtio" || cloudInit != "virtio" {
+		t.Fatalf("explicit: root bus %v, cloud-init bus %v", root, cloudInit)
+	}
+}
+
 func TestVMRefusesASizeOverTheDefaultLimits(t *testing.T) {
 	c, _ := startEnv(t)
 	ns := seedPlatform(t, c)

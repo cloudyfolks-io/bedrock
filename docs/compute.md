@@ -22,7 +22,7 @@ The condition `Ready` shows the reason `NotInProject`.
 | `compute` | A custom size: `cores` and `memoryMiB`. Use it, or `instanceType`, never both. |
 | `preference` | Name of a cluster preference. The image preference is the default. |
 | `image` | Name and scope (`cluster` or `project`) of the root disk image. |
-| `rootDisk` | `sizeGi` and an optional `storageClass`, or a `volumeRef` to boot from a Volume. |
+| `rootDisk` | `sizeGi` and an optional `storageClass`, or a `volumeRef` to boot from a Volume. An optional `bus` (see [Disk bus](#disk-bus)). |
 | `disks` | List of Volumes with an optional bus and an optional `serial`. |
 | `cdroms` | List of ISO image names. |
 | `networks` | List of Subnets with security groups, an optional MAC address and an optional fixed `address`. |
@@ -183,6 +183,24 @@ The root disk can grow. It cannot shrink.
 The size of the root disk must be at least the size of the image.
 When you increase `rootDisk.sizeGi`, the operator grows the claim.
 
+### Disk bus
+
+The root disk and the cloud-init disk use the first bus of this list:
+
+1. `rootDisk.bus`: `virtio`, `sata` or `scsi`.
+2. The bus of the root Volume, for a VM that boots from a Volume. A Volume has the bus `virtio` by default.
+3. The preferred disk bus of the preference (`spec.devices.preferredDiskBus`), applied by KubeVirt.
+4. `virtio`.
+
+KubeVirt's own default is `sata`. Bedrock does not use it as default:
+a Ceph stall of about 30 s makes the guest reset its SATA link, and the whole VM freezes until Ceph serves I/O again, with I/O errors in the guest.
+A `virtio` disk waits for the I/O without a reset, and the VM network keeps working.
+An image without virtio drivers (for example a Windows installation medium without them) needs `rootDisk.bus: sata`, or a preference that prefers `sata`.
+
+A change of the bus takes effect at the next start of the VM. The guest then sees its boot disk under a new device name (`/dev/vda` instead of `/dev/sda`).
+A VM that an older Bedrock release created keeps the bus it had, until you set `rootDisk.bus`.
+The operator marks the KubeVirt VMs it renders with the new default with the annotation `bedrock.cloudyfolks.io/default-disk-bus: virtio`.
+
 ### Boot from a Volume
 
 Set `rootDisk.volumeRef` to the name of a Volume of the same project.
@@ -191,7 +209,7 @@ The Volume is the boot disk. The operator creates no `<vm>-root` claim.
 Set `preference` when the image preference is needed.
 The Volume must have the condition `Ready` and must hold a bootable disk.
 Create it with `source.image` or `source.snapshotRef`.
-The bus of the root disk is the bus of the Volume, or else the choice of the preference.
+The bus of the root disk is `rootDisk.bus`, or else the bus of the Volume (see [Disk bus](#disk-bus)).
 
 Only one VM can use a Volume, as a root disk or as a data disk.
 The older VM wins. The other VM has the reason `VolumeInUse`.

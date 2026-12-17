@@ -35,6 +35,11 @@ type RenderInput struct {
 	UserData           string
 	NetworkData        string
 	PreferenceTopology string
+	// PreferredDiskBus is spec.devices.preferredDiskBus of the preference.
+	PreferredDiskBus string
+	// LegacyDiskBus marks a KubeVirt VM rendered before the default bus
+	// became virtio: its root and cloud-init disks keep the bus they had.
+	LegacyDiskBus bool
 }
 
 type Rendered struct {
@@ -153,6 +158,9 @@ func kubeVirtVM(in RenderInput, affinity *corev1.Affinity) (*unstructured.Unstru
 		"spec":       spec,
 	}}
 	obj.SetLabels(copyOf(in.Labels))
+	if !in.LegacyDiskBus {
+		obj.SetAnnotations(map[string]string{AnnotationDefaultDiskBus: v1alpha1.DiskBusVirtio})
+	}
 	obj.SetOwnerReferences([]metav1.OwnerReference{OwnerRef(vm)})
 	return obj, nil
 }
@@ -300,22 +308,49 @@ func disksOf(in RenderInput) []any {
 		}
 		disks = append(disks, map[string]any{"name": "vol-" + key, "disk": disk, "serial": serialOf(in.VirtualMachine.Spec.Disks, volume.Name, key)})
 	}
-	return append(disks, map[string]any{"name": "cloudinit", "disk": map[string]any{}})
+	return append(disks, map[string]any{"name": "cloudinit", "disk": busDevice(cloudInitDiskBus(in))})
 }
 
 func rootDiskEntry(in RenderInput) map[string]any {
-	entry := map[string]any{"name": "rootdisk", "disk": rootDiskDevice(in.RootVolume), "bootOrder": int64(1)}
+	entry := map[string]any{"name": "rootdisk", "disk": busDevice(rootDiskBus(in)), "bootOrder": int64(1)}
 	if serial := in.VirtualMachine.Spec.RootDisk.Serial; serial != "" {
 		entry["serial"] = serial
 	}
 	return entry
 }
 
-func rootDiskDevice(volume *ResolvedVolume) map[string]any {
-	if volume == nil || volume.Bus == "" {
+// rootDiskBus is rootDisk.bus, else the bus of the root Volume, else the
+// preferred bus of the preference (left to KubeVirt), else virtio. KubeVirt's
+// own default is sata: a Ceph stall of about 30 s makes the guest reset its
+// AHCI link, and QEMU freezes the whole VM until Ceph answers. virtio-blk
+// waits without a reset. An empty result leaves the bus to KubeVirt.
+func rootDiskBus(in RenderInput) string {
+	if bus := in.VirtualMachine.Spec.RootDisk.Bus; bus != "" {
+		return bus
+	}
+	if in.RootVolume != nil && in.RootVolume.Bus != "" {
+		return in.RootVolume.Bus
+	}
+	if in.LegacyDiskBus || in.PreferredDiskBus != "" {
+		return ""
+	}
+	return v1alpha1.DiskBusVirtio
+}
+
+// cloudInitDiskBus follows the root disk: a guest that boots from a bus has
+// its driver.
+func cloudInitDiskBus(in RenderInput) string {
+	if in.LegacyDiskBus && in.VirtualMachine.Spec.RootDisk.Bus == "" {
+		return ""
+	}
+	return rootDiskBus(in)
+}
+
+func busDevice(bus string) map[string]any {
+	if bus == "" {
 		return map[string]any{}
 	}
-	return map[string]any{"bus": volume.Bus}
+	return map[string]any{"bus": bus}
 }
 
 func serialOf(declared []v1alpha1.VMDisk, volume, fallback string) string {
