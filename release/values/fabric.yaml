@@ -35,6 +35,10 @@ masterNodes: ["${BEDROCK_MASTER_IPS}"]
 ovsOvn:
   updateStrategy:
     type: OnDelete
+  # A gateway host that dies may also be the SB server of the chassis that takes over: that chassis claims the
+  # gateway port after BFD (about 3 s) but commits it only once it notices the dead session. The chart default
+  # of 10 s gave a 13.6 s gateway loss; 5 s keeps it at about 7.5 s (simnet S1-23a/S1-23c).
+  ovnRemoteProbeInterval: 5000
 prometheusRule:
   enabled: true
 controller:
