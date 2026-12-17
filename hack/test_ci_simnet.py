@@ -95,6 +95,7 @@ class Machine:
             "live_netns": sorted(names.get(n, n) for n in st["netns"]),
             "fou": st["fou"],
             "modules": sorted(st["modules"]),
+            "sysctl": st.get("sysctl", {}),
             "containers": sorted(st["containers"]),
             "images": sorted(st["images"]),
             "iptables": st["iptables"],
@@ -275,6 +276,16 @@ class HostTest(unittest.TestCase):
         self.assertEqual(m.snapshot(), m.initial)
         self.assertFalse((m.units / "sn-host.service").exists())
         self.assertFalse(m.lib.exists(), "down removes the copied harness")
+
+    def test_host_keeps_the_fallback_tunnels_out_of_new_namespaces(self):
+        m = Machine(self, **host_env(SN_PERSIST=0))
+        m.run("host.sh", "up")
+        self.assertEqual(m.fake()["sysctl"]["net.core.fb_tunnels_only_for_init_net"], "1",
+                         "with ip_gre loaded a pod would see gre0, gretap0 and erspan0")
+        m.run("host.sh", "heal")
+        m.run("host.sh", "up")
+        m.run("host.sh", "down")
+        self.assertEqual(m.snapshot(), m.initial, "down puts the old value back")
 
     def test_oob_route_mode_keeps_the_default_route(self):
         m = Machine(self, **host_env(SN_LAYOUT="one", SN_MODE="I", SN_ROUTE="oob", SN_PERSIST=0))

@@ -124,8 +124,19 @@ EOF
   systemctl enable sn-host.service >/dev/null 2>&1
 }
 
+# hs_fb_tunnels: ip_gre (and vxlan's fou) would give every new network namespace the fallback devices
+# gre0, gretap0 and erspan0, so a pod would see four interfaces instead of one. Keep them in the
+# initial namespace only; down puts the old value back.
+hs_fb_tunnels() {
+  local key=net.core.fb_tunnels_only_for_init_net old
+  old=$(sysctl -n "$key" 2>/dev/null) || return 0
+  [ -n "$(sn_records sysctl)" ] || sn_record sysctl "$key" "$old"
+  sysctl -qw "$key=1" >/dev/null
+}
+
 hs_up() {
   local c b
+  hs_fb_tunnels
   if [ "$SN_CABLE" = gre ]; then sn_modprobe fou; sn_modprobe ip_gre; else sn_modprobe vxlan; fi
   sn_modprobe bonding max_bonds=0
   for c in 8021q sch_ingress act_mirred cls_matchall; do sn_modprobe "$c"; done
@@ -172,6 +183,9 @@ hs_down() {
   for l in $(sn_records netns); do ip netns del "$l" 2>/dev/null || true; done
   for l in $(sn_records fou); do ip fou del port "$l" 2>/dev/null || true; done
   nft delete table inet sn_fault 2>/dev/null || true
+  while read -r r l; do
+    if [ -n "$r" ]; then sysctl -qw "$r=$l" >/dev/null 2>&1 || true; fi
+  done < <(sn_records sysctl)
   sn_unload_modules
   rm -f "$SN_STATE"
   rm -rf "$SN_LIBDIR"

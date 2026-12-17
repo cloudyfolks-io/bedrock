@@ -45,6 +45,7 @@ def initial(modules=("vxlan", "bridge")):
         "nft": {ROOT: []},
         "iptables": {"filter": ["-N DOCKER-USER", "-A DOCKER-USER -j RETURN"], "nat": ["-N POSTROUTING"]},
         "units": [],
+        "sysctl": {"net.core.fb_tunnels_only_for_init_net": "0"},
         "log": [],
     }
 
@@ -583,9 +584,23 @@ def tcpdump(st, argv):
     return ""
 
 
+def sysctl(st, argv):
+    """sysctl -n KEY prints the value; -w/-qw KEY=VALUE sets it. Keys the fake does not model read 0."""
+    values = st.setdefault("sysctl", {})
+    keys = [a for a in argv if not a.startswith("-")]
+    if "-n" in argv:
+        return "".join("%s\n" % values.get(k, "0") for k in keys)
+    for k in keys:
+        if "=" in k:
+            name, value = k.split("=", 1)
+            if name in values:
+                values[name] = value
+    return ""
+
+
 TOOLS = {"ip": ip, "bridge": bridge, "tc": tc, "docker": docker, "nft": nft, "iptables": iptables,
          "modprobe": modprobe, "lsmod": lsmod, "systemctl": systemctl, "tcpdump": tcpdump,
-         "sysctl": lambda st, a: ""}
+         "sysctl": sysctl}
 
 
 def main():
