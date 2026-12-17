@@ -322,6 +322,29 @@ With a verified BMC the restart follows the Setting `fencing.grace-period`
 loss. See [Host fencing](maintenance.md#host-fencing) and the runbook
 [Fence a host](runbooks/fence-host.md).
 
+### A host that is cut off for a short time
+
+The virt-launcher pod of every VM tolerates the taints
+`node.kubernetes.io/not-ready` and `node.kubernetes.io/unreachable` for
+300 seconds (other pods: 30 seconds, the API server default).
+After that time Kubernetes marks the pod for deletion. The deletion ends only
+when the kubelet of the host answers again, and then it stops the VM, which
+starts again: the guest boots as after a power loss.
+So a host that is cut off from the API server (switch, cable, management
+network) for less than 5 minutes keeps its VMs running when it comes back.
+
+The toleration never makes a restart later. KubeVirt starts a VM on another
+host only when its old pod is gone, and the pod of a host that does not
+answer is gone only after fencing. Fencing force-deletes the pods of the
+host it has powered off, whatever their tolerations. So the toleration only
+decides whether a host that comes back restarts its VMs. It is the default
+`fencing.grace-period` (5 minutes): a host away for longer is a fencing case.
+A host that is fenced and comes back with the same boot ID stays fenced, so
+a VM never runs twice.
+
+A VM created before this release keeps the 30 s toleration on its running
+pod until the VM migrates or restarts.
+
 ## Volume hot-plug
 
 KubeVirt 1.9.0 has the feature gate `DeclarativeHotplugVolumes` in state Beta.

@@ -4,6 +4,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/network"
+	"github.com/cloudyfolks-io/bedrock/internal/settings"
 )
 
 func renderFixture() RenderInput {
@@ -599,6 +601,31 @@ func TestRenderKeepsTheDiskBusOfALegacyVM(t *testing.T) {
 	in.RootVolume = &ResolvedVolume{Name: "boot1", Bus: "scsi"}
 	if root, cloudInit := diskBuses(t, mustRender(t, in)); root != "scsi" || cloudInit != nil {
 		t.Fatalf("root bus %v, cloud-init bus %v", root, cloudInit)
+	}
+}
+
+// S1-A F-tol: with the API server default of 30 s, a host cut off for 58 s
+// or 2 min restarted its healthy VMs when it came back.
+func TestRenderGivesTheLauncherALongNodeFailureToleration(t *testing.T) {
+	got := list(t, templateSpec(t, mustRender(t, renderFixture())), "tolerations")
+	want := []any{
+		map[string]any{"key": "node.kubernetes.io/not-ready", "operator": "Exists", "effect": "NoExecute", "tolerationSeconds": int64(300)},
+		map[string]any{"key": "node.kubernetes.io/unreachable", "operator": "Exists", "effect": "NoExecute", "tolerationSeconds": int64(300)},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("tolerations %+v", got)
+	}
+}
+
+// An eviction cannot move a VM before fencing does, so a shorter toleration
+// only restarts the VMs of a host that comes back.
+func TestLauncherTolerationMatchesTheDefaultFencingGrace(t *testing.T) {
+	grace, err := time.ParseDuration(settings.OrDefault("", settings.FencingGracePeriod))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if time.Duration(LauncherTolerationSeconds)*time.Second != grace {
+		t.Fatalf("toleration %d s, fencing grace %s: keep them equal, see docs/compute.md", LauncherTolerationSeconds, grace)
 	}
 }
 

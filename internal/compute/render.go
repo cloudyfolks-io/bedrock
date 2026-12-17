@@ -123,6 +123,7 @@ func kubeVirtVM(in RenderInput, affinity *corev1.Affinity) (*unstructured.Unstru
 		"domain":           domainOf(in),
 		"networks":         networksOf(in.NICs),
 		"volumes":          volumesOf(in),
+		"tolerations":      launcherTolerations(),
 	}
 	if len(in.DNSServers) > 0 {
 		templateSpec["dnsPolicy"] = "None"
@@ -163,6 +164,35 @@ func kubeVirtVM(in RenderInput, affinity *corev1.Affinity) (*unstructured.Unstru
 	}
 	obj.SetOwnerReferences([]metav1.OwnerReference{OwnerRef(vm)})
 	return obj, nil
+}
+
+// LauncherTolerationSeconds is how long the virt-launcher pod of a VM stays
+// on a Node that is not ready or unreachable. The API server default is 30 s
+// (internal/k0s), after which the pod is marked for deletion: the deletion
+// ends only when the kubelet answers again, and then it stops the VM, which
+// runStrategy Always starts again (S1-A F-tol: a 58 s and a 2 min partition
+// restarted healthy VMs).
+//
+// The eviction never moves a VM sooner: KubeVirt starts it elsewhere only
+// when the old pod is gone, and the pod of a host that does not answer is
+// gone only after fencing, which force-deletes the pods of a host it has
+// powered off whatever their tolerations. So the toleration only decides
+// when a cut-off host that comes back restarts its VMs. It equals the
+// default fencing grace period (fencing.grace-period, 5 minutes): a shorter
+// cut keeps its VMs; a host away longer than that is a fencing case.
+const LauncherTolerationSeconds = 300
+
+func launcherTolerations() []any {
+	out := make([]any, 0, 2)
+	for _, key := range []string{corev1.TaintNodeNotReady, corev1.TaintNodeUnreachable} {
+		out = append(out, map[string]any{
+			"key":               key,
+			"operator":          string(corev1.TolerationOpExists),
+			"effect":            string(corev1.TaintEffectNoExecute),
+			"tolerationSeconds": int64(LauncherTolerationSeconds),
+		})
+	}
+	return out
 }
 
 func runStrategyOf(running bool) string {
