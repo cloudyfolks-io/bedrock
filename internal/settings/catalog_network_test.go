@@ -315,6 +315,24 @@ func TestBFDTimerSettingsValidation(t *testing.T) {
 	}
 }
 
+func TestTunnelBFDSettingsValidation(t *testing.T) {
+	for key, cases := range map[string]map[string]bool{
+		"network.tunnel-bfd-detect-multiplier":    {"": true, "2": true, "3": true, "255": true, "1": false, "0": false, "256": false, "x": false},
+		"network.tunnel-bfd-receive-interval-ms":  {"": true, "100": true, "300": true, "60000": true, "99": false, "10": false, "60001": false, "300ms": false},
+		"network.tunnel-bfd-transmit-interval-ms": {"": true, "100": true, "1000": true, "0": false, "99": false},
+	} {
+		def, ok := Lookup(key)
+		if !ok || def.Default != "" || !strings.Contains(def.Description, "Fabric v1.2.8") {
+			t.Fatalf("setting %q: %+v", key, def)
+		}
+		for value, valid := range cases {
+			if (validates(t, key, value) == nil) != valid {
+				t.Errorf("%s=%q valid=%v", key, value, valid)
+			}
+		}
+	}
+}
+
 func TestBGPPasswordSecretSettingNamesASecret(t *testing.T) {
 	for value, valid := range map[string]bool{"": true, "bgp-password": true, "Bad_Name": false, "a b": false} {
 		if (validates(t, "network.bgp.password-secret", value) == nil) != valid {

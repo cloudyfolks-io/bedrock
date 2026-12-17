@@ -1051,11 +1051,12 @@ Use the upgrade procedure to change the mode of an installed Fabric cluster.
 
 ### How a change reaches the cluster
 
-`network.policy-enforcement` and `network.ovn-tls` are values of the Fabric release.
+`network.policy-enforcement`, `network.ovn-tls` and the tunnel BFD timers `network.tunnel-bfd-detect-multiplier`, `network.tunnel-bfd-receive-interval-ms` and `network.tunnel-bfd-transmit-interval-ms` are values of the Fabric release.
 Bedrock reads them when it renders the release, as for the other values of Fabric.
 A change reaches the cluster at the next upgrade run, or at the next `bedrock release`.
 A change of `network.policy-enforcement` restarts the Fabric controller.
 A change of `network.ovn-tls` restarts ovn-central, the controller, the monitor, the pinger and every ovs-ovn pod.
+A change of a tunnel BFD timer restarts the Fabric controller; the hosts apply it to their tunnels without a restart.
 The ovs-ovn update strategy is `OnDelete`, so the operator restarts the ovs-ovn pods node by node in the upgrade run.
 Plan a window for `network.ovn-tls`.
 
@@ -1146,6 +1147,9 @@ The Traefik of Bedrock reads IngressRoutes, Middlewares, ServersTransports and I
 | `network.tenant-management.managed-cidr` | `100.80.0.0/13` | IPv4 network of `tenant-managed`. The gateway is its first host address. Bedrock reserves it. |
 | `network.policy-enforcement` | `standard` | NetworkPolicy enforcement of Fabric: `standard` blocks all traffic that no policy allows, `lax` also lets ARP, DHCP and ICMP through. A change reaches the cluster at the next upgrade run. |
 | `network.ovn-tls` | `false` (`bedrock init` records `true` on a new cluster) | Encrypt the OVN database connections of Fabric with TLS. A change reaches the cluster at the next upgrade run and restarts all OVN components. See [OVN database TLS](#ovn-database-tls). |
+| `network.tunnel-bfd-detect-multiplier` | empty | BFD packets on the Geneve tunnels that may be lost before a host counts as dead and another gateway host takes over its gateway ports, from 2 to 255. Empty keeps the OVS default 3. Needs Fabric v1.2.8. See [gateway failover](network-reference.md#gateway-failover). |
+| `network.tunnel-bfd-receive-interval-ms` | empty | Shortest interval in ms, from 100 to 60000, at which a host wants BFD packets on the tunnels. Empty keeps the OVS default 1000. Detection takes about the multiplier times the larger interval. Needs Fabric v1.2.8. |
+| `network.tunnel-bfd-transmit-interval-ms` | empty | Shortest interval in ms, from 100 to 60000, at which a host sends BFD packets on the tunnels. Empty keeps the OVS default 100. Needs Fabric v1.2.8. |
 | `network.peering.range` | `169.254.0.0/16` | IPv4 network from which each NetworkPeering without `connectCIDR` gets a /30 connect network. The prefix must be 30 or shorter. |
 | `network.services.provider-network` | empty | Name of the provider network with the role `services`. Every external Network attaches to it. Empty turns the services plane off. |
 | `network.services.identity-range` | empty | IPv4 network inside the services provider network. Each Network gets one address from it for source NAT. The prefix must be 30 or shorter. |

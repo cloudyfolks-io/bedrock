@@ -23,6 +23,7 @@ const (
 	minBFDMultiplier           = 2
 	maxBFDMultiplier           = 255
 	minBFDIntervalMs           = 10
+	minTunnelBFDIntervalMs     = 100
 	maxBFDIntervalMs           = 60000
 	maxVlan                    = 4094
 	rangeSeparator             = ".."
@@ -71,6 +72,9 @@ func networkDefinitions() []Definition {
 		{"network.bgp.bfd-detect-multiplier", "", "BFD detect multiplier of the BGP peers, from 2 to 255: the number of BFD packets that may be lost before the session goes down. Empty keeps the FRR default 3. Written to spec.bfd of the Fabric BgpConf.", intBetween(minBFDMultiplier, maxBFDMultiplier)},
 		{"network.bgp.bfd-receive-interval-ms", "", "Shortest interval in milliseconds, from 10 to 60000, at which a gateway node wants BFD packets from a peer. Empty keeps the FRR default 300.", intBetween(minBFDIntervalMs, maxBFDIntervalMs)},
 		{"network.bgp.bfd-transmit-interval-ms", "", "Shortest interval in milliseconds, from 10 to 60000, at which a gateway node sends BFD packets. Empty keeps the FRR default 300.", intBetween(minBFDIntervalMs, maxBFDIntervalMs)},
+		{"network.tunnel-bfd-detect-multiplier", "", "BFD detect multiplier of the Geneve tunnels between the hosts, from 2 to 255: the number of BFD packets that may be lost before a host counts as dead and another gateway host takes over its gateway ports. Empty keeps the OVS default 3. Needs Fabric v1.2.8; a change reaches the cluster at the next upgrade run.", intBetween(minBFDMultiplier, maxBFDMultiplier)},
+		{"network.tunnel-bfd-receive-interval-ms", "", "Shortest interval in milliseconds, from 100 to 60000, at which a host wants BFD packets on the Geneve tunnels. Empty keeps the OVS default 1000. Detection takes about the multiplier times the larger of the receive and transmit intervals: 3 s by default. Needs Fabric v1.2.8; a change reaches the cluster at the next upgrade run.", intBetween(minTunnelBFDIntervalMs, maxBFDIntervalMs)},
+		{"network.tunnel-bfd-transmit-interval-ms", "", "Shortest interval in milliseconds, from 100 to 60000, at which a host sends BFD packets on the Geneve tunnels. Empty keeps the OVS default 100. Needs Fabric v1.2.8; a change reaches the cluster at the next upgrade run.", intBetween(minTunnelBFDIntervalMs, maxBFDIntervalMs)},
 		{"network.bgp.password-secret", "", "Name of a Secret in bedrock-system whose key password is the TCP-MD5 password of every BGP peer: one word, at most 80 bytes. Empty uses no password. Bedrock copies it into the Fabric BgpConf and never shows it.", dnsLabelValue},
 		{"network.bgp.hold-time", "9s", "BGP hold time in whole seconds, from 3s to 300s. A peer refuses a hold time of 1s or 2s.", wholeSecondsBetween(minHoldTime, maxBGPTimer)},
 		{"network.bgp.keepalive-time", "3s", "BGP keepalive time in whole seconds, from 1s to 300s.", wholeSecondsBetween(minKeepaliveTime, maxBGPTimer)},

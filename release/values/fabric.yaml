@@ -29,6 +29,12 @@ networking:
   join:
     cidr:
       v4: "${BEDROCK_JOIN_CIDR}"
+  # Settings network.tunnel-bfd-*: BFD of the Geneve tunnels, which detects a dead gateway host (Fabric v1.2.8;
+  # an older chart ignores it). 0 keeps the OVS default (1000 ms x 3).
+  tunnelBfd:
+    minRx: "${BEDROCK_TUNNEL_BFD_MIN_RX}"
+    minTx: "${BEDROCK_TUNNEL_BFD_MIN_TX}"
+    mult: "${BEDROCK_TUNNEL_BFD_MULT}"
 masterNodesLabels:
   fabric/role: master
 masterNodes: ["${BEDROCK_MASTER_IPS}"]

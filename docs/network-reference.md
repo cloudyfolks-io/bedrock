@@ -2,7 +2,7 @@
 
 This page is the network design that Bedrock and Fabric are built and tested
 for: what the switches must do, the two supported host layouts, the bond
-options, the MTU budget, the failover timers, the BGP and BFD settings, and a
+options, the MTU budget, the gateway failover timers, the BGP and BFD settings, and a
 go-live checklist for the first site. Give it to the network team before the
 install. `docs/install-datacenter.md` is the install procedure;
 `docs/network.md` describes the network objects of the platform.
@@ -251,6 +251,40 @@ Requirements:
   limit below the number of gateway MACs per port.
 - Storm control must not police the burst of gratuitous ARP after a gateway
   failover (one per gateway port).
+
+## Gateway failover
+
+The external gateway of a VPC (its router port on a provider network) runs on
+one gateway host at a time. The Geneve tunnels between the hosts run BFD;
+when the active gateway host stops answering, the next gateway host claims
+the port, sends gratuitous ARP and keeps the MAC.
+
+| Phase | Default | Setting |
+|---|---|---|
+| Tunnel BFD detects the dead host | about 3 s: multiplier 3 x 1000 ms (OVS defaults; the transmit interval is 100 ms) | `network.tunnel-bfd-detect-multiplier`, `network.tunnel-bfd-receive-interval-ms`, `network.tunnel-bfd-transmit-interval-ms` (Fabric v1.2.8) |
+| The new gateway notices that its OVN SB server died with the host, when it was on that host | up to 5 s | Fabric chart `ovsOvn.ovnRemoteProbeInterval`, 5000 ms in Bedrock |
+| Claim, gratuitous ARP, ToR MAC move | about 1 s | none |
+
+Measured on the simulated fabric: 7.4 s in the worst case (the dead host was
+the SB server of the new gateway), about 3 to 4 s otherwise. Elastic IPs with
+distributed NAT on other hosts lose nothing.
+
+The tunnel BFD Settings go to the Fabric controller flags `--tunnel-bfd-*`,
+which set the `NB_Global` options `bfd-min-rx`, `bfd-min-tx` and `bfd-mult`;
+`ovn-controller` writes them to every tunnel interface. Detection takes about
+the multiplier times the larger of the receive and transmit intervals.
+Empty keeps the OVS default. The intervals take 100 to 60000 ms and the
+multiplier 2 to 255. They are values of the Fabric release: a change reaches
+the cluster at the next upgrade run and restarts the Fabric controller; the
+hosts apply it to their tunnels without a restart. They need Fabric v1.2.8:
+the Fabric v1.2.7 chart ignores them and keeps the OVS defaults.
+
+Shorter timers shorten the failover but run in `ovs-vswitchd` on every host:
+a busy or briefly stalled host then counts as dead and moves its gateway
+ports for nothing (each move is a gratuitous ARP burst and a short loss for
+the VPCs on it). 300 ms x 3 (about 1 s) is a reasonable floor on quiet
+hosts; keep the default where hosts are loaded. Measure it on the site (the
+go-live checklist step 9) before production.
 
 ## BGP and BFD
 

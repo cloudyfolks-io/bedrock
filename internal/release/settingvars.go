@@ -25,6 +25,9 @@ const (
 	VarDNS01OnlyArg        = "BEDROCK_DNS01_ONLY_ARG"
 	VarNPEnforcement       = "BEDROCK_NP_ENFORCEMENT"
 	VarFabricEnableSSL     = "BEDROCK_FABRIC_ENABLE_SSL"
+	VarTunnelBFDMinRx      = "BEDROCK_TUNNEL_BFD_MIN_RX"
+	VarTunnelBFDMinTx      = "BEDROCK_TUNNEL_BFD_MIN_TX"
+	VarTunnelBFDMult       = "BEDROCK_TUNNEL_BFD_MULT"
 
 	NodeResolvConf = "/etc/resolv.conf"
 
@@ -46,12 +49,24 @@ func SettingVars(values map[string]string, apiAddress string, networks config.Ne
 		VarDNS01OnlyArg:        "",
 		VarNPEnforcement:       settings.OrDefault(values["network.policy-enforcement"], "network.policy-enforcement"),
 		VarFabricEnableSSL:     settings.OrDefault(values["network.ovn-tls"], "network.ovn-tls"),
+		// 0 keeps the OVS default of the tunnel BFD timer (Fabric controller
+		// flags --tunnel-bfd-*).
+		VarTunnelBFDMinRx: orZero(values["network.tunnel-bfd-receive-interval-ms"]),
+		VarTunnelBFDMinTx: orZero(values["network.tunnel-bfd-transmit-interval-ms"]),
+		VarTunnelBFDMult:  orZero(values["network.tunnel-bfd-detect-multiplier"]),
 	}
 	if nameservers := values["letsencrypt.dns01-nameservers"]; nameservers != "" {
 		vars[VarDNS01NameserversArg] = "--dns01-recursive-nameservers=" + nameservers
 		vars[VarDNS01OnlyArg] = "--dns01-recursive-nameservers-only=true"
 	}
 	return vars
+}
+
+func orZero(value string) string {
+	if value = strings.TrimSpace(value); value == "" {
+		return "0"
+	}
+	return value
 }
 
 func egressNoProxy(values map[string]string, apiAddress string, networks config.Networks) string {

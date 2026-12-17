@@ -44,6 +44,9 @@ const (
 	keyTenantManagementWorkloadCIDR = "network.tenant-management.workload-cidr"
 	keyTenantManagementManagedCIDR  = "network.tenant-management.managed-cidr"
 	keyOVNTLS                       = "network.ovn-tls"
+	keyTunnelBFDMultiplier          = "network.tunnel-bfd-detect-multiplier"
+	keyTunnelBFDReceive             = "network.tunnel-bfd-receive-interval-ms"
+	keyTunnelBFDTransmit            = "network.tunnel-bfd-transmit-interval-ms"
 
 	keyReservedCIDRs       = "network.reserved-cidrs"
 	keySubnetAllowedRanges = "network.subnet-allowed-ranges"
@@ -215,6 +218,7 @@ var networkKeys = []string{
 	keyReservedCIDRs, keySubnetAllowedRanges, keyPeeringRange, keyLBCIDR, keyLBGateway,
 	keyServicesProviderNetwork, keyServicesIdentityRange, keyServicesResolver, SettingDefaultHealthCheck,
 	keyTenantManagementEnabled, keyTenantManagementWorkloadCIDR, keyTenantManagementManagedCIDR, keyOVNTLS,
+	keyTunnelBFDMultiplier, keyTunnelBFDReceive, keyTunnelBFDTransmit,
 }
 
 func defaultDNSServers(effective map[string]string) []string {

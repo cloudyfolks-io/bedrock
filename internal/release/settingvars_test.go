@@ -112,6 +112,23 @@ func TestSettingVarsCarryTheFabricSettingsWithTheirDefaults(t *testing.T) {
 	}
 }
 
+func TestSettingVarsCarryTheTunnelBFDTimers(t *testing.T) {
+	defaults := SettingVars(map[string]string{}, "10.0.10.10", config.DefaultNetworks())
+	for _, name := range []string{VarTunnelBFDMinRx, VarTunnelBFDMinTx, VarTunnelBFDMult} {
+		if defaults[name] != "0" {
+			t.Fatalf("%s = %q; want 0, which keeps the OVS default", name, defaults[name])
+		}
+	}
+	set := SettingVars(map[string]string{
+		"network.tunnel-bfd-receive-interval-ms":  "300",
+		"network.tunnel-bfd-transmit-interval-ms": "200",
+		"network.tunnel-bfd-detect-multiplier":    "4",
+	}, "10.0.10.10", config.DefaultNetworks())
+	if set[VarTunnelBFDMinRx] != "300" || set[VarTunnelBFDMinTx] != "200" || set[VarTunnelBFDMult] != "4" {
+		t.Fatalf("set %q %q %q", set[VarTunnelBFDMinRx], set[VarTunnelBFDMinTx], set[VarTunnelBFDMult])
+	}
+}
+
 func TestNoProxyHoldsTheConfiguredClusterNetworks(t *testing.T) {
 	networks := config.Networks{Pod: "172.20.0.0/16", Service: "172.21.0.0/16", Join: "172.22.0.0/16"}
 	got := NoProxy("", "10.0.10.10", networks)
