@@ -136,9 +136,9 @@ class SwitchTest(unittest.TestCase):
         self.assertEqual(mid["containers"], ["sn-spine", "sn-tora-rt", "sn-torb-rt"])
         self.assertEqual(mid["netns"], ["sn-ext", "sn-spine", "sn-tora-rt", "sn-torb-rt", "sn-tors"])
         root = [k.split("/", 1)[1] for k in mid["links"] if k.startswith("root/")]
-        # 2 hosts x 4 cables, a tunnel and a patch veth each
-        self.assertEqual(len([n for n in root if n.startswith("sn-g")]), 8)
-        self.assertEqual(len([n for n in root if n.startswith("sn-w")]), 8)
+        # 2 hosts x 4 cables and the 2 cables of the external peer on h0, a tunnel and a patch veth each
+        self.assertEqual(len([n for n in root if n.startswith("sn-g")]), 10)
+        self.assertEqual(len([n for n in root if n.startswith("sn-w")]), 10)
         self.assertEqual(mid["fou"], ["7900"])
         for mod in ("fou", "ip_gre", "bonding", "8021q", "macvlan"):
             self.assertIn(mod, mid["modules"])
@@ -208,6 +208,28 @@ class SwitchTest(unittest.TestCase):
         self.assertEqual(m.fake()["vlans"], vlans)
         port = [v for k, v in vlans.items() if k.endswith("/sn-p0a1")][0]
         self.assertEqual(port, [[30, False], [100, False], [200, False]])
+
+    def test_external_peer_cables_end_on_access_ports_of_tor_a(self):
+        for mode, ns in (("L", "sn-tors"), ("I", "sn-tora")):
+            m = Machine(self, **switch_env(SN_MODE=mode, SN_LAYOUT="two"))
+            m.run("switch.sh", "up")
+            st = m.fake()
+            nsid = st["names"][ns]
+            self.assertEqual(st["vlans"]["%s/sn-p0x1" % nsid], [[100, True]], mode)
+            self.assertEqual(st["vlans"]["%s/sn-p0x2" % nsid], [[200, True]], mode)
+            log = "\n".join(st["log"])
+            self.assertIn("ip link add sn-g0x1 type gretap local 10.0.0.10 remote 10.0.0.11 key 1005 ", log)
+            self.assertIn("ip link add sn-g0x2 type gretap local 10.0.0.10 remote 10.0.0.11 key 1006 ", log)
+            m.run("switch.sh", "fault", "tor-down", "A")
+            m.run("switch.sh", "heal")
+            self.assertEqual(m.fake()["vlans"]["%s/sn-p0x1" % nsid], [[100, True]], "heal keeps the access port")
+            m.run("switch.sh", "down")
+            self.assertEqual(m.snapshot(), m.initial)
+
+    def test_no_external_peer_when_unset(self):
+        m = Machine(self, **switch_env(SN_EXT_PEER=""))
+        mid = self.up_down(m)
+        self.assertFalse([k for k in mid["links"] if "x1" in k or "x2" in k])
 
     def test_down_reports_a_difference_it_cannot_undo(self):
         m = Machine(self, **switch_env())
@@ -280,6 +302,34 @@ class HostTest(unittest.TestCase):
         self.assertIn("bond0", names, "down never removes a bond it did not make")
         self.assertFalse([n for n in names if n.startswith("sn-")])
 
+    def test_external_peer_has_the_names_of_the_tenant_suite_and_goes_away(self):
+        m = Machine(self, **host_env(SN_IDX=0, SN_SELF="10.0.0.11", SN_EXT_PEER=0, SN_PERSIST=0))
+        m.run("host.sh", "up")
+        mid = m.snapshot()
+        self.assertIn("bdrext", mid["netns"])
+        names = [k.split("/", 1)[1] for k in mid["links"]]
+        for n in ("bdrpub0", "bdrsvc0", "bdrpub0p", "bdrsvc0p", "sn-gx1", "sn-gx2"):
+            self.assertIn(n, names)
+        nsid = m.fake()["names"]["bdrext"]
+        self.assertIn("192.0.2.250/24", m.fake()["addrs"]["%s/bdrpub0p" % nsid])
+        self.assertIn("203.0.112.250/22", m.fake()["addrs"]["%s/bdrsvc0p" % nsid])
+        log = "\n".join(m.fake()["log"])
+        self.assertIn("ip link add sn-gx1 type gretap local 10.0.0.11 remote 10.0.0.10 key 1005 ", log)
+        self.assertIn("mirred egress redirect dev bdrpub0", log)
+        m.run("host.sh", "heal")
+        self.assertEqual(m.snapshot(), mid, "heal converges to the same external peer")
+        m.run("host.sh", "down")
+        self.assertEqual(m.snapshot(), m.initial)
+
+    def test_host_refuses_an_external_peer_it_did_not_make(self):
+        m = Machine(self, **host_env(SN_IDX=0, SN_SELF="10.0.0.11", SN_EXT_PEER=0, SN_PERSIST=0))
+        subprocess.run(["ip", "netns", "add", "bdrext"], env=m.env, check=True)
+        r = m.run("host.sh", "up", ok=False)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("netns bdrext exists and was not made by simnet", r.stderr)
+        m.run("host.sh", "down")
+        self.assertIn("bdrext", m.snapshot()["netns"], "down never removes a netns it did not make")
+
     def test_cable_keys_match_on_both_ends(self):
         sw = Machine(self, **switch_env(SN_LAYOUT="two", SN_HOSTS="h0 h1", SN_HOST_IPS="10.0.0.11 10.0.0.12"))
         sw.run("switch.sh", "up")
@@ -351,6 +401,8 @@ class StaticTest(unittest.TestCase):
                 name = m.group(1).strip('"')
                 if name in ("link",) or name.startswith("$"):
                     continue
+                if name in ("bdrpub0", "bdrsvc0"):  # names of the e2e tenant suite (hack/e2e/lib.sh)
+                    continue
                 self.assertTrue(name.startswith("sn-"), "%s: link %s" % (s, name))
         self.assertIn("sn-tora-rt", (SIMNET / "switch.sh").read_text())
 
@@ -360,6 +412,15 @@ class StaticTest(unittest.TestCase):
         ids = re.findall(r"^(S1-\d\d) ", r.stdout, re.M)
         want = ["S1-%02d" % i for i in [0, 1, 2, *range(10, 18), *range(20, 30), *range(30, 35), *range(40, 45), 50]]
         self.assertEqual(ids, want)
+
+    def test_s1_00_runs_before_any_install(self):
+        # S1-00 is the fabric check after simnet up: it must not wait for Ready nodes and Ceph.
+        out = Path(tempfile.mkdtemp(prefix="simnet-s1-"))
+        self.addCleanup(shutil.rmtree, out, True)
+        env = dict(os.environ, SN_SSH="true", SN_S1_OUT=str(out))
+        r = subprocess.run(["bash", str(SIMNET / "s1.sh"), "run", "S1-00"], capture_output=True, text=True, env=env, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertRegex((out / "results.tsv").read_text(), r"^S1-00\tPASS\t")
 
     def test_harness_is_outside_the_release_pins(self):
         for p in (ROOT / "hack").glob("release_*.py"):

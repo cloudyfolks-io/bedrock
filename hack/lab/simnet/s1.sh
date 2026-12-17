@@ -180,6 +180,8 @@ run_one() {
   fi
   DIR="$OUT/$id"
   mkdir -p "$DIR"
+  # S1-00 checks the fabric itself, before any install: it needs no cluster baseline and no heal.
+  if [ "$id" = S1-00 ]; then "$runner"; return 0; fi
   baseline || { printf '%s\tSKIP\tdirty baseline\n' "$id" | tee -a "$OUT/results.tsv"; return 1; }
   trap 'wait_probes; heal' EXIT
   drv_log "$id: $(echo "$line" | cut -d'|' -f3)"

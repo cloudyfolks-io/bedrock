@@ -13,6 +13,8 @@
 #
 # Objects: sn-g<c> cable tunnel, sn-w<c> veth patched to it, sn-<c> its peer (bond member),
 # $SN_BOND0/$SN_BOND1 (only when this harness made them), $SN_BOND0.$SN_MGMT_VLAN, sn-host.service.
+# On the host SN_EXT_PEER: netns bdrext, veths bdrpub0/bdrpub0p and bdrsvc0/bdrsvc0p (the names the e2e
+# tenant suite expects), each patched to its cable sn-gx1/sn-gx2.
 # Cables: a0/b0 -> bond 0 (management), a1/b1 -> bond 1 (provider trunk, layout "two" only).
 set -euo pipefail
 
@@ -73,6 +75,32 @@ hs_bond() { # B
   ip link set dev "$name" up
 }
 
+# hs_ext: the external peer of the e2e tenant suite (bdrext, as lab-l2.sh makes it on the flat lab),
+# reached through access ports of the simulated ToR in the public and services VLANs.
+hs_ext() {
+  [ -n "${SN_EXT_PEER:-}" ] && [ "$SN_EXT_PEER" = "$SN_IDX" ] || return 0
+  local c kind vid prefix len g key dev peer
+  if sn_has_netns bdrext && ! sn_recorded netns bdrext; then
+    sn_die "netns bdrext exists and was not made by simnet (stop lab-l2.service and remove it, or set SN_EXT_PEER=)"
+  fi
+  sn_netns_add bdrext
+  while read -r c kind vid prefix len; do
+    g="sn-g$c" dev="bdr${kind}0" peer="bdr${kind}0p"
+    key=$(sn_cable_key "$SN_IDX" "$c")
+    sn_cable_dev "$g" "$SN_SELF" "$SN_SWITCH_IP" "$key"
+    if sn_has_link - "$dev"; then
+      sn_recorded link - "$dev" || sn_die "$dev exists and was not made by simnet"
+    else
+      ip link add "$dev" mtu "$SN_MTU" type veth peer name "$peer" mtu "$SN_MTU" netns bdrext
+    fi
+    sn_record link - "$dev"
+    sn_link_up - "$dev" "$SN_MTU"
+    sn_link_up bdrext "$peer" "$SN_MTU"
+    ip -n bdrext addr replace "$prefix.250/$len" dev "$peer"
+    sn_mirred - "$g" "$dev"
+  done < <(sn_ext_cables)
+}
+
 hs_unit() {
   [ "$SN_PERSIST" = 1 ] || return 0
   cat >"$SN_UNIT_DIR/sn-host.service.new" <<EOF
@@ -120,6 +148,7 @@ hs_up() {
     ip route replace "$SN_EXT_PREFIX.0/24" via "$SN_MGMT_PREFIX.1" dev "$MGMT_DEV"
     sn_record route "$SN_EXT_PREFIX.0/24" via "$SN_MGMT_PREFIX.1" dev "$MGMT_DEV"
   fi
+  hs_ext
   sn_record up "$SN_MODE" "$SN_LAYOUT" "$SN_CABLE" "$SN_MTU"
   sn_log "host side up: $MGMT_DEV $MGMT_IP, mode $SN_MODE, layout $SN_LAYOUT, cable $SN_CABLE, MTU $SN_MTU"
 }
@@ -140,6 +169,7 @@ hs_down() {
     if [ -n "$l" ]; then ip link del dev "$l" 2>/dev/null || true; fi
   done < <(sn_records link)
   sn_sweep_links -
+  for l in $(sn_records netns); do ip netns del "$l" 2>/dev/null || true; done
   for l in $(sn_records fou); do ip fou del port "$l" 2>/dev/null || true; done
   nft delete table inet sn_fault 2>/dev/null || true
   sn_unload_modules
@@ -212,6 +242,12 @@ hs_vlan_test() {
     hs_vlan_probe "$SN_BOND1" "$SN_MGMT_VLAN" "$SN_MGMT_PREFIX.$((100 + o))/24" "$SN_MGMT_PREFIX.2" fail || rc=1
   fi
   hs_vlan_probe "$pub" 999 "198.18.$SN_IDX.1/24" "198.18.$SN_IDX.2" fail || rc=1
+  if [ -n "${SN_EXT_PEER:-}" ] && [ "$SN_EXT_PEER" = "$SN_IDX" ]; then
+    local c kind vid prefix len
+    while read -r c kind vid prefix len; do
+      hs_try "external peer bdrext reaches ToR-A $prefix.2 on VLAN $vid" pass ip netns exec bdrext ping -c 3 -i 0.3 -W 1 "$prefix.2" || rc=1
+    done < <(sn_ext_cables)
+  fi
   return "$rc"
 }
 

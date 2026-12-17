@@ -414,6 +414,8 @@ def tc(st, argv):
             target = "clsact" if "clsact" in argv else None
             left = [q for q in qs if (q != target if target else q == "clsact")]
             if left == qs:
+                if not qs:
+                    st["qdiscs"].pop(k, None)
                 raise Fail("Error: Cannot delete qdisc with handle of zero.", 2)
             qs[:] = left
             if target == "clsact":

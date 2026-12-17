@@ -113,8 +113,14 @@ sn_fou_up() {
 # cable_key HOSTIDX CABLE: the GRE key / VXLAN id of a cable, the same on both ends.
 sn_cable_key() {
   local i=$1 c=$2 n
-  case "$c" in a0) n=1 ;; b0) n=2 ;; a1) n=3 ;; b1) n=4 ;; *) sn_die "unknown cable $c" ;; esac
+  case "$c" in a0) n=1 ;; b0) n=2 ;; a1) n=3 ;; b1) n=4 ;; x1) n=5 ;; x2) n=6 ;; *) sn_die "unknown cable $c" ;; esac
   echo $((1000 + i * 10 + n))
+}
+
+# sn_ext_cables: "CABLE KIND VID PREFIX LEN" of the external peer cables (x1 public, x2 services).
+sn_ext_cables() {
+  echo "x1 pub $SN_PUB_VLAN $SN_PUB_PREFIX 24"
+  echo "x2 svc $SN_SVC_VLAN $SN_SVC_PREFIX 22"
 }
 
 # sn_cables: the cable names of one host for the layout (two bonds or one bond).

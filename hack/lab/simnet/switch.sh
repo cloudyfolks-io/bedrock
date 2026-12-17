@@ -15,6 +15,8 @@
 #   sn-tora/b    (mode I) bridge sn-br with ports sn-p<i>a*/sn-p<i>b*, ISL sn-isla/sn-islb
 #   sn-tora-rt, sn-torb-rt, sn-spine   FRR containers, netns attached under the same name
 #   sn-ext       netns "internet": 198.51.100.10, probes, optional egress NAT
+#   sn-g<i>x1/x2, sn-w<i>x1/x2, sn-p<i>x1/x2   cables of the external peer bdrext on host SN_EXT_PEER,
+#                access ports of ToR-A (sn-tors in mode L, sn-tora in mode I) in the public/services VLAN
 set -euo pipefail
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -171,6 +173,39 @@ sw_cable() { # I C
   sn_ip "$ns" link set dev "$p" up
 }
 
+# sw_port_access NS PORT VID: the port is an access port of VID (untagged, PVID) and carries nothing else.
+sw_port_access() {
+  local ns=$1 port=$2 vid=$3 cur v
+  cur=$(sn_bridge "$ns" vlan show dev "$port" | awk 'NR > 1 { for (i = 1; i <= NF; i++) if ($i ~ /^[0-9]+$/) { print $i; break } }' | xargs)
+  if [ "$cur" != "$vid" ] || ! sn_bridge "$ns" vlan show dev "$port" | grep -q 'PVID.*Untagged'; then
+    for v in $cur; do sn_bridge "$ns" vlan del dev "$port" vid "$v"; done
+    sn_bridge "$ns" vlan add dev "$port" vid "$vid" pvid untagged
+  fi
+}
+
+# sw_ext_peer: the cables of the external peer of the e2e tenant suite (host side: host.sh hs_ext).
+sw_ext_peer() {
+  [ -n "${SN_EXT_PEER:-}" ] || return 0
+  local i=$SN_EXT_PEER c vid key g w p ns
+  ns=$(sw_brns a)
+  [ -n "${HOST_IPS[$i]:-}" ] || sn_die "SN_EXT_PEER=$i names no host"
+  while read -r c _ vid _ _; do
+    key=$(sn_cable_key "$i" "$c")
+    g="sn-g$i$c" w="sn-w$i$c" p="sn-p$i$c"
+    sn_cable_dev "$g" "$SN_SWITCH_IP" "${HOST_IPS[$i]}" "$key"
+    if ! sn_has_link - "$w"; then
+      ip link add "$w" mtu "$SN_MTU" type veth peer name "$p" mtu "$SN_MTU" netns "$ns"
+    fi
+    sn_record link - "$w"
+    sn_link_up - "$w" "$SN_MTU"
+    sn_mirred - "$g" "$w"
+    sn_ip "$ns" link set dev "$p" mtu "$SN_MTU"
+    sw_master "$ns" "$p" sn-br
+    sw_port_access "$ns" "$p" "$vid"
+    sn_ip "$ns" link set dev "$p" up
+  done < <(sn_ext_cables)
+}
+
 sw_isl() {
   [ "$SN_MODE" = I ] || return 0
   if ! sn_has_link sn-tora sn-isla; then
@@ -303,6 +338,7 @@ sw_up() {
   for i in "${!HOST_IPS[@]}"; do
     for c in $(sn_cables); do sw_cable "$i" "$c"; done
   done
+  sw_ext_peer
   sw_spine
   sw_router a
   sw_router b

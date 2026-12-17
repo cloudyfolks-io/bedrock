@@ -4,6 +4,9 @@
 #   PROVIDER_IF  bond1 (layout "two"); bond0 (layout "one")
 #   PROVIDER_VLAN_IFS  empty (layout "two"); [bond0.10] (layout "one": Fabric keeps the management
 #                VLAN interface on an OVS internal port; without it bedrock init refuses bond0.10 on bond0)
+#   TENANT_LEGS  [] for eipMode l2 (the e2e tenant suite's network_host_guard needs no legs set);
+#                for bgp the host legs (VLAN interfaces of br-public that the S1 runner makes, not Bedrock):
+#                [{interface: br-public.30, allowSources: [100.65.0.2/32, 100.65.0.3/32]}, {interface: br-public.200}]
 # Addresses follow topo.env: management 172.31.10.0/24 (VRRP gateway .1, ToRs .2/.3, VIP .250),
 # public VLAN 100 192.0.2.0/24, services VLAN 200 203.0.112.0/22, transit VLAN 30 100.65.0.0/24.
 # podMTU stays empty: with 9000 cables the pod MTU is 8900. For bgp mode also set the Settings
@@ -22,11 +25,7 @@ spec:
   network:
     managementInterface: ${MGMT_IF}
     managementCIDR: 172.31.10.0/24
-    tenantLegs:
-      # Host legs (VLAN interfaces of br-public) are made by the S1 harness, not by Bedrock.
-      - interface: br-public.30
-        allowSources: [100.65.0.2/32, 100.65.0.3/32]
-      - interface: br-public.200
+    tenantLegs: ${TENANT_LEGS}
     fabric:
       ovnTLS: ${OVN_TLS}
       eipMode: ${EIP_MODE}
@@ -38,7 +37,8 @@ spec:
           vlan: 100
           cidr: 192.0.2.0/24
           gateway: 192.0.2.1
-          excludeIPs: [192.0.2.1..192.0.2.3]
+          # .249 and .250: the guard leg of the e2e tenant suite and the external peer bdrext (SN_EXT_PEER)
+          excludeIPs: [192.0.2.1..192.0.2.3, 192.0.2.249..192.0.2.250]
         - name: services
           interface: ${PROVIDER_IF}
           providerName: public
@@ -46,7 +46,7 @@ spec:
           vlan: 200
           cidr: 203.0.112.0/22
           gateway: 203.0.112.1
-          excludeIPs: [203.0.112.1..203.0.112.3, 203.0.113.0..203.0.113.255, 203.0.115.240..203.0.115.254]
+          excludeIPs: [203.0.112.1..203.0.112.3, 203.0.112.249..203.0.112.250, 203.0.113.0..203.0.113.255, 203.0.115.240..203.0.115.254]
           role: services
         - name: transit
           interface: ${PROVIDER_IF}
