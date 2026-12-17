@@ -206,7 +206,7 @@ move the gateways.
 | Host NICs, bonds, VLAN interfaces, OVS bridges | 9000 | The same on every host |
 | Geneve overhead | 100 bytes | Fabric subtracts it |
 | Pod MTU (`spec.network.podMTU`) | empty: 8900 | Ceph and live migration ride the overlay, so they gain from it |
-| Guest MTU (`network.mtu`) | 1500 | Safe for guests that talk to the internet. A Subnet `mtu` above the underlay MTU minus 100 is refused (`MTUExceedsUnderlay`) |
+| Guest MTU (`network.mtu`) | 1500 | Safe for guests that talk to the internet. A Subnet `mtu` above the underlay MTU minus 100 is refused (`MTUExceedsUnderlay`). Empty: the guest interface gets the pod MTU (8900), and so does DHCP with Fabric v1.2.8; Fabric v1.2.7 offers 1400 by DHCP, so set a value there |
 
 Rules:
 

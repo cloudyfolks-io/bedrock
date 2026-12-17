@@ -175,8 +175,10 @@ The pod interface of a VM keeps its MTU until the VM pod is created again, which
 The operator does not restart a VM.
 Raise the MTU only with a planned VM restart.
 
-When no MTU is set, Fabric gives the guest the DHCP MTU 1400, which is 1500 minus 100.
-It gives the pod interface the MTU of the node NIC minus 100.
+When no MTU is set, Fabric gives the pod interface of the guest the MTU of the node NIC minus 100 (the pod MTU of the node, or `podMTU`).
+Fabric v1.2.8 gives the guest the same value in the DHCP option `mtu` (and in the IPv6 router advertisement): the smallest pod MTU of the nodes, which each Fabric agent writes to the Node annotation `fabric.cloudyfolks.io/pod_mtu`.
+Fabric v1.2.7 gives the DHCP MTU 1400, which is 1500 minus 100, while the interface has the larger pod MTU: a guest that honours DHCP then uses 1400.
+With Fabric v1.2.7, set `network.mtu` (or `spec.mtu`) to make the two agree, for example to 8900 on node NICs with an MTU of 9000.
 Geneve adds 100 bytes to every packet between nodes.
 Keep `network.mtu` and `spec.mtu` at or below the MTU of the node NICs minus 100.
 A larger value drops or fragments the packets between nodes.
