@@ -55,7 +55,7 @@ func TestCheckK0sNetworksKeepsTheNetworksOfAnInstalledK0s(t *testing.T) {
 	cfg := initNetworksConfig()
 	cfg.Spec.Network.Fabric.PodCIDR = "172.20.0.0/16"
 	cfg.Spec.Network.Fabric.ServiceCIDR = "172.21.0.0/16"
-	if err := writeK0sConfig(path, cfg, nil); err != nil {
+	if err := writeK0sConfig(path, cfg, "", nil); err != nil {
 		t.Fatal(err)
 	}
 	raw, err := os.ReadFile(path)
@@ -83,7 +83,7 @@ func TestCheckK0sNetworksKeepsTheNetworksOfAnInstalledK0s(t *testing.T) {
 func TestCheckK0sNetworksIgnoresTheK0sYamlOfAResetHost(t *testing.T) {
 	root := t.TempDir()
 	path := filepath.Join(root, "etc", "k0s", "k0s.yaml")
-	if err := writeK0sConfig(path, initNetworksConfig(), nil); err != nil {
+	if err := writeK0sConfig(path, initNetworksConfig(), "", nil); err != nil {
 		t.Fatal(err)
 	}
 	custom := initNetworksConfig()
@@ -114,7 +114,7 @@ func TestRunInitRefusesOtherNetworksOfAStoppedK0sBeforeItChangesTheHost(t *testi
 	if err := os.MkdirAll(filepath.Join(dataDir, "etcd"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := writeK0sConfig(filepath.Join(root, "etc", "k0s", "k0s.yaml"), initNetworksConfig(), nil); err != nil {
+	if err := writeK0sConfig(filepath.Join(root, "etc", "k0s", "k0s.yaml"), initNetworksConfig(), "", nil); err != nil {
 		t.Fatal(err)
 	}
 	e.Errors["/usr/local/bin/k0s status --data-dir "+dataDir] = &host.ExitError{Code: 1}

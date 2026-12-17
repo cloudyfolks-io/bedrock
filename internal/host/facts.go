@@ -241,26 +241,59 @@ func primaryAddress(ctx context.Context, e Exec, iface string) (string, error) {
 const hostPrefixLen = 32
 
 func InterfaceCIDR(ctx context.Context, e Exec, iface string) (string, error) {
-	out, err := e.Run(ctx, "ip", "-json", "-4", "addr", "show", "dev", iface)
+	info, err := networkAddress(ctx, e, iface, "")
+	if err != nil {
+		return "", fmt.Errorf("%w and the management network is ambiguous: set managementCIDR", err)
+	}
+	return maskedAddress(info, iface)
+}
+
+// InterfaceAddress returns the IPv4 address of iface in the network cidr, or
+// the address of the one network of iface when cidr is empty. A host address
+// (/32), such as the API VIP, does not count.
+func InterfaceAddress(ctx context.Context, e Exec, iface, cidr string) (string, error) {
+	info, err := networkAddress(ctx, e, iface, cidr)
 	if err != nil {
 		return "", err
 	}
+	return info.Local, nil
+}
+
+func networkAddress(ctx context.Context, e Exec, iface, cidr string) (addrInfo, error) {
+	var network netip.Prefix
+	if cidr != "" {
+		var err error
+		if network, err = netip.ParsePrefix(cidr); err != nil {
+			return addrInfo{}, fmt.Errorf("network %q: %w", cidr, err)
+		}
+	}
+	out, err := e.Run(ctx, "ip", "-json", "-4", "addr", "show", "dev", iface)
+	if err != nil {
+		return addrInfo{}, err
+	}
 	var entries []addrEntry
 	if err := json.Unmarshal([]byte(out), &entries); err != nil {
-		return "", fmt.Errorf("parse addresses: %w", err)
+		return addrInfo{}, fmt.Errorf("parse addresses: %w", err)
 	}
 	var found []addrInfo
 	for _, entry := range entries {
 		for _, info := range entry.AddrInfo {
-			if info.Family == "inet" && info.Local != "" && info.PrefixLen != hostPrefixLen {
-				found = append(found, info)
+			if info.Family != "inet" || info.Local == "" || info.PrefixLen == hostPrefixLen {
+				continue
 			}
+			if addr, err := netip.ParseAddr(info.Local); cidr != "" && (err != nil || !network.Contains(addr)) {
+				continue
+			}
+			found = append(found, info)
 		}
 	}
-	if len(found) == 1 {
-		return maskedAddress(found[0], iface)
+	if len(found) != 1 && cidr != "" {
+		return addrInfo{}, fmt.Errorf("%s has %d IPv4 addresses in %s", iface, len(found), cidr)
 	}
-	return "", fmt.Errorf("%s has %d IPv4 networks and the management network is ambiguous: set managementCIDR", iface, len(found))
+	if len(found) != 1 {
+		return addrInfo{}, fmt.Errorf("%s has %d IPv4 networks", iface, len(found))
+	}
+	return found[0], nil
 }
 
 func maskedAddress(info addrInfo, iface string) (string, error) {

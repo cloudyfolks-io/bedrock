@@ -179,6 +179,14 @@ func RunJoin(ctx context.Context, args []string, deps InitDeps, stdout, stderr i
 		}
 	}
 
+	nodeAddress, err := joinNodeAddress(ctx, deps.Exec, token, hasRole(nodeRoles, v1alpha1.RoleControlPlane), stderr)
+	if err != nil {
+		return fail(stderr, err)
+	}
+	if nodeAddress != "" {
+		kubeletArgs = append(kubeletArgs, k0s.NodeIPArg(nodeAddress))
+	}
+
 	tokenPath := filepath.Join(deps.Root, "etc", "k0s", "join-token")
 	if err := os.MkdirAll(filepath.Dir(tokenPath), 0o755); err != nil {
 		return fail(stderr, err)
@@ -206,7 +214,13 @@ func RunJoin(ctx context.Context, args []string, deps InitDeps, stdout, stderr i
 			}
 		}
 		configPath := filepath.Join(deps.Root, "etc", "k0s", "k0s.yaml")
-		if err := os.WriteFile(configPath, token.K0sConfig, 0o600); err != nil {
+		k0sConfig := token.K0sConfig
+		if nodeAddress != "" {
+			if k0sConfig, err = k0s.WithNodeAddress(k0sConfig, nodeAddress); err != nil {
+				return fail(stderr, err)
+			}
+		}
+		if err := os.WriteFile(configPath, k0sConfig, 0o600); err != nil {
 			return fail(stderr, err)
 		}
 		if err := host.EnsureVIPUnit(ctx, deps.Exec, deps.Root, token.VIP, vipInterface); err != nil {
@@ -305,6 +319,27 @@ func joinVIPInterface(token k0s.Token, nodeRoles []string, facts host.Facts) str
 		return token.ManagementInterface
 	}
 	return facts.DefaultInterface
+}
+
+// joinNodeAddress returns the address of the host on the management network
+// of the cluster: the kubelet, and on a controller the API server and etcd,
+// advertise it. A token of an older release names no management interface:
+// the host then keeps the addresses that k0s and the kubelet pick. A worker
+// without the interface keeps them too, with a warning; a controller without
+// it fails, as kube-vip needs it.
+func joinNodeAddress(ctx context.Context, e host.Exec, token k0s.Token, controlPlane bool, stderr io.Writer) (string, error) {
+	if token.ManagementInterface == "" {
+		return "", nil
+	}
+	address, err := host.InterfaceAddress(ctx, e, token.ManagementInterface, token.ManagementCIDR)
+	if err == nil {
+		return address, nil
+	}
+	if controlPlane {
+		return "", fmt.Errorf("management address: %w", err)
+	}
+	fmt.Fprintf(stderr, "WARNING: no management address on %s (%v): the kubelet advertises the address that the host name resolves to\n", token.ManagementInterface, err)
+	return "", nil
 }
 
 func requireOSDRole(adopt v1alpha1.AdoptSpec, hostname string, nodeRoles []string) error {

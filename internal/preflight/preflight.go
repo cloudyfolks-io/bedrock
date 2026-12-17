@@ -64,7 +64,7 @@ func checks(facts host.Facts, devices []host.Device, cfg v1alpha1.ClusterConfig,
 		managementProviderCheck(facts, cfg),
 		hostnameCheck(facts.Hostname),
 		clusterNetworksCheck(facts.DefaultIP, config.NetworksOf(cfg)),
-		check("management-route", false, managementRoute(facts, cfg), fmt.Sprintf("the default route is on %s, not on the management interface %s; k0s, etcd and the kubelet advertise the address of %s", facts.DefaultInterface, cfg.Spec.Network.ManagementInterface, facts.DefaultInterface)),
+		check("management-route", false, managementRoute(facts, cfg), fmt.Sprintf("the default route is on %s, not on the management interface %s; traffic to networks without a route on %s, such as NTP, DNS and the registry, leaves through %s", facts.DefaultInterface, cfg.Spec.Network.ManagementInterface, cfg.Spec.Network.ManagementInterface, facts.DefaultInterface)),
 		check("firewall", false, len(facts.Firewalls) == 0, fmt.Sprintf("%s is active; open the ports in docs/install-datacenter.md between the hosts or the joins and Ceph fail", strings.Join(facts.Firewalls, " and "))),
 	}
 	results = append(results, vipResults...)

@@ -262,6 +262,12 @@ func RunInit(ctx context.Context, args []string, deps InitDeps, stdout, stderr i
 		return fail(stderr, err)
 	}
 
+	nodeAddress, err := host.InterfaceAddress(ctx, deps.Exec, cfg.Spec.Network.ManagementInterface, cfg.Spec.Network.ManagementCIDR)
+	if err != nil {
+		return fail(stderr, fmt.Errorf("management address: %w", err))
+	}
+	kubeletArgs = append(kubeletArgs, k0s.NodeIPArg(nodeAddress))
+
 	step(stdout, "vip %s on %s", cfg.Spec.API.VIP, cfg.Spec.Network.ManagementInterface)
 	if err := host.EnsureAddress(ctx, deps.Exec, cfg.Spec.API.VIP, cfg.Spec.Network.ManagementInterface); err != nil {
 		return fail(stderr, err)
@@ -298,7 +304,7 @@ func RunInit(ctx context.Context, args []string, deps InitDeps, stdout, stderr i
 	if encryptionFile != nil {
 		encryptionArgs = encryption.Args()
 	}
-	if err := writeK0sConfig(configPath, cfg, encryptionArgs); err != nil {
+	if err := writeK0sConfig(configPath, cfg, nodeAddress, encryptionArgs); err != nil {
 		return fail(stderr, err)
 	}
 
@@ -627,10 +633,10 @@ func removeBundleDir(dir string) {
 	}
 }
 
-func writeK0sConfig(path string, cfg v1alpha1.ClusterConfig, extra map[string]string) error {
+func writeK0sConfig(path string, cfg v1alpha1.ClusterConfig, address string, extra map[string]string) error {
 	sans := []string{cfg.Spec.API.VIP, "api." + cfg.Spec.Platform.Host}
 	networks := config.NetworksOf(cfg)
-	raw, err := k0s.RenderConfig(k0s.Config{VIP: cfg.Spec.API.VIP, SANs: sans, PodCIDR: networks.Pod, ServiceCIDR: networks.Service, APIExtraArgs: apiExtraArgs(extra), NodePortAddresses: nodePortAddresses(cfg.Spec.Network.ManagementCIDR)})
+	raw, err := k0s.RenderConfig(k0s.Config{VIP: cfg.Spec.API.VIP, Address: address, SANs: sans, PodCIDR: networks.Pod, ServiceCIDR: networks.Service, APIExtraArgs: apiExtraArgs(extra), NodePortAddresses: nodePortAddresses(cfg.Spec.Network.ManagementCIDR)})
 	if err != nil {
 		return err
 	}

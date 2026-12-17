@@ -815,6 +815,10 @@ func TestRunJoinRefusesAKernelThatCannotMountAes256kKeys(t *testing.T) {
 
 var defaultKubeletArgs = k0s.KubeletArgs(k0s.KubeletConfigFrom(nil), 0)
 
+// initKubeletArgs are the kubelet flags of bedrock init on fakeHost: the node
+// address is the address of the management interface bond0.10.
+var initKubeletArgs = slices.Concat(defaultKubeletArgs, []string{"--node-ip=10.0.10.11"})
+
 func controlPlaneJoinTokenOn(t *testing.T, iface string) string {
 	t.Helper()
 	token, err := k0s.DecodeToken(controlPlaneJoinToken(t))
@@ -834,6 +838,7 @@ func TestRunJoinControlPlanePutsTheVIPOnTheClusterInterface(t *testing.T) {
 	dataDir := filepath.Join(root, "var", "lib", "k0s")
 	e.Errors["/usr/local/bin/k0s status --data-dir "+dataDir] = &host.ExitError{Code: 1}
 	e.Responses["ip -json link show"] = `[{"ifname":"lo"},{"ifname":"bond0.10"},{"ifname":"eno2"}]`
+	e.Responses["ip -json -4 addr show dev eno2"] = `[{"addr_info":[{"family":"inet","local":"10.0.20.12","prefixlen":24}]}]`
 	e.ResponsePrefixes = map[string]string{"/usr/local/bin/k0s install controller": ""}
 	deps := InitDeps{Exec: e, Uid: 0, FreeBytes: func(string) (uint64, error) { return 100 << 30, nil }, Root: root, Executable: fakeExecutable(t), NewClient: clusterWith(t)}
 	var out, errOut bytes.Buffer
@@ -844,6 +849,73 @@ func TestRunJoinControlPlanePutsTheVIPOnTheClusterInterface(t *testing.T) {
 	vipUnit, err := os.ReadFile(filepath.Join(root, "etc", "systemd", "system", "bedrock-vip.service"))
 	if err != nil || string(vipUnit) != host.VIPUnit("10.0.10.10", "eno2") {
 		t.Fatalf("the vip unit must use the kube-vip interface eno2, not the default route bond0.10: %q %v", vipUnit, err)
+	}
+}
+
+func TestRunJoinControlPlaneAdvertisesItsManagementAddress(t *testing.T) {
+	root, e := fakeHost(t)
+	dataDir := filepath.Join(root, "var", "lib", "k0s")
+	e.Errors["/usr/local/bin/k0s status --data-dir "+dataDir] = &host.ExitError{Code: 1}
+	e.Responses["ip -json link show"] = `[{"ifname":"lo"},{"ifname":"bond0.10"},{"ifname":"eno2"}]`
+	e.Responses["ip -json -4 addr show dev eno2"] = `[{"addr_info":[{"family":"inet","local":"10.0.20.12","prefixlen":24}]}]`
+	e.ResponsePrefixes = map[string]string{"/usr/local/bin/k0s install controller": ""}
+	deps := InitDeps{Exec: e, Uid: 0, FreeBytes: func(string) (uint64, error) { return 100 << 30, nil }, Root: root, Executable: fakeExecutable(t), NewClient: clusterWith(t)}
+	var out, errOut bytes.Buffer
+	code := RunJoin(context.Background(), []string{"--token", controlPlaneJoinTokenOn(t, "eno2"), "--data-dir", dataDir, "--k0s-bin", "/usr/local/bin/k0s"}, deps, &out, &errOut)
+	if code != 0 {
+		t.Fatalf("exit %d\nstdout %s\nstderr %s", code, out.String(), errOut.String())
+	}
+	config, err := os.ReadFile(filepath.Join(root, "etc", "k0s", "k0s.yaml"))
+	if err != nil || !strings.Contains(string(config), "address: 10.0.20.12") || !strings.Contains(string(config), "peerAddress: 10.0.20.12") {
+		t.Fatalf("the API server and etcd of the joining controller must advertise its address on eno2: %v\n%s", err, config)
+	}
+	install := slices.IndexFunc(e.Calls, func(call string) bool {
+		return strings.HasPrefix(call, "/usr/local/bin/k0s install controller") && strings.Contains(call, "--node-ip=10.0.20.12")
+	})
+	if install < 0 {
+		t.Fatalf("the kubelet must advertise the address on eno2: %v", e.Calls)
+	}
+}
+
+func workerJoinTokenOn(t *testing.T, iface string) string {
+	t.Helper()
+	token, err := k0s.EncodeToken(k0s.Token{
+		Version: "v0.1.0-test", Roles: []string{"workload"}, K0sToken: "tok",
+		VIP: "10.0.10.10", K0sVersion: "1.36.3+k0s.0", SupportedOS: []string{"ubuntu-24.04"},
+		ManagementInterface: iface,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return token
+}
+
+func TestRunJoinWorkerAdvertisesItsManagementAddress(t *testing.T) {
+	for iface, want := range map[string]string{"bond0.10": "--node-ip=10.0.10.11", "eno2": ""} {
+		root, e := fakeHost(t)
+		dataDir := filepath.Join(root, "var", "lib", "k0s")
+		e.Errors["/usr/local/bin/k0s status --data-dir "+dataDir] = &host.ExitError{Code: 1}
+		e.Errors["ip -json -4 addr show dev eno2"] = &host.ExitError{Code: 1}
+		e.ResponsePrefixes = map[string]string{"/usr/local/bin/k0s install worker": ""}
+		deps := InitDeps{Exec: e, Uid: 0, FreeBytes: func(string) (uint64, error) { return 100 << 30, nil }, Root: root, Executable: fakeExecutable(t)}
+		var out, errOut bytes.Buffer
+		code := RunJoin(context.Background(), []string{"--token", workerJoinTokenOn(t, iface), "--data-dir", dataDir, "--k0s-bin", "/usr/local/bin/k0s"}, deps, &out, &errOut)
+		if code != 0 {
+			t.Fatalf("%s: exit %d\nstdout %s\nstderr %s", iface, code, out.String(), errOut.String())
+		}
+		install := slices.IndexFunc(e.Calls, func(call string) bool { return strings.HasPrefix(call, "/usr/local/bin/k0s install worker") })
+		if install < 0 {
+			t.Fatalf("%s: no install: %v", iface, e.Calls)
+		}
+		if got := strings.Contains(e.Calls[install], "--node-ip="); want == "" && got {
+			t.Fatalf("a worker without %s keeps the address its kubelet picks: %s", iface, e.Calls[install])
+		}
+		if want != "" && !strings.Contains(e.Calls[install], want) {
+			t.Fatalf("%s: the kubelet of a worker must advertise its management address: %s", iface, e.Calls[install])
+		}
+		if want == "" && !strings.Contains(errOut.String(), "no management address on eno2") {
+			t.Fatalf("a worker without the interface must warn: %s", errOut.String())
+		}
 	}
 }
 

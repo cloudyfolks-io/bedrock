@@ -263,3 +263,23 @@ func TestGatherFindsActiveFirewalls(t *testing.T) {
 		t.Fatalf("firewalls %v %v", facts.Firewalls, err)
 	}
 }
+
+func TestInterfaceAddressIgnoresTheVIP(t *testing.T) {
+	exec := addrExec(`{"family":"inet","local":"192.168.5.250","prefixlen":32},{"family":"inet","local":"192.168.5.15","prefixlen":24}`)
+	if got, err := InterfaceAddress(context.Background(), exec, "eth0", ""); err != nil || got != "192.168.5.15" {
+		t.Fatalf("address %q err %v", got, err)
+	}
+}
+
+func TestInterfaceAddressPicksTheManagementNetwork(t *testing.T) {
+	exec := addrExec(`{"family":"inet","local":"10.0.20.11","prefixlen":24},{"family":"inet","local":"10.0.10.11","prefixlen":24}`)
+	if got, err := InterfaceAddress(context.Background(), exec, "eth0", "10.0.10.0/24"); err != nil || got != "10.0.10.11" {
+		t.Fatalf("address %q err %v", got, err)
+	}
+	if got, err := InterfaceAddress(context.Background(), exec, "eth0", ""); err == nil {
+		t.Fatalf("two networks without managementCIDR: %q", got)
+	}
+	if got, err := InterfaceAddress(context.Background(), exec, "eth0", "10.0.30.0/24"); err == nil {
+		t.Fatalf("no address in the management network: %q", got)
+	}
+}

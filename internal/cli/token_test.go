@@ -215,7 +215,9 @@ func TestControllerTokenCarriesTheKubeVIPInterface(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if worker.ManagementInterface != "" {
+	// A worker advertises its address on the management interface as its
+	// node address; its VIP unit still follows its role (joinVIPInterface).
+	if worker.ManagementInterface != "eno2" {
 		t.Fatalf("worker token interface %q", worker.ManagementInterface)
 	}
 }

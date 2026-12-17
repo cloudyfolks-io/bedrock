@@ -32,10 +32,15 @@ Plan these before you write `cluster.yaml`.
   interface in `spec.network.managementInterface`. The interface must have
   the same name on every control-plane host: kube-vip uses that name on every
   controller, and `bedrock join` of a controller refuses a host without it.
-  Put the default route of each host on this interface. k0s picks the API
-  and etcd peer address, and the kubelet its node address, from the default
-  route. The preflight check `management-route` warns when the default route
-  is on another interface. The management interface must not be a provider
+  Put the default route of each host on this interface. The API server and
+  etcd advertise the address of the host on this interface (in
+  `managementCIDR` when it is set), and so does the kubelet as the node
+  address: Fabric tunnels the overlay and `ovn-central` listens on it. A host
+  with other addressed interfaces (an out-of-band or provisioning NIC) keeps
+  that traffic on the management network. The preflight check
+  `management-route` warns when the default route is on another interface.
+  A worker that does not have the interface keeps the address its kubelet
+  picks (the address its host name resolves to), and `bedrock join` warns. The management interface must not be a provider
   interface, a member or VLAN parent of one, or a VLAN interface of one
   (except in the one-bond layout): Fabric puts provider interfaces into OVS,
   and every OVS restart would cut the host off. Config validation and the

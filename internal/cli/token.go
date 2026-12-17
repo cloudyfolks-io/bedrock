@@ -100,13 +100,17 @@ func buildToken(ctx context.Context, c client.Client, k0sClient k0s.Client, node
 		if err != nil {
 			return k0s.Token{}, err
 		}
+	} else {
+		// A worker advertises its address on the management network too.
+		// Without the kube-vip config it keeps the address its kubelet picks.
+		vipInterface, _ = kubeVIPInterface(ctx, c)
 	}
 	k0sToken, err := k0sClient.CreateToken(ctx, k0sRole, expiry)
 	if err != nil {
 		return k0s.Token{}, err
 	}
 	networks := config.ClusterNetworksOf(cluster.Spec)
-	return k0s.Token{Version: rel.Spec.Version, Roles: nodeRoles, K0sToken: k0sToken, K0sConfig: k0sConfig, AuthnFiles: authnFiles, VIP: cluster.Spec.API.VIP, Image: rel.Spec.Image, K0sVersion: rel.Spec.K0sVersion, K0sChecksums: rel.Spec.K0sChecksums, SupportedOS: rel.Spec.SupportedOS, Mirror: cluster.Spec.Registry.Mirror, CephxCipher: cipher, ManagementInterface: vipInterface, PodCIDR: networks.Pod, ServiceCIDR: networks.Service, JoinCIDR: networks.Join}, nil
+	return k0s.Token{Version: rel.Spec.Version, Roles: nodeRoles, K0sToken: k0sToken, K0sConfig: k0sConfig, AuthnFiles: authnFiles, VIP: cluster.Spec.API.VIP, Image: rel.Spec.Image, K0sVersion: rel.Spec.K0sVersion, K0sChecksums: rel.Spec.K0sChecksums, SupportedOS: rel.Spec.SupportedOS, Mirror: cluster.Spec.Registry.Mirror, CephxCipher: cipher, ManagementInterface: vipInterface, ManagementCIDR: cluster.Spec.ManagementCIDR, PodCIDR: networks.Pod, ServiceCIDR: networks.Service, JoinCIDR: networks.Join}, nil
 }
 
 func kubeVIPInterface(ctx context.Context, c client.Client) (string, error) {

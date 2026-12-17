@@ -213,7 +213,7 @@ func TestRunInitHappyPath(t *testing.T) {
 	installArgs := k0s.InstallArgs(k0s.InstallOptions{
 		Role: "controller", Force: true, ConfigPath: k0sConfigPath, EnableWorker: true, NoTaints: true, DynamicConfig: true,
 		Labels:            roles.Labels([]string{"control-plane", "ceph-osd", "fabric-gateway"}),
-		KubeletExtraArgs:  defaultKubeletArgs,
+		KubeletExtraArgs:  initKubeletArgs,
 		DataDir:           dataDir,
 		KubeletRootDir:    k0s.DefaultKubeletRootDir,
 		DisableComponents: k0s.DefaultDisabledComponents,
@@ -235,8 +235,14 @@ func TestRunInitHappyPath(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("exit %d\nstdout %s\nstderr %s", code, out.String(), errOut.String())
 	}
-	if _, err := os.Stat(filepath.Join(root, "etc", "k0s", "k0s.yaml")); err != nil {
+	k0sYAML, err := os.ReadFile(filepath.Join(root, "etc", "k0s", "k0s.yaml"))
+	if err != nil {
 		t.Fatal("k0s.yaml not written")
+	}
+	// The API server, etcd and the kubelet advertise the address of the
+	// management interface, not the address k0s or the host name picks.
+	if !strings.Contains(string(k0sYAML), "address: 10.0.10.11") || !strings.Contains(string(k0sYAML), "peerAddress: 10.0.10.11") {
+		t.Fatalf("k0s.yaml must advertise the management address:\n%s", k0sYAML)
 	}
 	vipUnit, err := os.ReadFile(filepath.Join(root, "etc", "systemd", "system", "bedrock-vip.service"))
 	if err != nil || string(vipUnit) != host.VIPUnit("10.0.10.10", "bond0.10") {
@@ -584,7 +590,7 @@ func TestRunInitFromBundle(t *testing.T) {
 	installArgs := k0s.InstallArgs(k0s.InstallOptions{
 		Role: "controller", Force: true, ConfigPath: k0sConfigPath, EnableWorker: true, NoTaints: true, DynamicConfig: true,
 		Labels:            roles.Labels([]string{"control-plane", "ceph-osd", "fabric-gateway"}),
-		KubeletExtraArgs:  defaultKubeletArgs,
+		KubeletExtraArgs:  initKubeletArgs,
 		DataDir:           dataDir,
 		KubeletRootDir:    k0s.DefaultKubeletRootDir,
 		DisableComponents: k0s.DefaultDisabledComponents,
@@ -686,7 +692,7 @@ func TestRunInitWritesMirror(t *testing.T) {
 	installArgs := k0s.InstallArgs(k0s.InstallOptions{
 		Role: "controller", Force: true, ConfigPath: k0sConfigPath, EnableWorker: true, NoTaints: true, DynamicConfig: true,
 		Labels:            roles.Labels([]string{"control-plane", "ceph-osd", "fabric-gateway"}),
-		KubeletExtraArgs:  defaultKubeletArgs,
+		KubeletExtraArgs:  initKubeletArgs,
 		DataDir:           dataDir,
 		KubeletRootDir:    k0s.DefaultKubeletRootDir,
 		DisableComponents: k0s.DefaultDisabledComponents,
@@ -803,7 +809,7 @@ func prepareInit(t *testing.T) initRun {
 	installArgs := k0s.InstallArgs(k0s.InstallOptions{
 		Role: "controller", Force: true, ConfigPath: filepath.Join(root, "etc", "k0s", "k0s.yaml"), EnableWorker: true, NoTaints: true, DynamicConfig: true,
 		Labels:            roles.Labels([]string{"control-plane", "ceph-osd", "fabric-gateway"}),
-		KubeletExtraArgs:  defaultKubeletArgs,
+		KubeletExtraArgs:  initKubeletArgs,
 		DataDir:           dataDir,
 		KubeletRootDir:    k0s.DefaultKubeletRootDir,
 		DisableComponents: k0s.DefaultDisabledComponents,
@@ -1133,7 +1139,7 @@ func TestK0sConfigHasAuthnArgs(t *testing.T) {
 	cfg.Spec.API.VIP = "10.0.10.10"
 	cfg.Spec.Network.Fabric.PodCIDR = "10.16.0.0/16"
 	cfg.Spec.Network.Fabric.ServiceCIDR = "10.96.0.0/12"
-	if err := writeK0sConfig(path, cfg, nil); err != nil {
+	if err := writeK0sConfig(path, cfg, "", nil); err != nil {
 		t.Fatal(err)
 	}
 	var doc map[string]any
