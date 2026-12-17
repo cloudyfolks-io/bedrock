@@ -351,15 +351,14 @@ func SecurityGroup(m Meta, ingress, egress []SGRule) *unstructured.Unstructured 
 	return object(SecurityGroupGVK, m, spec)
 }
 
-// ProviderNetwork renders a Fabric ProviderNetwork on iface. vlanInterfaces
-// are the host VLAN interfaces on iface that Fabric keeps working when it
-// puts iface into the OVS bridge (spec.vlanInterfaces).
-func ProviderNetwork(m Meta, iface string, nodeSelector map[string]string, vlanInterfaces ...string) *unstructured.Unstructured {
-	spec := map[string]any{"defaultInterface": iface, "nodeSelector": selector(nodeSelector)}
-	if len(vlanInterfaces) > 0 {
-		spec["vlanInterfaces"] = anys(vlanInterfaces)
-	}
-	return object(ProviderNetworkGVK, m, spec)
+// ProviderNetwork renders a Fabric ProviderNetwork on iface. It never sets
+// spec.vlanInterfaces: Fabric up to v1.2.7 moves the addresses of a listed
+// host VLAN interface to an OVS internal port that gets no frame while the
+// kernel VLAN device exists (the kernel takes the VLAN before OVS), and cuts
+// the management network of a one-bond host. Left alone, the host VLAN
+// interface keeps working while iface is a bridge port.
+func ProviderNetwork(m Meta, iface string, nodeSelector map[string]string) *unstructured.Unstructured {
+	return object(ProviderNetworkGVK, m, map[string]any{"defaultInterface": iface, "nodeSelector": selector(nodeSelector)})
 }
 
 func Vlan(m Meta, id int, provider string) *unstructured.Unstructured {

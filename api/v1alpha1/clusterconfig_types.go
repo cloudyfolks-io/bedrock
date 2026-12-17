@@ -37,12 +37,13 @@ type ProviderNetworkSpec struct {
 	// +optional
 	Role string `json:"role,omitempty"`
 	// VlanInterfaces are host VLAN interfaces on Interface, such as
-	// bond0.10 for the management network of a host with one bond, that
-	// must keep working after Fabric puts Interface into the OVS bridge of
-	// the provider network. Fabric moves their addresses and routes to OVS
-	// internal ports with the same VLAN tag (Fabric ProviderNetwork
-	// spec.vlanInterfaces). Each name is <interface>.<vlan id>. Provider
-	// networks on the same interface share the list. See
+	// bond0.10 for the management network of a host with one bond. They
+	// stay kernel VLAN devices with their addresses: the kernel delivers
+	// their VLAN before the OVS bridge of Interface, so they keep working
+	// while Interface is a bridge port. Bedrock accepts such an interface as
+	// managementInterface and keeps provider networks off its VLAN id; it
+	// does not pass the list to Fabric. Each name is <interface>.<vlan id>.
+	// Provider networks on the same interface share the list. See
 	// docs/network-reference.md for the one-bond layout.
 	// +kubebuilder:validation:MaxItems=8
 	// +kubebuilder:validation:items:Pattern=`^[a-zA-Z0-9_-]+\.[0-9]{1,4}$`

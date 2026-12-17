@@ -321,10 +321,13 @@ func TestRenderUnderlayBGPUnknownTransit(t *testing.T) {
 	}
 }
 
-// P2: one bond carries the management VLAN and the provider VLANs. Fabric
-// must keep the management VLAN interface working when it puts the bond into
-// OVS, so the ProviderNetwork names it in spec.vlanInterfaces.
-func TestRenderUnderlayKeepsTheHostVlanInterfacesOfTheProviderInterface(t *testing.T) {
+// F-1bond: one bond carries the management VLAN and the provider VLANs. The
+// management VLAN interface bond0.10 must stay a kernel device with its
+// address: the kernel delivers VLAN 10 to it before the OVS bridge of bond0.
+// Fabric moved the address of an interface in spec.vlanInterfaces to an OVS
+// internal port that never got a frame, and the host lost its management
+// network (simnet O-S1-01). So the ProviderNetwork names no VLAN interface.
+func TestRenderUnderlayLeavesTheHostVlanInterfacesToTheKernel(t *testing.T) {
 	networks := `[{"name":"public","interface":"bond0","vlan":100,"cidr":"192.0.2.0/24","gateway":"192.0.2.1","vlanInterfaces":["bond0.10"]},` +
 		`{"name":"services","interface":"bond0","vlan":200,"cidr":"203.0.112.0/22","gateway":"203.0.112.1","role":"services","vlanInterfaces":["bond0.20","bond0.10"]},` +
 		`{"name":"other","interface":"bond1","vlan":300,"cidr":"198.51.100.0/24","gateway":"198.51.100.1"}]`
@@ -334,17 +337,20 @@ func TestRenderUnderlayKeepsTheHostVlanInterfacesOfTheProviderInterface(t *testi
 		t.Fatalf("warnings %v", warnings)
 	}
 	got := byKindAndName(objects)
-	pn := got["ProviderNetwork/public"]
-	if pn == nil {
-		t.Fatalf("no ProviderNetwork for bond0: %v", got)
+	for _, name := range []string{"ProviderNetwork/public", "ProviderNetwork/other"} {
+		pn := got[name]
+		if pn == nil {
+			t.Fatalf("no %s: %v", name, got)
+		}
+		if _, found, _ := unstructured.NestedFieldNoCopy(pn.Object, "spec", "vlanInterfaces"); found {
+			t.Fatalf("%s sets spec.vlanInterfaces: %v", name, pn.Object["spec"])
+		}
+		if _, found, _ := unstructured.NestedFieldNoCopy(pn.Object, "spec", "preserveVlanInterfaces"); found {
+			t.Fatalf("%s sets spec.preserveVlanInterfaces: %v", name, pn.Object["spec"])
+		}
 	}
-	kept, _, _ := unstructured.NestedStringSlice(pn.Object, "spec", "vlanInterfaces")
-	if !slices.Equal(kept, []string{"bond0.10", "bond0.20"}) {
-		t.Fatalf("spec.vlanInterfaces %v, want the union of the networks on bond0", kept)
-	}
-	other := got["ProviderNetwork/other"]
-	if _, found, _ := unstructured.NestedFieldNoCopy(other.Object, "spec", "vlanInterfaces"); found {
-		t.Fatalf("bond1 keeps no VLAN interface: %v", other.Object["spec"])
+	if iface, _, _ := unstructured.NestedString(got["ProviderNetwork/public"].Object, "spec", "defaultInterface"); iface != "bond0" {
+		t.Fatalf("defaultInterface %q", iface)
 	}
 }
 

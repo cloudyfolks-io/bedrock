@@ -8,7 +8,6 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
-	"github.com/cloudyfolks-io/bedrock/internal/config"
 	"github.com/cloudyfolks-io/bedrock/internal/network/fabric"
 )
 
@@ -127,7 +126,7 @@ func providerObjects(cfg Config, pns []v1alpha1.ProviderNetworkSpec, existing []
 	emitProvider := func(name, iface string) {
 		if !emitted[name] {
 			emitted[name] = true
-			objects = append(objects, fabric.ProviderNetwork(underlayMeta("ProviderNetwork", name), iface, gatewayNodes(), config.VlanInterfacesOf(iface, cfg.ProviderNetworks)...))
+			objects = append(objects, fabric.ProviderNetwork(underlayMeta("ProviderNetwork", name), iface, gatewayNodes()))
 		}
 	}
 	for _, pn := range pns {

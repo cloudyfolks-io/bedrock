@@ -496,12 +496,16 @@ spec:
         - {name: services, interface: bond0, vlan: 200, cidr: 203.0.112.0/22, gateway: 203.0.112.1, role: services, vlanInterfaces: [bond0.10]}
 ```
 
-The operator writes the list to `spec.vlanInterfaces` of the Fabric `ProviderNetwork` of `bond0`; provider networks on one interface share the list.
-When Fabric puts `bond0` into the OVS bridge on a gateway host, it moves the addresses and routes of each listed VLAN interface to an OVS internal port with the same VLAN tag, so the host stays reachable.
-Each entry is `<interface>.<vlan id>` on the interface of the provider network, at most 15 characters, with a VLAN id from 1 to 4094 that no provider network on the same interface uses.
+Provider networks on one interface share the list.
+`bond0.10` stays a kernel VLAN device with the management address when Fabric puts `bond0` into the OVS bridge on a gateway host: Linux delivers VLAN 10 to `bond0.10` before OVS sees it, so the management network does not pass through OVS.
+A restart of `ovs-ovn` (a Fabric upgrade restarts it) and a reboot leave it alone, and kube-vip keeps the API VIP on `bond0.10`.
+The operator does not write the list to the Fabric `ProviderNetwork`: Fabric v1.2.7 moves the addresses of a listed interface to an OVS internal port that gets no frame while `bond0.10` exists, and the host loses its management network.
+Fabric v1.2.8 keeps a listed interface as a kernel device and puts back the addresses that an earlier version moved to an internal port.
+Each entry is `<interface>.<vlan id>` on the interface of the provider network, at most 15 characters, with a VLAN id from 1 to 4094 that no provider network on the same interface uses: the kernel would take that VLAN before OVS.
 Without the entry, `bedrock init` refuses a management interface that is a VLAN interface of a provider interface (see [Management and provider interfaces](network-reference.md#management-and-provider-interfaces)).
-In this layout the management traffic of a gateway host passes through OVS: a restart of `ovs-ovn` on that host (a Fabric upgrade restarts it) also interrupts the management network of that host for its duration.
-The layout with two bonds (`bond0` for management, `bond1` for the provider networks) does not have this cost.
+An upgrade takes the list off a Fabric `ProviderNetwork` that an earlier Bedrock wrote; Fabric then removes the internal port and puts the addresses back on the VLAN interface.
+In this layout management, storage and the provider networks share the links of one bond.
+The layout with two bonds (`bond0` for management, `bond1` for the provider networks) keeps them on separate links.
 See [the network reference design](network-reference.md) for both layouts and the switch configuration.
 
 ### Provider network roles

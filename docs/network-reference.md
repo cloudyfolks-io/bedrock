@@ -67,23 +67,63 @@ spec:
         - {name: services, interface: bond0, vlan: 200, cidr: 203.0.112.0/22, gateway: 203.0.112.1, role: services, vlanInterfaces: [bond0.10]}
 ```
 
-Fabric puts `bond0` into the OVS bridge on each gateway host. Because
-`bond0.10` is in `vlanInterfaces`, Fabric moves its addresses and routes to an
-OVS internal port tagged with VLAN 10, so the host keeps its management
-address. Costs of this layout:
+Fabric puts `bond0` into the OVS bridge on each gateway host. `bond0.10`
+stays a kernel VLAN device with the management address and the default
+route, as netplan made it: Linux delivers a frame tagged 10 to `bond0.10`
+before the OVS bridge of `bond0` sees it, and sends from `bond0.10` straight
+out of `bond0`. So the management network, etcd, Ceph, the overlay and the
+API VIP never pass through OVS, also on a gateway host:
 
-- The management traffic of a gateway host passes through OVS. A restart of
-  `ovs-ovn` on the host, for example during a Fabric upgrade, also interrupts
-  its management network (etcd, Ceph, the API) for the time OVS needs to come
-  back. The upgrade restarts one host at a time, so quorum holds, but plan
-  the upgrade window for it.
-- The management address moves to an interface with another MAC when Fabric
-  starts. Peers learn the new MAC from ARP; switches must accept the move.
-- Hosts without the `fabric-gateway` role keep the address on `bond0.10`.
-- Qualify the layout on the simulated fabric (scenario S1-26, one-bond
-  variant) before you run production on it.
+- A restart of `ovs-ovn` (every Fabric upgrade restarts it on each host) does
+  not touch the management network of the host.
+- The management address keeps the MAC of `bond0`; nothing moves when Fabric
+  starts.
+- A reboot needs no step from Bedrock or Fabric: netplan creates `bond0` and
+  `bond0.10` with the address before k0s starts, and OVS adds `bond0` to the
+  bridge later.
+- kube-vip announces the VIP on `bond0.10`, and the API server, etcd and the
+  kubelet advertise the address of `bond0.10`, as with any
+  `managementInterface`.
+
+`vlanInterfaces` declares the management VLAN interface to Bedrock: `bedrock
+init` accepts it as the management interface, and no provider network may
+use its VLAN id (the kernel would take that VLAN before OVS). Bedrock does
+not write the list to the Fabric `ProviderNetwork`: Fabric v1.2.7 moved the
+addresses of a listed interface to an OVS internal port tagged 10, which
+never receives a frame while `bond0.10` exists, and the host lost its
+management network as soon as `bond0` joined the bridge (simnet finding
+F-1bond). Fabric v1.2.8 keeps listed interfaces as kernel devices too, and
+puts back the addresses that an earlier version moved.
+
+Costs of this layout:
+
+- Management, storage and the provider networks share the links of one bond:
+  a fault of the bond, or a switch port that drops a VLAN, takes all of them.
+  Size the bond for Ceph and the provider traffic together.
+- Do not create other VLAN interfaces of `bond0` with the VLAN id of a
+  provider network on a gateway host: the kernel takes that VLAN, and the
+  provider network gets no traffic on that host.
+- Qualify the layout on the simulated fabric (the one-bond scenarios of S1-B)
+  before you run production on it; until then it has passed only the kernel
+  check below.
 
 Bond `bond0` must carry no address itself in this layout.
+
+What S1-B must verify live on the one-bond layout: the install of three
+controllers with `managementInterface: bond0.10` (the join of the second and
+third host through the VIP); no management loss while Fabric puts `bond0`
+into `br-<name>`; an `ovs-ovn` restart and a Fabric upgrade on the VIP holder
+and on the gateway host with no loss of ping, etcd member or Ceph OSD; a
+reboot of a gateway host (the management address back on `bond0.10` without
+any step, the VIP and the gateway ports back); the scenarios of layout two
+(member and ToR failures, gateway hard stop, uplink loss) on the one bond;
+and, from a host upgraded from a Fabric that made a `kv10-` internal port,
+that the port is gone and the address is on `bond0.10`. A kernel check on the
+lab (Ubuntu 24.04 kernel, Fabric OVS) already showed it with a veth pair in
+place of the bond: the host VLAN answered with its parent in OVS and with
+the parent out of OVS; an internal port tagged with the same VLAN got no
+reply while the kernel VLAN device existed (up or down) or was recreated,
+and got replies only once the device was deleted.
 
 ### Management and provider interfaces
 
@@ -99,7 +139,8 @@ a management interface that would go with it:
 Config validation sees the names (`bond0.10` sits on `bond0`). The preflight
 check `management-provider` also reads `/sys/class/net/<name>/lower_*` on the
 host, so it sees bond members and VLAN interfaces with other names. The only
-exception is the one-bond layout above.
+exception is the one-bond layout above, where the management interface is a
+kernel VLAN interface of the provider bond that OVS does not take.
 
 A VLAN interface of the provider bond that is not the management interface,
 for example a tenant leg, is not touched by this check.
@@ -299,9 +340,10 @@ before tenants use it (about half a day). Record each result.
    within 10 s; the ToR MAC table shows the gateway MAC on the new port.
 10. **Provider uplink loss.** Shut the provider trunk of the active gateway
     host on the switch: the elastic IPs move to another gateway within 10 s.
-11. **One-bond layout only.** Restart `ovs-ovn` on one gateway host and
-    measure the management outage of that host (etcd member, ping to its
-    management address); it must stay below the etcd and Ceph timeouts.
+11. **One-bond layout only.** Restart `ovs-ovn` on one gateway host: ping to
+    its management address, its etcd member and its OSDs lose nothing (the
+    management VLAN does not pass through OVS). Reboot it: the management
+    address comes back on `bond0.10` and the host rejoins without a step.
 12. **Alerts.** During steps 4 to 10 the expected alerts fire and clear;
     `FabricBGPPeerDown` fires when a session stays down for 2 minutes and
     `FabricProviderUplinkDown` during step 10.

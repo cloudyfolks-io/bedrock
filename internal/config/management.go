@@ -9,7 +9,9 @@ import (
 )
 
 // VlanInterfacesOf returns the sorted host VLAN interfaces that the provider
-// networks on iface ask Fabric to keep working (the one-bond layout).
+// networks on iface declare (the one-bond layout). They stay kernel VLAN
+// devices with their addresses: the kernel delivers their VLAN before the
+// OVS bridge of iface, so they keep working while iface is a bridge port.
 func VlanInterfacesOf(iface string, pns []v1alpha1.ProviderNetworkSpec) []string {
 	var out []string
 	for _, pn := range pns {
@@ -27,8 +29,9 @@ func VlanInterfacesOf(iface string, pns []v1alpha1.ProviderNetworkSpec) []string
 // or bond. Each ovs-ovn restart (every Fabric upgrade) would then cut the
 // management network, etcd and Ceph of the host. The one exception is the
 // one-bond layout: the management interface is a VLAN interface <p>.<id> of
-// the provider interface p and is named in vlanInterfaces of p, so Fabric
-// moves its address to an OVS internal port.
+// the provider interface p and is named in vlanInterfaces of p. It stays a
+// kernel VLAN device with the management address, and the kernel takes its
+// VLAN before OVS, so neither the bridge nor an ovs-ovn restart touches it.
 //
 // lowers maps an interface to the devices under it (the parent of a VLAN
 // interface, the members of a bond), from /sys/class/net/<name>/lower_*;

@@ -2,8 +2,8 @@
 #   VERSION PLATFORM_HOST OSD_DEVICES EMULATION OVN_TLS EIP_MODE (l2|bgp)
 #   MGMT_IF      bond0.10 (both layouts)
 #   PROVIDER_IF  bond1 (layout "two"); bond0 (layout "one")
-#   PROVIDER_VLAN_IFS  empty (layout "two"); [bond0.10] (layout "one": Fabric keeps the management
-#                VLAN interface on an OVS internal port; without it bedrock init refuses bond0.10 on bond0)
+#   PROVIDER_VLAN_IFS  empty (layout "two"); [bond0.10] (layout "one": bond0.10 stays the kernel VLAN device
+#                with the management address; without it bedrock init refuses bond0.10 on bond0)
 #   TENANT_LEGS  [] for eipMode l2 (the e2e tenant suite's network_host_guard needs no legs set);
 #                for bgp the host legs (VLAN interfaces of br-public that the S1 runner makes, not Bedrock):
 #                [{interface: br-public.30, allowSources: [100.65.0.2/32, 100.65.0.3/32]}, {interface: br-public.200}]
