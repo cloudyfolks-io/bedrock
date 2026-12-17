@@ -58,7 +58,7 @@ func checks(facts host.Facts, devices []host.Device, cfg v1alpha1.ClusterConfig,
 		check("cgroup-v2", true, facts.CgroupV2, "cgroup v2 is required"),
 		check("swap", true, len(facts.Swaps) == 0, swapMessage(facts.Swaps)),
 		check("kvm", false, facts.KVM, "/dev/kvm not found, virtual machines will not start on this host"),
-		check("ntp", false, facts.NTPSynced, "clock is not NTP synchronized"),
+		check("ntp", true, facts.NTPSynced, ntpMessage),
 		check("disk", false, facts.FreeVarLibBytes >= minFree, fmt.Sprintf("%d GiB free on /var/lib, at least %d GiB recommended", facts.FreeVarLibBytes>>30, minFree>>30)),
 		check("management-interface", true, slices.Contains(facts.Interfaces, cfg.Spec.Network.ManagementInterface), fmt.Sprintf("interface %s not found", cfg.Spec.Network.ManagementInterface)),
 		managementProviderCheck(facts, cfg),
@@ -156,6 +156,13 @@ func adoptedFSID(cfg v1alpha1.ClusterConfig) string {
 	}
 	return cfg.Spec.Storage.Adopt.FSID
 }
+
+// ntpMessage says how to fix an unsynchronized clock. The check is fatal:
+// Ceph monitors refuse a clock skew (MON_CLOCK_SKEW), and a host that
+// boots without a reachable time source keeps it (S1-A H-ntp).
+const ntpMessage = "the clock is not synchronized with NTP (timedatectl reports NTPSynchronized=no), and Ceph monitors refuse a clock skew; " +
+	"configure chrony or systemd-timesyncd with a time source that the host reaches over the management network or its own route, not through the cluster network, " +
+	"wait until 'timedatectl show -p NTPSynchronized --value' prints yes, and run the command again"
 
 func check(name string, fatal, ok bool, message string) Result {
 	if ok {

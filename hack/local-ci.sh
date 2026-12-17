@@ -204,7 +204,7 @@ vm_up() {
     vm_start
   fi
   if ! wait_ntp; then
-    echo "warning: the VM clock is not NTP synchronized" >&2
+    echo "warning: the VM clock is not NTP synchronized; the ntp preflight of bedrock init will refuse it" >&2
   fi
 }
 

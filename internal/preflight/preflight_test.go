@@ -118,7 +118,6 @@ func TestRunUbuntu2604IsSupported(t *testing.T) {
 func TestRunWarningsDoNotBlock(t *testing.T) {
 	facts := goodFacts()
 	facts.KVM = false
-	facts.NTPSynced = false
 	facts.FreeVarLibBytes = 1 << 30
 	facts.IOMMUGroups = 0
 	results := Run(context.Background(), goodExec(), facts, []host.Device{{Path: "/dev/sdb", Block: true}}, goodConfig(), []string{"ubuntu-24.04"})
@@ -126,8 +125,25 @@ func TestRunWarningsDoNotBlock(t *testing.T) {
 		t.Fatalf("warnings must not block: %s", Format(results))
 	}
 	out := Format(results)
-	if !strings.Contains(out, "[warn] kvm") || !strings.Contains(out, "[warn] ntp") || !strings.Contains(out, "[warn] disk") || !strings.Contains(out, "[warn] iommu") {
+	if !strings.Contains(out, "[warn] kvm") || !strings.Contains(out, "[warn] disk") || !strings.Contains(out, "[warn] iommu") {
 		t.Fatalf("format %s", out)
+	}
+}
+
+// S1-A H-ntp: a host without a time source gave MON_CLOCK_SKEW after a
+// reboot. init and join refuse an unsynchronized clock and say how to fix it.
+func TestRunAndRunJoinRefuseAnUnsynchronizedClock(t *testing.T) {
+	facts := goodFacts()
+	facts.NTPSynced = false
+	for name, run := range map[string]func(context.Context, host.Exec, host.Facts, []host.Device, v1alpha1.ClusterConfig, []string) []Result{"init": Run, "join": RunJoin} {
+		results := run(context.Background(), goodExec(), facts, nil, goodConfig(), []string{"ubuntu-24.04"})
+		if !Blocked(results) {
+			t.Fatalf("%s: an unsynchronized clock must block: %s", name, Format(results))
+		}
+		out := Format(results)
+		if !strings.Contains(out, "[fail] ntp: the clock is not synchronized with NTP") || !strings.Contains(out, "timedatectl show -p NTPSynchronized --value") {
+			t.Fatalf("%s: format %s", name, out)
+		}
 	}
 }
 

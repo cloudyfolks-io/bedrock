@@ -22,7 +22,7 @@ Read the whole page before you start. The preflight of `bedrock init` and
 | OSD disks | Whole, empty disks. Name them by `/dev/disk/by-id/...`, because `/dev/sdX` names can change after a reboot. | `bedrock init` refuses a device of the first host that is not a block device or that has a signature (a file system, a partition table, LVM). Devices of joined hosts are not probed: see Step 5. |
 | Swap | Off. | `swap` is fatal. |
 | OS | A release in `supportedOS` of `release/components.yaml`, with systemd and cgroup v2. | `os`, `systemd` and `cgroup-v2` are fatal. |
-| Clock | Synchronized with NTP on every host. Ceph monitors refuse a large clock skew. | `ntp` warns. |
+| Clock | Synchronized with NTP on every host, from a time source the host reaches without the cluster network. Ceph monitors refuse a large clock skew. | `ntp` refuses. |
 
 ## Network plan
 
@@ -120,6 +120,14 @@ On each host:
 1. Install a supported OS. Turn swap off and remove it from `/etc/fstab`.
 2. Set a unique host name, NTP, the management interface with the default
    route, and the provider network interfaces.
+   The NTP source must be reachable over the management network or another
+   host route, not only through the cluster (Fabric) network: after a power
+   loss the host needs the time before the cluster runs, and a host that
+   starts with a wrong clock gives Ceph `MON_CLOCK_SKEW`. Check it:
+   `timedatectl show -p NTPSynchronized --value` prints `yes`. The preflight
+   check `ntp` of `bedrock init` and `bedrock join` refuses the host until
+   it does: configure chrony or systemd-timesyncd, wait for the
+   synchronization and run the command again. There is no flag to skip it.
 3. Wipe the OSD disks that held data: `wipefs -a` and `sgdisk --zap-all` on
    each disk. A disk that was a Ceph OSD (Ceph 19 or later) also keeps
    copies of its BlueStore label at 1, 10, 100 and 1000 GiB, which these
