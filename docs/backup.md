@@ -120,6 +120,17 @@ raises a warning event on the Setting. The event never shows secret values.
 If you empty `backup.target`, the controller removes the backup location and
 the credential Secrets that it created.
 
+Velero keeps one `BackupRepository` per project namespace and location
+(for example `acme-prod-default-kopia`). When the location is deleted, Velero
+marks them `NotReady` ("re-establish on BSL change, create or delete") and does
+not notice a new location with the same name, so the first backups after you
+empty `backup.target` and set it again would fail. The controller therefore
+deletes the repositories of the location `default` when it removes the
+location, and the repositories that are older than the location when it sets
+it up. It raises the event `StaleRepositoriesRemoved` on the Setting. A
+`BackupRepository` holds no data: the next backup makes a new one, which
+connects to the repository in the bucket or creates it.
+
 ## Back up a VM
 
 Create a `VirtualMachineBackup` in the project namespace. This example makes
@@ -177,6 +188,22 @@ entry has an `id`, a `time` and `sizeBytes`.
 
 When you delete a `VirtualMachineBackup`, Bedrock deletes its schedule and
 its stored backups.
+
+- Velero deletes a backup through the backup target. While a deletion fails,
+  Bedrock asks again and raises the warning event `BackupDeletionFailed` with
+  Velero's error. After 10 minutes it lets the object go with the warning
+  event `BackupsLeftBehind`; the backups left stay in the target.
+- When the backup target no longer exists (`backup.target` is empty, or the
+  Velero location `default` is gone), Velero cannot delete anything. Bedrock
+  then lets the object go at once and raises the warning event
+  `BackupTargetGone` with the names of the backups. The operator does not
+  delete Velero backups itself, so their objects stay in the `velero`
+  namespace and their data in the old bucket. If you set the same target
+  again, Velero deletes them, with their data, when they expire (30 days for
+  a one-shot backup, a year for a scheduled one). Otherwise delete them by
+  hand: `kubectl -n velero delete backup <name>` and the objects in the old
+  bucket. Until then a new `VirtualMachineBackup` with the same name in the
+  same project counts them as its own.
 
 ## Backups stay when the VM is deleted
 

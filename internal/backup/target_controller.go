@@ -67,7 +67,10 @@ func (r *TargetReconciler) Reconcile(ctx context.Context, _ ctrl.Request) (ctrl.
 		if err := r.setAvailable(ctx, nil); err != nil {
 			return ctrl.Result{}, err
 		}
-		return r.finish(r.removeOwned(ctx))
+		if err := r.removeOwned(ctx); err != nil {
+			return r.finish(err)
+		}
+		return r.finish(r.dropStaleRepositories(ctx))
 	}
 	tgt, err := target.Parse(rawTarget)
 	if err != nil {
@@ -86,7 +89,11 @@ func (r *TargetReconciler) Reconcile(ctx context.Context, _ ctrl.Request) (ctrl.
 		r.warn(TargetSettingKey, ReasonCredentialsInvalid, problem)
 		return ctrl.Result{RequeueAfter: requeueIdle}, r.setAvailable(ctx, unavailable(ReasonCredentialsInvalid, problem))
 	}
-	result, err := r.finish(r.applyAll(ctx, tgt, secret))
+	err = r.applyAll(ctx, tgt, secret)
+	if err == nil {
+		err = r.dropStaleRepositories(ctx)
+	}
+	result, err := r.finish(err)
 	if err != nil {
 		return result, err
 	}
@@ -237,6 +244,56 @@ func (r *TargetReconciler) removeOwned(ctx context.Context) error {
 		if err := deleteOwned(ctx, r.Client, obj); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+// ReasonStaleRepositoriesRemoved is the event on the Setting backup.target
+// when the operator removes the BackupRepositories of an earlier location.
+const ReasonStaleRepositoriesRemoved = "StaleRepositoriesRemoved"
+
+// dropStaleRepositories deletes the Velero BackupRepositories of the
+// location that are older than the location itself, or all of them when
+// the location is gone. Velero marks them NotReady when the location is
+// deleted ("re-establish on BSL change, create or delete") and ignores the
+// creation of a new location with the same name, so the first backups
+// after a removed and set again backup.target failed (S1-A O-repo). A
+// deleted BackupRepository holds no data: the next backup makes a new one,
+// which connects to the repository in the bucket or creates it.
+func (r *TargetReconciler) dropStaleRepositories(ctx context.Context) error {
+	location := veleroStub("BackupStorageLocation", LocationName)
+	err := r.APIReader.Get(ctx, client.ObjectKeyFromObject(location), location)
+	if meta.IsNoMatchError(err) {
+		return nil
+	}
+	if err != nil && !apierrors.IsNotFound(err) {
+		return err
+	}
+	gone := apierrors.IsNotFound(err)
+	created := location.GetCreationTimestamp()
+	repositories := &unstructured.UnstructuredList{}
+	repositories.SetGroupVersionKind(schema.GroupVersionKind{Group: "velero.io", Version: "v1", Kind: "BackupRepositoryList"})
+	err = r.APIReader.List(ctx, repositories, client.InNamespace(VeleroNamespace), client.MatchingLabels{RepositoryLocationLabel: LocationName})
+	if meta.IsNoMatchError(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var removed []string
+	for i := range repositories.Items {
+		repository := &repositories.Items[i]
+		if made := repository.GetCreationTimestamp(); !gone && !made.Before(&created) {
+			continue
+		}
+		if err := client.IgnoreNotFound(r.Client.Delete(ctx, repository)); err != nil {
+			return err
+		}
+		removed = append(removed, repository.GetName())
+	}
+	if len(removed) > 0 {
+		ref := &v1alpha1.Setting{ObjectMeta: metav1.ObjectMeta{Name: TargetSettingKey}}
+		r.Recorder.Eventf(ref, corev1.EventTypeNormal, ReasonStaleRepositoriesRemoved, "removed the Velero BackupRepositories %s of an earlier backup location; the next backups make new ones", strings.Join(removed, ", "))
 	}
 	return nil
 }

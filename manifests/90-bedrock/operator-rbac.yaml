@@ -836,6 +836,13 @@ rules:
 - apiGroups:
   - velero.io
   resources:
+  - backuprepositories
+  verbs:
+  - delete
+  - list
+- apiGroups:
+  - velero.io
+  resources:
   - datauploads
   verbs:
   - list

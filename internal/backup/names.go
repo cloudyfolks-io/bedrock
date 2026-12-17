@@ -36,6 +36,10 @@ const (
 	hashLength = 10
 )
 
+// RepositoryLocationLabel is the label of a Velero BackupRepository that
+// names its BackupStorageLocation.
+const RepositoryLocationLabel = "velero.io/storage-location"
+
 func VeleroName(prefix, namespace, name string) string {
 	cut := name
 	if len(cut) > nameCut {

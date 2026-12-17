@@ -455,3 +455,55 @@ func TestTargetReportsBadCredentialsOnTheCluster(t *testing.T) {
 	setSetting(t, "backup.target", "")
 	reconcileTarget(t, r)
 }
+
+func createRepository(t *testing.T, name, location string) {
+	t.Helper()
+	repository := &unstructured.Unstructured{Object: map[string]any{
+		"spec": map[string]any{"backupStorageLocation": location, "maintenanceFrequency": "1h", "volumeNamespace": "acme-web"},
+	}}
+	repository.SetGroupVersionKind(schema.GroupVersionKind{Group: "velero.io", Version: "v1", Kind: "BackupRepository"})
+	repository.SetNamespace(VeleroNamespace)
+	repository.SetName(name)
+	repository.SetLabels(map[string]string{RepositoryLocationLabel: location})
+	_ = k8sClient.Delete(context.Background(), repository.DeepCopy())
+	if err := k8sClient.Create(context.Background(), repository); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// S1-A O-repo: Velero marks the BackupRepositories NotReady when the
+// location is deleted and ignores a new location with the same name, so the
+// first backups after backup.target was removed and set again failed with
+// "re-establish on BSL change, create or delete".
+func TestTargetDropsTheRepositoriesOfAnEarlierLocation(t *testing.T) {
+	resetTargetState(t)
+	setSetting(t, "backup.target", "")
+	setSetting(t, "backup.credentials-secret", e2eSecretName)
+	setCredentialsSecret(t, validCredentials())
+	createRepository(t, "acme-web-default-kopia", LocationName)
+	createRepository(t, "acme-web-other-kopia", "other")
+	time.Sleep(1100 * time.Millisecond) // creation times have whole seconds
+	setSetting(t, "backup.target", e2eTarget)
+	r, recorder := newTargetReconciler()
+	reconcileTarget(t, r)
+	_, err := getVelero(t, "BackupRepository", "acme-web-default-kopia")
+	requireGone(t, err)
+	if _, err := getVelero(t, "BackupRepository", "acme-web-other-kopia"); err != nil {
+		t.Fatalf("the repository of another location must stay: %v", err)
+	}
+	if events := strings.Join(drainEvents(recorder), "\n"); !strings.Contains(events, ReasonStaleRepositoriesRemoved) || !strings.Contains(events, "acme-web-default-kopia") {
+		t.Fatalf("events %s", events)
+	}
+	createRepository(t, "acme-db-default-kopia", LocationName)
+	reconcileTarget(t, r)
+	if _, err := getVelero(t, "BackupRepository", "acme-db-default-kopia"); err != nil {
+		t.Fatalf("a repository of the current location must stay: %v", err)
+	}
+	setSetting(t, "backup.target", "")
+	reconcileTarget(t, r)
+	_, err = getVelero(t, "BackupRepository", "acme-db-default-kopia")
+	requireGone(t, err)
+	if _, err := getVelero(t, "BackupRepository", "acme-web-other-kopia"); err != nil {
+		t.Fatalf("the repository of another location must stay: %v", err)
+	}
+}
