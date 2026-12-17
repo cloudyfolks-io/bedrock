@@ -65,6 +65,10 @@ func SpreadTargets() []types.NamespacedName {
 		{Namespace: "kubevirt", Name: "virt-exportproxy"},
 		{Namespace: "aaq", Name: "aaq-controller"},
 		{Namespace: "aaq", Name: "aaq-server"},
+		// The CSI controller plugins: 2 replicas from bedrock init, on the
+		// only host. Both on one host, a drain of it stops every attach.
+		{Namespace: "rook-ceph", Name: "rook-ceph.rbd.csi.ceph.com-ctrlplugin"},
+		{Namespace: "rook-ceph", Name: "rook-ceph.cephfs.csi.ceph.com-ctrlplugin"},
 	}
 	for _, component := range release.ControlComponents {
 		if component.Kind == release.KindDeployment && component.Name != "bedrock-operator" {

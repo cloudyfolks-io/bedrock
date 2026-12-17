@@ -150,6 +150,16 @@ On a host where k0s does not run and has no etcd data, they check the PKI that t
 
 To go on, run `sudo bedrock reset --yes`, or move the named paths off the host.
 
+## CSI controller plugins
+
+The RBD and the CephFS driver each run their controller plugin (`rook-ceph.rbd.csi.ceph.com-ctrlplugin`, `rook-ceph.cephfs.csi.ceph.com-ctrlplugin` in `rook-ceph`) with 2 replicas.
+The controller plugin attaches volumes, so a VM migration that attaches a volume on the target host waits for it.
+
+- The replicas prefer different hosts (preferred pod anti-affinity on `kubernetes.io/hostname`). A cluster with one ready host runs both on it; the operator moves one when another host is ready (see [Replicas that share a host](maintenance.md#replicas-that-share-a-host)).
+- Each has a PodDisruptionBudget with `maxUnavailable: 1` and `unhealthyPodEvictionPolicy: AlwaysAllow`. A drain evicts one replica at a time.
+- One replica is the leader (a lease of 137 s). `csi-attacher` runs with `--feature-gates=ReleaseLeaderElectionOnExit=true`, so an evicted leader hands its lease back and the other replica takes it within 26 s. Without it the other replica waited for the lease to expire: with one replica, a drain of its host held every attach for about 3 minutes.
+- After a host failure, the lease expires first: attaches wait up to about 2.5 minutes.
+
 ## Placement of the metadata servers and the object gateways
 
 With two or more OSD hosts, the file system has an active and a standby metadata server, and the object store two gateways.

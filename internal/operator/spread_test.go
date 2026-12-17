@@ -142,6 +142,9 @@ func TestSpreadTargetsTheSharedDeploymentsButNotTheOperator(t *testing.T) {
 		{Namespace: "kubevirt", Name: "virt-exportproxy"},
 		{Namespace: "aaq", Name: "aaq-controller"},
 		{Namespace: "aaq", Name: "aaq-server"},
+		// S1-A csi-1replica: a drain of the host of both stops every attach.
+		{Namespace: "rook-ceph", Name: "rook-ceph.rbd.csi.ceph.com-ctrlplugin"},
+		{Namespace: "rook-ceph", Name: "rook-ceph.cephfs.csi.ceph.com-ctrlplugin"},
 	} {
 		found := false
 		for _, target := range targets {

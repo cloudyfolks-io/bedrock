@@ -168,3 +168,59 @@ func TestRookCSIAppliesTheOperatorConfigBeforeTheDrivers(t *testing.T) {
 		}
 	}
 }
+
+// S1-A csi-1replica: with one controller plugin replica a drain of its host
+// held every attach, and so every VM migration that needs one, for about
+// 3 minutes. Each Driver runs 2 replicas that prefer different hosts, with a
+// budget that evicts one at a time, and csi-attacher hands its lease back
+// when it stops, so the other replica does not wait for the 137 s lease.
+func TestRookCSIControllerPluginsRunTwoSpreadReplicas(t *testing.T) {
+	bundle, _ := buildReal(t, "rook", "rook-csi")
+	var objects []*unstructured.Unstructured
+	for _, group := range bundle.Groups {
+		objects = append(objects, group.Objects...)
+	}
+	for _, driver := range []string{"rook-ceph.rbd.csi.ceph.com", "rook-ceph.cephfs.csi.ceph.com"} {
+		app := driver + "-ctrlplugin"
+		obj := objectNamed(objects, "Driver", driver)
+		if obj == nil {
+			t.Fatalf("missing Driver %s", driver)
+		}
+		plugin, _, _ := unstructured.NestedMap(obj.Object, "spec", "controllerPlugin")
+		if replicas, _, _ := unstructured.NestedInt64(plugin, "replicas"); replicas != 2 {
+			t.Errorf("%s: controller plugin replicas %d", driver, replicas)
+		}
+		terms, _, _ := unstructured.NestedSlice(plugin, "affinity", "podAntiAffinity", "preferredDuringSchedulingIgnoredDuringExecution")
+		if len(terms) != 1 {
+			t.Fatalf("%s: anti-affinity %v", driver, plugin["affinity"])
+		}
+		term := terms[0].(map[string]any)
+		key, _, _ := unstructured.NestedString(term, "podAffinityTerm", "topologyKey")
+		selected, _, _ := unstructured.NestedString(term, "podAffinityTerm", "labelSelector", "matchLabels", "app")
+		if key != "kubernetes.io/hostname" || selected != app {
+			t.Errorf("%s: anti-affinity term %v", driver, term)
+		}
+		if _, required, _ := unstructured.NestedFieldNoCopy(plugin, "affinity", "podAntiAffinity", "requiredDuringSchedulingIgnoredDuringExecution"); required {
+			t.Errorf("%s: a required anti-affinity leaves a replica Pending on a single-host cluster", driver)
+		}
+		args, _, _ := unstructured.NestedStringSlice(plugin, "containerExtraArgs", "csi-attacher")
+		if !slices.Equal(args, []string{"--feature-gates=ReleaseLeaderElectionOnExit=true"}) {
+			t.Errorf("%s: csi-attacher args %v", driver, args)
+		}
+		budget := objectNamed(objects, "PodDisruptionBudget", app)
+		if budget == nil {
+			t.Fatalf("missing PodDisruptionBudget %s", app)
+		}
+		maxUnavailable, _, _ := unstructured.NestedInt64(budget.Object, "spec", "maxUnavailable")
+		policy, _, _ := unstructured.NestedString(budget.Object, "spec", "unhealthyPodEvictionPolicy")
+		selector, _, _ := unstructured.NestedString(budget.Object, "spec", "selector", "matchLabels", "app")
+		if budget.GetNamespace() != "rook-ceph" || maxUnavailable != 1 || policy != "AlwaysAllow" || selector != app {
+			t.Errorf("budget %s: %v", app, budget.Object["spec"])
+		}
+	}
+	// The feature gate was checked in csi-attacher v4.13.0, where it is
+	// alpha. An unknown gate stops the attacher: check it again on a bump.
+	if !slices.Contains(componentNamed(t, "rook").ExtraImages, "registry.k8s.io/sig-storage/csi-attacher:v4.13.0") {
+		t.Error("csi-attacher changed: check that it still knows ReleaseLeaderElectionOnExit")
+	}
+}

@@ -150,8 +150,10 @@ The operator now moves them. For each of these Deployments it checks every
 
 `kube-system/coredns`, `bedrock-system/bedrock-authn`,
 `bedrock-system/bedrock-proxy`, `kube-system/snapshot-controller`,
-`kubevirt/virt-operator`, and the Deployments of the table above except the
-Bedrock operator, which would evict itself.
+`kubevirt/virt-operator`, the CSI controller plugins
+`rook-ceph/rook-ceph.rbd.csi.ceph.com-ctrlplugin` and
+`rook-ceph/rook-ceph.cephfs.csi.ceph.com-ctrlplugin`, and the Deployments of
+the table above except the Bedrock operator, which would evict itself.
 
 When the rollout is complete, all running replicas are on one host and
 another Node is ready, schedulable, matches the node selector and the
