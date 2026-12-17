@@ -25,7 +25,8 @@ fabric_by_label() {
 network_underlay() {
   underlay_is_ready
   wait_jsonpath 180 true get provider-networks.fabric.cloudyfolks.io public -o jsonpath='{.status.ready}'
-  expect_equal 0 "$(kubectl get vlans.fabric.cloudyfolks.io public -o jsonpath='{.spec.id}')" "vlan id"
+  # The flat lab's provider network is untagged; the simulated switch fabric (hack/lab/simnet) tags it.
+  expect_equal "${E2E_PROVIDER_VLAN:-0}" "$(kubectl get vlans.fabric.cloudyfolks.io public -o jsonpath='{.spec.id}')" "vlan id"
   expect_equal "192.0.2.0/24 public" "$(kubectl get subnets.fabric.cloudyfolks.io provider-public -o jsonpath='{.spec.cidrBlock} {.spec.vlan}')" "provider subnet"
   expect_equal true "$(kubectl get network "$TENANT" -o jsonpath='{.spec.enableExternal}')" "default network is external"
   expect_equal public "$(kubectl get subnets.fabric.cloudyfolks.io provider-public -o jsonpath='{.metadata.labels.usability}')" "tenant pool usability"
@@ -691,10 +692,13 @@ network_services_identity() {
 
 guard_namespace=guard-e2e
 guard_leg_address=192.0.2.249
-guard_leg_interface=br-public
+# The legs are the provider bridges on the flat lab. With a tagged provider network (the simulated
+# switch fabric) they are VLAN interfaces of the bridge, for example br-public.100 and br-public.200.
+guard_leg_interface=${E2E_GUARD_LEG_INTERFACE:-br-public}
+guard_services_leg_interface=${E2E_GUARD_SERVICES_LEG_INTERFACE:-br-services}
 guard_input_port=18022
 guard_node_port=30180
-guard_legs='[{"interface":"br-public"},{"interface":"br-services"}]'
+guard_legs="[{\"interface\":\"$guard_leg_interface\"},{\"interface\":\"$guard_services_leg_interface\"}]"
 guard_run_annotation=bedrock.cloudyfolks.io/e2e-host-guard-run
 guard_run_path=/metadata/annotations/${guard_run_annotation//\//~1}
 
@@ -913,7 +917,7 @@ guard_line_has() {
 legs_table_lists_interfaces() {
   local table
   table=$(nft list table inet bedrock_legs) || return 1
-  [[ "$table" == *'"br-public"'* && "$table" == *'"br-services"'* ]]
+  [[ "$table" == *"\"$guard_leg_interface\""* && "$table" == *"\"$guard_services_leg_interface\""* ]]
 }
 
 legs_chain_counts_drops() {
