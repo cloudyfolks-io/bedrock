@@ -295,7 +295,14 @@ Every object is named `sn-*` or listed in `/run/simnet.state`; `bond0`/`bond1` a
 the harness made them. With `--route oob` (default) the hosts keep their default route on `enp1s0`
 and only `198.51.100.0/24` goes through the fabric; `--route fabric` moves the default route to the
 VRRP gateway. `sn-host.service` rebuilds the host side after a reboot. `cluster.yaml.tmpl` is the
-cluster config for an install on the fabric (VIP `172.31.10.250`, `managementInterface: bond0.10`).
+cluster config for an install on the fabric (VIP `172.31.10.250`, `managementInterface: bond0.10`);
+set `TENANT_LEGS` to `[]` for `eipMode: l2` and to the `br-public.30`/`br-public.200` legs for `bgp`.
+
+`SN_EXT_PEER=1` gives the e2e tenant suite its external peer on the fabric: `simnet.sh up` makes the
+netns `bdrext` on each host with `bdrpub0p` (`192.0.2.250/24`) and `bdrsvc0p` (`203.0.112.250/22`),
+cabled to access ports of ToR-A in VLAN 100 and 200 (`sn-p<i>x1`, `sn-p<i>x2`). The suite then runs with
+`E2E_PROVIDER_VLAN=100` and the guard legs `E2E_GUARD_LEG_INTERFACE`/`E2E_GUARD_SERVICES_LEG_INTERFACE`
+on VLAN interfaces of `br-public`. `s1.sh run S1-00` checks the fabric alone, before any install.
 
 ## Cleanup and teardown
 
