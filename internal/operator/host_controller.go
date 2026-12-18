@@ -70,6 +70,11 @@ func (r *HostReconciler) reconcileHost(ctx context.Context, req ctrl.Request) (c
 			return ctrl.Result{}, err
 		}
 	}
+	if lift {
+		if err := r.restartImagePulls(ctx, node.Name); err != nil {
+			return ctrl.Result{}, err
+		}
+	}
 	cluster, err := r.cluster(ctx)
 	if err != nil {
 		return ctrl.Result{}, err
@@ -217,4 +222,41 @@ func (r *HostReconciler) SetupWithManager(mgr ctrl.Manager) error {
 			return r.allHostRequests(ctx)
 		})).
 		Complete(r)
+}
+
+// restartImagePulls deletes the pods of a node that wait in ErrImagePull or
+// ImagePullBackOff when its images-importing taint goes. The DaemonSet pods
+// of the network tolerate every taint and start before k0s has imported the
+// bundle, on a host that cannot reach the registry their first pulls fail,
+// and kubelet then waits up to 5 minutes before it tries the image again,
+// though containerd has it. Their controllers start new pods at once.
+func (r *HostReconciler) restartImagePulls(ctx context.Context, nodeName string) error {
+	reader := r.APIReader
+	if reader == nil {
+		reader = r.Client
+	}
+	var pods corev1.PodList
+	if err := reader.List(ctx, &pods, client.MatchingFields{"spec.nodeName": nodeName}); err != nil {
+		return err
+	}
+	for i := range pods.Items {
+		pod := &pods.Items[i]
+		if pod.DeletionTimestamp != nil || metav1.GetControllerOf(pod) == nil || !waitsForImagePull(pod) {
+			continue
+		}
+		ctrl.Log.WithName("host").Info("restarting a pod that waits for an image pull after the import", "node", nodeName, "pod", pod.Namespace+"/"+pod.Name)
+		if err := r.Client.Delete(ctx, pod, client.GracePeriodSeconds(0)); client.IgnoreNotFound(err) != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func waitsForImagePull(pod *corev1.Pod) bool {
+	for _, status := range slices.Concat(pod.Status.InitContainerStatuses, pod.Status.ContainerStatuses) {
+		if waiting := status.State.Waiting; waiting != nil && (waiting.Reason == "ErrImagePull" || waiting.Reason == "ImagePullBackOff") {
+			return true
+		}
+	}
+	return false
 }

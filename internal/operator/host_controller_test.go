@@ -7,6 +7,7 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -445,6 +446,32 @@ func TestHostReconcilerLiftsTheImportTaintWhenTheAgentReportsTheImages(t *testin
 	if !tainted() {
 		t.Fatal("the taint must stay while the agent reports the import")
 	}
+	// The network DaemonSet pods tolerate the taint and started before the
+	// import: their first pulls failed and kubelet backs off for minutes.
+	pod := func(name, reason string) *corev1.Pod {
+		t.Helper()
+		controller := true
+		p := &corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "default", OwnerReferences: []metav1.OwnerReference{{APIVersion: "apps/v1", Kind: "DaemonSet", Name: "fabric-cni", UID: "u1", Controller: &controller}}},
+			Spec:       corev1.PodSpec{NodeName: "node-2", Containers: []corev1.Container{{Name: "c", Image: "localhost:5001/fabric:v1"}}},
+		}
+		if err := c.Create(ctx, p); err != nil {
+			t.Fatal(err)
+		}
+		p.Status.InitContainerStatuses = []corev1.ContainerStatus{{Name: "init", State: corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: reason}}}}
+		if err := c.Status().Update(ctx, p); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	stuck := pod("fabric-cni-stuck", "ImagePullBackOff")
+	fine := pod("fabric-cni-fine", "PodInitializing")
 	report(nil)
 	waitFor(t, func() bool { return !tainted() })
+	waitFor(t, func() bool {
+		return apierrors.IsNotFound(c.Get(ctx, client.ObjectKeyFromObject(stuck), &corev1.Pod{}))
+	})
+	if err := c.Get(ctx, client.ObjectKeyFromObject(fine), &corev1.Pod{}); err != nil {
+		t.Fatalf("a pod that does not wait for a pull must stay: %v", err)
+	}
 }

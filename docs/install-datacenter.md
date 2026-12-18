@@ -253,7 +253,13 @@ condition `ImagesImported=False` with the reason `Importing` and the count of
 missing images. The operator removes the taint when the agent reports that
 containerd has every image, or after one hour when the agent does not report.
 DaemonSet pods that tolerate every taint (Fabric, Ceph CSI, kube-vip) still
-start at once and can wait for their image for a short time.
+start at once; on a host without a way to the registry their first pulls fail
+and kubelet waits up to 5 minutes before it tries again. When the operator
+removes the taint, it deletes the pods of the node that wait in `ErrImagePull`
+or `ImagePullBackOff`, and their controllers start them again with the
+imported images. A pod whose image k0s imports earlier still waits for the
+back-off of kubelet; on the simulated fabric a joined host was `Ready` 5 to 9
+minutes after `bedrock join` ended.
 
 ```sh
 kubectl get node <name> -o jsonpath='{.spec.taints}'
