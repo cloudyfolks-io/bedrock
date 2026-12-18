@@ -556,7 +556,9 @@ func TestCycleOVSHoldsTheGatewaysOfTheNode(t *testing.T) {
 
 // TestAwaitGatewayReturn checks that the next node waits until fabric-daemon
 // lifted the hold of the node that was replaced, and goes on after the bound
-// when nobody lifts it (a Fabric without the hold).
+// when nobody lifts it (a Fabric without the hold). In the U3 upgrade of S1-B
+// the next node was held while the previous one still was: the cached Node
+// showed the hold of the upgrade, not yet the hand-over.
 func TestAwaitGatewayReturn(t *testing.T) {
 	c, _ := StartTestEnv(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -564,7 +566,9 @@ func TestAwaitGatewayReturn(t *testing.T) {
 	saved := gatewayReturnWait
 	gatewayReturnWait = 5 * time.Second
 	t.Cleanup(func() { gatewayReturnWait = saved })
-	createNode(t, ctx, c, "node-a", map[string]string{roles.FabricGWLabel: "true", gatewayHoldLabel: gatewayHoldNotReady})
+	// The Node still shows the hold of the upgrade, as a cached read right
+	// after the hand-over does: that counts as held.
+	createNode(t, ctx, c, "node-a", map[string]string{roles.FabricGWLabel: "true", gatewayHoldLabel: gatewayHoldUpgrade})
 	go func() {
 		time.Sleep(time.Second)
 		var node corev1.Node

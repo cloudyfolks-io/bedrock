@@ -196,7 +196,10 @@ func awaitGatewayReturn(ctx context.Context, c client.Client, name string, inter
 		if err := c.Get(ctx, client.ObjectKey{Name: name}, &node); err != nil {
 			return apierrors.IsNotFound(err), "", nil
 		}
-		return node.Labels[gatewayHoldLabel] != gatewayHoldNotReady, "", nil
+		// The cached Node may not show the hand-over to fabric-daemon yet:
+		// the hold of the upgrade counts as held too.
+		hold := node.Labels[gatewayHoldLabel]
+		return hold != gatewayHoldNotReady && hold != gatewayHoldUpgrade, "", nil
 	})
 	if ctx.Err() != nil {
 		return ctx.Err()
