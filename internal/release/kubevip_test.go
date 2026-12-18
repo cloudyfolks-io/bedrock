@@ -13,7 +13,7 @@ func TestKubeVIPDaemonKeepsTheAddressThroughSlowLeaseRenewals(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := map[string]string{"vip_leaseduration": "15", "vip_renewdeadline": "10", "vip_retryperiod": "2"}
+	want := map[string]string{"vip_leaseduration": "10", "vip_renewdeadline": "7", "vip_retryperiod": "1"}
 	for _, obj := range objects {
 		if obj.GetKind() != "DaemonSet" || obj.GetName() != "kube-vip" {
 			continue

@@ -453,9 +453,9 @@ If the identity range has no free address, the Network gets `Ready=False` with t
 
 ### kube-vip leases
 
-The kube-vip DaemonSet uses a lease time of 15 seconds, a renew deadline of 10 seconds and a retry period of 2 seconds.
-A slow lease write must not move an address, because each move resets every flow on it.
-A node that stops still loses its addresses to another node in 15 seconds.
+The kube-vip DaemonSet uses a lease time of 10 seconds, a renew deadline of 7 seconds and a retry period of 1 second.
+A slow lease write must not move an address, because each move resets every flow on it: a holder keeps the lease while each write takes less than 7 seconds (the earlier values of 5, 3 and 1 seconds moved the addresses on a 3-second write).
+A node that stops loses its addresses to another node after the lease time, plus up to one retry period and the gratuitous ARP: about 11 to 12 seconds (about 19 seconds with the earlier 15, 10 and 2 seconds, measured on the simulated fabric).
 The DaemonSet sets these values itself, so they win over the ConfigMap `kube-vip` of an older release.
 
 ## Elastic IPs

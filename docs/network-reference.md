@@ -234,7 +234,7 @@ proves every host pair.
 
 | Event | What moves | What the switch sees |
 |---|---|---|
-| API VIP failover (kube-vip, lease 15 s) | The VIP moves to another controller with that controller's MAC | Gratuitous ARP for the VIP from the new holder |
+| API VIP failover (kube-vip, lease 10 s) | The VIP moves to another controller with that controller's MAC | Gratuitous ARP for the VIP from the new holder |
 | L2 gateway failover (OVN, BFD between chassis) | The gateway port keeps its MAC and moves to another gateway host | MAC move of `#VPCs x #tenant provider networks` MACs to another port at once |
 | Live migration | Nothing on the provider network (NAT is centralized) | Nothing |
 
