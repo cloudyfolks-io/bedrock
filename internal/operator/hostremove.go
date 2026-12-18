@@ -613,8 +613,20 @@ func purgeOSDs(ctx context.Context, env RemoveEnv, target removalTarget, ceph *c
 		if err := scaleDeployment(ctx, env.Client, storageNamespace, rookOSDPrefix+id, 0); err != nil {
 			return err
 		}
+		// The OSD pod takes some seconds to stop after the scale-down, and
+		// ceph osd purge refuses an OSD that is not down yet (EBUSY): mark
+		// it down and try again until the daemon is gone.
 		env.Log("purging osd." + id)
-		if _, err := cephRun(ctx, env, "osd", "purge", id, "--yes-i-really-mean-it"); err != nil {
+		if err := poll(ctx, env, func() (bool, string, error) {
+			if _, err := cephRun(ctx, env, "osd", "down", id); err != nil {
+				return false, "", err
+			}
+			_, err := cephRun(ctx, env, "osd", "purge", id, "--yes-i-really-mean-it")
+			if err != nil && strings.Contains(err.Error(), "is not `down`") {
+				return false, fmt.Sprintf("waiting for osd.%s to stop", id), nil
+			}
+			return err == nil, "", err
+		}); err != nil {
 			return err
 		}
 	}

@@ -197,6 +197,7 @@ func TestOSDHostsLeaveOutARemovingHost(t *testing.T) {
 type removalCeph struct {
 	tree     map[string][]crushOSD
 	safeWait int
+	downs    int
 	calls    []string
 }
 
@@ -257,7 +258,14 @@ func (f *removalCeph) exec(_ context.Context, _, pod, _ string, command []string
 			return nil, fmt.Errorf("Error EBUSY: OSD(s) 3 have 12 pgs currently mapped to them")
 		}
 		return nil, nil
+	case strings.HasPrefix(line, "ceph osd down 3"):
+		f.downs++
+		return nil, nil
 	case strings.HasPrefix(line, "ceph osd purge 3"):
+		// The OSD pod is still stopping at the first try.
+		if f.downs < 2 {
+			return nil, fmt.Errorf("Error EBUSY: osd.3 is not `down`.")
+		}
 		f.tree["n4"] = nil
 		return nil, nil
 	case strings.HasPrefix(line, "ceph osd crush rm n4"):
