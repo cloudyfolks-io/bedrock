@@ -39,6 +39,18 @@ class GuardLegsTest(unittest.TestCase):
         self.assertEqual(iface, "br-public.100")
         self.assertEqual(json.loads(legs), [{"interface": "br-public.100"}, {"interface": "br-public.200"}])
 
+    def test_the_transit_leg_of_bgp_mode_keeps_the_bgp_peers_allowed(self):
+        out = run('echo "$guard_legs"; echo "$guard_leg_address $guard_leg_gateway"',
+                  E2E_GUARD_LEG_INTERFACE="br-public.30", E2E_GUARD_SERVICES_LEG_INTERFACE="br-public.200",
+                  E2E_GUARD_LEG_ALLOW_SOURCES="100.65.0.2/32,100.65.0.3/32",
+                  E2E_GUARD_LEG_ADDRESS="100.65.0.249", E2E_GUARD_LEG_GATEWAY="100.65.0.2")
+        self.assertEqual(out.returncode, 0, out.stderr)
+        legs, addresses = out.stdout.splitlines()
+        self.assertEqual(json.loads(legs), [
+            {"interface": "br-public.30", "allowSources": ["100.65.0.2/32", "100.65.0.3/32"]},
+            {"interface": "br-public.200"}])
+        self.assertEqual(addresses, "100.65.0.249 100.65.0.2")
+
     def test_the_legs_table_check_looks_for_the_configured_interfaces(self):
         env = dict(E2E_GUARD_LEG_INTERFACE="br-public.100", E2E_GUARD_SERVICES_LEG_INTERFACE="br-public.200")
         ok = run("nft() { printf '%s\\n' '" + NFT_TABLE % ("br-public.100", "br-public.200") + "'; }; legs_table_lists_interfaces", **env)
@@ -109,6 +121,14 @@ network_underlay
         out = run(body, E2E_EIP_MODE="bgp").stdout.splitlines()
         self.assertEqual(out, ["ip -n bdrext route replace 192.0.2.7/32 via 192.0.2.1 dev bdrpub0p",
                                "ip -n bdrext route del 192.0.2.7/32"])
+
+
+    def test_the_guard_host_routes_its_replies_through_the_tor_only_in_bgp_mode(self):
+        body = 'ip() { echo "ip $*"; }; provider_host_route 192.0.2.9 br-public.100; provider_host_route 192.0.2.9 br-public.100 del'
+        self.assertEqual(run(body).stdout, "")
+        out = run(body, E2E_EIP_MODE="bgp").stdout.splitlines()
+        self.assertEqual(out, ["ip route replace 192.0.2.9/32 via 192.0.2.1 dev br-public.100 onlink",
+                               "ip route del 192.0.2.9/32 dev br-public.100"])
 
 
 if __name__ == "__main__":

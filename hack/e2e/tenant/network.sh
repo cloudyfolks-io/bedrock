@@ -255,6 +255,19 @@ provider_peer_route() {
   fi
 }
 
+# provider_host_route ADDRESS INTERFACE [del]: the same for a host address on the tenant provider network
+# (the guard address of network_host_guard): its replies to an address of the pool go to the ToR. In bgp
+# mode Fabric routes the pool (an overlay subnet) to ovn0, so the kernel keeps that route, not the
+# connected route of the guard address, and the gateway is on-link only by the onlink flag.
+provider_host_route() {
+  [ "$(eip_mode)" = bgp ] || return 0
+  if [ "${3:-}" = del ]; then
+    ip route del "$1/32" dev "$2" 2>/dev/null || true
+  else
+    ip route replace "$1/32" via "$guard_leg_gateway" dev "$2" onlink
+  fi
+}
+
 # provider_peer_reaches ADDRESS: the external peer reaches the address: in l2 mode it resolves it by ARP
 # on the provider network first.
 provider_peer_reaches() {
@@ -736,14 +749,19 @@ network_services_identity() {
 }
 
 guard_namespace=guard-e2e
-guard_leg_address=192.0.2.249
+# In bgp mode the tenant VLAN of the flat lab does not reach the host: the guard leg is the transit leg
+# (E2E_GUARD_LEG_INTERFACE, an address of the transit network in E2E_GUARD_LEG_ADDRESS, its gateway in
+# E2E_GUARD_LEG_GATEWAY), and E2E_GUARD_LEG_ALLOW_SOURCES (a comma list) keeps the BGP peers allowed.
+guard_leg_address=${E2E_GUARD_LEG_ADDRESS:-192.0.2.249}
+guard_leg_gateway=${E2E_GUARD_LEG_GATEWAY:-192.0.2.1}
 # The legs are the provider bridges on the flat lab. With a tagged provider network (the simulated
 # switch fabric) they are VLAN interfaces of the bridge, for example br-public.100 and br-public.200.
 guard_leg_interface=${E2E_GUARD_LEG_INTERFACE:-br-public}
 guard_services_leg_interface=${E2E_GUARD_SERVICES_LEG_INTERFACE:-br-services}
 guard_input_port=18022
 guard_node_port=30180
-guard_legs="[{\"interface\":\"$guard_leg_interface\"},{\"interface\":\"$guard_services_leg_interface\"}]"
+guard_legs=$(jq -cn --arg leg "$guard_leg_interface" --arg services "$guard_services_leg_interface" --arg allow "${E2E_GUARD_LEG_ALLOW_SOURCES:-}" '
+  [{interface: $leg} + (if $allow == "" then {} else {allowSources: ($allow | split(","))} end), {interface: $services}]')
 guard_run_annotation=bedrock.cloudyfolks.io/e2e-host-guard-run
 guard_run_path=/metadata/annotations/${guard_run_annotation//\//~1}
 
@@ -1149,6 +1167,10 @@ host_guard_cleanup() {
   if [ "$cleanup_failed" -eq 0 ]; then
     guard_cleanup_step restore_run host-guard/
   fi
+  if [ "$guard_owns_route" = 1 ]; then
+    guard_cleanup_step provider_host_route "$guard_gateway_address" "$guard_leg_interface" del
+    guard_cleanup_step provider_peer_route "$guard_gateway_address" del
+  fi
   if [ "$guard_owns_address" = 1 ]; then
     guard_cleanup_step ip addr del "$guard_leg_address/24" dev "$guard_leg_interface"
   fi
@@ -1194,6 +1216,11 @@ host_guard_checks() {
   guard_owns_gateway=1
   wait_reason 120 elasticip igw-ip Ready Attached -n "$NS"
   wait_reason 180 internetgateway igw1 Ready Programmed -n "$NS"
+  guard_gateway_address=$(elastic_ip_address igw-ip)
+  provider_host_route "$guard_gateway_address" "$guard_leg_interface"
+  guard_owns_route=1
+  # The control ping of the probe goes to bdrext.
+  provider_peer_route "$guard_gateway_address"
   guard_probe_manifest | kubectl -n "$NS" create -f -
   guard_owns_vm=1
   wait_jsonpath 600 Running -n "$NS" get virtualmachine guard-probe -o jsonpath='{.status.phase}'
@@ -1222,7 +1249,7 @@ network_host_guard() {
     local guard_input_fd= guard_input_pid= guard_previous_legs= guard_run_id= guard_cluster_uid=
     local guard_setup_version=
     local guard_owns_namespace=0 guard_owns_address=0 guard_owns_vm=0
-    local guard_owns_gateway=0 guard_owns_ip=0
+    local guard_owns_gateway=0 guard_owns_ip=0 guard_owns_route=0 guard_gateway_address=
     kubectl() { timeout --kill-after=1s 8s kubectl --request-timeout=5s "$@"; }
     host_guard_preflight || return 1
     trap 'host_guard_cleanup "$?"' EXIT

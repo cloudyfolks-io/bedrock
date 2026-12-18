@@ -302,7 +302,7 @@ set `TENANT_LEGS` to `[]` for `eipMode: l2` and to the `br-public.30`/`br-public
 netns `bdrext` on the host with that index (the host that runs the suite) with `bdrpub0p` (`192.0.2.250/24`) and `bdrsvc0p` (`203.0.112.250/22`),
 cabled to access ports of ToR-A in VLAN 100 and 200 (`sn-p<i>x1`, `sn-p<i>x2`). The suite then runs with
 `E2E_PROVIDER_VLAN=100` (with `eipMode: bgp` also `E2E_EIP_MODE=bgp`: the suite then checks the transit Vlan (`E2E_TRANSIT_VLAN`, 30) and the overlay tenant pool, and `bdrext` reaches an elastic IP through the ToR, which learned its /32 by BGP, instead of by ARP) and the guard legs `E2E_GUARD_LEG_INTERFACE`/`E2E_GUARD_SERVICES_LEG_INTERFACE`
-on VLAN interfaces of `br-public`. Make `br-public.100` and `br-public.200` on every host, not only on the
+on VLAN interfaces of `br-public`. In bgp mode VLAN 100 does not reach the hosts (the trunk carries only the Vlans of the cluster), so the guard leg is the transit leg: `E2E_GUARD_LEG_INTERFACE=br-public.30`, `E2E_GUARD_LEG_ADDRESS=100.65.0.249`, `E2E_GUARD_LEG_GATEWAY=100.65.0.2` and `E2E_GUARD_LEG_ALLOW_SOURCES=100.65.0.2/32,100.65.0.3/32`, which keeps the BGP sessions up while the guard is on. Make `br-public.100` and `br-public.200` (in bgp mode `br-public.30` with an address of the transit network) on every host, not only on the
 host that runs the suite: `network_host_guard` waits for the guard on all hosts (`LegInterfaceMissing` otherwise). The Container steps pull with
 `PullAlways`, so every host needs a way to `docker.io` (`--egress`, or a pull-through mirror in
 `certs.d/docker.io/hosts.toml`); the fabric alone has no egress. `s1.sh run S1-00` checks the fabric alone, before any install.
