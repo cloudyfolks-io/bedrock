@@ -22,6 +22,7 @@ import (
 
 	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/release"
+	"github.com/cloudyfolks-io/bedrock/internal/roles"
 )
 
 func ovsPod(name, node, revision string, ready bool) corev1.Pod {
@@ -488,5 +489,67 @@ func TestComponentsPhaseAppliesThePodMTUOfTheCluster(t *testing.T) {
 func TestComponentsPhaseTable(t *testing.T) {
 	if newPhases()[v1alpha1.PhaseComponents] == nil || oldPhases()[v1alpha1.PhaseComponents] != nil {
 		t.Fatal("only the new operator runs Components")
+	}
+}
+
+func createNode(t *testing.T, ctx context.Context, c client.Client, name string, labels map[string]string) {
+	t.Helper()
+	node := corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: labels}}
+	if err := c.Create(ctx, &node); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func nodeLabel(t *testing.T, ctx context.Context, c client.Client, name, key string) string {
+	t.Helper()
+	var node corev1.Node
+	if err := c.Get(ctx, client.ObjectKey{Name: name}, &node); err != nil {
+		t.Fatal(err)
+	}
+	return node.Labels[key]
+}
+
+// TestCycleOVSHoldsTheGatewaysOfTheNode is the regression test of the U1
+// gateway flap: the upgrade restarted ovs-ovn on the gateway node, the
+// gateway moved away and straight back to the restarted node before it was
+// ready, and the EIPs were lost for 15.6 s. The upgrade must put the gateway
+// hold on a gateway node before it deletes the node's ovs-ovn pod, and hand
+// it to fabric-daemon once the new pod is ready.
+func TestCycleOVSHoldsTheGatewaysOfTheNode(t *testing.T) {
+	c, _ := StartTestEnv(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	t.Cleanup(cancel)
+	saved := gatewayMoveWait
+	gatewayMoveWait = 10 * time.Millisecond
+	t.Cleanup(func() { gatewayMoveWait = saved })
+	createOVSDaemonSet(t, ctx, c)
+	createNode(t, ctx, c, "node-a", map[string]string{roles.FabricGWLabel: "true"})
+	createNode(t, ctx, c, "node-b", nil)
+	createNode(t, ctx, c, "node-c", map[string]string{roles.FabricGWLabel: "true", gatewayHoldLabel: gatewayHoldNotReady})
+	createPod(t, ctx, c, ovsPod("ovs-ovn-a", "node-a", "old", true))
+	createPod(t, ctx, c, ovsPod("ovs-ovn-b", "node-b", "old", true))
+	createPod(t, ctx, c, ovsPod("ovs-ovn-c", "node-c", "old", true))
+
+	done, _, err := cycleOVSOn(ctx, c, "node-a")
+	if err != nil || done {
+		t.Fatalf("the first pass replaces the pod: %t %v", done, err)
+	}
+	if got := nodeLabel(t, ctx, c, "node-a", gatewayHoldLabel); got != gatewayHoldUpgrade {
+		t.Fatalf("gateway hold of node-a when its ovs-ovn pod is deleted: %q", got)
+	}
+	var pod corev1.Pod
+	if err := c.Get(ctx, client.ObjectKey{Namespace: fabricNamespace, Name: "ovs-ovn-a"}, &pod); err == nil && pod.DeletionTimestamp == nil {
+		t.Fatal("the ovs-ovn pod of node-a was not deleted")
+	}
+
+	controller := &fakeDaemonSetController{}
+	go controller.run(ctx, c, []string{"node-a", "node-b", "node-c"})
+	if err := cycleOVS(ctx, c, 50*time.Millisecond); err != nil {
+		t.Fatal(err)
+	}
+	for node, want := range map[string]string{"node-a": gatewayHoldNotReady, "node-b": "", "node-c": gatewayHoldNotReady} {
+		if got := nodeLabel(t, ctx, c, node, gatewayHoldLabel); got != want {
+			t.Fatalf("gateway hold of %s after the cycle: %q, want %q", node, got, want)
+		}
 	}
 }
