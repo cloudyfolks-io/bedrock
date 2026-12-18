@@ -110,11 +110,13 @@ func TestRemovalGateKeepsCephPoolsPlaceable(t *testing.T) {
 		ceph   cephRemovalFacts
 		want   string
 	}{
-		"three hosts, size three": {targetOf("n3", &v1alpha1.Host{ObjectMeta: metav1.ObjectMeta{Name: "n3"}, Spec: v1alpha1.HostSpec{Roles: []string{v1alpha1.RoleCephOSD}}}, nil), cephRemovalFacts{Report: removalCleanReport(64), Tree: crushTreeOf("n1", "n2", "n3"), Pools: pools}, "ceph: pool block has size 3, only 2 OSD hosts would remain; lower storage.replicas or add a host first"},
-		"under min_size":          {targetOf("n2", nil, nil), cephRemovalFacts{Report: removalCleanReport(64), Tree: crushTreeOf("n1", "n2"), Pools: pools}, "ceph: pool block needs 2 hosts for min_size, only 1 OSD hosts would remain; I/O would stop. Add an OSD host first"},
-		"four hosts":              {targetOf("n4", nil, nil), cephRemovalFacts{Report: removalCleanReport(64), Tree: crushTreeOf("n1", "n2", "n3", "n4"), Pools: pools}, ""},
-		"PGs not clean":           {targetOf("n4", nil, nil), cephRemovalFacts{Report: cephReport{Health: "HEALTH_WARN", PGs: 64, CleanPGs: 60, ActivePGs: 64}, Tree: crushTreeOf("n1", "n2", "n3", "n4"), Pools: pools}, "ceph: 4 of 64 PGs are not active+clean. Wait until every PG is active+clean"},
-		"worker without OSDs":     {targetOf("w1", &worker, nil), cephRemovalFacts{Report: cephReport{Health: "HEALTH_WARN", PGs: 64, CleanPGs: 1, ActivePGs: 1}, Tree: crushTreeOf("n1"), Pools: pools}, ""},
+		"three hosts, size three":   {targetOf("n3", &v1alpha1.Host{ObjectMeta: metav1.ObjectMeta{Name: "n3"}, Spec: v1alpha1.HostSpec{Roles: []string{v1alpha1.RoleCephOSD}}}, nil), cephRemovalFacts{Report: removalCleanReport(64), Tree: crushTreeOf("n1", "n2", "n3"), Pools: pools}, "ceph: pool block has size 3, only 2 OSD hosts would remain; 3 copies do not fit on 2 hosts"},
+		"under min_size":            {targetOf("n2", nil, nil), cephRemovalFacts{Report: removalCleanReport(64), Tree: crushTreeOf("n1", "n2"), Pools: pools}, "ceph: pool block needs 2 hosts for min_size, only 1 OSD hosts would remain; I/O would stop. Add an OSD host first"},
+		"four hosts":                {targetOf("n4", nil, nil), cephRemovalFacts{Report: removalCleanReport(64), Tree: crushTreeOf("n1", "n2", "n3", "n4"), Pools: pools}, ""},
+		"PGs not clean":             {targetOf("n4", nil, nil), cephRemovalFacts{Report: cephReport{Health: "HEALTH_WARN", PGs: 64, CleanPGs: 60, ActivePGs: 64}, Tree: crushTreeOf("n1", "n2", "n3", "n4"), Pools: pools}, "ceph: 4 of 64 PGs are not active+clean. Wait until every PG is active+clean"},
+		"three hosts, two pools":    {targetOf("n3", nil, nil), cephRemovalFacts{Report: removalCleanReport(64), Tree: crushTreeOf("n1", "n2", "n3"), Pools: []cephPool{{Name: "bedrock-block", Size: 3, MinSize: 2}, {Name: ".mgr", Size: 3, MinSize: 2}}}, "ceph: pools bedrock-block, .mgr have size 3, only 2 OSD hosts would remain; 3 copies do not fit on 2 hosts"},
+		"under min_size, two pools": {targetOf("n2", nil, nil), cephRemovalFacts{Report: removalCleanReport(64), Tree: crushTreeOf("n1", "n2"), Pools: []cephPool{{Name: "bedrock-block", Size: 3, MinSize: 2}, {Name: ".mgr", Size: 3, MinSize: 2}}}, "ceph: pools bedrock-block, .mgr need 2 hosts for min_size, only 1 OSD hosts would remain; I/O would stop. Add an OSD host first"},
+		"worker without OSDs":       {targetOf("w1", &worker, nil), cephRemovalFacts{Report: cephReport{Health: "HEALTH_WARN", PGs: 64, CleanPGs: 1, ActivePGs: 1}, Tree: crushTreeOf("n1"), Pools: pools}, ""},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -202,7 +204,23 @@ type removalCeph struct {
 	// noConf fails that many ceph calls as a new operator pod does
 	// before it writes the Ceph configuration.
 	noConf int
-	calls    []string
+	calls  []string
+	// host and osd are the target and its OSD; n4 and 3 when empty.
+	host string
+	osd  int
+	// status and pools answer ceph status and ceph osd pool ls detail;
+	// a clean status and one size-3 pool when empty.
+	status string
+	pools  string
+	// neverSafe fails every ceph osd safe-to-destroy.
+	neverSafe bool
+}
+
+func (f *removalCeph) target() (string, string) {
+	if f.host == "" {
+		return "n4", "3"
+	}
+	return f.host, fmt.Sprint(f.osd)
 }
 
 func (f *removalCeph) treeJSON() []byte {
@@ -243,34 +261,35 @@ func (f *removalCeph) treeJSON() []byte {
 func (f *removalCeph) exec(_ context.Context, _, pod, _ string, command []string) ([]byte, error) {
 	line := strings.Join(command, " ")
 	f.calls = append(f.calls, pod+": "+line)
+	host, osd := f.target()
 	switch {
 	case strings.HasPrefix(line, "ceph status"):
-		return []byte(cleanCephStatusJSON), nil
+		return []byte(cmpOr(f.status, cleanCephStatusJSON)), nil
 	case strings.HasPrefix(line, "ceph osd tree"):
 		return f.treeJSON(), nil
 	case strings.HasPrefix(line, "ceph osd pool ls detail"):
-		return []byte(`[{"pool_name":"block","size":3,"min_size":2}]`), nil
-	case strings.HasPrefix(line, "ceph osd crush reweight osd.3 0"):
-		f.tree["n4"][0].CrushWeight = 0
+		return []byte(cmpOr(f.pools, `[{"pool_name":"block","size":3,"min_size":2}]`)), nil
+	case strings.HasPrefix(line, "ceph osd crush reweight osd."+osd+" 0 "):
+		f.tree[host][0].CrushWeight = 0
 		return nil, nil
-	case strings.HasPrefix(line, "ceph osd out 3"):
-		f.tree["n4"][0].Reweight = 0
+	case strings.HasPrefix(line, "ceph osd out "+osd+" "):
+		f.tree[host][0].Reweight = 0
 		return nil, nil
 	case strings.HasPrefix(line, "ceph osd safe-to-destroy"):
-		if f.safeWait > 0 || f.tree["n4"][0].Reweight > 0 {
+		if f.neverSafe || f.safeWait > 0 || f.tree[host][0].Reweight > 0 {
 			f.safeWait--
-			return nil, fmt.Errorf("Error EBUSY: OSD(s) 3 have 12 pgs currently mapped to them")
+			return nil, fmt.Errorf("Error EBUSY: OSD(s) %s have 12 pgs currently mapped to them", osd)
 		}
 		return nil, nil
-	case strings.HasPrefix(line, "ceph osd down 3"):
+	case strings.HasPrefix(line, "ceph osd down "+osd+" "):
 		f.downs++
 		return nil, nil
-	case strings.HasPrefix(line, "ceph osd purge 3"):
+	case strings.HasPrefix(line, "ceph osd purge "+osd+" "):
 		// The OSD pod is still stopping at the first try.
 		if f.downs < 2 {
-			return nil, fmt.Errorf("Error EBUSY: osd.3 is not `down`.")
+			return nil, fmt.Errorf("Error EBUSY: osd.%s is not `down`.", osd)
 		}
-		f.tree["n4"] = nil
+		f.tree[host] = nil
 		return nil, nil
 	case strings.HasPrefix(line, "ceph quorum_status") && f.noConf > 0:
 		f.noConf--
@@ -282,14 +301,15 @@ func (f *removalCeph) exec(_ context.Context, _, pod, _ string, command []string
 		}
 		raw, _ := json.Marshal(map[string]any{"quorum_names": f.mons, "monmap": map[string]any{"mons": mons}})
 		return raw, nil
-	case strings.HasPrefix(line, "ceph mon remove d"):
-		f.mons = slices.DeleteFunc(f.mons, func(mon string) bool { return mon == "d" })
+	case strings.HasPrefix(line, "ceph mon remove "):
+		id := command[3]
+		f.mons = slices.DeleteFunc(f.mons, func(mon string) bool { return mon == id })
 		return nil, nil
-	case strings.HasPrefix(line, "ceph osd crush rm n4"):
-		delete(f.tree, "n4")
+	case strings.HasPrefix(line, "ceph osd crush rm "+host+" "):
+		delete(f.tree, host)
 		return nil, nil
 	case strings.Contains(line, "cluster/status"):
-		return []byte("Servers:\n    a1 (a1 at ssl:[10.0.0.1]:6643) (self)\n    d4 (d4 at ssl:[10.0.0.4]:6643) next_index=2\n"), nil
+		return []byte("Servers:\n    a1 (a1 at ssl:[10.0.0.1]:6643) (self)\n    c3 (c3 at ssl:[10.0.0.3]:6643) next_index=2\n    d4 (d4 at ssl:[10.0.0.4]:6643) next_index=2\n"), nil
 	case strings.Contains(line, "cluster/kick"):
 		return nil, nil
 	}
@@ -513,13 +533,12 @@ func TestRemoveHostRefusesBeforeChangingAnything(t *testing.T) {
 	}, Interval: time.Millisecond, Log: func(string) {}}
 	err = RemoveHost(ctx, env, "n3")
 	var refused *RemovalRefusedError
-	if !errors.As(err, &refused) || !strings.Contains(err.Error(), "refusing to remove n3") || !strings.Contains(err.Error(), "leaves 2 controllers") {
+	if !errors.As(err, &refused) || !strings.Contains(err.Error(), "refusing to remove n3") || !strings.Contains(err.Error(), "leaves 2 controllers; 2 etcd members tolerate no failure") {
 		t.Fatalf("err %v", err)
 	}
-	for _, problem := range refused.Problems {
-		if !strings.Contains(problem, ". ") {
-			t.Fatalf("problem %q must say what to do", problem)
-		}
+	// n3 runs: the safe path is to join the replacement first.
+	if !strings.Contains(err.Error(), "Join the replacement host first and wait for HEALTH_OK, then remove n3") || strings.Contains(err.Error(), "--dead") {
+		t.Fatalf("a live host must be told to join the replacement first: %v", err)
 	}
 	var node corev1.Node
 	if err := c.Get(ctx, client.ObjectKey{Name: "n3"}, &node); err != nil || node.Spec.Unschedulable {
@@ -528,5 +547,207 @@ func TestRemoveHostRefusesBeforeChangingAnything(t *testing.T) {
 	var host v1alpha1.Host
 	if err := c.Get(ctx, client.ObjectKey{Name: "n3"}, &host); err != nil || removing(host) {
 		t.Fatalf("host marked: %v", err)
+	}
+}
+
+const (
+	undersizedCephStatusJSON = `{"health":{"status":"HEALTH_WARN"},"osdmap":{"num_up_osds":2},"pgmap":{"num_pgs":64,"misplaced_objects":0,"pgs_by_state":[{"state_name":"active+undersized+degraded","count":64}]}}`
+	twoPoolsJSON             = `[{"pool_name":"bedrock-block","size":3,"min_size":2},{"pool_name":".mgr","size":3,"min_size":2}]`
+)
+
+// deadHostWorld is a cluster of n hosts n1..nN, each a controller, an OSD
+// host and a Fabric master, whose last host is down: its Node is NotReady
+// and its OSD down. The Rook operator pod that ran on it stays Terminating,
+// as on a real NotReady Node.
+type deadHostWorld struct {
+	t       *testing.T
+	ctx     context.Context
+	c       client.Client
+	ceph    *removalCeph
+	dead    string
+	deadMon string
+	members map[string]string
+	local   []string
+	logs    []string
+	// onDrop runs when the removal waits for the operator to drop the
+	// host from the CephCluster.
+	onDrop func()
+	env    RemoveEnv
+}
+
+func newDeadHostWorld(t *testing.T, n int, listed bool) *deadHostWorld {
+	t.Helper()
+	ctx := context.Background()
+	scheme, err := Scheme()
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := &deadHostWorld{t: t, ctx: ctx, dead: fmt.Sprintf("n%d", n), deadMon: string(rune('a' + n - 1)), members: map[string]string{}}
+	hosts, nodes := removalControllers(n, true)
+	nodes[n-1] = removalNode(w.dead, fmt.Sprintf("10.0.0.%d", n), false)
+	stuck := removalPod("rook-ceph-operator-0", storageNamespace, "rook-ceph-operator", w.dead)
+	stuck.DeletionTimestamp = &metav1.Time{Time: time.Now()}
+	stuck.Finalizers = []string{"test/kubelet-gone"}
+	objects := []client.Object{stuck, removalPod("rook-ceph-operator-1", storageNamespace, "rook-ceph-operator", "n1"), removalPod("ovn-central-1", fabricNamespace, ovnCentralDeployment, "n1"),
+		removalDeployment(fmt.Sprintf("rook-ceph-osd-%d", n-1), "rook-ceph-osd", w.dead), removalDeployment("rook-ceph-operator", "rook-ceph-operator", "")}
+	var storageNodes []any
+	var endpoints, mapping []string
+	mons := []string{}
+	ceph := &removalCeph{tree: map[string][]crushOSD{}, host: w.dead, osd: n - 1}
+	for i := range hosts {
+		name, mon := hosts[i].Name, string(rune('a'+i))
+		objects = append(objects, &hosts[i], &nodes[i], removalDeployment(rookMonApp+"-"+mon, rookMonApp, name))
+		if name != w.dead || listed {
+			storageNodes = append(storageNodes, map[string]any{"name": name})
+		}
+		endpoints = append(endpoints, fmt.Sprintf("%s=10.1.0.%d:6789", mon, i+1))
+		mapping = append(mapping, fmt.Sprintf(`"%s":{"Name":"%s"}`, mon, name))
+		mons = append(mons, mon)
+		ceph.tree[name] = []crushOSD{{ID: i, Up: name != w.dead, Reweight: 1, CrushWeight: 0.1}}
+		w.members[name] = fmt.Sprintf("https://10.0.0.%d:2380", i+1)
+	}
+	ceph.mons = mons
+	objects = append(objects, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: storageNamespace, Name: rookMonEndpoints}, Data: map[string]string{
+		"data": strings.Join(endpoints, ","), "mapping": `{"node":{` + strings.Join(mapping, ",") + `}}`,
+	}})
+	w.c = fake.NewClientBuilder().WithScheme(scheme).WithObjects(objects...).WithStatusSubresource(&corev1.Node{}, &corev1.Pod{}).Build()
+	cluster := &unstructured.Unstructured{Object: map[string]any{"apiVersion": "ceph.rook.io/v1", "kind": "CephCluster", "metadata": map[string]any{"name": storageNamespace, "namespace": storageNamespace},
+		"spec": map[string]any{"storage": map[string]any{"nodes": storageNodes}}}}
+	if err := w.c.Create(ctx, cluster); err != nil {
+		t.Fatal(err)
+	}
+	w.ceph = ceph
+	run := func(_ context.Context, name string, args ...string) (string, error) {
+		w.local = append(w.local, name+" "+strings.Join(args, " "))
+		if slices.Equal(args, []string{"etcd", "member-list"}) {
+			raw, _ := json.Marshal(map[string]any{"members": w.members})
+			return string(raw), nil
+		}
+		if len(args) == 4 && args[1] == "leave" && args[3] == fmt.Sprintf("10.0.0.%d", n) {
+			delete(w.members, w.dead)
+			return "", nil
+		}
+		return "", fmt.Errorf("unexpected %v", args)
+	}
+	log := func(line string) {
+		w.logs = append(w.logs, line)
+		switch {
+		case line == "waiting for the Rook operator to stop":
+			if err := w.c.Delete(ctx, &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "rook-ceph-operator-1", Namespace: storageNamespace}}); client.IgnoreNotFound(err) != nil {
+				t.Error(err)
+			}
+		case line == "waiting for the Rook operator to start":
+			if err := w.c.Create(ctx, removalPod("rook-ceph-operator-1", storageNamespace, "rook-ceph-operator", "n1")); err != nil && !apierrors.IsAlreadyExists(err) {
+				t.Error(err)
+			}
+			ceph.noConf = 2
+		case strings.HasPrefix(line, "waiting for the operator to drop") && w.onDrop != nil:
+			w.onDrop()
+		}
+	}
+	w.env = RemoveEnv{Client: w.c, Exec: ceph.exec, Local: run, Interval: time.Millisecond, Log: log}
+	return w
+}
+
+func (w *deadHostWorld) mustBeGone() {
+	w.t.Helper()
+	for _, obj := range []client.Object{&v1alpha1.Host{ObjectMeta: metav1.ObjectMeta{Name: w.dead}}, &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: w.dead}}} {
+		if err := w.c.Get(w.ctx, client.ObjectKeyFromObject(obj), obj); !apierrors.IsNotFound(err) {
+			w.t.Errorf("%T %s still exists: %v", obj, obj.GetName(), err)
+		}
+	}
+	if _, ok := w.members[w.dead]; ok {
+		w.t.Errorf("etcd member %s still there", w.dead)
+	}
+	if _, ok := w.ceph.tree[w.dead]; ok {
+		w.t.Errorf("CRUSH host %s still there", w.dead)
+	}
+	if slices.Contains(w.ceph.mons, w.deadMon) {
+		w.t.Errorf("the monitor of %s is still in the monmap %v", w.dead, w.ceph.mons)
+	}
+}
+
+func (w *deadHostWorld) mustNotChange() {
+	w.t.Helper()
+	var node corev1.Node
+	if err := w.c.Get(w.ctx, client.ObjectKey{Name: w.dead}, &node); err != nil || node.Spec.Unschedulable {
+		w.t.Fatalf("node changed: %v %v", node.Spec.Unschedulable, err)
+	}
+	var host v1alpha1.Host
+	if err := w.c.Get(w.ctx, client.ObjectKey{Name: w.dead}, &host); err != nil || removing(host) {
+		w.t.Fatalf("host marked: %v", err)
+	}
+}
+
+// A dead host in a 3-host cluster: the replacement cannot join first (etcd
+// refuses a member while one of 3 is down), so the refusal must say so and
+// name --dead, with the pools on one line.
+func TestRemoveHostRefusalOfADeadHostNamesDead(t *testing.T) {
+	w := newDeadHostWorld(t, 3, false)
+	w.ceph.status, w.ceph.pools = undersizedCephStatusJSON, twoPoolsJSON
+	err := RemoveHost(w.ctx, w.env, "n3")
+	var refused *RemovalRefusedError
+	if !errors.As(err, &refused) {
+		t.Fatalf("err %v, want a refusal", err)
+	}
+	want := []string{
+		"etcd: removing n3 leaves 2 controllers; 2 etcd members tolerate no failure, a highly available control plane needs 3",
+		"ceph: pools bedrock-block, .mgr have size 3, only 2 OSD hosts would remain; 3 copies do not fit on 2 hosts",
+	}
+	if !slices.Equal(refused.Problems, want) {
+		t.Fatalf("problems %q, want %q", refused.Problems, want)
+	}
+	for _, text := range []string{
+		"n3 is down. etcd does not add a member while one of 3 is down, so the replacement cannot join first.",
+		"Make sure that n3 is powered off (or cut from every network). Then `bedrock node remove n3 --dead --confirm-powered-off` removes it and leaves the cluster degraded (2 controllers that tolerate no further failure; pools with fewer copies than storage.replicas) until the replacement joins. See docs/runbooks/remove-host.md",
+	} {
+		if !strings.Contains(err.Error(), text) {
+			t.Errorf("refusal %q must say %q", err.Error(), text)
+		}
+	}
+	w.mustNotChange()
+}
+
+// waitCephData decides from the live state: with fewer OSD hosts left than
+// the pool size, the PGs can never be clean and safe-to-destroy never
+// passes. Every PG active is enough.
+func TestRemoveWaitCephDataAcceptsUndersizedActivePGs(t *testing.T) {
+	w := newDeadHostWorld(t, 3, false)
+	w.ceph.status, w.ceph.pools, w.ceph.neverSafe = undersizedCephStatusJSON, twoPoolsJSON, true
+	w.ceph.tree["n3"][0].Reweight = 0
+	ctx, cancel := context.WithTimeout(w.ctx, 5*time.Second)
+	defer cancel()
+	ceph, err := cephFacts(ctx, w.env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := waitCephData(ctx, w.env, targetOf("n3", nil, nil), ceph); err != nil {
+		t.Fatalf("wait: %v\nlogs %v", err, w.logs)
+	}
+	if !slices.Contains(w.logs, "only 2 OSD hosts remain for pools of size 3: every PG is active; the pools stay undersized until the replacement joins") {
+		t.Errorf("logs %v", w.logs)
+	}
+	// An undersized PG that is not active (below min_size) keeps it waiting.
+	w.ceph.status = strings.Replace(undersizedCephStatusJSON, `"active+undersized+degraded","count":64`, `"active+undersized+degraded","count":60},{"state_name":"undersized+degraded+peered","count":4`, 1)
+	short, stop := context.WithTimeout(w.ctx, 200*time.Millisecond)
+	defer stop()
+	if err := waitCephData(short, w.env, targetOf("n3", nil, nil), ceph); err == nil || !strings.Contains(err.Error(), "4 of 64 PGs are not active") {
+		t.Fatalf("inactive PGs must keep the wait: %v", err)
+	}
+}
+
+// A Rook operator pod that ran on the dead host stays Terminating while its
+// Node is NotReady. The monitor step pauses the operator and must not wait
+// for that pod for ever.
+func TestRemoveHostOfADeadHostDoesNotWaitForItsTerminatingOperatorPod(t *testing.T) {
+	w := newDeadHostWorld(t, 4, false)
+	ctx, cancel := context.WithTimeout(w.ctx, 10*time.Second)
+	defer cancel()
+	if err := RemoveHost(ctx, w.env, "n4"); err != nil {
+		t.Fatalf("remove: %v\nlogs %v", err, w.logs)
+	}
+	w.mustBeGone()
+	if !slices.Equal(w.ceph.mons, []string{"a", "b", "c"}) {
+		t.Errorf("monmap %v", w.ceph.mons)
 	}
 }

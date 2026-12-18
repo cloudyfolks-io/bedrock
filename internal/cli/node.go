@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"bufio"
 	"context"
 	"errors"
 	"flag"
@@ -19,7 +18,7 @@ import (
 	"github.com/cloudyfolks-io/bedrock/internal/operator"
 )
 
-const nodeUsage = "usage: bedrock node remove NAME [--yes] [--timeout 6h] [--kubeconfig FILE]\n" + nodeFenceUsage + "\n" + nodeMaintenanceUsage
+const nodeUsage = "usage: bedrock node remove NAME [--dead --confirm-powered-off] [--yes] [--timeout 6h] [--kubeconfig FILE]\n" + nodeFenceUsage + "\n" + nodeMaintenanceUsage
 
 type nodeRemoveOptions struct {
 	name       string
@@ -27,6 +26,8 @@ type nodeRemoveOptions struct {
 	timeout    time.Duration
 	interval   time.Duration
 	yes        bool
+	dead       bool
+	confirmOff bool
 }
 
 type NodeRemoveDeps struct {
@@ -70,6 +71,8 @@ func parseNodeRemoveFlags(args []string, stderr io.Writer) (nodeRemoveOptions, e
 	flags.DurationVar(&o.timeout, "timeout", 6*time.Hour, "overall timeout; run the command again to resume")
 	flags.DurationVar(&o.interval, "interval", 10*time.Second, "poll interval")
 	flags.BoolVar(&o.yes, "yes", false, "do not ask for confirmation")
+	flags.BoolVar(&o.dead, "dead", false, "the host is down: remove it even when that leaves the cluster degraded until the replacement joins")
+	flags.BoolVar(&o.confirmOff, "confirm-powered-off", false, "you checked that the host is powered off (or cut from every network); needed with --dead")
 	var positional []string
 	for len(args) > 0 {
 		if err := flags.Parse(args); err != nil {
@@ -111,7 +114,13 @@ func RunNodeRemove(ctx context.Context, o nodeRemoveOptions, deps NodeRemoveDeps
 	if self, err := deps.Hostname(); err == nil && strings.EqualFold(strings.TrimSpace(self), o.name) {
 		return fail(stderr, fmt.Errorf("%s is this host: run the removal on another controller", o.name))
 	}
-	if !o.yes && !confirmRemoval(deps.Stdin, stdout, o.name) {
+	if o.dead && !o.confirmOff {
+		return fail(stderr, fmt.Errorf("--dead removes a host that is down. Make sure that %s is powered off (or cut from every network), then run bedrock node remove %s --dead --confirm-powered-off", o.name, o.name))
+	}
+	if o.confirmOff && !o.dead {
+		return fail(stderr, errors.New("--confirm-powered-off goes with --dead"))
+	}
+	if !o.yes && !confirmName(deps.Stdin, stdout, removalPrompt(o), o.name) {
 		fmt.Fprintln(stderr, "aborted")
 		return 1
 	}
@@ -120,6 +129,7 @@ func RunNodeRemove(ctx context.Context, o nodeRemoveOptions, deps NodeRemoveDeps
 	if err != nil {
 		return fail(stderr, err)
 	}
+	env.Dead = o.dead
 	ctx, cancel := context.WithTimeout(ctx, o.timeout)
 	defer cancel()
 	if err := deps.Remove(ctx, env, o.name); err != nil {
@@ -129,7 +139,11 @@ func RunNodeRemove(ctx context.Context, o nodeRemoveOptions, deps NodeRemoveDeps
 		case errors.As(err, &refused):
 			// A refusal changed nothing and cannot be continued: each
 			// problem names its fix.
-			fmt.Fprintf(stderr, "%v\nNothing was changed. Fix the problems above before you remove %s.\n", err, o.name)
+			if len(refused.Hints) > 0 {
+				fmt.Fprintf(stderr, "%v\nNothing was changed.\n", err)
+			} else {
+				fmt.Fprintf(stderr, "%v\nNothing was changed. Fix the problems above before you remove %s.\n", err, o.name)
+			}
 		case errors.As(err, &incomplete):
 			fmt.Fprintf(stderr, "%v\nThe removal of %s has started. Run `bedrock node remove %s` again to continue.\n", err, o.name, o.name)
 		default:
@@ -140,8 +154,9 @@ func RunNodeRemove(ctx context.Context, o nodeRemoveOptions, deps NodeRemoveDeps
 	return 0
 }
 
-func confirmRemoval(stdin io.Reader, stdout io.Writer, name string) bool {
-	fmt.Fprintf(stdout, "Remove %s from the cluster? Its VMs move, its OSDs are purged and it leaves etcd and OVN. Type the host name to confirm: ", name)
-	line, _ := bufio.NewReader(stdin).ReadString('\n')
-	return strings.TrimSpace(line) == name
+func removalPrompt(o nodeRemoveOptions) string {
+	if o.dead {
+		return fmt.Sprintf("Confirm that %s is POWERED OFF (or cut from every network) and stays so. Bedrock removes it from etcd, Ceph and OVN, and the cluster stays degraded until the replacement joins. If %s still runs, its VMs run twice once Bedrock starts them on other hosts, and their disks get corrupted. Type the host name to confirm: ", o.name, o.name)
+	}
+	return fmt.Sprintf("Remove %s from the cluster? Its VMs move, its OSDs are purged and it leaves etcd and OVN. Type the host name to confirm: ", o.name)
 }

@@ -61,6 +61,11 @@ type RemoveEnv struct {
 	Local    LocalRun
 	Interval time.Duration
 	Log      func(string)
+	// Dead says that the host is down and powered off (or cut from every
+	// network). It accepts the degraded problems of the checks (fewer than
+	// 3 controllers, pools with fewer OSD hosts than their size), which the
+	// replacement then fixes. See removalGate.
+	Dead bool
 }
 
 // NewRemoveEnv builds a RemoveEnv for a CLI that holds an admin rest.Config.
@@ -161,6 +166,19 @@ func (t crushTree) dataHosts(except string) []string {
 	return out
 }
 
+// inHosts lists the CRUSH hosts with at least one OSD that is in, up or
+// not, apart from the target: the hosts CRUSH can place copies on.
+func (t crushTree) inHosts(except string) []string {
+	var out []string
+	for name, osds := range t.Hosts {
+		if name != except && slices.ContainsFunc(osds, func(osd crushOSD) bool { return osd.Reweight > 0 }) {
+			out = append(out, name)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
 func parseCrushTree(data []byte) (crushTree, error) {
 	var tree struct {
 		Nodes []struct {
@@ -223,33 +241,43 @@ type removalFacts struct {
 	Ceph   *cephRemovalFacts
 }
 
-// removalProblems lists why the target cannot be removed now. It refuses
-// what would leave etcd, the Ceph pools or the Ceph PGs worse than a single
-// failure can survive.
+// removalProblems lists why the target cannot be removed now: the hard
+// problems first, then the degraded ones (see removalGate).
 func removalProblems(f removalFacts) []string {
-	var problems []string
-	problems = append(problems, etcdRemovalProblems(f)...)
-	if f.Ceph != nil {
-		problems = append(problems, cephRemovalProblems(f.Target, *f.Ceph)...)
-	}
-	return problems
+	hard, degraded := removalGate(f)
+	return append(hard, degraded...)
 }
 
-func etcdRemovalProblems(f removalFacts) []string {
+// removalGate lists why the target cannot be removed now. A hard problem
+// would stop etcd or the Ceph I/O, or lose data: it always refuses. A
+// degraded problem leaves the cluster running with less redundancy than a
+// single further failure needs: fewer than 3 controllers, or pools with
+// fewer copies than their size. --dead accepts the degraded problems for a
+// host that is down.
+func removalGate(f removalFacts) (hard, degraded []string) {
+	hard, degraded = etcdRemovalProblems(f)
+	if f.Ceph != nil {
+		cephHard, cephDegraded := cephRemovalProblems(f.Target, *f.Ceph)
+		hard = append(hard, cephHard...)
+		degraded = append(degraded, cephDegraded...)
+	}
+	return hard, degraded
+}
+
+func etcdRemovalProblems(f removalFacts) (hard, degraded []string) {
 	if !f.Target.Controller {
-		return nil
+		return nil, nil
 	}
 	controllers := hostsWithRole(f.Hosts, v1alpha1.RoleControlPlane)
 	if !slices.ContainsFunc(controllers, func(h v1alpha1.Host) bool { return h.Name == f.Target.Name }) {
 		controllers = append(controllers, v1alpha1.Host{})
 	}
 	left := len(controllers) - 1
-	var problems []string
 	switch {
 	case left < 1:
-		return []string{fmt.Sprintf("etcd: %s is the only controller; the cluster cannot run without it. Join another controller first", f.Target.Name)}
+		return []string{fmt.Sprintf("etcd: %s is the only controller; the cluster cannot run without it. Join another controller first", f.Target.Name)}, nil
 	case len(controllers) >= minHAControllers && left < minHAControllers:
-		problems = append(problems, fmt.Sprintf("etcd: removing %s leaves %d controllers; a highly available control plane needs %d. Join a replacement controller first", f.Target.Name, left, minHAControllers))
+		degraded = append(degraded, fmt.Sprintf("etcd: removing %s leaves %d controllers; %d etcd members tolerate no failure, a highly available control plane needs %d", f.Target.Name, left, left, minHAControllers))
 	}
 	for _, host := range controllers {
 		if host.Name == "" || host.Name == f.Target.Name {
@@ -258,50 +286,136 @@ func etcdRemovalProblems(f removalFacts) []string {
 		node, ok := findNode(f.Nodes, host.Name)
 		switch {
 		case !ok || !nodeReady(node):
-			problems = append(problems, fmt.Sprintf("etcd: the controller %s is not Ready. Bring it back to Ready first", host.Name))
+			hard = append(hard, fmt.Sprintf("etcd: the controller %s is not Ready. Bring it back to Ready first", host.Name))
 		case !hostChecks(host).EtcdHealthy:
-			problems = append(problems, fmt.Sprintf("etcd: the controller %s reports etcd as unhealthy. Repair its etcd member first (see docs/runbooks/replace-etcd-member.md)", host.Name))
+			hard = append(hard, fmt.Sprintf("etcd: the controller %s reports etcd as unhealthy. Repair its etcd member first (see docs/runbooks/replace-etcd-member.md)", host.Name))
 		}
 	}
-	return problems
+	return hard, degraded
 }
 
-func cephRemovalProblems(target removalTarget, ceph cephRemovalFacts) []string {
+func cephRemovalProblems(target removalTarget, ceph cephRemovalFacts) (hard, degraded []string) {
 	osds := ceph.Tree.osds(target.CrushHost)
 	if len(osds) == 0 && !target.OSD {
-		return nil
+		return nil, nil
 	}
-	var problems []string
 	left := len(ceph.Tree.dataHosts(target.CrushHost))
+	var stopped, undersized []cephPool
 	for _, pool := range ceph.Pools {
 		switch {
 		case left < pool.MinSize:
-			problems = append(problems, fmt.Sprintf("ceph: pool %s needs %d hosts for min_size, only %d OSD hosts would remain; I/O would stop. Add an OSD host first", pool.Name, pool.MinSize, left))
+			stopped = append(stopped, pool)
 		case left < pool.Size:
-			problems = append(problems, fmt.Sprintf("ceph: pool %s has size %d, only %d OSD hosts would remain; lower storage.replicas or add a host first", pool.Name, pool.Size, left))
+			undersized = append(undersized, pool)
 		}
+	}
+	for _, group := range poolsBy(stopped, func(pool cephPool) int { return pool.MinSize }) {
+		hard = append(hard, fmt.Sprintf("ceph: %s %d hosts for min_size, only %d OSD hosts would remain; I/O would stop. Add an OSD host first", poolNames(group.names, "needs", "need"), group.value, left))
+	}
+	for _, group := range poolsBy(undersized, func(pool cephPool) int { return pool.Size }) {
+		degraded = append(degraded, fmt.Sprintf("ceph: %s size %d, only %d OSD hosts would remain; %d copies do not fit on %d hosts", poolNames(group.names, "has", "have"), group.value, left, group.value, left))
 	}
 	dead := len(osds) > 0 && !slices.ContainsFunc(osds, func(osd crushOSD) bool { return osd.Up })
 	switch {
 	case dead && ceph.Report.ActivePGs != ceph.Report.PGs:
-		problems = append(problems, fmt.Sprintf("ceph: %d of %d PGs are not active. Wait until Ceph has recovered them", ceph.Report.PGs-ceph.Report.ActivePGs, ceph.Report.PGs))
+		hard = append(hard, fmt.Sprintf("ceph: %d of %d PGs are not active. Wait until Ceph has recovered them", ceph.Report.PGs-ceph.Report.ActivePGs, ceph.Report.PGs))
 	case !dead && ceph.Report.CleanPGs != ceph.Report.PGs:
 		if problem := cephPGProblem(ceph.Report); problem != "" {
-			problems = append(problems, problem+". Wait until every PG is active+clean")
+			hard = append(hard, problem+". Wait until every PG is active+clean")
 		}
 	}
-	return problems
+	return hard, degraded
+}
+
+type poolGroup struct {
+	value int
+	names []string
+}
+
+// poolsBy groups the pools by a value, in the order the values first come.
+func poolsBy(pools []cephPool, value func(cephPool) int) []poolGroup {
+	var groups []poolGroup
+	for _, pool := range pools {
+		i := slices.IndexFunc(groups, func(g poolGroup) bool { return g.value == value(pool) })
+		if i < 0 {
+			groups = append(groups, poolGroup{value: value(pool)})
+			i = len(groups) - 1
+		}
+		groups[i].names = append(groups[i].names, pool.Name)
+	}
+	return groups
+}
+
+// poolNames is "pool a has" for one pool and "pools a, b have" for more.
+func poolNames(names []string, one, many string) string {
+	if len(names) == 1 {
+		return fmt.Sprintf("pool %s %s", names[0], one)
+	}
+	return fmt.Sprintf("pools %s %s", strings.Join(names, ", "), many)
+}
+
+// targetDown is true when the target's Node is not Ready or gone and none of
+// its OSDs is up.
+func targetDown(target removalTarget, ceph *cephRemovalFacts) bool {
+	if target.Node != nil && nodeReady(*target.Node) {
+		return false
+	}
+	if ceph == nil {
+		return true
+	}
+	return !slices.ContainsFunc(ceph.Tree.osds(target.CrushHost), func(osd crushOSD) bool { return osd.Up })
+}
+
+// removalHints says what to do about the degraded problems: for a live host
+// join the replacement first; for a host that is down, why that does not
+// work and what --dead does.
+func removalHints(target removalTarget, down bool, hard, degraded []string) []string {
+	if len(degraded) == 0 {
+		return nil
+	}
+	etcd := slices.ContainsFunc(degraded, func(p string) bool { return strings.HasPrefix(p, "etcd: ") })
+	pools := slices.ContainsFunc(degraded, func(p string) bool { return strings.HasPrefix(p, "ceph: ") })
+	if !down {
+		hint := fmt.Sprintf("Join the replacement host first and wait for HEALTH_OK, then remove %s. See docs/runbooks/remove-host.md", target.Name)
+		if pools && !etcd {
+			hint = fmt.Sprintf("Join the replacement host first and wait for HEALTH_OK, then remove %s, or lower storage.replicas. See docs/runbooks/remove-host.md", target.Name)
+		}
+		return []string{hint}
+	}
+	var hints []string
+	if etcd {
+		hints = append(hints, fmt.Sprintf("%s is down. etcd does not add a member while one of %d is down, so the replacement cannot join first.", target.Name, minHAControllers))
+	} else {
+		hints = append(hints, fmt.Sprintf("%s is down. Join the replacement host first and wait for HEALTH_OK, then remove %s.", target.Name, target.Name))
+	}
+	var parts []string
+	if etcd {
+		parts = append(parts, fmt.Sprintf("%d controllers that tolerate no further failure", minHAControllers-1))
+	}
+	if pools {
+		parts = append(parts, "pools with fewer copies than storage.replicas")
+	}
+	hints = append(hints, fmt.Sprintf("Make sure that %s is powered off (or cut from every network). Then `bedrock node remove %s --dead --confirm-powered-off` removes it and leaves the cluster degraded (%s) until the replacement joins. See docs/runbooks/remove-host.md", target.Name, target.Name, strings.Join(parts, "; ")))
+	if len(hard) > 0 {
+		hints = append(hints, "--dead does not lift the other problems above.")
+	}
+	return hints
 }
 
 // RemovalRefusedError is the refusal of the safety checks. RemoveHost changed
-// nothing; each problem says what to fix.
+// nothing; each problem, or else the hints, say what to fix.
 type RemovalRefusedError struct {
 	Host     string
 	Problems []string
+	Hints    []string
 }
 
 func (e *RemovalRefusedError) Error() string {
-	return fmt.Sprintf("refusing to remove %s:\n  %s", e.Host, strings.Join(e.Problems, "\n  "))
+	out := fmt.Sprintf("refusing to remove %s:\n  %s", e.Host, strings.Join(e.Problems, "\n  "))
+	for _, hint := range e.Hints {
+		out += "\n" + hint
+	}
+	return out
 }
 
 // RemovalIncompleteError is a step that failed after the removal started.
@@ -344,13 +458,26 @@ func RemoveHost(ctx context.Context, env RemoveEnv, name string) error {
 		if err != nil {
 			return err
 		}
-		if problems := removalProblems(removalFacts{Target: target, Hosts: hosts, Nodes: nodes, Ceph: ceph}); len(problems) > 0 {
-			return &RemovalRefusedError{Host: name, Problems: problems}
+		hard, degraded := removalGate(removalFacts{Target: target, Hosts: hosts, Nodes: nodes, Ceph: ceph})
+		if env.Dead && node != nil && nodeReady(*node) {
+			// A live host has the safe path: join the replacement first.
+			problems := append([]string{fmt.Sprintf("--dead: %s is Ready; --dead is only for a host that is down. Join the replacement host first and wait for HEALTH_OK, then remove %s without --dead", name, name)}, hard...)
+			return &RemovalRefusedError{Host: name, Problems: append(problems, degraded...)}
+		}
+		if len(hard) > 0 || (len(degraded) > 0 && !env.Dead) {
+			return &RemovalRefusedError{Host: name, Problems: append(hard, degraded...), Hints: removalHints(target, targetDown(target, ceph), hard, degraded)}
+		}
+		for _, problem := range degraded {
+			env.Log("warning: " + problem)
 		}
 		if err := markRemoving(ctx, env.Client, host); err != nil {
 			return err
 		}
-		env.Log(fmt.Sprintf("%s: checks passed, removal started", name))
+		if len(degraded) > 0 {
+			env.Log(fmt.Sprintf("%s: checks passed with --dead, removal started; the cluster stays degraded until the replacement joins", name))
+		} else {
+			env.Log(fmt.Sprintf("%s: checks passed, removal started", name))
+		}
 	} else {
 		env.Log(fmt.Sprintf("%s: resuming the removal", name))
 	}
@@ -378,7 +505,41 @@ func RemoveHost(ctx context.Context, env RemoveEnv, name string) error {
 		}
 	}
 	env.Log(fmt.Sprintf("%s removed. Before you reuse the machine run `bedrock reset --yes` on it and wipe its OSD disks", name))
+	if state := degradedState(ctx, env, target, ceph); len(state) > 0 {
+		env.Log(fmt.Sprintf("The cluster is degraded: %s. Join the replacement host now (see docs/runbooks/remove-host.md)", strings.Join(state, "; ")))
+	}
 	return nil
+}
+
+// degradedState reads from the live state what a removal with --dead left
+// degraded: 2 controllers, or fewer OSD hosts than the size of a pool. A
+// failed read leaves its part out: the removal itself is done.
+func degradedState(ctx context.Context, env RemoveEnv, target removalTarget, ceph *cephRemovalFacts) []string {
+	var state []string
+	if target.Controller {
+		var hosts v1alpha1.HostList
+		if err := env.Client.List(ctx, &hosts); err == nil {
+			left := slices.DeleteFunc(hostsWithRole(hosts.Items, v1alpha1.RoleControlPlane), func(h v1alpha1.Host) bool { return h.Name == target.Name })
+			if len(left) == minHAControllers-1 {
+				state = append(state, fmt.Sprintf("%d controllers, which tolerate no further failure", len(left)))
+			}
+		}
+	}
+	if ceph == nil {
+		return state
+	}
+	tree, err := readCrushTree(ctx, env)
+	if err != nil {
+		return state
+	}
+	pools, err := readCephPools(ctx, env)
+	if err != nil {
+		return state
+	}
+	if left, size := len(tree.inHosts(target.CrushHost)), maxPoolSize(pools); left < size {
+		state = append(state, fmt.Sprintf("%d OSD hosts for pools of size %d, so the pools keep fewer copies than storage.replicas", left, size))
+	}
+	return state
 }
 
 func readTarget(ctx context.Context, c client.Client, name string) (*v1alpha1.Host, *corev1.Node, error) {
@@ -432,15 +593,27 @@ func cephFacts(ctx context.Context, env RemoveEnv) (*cephRemovalFacts, error) {
 	if err != nil {
 		return nil, err
 	}
-	raw, err := cephRun(ctx, env, "osd", "pool", "ls", "detail", "--format", "json")
-	if err != nil {
-		return nil, err
-	}
-	pools, err := parsePools(raw)
+	pools, err := readCephPools(ctx, env)
 	if err != nil {
 		return nil, err
 	}
 	return &cephRemovalFacts{Report: report, Tree: tree, Pools: pools}, nil
+}
+
+func readCephPools(ctx context.Context, env RemoveEnv) ([]cephPool, error) {
+	raw, err := cephRun(ctx, env, "osd", "pool", "ls", "detail", "--format", "json")
+	if err != nil {
+		return nil, err
+	}
+	return parsePools(raw)
+}
+
+func maxPoolSize(pools []cephPool) int {
+	size := 0
+	for _, pool := range pools {
+		size = max(size, pool.Size)
+	}
+	return size
 }
 
 func readCrushTree(ctx context.Context, env RemoveEnv) (crushTree, error) {
@@ -567,11 +740,20 @@ func waitStorageRendered(ctx context.Context, env RemoveEnv, target removalTarge
 	})
 }
 
+// waitCephData waits until the OSDs of the target can go. It decides from
+// the live state, so a resumed run does the same as the first: while the
+// other hosts can hold every copy, it waits until the OSDs are safe to
+// destroy and every PG is active+clean. When fewer OSD hosts remain than the
+// size of a pool (a removal with --dead), the PGs can never be
+// clean again before the replacement joins: it waits only until every PG is
+// active, so none is below min_size, and the OSDs that still run are ok to
+// stop.
 func waitCephData(ctx context.Context, env RemoveEnv, target removalTarget, ceph *cephRemovalFacts) error {
 	if ceph == nil {
 		return nil
 	}
-	return poll(ctx, env, func() (bool, string, error) {
+	undersized := ""
+	err := poll(ctx, env, func() (bool, string, error) {
 		tree, err := readCrushTree(ctx, env)
 		if err != nil {
 			return false, "", err
@@ -580,6 +762,15 @@ func waitCephData(ctx context.Context, env RemoveEnv, target removalTarget, ceph
 		if len(osds) == 0 {
 			return true, "", nil
 		}
+		pools, err := readCephPools(ctx, env)
+		if err != nil {
+			return false, "", err
+		}
+		if left, size := len(tree.inHosts(target.CrushHost)), maxPoolSize(pools); left < size {
+			undersized = fmt.Sprintf("only %d OSD hosts remain for pools of size %d", left, size)
+			return waitActive(ctx, env, osds, undersized)
+		}
+		undersized = ""
 		if _, err := cephRun(ctx, env, append([]string{"osd", "safe-to-destroy"}, osdIDs(osds)...)...); err != nil {
 			return false, fmt.Sprintf("waiting for Ceph to move the data off OSDs %s", strings.Join(osdIDs(osds), ", ")), nil
 		}
@@ -592,6 +783,33 @@ func waitCephData(ctx context.Context, env RemoveEnv, target removalTarget, ceph
 		}
 		return true, "", nil
 	})
+	if err == nil && undersized != "" {
+		env.Log(undersized + ": every PG is active; the pools stay undersized until the replacement joins")
+	}
+	return err
+}
+
+// waitActive is the wait of waitCephData when the PGs cannot be clean.
+func waitActive(ctx context.Context, env RemoveEnv, osds []crushOSD, why string) (bool, string, error) {
+	report, err := readCeph(ctx, env.Client, env.Exec)
+	if err != nil {
+		return false, "", err
+	}
+	if report.ActivePGs != report.PGs {
+		return false, fmt.Sprintf("waiting until every PG is active (%s): %d of %d PGs are not active", why, report.PGs-report.ActivePGs, report.PGs), nil
+	}
+	var up []crushOSD
+	for _, osd := range osds {
+		if osd.Up {
+			up = append(up, osd)
+		}
+	}
+	if len(up) > 0 {
+		if _, err := cephRun(ctx, env, append([]string{"osd", "ok-to-stop"}, osdIDs(up)...)...); err != nil {
+			return false, fmt.Sprintf("waiting until OSDs %s are ok to stop (%s)", strings.Join(osdIDs(up), ", "), why), nil
+		}
+	}
+	return true, "", nil
 }
 
 func cmpOr(values ...string) string {
@@ -760,7 +978,7 @@ func moveMon(ctx context.Context, env RemoveEnv, target removalTarget) error {
 				return err
 			}
 		}
-		if err := stopRookOperator(ctx, env); err != nil {
+		if err := stopRookOperator(ctx, env, target); err != nil {
 			return err
 		}
 		if err := forgetMon(ctx, env.Client, id); err != nil {
@@ -832,7 +1050,11 @@ func monsWanted(ctx context.Context, c client.Client, target removalTarget) (int
 	return int(min(want, hosts)), nil
 }
 
-func stopRookOperator(ctx context.Context, env RemoveEnv) error {
+// stopRookOperator scales the Rook operator to 0 and waits until its pods
+// are gone. An operator pod that ran on the target when it went down stays
+// Terminating while its Node is NotReady: no kubelet confirms the deletion.
+// It does not run, so the wait leaves it out.
+func stopRookOperator(ctx context.Context, env RemoveEnv, target removalTarget) error {
 	if err := scaleDeployment(ctx, env.Client, storageNamespace, rookOperatorDeployment, 0); err != nil {
 		return err
 	}
@@ -841,7 +1063,16 @@ func stopRookOperator(ctx context.Context, env RemoveEnv) error {
 		if err := env.Client.List(ctx, &pods, client.InNamespace(storageNamespace), client.MatchingLabels{"app": rookOperatorDeployment}); err != nil {
 			return false, "", err
 		}
-		return len(pods.Items) == 0, "waiting for the Rook operator to stop", nil
+		var node corev1.Node
+		err := env.Client.Get(ctx, client.ObjectKey{Name: target.Name}, &node)
+		if err != nil && !apierrors.IsNotFound(err) {
+			return false, "", err
+		}
+		targetDown := err != nil || !nodeReady(node)
+		left := slices.DeleteFunc(pods.Items, func(pod corev1.Pod) bool {
+			return targetDown && pod.Spec.NodeName == target.Name && pod.DeletionTimestamp != nil
+		})
+		return len(left) == 0, "waiting for the Rook operator to stop", nil
 	})
 }
 
@@ -933,6 +1164,10 @@ func removeCrushHost(ctx context.Context, env RemoveEnv, target removalTarget, c
 // waitStopped waits until the host's kubelet stops. A running kubelet would
 // register the Node again, and a running etcd member would keep the
 // cluster waiting for it.
+//
+// A host removed with --dead is down already: its Node is NotReady and the
+// step passes at once. If it is Ready again, the host was not powered off
+// as --confirm-powered-off said: the step fails rather than ask to stop it.
 func waitStopped(ctx context.Context, env RemoveEnv, target removalTarget) error {
 	return poll(ctx, env, func() (bool, string, error) {
 		var node corev1.Node
@@ -942,6 +1177,9 @@ func waitStopped(ctx context.Context, env RemoveEnv, target removalTarget) error
 		}
 		if err != nil {
 			return false, "", err
+		}
+		if env.Dead && nodeReady(node) {
+			return false, "", fmt.Errorf("%s is Ready again although --dead said it is powered off. Power it off (or cut it from every network), then run the removal again", target.Name)
 		}
 		return !nodeReady(node), fmt.Sprintf("%s is drained. Stop it now: run `sudo k0s stop` on %s, or power it off. The removal continues when the Node is NotReady", target.Name, target.Name), nil
 	})
