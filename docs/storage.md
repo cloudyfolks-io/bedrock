@@ -212,6 +212,14 @@ to OSDs on healthy hosts paused about 1 s. A host that shuts down cleanly
 and causes no such stall. Bedrock keeps the Ceph defaults: a shorter grace
 marks OSDs of a busy but healthy host down and moves data for nothing.
 
+## CephFS sessions of a host that is cut off
+
+The kernel client of each host holds one session with the active metadata server (MDS) for its CephFS mounts: pod volumes and the Volumes hot-plugged into VMs. When the host stops answering, the MDS marks the session stale after the file system's `session_timeout` (60 s) and takes back its caps, so the clients of other hosts go on. After `session_autoclose` it evicts the session and blocklists the client; a mount that comes back after that gets I/O errors on its open files, and a VM whose disk is on that mount pauses with `PausedIOError` until it is restarted.
+
+Bedrock sets `session_autoclose` of `bedrock-fs` to the Setting `fencing.grace-period` plus 5 minutes (600 s with the default grace; the Ceph default is 300 s) and sets it again when the Setting changes. Only the fence cuts off a host that is away: it blocklists the host's addresses, among them its join address, which ends its MDS sessions at once. A host that comes back before that keeps its sessions.
+
+One case is not covered. When the host that is cut off also runs the active MDS, the standby takes over and waits `mds_reconnect_timeout` (45 s) for the clients to reconnect; a client that is still cut off then is evicted. In the lab a 90 s cut of the host with the active MDS and a VM with a CephFS volume left that VM paused (`PausedIOError`); a restart of the VM (`virtctl restart <vm>`, or deleting its VirtualMachineInstance) recovered it. A longer reconnect timeout would stall every CephFS client of the cluster for that long whenever the host of the active MDS really dies, so Bedrock keeps 45 s. Put VM disks on RBD volumes (the `block` StorageClasses), which keep their I/O through such a cut: in the same run a VM with only RBD disks on that host ran on with no I/O error, as it did through a 3-minute cut.
+
 ## Monitor sessions after a host failure
 
 Bedrock writes the ConfigMap `rook-config-override` in `rook-ceph` (Rook mounts it as `/etc/ceph/ceph.conf` in every Ceph pod) with:

@@ -29,7 +29,7 @@ const (
 	objectGatewayName  = "rook-ceph-rgw-" + objectStoreName + "-a"
 )
 
-var storageAddon = Addon{Name: "storage", Condition: v1alpha1.ConditionStorageReady, Render: RenderStorage, Advance: advanceAdoption}
+var storageAddon = Addon{Name: "storage", Condition: v1alpha1.ConditionStorageReady, Render: RenderStorage, Advance: advanceStorage}
 
 var cephClusterGVK = schema.GroupVersionKind{Group: "ceph.rook.io", Version: "v1", Kind: "CephCluster"}
 
