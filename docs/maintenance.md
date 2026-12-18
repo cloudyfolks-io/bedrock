@@ -778,11 +778,22 @@ See [Child clusters](runbooks/renew-certificates.md#child-clusters).
 | `clusters.certificate-auto-renew` | `true` | Renew the etcd certificates and replace the control plane pods of a KubernetesCluster 60 days before its certificates expire, one cluster at a time. |
 | `network.ovn-tls-auto-renew` | `true` | Renew the OVN certificate in `fabric-tls` from the kept OVN CA, and move a cluster without the kept CA key to a new CA in three steps. |
 
+## Replace a dead host
+
+In a 3-host cluster with 3 controllers and `storage.replicas` 3, a dead host
+cannot be replaced by joining the new host first: etcd refuses a new member
+while one of its 3 members is down. Remove the dead host first with
+`bedrock node remove <host> --dead --confirm-powered-off`, then join the
+replacement. Until it joins, the cluster runs degraded: 2 controllers and
+pools with 2 copies. See
+[Replace a dead host in a 3-host cluster](runbooks/remove-host.md#replace-a-dead-host-in-a-3-host-cluster).
+
 ## Runbooks
 
 - [Stop the Rook operator on a host](runbooks/stop-rook-operator.md)
 - [Replace an etcd member](runbooks/replace-etcd-member.md)
 - [Remove a host](runbooks/remove-host.md) (`bedrock node remove`)
+- [Replace a dead host in a 3-host cluster](runbooks/remove-host.md#replace-a-dead-host-in-a-3-host-cluster) (`bedrock node remove --dead --confirm-powered-off`)
 - [Fence a host](runbooks/fence-host.md) (`bedrock node fence`)
 - [Restore the control plane after an aborted upgrade](runbooks/restore-control-plane.md)
 - [Restore the OVN databases](runbooks/restore-ovn.md)
