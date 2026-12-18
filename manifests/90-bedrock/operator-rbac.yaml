@@ -987,3 +987,11 @@ rules:
   verbs:
   - list
   - watch
+- apiGroups:
+  - coordination.k8s.io
+  resourceNames:
+  - plndr-cp-lock
+  resources:
+  - leases
+  verbs:
+  - patch

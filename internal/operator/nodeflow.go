@@ -28,6 +28,9 @@ type nodeFlow struct {
 	Annotation string
 	Members    func([]v1alpha1.Host) []v1alpha1.Host
 	Steps      func(v1alpha1.Host) []string
+	// HandOffAPIVIP moves the API VIP off a controller before its steps,
+	// which restart k0s there (see apivip.go).
+	HandOffAPIVIP bool
 }
 
 type nodeFacts struct {
@@ -348,6 +351,15 @@ func advanceNode(ctx context.Context, c client.Client, in flowInput, name string
 		facts.PodsLeft = left
 	}
 	move := nextNodeMove(facts)
+	if move.Append && facts.Controller && in.Flow.HandOffAPIVIP {
+		wait, err := handOffAPIVIP(ctx, c, in, name, time.Now())
+		if err != nil {
+			return nodeMove{}, err
+		}
+		if wait != "" {
+			move = nodeMove{Message: wait}
+		}
+	}
 	return move, applyNodeMove(ctx, c, in, name, move)
 }
 

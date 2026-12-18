@@ -131,6 +131,9 @@ func fixedRules() []rbacv1.PolicyRule {
 		{APIGroups: []string{""}, Resources: []string{"pods/exec"}, Verbs: []string{"create", "get"}},
 		{APIGroups: []string{""}, Resources: []string{"events"}, Verbs: []string{"create", "patch"}},
 		{APIGroups: []string{"coordination.k8s.io"}, Resources: []string{"leases"}, Verbs: read},
+		// The upgrade moves the API VIP off a controller before it restarts
+		// k0s there: it names another holder in the kube-vip lease.
+		{APIGroups: []string{"coordination.k8s.io"}, Resources: []string{"leases"}, ResourceNames: []string{apiVIPLeaseName}, Verbs: []string{"patch"}},
 		{APIGroups: []string{"storage.k8s.io"}, Resources: []string{"volumeattachments"}, Verbs: []string{"delete", "list"}},
 		// The KubernetesCluster controller keeps a PodDisruptionBudget per
 		// highly available control plane and per etcd of one.
@@ -301,7 +304,16 @@ func resourceOf(kind schema.GroupKind, plurals map[schema.GroupKind]string) stri
 func mergeRules(rules []rbacv1.PolicyRule) []rbacv1.PolicyRule {
 	resources := map[string][]string{}
 	keys := map[string]rbacv1.PolicyRule{}
+	var named []rbacv1.PolicyRule
 	for _, rule := range rules {
+		if len(rule.ResourceNames) > 0 {
+			// A rule for named objects stays apart: merged, it would grant
+			// its verbs on every object of the resource.
+			copied := *rule.DeepCopy()
+			copied.Verbs = slices.Sorted(slices.Values(copied.Verbs))
+			named = append(named, copied)
+			continue
+		}
 		verbs := slices.Sorted(slices.Values(rule.Verbs))
 		for _, group := range rule.APIGroups {
 			key := group + "|" + strings.Join(verbs, ",")
@@ -322,5 +334,5 @@ func mergeRules(rules []rbacv1.PolicyRule) []rbacv1.PolicyRule {
 		rule.Resources = slices.Sorted(slices.Values(resources[key]))
 		merged = append(merged, rule)
 	}
-	return merged
+	return append(merged, named...)
 }
