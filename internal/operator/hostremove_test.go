@@ -202,12 +202,13 @@ type removalCeph struct {
 
 func (f *removalCeph) treeJSON() []byte {
 	type node struct {
-		ID       int     `json:"id"`
-		Name     string  `json:"name"`
-		Type     string  `json:"type"`
-		Children []int   `json:"children,omitempty"`
-		Status   string  `json:"status,omitempty"`
-		Reweight float64 `json:"reweight"`
+		ID          int     `json:"id"`
+		Name        string  `json:"name"`
+		Type        string  `json:"type"`
+		Children    []int   `json:"children,omitempty"`
+		Status      string  `json:"status,omitempty"`
+		Reweight    float64 `json:"reweight"`
+		CrushWeight float64 `json:"crush_weight"`
 	}
 	var nodes []node
 	bucket := -2
@@ -225,7 +226,7 @@ func (f *removalCeph) treeJSON() []byte {
 			if osd.Up {
 				status = "up"
 			}
-			nodes = append(nodes, node{ID: osd.ID, Name: fmt.Sprintf("osd.%d", osd.ID), Type: "osd", Status: status, Reweight: osd.Reweight})
+			nodes = append(nodes, node{ID: osd.ID, Name: fmt.Sprintf("osd.%d", osd.ID), Type: "osd", Status: status, Reweight: osd.Reweight, CrushWeight: osd.CrushWeight})
 		}
 		nodes = append(nodes, node{ID: bucket, Name: host, Type: "host", Children: children})
 		bucket--
@@ -244,6 +245,9 @@ func (f *removalCeph) exec(_ context.Context, _, pod, _ string, command []string
 		return f.treeJSON(), nil
 	case strings.HasPrefix(line, "ceph osd pool ls detail"):
 		return []byte(`[{"pool_name":"block","size":3,"min_size":2}]`), nil
+	case strings.HasPrefix(line, "ceph osd crush reweight osd.3 0"):
+		f.tree["n4"][0].CrushWeight = 0
+		return nil, nil
 	case strings.HasPrefix(line, "ceph osd out 3"):
 		f.tree["n4"][0].Reweight = 0
 		return nil, nil
@@ -310,7 +314,7 @@ func TestRemoveHostWalksEveryStepAndResumes(t *testing.T) {
 	}
 	ceph := &removalCeph{tree: map[string][]crushOSD{}, safeWait: 1}
 	for i, name := range []string{"n1", "n2", "n3", "n4"} {
-		ceph.tree[name] = []crushOSD{{ID: i, Up: true, Reweight: 1}}
+		ceph.tree[name] = []crushOSD{{ID: i, Up: true, Reweight: 1, CrushWeight: 0.1}}
 	}
 	members := map[string]string{"n1": "https://10.0.0.1:2380", "n2": "https://10.0.0.2:2380", "n3": "https://10.0.0.3:2380", "n4": "https://10.0.0.4:2380"}
 	var local []string
@@ -361,6 +365,7 @@ func TestRemoveHostWalksEveryStepAndResumes(t *testing.T) {
 		t.Errorf("the monitor of another host was touched: %v", err)
 	}
 	for _, want := range []string{
+		"rook-ceph-operator-1: ceph osd crush reweight osd.3 0 --connect-timeout=10 " + rookConfFlag,
 		"rook-ceph-operator-1: ceph osd out 3 --connect-timeout=10 " + rookConfFlag,
 		"rook-ceph-operator-1: ceph osd purge 3 --yes-i-really-mean-it --connect-timeout=10 " + rookConfFlag,
 		"rook-ceph-operator-1: ceph osd crush rm n4 --connect-timeout=10 " + rookConfFlag,

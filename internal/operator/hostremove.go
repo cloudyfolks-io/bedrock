@@ -130,6 +130,8 @@ type crushOSD struct {
 	Host     string
 	Up       bool
 	Reweight float64
+	// CrushWeight is the weight of the OSD in its CRUSH host bucket.
+	CrushWeight float64
 }
 
 type crushTree struct {
@@ -159,12 +161,13 @@ func (t crushTree) dataHosts(except string) []string {
 func parseCrushTree(data []byte) (crushTree, error) {
 	var tree struct {
 		Nodes []struct {
-			ID       int     `json:"id"`
-			Name     string  `json:"name"`
-			Type     string  `json:"type"`
-			Children []int   `json:"children"`
-			Status   string  `json:"status"`
-			Reweight float64 `json:"reweight"`
+			ID          int     `json:"id"`
+			Name        string  `json:"name"`
+			Type        string  `json:"type"`
+			Children    []int   `json:"children"`
+			Status      string  `json:"status"`
+			Reweight    float64 `json:"reweight"`
+			CrushWeight float64 `json:"crush_weight"`
 		} `json:"nodes"`
 	}
 	if err := json.Unmarshal(data, &tree); err != nil {
@@ -173,7 +176,7 @@ func parseCrushTree(data []byte) (crushTree, error) {
 	osds := map[int]crushOSD{}
 	for _, node := range tree.Nodes {
 		if node.Type == "osd" {
-			osds[node.ID] = crushOSD{ID: node.ID, Up: node.Status == "up", Reweight: node.Reweight}
+			osds[node.ID] = crushOSD{ID: node.ID, Up: node.Status == "up", Reweight: node.Reweight, CrushWeight: node.CrushWeight}
 		}
 	}
 	out := crushTree{Hosts: map[string][]crushOSD{}}
@@ -510,6 +513,20 @@ func cephOut(ctx context.Context, env RemoveEnv, target removalTarget, ceph *cep
 	tree, err := readCrushTree(ctx, env)
 	if err != nil {
 		return err
+	}
+	// An OSD that is only out keeps its CRUSH weight, so its host bucket
+	// keeps its weight too. CRUSH then still picks the host first and
+	// retries for another one; with a light host among the rest it gave up
+	// for some PGs, which stayed active+clean+remapped with two copies and
+	// the removal waited for ever. A CRUSH weight of 0 takes the host out of
+	// the choice.
+	for _, osd := range tree.osds(target.CrushHost) {
+		if osd.CrushWeight > 0 {
+			env.Log(fmt.Sprintf("setting the CRUSH weight of osd.%d to 0", osd.ID))
+			if _, err := cephRun(ctx, env, "osd", "crush", "reweight", fmt.Sprintf("osd.%d", osd.ID), "0"); err != nil {
+				return err
+			}
+		}
 	}
 	var in []crushOSD
 	for _, osd := range tree.osds(target.CrushHost) {

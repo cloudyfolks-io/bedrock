@@ -28,7 +28,10 @@ When the checks pass, the command marks the Host with the annotation
 
 1. Cordons the Node.
 2. Waits until the operator drops the host from the CephCluster, so Rook does
-   not start its OSDs again, then marks the OSDs of the host `out`.
+   not start its OSDs again, then sets the CRUSH weight of the OSDs of the
+   host to 0 and marks them `out`. With only `out`, the host bucket keeps its
+   weight and CRUSH can fail to find another host for some PGs: in a lab with
+   one small OSD host, 6 PGs stayed `active+clean+remapped` with two copies.
 3. Waits until `ceph osd safe-to-destroy` passes for those OSDs and all PGs are
    `active+clean` with no misplaced objects. Ceph copies the data to the other
    hosts first. This takes as long as the data needs.
