@@ -29,6 +29,13 @@ interface sn-trunk.@SN_SVC_VLAN@
  vrrp @SN_SVC_VLAN@ ip @SN_SVC_PREFIX@.1
 exit
 !
+interface sn-trunk.@SN_TRANSIT_VLAN@
+ vrrp @SN_TRANSIT_VLAN@ version 3
+ vrrp @SN_TRANSIT_VLAN@ priority @PRIO@
+ vrrp @SN_TRANSIT_VLAN@ advertisement-interval 1000
+ vrrp @SN_TRANSIT_VLAN@ ip @SN_TRANSIT_PREFIX@.1
+exit
+!
 router bgp @ASN@
  bgp router-id @RID@
  no bgp ebgp-requires-policy

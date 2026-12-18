@@ -310,6 +310,14 @@ Switch side:
   shorter intervals need a quiet host.
 - Accept a next hop that is not the peer address (third-party next hop on
   the shared transit subnet): the next hop is the VPC gateway port.
+- A redundant first-hop gateway on the transit VLAN (VRRP, or the anycast
+  gateway of an MLAG or EVPN pair), and that address as the `gateway` of the
+  transit provider network. The VPCs learn no route from the peers: their
+  default route goes to this gateway. With the address of one ToR there, the
+  loss of that ToR cuts the traffic of every elastic IP until it returns
+  (more than 60 s in the lab) although BGP moves the inbound routes in under
+  a second. The operator warns (`BGPNotConfigured` event on
+  `network.provider-networks`) when the gateway is a peer address.
 - Prefix filter: accept only /32s from the elastic IP ranges, never the load
   balancer plane (`network.load-balancer.cidr`), with a max-prefix limit.
 - ECMP from the ToRs to the spine; the hosts do no ECMP (one chassis per

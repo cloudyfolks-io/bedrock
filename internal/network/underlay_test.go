@@ -177,6 +177,25 @@ func TestRenderUnderlayBGPSplitsTransitAndPools(t *testing.T) {
 	}
 }
 
+// TestRenderUnderlayBGPWarnsOfATransitGatewayOnOnePeer is the regression test
+// of the S1-B ToR loss in bgp mode: the transit gateway was the address of
+// ToR-A, the default route of the VPCs went only there, and the elastic IPs
+// were cut for the whole time ToR-A was down although BGP moved the inbound
+// routes to ToR-B in under a second.
+func TestRenderUnderlayBGPWarnsOfATransitGatewayOnOnePeer(t *testing.T) {
+	onPeer := `[{"name":"transit","interface":"bond0","vlan":10,"cidr":"10.0.0.0/24","gateway":"10.0.0.1"},{"name":"pool","interface":"bond0","vlan":20,"cidr":"198.51.100.0/24","gateway":"198.51.100.1"}]`
+	objects, warnings := RenderUnderlay(configOf(t, bgpValues(map[string]string{"network.provider-networks": onPeer})))
+	if len(warnings) != 1 || !strings.Contains(warnings[0], "the gateway 10.0.0.1 of the transit network transit is the BGP peer 10.0.0.1") {
+		t.Fatalf("warnings %v", warnings)
+	}
+	if byKindAndName(objects)["BgpConf/bedrock"] == nil {
+		t.Fatal("the warning must not hold back the BgpConf")
+	}
+	if _, warnings := RenderUnderlay(configOf(t, bgpValues(map[string]string{"network.provider-networks": onPeer, "network.bgp.peers": "10.0.0.1@65000"}))); len(warnings) != 0 {
+		t.Fatalf("one peer has no switch pair to fail over to: %v", warnings)
+	}
+}
+
 func TestRenderUnderlayBGPConf(t *testing.T) {
 	objects, _ := RenderUnderlay(configOf(t, bgpValues(nil)))
 	spec, _, _ := unstructured.NestedMap(byKindAndName(objects)["BgpConf/bedrock"].Object, "spec")

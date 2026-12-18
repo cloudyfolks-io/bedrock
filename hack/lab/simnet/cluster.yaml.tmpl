@@ -54,7 +54,8 @@ spec:
           vlanInterfaces: ${PROVIDER_VLAN_IFS}
           vlan: 30
           cidr: 100.65.0.0/24
-          gateway: 100.65.0.2
+          # The VRRP gateway of the ToR pair: in bgp mode the default route of every VPC goes there.
+          gateway: 100.65.0.1
           excludeIPs: [100.65.0.1..100.65.0.3]
           role: transit
   storage:

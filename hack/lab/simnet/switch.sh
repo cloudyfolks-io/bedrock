@@ -248,15 +248,14 @@ sw_router() { # X (a|b): container, trunk to the bridge, SVIs, VRRP macvlans
     sn_has_link "$rt" "sn-trunk.$vid" || sn_ip "$rt" link add link sn-trunk name "sn-trunk.$vid" type vlan id "$vid"
     sn_link_up "$rt" "sn-trunk.$vid" "$SN_MTU"
     sn_ip "$rt" addr replace "$prefix.$oct/$len" dev "sn-trunk.$vid"
-    if [ "$vid" != "$SN_TRANSIT_VLAN" ]; then
-      # VRRP virtual MAC 00:00:5e:00:01:<vrid>; FRR vrrpd keeps it protodown while Backup.
-      if ! sn_has_link "$rt" "sn-vr$vid"; then
-        sn_ip "$rt" link add link "sn-trunk.$vid" name "sn-vr$vid" type macvlan mode bridge
-        sn_ip "$rt" link set dev "sn-vr$vid" address "00:00:5e:00:01:$(printf %02x "$vid")"
-      fi
-      sn_ip "$rt" addr replace "$prefix.1/$len" dev "sn-vr$vid"
-      sn_link_up "$rt" "sn-vr$vid" "$SN_MTU"
+    # VRRP virtual MAC 00:00:5e:00:01:<vrid>; FRR vrrpd keeps it protodown while Backup. The transit
+    # VLAN has its VRRP gateway too: in bgp EIP mode it is the next hop of the default route of the VPCs.
+    if ! sn_has_link "$rt" "sn-vr$vid"; then
+      sn_ip "$rt" link add link "sn-trunk.$vid" name "sn-vr$vid" type macvlan mode bridge
+      sn_ip "$rt" link set dev "sn-vr$vid" address "00:00:5e:00:01:$(printf %02x "$vid")"
     fi
+    sn_ip "$rt" addr replace "$prefix.1/$len" dev "sn-vr$vid"
+    sn_link_up "$rt" "sn-vr$vid" "$SN_MTU"
   done
 }
 
