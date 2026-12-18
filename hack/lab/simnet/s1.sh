@@ -65,11 +65,12 @@ ceph_health() {
 vip_holder() { kube "-n kube-system get lease plndr-cp-lock -o jsonpath={.spec.holderIdentity}" 2>/dev/null; }
 
 baseline() { # [SECONDS]: wait until the fabric and the cluster are healthy
-  local deadline=$(($(date +%s) + ${1:-900})) ready health
+  # SN_BASELINE_NODES: the Ready nodes to wait for when a cabled host is not (yet) in the cluster.
+  local deadline=$(($(date +%s) + ${1:-900})) ready health want=${SN_BASELINE_NODES:-${#DRV_HOSTS[@]}}
   while :; do
     ready=$(kube "get nodes --no-headers" 2>/dev/null | awk '$2 == "Ready"' | wc -l)
     health=$(ceph_health || true)
-    if drv_sw check >/dev/null 2>&1 && [ "$ready" -ge "${#DRV_HOSTS[@]}" ] && [ "$health" = HEALTH_OK ]; then
+    if drv_sw check >/dev/null 2>&1 && [ "$ready" -ge "$want" ] && [ "$health" = HEALTH_OK ]; then
       drv_log "baseline ok: fabric converged, $ready Ready nodes, $health"
       return 0
     fi
