@@ -49,8 +49,11 @@ ovsOvn:
   ovnRemoteProbeInterval: 1000
 central:
   # The raft election timer of the NB and SB clusters (the leader checker moves a running cluster to it step by
-  # step). The commit of a new gateway waits for a new SB leader when the dead host held it; the timer was 5 s.
-  electionTimer: 2000
+  # step). When the dead host held the SB leader, the claim of the new gateway can reach a follower that still
+  # forwards it to the dead leader; raft fails that command after two election timers and ovn-controller sends it
+  # again. On the simulated fabric the worst case was 8.1 s with 2000 ms and 3.6 to 4.3 s with 1000 ms; with
+  # 1000 ms no leader changed under 4 unthrottled 7.7 GB copies onto the NB and SB leader hosts and VM restarts.
+  electionTimer: 1000
 prometheusRule:
   enabled: true
 controller:

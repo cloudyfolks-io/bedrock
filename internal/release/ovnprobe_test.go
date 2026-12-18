@@ -64,7 +64,7 @@ func TestOVNCentralElectsANewLeaderWithinTheFailoverBudget(t *testing.T) {
 	if err := yaml.Unmarshal(raw, &values); err != nil {
 		t.Fatal(err)
 	}
-	if ms := values.Central.ElectionTimer; ms <= 0 || ms > 2000 {
-		t.Fatalf("central.electionTimer is %d ms; want 1..2000 (0 keeps the 5 s timer of the cluster)", ms)
+	if ms := values.Central.ElectionTimer; ms <= 0 || ms > 1000 {
+		t.Fatalf("central.electionTimer is %d ms; want 1..1000 (0 keeps the 5 s timer of the cluster)", ms)
 	}
 }

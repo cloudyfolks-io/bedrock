@@ -262,15 +262,17 @@ the port, sends gratuitous ARP and keeps the MAC.
 | Phase | Default | Setting |
 |---|---|---|
 | Tunnel BFD detects the dead host | about 3 s: multiplier 3 x 1000 ms (OVS defaults; the transmit interval is 100 ms) | `network.tunnel-bfd-detect-multiplier`, `network.tunnel-bfd-receive-interval-ms`, `network.tunnel-bfd-transmit-interval-ms` (Fabric v1.2.8) |
-| The new gateway notices that its OVN SB server died with the host, when it was on that host, and commits its claim (to a new SB leader when the leader died too) | up to 2 s, plus the election when the SB leader died | Fabric chart `ovsOvn.ovnRemoteProbeInterval`, 1000 ms in Bedrock; `central.electionTimer`, 2000 ms in Bedrock (Fabric v1.2.8) |
+| The new gateway notices that its OVN SB server died with the host, when it was on that host, and commits its claim (to a new SB leader when the leader died too) | up to 2 s, plus the election when the SB leader died | Fabric chart `ovsOvn.ovnRemoteProbeInterval`, 1000 ms in Bedrock; `central.electionTimer`, 1000 ms in Bedrock (Fabric v1.2.8) |
 | Claim, gratuitous ARP, ToR MAC move | about 1 s | none |
 
 Measured on the simulated fabric: about 2 s with tunnel BFD 300 ms x 3 and
 3.9 s with the defaults; in the worst case (the dead host held the SB leader
-and the SB session of the new gateway) 0.8 to 3.9 s with the 1 s probe and a
-2 s election timer, against 7.4 to 13 s with 5 s for both. The new gateway
-forwards only after its claim is committed, so the SB session, not BFD, sets
-the worst case. Elastic IPs with distributed NAT on other hosts lose nothing.
+and the SB session of the new gateway) 3.6 to 4.3 s with the 1 s probe and a
+1 s election timer, against 7.4 to 13 s with 5 s for both. With a 2 s election
+timer one run in two took 8.1 s: the claim reached a follower that forwarded it
+to the dead leader, and raft fails such a command only after two election
+timers. The new gateway forwards only after its claim is committed, so the SB
+session and the election, not BFD, set the worst case. Elastic IPs with distributed NAT on other hosts lose nothing.
 
 The tunnel BFD Settings go to the Fabric controller flags `--tunnel-bfd-*`,
 which set the `NB_Global` options `bfd-min-rx`, `bfd-min-tx` and `bfd-mult`;
@@ -339,12 +341,13 @@ tunnel BFD 300 ms x 3, three hosts):
 | ToR down / back (VRRP adverts 200 ms) | 1.1 s / 1.7 s (4.2 s / 0.1 s with 1 s adverts) |
 | Spine down 60 s | east-west none; external back 3.9 s after the spine starts (its BGP start) |
 | Gateway host lost | 1.9 to 2.0 s |
-| Gateway host lost that also held the OVN SB leader, with the new gateway's SB session on it (worst case) | 0.8 to 3.9 s with the 1 s remote probe (7.4 to 13 s with 5 s) |
+| Gateway host lost that also held the OVN SB leader, with the new gateway's SB session on it (worst case) | 3.6 to 4.3 s with the 1 s remote probe and 1 s election timer (8.1 s once with a 2 s timer; 7.4 to 13 s with 5 s for both) |
 | The lost gateway host returns | 1.1 to 1.3 s, one planned move after its hold lifts |
 | Gateway node loses both BGP sessions (`bgp-isolated`) | 11.8 s, then 1.1 s on its return |
 | Upgrade restarts `ovs-ovn` on the gateway node (gateway hold) | 1.2 to 2.7 s away, 1.2 s back |
 | Services-plane LoadBalancer VIP, holder lost / planned move | up to 1.1 s / 1.1 s |
 | API VIP (kube-vip 10/7/1 s), holder lost / planned move | 11.8 s (19 to 20 s with 15/10/2) / 1.2 s |
+| Whole fabric down 150 s, then back | API 8 to 9 s, ovn-central 3/3 Ready 17 to 31 s, no manual step |
 
 A gateway node that returns keeps the hold label until it has been Ready
 for 30 s, its `ovn-controller` is connected and the BFD of every Geneve

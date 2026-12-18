@@ -514,7 +514,7 @@ A raft server is joining, leaving or failed. Run `cluster/status` in each `ovn-c
 
 ### OVNRaftElectionsFrequent
 
-The raft leader changes often. Check the CPU and disk load on the masters and the network between them. The OVN election timer is 1 second by default.
+The raft leader changes often. Check the CPU and disk load on the masters and the network between them. Bedrock sets the OVN election timer to 1 second (`central.electionTimer` in the Fabric values); a leader that stalls for longer loses its leadership.
 
 ## Addons
 
