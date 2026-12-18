@@ -42,9 +42,15 @@ ovsOvn:
   updateStrategy:
     type: OnDelete
   # A gateway host that dies may also be the SB server of the chassis that takes over: that chassis claims the
-  # gateway port after BFD (about 3 s) but commits it only once it notices the dead session. The chart default
-  # of 10 s gave a 13.6 s gateway loss; 5 s keeps it at about 7.5 s (simnet S1-23a/S1-23c).
-  ovnRemoteProbeInterval: 5000
+  # gateway port after BFD but forwards for it only once ovn-controller drops the dead SB session (one idle
+  # interval, one probe interval) and commits the claim. On the simulated fabric with the SB leader on the dead
+  # gateway the loss was 7.4 to 13 s with 5 s, 5.3 to 5.9 s with 2 s (one run 12.9 s) and 0.8 to 3.4 s with 1 s,
+  # the minimum, against the 5 s BGP failover budget. The probe is one echo per idle second per host.
+  ovnRemoteProbeInterval: 1000
+central:
+  # The raft election timer of the NB and SB clusters (the leader checker moves a running cluster to it step by
+  # step). The commit of a new gateway waits for a new SB leader when the dead host held it; the timer was 5 s.
+  electionTimer: 2000
 prometheusRule:
   enabled: true
 controller:
