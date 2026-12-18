@@ -314,7 +314,7 @@ func extractAll(tr *tar.Reader, dest string) error {
 			if err != nil {
 				return err
 			}
-			if _, err := io.Copy(out, tr); err != nil {
+			if _, err := PacedCopy(out, tr); err != nil {
 				out.Close()
 				return err
 			}

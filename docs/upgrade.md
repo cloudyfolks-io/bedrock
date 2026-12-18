@@ -6,6 +6,18 @@ The steps of an upgrade to this release are in the section "Cluster DNS" of `doc
 `bedrock bundle pull` and automatic upgrade downloads require Cosign v3.0.0 or newer to verify the release signature.
 For an offline upgrade, verify the downloaded bundle on a connected host, then pass the verified file with `--bundle`.
 
+### Copying the bundle onto a controller
+
+A bundle is several GB. Writing it onto a controller in one burst fills the page cache, and its writeback delays the fsyncs of etcd on the same disk: on the simulated fabric a 7.7 GB copy stalled etcd for more than 10 s and moved the API VIP.
+Bedrock syncs its own writes of a bundle (the staging by `bedrock upgrade` and the download of each agent from the depot) every 64 MiB, so their writeback stays small.
+For the copy you do by hand, put the file on a disk other than the etcd disk when the host has one, and cap the rate, for example:
+
+```sh
+rsync --bwlimit=100M --progress bedrock-<version>-bundle-<arch>.tar.zst root@<controller>:/var/tmp/
+```
+
+`ionice -c3` helps only on a disk with the BFQ scheduler; most NVMe and virtio disks use `none`, so the rate cap is what counts.
+
 ## Upgrade to the next release
 
 An upgrade from release N to release N+1 runs code of both releases.
