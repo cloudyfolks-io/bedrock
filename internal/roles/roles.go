@@ -13,7 +13,14 @@ const (
 	FabricGWLabel   = "fabric.cloudyfolks.io/external-gw"
 	FabricRoleLabel = "fabric/role"
 	NoWorkloadTaint = "bedrock.cloudyfolks.io/no-workload"
+	// ImagesImportingTaint keeps workloads off a joined node until k0s has
+	// imported the images of its bundle. bedrock join registers the node
+	// with it, and the operator removes it when the agent reports the import.
+	ImagesImportingTaint = "bedrock.cloudyfolks.io/images-importing"
 )
+
+// ImagesImportingRegistration is the --taints value of k0s for the taint.
+const ImagesImportingRegistration = ImagesImportingTaint + "=true:NoSchedule"
 
 func ManagedLabelKeys() []string {
 	keys := []string{FabricGWLabel, FabricRoleLabel, v1alpha1.LabelManaged}

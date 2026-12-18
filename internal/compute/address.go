@@ -22,6 +22,18 @@ func pinnedBy(vms []v1alpha1.VirtualMachine, vm v1alpha1.VirtualMachine, subnet,
 	return "", false
 }
 
+// recordedByDatabase finds a Database that keeps the address for its proxy, also while the proxy has no pod.
+func recordedByDatabase(databases []v1alpha1.Database, subnet, address string) (string, bool) {
+	for _, db := range databases {
+		for _, a := range db.Status.Addresses {
+			if a.Subnet == subnet && (a.IP == address || db.Status.ProxyAddress == address) {
+				return db.Name, true
+			}
+		}
+	}
+	return "", false
+}
+
 func holdsAddress(vm v1alpha1.VirtualMachine, nic NIC) bool {
 	return slices.ContainsFunc(vm.Status.Addresses, func(a v1alpha1.VMAddress) bool {
 		return a.Subnet == nic.Subnet && a.IP == nic.Address
@@ -65,6 +77,13 @@ func (r *VirtualMachineReconciler) addressGate(ctx context.Context, vm v1alpha1.
 	}
 	if other, held := pinnedBy(vms.Items, vm, nic.Subnet, nic.Address); held {
 		return gateOf(ReasonAddressInUse, "the address %s of the subnet %q is pinned by the virtual machine %q", nic.Address, nic.Subnet, other), nil
+	}
+	var databases v1alpha1.DatabaseList
+	if err := r.Client.List(ctx, &databases, client.InNamespace(vm.Namespace)); err != nil {
+		return nil, err
+	}
+	if db, held := recordedByDatabase(databases.Items, nic.Subnet, nic.Address); held {
+		return gateOf(ReasonAddressInUse, "the address %s of the subnet %q belongs to the database %q", nic.Address, nic.Subnet, db), nil
 	}
 	ips, err := network.IPsOfAddress(ctx, r.FabricIPs, network.FabricName(vm.Namespace, nic.Subnet), nic.Address)
 	if err != nil {

@@ -16,6 +16,16 @@ const (
 	BuildPhaseRunning   = "Running"
 	BuildPhaseSucceeded = "Succeeded"
 	BuildPhaseFailed    = "Failed"
+
+	// LabelBuildConfig names the BuildConfig that a Build was instantiated from.
+	LabelBuildConfig = "bedrock.cloudyfolks.io/build-config"
+	// AnnotationBuildConfigUID holds the UID of that BuildConfig.
+	AnnotationBuildConfigUID = "bedrock.cloudyfolks.io/build-config-uid"
+	// AnnotationBuildConfigGeneration holds the generation of the BuildConfig at the instantiate.
+	AnnotationBuildConfigGeneration = "bedrock.cloudyfolks.io/build-config-generation"
+
+	// BuildGitSecretCAKey is the optional key of the git Secret with the PEM CA bundle of the git server.
+	BuildGitSecretCAKey = "ca.crt"
 )
 
 type BuildGitSource struct {
@@ -60,7 +70,6 @@ type BuildNetwork struct {
 	SubnetRef string `json:"subnetRef"`
 }
 
-// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="a build is immutable"
 type BuildSpec struct {
 	// +kubebuilder:validation:Enum=dockerfile;buildpacks
 	// +kubebuilder:default=dockerfile
@@ -105,6 +114,14 @@ type BuildStatus struct {
 	FinishedAt *metav1.Time `json:"finishedAt,omitempty"`
 	// +optional
 	Image string `json:"image,omitempty"`
+	// Digest is the digest of the pushed image, as the build tool reported it.
+	// +kubebuilder:validation:Pattern=`^sha256:[a-f0-9]{64}$`
+	// +optional
+	Digest string `json:"digest,omitempty"`
+	// Commit is the git commit that the clone resolved the revision to.
+	// +kubebuilder:validation:Pattern=`^[a-f0-9]{40,64}$`
+	// +optional
+	Commit string `json:"commit,omitempty"`
 }
 
 // +kubebuilder:object:root=true
@@ -118,8 +135,9 @@ type BuildStatus struct {
 type Build struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`
-	Spec              BuildSpec   `json:"spec"`
-	Status            BuildStatus `json:"status,omitempty"`
+	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="a build is immutable"
+	Spec   BuildSpec   `json:"spec"`
+	Status BuildStatus `json:"status,omitempty"`
 }
 
 // +kubebuilder:object:root=true

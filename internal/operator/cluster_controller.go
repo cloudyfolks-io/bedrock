@@ -54,6 +54,12 @@ func (r *ClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 		if err := r.reconcileSteady(ctx, cluster); err != nil {
 			return ctrl.Result{}, err
 		}
+		if err := r.reconcileOperational(ctx, cluster); err != nil {
+			return ctrl.Result{}, err
+		}
+		if err := reconcileControlReplicas(ctx, r.Client); err != nil {
+			return ctrl.Result{}, err
+		}
 		if err := r.reconcileFabricMasters(ctx); err != nil {
 			return ctrl.Result{}, err
 		}
@@ -79,7 +85,7 @@ func (r *ClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 }
 
 func (r *ClusterReconciler) upgradeEnv() upgradeEnv {
-	return upgradeEnv{Client: r.Client, Bundle: r.Bundle, Interval: r.UpgradeInterval, Exec: r.Exec, Gates: r.Gates, PollInterval: r.Interval, GroupTimeout: r.GroupTimeout, Dial: r.Dial}
+	return upgradeEnv{Client: r.Client, APIReader: r.APIReader, Bundle: r.Bundle, Interval: r.UpgradeInterval, Exec: r.Exec, Gates: r.Gates, PollInterval: r.Interval, GroupTimeout: r.GroupTimeout, Dial: r.Dial}
 }
 
 func (r *ClusterReconciler) reconcileSteady(ctx context.Context, cluster v1alpha1.Cluster) error {
@@ -254,6 +260,7 @@ func (r *ClusterReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		For(&v1alpha1.Cluster{}).
 		Watches(&v1alpha1.NodeUpgrade{}, enqueueCluster()).
 		Watches(&v1alpha1.Host{}, enqueueCluster()).
+		Watches(&v1alpha1.Setting{}, enqueueCluster()).
 		Watches(&corev1.Node{}, enqueueCluster(), builder.WithPredicates(fabricMasterChange())).
 		Complete(r)
 }

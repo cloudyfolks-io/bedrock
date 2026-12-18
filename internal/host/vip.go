@@ -2,9 +2,12 @@ package host
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 )
 
 const vipUnitTemplate = `[Unit]
@@ -26,8 +29,16 @@ func VIPUnit(vip, iface string) string {
 	return fmt.Sprintf(vipUnitTemplate, vip, vip, iface)
 }
 
+const vipUnitName = "bedrock-vip.service"
+
+var vipUnitAddress = regexp.MustCompile(`ip addr replace (\S+/32) dev (\S+)'`)
+
+func vipUnitPath(root string) string {
+	return filepath.Join(root, "etc", "systemd", "system", vipUnitName)
+}
+
 func EnsureVIPUnit(ctx context.Context, e Exec, root, vip, iface string) error {
-	path := filepath.Join(root, "etc", "systemd", "system", "bedrock-vip.service")
+	path := vipUnitPath(root)
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}
@@ -39,4 +50,36 @@ func EnsureVIPUnit(ctx context.Context, e Exec, root, vip, iface string) error {
 	}
 	_, err := e.Run(ctx, "systemctl", "enable", "bedrock-vip.service")
 	return err
+}
+
+// RemoveHostUnits takes the boot units of init and join off a host that
+// leaves its cluster: bedrock-vip.service would otherwise put the old API VIP
+// on the interface at every boot whenever the VIP does not answer a ping, and
+// the host would answer ARP for an address of another cluster. The address
+// that the unit added is removed too.
+func RemoveHostUnits(ctx context.Context, e Exec, root string) error {
+	var errs []error
+	raw, err := os.ReadFile(vipUnitPath(root))
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+	case err != nil:
+		errs = append(errs, err)
+	default:
+		if _, err := e.Run(ctx, "systemctl", "disable", vipUnitName); err != nil {
+			errs = append(errs, err)
+		}
+		if m := vipUnitAddress.FindStringSubmatch(string(raw)); m != nil {
+			// Absent when kube-vip already dropped it: the error does not matter.
+			_, _ = e.Run(ctx, "ip", "addr", "del", m[1], "dev", m[2])
+		}
+	}
+	for _, path := range []string{vipUnitPath(root), agentUnitPath(root)} {
+		if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			errs = append(errs, err)
+		}
+	}
+	if _, err := e.Run(ctx, "systemctl", "daemon-reload"); err != nil {
+		errs = append(errs, err)
+	}
+	return errors.Join(errs...)
 }

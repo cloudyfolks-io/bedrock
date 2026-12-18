@@ -50,6 +50,31 @@ func TestWithKubeletArgsKeepsFlagsOfTheAdminAndChangesManagedOnes(t *testing.T) 
 	}
 }
 
+// k0s install writes the kubelet flags as one systemd word with the spaces
+// escaped as \x20 (unit written by bedrock init and join on the lab).
+const k0sInstalledKubeletUnit = "[Service]\nExecStart=/usr/local/bin/k0s controller --config=/etc/k0s/k0s.yaml --enable-worker=true --kubelet-extra-args=--node-status-update-frequency=4s\\x20--system-reserved=cpu=500m,memory=2Gi\\x20--kube-reserved=cpu=1,memory=4205820416\\x20--eviction-hard=memory.available<1Gi,nodefs.available<10%%,nodefs.inodesFree<5%%,imagefs.available<15%%\\x20--max-pods=200 --kubelet-root-dir=/var/lib/kubelet --no-taints=true\n"
+
+func TestWithKubeletArgsReadsTheFlagsThatK0sInstallEscaped(t *testing.T) {
+	got, changed := withKubeletArgs(k0sInstalledKubeletUnit, wantedKubeletArgs)
+	if !changed {
+		t.Fatal("the escaped form must be rewritten in the quoted form")
+	}
+	if !strings.Contains(got, "--max-pods=200") {
+		t.Fatalf("the flag of the admin was dropped:\n%s", got)
+	}
+	for _, flag := range []string{"--node-status-update-frequency", "--system-reserved", "--kube-reserved", "--eviction-hard"} {
+		if n := strings.Count(got, flag); n != 1 {
+			t.Errorf("%s appears %d times:\n%s", flag, n, got)
+		}
+	}
+	if strings.Contains(got, `\x20`) || !strings.Contains(got, " --kubelet-root-dir=/var/lib/kubelet --no-taints=true\n") {
+		t.Fatalf("unit:\n%s", got)
+	}
+	if again, changed := withKubeletArgs(got, wantedKubeletArgs); changed || again != got {
+		t.Fatalf("a second pass must not change the unit:\n%s", again)
+	}
+}
+
 func TestWithKubeletArgsLeavesAUnitWithoutExecStart(t *testing.T) {
 	if got, changed := withKubeletArgs("[Service]\n", wantedKubeletArgs); changed || got != "[Service]\n" {
 		t.Fatalf("changed %v: %q", changed, got)
@@ -80,5 +105,43 @@ func TestK0sReconfigureAppliesTheKubeletSettingsOfTheCluster(t *testing.T) {
 	}
 	if !slices.Contains(fake.calls, "systemctl daemon-reload") {
 		t.Fatalf("calls %v", fake.calls)
+	}
+}
+
+// F2 of the A5 rehearsal: the first upgrade replaced the reservations that
+// bedrock join --kubelet-setting gave a host with the cluster defaults.
+func TestK0sReconfigureKeepsTheKubeletSettingsTheHostWasJoinedWith(t *testing.T) {
+	env, fake := k0sStepEnv(t, "k0s-kubelet-join", v1alpha1.RoleControlPlane)
+	root := env.Deps.Root
+	writeFixtureFile(t, filepath.Join(root, "usr/local/bin/k0s"), "new k0s")
+	fake.running = newK0s
+	writeFixtureFile(t, filepath.Join(root, "etc/k0s/k0s.yaml"), "apiVersion: k0s.k0sproject.io/v1beta1\n")
+	joined := map[string]string{"kubelet.system-reserved-memory": "512Mi", "kubelet.kube-reserved-memory": "1Gi", "kubelet.eviction-memory-available": "256Mi"}
+	if err := k0s.WriteHostKubeletSettings(root, joined); err != nil {
+		t.Fatal(err)
+	}
+	joinArgs, err := k0s.InstallKubeletArgs(root, joined)
+	if err != nil {
+		t.Fatal(err)
+	}
+	unit, _ := withKubeletArgs(strings.Replace(controllerUnit, "helm ", "helm,coredns ", 1), joinArgs)
+	writeFixtureFile(t, controllerUnitPath(root), unit)
+	createSetting(t, "kubelet.system-reserved-cpu", "750m")
+	if _, err := k0sReconfigure(context.Background(), env); err != nil {
+		t.Fatal(err)
+	}
+	got := readFixtureFile(t, controllerUnitPath(root))
+	for _, want := range []string{"--system-reserved=cpu=750m,memory=512Mi", "--kube-reserved=cpu=1,memory=1Gi", "memory.available<256Mi"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("the join kubelet settings were replaced, want %s in:\n%s", want, got)
+		}
+	}
+}
+
+func TestKubeletValuesRefuseABrokenHostRecord(t *testing.T) {
+	root := t.TempDir()
+	writeFixtureFile(t, filepath.Join(root, k0s.HostKubeletSettingsFile), `{"kubelet.unknown": "1"}`)
+	if _, err := k0s.ReadHostKubeletSettings(root); err == nil || !strings.Contains(err.Error(), "unknown kubelet setting") {
+		t.Fatalf("err %v", err)
 	}
 }

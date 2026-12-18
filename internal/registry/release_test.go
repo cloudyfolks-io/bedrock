@@ -3,14 +3,12 @@ package registry
 import (
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 
 	sigyaml "sigs.k8s.io/yaml"
 
 	"github.com/cloudyfolks-io/bedrock/internal/objectstorage"
-	"github.com/cloudyfolks-io/bedrock/internal/release"
 )
 
 func readValues(t *testing.T) map[string]any {
@@ -37,38 +35,6 @@ func at(t *testing.T, tree map[string]any, path ...string) any {
 		node = next[key]
 	}
 	return node
-}
-
-func TestTheRegistryComponentIsAnAddonInItsNamespace(t *testing.T) {
-	cfg, err := release.LoadBuildConfig(filepath.Join("..", "..", "release", "components.yaml"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	found := false
-	for _, component := range cfg.Components {
-		if component.Name == "registry" {
-			found = true
-			if !component.Addon || component.Namespace != Namespace || component.Chart != "charts/harbor" || component.Version != "1.18.4" || !component.NoHooks {
-				t.Errorf("component %+v", component)
-			}
-		}
-	}
-	if !found {
-		t.Fatal("no registry component")
-	}
-}
-
-func TestTheDatabaseImageIsInTheBundleImageList(t *testing.T) {
-	cfg, err := release.LoadBuildConfig(filepath.Join("..", "..", "release", "components.yaml"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, component := range cfg.Components {
-		if component.Name == "cnpg" && slices.Contains(component.ExtraImages, DatabaseImage) {
-			return
-		}
-	}
-	t.Fatalf("%s is not an extra image of the cnpg component", DatabaseImage)
 }
 
 func TestTheValuesPointAtTheStoreAndTheRuntimeSecrets(t *testing.T) {

@@ -13,16 +13,20 @@ import (
 	"path/filepath"
 	"regexp"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 )
 
 const (
-	blobIdleTimeout = 60 * time.Second
-	blobPauseBase   = time.Second
-	blobPauseCap    = 30 * time.Second
-	blobAttempts    = 500
-	blobStalls      = 3
+	blobIdleTimeout      = 60 * time.Second
+	blobPauseBase        = time.Second
+	blobPauseCap         = 30 * time.Second
+	blobAttempts         = 500
+	blobStalls           = 3
+	blobRateLimitRetries = 5
+	blobRateLimitTimeout = 3 * time.Minute
+	blobRetryAfterCap    = time.Minute
 )
 
 var (
@@ -36,6 +40,12 @@ type blobCache struct {
 	idle  time.Duration
 	pause time.Duration
 }
+
+type blobRateLimitError struct {
+	retryAfter string
+}
+
+func (blobRateLimitError) Error() string { return "status 429 Too Many Requests" }
 
 func (c blobCache) RoundTrip(req *http.Request) (*http.Response, error) {
 	match := blobPath.FindStringSubmatch(req.URL.Path)
@@ -56,27 +66,56 @@ func (c blobCache) RoundTrip(req *http.Request) (*http.Response, error) {
 
 func (c blobCache) download(req *http.Request, path, digest string) (*http.Response, error) {
 	partial := path + ".partial"
-	stalls := 0
+	stalls, rateLimits := 0, 0
 	for attempt := 1; ; attempt++ {
+		ctx := req.Context()
+		if err := blobContextErr(ctx); err != nil {
+			return nil, err
+		}
 		before := fileSize(partial)
 		resp, err := c.fetch(req, partial)
+		if ctxErr := blobContextErr(ctx); ctxErr != nil {
+			if resp != nil {
+				resp.Body.Close()
+			}
+			return nil, ctxErr
+		}
 		if resp != nil {
 			return resp, nil
 		}
 		if err == nil {
-			err = promote(partial, path, digest)
+			err = promote(ctx, partial, path, digest)
 		}
 		if err == nil {
 			return cachedResponse(req, path, digest)
 		}
-		if req.Context().Err() != nil {
-			return nil, req.Context().Err()
+		if ctxErr := blobContextErr(ctx); ctxErr != nil {
+			return nil, ctxErr
 		}
-		stalls = nextStalls(stalls, before, fileSize(partial))
-		if stalls >= blobStalls || attempt >= blobAttempts {
-			return nil, fmt.Errorf("blob sha256:%s failed after %d attempts, %d in a row without progress: %v", digest, attempt, stalls, err)
+		var pause time.Duration
+		if limited, ok := err.(blobRateLimitError); ok {
+			rateLimits++
+			if rateLimits > blobRateLimitRetries || attempt >= blobAttempts {
+				return nil, fmt.Errorf("blob sha256:%s failed after %d attempts: %w", digest, attempt, err)
+			}
+			pause = max(backoff(c.pause, rateLimits), retryAfterDelay(limited.retryAfter, time.Now()))
+			if pause > blobRetryAfterCap {
+				return nil, fmt.Errorf("blob sha256:%s: %w; Retry-After exceeds %s", digest, err, blobRetryAfterCap)
+			}
+			if rateLimits == 1 {
+				// Bound the recovery window, including time in flight, from the first 429.
+				ctx, cancel := context.WithTimeout(ctx, blobRateLimitTimeout)
+				defer cancel()
+				req = req.WithContext(ctx)
+			}
+		} else {
+			stalls = nextStalls(stalls, before, fileSize(partial))
+			if stalls >= blobStalls || attempt >= blobAttempts {
+				return nil, fmt.Errorf("blob sha256:%s failed after %d attempts, %d in a row without progress: %v", digest, attempt, stalls, err)
+			}
+			pause = backoff(c.pause, stalls)
 		}
-		if err := sleep(req.Context(), backoff(c.pause, stalls)); err != nil {
+		if err := sleep(req.Context(), pause); err != nil {
 			return nil, err
 		}
 	}
@@ -106,6 +145,8 @@ func (c blobCache) fetch(req *http.Request, partial string) (*http.Response, err
 		return nil, nil
 	case resp.StatusCode == http.StatusPartialContent:
 		return nil, errors.Join(fmt.Errorf("Content-Range %q does not start at %d", resp.Header.Get("Content-Range"), offset), os.Remove(partial))
+	case resp.StatusCode == http.StatusTooManyRequests:
+		return nil, blobRateLimitError{retryAfter: resp.Header.Get("Retry-After")}
 	case retryableStatus(resp.StatusCode):
 		return nil, fmt.Errorf("status %s", resp.Status)
 	default:
@@ -197,7 +238,23 @@ func rangeStart(resp *http.Response) int64 {
 }
 
 func retryableStatus(code int) bool {
-	return code == http.StatusRequestTimeout || code == http.StatusTooManyRequests || code >= http.StatusInternalServerError
+	return code == http.StatusRequestTimeout || code >= http.StatusInternalServerError
+}
+
+func retryAfterDelay(value string, now time.Time) time.Duration {
+	value = strings.TrimSpace(value)
+	// Parse at most 32 bits so converting seconds to Duration cannot overflow.
+	seconds, err := strconv.ParseUint(value, 10, 32)
+	if err == nil {
+		return time.Duration(seconds) * time.Second
+	}
+	if errors.Is(err, strconv.ErrRange) && strings.Trim(value, "0123456789") == "" {
+		return blobRetryAfterCap + time.Second
+	}
+	if date, err := http.ParseTime(value); err == nil {
+		return max(0, date.Sub(now))
+	}
+	return 0
 }
 
 func buffered(resp *http.Response) (*http.Response, error) {
@@ -210,12 +267,18 @@ func buffered(resp *http.Response) (*http.Response, error) {
 	return &copied, nil
 }
 
-func promote(partial, path, digest string) error {
-	file, err := openVerified(partial, digest)
+func promote(ctx context.Context, partial, path, digest string) error {
+	file, err := openVerified(ctx, partial, digest)
 	if err != nil {
+		if ctxErr := blobContextErr(ctx); ctxErr != nil {
+			return ctxErr
+		}
 		return errors.Join(err, os.Remove(partial))
 	}
 	if err := file.Close(); err != nil {
+		return err
+	}
+	if err := blobContextErr(ctx); err != nil {
 		return err
 	}
 	return os.Rename(partial, path)
@@ -256,20 +319,24 @@ func fileSize(path string) int64 {
 }
 
 func cachedResponse(req *http.Request, path, digest string) (*http.Response, error) {
-	file, err := openVerified(path, digest)
+	file, err := openVerified(req.Context(), path, digest)
 	if err != nil {
 		return nil, err
 	}
 	return fileResponse(req, file)
 }
 
-func openVerified(path, want string) (*os.File, error) {
+func openVerified(ctx context.Context, path, want string) (*os.File, error) {
 	file, err := os.Open(path)
 	if err != nil {
 		return nil, err
 	}
 	sum := sha256.New()
-	if _, err := io.Copy(sum, file); err != nil {
+	_, err = io.Copy(sum, blobContextReader{ctx: ctx, reader: file})
+	if err == nil {
+		err = blobContextErr(ctx)
+	}
+	if err != nil {
 		file.Close()
 		return nil, err
 	}
@@ -284,8 +351,33 @@ func openVerified(path, want string) (*os.File, error) {
 	return file, nil
 }
 
+type blobContextReader struct {
+	ctx    context.Context
+	reader io.Reader
+}
+
+func (r blobContextReader) Read(p []byte) (int, error) {
+	if err := blobContextErr(r.ctx); err != nil {
+		return 0, err
+	}
+	return r.reader.Read(p)
+}
+
+func blobContextErr(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if deadline, ok := ctx.Deadline(); ok && !time.Now().Before(deadline) {
+		return context.DeadlineExceeded
+	}
+	return nil
+}
+
 func fileResponse(req *http.Request, file *os.File) (*http.Response, error) {
 	info, err := file.Stat()
+	if err == nil {
+		err = blobContextErr(req.Context())
+	}
 	if err != nil {
 		file.Close()
 		return nil, err

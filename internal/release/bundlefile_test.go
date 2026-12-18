@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/go-containerregistry/pkg/v1/layout"
+	"github.com/google/go-containerregistry/pkg/v1/mutate"
 	"github.com/klauspost/compress/zstd"
 	"sigs.k8s.io/yaml"
 )
@@ -130,6 +132,56 @@ func TestBuildBundlePullsImagesConcurrentlyAndKeepsManifestOrder(t *testing.T) {
 	want := append(slices.Clone(refs), "ghcr.io/cloudyfolks-io/bedrock:v0.1.0")
 	if !slices.Equal(got, want) {
 		t.Fatalf("got %v, want %v", got, want)
+	}
+}
+
+func TestBuildBundleUsesLocalBedrockWithoutRegistryFallback(t *testing.T) {
+	const other = "ghcr.io/cloudyfolks-io/bedrock:v0.1.1"
+	index := indexOf(platformEntry(imageFor(t, linuxAMD64), linuxAMD64))
+	digest, err := index.Digest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	source := t.TempDir()
+	if _, err := layout.Write(source, indexOf(mutate.IndexAddendum{Add: index})); err != nil {
+		t.Fatal(err)
+	}
+	releaseDir := t.TempDir()
+	writeReleaseFixture(t, releaseDir, []string{other})
+	if err := PinOwnImage(releaseDir, digest.String()); err != nil {
+		t.Fatal(err)
+	}
+	k0s := filepath.Join(t.TempDir(), "k0s")
+	if err := os.WriteFile(k0s, []byte("k0s"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	airgap := filepath.Join(t.TempDir(), "airgap.tar")
+	if err := os.WriteFile(airgap, []byte("airgap"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	bedrock := writeBedrockBinary(t, "bedrock")
+	for _, test := range []struct {
+		name, layout string
+	}{
+		{"packed", source},
+		{"missing", t.TempDir()},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var calls []string
+			spec, err := BuildBundle(context.Background(), BundleInputs{
+				ReleaseDir: releaseDir, Arch: "amd64", K0sBinary: k0s, K0sAirgap: airgap, BedrockBinary: bedrock,
+				BedrockLayout: test.layout, Pull: fakePull(&calls),
+			}, t.TempDir())
+			if !slices.Equal(calls, []string{other}) {
+				t.Fatalf("expected only other image to use the registry, got %v", calls)
+			}
+			if test.name == "packed" && (err != nil || spec.ImageDigest != digest.String()) {
+				t.Fatalf("expected pinned local image, got %q, %v", spec.ImageDigest, err)
+			}
+			if test.name == "missing" && (err == nil || !strings.Contains(err.Error(), "oci-layout")) {
+				t.Fatalf("expected local layout failure, got %v", err)
+			}
+		})
 	}
 }
 

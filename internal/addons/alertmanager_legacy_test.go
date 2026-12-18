@@ -47,6 +47,21 @@ inhibit_rules:
   - source_matchers: ['severity = "warning"']
     target_matchers: ['severity = "info"']
     equal: [environment, namespace, alertname]
+  - source_matchers: ['alertname = "BedrockHostInMaintenance"']
+    target_matchers: ['alertname =~ "CephOSDDown|CephMonQuorumAtRisk"']
+    equal: [host]
+  - source_matchers: ['alertname = "BedrockHostInMaintenance"']
+    target_matchers: ['alertname = "CephPGsNotClean"']
+  - source_matchers: ['alertname = "BedrockHostInMaintenance"']
+    target_matchers: ['alertname = "CephHealthWarning"', 'checks = "host-down"']
+  - source_matchers: ['alertname = "BedrockHostInMaintenance"']
+    target_matchers: ['alertname = "BedrockClusterConditionFalse"', 'type = "StorageReady"', 'reason = "OSDsNotUp"']
+  - source_matchers: ['alertname = "BedrockHostInMaintenance"']
+    target_matchers: ['alertname =~ "KubeDeploymentReplicasMismatch|KubeDeploymentRolloutStuck"', 'namespace = "rook-ceph"', 'deployment =~ "rook-ceph-(mon|osd)-.+"']
+  - source_matchers: ['alertname = "BedrockHostInMaintenance"']
+    target_matchers: ['alertname = "KubePodNotReady"', 'namespace = "rook-ceph"', 'pod =~ "rook-ceph-(mon|osd)-.+"']
+  - source_matchers: ['alertname = "BedrockHostInMaintenance"']
+    target_matchers: ['alertname = "KubePdbNotEnoughHealthyPods"', 'namespace = "rook-ceph"', 'poddisruptionbudget =~ "rook-ceph-(mon|osd).*"']
 receivers:
   - name: critical
     webhook_configs:

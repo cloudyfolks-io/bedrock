@@ -14,7 +14,7 @@ func certManagerBundle() release.Bundle {
 	controller := &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": "apps/v1", "kind": "Deployment",
 		"metadata": map[string]any{"namespace": "cert-manager", "name": "cert-manager"},
-		"spec": map[string]any{"template": map[string]any{"spec": map[string]any{"containers": []any{map[string]any{
+		"spec": map[string]any{"replicas": int64(1), "template": map[string]any{"spec": map[string]any{"containers": []any{map[string]any{
 			"name": "cert-manager-controller",
 			"args": []any{"--v=2", "${BEDROCK_DNS01_NAMESERVERS_ARG}", "${BEDROCK_DNS01_ONLY_ARG}"},
 			"env": []any{
@@ -108,5 +108,23 @@ func TestRenderEgressWaitsForTheReleaseObject(t *testing.T) {
 	rendered, err := RenderEgress(AddonInput{Settings: map[string]string{}})
 	if err != nil || rendered.SkipReason != "CertManagerNotInRelease" {
 		t.Fatalf("rendered %+v, error %v", rendered, err)
+	}
+}
+
+// The cert-manager controller is a control component: its replicas follow the
+// controller count, and the egress addon must not apply the bundle value over
+// them (it fought reconcileControlReplicas on a cluster with three controllers).
+func TestRenderEgressLeavesTheControlReplicasAlone(t *testing.T) {
+	rendered, err := RenderEgress(AddonInput{Bundle: certManagerBundle(), Settings: map[string]string{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	controllerContainer(t, rendered)
+	if _, found, _ := unstructured.NestedFieldNoCopy(rendered.Objects[0].Object, "spec", "replicas"); found {
+		t.Fatalf("the egress addon must not set the replicas: %v", rendered.Objects[0].Object["spec"])
+	}
+	bundle := certManagerBundle()
+	if replicas, _, _ := unstructured.NestedInt64(bundle.Groups[0].Objects[0].Object, "spec", "replicas"); replicas != 1 {
+		t.Fatalf("the bundle object must stay unchanged: %d", replicas)
 	}
 }

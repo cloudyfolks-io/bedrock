@@ -4,6 +4,7 @@ import (
 	"context"
 	"testing"
 
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
@@ -313,5 +314,76 @@ func TestPeeringReconcilerKeepsTheConnectCIDROnAConfigError(t *testing.T) {
 	}
 	if got := getPeering(t, c, "peer-ab").Status.ConnectCIDR; got != recorded {
 		t.Fatalf("connect CIDR %q, want %q", got, recorded)
+	}
+}
+
+func setConnectCIDR(t *testing.T, c client.Client, name, cidr string) {
+	t.Helper()
+	// The reconciler's own field manager owns the connect network, as on a cluster before the upgrade.
+	pending := falseCondition(v1alpha1.ConditionReady, 1, ReasonPending, "waiting for Fabric")
+	if _, err := (&NetworkPeeringReconciler{Client: c}).publish(context.Background(), getPeering(t, c, name), cidr, pending); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func peerVpcsOf(t *testing.T, c client.Client, network string) []string {
+	t.Helper()
+	var peerings v1alpha1.NetworkPeeringList
+	var networks v1alpha1.NetworkList
+	if err := c.List(context.Background(), &peerings); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.List(context.Background(), &networks); err != nil {
+		t.Fatal(err)
+	}
+	var vpcs []string
+	for _, link := range PeerLinks(network, peerings.Items, networks.Items) {
+		vpcs = append(vpcs, link.RemoteVpc)
+	}
+	return vpcs
+}
+
+func TestPeeringReconcilerKeepsAnEstablishedPeeringWhoseRangesOverlap(t *testing.T) {
+	c := cleanEnv(t)
+	a, b, d := createRangedNetwork(t, c, "10.1.0.0/16"), createRangedNetwork(t, c, "10.2.0.0/16"), createRangedNetwork(t, c, "10.2.0.0/16")
+	createPeering(t, c, "peer-ab", a, b, "")
+	createPeering(t, c, "peer-ad", a, d, "")
+	reconcilePeering(t, c, "peer-ab")
+	setConnectCIDR(t, c, "peer-ad", "169.254.0.4/30")
+	reconcilePeering(t, c, "peer-ad")
+	reconcilePeering(t, c, "peer-ab")
+	for name, want := range map[string]string{"peer-ab": "169.254.0.0/30", "peer-ad": "169.254.0.4/30"} {
+		got := getPeering(t, c, name)
+		if got.Status.ConnectCIDR != want {
+			t.Fatalf("%s lost its connect network: %+v", name, got.Status)
+		}
+		if ready := meta.FindStatusCondition(got.Status.Conditions, v1alpha1.ConditionReady); ready == nil || ready.Reason == ReasonCIDROverlap {
+			t.Fatalf("%s must not be refused: %+v", name, ready)
+		}
+	}
+	requireCondition(t, getPeering(t, c, "peer-ad").Status.Conditions, ConditionRangePolicy, metav1.ConditionFalse, ReasonCIDROverlap)
+	if got := peerVpcsOf(t, c, a); len(got) != 2 {
+		t.Fatalf("the Network %s must keep both peer routes: %v", a, got)
+	}
+}
+
+func TestPeeringReconcilerRefusesAnIdenticalRouteAndAdmitsANestedOne(t *testing.T) {
+	c := cleanEnv(t)
+	a, b := createRangedNetwork(t, c, "10.1.0.0/16"), createRangedNetwork(t, c, "10.2.0.0/16")
+	same, nested := createRangedNetwork(t, c, "10.2.0.0/16"), createRangedNetwork(t, c, "10.2.0.0/24")
+	createPeering(t, c, "peer-ab", a, b, "")
+	createPeering(t, c, "peer-same", a, same, "")
+	createPeering(t, c, "peer-nested", a, nested, "")
+	for _, name := range []string{"peer-ab", "peer-same", "peer-nested"} {
+		reconcilePeering(t, c, name)
+	}
+	refused := getPeering(t, c, "peer-same")
+	requireCondition(t, refused.Status.Conditions, v1alpha1.ConditionReady, metav1.ConditionFalse, ReasonCIDROverlap)
+	if refused.Status.ConnectCIDR != "" {
+		t.Fatalf("a refused peering has no connect network: %+v", refused.Status)
+	}
+	admitted := getPeering(t, c, "peer-nested")
+	if admitted.Status.ConnectCIDR == "" || meta.FindStatusCondition(admitted.Status.Conditions, ConditionRangePolicy) != nil {
+		t.Fatalf("a nested route must be admitted: %+v", admitted.Status)
 	}
 }

@@ -1,0 +1,45 @@
+{
+  "apiVersion": "bedrock.cloudyfolks.io/v1alpha1",
+  "kind": "BuildConfigList",
+  "metadata": {
+    "resourceVersion": "100"
+  },
+  "items": [
+    {
+      "apiVersion": "bedrock.cloudyfolks.io/v1alpha1",
+      "kind": "BuildConfig",
+      "metadata": {
+        "name": "shop",
+        "uid": "uid-buildconfig-shop",
+        "resourceVersion": "100",
+        "creationTimestamp": "2026-10-01T09:00:00Z",
+        "namespace": "acme-web"
+      },
+      "spec": {
+        "type": "dockerfile",
+        "source": {
+          "git": {
+            "url": "https://git.example.test/acme/shop.git",
+            "revision": "main",
+            "secretRef": "git-credentials"
+          }
+        },
+        "contextPath": ".",
+        "dockerfilePath": "Dockerfile",
+        "output": {
+          "image": "registry.example.test/acme/shop:latest",
+          "pushSecretRef": "registry-credentials"
+        },
+        "cache": {
+          "enabled": true
+        },
+        "size": "m",
+        "network": {
+          "subnetRef": "default"
+        },
+        "successfulBuildsHistoryLimit": 5,
+        "failedBuildsHistoryLimit": 5
+      }
+    }
+  ]
+}

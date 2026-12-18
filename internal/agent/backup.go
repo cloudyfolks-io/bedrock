@@ -95,6 +95,9 @@ func writeBackup(ctx context.Context, deps Deps, name, prefix string, keep int, 
 	if err := copyOVN(filepath.Join(deps.Root, ovnDir), filepath.Join(work, "ovn")); err != nil {
 		return "", "", err
 	}
+	if err := archiveOVN(ctx, deps, filepath.Join(work, "ovn")); err != nil {
+		return "", "", err
+	}
 	archive := filepath.Join(dir, name)
 	if err := writeArchive(work, archive, recipients); err != nil {
 		return "", "", err

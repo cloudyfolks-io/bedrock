@@ -85,6 +85,27 @@ type BgpConfSpec struct {
 	GracefulRestart    bool
 	AdvertiseFilter    []string
 	RedistributeTables []uint32
+	BFD                BFDTimers
+	// Password is the TCP-MD5 password of every peer (spec.password).
+	Password string
+}
+
+// BFDTimers render to spec.bfd of a Fabric BgpConf: one FRR BFD profile for
+// every peer with bfd. A zero field keeps the FRR default (3 x 300 ms).
+type BFDTimers struct {
+	DetectMultiplier   uint32
+	ReceiveIntervalMs  uint32
+	TransmitIntervalMs uint32
+}
+
+func (t BFDTimers) spec() map[string]any {
+	spec := map[string]any{}
+	for key, value := range map[string]uint32{"detectMultiplier": t.DetectMultiplier, "receiveIntervalMs": t.ReceiveIntervalMs, "transmitIntervalMs": t.TransmitIntervalMs} {
+		if value > 0 {
+			spec[key] = int64(value)
+		}
+	}
+	return spec
 }
 
 func object(kind schema.GroupVersionKind, m Meta, spec map[string]any) *unstructured.Unstructured {
@@ -252,13 +273,27 @@ func RouterLBRule(m Meta, eip, vpc, namespace string, endpoints []string, ports 
 }
 
 func RouterLBRuleWithoutHealthCheck(m Meta, eip, vpc, namespace string, endpoints []string, ports []RouterLBPort) *unstructured.Unstructured {
-	silenced := m
-	silenced.Annotations = maps.Clone(m.Annotations)
-	if silenced.Annotations == nil {
-		silenced.Annotations = map[string]string{}
+	return RouterLBRule(withoutHealthCheck(m), eip, vpc, namespace, endpoints, ports)
+}
+
+// RouterLBRuleWithHealthCheck writes the health-check annotation as "true".
+// Bedrock writes the annotation for every listener, so a change of the
+// Fabric default never flips a listener.
+func RouterLBRuleWithHealthCheck(m Meta, eip, vpc, namespace string, endpoints []string, ports []RouterLBPort) *unstructured.Unstructured {
+	return RouterLBRule(healthCheck(m, "true"), eip, vpc, namespace, endpoints, ports)
+}
+
+func withoutHealthCheck(m Meta) Meta {
+	return healthCheck(m, "false")
+}
+
+func healthCheck(m Meta, value string) Meta {
+	m.Annotations = maps.Clone(m.Annotations)
+	if m.Annotations == nil {
+		m.Annotations = map[string]string{}
 	}
-	silenced.Annotations[AnnotationServiceHealthCheck] = "false"
-	return routerLBRule(silenced, eip, vpc, namespace, endpoints, ports)
+	m.Annotations[AnnotationServiceHealthCheck] = value
+	return m
 }
 
 func Vip(m Meta, namespace, subnet string) *unstructured.Unstructured {
@@ -272,6 +307,14 @@ func SwitchLBRule(m Meta, vip, namespace string, endpoints []string, ports []Rou
 	}
 	spec := map[string]any{"vip": vip, "namespace": namespace, "selector": anys(nil), "endpoints": anys(endpoints), "ports": rendered}
 	return object(SwitchLBRuleGVK, m, spec)
+}
+
+func SwitchLBRuleWithHealthCheck(m Meta, vip, namespace string, endpoints []string, ports []RouterLBPort) *unstructured.Unstructured {
+	return SwitchLBRule(healthCheck(m, "true"), vip, namespace, endpoints, ports)
+}
+
+func SwitchLBRuleWithoutHealthCheck(m Meta, vip, namespace string, endpoints []string, ports []RouterLBPort) *unstructured.Unstructured {
+	return SwitchLBRule(withoutHealthCheck(m), vip, namespace, endpoints, ports)
 }
 
 func DNSZone(m Meta, vpc string, records []DNSRecord) *unstructured.Unstructured {
@@ -308,6 +351,12 @@ func SecurityGroup(m Meta, ingress, egress []SGRule) *unstructured.Unstructured 
 	return object(SecurityGroupGVK, m, spec)
 }
 
+// ProviderNetwork renders a Fabric ProviderNetwork on iface. It never sets
+// spec.vlanInterfaces: Fabric up to v1.2.7 moves the addresses of a listed
+// host VLAN interface to an OVS internal port that gets no frame while the
+// kernel VLAN device exists (the kernel takes the VLAN before OVS), and cuts
+// the management network of a one-bond host. Left alone, the host VLAN
+// interface keeps working while iface is a bridge port.
 func ProviderNetwork(m Meta, iface string, nodeSelector map[string]string) *unstructured.Unstructured {
 	return object(ProviderNetworkGVK, m, map[string]any{"defaultInterface": iface, "nodeSelector": selector(nodeSelector)})
 }
@@ -318,21 +367,28 @@ func Vlan(m Meta, id int, provider string) *unstructured.Unstructured {
 
 func BgpConf(m Meta, s BgpConfSpec) *unstructured.Unstructured {
 	rendered := make([]any, len(s.Peers))
-	neighbours := make([]any, len(s.Peers))
 	for i, p := range s.Peers {
 		peer := map[string]any{"address": p.Address, "asn": int64(p.ASN)}
 		if p.BFD {
 			peer["bfd"] = true
 		}
 		rendered[i] = peer
-		neighbours[i] = p.Address
 	}
-	spec := map[string]any{"localASN": int64(s.LocalASN), "peers": rendered, "neighbours": neighbours, "nodeSelector": stringMap(s.NodeSelector)}
+	// The Fabric API requires neighbours and peerASN. fabric-frr renders a
+	// neighbours entry with peerASN and a peers entry with its own ASN, so a
+	// peer listed in both got two remote-as lines, and a config reload could
+	// leave the ASN of the first peer on the second ToR: its sessions went
+	// down. The peers alone carry the neighbours.
+	spec := map[string]any{"localASN": int64(s.LocalASN), "peers": rendered, "neighbours": []any{}, "nodeSelector": stringMap(s.NodeSelector)}
 	set(spec, "routerId", s.RouterID)
+	set(spec, "password", s.Password)
 	set(spec, "holdTime", durationText(s.HoldTime))
 	set(spec, "keepaliveTime", durationText(s.KeepaliveTime))
 	if s.GracefulRestart {
 		spec["gracefulRestart"] = true
+	}
+	if bfd := s.BFD.spec(); len(bfd) > 0 {
+		spec["bfd"] = bfd
 	}
 	if len(s.AdvertiseFilter) > 0 {
 		spec["advertiseFilter"] = anys(s.AdvertiseFilter)

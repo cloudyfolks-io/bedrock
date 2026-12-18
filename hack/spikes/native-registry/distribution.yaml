@@ -1,0 +1,23 @@
+version: 0.1
+storage:
+  s3:
+    region: us-east-1
+    regionendpoint: http://rook-ceph-rgw-bedrock-rgw.rook-ceph.svc:80
+    forcepathstyle: true
+    secure: false
+    v4auth: true
+    bucket: bedrock-native-registry-spike
+    rootdirectory: /registry
+  redirect:
+    disable: true
+  maintenance:
+    uploadpurging:
+      enabled: false
+auth:
+  htpasswd:
+    realm: Native registry spike
+    path: htpasswd
+http:
+  net: unix
+  addr: registry.sock
+  relativeurls: true

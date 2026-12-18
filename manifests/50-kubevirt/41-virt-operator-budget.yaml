@@ -1,0 +1,15 @@
+# Budget for the two virt-operator replicas of the KubeVirt operator
+# manifest. maxUnavailable 1 with AlwaysAllow lets a drain, or the spread of
+# the Bedrock operator (internal/operator/spread.go), evict one replica at a
+# time and never blocks on an unhealthy one.
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: virt-operator
+  namespace: kubevirt
+spec:
+  maxUnavailable: 1
+  unhealthyPodEvictionPolicy: AlwaysAllow
+  selector:
+    matchLabels:
+      kubevirt.io: virt-operator

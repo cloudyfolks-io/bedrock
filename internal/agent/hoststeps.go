@@ -22,6 +22,9 @@ import (
 
 func agentUpdate(_ context.Context, env StepEnv) (Outcome, error) {
 	version := env.Upgrade.Spec.Version
+	if err := installStagedKubectlKo(env); err != nil {
+		return Outcome{}, err
+	}
 	if env.Deps.Version == version {
 		return Outcome{Message: "agent already at " + version}, nil
 	}
@@ -33,6 +36,24 @@ func agentUpdate(_ context.Context, env StepEnv) (Outcome, error) {
 		return Outcome{}, err
 	}
 	return Outcome{Message: fmt.Sprintf("agent %s installed", version), Restart: true}, nil
+}
+
+// installStagedKubectlKo installs kubectl-ko that preload staged, so the
+// plugin keeps the Fabric version of the release.
+func installStagedKubectlKo(env StepEnv) error {
+	staged := filepath.Join(env.Deps.Root, stagedDir, env.Upgrade.Spec.Version)
+	spec, err := readBundleSpec(filepath.Join(staged, release.BundleFileName))
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	tool, err := kubectlKoOf(spec, env.Target.Spec)
+	if err != nil || tool == nil {
+		return err
+	}
+	return release.InstallVerified(filepath.Join(staged, kubectlKoStaged), filepath.Join(env.Deps.Root, release.KubectlKoBinary), tool.SHA256)
 }
 
 func replaceBinary(src, dest string) error {

@@ -154,8 +154,8 @@ func Catalog() []Definition {
 		{"letsencrypt.solver", "http01", "ACME challenge solver.", oneOf("http01", "dns01")},
 		{"storage.replicas", "1", "Ceph pool replica count.", intMin(1)},
 		{"storage.cephx-cipher", "aes", "Key type of the Ceph cephx keys. aes256k needs Linux kernel 7.0 or newer on every host, because the CSI drivers mount with the kernel clients.", oneOf("aes", "aes256k")},
-		{"storage.network", "", "VLAN id of the dedicated storage network.", free},
-		{"migration.network", "", "VLAN id of the dedicated live migration network.", free},
+		{"storage.network", "", "Not supported in this release: Ceph uses the pod network on the management network. Only the empty value is accepted.", unsupported("storage.network", "Ceph runs on the pod network and a dedicated storage network needs host addresses on it, which a VLAN id does not give")},
+		{"migration.network", "", "Not supported in this release: live migration uses the pod network on the management network. Only the empty value is accepted.", unsupported("migration.network", "a KubeVirt migration network needs a NetworkAttachmentDefinition with cluster-wide address management, which the release does not ship")},
 		{"migration.parallel", "2", "Parallel live migrations per cluster.", intMin(1)},
 		{"virt.emulation", "false", "Run virtual machines with software emulation on hosts without KVM.", boolean},
 		{"overcommit.cpu", "4", "CPU overcommit ratio.", intMin(1)},
@@ -172,6 +172,7 @@ func Catalog() []Definition {
 		{"loki.enabled", "false", "Initial state of the loki addon. Change the Addon object after install.", boolean},
 		{"clusters.enabled", "false", "Initial state of the clusters addon. Change the Addon object after install.", boolean},
 		{"clusters.versions", "v1.36.3+k0s.1", "k0s versions that a KubernetesCluster may use, separated by spaces or new lines. The value any allows every version that matches v<major>.<minor>.<patch>+k0s.<n>. Only the default version has its k0s image in the offline bundle.", k0sVersions},
+		{"clusters.default-control-plane-replicas", "1", "Control plane replicas of a new KubernetesCluster that does not set spec.controlPlane.replicas: 1, or 3 for a highly available control plane with etcd. Bedrock writes the value into the spec once, so a later change does not touch existing clusters.", oneOf("1", "3")},
 		{"alertmanager.webhook-url", "", "Webhook that receives Alertmanager notifications.", httpURL},
 		{"alertmanager.critical-webhook-url", "", "Webhook for critical alerts. Empty means the default webhook.", httpURL},
 		{"alertmanager.warning-webhook-url", "", "Webhook for warning alerts. Empty means the default webhook.", httpURL},
@@ -185,7 +186,7 @@ func Catalog() []Definition {
 		{"authn.session-ttl", "12h", "Login session cookie lifetime.", duration(5 * time.Minute)},
 		{"authn.refresh-ttl", "720h", "Refresh token lifetime.", duration(time.Hour)},
 		{"authn.lockout-threshold", "5", "Failed password attempts before lockout.", intMin(1)},
-	}, virtualizationDefinitions(), networkDefinitions(), computeDefinitions(), objectStorageDefinitions(), buildDefinitions(), databaseDefinitions(), registryDefinitions(), egressDefinitions(), tenancyDefinitions(), nodeDefinitions(), storageSizingDefinitions())
+	}, virtualizationDefinitions(), networkDefinitions(), computeDefinitions(), objectStorageDefinitions(), buildDefinitions(), databaseDefinitions(), registryDefinitions(), registryNativeDefinitions(), egressDefinitions(), tenancyDefinitions(), nodeDefinitions(), storageSizingDefinitions(), alertingDefinitions(), fencingDefinitions(), certificateDefinitions())
 }
 
 func Lookup(key string) (Definition, bool) {
@@ -214,4 +215,15 @@ func Seed(ctx context.Context, c client.Client) error {
 		}
 	}
 	return nil
+}
+
+// unsupported accepts only the empty value of a Setting that the release
+// does not implement, so a value never looks like it takes effect.
+func unsupported(key, why string) func(string) error {
+	return func(v string) error {
+		if v == "" {
+			return nil
+		}
+		return fmt.Errorf("%s is not supported in this release: %s; leave it empty", key, why)
+	}
 }

@@ -249,6 +249,22 @@ func TestSchemaDiskBusHasNoDefault(t *testing.T) {
 	}
 }
 
+func TestSchemaRootDiskBusIsOptionalAndKnown(t *testing.T) {
+	c, _ := startEnv(t)
+	ns := uniqueNamespace(t, c)
+	requireRefused(t, c, "unknown root bus", schemaVM(ns, func(vm *v1alpha1.VirtualMachine) { vm.Spec.RootDisk.Bus = "ide" }))
+	vm := schemaVM(ns, func(*v1alpha1.VirtualMachine) {})
+	requireAccepted(t, c, vm)
+	var read v1alpha1.VirtualMachine
+	if err := c.Get(context.Background(), client.ObjectKeyFromObject(vm), &read); err != nil {
+		t.Fatal(err)
+	}
+	if read.Spec.RootDisk.Bus != "" {
+		t.Fatalf("root bus = %q, want empty: the operator picks it", read.Spec.RootDisk.Bus)
+	}
+	requireAccepted(t, c, schemaVM(ns, func(vm *v1alpha1.VirtualMachine) { vm.Spec.RootDisk.Bus = v1alpha1.DiskBusSATA }))
+}
+
 func TestSchemaRefusesBadCPUModel(t *testing.T) {
 	c, _ := startEnv(t)
 	ns := uniqueNamespace(t, c)

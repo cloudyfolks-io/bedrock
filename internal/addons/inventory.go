@@ -50,7 +50,7 @@ func sortedRefs(inventory release.Inventory) []release.ObjectRef {
 	return refs
 }
 
-func readInventory(ctx context.Context, c client.Client, addon string) (release.Inventory, error) {
+func readInventory(ctx context.Context, c client.Reader, addon string) (release.Inventory, error) {
 	var config corev1.ConfigMap
 	err := c.Get(ctx, client.ObjectKey{Namespace: release.SystemNamespace, Name: inventoryName(addon)}, &config)
 	if apierrors.IsNotFound(err) {

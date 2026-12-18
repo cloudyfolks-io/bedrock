@@ -28,7 +28,7 @@ type Definition struct {
 }
 
 func Known() []Definition {
-	return []Definition{kataDefinition(), lokiDefinition(), clustersDefinition(), cnpgDefinition(), registryDefinition(), perconaDefinition(), deschedulerDefinition()}
+	return []Definition{kataDefinition(), lokiDefinition(), clustersDefinition(), cnpgDefinition(), registryDefinition(), perconaDefinition(), deschedulerDefinition(), registryNativeDefinition()}
 }
 
 func Lookup(name string) (Definition, bool) {

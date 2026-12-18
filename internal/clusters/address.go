@@ -123,7 +123,7 @@ func takenAddresses(ips []unstructured.Unstructured, clusters []v1alpha1.Kuberne
 	var taken []netip.Addr
 	for index := range ips {
 		namespace, pod, _ := fabric.IPOwner(&ips[index])
-		if namespace == own.Namespace && pod == ControlPlanePodName(own.Name) {
+		if namespace == own.Namespace && slices.Contains(ControlPlanePodNames(own.Name, Replicas(own.Spec)), pod) {
 			continue
 		}
 		taken = appendAddress(taken, fabric.IPAddress(&ips[index]))
@@ -133,6 +133,9 @@ func takenAddresses(ips []unstructured.Unstructured, clusters []v1alpha1.Kuberne
 			continue
 		}
 		taken = appendAddress(taken, other.Status.ControlPlane.Address)
+		for _, address := range other.Status.ControlPlane.PodAddresses {
+			taken = appendAddress(taken, address)
+		}
 	}
 	return taken
 }

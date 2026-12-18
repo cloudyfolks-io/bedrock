@@ -134,7 +134,7 @@ func TestTargetRendersTheLocation(t *testing.T) {
 	setCredentialsSecret(t, validCredentials())
 	r, recorder := newTargetReconciler()
 	result := reconcileTarget(t, r)
-	if result.RequeueAfter != 5*time.Minute {
+	if result.RequeueAfter != time.Minute {
 		t.Fatalf("requeue %v", result.RequeueAfter)
 	}
 	location, err := getVelero(t, "BackupStorageLocation", LocationName)
@@ -369,5 +369,141 @@ func TestTargetReadsCredentialsThroughTheAPIReader(t *testing.T) {
 	}
 	if events := drainEvents(recorder); len(events) != 0 {
 		t.Fatalf("events %v", events)
+	}
+}
+
+func ensureCluster(t *testing.T) {
+	t.Helper()
+	cluster := &v1alpha1.Cluster{ObjectMeta: metav1.ObjectMeta{Name: v1alpha1.ClusterName}, Spec: v1alpha1.ClusterSpec{API: v1alpha1.APISpec{VIP: "10.0.0.250"}}}
+	if err := k8sClient.Create(context.Background(), cluster); err != nil && !errors.IsAlreadyExists(err) {
+		t.Fatal(err)
+	}
+}
+
+func targetAvailable(t *testing.T) *metav1.Condition {
+	t.Helper()
+	var cluster v1alpha1.Cluster
+	if err := k8sClient.Get(context.Background(), client.ObjectKey{Name: v1alpha1.ClusterName}, &cluster); err != nil {
+		t.Fatal(err)
+	}
+	return meta.FindStatusCondition(cluster.Status.Conditions, v1alpha1.ConditionBackupTargetAvailable)
+}
+
+func setLocationPhase(t *testing.T, phase, message string) {
+	t.Helper()
+	location, err := getVelero(t, "BackupStorageLocation", LocationName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := unstructured.SetNestedMap(location.Object, map[string]any{"phase": phase, "message": message}, "status"); err != nil {
+		t.Fatal(err)
+	}
+	// The test CRD has no status subresource, so the status goes with Update.
+	if err := k8sClient.Update(context.Background(), location); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// On the 3-node lab the location pointed at the bucket of a deleted test
+// fixture and stayed Unavailable without any Bedrock signal.
+func TestTargetReportsAnUnavailableLocationOnTheCluster(t *testing.T) {
+	resetTargetState(t)
+	ensureCluster(t)
+	setSetting(t, "backup.target", e2eTarget)
+	setSetting(t, "backup.credentials-secret", e2eSecretName)
+	setCredentialsSecret(t, validCredentials())
+	r, _ := newTargetReconciler()
+	reconcileTarget(t, r)
+	if c := targetAvailable(t); c == nil || c.Status != metav1.ConditionUnknown || c.Reason != "Validating" {
+		t.Fatalf("a new location is not validated yet: %+v", c)
+	}
+
+	setLocationPhase(t, "Unavailable", "BackupStorageLocation \"default\" is unavailable: rpc error: NoSuchBucket")
+	if result := reconcileTarget(t, r); result.RequeueAfter != time.Minute {
+		t.Fatalf("an unavailable location is read again every minute, requeue %v", result.RequeueAfter)
+	}
+	c := targetAvailable(t)
+	if c == nil || c.Status != metav1.ConditionFalse || c.Reason != "Unavailable" || !strings.Contains(c.Message, "NoSuchBucket") || !strings.Contains(c.Message, "backup.credentials-secret") {
+		t.Fatalf("condition %+v", c)
+	}
+
+	setLocationPhase(t, "Available", "")
+	if result := reconcileTarget(t, r); result.RequeueAfter != 5*time.Minute {
+		t.Fatalf("requeue %v", result.RequeueAfter)
+	}
+	if c := targetAvailable(t); c == nil || c.Status != metav1.ConditionTrue || c.Reason != "Available" {
+		t.Fatalf("condition %+v", c)
+	}
+
+	setSetting(t, "backup.target", "")
+	reconcileTarget(t, r)
+	if c := targetAvailable(t); c != nil {
+		t.Fatalf("no target, no condition: %+v", c)
+	}
+}
+
+func TestTargetReportsBadCredentialsOnTheCluster(t *testing.T) {
+	resetTargetState(t)
+	ensureCluster(t)
+	setSetting(t, "backup.target", e2eTarget)
+	setSetting(t, "backup.credentials-secret", "missing-secret")
+	r, _ := newTargetReconciler()
+	reconcileTarget(t, r)
+	if c := targetAvailable(t); c == nil || c.Status != metav1.ConditionFalse || c.Reason != ReasonCredentialsInvalid {
+		t.Fatalf("condition %+v", c)
+	}
+	setSetting(t, "backup.target", "")
+	reconcileTarget(t, r)
+}
+
+func createRepository(t *testing.T, name, location string) {
+	t.Helper()
+	repository := &unstructured.Unstructured{Object: map[string]any{
+		"spec": map[string]any{"backupStorageLocation": location, "maintenanceFrequency": "1h", "volumeNamespace": "acme-web"},
+	}}
+	repository.SetGroupVersionKind(schema.GroupVersionKind{Group: "velero.io", Version: "v1", Kind: "BackupRepository"})
+	repository.SetNamespace(VeleroNamespace)
+	repository.SetName(name)
+	repository.SetLabels(map[string]string{RepositoryLocationLabel: location})
+	_ = k8sClient.Delete(context.Background(), repository.DeepCopy())
+	if err := k8sClient.Create(context.Background(), repository); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// S1-A O-repo: Velero marks the BackupRepositories NotReady when the
+// location is deleted and ignores a new location with the same name, so the
+// first backups after backup.target was removed and set again failed with
+// "re-establish on BSL change, create or delete".
+func TestTargetDropsTheRepositoriesOfAnEarlierLocation(t *testing.T) {
+	resetTargetState(t)
+	setSetting(t, "backup.target", "")
+	setSetting(t, "backup.credentials-secret", e2eSecretName)
+	setCredentialsSecret(t, validCredentials())
+	createRepository(t, "acme-web-default-kopia", LocationName)
+	createRepository(t, "acme-web-other-kopia", "other")
+	time.Sleep(1100 * time.Millisecond) // creation times have whole seconds
+	setSetting(t, "backup.target", e2eTarget)
+	r, recorder := newTargetReconciler()
+	reconcileTarget(t, r)
+	_, err := getVelero(t, "BackupRepository", "acme-web-default-kopia")
+	requireGone(t, err)
+	if _, err := getVelero(t, "BackupRepository", "acme-web-other-kopia"); err != nil {
+		t.Fatalf("the repository of another location must stay: %v", err)
+	}
+	if events := strings.Join(drainEvents(recorder), "\n"); !strings.Contains(events, ReasonStaleRepositoriesRemoved) || !strings.Contains(events, "acme-web-default-kopia") {
+		t.Fatalf("events %s", events)
+	}
+	createRepository(t, "acme-db-default-kopia", LocationName)
+	reconcileTarget(t, r)
+	if _, err := getVelero(t, "BackupRepository", "acme-db-default-kopia"); err != nil {
+		t.Fatalf("a repository of the current location must stay: %v", err)
+	}
+	setSetting(t, "backup.target", "")
+	reconcileTarget(t, r)
+	_, err = getVelero(t, "BackupRepository", "acme-db-default-kopia")
+	requireGone(t, err)
+	if _, err := getVelero(t, "BackupRepository", "acme-web-other-kopia"); err != nil {
+		t.Fatalf("the repository of another location must stay: %v", err)
 	}
 }

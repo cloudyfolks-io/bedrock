@@ -51,8 +51,14 @@ func TestOperatorHasANamespacedRoleForItsLeaderElectionLease(t *testing.T) {
 			}
 		}
 	}
-	if role.Namespace != "bedrock-system" || len(role.Rules) != 1 {
+	// The second rule lets the fencing controller watch the metadata of
+	// the BMC Secrets in bedrock-system, and nothing else.
+	if role.Namespace != "bedrock-system" || len(role.Rules) != 2 {
 		t.Fatalf("role %+v", role)
+	}
+	secrets := role.Rules[1]
+	if !slices.Equal(secrets.APIGroups, []string{""}) || !slices.Equal(secrets.Resources, []string{"secrets"}) || !slices.Equal(secrets.Verbs, []string{"list", "watch"}) {
+		t.Fatalf("secret rule %+v", secrets)
 	}
 	rule := role.Rules[0]
 	for _, verb := range []string{"create", "get", "list", "patch", "update", "watch", "delete"} {

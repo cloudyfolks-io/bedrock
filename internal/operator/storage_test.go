@@ -136,6 +136,21 @@ func TestRenderStorageThreeNodes(t *testing.T) {
 	if size != 3 || !safe || domain != "host" {
 		t.Fatalf("pool spec %+v", pool.Object["spec"])
 	}
+	if budgets, _, _ := unstructured.NestedBool(cluster.Object, "spec", "disruptionManagement", "managePodBudgets"); !budgets {
+		t.Fatalf("three hosts need the Rook PodDisruptionBudgets: %+v", cluster.Object["spec"])
+	}
+}
+
+func TestRenderStorageSingleNodeManagesNoPodBudgets(t *testing.T) {
+	out, err := RenderStorage(storageInput([]v1alpha1.Host{osdHost("a", "/dev/sdb")}, "1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cluster := findObject(out.Objects, "CephCluster", "rook-ceph")
+	budgets, found, _ := unstructured.NestedBool(cluster.Object, "spec", "disruptionManagement", "managePodBudgets")
+	if !found || budgets {
+		t.Fatalf("one host keeps managePodBudgets false: %+v", cluster.Object["spec"])
+	}
 }
 
 func TestStorageWaitsForObjectGatewayReplicas(t *testing.T) {
@@ -242,9 +257,9 @@ func TestRenderStorageRejectsInvalidReplicas(t *testing.T) {
 func TestRenderStorageIsPure(t *testing.T) {
 	in := storageInput([]v1alpha1.Host{osdHost("a", "/dev/sdb")}, "1")
 	first, _ := RenderStorage(in)
-	first.Objects[0].Object["spec"] = "changed"
+	findObject(first.Objects, "CephCluster", "rook-ceph").Object["spec"] = "changed"
 	second, _ := RenderStorage(in)
-	if second.Objects[0].Object["spec"] == "changed" || in.Hosts[0].Spec.Storage.Devices[0] != "/dev/sdb" {
+	if findObject(second.Objects, "CephCluster", "rook-ceph").Object["spec"] == "changed" || in.Hosts[0].Spec.Storage.Devices[0] != "/dev/sdb" {
 		t.Fatal("render must not share state between calls")
 	}
 }
@@ -367,10 +382,71 @@ func TestRenderStorageIncludesTheObjectStore(t *testing.T) {
 				},
 				"protocols": map[string]any{"enableAPIs": []any{"s3", "admin", "iam"}},
 			}
+			if tc.instances > 1 {
+				want["gateway"].(map[string]any)["placement"] = spreadPlacement(len(tc.hosts), map[string]any{"app": "rook-ceph-rgw", "rook_object_store": "bedrock-rgw"})
+			}
 			if !reflect.DeepEqual(store.Object["spec"], want) {
 				t.Fatalf("spec %+v", store.Object["spec"])
 			}
 		})
+	}
+}
+
+// Rook creates the second metadata server and the second gateway when the
+// second OSD host registers, while that host still imports its bundle
+// images: both landed on the first host (round 4), so its failure took the
+// file system and the object store down. From three hosts the two must be
+// on different hosts; with two it is a preference, so a drain of one host
+// does not leave one Pending.
+func TestRenderStorageSpreadsTheMetadataServersAndTheGateways(t *testing.T) {
+	hostList := func(n int) []v1alpha1.Host {
+		var hosts []v1alpha1.Host
+		for i := range n {
+			hosts = append(hosts, osdHost(string(rune('a'+i)), "/dev/sdb"))
+		}
+		return hosts
+	}
+	for _, tc := range []struct {
+		hosts int
+		rule  string
+	}{
+		{1, ""},
+		{2, "preferredDuringSchedulingIgnoredDuringExecution"},
+		{3, "requiredDuringSchedulingIgnoredDuringExecution"},
+		{5, "requiredDuringSchedulingIgnoredDuringExecution"},
+	} {
+		objects := renderedStorage(t, storageInput(hostList(tc.hosts), "1"))
+		for _, daemon := range []struct {
+			kind, name string
+			path       []string
+			labels     map[string]any
+		}{
+			{"CephFilesystem", "bedrock-fs", []string{"spec", "metadataServer", "placement"}, map[string]any{"app": "rook-ceph-mds", "rook_file_system": "bedrock-fs"}},
+			{"CephObjectStore", "bedrock-rgw", []string{"spec", "gateway", "placement"}, map[string]any{"app": "rook-ceph-rgw", "rook_object_store": "bedrock-rgw"}},
+		} {
+			placement, found, err := unstructured.NestedMap(findObject(objects, daemon.kind, daemon.name).Object, daemon.path...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.rule == "" {
+				if found {
+					t.Fatalf("%d host: %s has a placement %v", tc.hosts, daemon.kind, placement)
+				}
+				continue
+			}
+			rules, _, _ := unstructured.NestedSlice(placement, "podAntiAffinity", tc.rule)
+			if len(rules) != 1 {
+				t.Fatalf("%d hosts: %s wants one %s rule: %v", tc.hosts, daemon.kind, tc.rule, placement)
+			}
+			term := rules[0].(map[string]any)
+			if tc.rule == "preferredDuringSchedulingIgnoredDuringExecution" {
+				term = term["podAffinityTerm"].(map[string]any)
+			}
+			want := map[string]any{"labelSelector": map[string]any{"matchLabels": daemon.labels}, "topologyKey": "kubernetes.io/hostname"}
+			if !reflect.DeepEqual(term, want) {
+				t.Fatalf("%d hosts: %s term %v", tc.hosts, daemon.kind, term)
+			}
+		}
 	}
 }
 
@@ -435,9 +511,13 @@ func TestRookValues(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := map[string]any{
-		"allowLoopDevices":               true,
-		"crds":                           map[string]any{"enabled": true},
-		"csi":                            map[string]any{"installCsiOperator": true},
+		"allowLoopDevices": true,
+		"crds":             map[string]any{"enabled": true},
+		"csi": map[string]any{
+			"installCsiOperator": true,
+			// ceph-csi v3.18.1 fails a second DeleteVolume (plan issue 18)
+			"cephcsi": map[string]any{"repository": "quay.io/cephcsi/cephcsi", "tag": "v3.18.2"},
+		},
 		"enableDiscoveryDaemon":          false,
 		"monitoring":                     map[string]any{"enabled": true},
 		"obcAllowAdditionalConfigFields": "maxObjects,maxSize,bucketMaxObjects,bucketMaxSize,bucketOwner",

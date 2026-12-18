@@ -701,11 +701,23 @@ msgstr "برقرار"
 msgid "hostDetail.maintenance"
 msgstr "حالت نگهداری"
 
+msgid "hostDetail.maintenance.active"
+msgstr "در حالت نگهداری."
+
 msgid "hostDetail.maintenance.confirm"
 msgstr "ورود به نگهداری"
 
 msgid "hostDetail.maintenance.description"
-msgstr "ماشین‌های مجازی این میزبان منتقل می‌شوند. Ceph برای دیسک‌های آن noout تنظیم می‌کند. میزبان تا خاموش شدن این حالت از زمان‌بندی خارج می‌ماند."
+msgstr "Bedrock ابتدا بررسی می‌کند که خوشه می‌تواند بدون این میزبان کار کند: میزبان دیگری در نگهداری یا از کار افتاده نیست، etcd و Ceph حد نصاب خود را حفظ می‌کنند، Ceph سالم است و همهٔ ماشین‌های مجازی می‌توانند به‌صورت زنده منتقل شوند. سپس میزبان را از زمان‌بندی خارج می‌کند، برای دیسک‌های آن در Ceph گزینهٔ noout را تنظیم می‌کند، ماشین‌های مجازی آن را به‌صورت زنده منتقل می‌کند و پادهای دیگر آن را تخلیه می‌کند. میزبان تا خاموش شدن این حالت از زمان‌بندی خارج می‌ماند."
+
+msgid "hostDetail.maintenance.entering"
+msgstr "در حال ورود به نگهداری."
+
+msgid "hostDetail.maintenance.leaving"
+msgstr "در حال خروج از نگهداری."
+
+msgid "hostDetail.maintenance.refused"
+msgstr "نگهداری رد شد. اپراتور هر ۳۰ ثانیه دوباره بررسی می‌کند و وقتی بررسی‌ها موفق شوند آن را آغاز می‌کند؛ برای لغو، کلید را خاموش کنید."
 
 msgid "hostDetail.maintenance.title"
 msgstr "ورود به حالت نگهداری"
@@ -1851,6 +1863,9 @@ msgstr "مستأجر"
 
 msgid "inventory.unknownType"
 msgstr "نوع منبع را انتخاب کنید"
+
+msgid "inventory.buildConfigs"
+msgstr "پیکربندی‌های ساخت"
 
 msgid "inventory.vmRestores"
 msgstr "بازیابی‌های ماشین مجازی"

@@ -39,3 +39,19 @@ func TestIDTokenAudienceIsTheClient(t *testing.T) {
 		}
 	}
 }
+
+func TestOnlyFirstPartyAccessTokensCarryTheBedrockAudience(t *testing.T) {
+	for client, want := range map[string][]string{
+		"bedrock-cli":     {"bedrock", "bedrock-cli"},
+		"bedrock-console": {"bedrock", "bedrock-console"},
+		"grafana":         {"grafana"},
+	} {
+		login := AuthRequest{Object: v1alpha1.AuthRequest{Spec: v1alpha1.AuthRequestSpec{ClientID: client}}}
+		stored := &RefreshTokenRequest{Object: v1alpha1.RefreshToken{Spec: v1alpha1.RefreshTokenSpec{ClientID: client, Audience: []string{"bedrock", client}}}}
+		for name, got := range map[string][]string{"login": login.GetAudience(), "refresh": stored.GetAudience(), "device": accessAudience(client)} {
+			if !reflect.DeepEqual(got, want) {
+				t.Fatalf("%s %s access token audience %v, want %v", client, name, got, want)
+			}
+		}
+	}
+}

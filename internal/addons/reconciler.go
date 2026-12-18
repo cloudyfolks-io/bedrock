@@ -17,6 +17,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
@@ -365,5 +366,39 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Watches(&v1alpha1.Host{}, everyAddon, builder.WithPredicates(hostPreflightPredicate())).
 		Watches(&v1alpha1.Setting{}, everyAddon, builder.WithPredicates(readSettingPredicate())).
 		Watches(&v1alpha1.Addon{}, everyAddon, builder.WithPredicates(predicate.GenerationChangedPredicate{})).
+		Watches(&appsv1.Deployment{}, ownerAddon(), builder.WithPredicates(addonWorkloadPredicate())).
+		Watches(&appsv1.DaemonSet{}, ownerAddon(), builder.WithPredicates(addonWorkloadPredicate())).
+		Watches(&appsv1.StatefulSet{}, ownerAddon(), builder.WithPredicates(addonWorkloadPredicate())).
 		Complete(r)
+}
+
+// ownerAddon maps a workload that an addon applied to that addon, so a
+// deleted or unready workload turns Ready false at once instead of at the
+// next ReadyInterval.
+func ownerAddon() handler.EventHandler {
+	return handler.EnqueueRequestsFromMapFunc(func(_ context.Context, obj client.Object) []reconcile.Request {
+		name, ok := addonOf(obj)
+		if !ok {
+			return nil
+		}
+		return []reconcile.Request{{NamespacedName: client.ObjectKey{Name: name}}}
+	})
+}
+
+func addonOf(obj client.Object) (string, bool) {
+	labels := obj.GetLabels()
+	name := labels[v1alpha1.LabelName]
+	return name, labels[v1alpha1.LabelKind] == "Addon" && name != ""
+}
+
+func addonWorkloadPredicate() predicate.Predicate {
+	owned := func(obj client.Object) bool { _, ok := addonOf(obj); return ok }
+	return predicate.Funcs{
+		CreateFunc:  func(event.CreateEvent) bool { return false },
+		GenericFunc: func(event.GenericEvent) bool { return false },
+		DeleteFunc:  func(e event.DeleteEvent) bool { return owned(e.Object) },
+		UpdateFunc: func(e event.UpdateEvent) bool {
+			return owned(e.ObjectNew) && e.ObjectOld.GetResourceVersion() != e.ObjectNew.GetResourceVersion()
+		},
+	}
 }

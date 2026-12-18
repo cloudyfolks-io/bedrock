@@ -125,7 +125,7 @@ func TestDeleteGoesWorkersThenControlPlaneThenTokens(t *testing.T) {
 		t.Fatal("the finalizer must be released when every child is gone")
 	}
 	events := h.eventsSince(mark)
-	vmAt, clusterAt, tokenAt, secretAt := index(events, "delete:VirtualMachine/prod-a"), index(events, "delete:Cluster/prod"), index(events, "delete:JoinTokenRequest/prod-a"), index(events, "delete:Secret/prod-a-cloudinit")
+	vmAt, clusterAt, tokenAt, secretAt := index(events, "delete:VirtualMachine/prod-a"), index(events, "delete:Cluster/prod"), index(events, "delete:JoinTokenRequest/prod-a"), index(events, "delete:Secret/prod-a-join")
 	if vmAt < 0 || tokenAt < 0 || secretAt < 0 || clusterAt < 0 || !(vmAt < clusterAt && clusterAt < tokenAt && clusterAt < secretAt) {
 		t.Fatalf("order %v", events)
 	}
@@ -224,7 +224,7 @@ func TestRemovingAWorkerEntryDeletesTheVMThenTheTokenThenTheSecret(t *testing.T)
 	mark := len(*h.events)
 	h.setSpec("prod", func(c *v1alpha1.KubernetesCluster) { c.Spec.Workers = c.Spec.Workers[1:] })
 	h.reconcile("prod")
-	if _, found := h.secret("prod-a-cloudinit"); !found {
+	if _, found := h.secret("prod-a-join"); !found {
 		t.Fatal("the cloud-init secret stays while the VM terminates")
 	}
 	if request, found := h.tokenRequest("prod-a"); !found || !request.GetDeletionTimestamp().IsZero() {
@@ -243,20 +243,20 @@ func TestRemovingAWorkerEntryDeletesTheVMThenTheTokenThenTheSecret(t *testing.T)
 	if !found || request.GetDeletionTimestamp().IsZero() || len(request.GetFinalizers()) != 1 {
 		t.Fatalf("the request is deleted normally and keeps its finalizer, so k0smotron can invalidate the token: %v %+v", found, request)
 	}
-	if _, found := h.secret("prod-a-cloudinit"); found {
+	if _, found := h.secret("prod-a-join"); found {
 		t.Fatal("the cloud-init secret goes after the VM")
 	}
 	if _, found := h.vm("prod-b"); !found {
 		t.Fatal("the other worker must stay")
 	}
-	if _, found := h.secret("prod-b-cloudinit"); !found {
+	if _, found := h.secret("prod-b-join"); !found {
 		t.Fatal("the other cloud-init secret must stay")
 	}
 	if _, found := h.k0smotronCluster("prod"); !found {
 		t.Fatal("the control plane must stay")
 	}
 	for _, event := range h.eventsSince(mark) {
-		if strings.HasPrefix(event, "delete:") && !strings.HasSuffix(event, "prod-a") && !strings.HasSuffix(event, "prod-a-cloudinit") {
+		if strings.HasPrefix(event, "delete:") && !strings.HasSuffix(event, "prod-a") && !strings.HasSuffix(event, "prod-a-join") {
 			t.Fatalf("unexpected delete %s in %v", event, h.eventsSince(mark))
 		}
 	}
@@ -277,7 +277,7 @@ func TestAWorkerRemovedBeforeItsVMExistsLosesItsRequestAndSecret(t *testing.T) {
 	if err := h.client.Update(context.Background(), request); err != nil {
 		t.Fatal(err)
 	}
-	h.create(&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: fixtureNamespace, Name: "prod-a-cloudinit"}})
+	h.create(&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: fixtureNamespace, Name: "prod-a-join", OwnerReferences: []metav1.OwnerReference{OwnerRef(h.cluster("prod"))}}})
 	h.setSpec("prod", func(c *v1alpha1.KubernetesCluster) { c.Spec.Workers = c.Spec.Workers[1:] })
 	h.reconcile("prod")
 	if _, found := h.vm("prod-a"); found {
@@ -287,7 +287,7 @@ func TestAWorkerRemovedBeforeItsVMExistsLosesItsRequestAndSecret(t *testing.T) {
 	if !found || request.GetDeletionTimestamp().IsZero() || len(request.GetFinalizers()) != 1 {
 		t.Fatalf("the request is deleted normally: %v %+v", found, request)
 	}
-	if _, found := h.secret("prod-a-cloudinit"); found {
+	if _, found := h.secret("prod-a-join"); found {
 		t.Fatal("the cloud-init secret must go")
 	}
 }

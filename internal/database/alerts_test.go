@@ -83,7 +83,8 @@ func labelKey(label string) string {
 }
 
 func TestAlertRulesAreMonitoringObjectsInTheMonitoringNamespace(t *testing.T) {
-	for _, path := range []string{genericAlertsFile, postgresqlAlertsFile} {
+	offsite := filepath.Join("..", "..", "manifests", "legacy", "database-offsite-alert.yaml")
+	for _, path := range []string{genericAlertsFile, postgresqlAlertsFile, offsite} {
 		object, alerts := rulesOf(t, path)
 		if object.GetKind() != "PrometheusRule" || object.GetAPIVersion() != "monitoring.coreos.com/v1" || object.GetNamespace() != "monitoring" || len(alerts) == 0 {
 			t.Errorf("%s: %s %s in %q with %d alerts", path, object.GetAPIVersion(), object.GetKind(), object.GetNamespace(), len(alerts))
@@ -118,7 +119,7 @@ func TestTheEightDadehatAlertsAreKept(t *testing.T) {
 	}
 }
 
-func TestPostgreSQLAlertsShipWithTheCNPGAddonAndTheRestWithTheBase(t *testing.T) {
+func TestLegacyPostgreSQLAlertsAreSeparateFromGenericDatabaseAlerts(t *testing.T) {
 	_, postgresql := rulesOf(t, postgresqlAlertsFile)
 	_, generic := rulesOf(t, genericAlertsFile)
 	names := func(alerts []alert) []string {
@@ -133,7 +134,7 @@ func TestPostgreSQLAlertsShipWithTheCNPGAddonAndTheRestWithTheBase(t *testing.T)
 		t.Errorf("cnpg alerts %v", got)
 	}
 	if got := names(generic); !slices.Equal(got, []string{"ManagedDatabaseDiskCritical", "ManagedDatabaseDiskNearlyFull", "ManagedDatabasePodNotReady", "ManagedDatabasePodRestarting", "ManagedDatabaseValkeyMemoryHigh"}) {
-		t.Errorf("base alerts %v", got)
+		t.Errorf("generic database alerts %v", got)
 	}
 	for _, a := range postgresql {
 		if !strings.Contains(a.expr, "cnpg_") {

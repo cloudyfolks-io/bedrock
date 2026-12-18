@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/netip"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -18,6 +19,12 @@ import (
 const (
 	maxProviderNameLength      = 30
 	maxInterfaceLength         = 15
+	maxVlanInterfaces          = 8
+	minBFDMultiplier           = 2
+	maxBFDMultiplier           = 255
+	minBFDIntervalMs           = 10
+	minTunnelBFDIntervalMs     = 100
+	maxBFDIntervalMs           = 60000
 	maxVlan                    = 4094
 	rangeSeparator             = ".."
 	minHoldTime                = 3 * time.Second
@@ -42,7 +49,7 @@ func networkDefinitions() []Definition {
 		{"network.eip-mode", "l2", "How elastic IPs reach the physical network.", oneOf("l2", "bgp")},
 		{"network.provider-networks", "", "JSON list of provider networks with name, interface, vlan, cidr, gateway and excludeIPs.", providerNetworksValue},
 		{"network.bgp.local-asn", "", "Local AS number of the FRR agent.", asnValue},
-		{"network.bgp.router-id", "", "BGP router id.", ipv4Value},
+		{"network.bgp.router-id", "", "Not supported: every gateway node needs its own BGP router id, and one cluster-wide id gave all of them the same. Keep it empty: each gateway node uses its InternalIP. A Node annotation fabric.cloudyfolks.io/bgp_router_id sets the id of one node.", routerIDValue},
 		{"network.bgp.peers", "", "Comma list of <ipv4>@<asn> BGP peers.", bgpPeersValue},
 		{"network.bgp.transit-network", "", "Provider network that carries the router ports in bgp mode.", dnsLabelValue},
 		{"network.dns-servers", "", "Comma list of IPv4 resolvers that DHCP gives to guests. A Subnet that sets dnsServers uses its own list.", ipv4ListValue},
@@ -54,6 +61,7 @@ func networkDefinitions() []Definition {
 		{"network.subnet-allowed-ranges", "10.0.0.0/8,172.16.0.0/12,192.168.0.0/16", "Comma list of IPv4 networks. Every Subnet must be inside one of them. Use 0.0.0.0/0 to allow every address. Empty keeps the default.", cidrListValue},
 		{"network.peering.range", "169.254.0.0/16", "IPv4 network from which each NetworkPeering without connectCIDR gets a /30 connect network. The prefix must be 30 or shorter. Empty keeps the default.", cidrWithin(maxAllocatablePrefixLength)},
 		{"network.load-balancer.cidr", "100.69.0.0/24", "IPv4 network of the load balancer plane. Every Network gets one hidden Fabric Subnet with this range, and internal load balancers take their virtual addresses there. The range repeats in every Network. Bedrock reserves it, so no Network range and no Subnet can overlap it. Set it before the first Network exists. Bedrock removes it from network.bgp.advertise-filter, so BGP never advertises it.", cidrValue},
+		{"network.load-balancer.default-health-check", "false", "Whether a TCP listener of a LoadBalancer without healthCheck gets the Fabric health check. A listener that sets healthCheck keeps its own choice, and a UDP listener without healthCheck is never checked. bedrock init sets true on a new cluster; a cluster without the Setting keeps false. A change applies to every such listener at its next reconcile.", boolean},
 		{"network.load-balancer.gateway", "100.69.0.1", "IPv4 address of the load balancer plane gateway. It must be inside network.load-balancer.cidr and must not be its network or broadcast address.", ipv4Value},
 		{"network.tenant-management.enabled", "false", "Create the two shared Fabric Subnets tenant-workload and tenant-managed in the default VPC, with their switch ACLs, and the NetworkAttachmentDefinition kube-system/vpc. Turning it off removes them. Nothing uses them until a pod builder puts a tenant pod on them.", boolean},
 		{"network.tenant-management.workload-cidr", "100.72.0.0/13", "IPv4 network of the Subnet tenant-workload, for the first interface of customer code. The prefix must be 30 or shorter. The gateway is its first host address. Bedrock reserves it, so no Network range and no Subnet can overlap it.", cidrWithin(maxAllocatablePrefixLength)},
@@ -61,6 +69,13 @@ func networkDefinitions() []Definition {
 		{"network.policy-enforcement", "standard", "NetworkPolicy enforcement of Fabric. standard blocks all traffic that no policy allows. lax also lets ARP, DHCP and ICMP through. A change reaches the cluster at the next upgrade run.", oneOf("standard", "lax")},
 		{"network.ovn-tls", "false", "Encrypt the OVN database connections of Fabric with TLS. Bedrock makes the Secret fabric-tls in kube-system when it is missing. A change reaches the cluster at the next upgrade run and restarts ovn-central, the controller, the monitor, the pinger and every ovs-ovn pod, so plan a window.", boolean},
 		{"network.bgp.bfd", "true", "Enable BFD on the BGP peers of the FRR agent. The Fabric Vpc of a Network in bgp mode always has BFD, and this Setting does not change it.", boolean},
+		{"network.bgp.bfd-detect-multiplier", "", "BFD detect multiplier of the BGP peers, from 2 to 255: the number of BFD packets that may be lost before the session goes down. Empty keeps the FRR default 3. Written to spec.bfd of the Fabric BgpConf.", intBetween(minBFDMultiplier, maxBFDMultiplier)},
+		{"network.bgp.bfd-receive-interval-ms", "", "Shortest interval in milliseconds, from 10 to 60000, at which a gateway node wants BFD packets from a peer. Empty keeps the FRR default 300.", intBetween(minBFDIntervalMs, maxBFDIntervalMs)},
+		{"network.bgp.bfd-transmit-interval-ms", "", "Shortest interval in milliseconds, from 10 to 60000, at which a gateway node sends BFD packets. Empty keeps the FRR default 300.", intBetween(minBFDIntervalMs, maxBFDIntervalMs)},
+		{"network.tunnel-bfd-detect-multiplier", "", "BFD detect multiplier of the Geneve tunnels between the hosts, from 2 to 255: the number of BFD packets that may be lost before a host counts as dead and another gateway host takes over its gateway ports. Empty keeps the OVS default 3. Needs Fabric v1.2.8; a change reaches the cluster at the next upgrade run.", intBetween(minBFDMultiplier, maxBFDMultiplier)},
+		{"network.tunnel-bfd-receive-interval-ms", "", "Shortest interval in milliseconds, from 100 to 60000, at which a host wants BFD packets on the Geneve tunnels. Empty keeps the OVS default 1000. Detection takes about the multiplier times the larger of the receive and transmit intervals: 3 s by default. Needs Fabric v1.2.8; a change reaches the cluster at the next upgrade run.", intBetween(minTunnelBFDIntervalMs, maxBFDIntervalMs)},
+		{"network.tunnel-bfd-transmit-interval-ms", "", "Shortest interval in milliseconds, from 100 to 60000, at which a host sends BFD packets on the Geneve tunnels. Empty keeps the OVS default 100. Needs Fabric v1.2.8; a change reaches the cluster at the next upgrade run.", intBetween(minTunnelBFDIntervalMs, maxBFDIntervalMs)},
+		{"network.bgp.password-secret", "", "Name of a Secret in bedrock-system whose key password is the TCP-MD5 password of every BGP peer: one word, at most 80 bytes. Empty uses no password. Bedrock copies it into the Fabric BgpConf and never shows it.", dnsLabelValue},
 		{"network.bgp.hold-time", "9s", "BGP hold time in whole seconds, from 3s to 300s. A peer refuses a hold time of 1s or 2s.", wholeSecondsBetween(minHoldTime, maxBGPTimer)},
 		{"network.bgp.keepalive-time", "3s", "BGP keepalive time in whole seconds, from 1s to 300s.", wholeSecondsBetween(minKeepaliveTime, maxBGPTimer)},
 		{"network.bgp.graceful-restart", "true", "Keep the BGP routes while a peer restarts.", boolean},
@@ -197,6 +212,9 @@ func ValidateProviderNetworks(list []v1alpha1.ProviderNetworkSpec) error {
 			return fmt.Errorf("provider network %q: %w", pn.Name, err)
 		}
 	}
+	if err := validateVlanInterfaceIDs(list); err != nil {
+		return err
+	}
 	return validateProviderNames(list)
 }
 
@@ -253,6 +271,49 @@ func validateProviderNetwork(pn v1alpha1.ProviderNetworkSpec) error {
 		first, last, err := ParseAddressRange(exclude)
 		if err != nil || !prefix.Contains(first) || !prefix.Contains(last) {
 			return fmt.Errorf("excludeIPs entry %q must be an address or a range inside the cidr", exclude)
+		}
+	}
+	return validateVlanInterfaces(pn)
+}
+
+var vlanInterfacePattern = regexp.MustCompile(`^[a-zA-Z0-9_-]+\.[0-9]{1,4}$`)
+
+// validateVlanInterfaces checks the host VLAN interfaces that Fabric keeps
+// on the provider interface: each is <interface>.<id> on this interface,
+// with an id that no provider network uses on it.
+func validateVlanInterfaces(pn v1alpha1.ProviderNetworkSpec) error {
+	if len(pn.VlanInterfaces) > maxVlanInterfaces {
+		return fmt.Errorf("vlanInterfaces has %d entries, at most %d", len(pn.VlanInterfaces), maxVlanInterfaces)
+	}
+	for _, name := range pn.VlanInterfaces {
+		parent, id, _ := strings.Cut(name, ".")
+		if !vlanInterfacePattern.MatchString(name) || len(name) > maxInterfaceLength {
+			return fmt.Errorf("vlanInterfaces entry %q must be <interface>.<vlan id> with at most %d characters", name, maxInterfaceLength)
+		}
+		if parent != pn.Interface {
+			return fmt.Errorf("vlanInterfaces entry %q is not a VLAN interface of %s", name, pn.Interface)
+		}
+		vlan, err := strconv.Atoi(id)
+		if err != nil || vlan < 1 || vlan > maxVlan {
+			return fmt.Errorf("vlanInterfaces entry %q must have a VLAN id from 1 to %d", name, maxVlan)
+		}
+	}
+	return nil
+}
+
+// validateVlanInterfaceIDs refuses a kept host VLAN interface whose VLAN id
+// a provider network on the same interface also uses: OVS would switch the
+// VLAN both to the host interface and to the provider network.
+func validateVlanInterfaceIDs(list []v1alpha1.ProviderNetworkSpec) error {
+	for _, pn := range list {
+		for _, name := range pn.VlanInterfaces {
+			_, id, _ := strings.Cut(name, ".")
+			vlan, _ := strconv.Atoi(id)
+			for _, other := range list {
+				if other.Interface == pn.Interface && int(other.Vlan) == vlan {
+					return fmt.Errorf("provider network %q: vlanInterfaces entry %q uses VLAN %d of provider network %q on %s; a host VLAN and a provider network cannot share a VLAN id", pn.Name, name, other.Vlan, other.Name, pn.Interface)
+				}
+			}
 		}
 	}
 	return nil
@@ -351,6 +412,15 @@ func cidrWithin(maxBits int) func(string) error {
 		}
 		return nil
 	}
+}
+
+// routerIDValue refuses a router id: as one Setting it would be the id of
+// every gateway node, and BGP peers refuse speakers with the same id.
+func routerIDValue(v string) error {
+	if v == "" {
+		return nil
+	}
+	return fmt.Errorf("network.bgp.router-id would give every gateway node the same BGP router id %s, which the peers refuse; leave it empty (each node uses its InternalIP) or set the Node annotation fabric.cloudyfolks.io/bgp_router_id on each gateway node", v)
 }
 
 func dnsLabelValue(v string) error {

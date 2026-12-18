@@ -3,21 +3,96 @@ operatorConfig:
   driverSpecDefaults:
     imageSet:
       name: rook-csi-operator-image-set-configmap
+    # ceph-csi-operator v1.1.0 does not watch the image set ConfigMap: a
+    # changed image reaches the plugins only when the OperatorConfig or a
+    # Driver changes. The annotation carries the ceph-csi image, so an
+    # upgrade that changes it changes the OperatorConfig, and the operator
+    # reconciles both Drivers (node and controller plugins) at once. The
+    # chart renders no annotations for the controller plugin.
     nodePlugin:
       priorityClassName: system-node-critical
+      annotations:
+        bedrock.cloudyfolks.io/cephcsi-image: quay.io/cephcsi/cephcsi:v3.18.2
     controllerPlugin:
       priorityClassName: system-cluster-critical
+# The controller plugin of each driver runs 2 replicas that prefer different
+# hosts, with a PodDisruptionBudget below. With one replica, a drain of its
+# host stopped every attach (and so every VM migration that needs one) for
+# about 3 minutes (S1-A csi-1replica). The Driver sets its own
+# controllerPlugin fields, so replicas and affinity are set here, not in the
+# OperatorConfig defaults. The anti-affinity is a preference, as for the other
+# replicated Deployments (docs/maintenance.md): a cluster with one ready host
+# runs both, and the operator spreads them later (SpreadTargets).
+#
+# The sidecars hold a lease (137 s, ceph-csi-operator default). By default
+# csi-attacher does not release it when it stops, so the other replica waited
+# for the lease to expire: that is the 2.7-3 min of S1-A. With
+# ReleaseLeaderElectionOnExit (csi-attacher v4.13.0) an evicted leader hands
+# the lease back, and the other replica takes it at its next try (26 s).
 drivers:
   rbd:
     enabled: true
     name: rook-ceph.rbd.csi.ceph.com
     snapshotPolicy: volumeSnapshot
+    controllerPlugin:
+      replicas: 2
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                topologyKey: kubernetes.io/hostname
+                labelSelector:
+                  matchLabels:
+                    app: rook-ceph.rbd.csi.ceph.com-ctrlplugin
+      containerExtraArgs:
+        csi-attacher:
+          - --feature-gates=ReleaseLeaderElectionOnExit=true
   cephfs:
     enabled: true
     name: rook-ceph.cephfs.csi.ceph.com
+    controllerPlugin:
+      replicas: 2
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                topologyKey: kubernetes.io/hostname
+                labelSelector:
+                  matchLabels:
+                    app: rook-ceph.cephfs.csi.ceph.com-ctrlplugin
+      containerExtraArgs:
+        csi-attacher:
+          - --feature-gates=ReleaseLeaderElectionOnExit=true
   nfs:
     enabled: false
     name: rook-ceph.nfs.csi.ceph.com
   nvmeof:
     enabled: false
     name: rook-ceph.nvmeof.csi.ceph.com
+# maxUnavailable 1 with AlwaysAllow: a drain evicts one replica at a time and
+# never blocks on a replica that is not ready (docs/maintenance.md).
+extraDeploy:
+  - apiVersion: policy/v1
+    kind: PodDisruptionBudget
+    metadata:
+      name: rook-ceph.rbd.csi.ceph.com-ctrlplugin
+      namespace: rook-ceph
+    spec:
+      maxUnavailable: 1
+      unhealthyPodEvictionPolicy: AlwaysAllow
+      selector:
+        matchLabels:
+          app: rook-ceph.rbd.csi.ceph.com-ctrlplugin
+  - apiVersion: policy/v1
+    kind: PodDisruptionBudget
+    metadata:
+      name: rook-ceph.cephfs.csi.ceph.com-ctrlplugin
+      namespace: rook-ceph
+    spec:
+      maxUnavailable: 1
+      unhealthyPodEvictionPolicy: AlwaysAllow
+      selector:
+        matchLabels:
+          app: rook-ceph.cephfs.csi.ceph.com-ctrlplugin

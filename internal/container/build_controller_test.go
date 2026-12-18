@@ -77,6 +77,7 @@ func seedBuildPlatform(t testing.TB, c client.Client) string {
 	createBuildSecrets(t, c, ns)
 	setKataAddon(t, c, metav1.ConditionTrue)
 	setSetting(t, c, "network.dns-servers", "10.100.0.2")
+	setSetting(t, c, SettingBuildEnabled, "true")
 	return ns
 }
 
@@ -438,6 +439,7 @@ func TestBuildStartsWhenTheMissingSecretAppears(t *testing.T) {
 	ns := seedPlatform(t, c)
 	setKataAddon(t, c, metav1.ConditionTrue)
 	setSetting(t, c, "network.dns-servers", "10.100.0.2")
+	setSetting(t, c, SettingBuildEnabled, "true")
 	createBuild(t, c, ns, "late", noBuildMutation)
 	r := newBuildReconciler(c)
 	result := reconcileBuild(t, r, ns, "late")

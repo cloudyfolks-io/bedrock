@@ -26,19 +26,23 @@ func RenderCloudInit(token, version string) string {
 	return fmt.Sprintf(cloudInitTemplate, token, version)
 }
 
-func RenderCloudInitSecret(cluster v1alpha1.KubernetesCluster, worker, token string, labels map[string]string) *corev1.Secret {
+// RenderJoinSecret is the Secret JoinSecretName with the cloud-init data that
+// joins the worker. The worker VM reads it through spec.cloudInit.secretRef.
+func RenderJoinSecret(cluster v1alpha1.KubernetesCluster, worker, token string, labels map[string]string) *corev1.Secret {
+	return joinSecret(cluster, worker, []byte(RenderCloudInit(token, cluster.Spec.Version)), labels)
+}
+
+func joinSecret(cluster v1alpha1.KubernetesCluster, worker string, userData []byte, labels map[string]string) *corev1.Secret {
 	return &corev1.Secret{
 		TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "Secret"},
 		ObjectMeta: metav1.ObjectMeta{
-			Name:            CloudInitSecretName(cluster.Name, worker),
+			Name:            JoinSecretName(cluster.Name, worker),
 			Namespace:       cluster.Namespace,
 			Labels:          mergeLabels(labels, WorkerLabels(cluster.Name, worker)),
 			OwnerReferences: []metav1.OwnerReference{OwnerRef(cluster)},
 		},
 		Type: corev1.SecretTypeOpaque,
-		Data: map[string][]byte{
-			vmUserDataKey: []byte(RenderCloudInit(token, cluster.Spec.Version)),
-		},
+		Data: map[string][]byte{vmUserDataKey: userData},
 	}
 }
 

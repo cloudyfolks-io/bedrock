@@ -152,3 +152,14 @@ func TestConditionGate(t *testing.T) {
 		t.Fatalf("readiness %+v", r)
 	}
 }
+
+func TestDefaultGateAcceptsAPodDisruptionBudget(t *testing.T) {
+	budget := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "policy/v1", "kind": "PodDisruptionBudget",
+		"metadata": map[string]any{"name": "ovn-central", "namespace": "kube-system"},
+		"spec":     map[string]any{"maxUnavailable": int64(1)},
+	}}
+	if readiness := DefaultGate(budget); !readiness.Ready {
+		t.Fatalf("a PodDisruptionBudget in a release group, such as the ovn-central budget of Fabric v1.2.8, must not hold the install: %+v", readiness)
+	}
+}

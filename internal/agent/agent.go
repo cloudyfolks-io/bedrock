@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/fields"
@@ -79,11 +80,17 @@ func Run(ctx context.Context, c client.WithWatch, deps Deps) error {
 		if err := syncHostImages(ctx, deps); err != nil {
 			fmt.Fprintf(os.Stderr, "agent: images: %v\n", err)
 		}
+		if err := checkJoinImages(ctx, deps); err != nil {
+			fmt.Fprintf(os.Stderr, "agent: images of the joined bundle: %v\n", err)
+		}
 		if err := EnableAuthnArgs(ctx, c, deps); err != nil {
 			fmt.Fprintf(os.Stderr, "agent: authn flags: %v\n", err)
 		}
 		if err := ApplyEncryption(ctx, c, deps, func() error { return Report(ctx, c, deps) }); err != nil {
 			fmt.Fprintf(os.Stderr, "agent: encryption config: %v\n", err)
+		}
+		if err := RenewCertificates(ctx, c, deps); err != nil {
+			fmt.Fprintf(os.Stderr, "agent: %v\n", err)
 		}
 		for ready := false; !ready; {
 			select {
@@ -121,6 +128,9 @@ func snapshotLoop(ctx context.Context, c client.Client, deps Deps) {
 		}
 		if err := RunEtcdDefrag(ctx, c, deps); err != nil {
 			fmt.Fprintf(os.Stderr, "agent: etcd defrag: %v\n", err)
+		}
+		if err := RunEtcdMetrics(ctx, deps); err != nil {
+			fmt.Fprintf(os.Stderr, "agent: etcd metrics: %v\n", err)
 		}
 		select {
 		case <-ctx.Done():
@@ -161,7 +171,16 @@ func watchOwn(ctx context.Context, c client.WithWatch, name string) (<-chan stru
 	forwarding.Add(3)
 	forward := func(in <-chan watch.Event) {
 		defer forwarding.Done()
-		for range in {
+		var previous *v1alpha1.Host
+		for event := range in {
+			host, _ := event.Object.(*v1alpha1.Host)
+			skip := event.Type == watch.Modified && onlyReportsChanged(previous, host)
+			if host != nil {
+				previous = host
+			}
+			if skip {
+				continue
+			}
 			select {
 			case events <- struct{}{}:
 			default:
@@ -176,6 +195,33 @@ func watchOwn(ctx context.Context, c client.WithWatch, name string) (<-chan stru
 		close(events)
 	}()
 	return events, func() { hosts.Stop(); configs.Stop(); upgrades.Stop() }, nil
+}
+
+// onlyReportsChanged is true when a Host changed in nothing but what
+// the agent measures and reports itself (inventory, checks, report time,
+// the reboot sentinel) or the reboot checks of the operator. The agent
+// never acts on these: its own status write must not wake it again, or a
+// value that changes on every read (the free space of /var/lib on a busy
+// controller) runs the whole loop back to back (round 5: e2e-0 wrote its
+// Host every 1.4 s and its agent used more than one core). The operator
+// writes the reboot checks every 10 seconds while the host needs a reboot,
+// which can last as long as another host stays cordoned.
+func onlyReportsChanged(previous, next *v1alpha1.Host) bool {
+	if previous == nil || next == nil {
+		return false
+	}
+	a, b := previous.DeepCopy(), next.DeepCopy()
+	for _, host := range []*v1alpha1.Host{a, b} {
+		host.ResourceVersion = ""
+		host.ManagedFields = nil
+		host.Status.Inventory = v1alpha1.Inventory{}
+		host.Status.Checks = nil
+		host.Status.ReportedAt = nil
+		host.Status.RebootRequired = false
+		host.Status.RebootGate = nil
+		host.Status.RebootPrecheck = nil
+	}
+	return equality.Semantic.DeepEqual(a, b)
 }
 
 type inventoryRead struct {
@@ -228,10 +274,14 @@ func tick(ctx context.Context, c client.Client, deps Deps) (inventoryErr, writeE
 	}
 	var conditions []metav1.Condition
 	if current.Spec.Management.Enabled {
+		// kured runs on managed hosts only; the operator checks whether the
+		// reboot is safe while this is true (status.rebootPrecheck).
+		next.RebootRequired = rebootRequired(deps)
 		applied, managed, legs := manage(ctx, c, deps, current)
 		next.Applied = applied
 		conditions = append(conditions, managed, maintain(ctx, deps, current))
 		conditions = append(conditions, legsPresence(deps, legs, current.Generation)...)
+		conditions = append(conditions, nmstateAvailable(next.Inventory, current))
 	} else {
 		conditions = append(conditions, condition(v1alpha1.ConditionManagementApplied, metav1.ConditionFalse, "ManagementDisabled", "", current.Generation))
 	}
@@ -276,6 +326,20 @@ func manage(ctx context.Context, c client.Client, deps Deps, current v1alpha1.Ho
 	return applied, condition(v1alpha1.ConditionManagementApplied, metav1.ConditionTrue, "Applied", "", current.Generation), config.Spec.TenantLegs
 }
 
+// nmstateAvailable tells, on a managed host, whether the nmstate handler
+// runs: the operator labels the Node from the inventory, and the handler
+// is scheduled only where NetworkManager is active.
+func nmstateAvailable(inventory v1alpha1.Inventory, current v1alpha1.Host) metav1.Condition {
+	if inventory.NetworkManager {
+		return condition(v1alpha1.ConditionNMStateAvailable, metav1.ConditionTrue, "NetworkManagerActive", "", current.Generation)
+	}
+	message := "NetworkManager.service is not active on this host, so the nmstate handler does not run here and NodeNetworkConfigurationPolicies are not applied to it. Install and enable NetworkManager to use them"
+	if current.Spec.Network.NMState != nil {
+		message = "spec.network.nmstate is set, but " + message
+	}
+	return condition(v1alpha1.ConditionNMStateAvailable, metav1.ConditionFalse, "NetworkManagerInactive", message, current.Generation)
+}
+
 func legsPresence(deps Deps, legs []v1alpha1.TenantLegSpec, generation int64) []metav1.Condition {
 	if len(legs) == 0 {
 		return nil
@@ -317,6 +381,17 @@ func maintain(ctx context.Context, deps Deps, current v1alpha1.Host) metav1.Cond
 		return condition(v1alpha1.ConditionRebootPending, metav1.ConditionTrue, "SentinelFailed", err.Error(), current.Generation)
 	}
 	return condition(v1alpha1.ConditionRebootPending, metav1.ConditionTrue, "SecurityUpdate", "reboot handed to kured", current.Generation)
+}
+
+// rebootRequired tells whether the sentinel of kured exists. A read error
+// counts as no reboot: the operator then makes no reboot check, and kured's
+// sentinel command reports no reboot without a check.
+func rebootRequired(deps Deps) bool {
+	required, err := pkgmgr.SentinelExists(deps.Root)
+	if err != nil {
+		logLine(fmt.Sprintf("reboot sentinel: %v", err))
+	}
+	return required
 }
 
 func keepOrFalse(current v1alpha1.Host, conditionType, reason string) metav1.Condition {

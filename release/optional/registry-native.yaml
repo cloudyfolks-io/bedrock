@@ -1,0 +1,10 @@
+# The native OCI registry is an optional addon, off until enabled.
+# release/components.yaml does not load this file. The published release
+# (.github/workflows/release.yml) builds with
+# `make release RELEASE_OPTIONAL=release/optional/registry-native.yaml`,
+# so the release and its bundle carry the addon and its images.
+components:
+  - name: registry-native
+    addon: true
+    version: 3.1.2
+    dirs: [manifests/addons/registry-native]

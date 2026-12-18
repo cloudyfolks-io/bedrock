@@ -25,6 +25,14 @@ func TestInstallArgsWorkerWithToken(t *testing.T) {
 	}
 }
 
+func TestInstallArgsRegisterTheWorkerWithTaints(t *testing.T) {
+	args := InstallArgs(InstallOptions{Role: "worker", TokenFile: "/etc/k0s/join-token", Taints: []string{"a.io/x=true:NoSchedule", "b.io/y=:NoExecute"}, DataDir: "/var/lib/k0s"})
+	want := "install worker --token-file /etc/k0s/join-token --taints a.io/x=true:NoSchedule,b.io/y=:NoExecute --data-dir /var/lib/k0s"
+	if got := strings.Join(args, " "); got != want {
+		t.Fatalf("\n got %s\nwant %s", got, want)
+	}
+}
+
 func TestInstallArgsForceReinstall(t *testing.T) {
 	args := InstallArgs(InstallOptions{Role: "controller", Force: true, ConfigPath: "/etc/k0s/k0s.yaml", DataDir: "/var/lib/k0s"})
 	want := "install controller --force --config /etc/k0s/k0s.yaml --data-dir /var/lib/k0s"

@@ -19,6 +19,8 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 )
 
 func TestInventoryOf(t *testing.T) {
@@ -115,6 +117,29 @@ func TestPruneIgnoresVanishedAPI(t *testing.T) {
 	previous := Inventory{ObjectRef{APIVersion: "gone.example.com/v1", Kind: "Ghost", Name: "phantom"}: struct{}{}}
 	if err := applier.Prune(ctx, previous, Inventory{}); err != nil {
 		t.Fatalf("prune must ignore a vanished api group: %v", err)
+	}
+}
+
+func TestPruneKeepsAnObjectThatMovedToAnotherVersion(t *testing.T) {
+	var deleted []string
+	c := fake.NewClientBuilder().WithInterceptorFuncs(interceptor.Funcs{Delete: func(_ context.Context, _ client.WithWatch, obj client.Object, _ ...client.DeleteOption) error {
+		deleted = append(deleted, obj.GetName())
+		return nil
+	}}).Build()
+	previous := Inventory{
+		{APIVersion: "example.com/v1alpha1", Kind: "Widget", Namespace: "ns", Name: "moved"}:           {},
+		{APIVersion: "example.com/v1alpha1", Kind: "Widget", Namespace: "ns", Name: "removed"}:         {},
+		{APIVersion: "other.example.com/v1alpha1", Kind: "Widget", Namespace: "ns", Name: "regrouped"}: {},
+	}
+	current := Inventory{
+		{APIVersion: "example.com/v1beta1", Kind: "Widget", Namespace: "ns", Name: "moved"}:     {},
+		{APIVersion: "example.com/v1beta1", Kind: "Widget", Namespace: "ns", Name: "regrouped"}: {},
+	}
+	if err := (Applier{Client: c}).Prune(context.Background(), previous, current); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(deleted, []string{"removed", "regrouped"}) {
+		t.Fatalf("deleted %v, want the removed object and the object of the other group only", deleted)
 	}
 }
 

@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/cloudyfolks-io/bedrock/internal/host"
@@ -40,6 +41,36 @@ func TestInstallPerFamily(t *testing.T) {
 		if err := (Manager{Exec: exec, Family: family}).Install(context.Background(), []string{"a", "b"}); err != nil {
 			t.Fatalf("%s: %v", family, err)
 		}
+	}
+}
+
+// On e2e-0 of the 3-node lab dpkg kept a run interrupted by a reset, and
+// apt-get install of the already installed nftables failed on every
+// apply: ManagementApplied stayed False and the host guard was reported
+// as not applied although its nft table was in place.
+func TestInstallRunsNoPackageManagerForInstalledPackages(t *testing.T) {
+	exec := &host.FakeExec{
+		Responses: map[string]string{
+			"dpkg-query -W -f=${Status} nftables":                                                  "install ok installed",
+			"dpkg-query -W -f=${Status} chrony":                                                    "deinstall ok config-files",
+			"env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends chrony": "",
+		},
+	}
+	m := Manager{Exec: exec, Family: "apt"}
+	if err := m.Install(context.Background(), []string{"nftables"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, call := range exec.Calls {
+		if strings.Contains(call, "apt-get") {
+			t.Fatalf("installed package: calls %v", exec.Calls)
+		}
+	}
+	if err := m.Install(context.Background(), []string{"nftables", "chrony"}); err != nil {
+		t.Fatalf("calls %v: %v", exec.Calls, err)
+	}
+	rpm := &host.FakeExec{Responses: map[string]string{"rpm -q nftables": "nftables-1.0.9-3.el9.x86_64"}}
+	if err := (Manager{Exec: rpm, Family: "dnf"}).Install(context.Background(), []string{"nftables"}); err != nil || len(rpm.Calls) != 1 {
+		t.Fatalf("dnf: calls %v err %v", rpm.Calls, err)
 	}
 }
 

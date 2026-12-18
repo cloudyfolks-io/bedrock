@@ -19,6 +19,7 @@ import (
 
 	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/release"
+	"github.com/cloudyfolks-io/bedrock/internal/roles"
 )
 
 const (
@@ -32,9 +33,28 @@ const (
 	ovsDelete = "delete"
 	ovsWait   = "wait"
 	ovsDone   = "done"
+
+	// gatewayHoldLabel lowers the external gateway priority of a node in
+	// Fabric while it is set. gatewayHoldUpgrade is the value of the
+	// upgrade; gatewayHoldNotReady hands the hold to fabric-daemon, which
+	// lifts it once the node has been ready for its hold time.
+	gatewayHoldLabel    = "fabric.cloudyfolks.io/gateway-hold"
+	gatewayHoldUpgrade  = "bedrock-upgrade"
+	gatewayHoldNotReady = "not-ready"
 )
 
+// gatewayMoveWait is how long the upgrade lets OVN move the external
+// gateways off a node before it restarts the node's ovs-ovn.
+var gatewayMoveWait = 5 * time.Second
+
+// gatewayReturnWait bounds the wait for fabric-daemon to lift the gateway
+// hold of a node after its ovs-ovn was replaced (its hold time is 30 s).
+var gatewayReturnWait = 90 * time.Second
+
 func components(ctx context.Context, env upgradeEnv, cluster v1alpha1.Cluster) (phaseResult, error) {
+	if err := recheckRetiredProducts(ctx, env, cluster); err != nil {
+		return phaseResult{Failure: err.Error()}, nil
+	}
 	vars, err := release.Vars(ctx, env.Client, cluster.Spec.API.VIP)
 	if err != nil {
 		return phaseResult{}, err
@@ -156,6 +176,36 @@ func cycleOVS(ctx context.Context, c client.Client, interval time.Duration) erro
 		}); err != nil {
 			return err
 		}
+		if err := awaitGatewayReturn(ctx, c, node, interval); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// awaitGatewayReturn waits, for at most gatewayReturnWait, until fabric-daemon
+// lifts the gateway hold of a node whose ovs-ovn was replaced, so the next
+// node gives its gateways to a node that is ready again and not to the one
+// that just restarted. A Fabric without the hold never lifts it; the upgrade
+// then goes on after the wait.
+func awaitGatewayReturn(ctx context.Context, c client.Client, name string, interval time.Duration) error {
+	wait, cancel := context.WithTimeout(ctx, gatewayReturnWait)
+	defer cancel()
+	err := waitUntil(wait, interval, func(ctx context.Context) (bool, string, error) {
+		var node corev1.Node
+		if err := c.Get(ctx, client.ObjectKey{Name: name}, &node); err != nil {
+			return apierrors.IsNotFound(err), "", nil
+		}
+		// The cached Node may not show the hand-over to fabric-daemon yet:
+		// the hold of the upgrade counts as held too.
+		hold := node.Labels[gatewayHoldLabel]
+		return hold != gatewayHoldNotReady && hold != gatewayHoldUpgrade, "", nil
+	})
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if err != nil {
+		ctrl.LoggerFrom(ctx).Info("the gateway hold of the node is still set, going on", "node", name)
 	}
 	return nil
 }
@@ -187,14 +237,70 @@ func cycleOVSOn(ctx context.Context, c client.Client, node string) (bool, string
 	pod := livePodOn(pods.Items, node)
 	switch ovsAction(pod, revision) {
 	case ovsDone:
+		if err := releaseGatewayHold(ctx, c, node); err != nil {
+			return false, prefix + ": " + err.Error(), nil
+		}
 		return true, "", nil
 	case ovsDelete:
+		if err := holdGateways(ctx, c, node); err != nil {
+			return false, prefix + ": " + err.Error(), nil
+		}
 		if err := c.Delete(ctx, pod); client.IgnoreNotFound(err) != nil {
 			return false, prefix + ": " + err.Error(), nil
 		}
 		return false, prefix + ": replacing " + pod.Name, nil
 	}
 	return false, prefix + ": waiting for the new pod", nil
+}
+
+// holdGateways moves the external gateways off a gateway node before its
+// ovs-ovn restarts. Without it the gateway moves twice: away when OVN loses
+// the node, and back, with its priority, as soon as the new ovn-controller
+// brings up BFD, before the node has installed its flows and announced the
+// addresses of the gateway.
+func holdGateways(ctx context.Context, c client.Client, name string) error {
+	var node corev1.Node
+	if err := c.Get(ctx, client.ObjectKey{Name: name}, &node); err != nil {
+		return client.IgnoreNotFound(err)
+	}
+	if node.Labels[roles.FabricGWLabel] != "true" || node.Labels[gatewayHoldLabel] != "" {
+		return nil
+	}
+	if err := patchGatewayHold(ctx, c, &node, gatewayHoldUpgrade); err != nil {
+		return err
+	}
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-time.After(gatewayMoveWait):
+	}
+	return nil
+}
+
+// releaseGatewayHold hands the hold of the upgrade to fabric-daemon once the
+// new ovs-ovn pod is ready, so the gateways come back after the node has
+// been ready for the hold time of Fabric.
+func releaseGatewayHold(ctx context.Context, c client.Client, name string) error {
+	var node corev1.Node
+	if err := c.Get(ctx, client.ObjectKey{Name: name}, &node); err != nil {
+		return client.IgnoreNotFound(err)
+	}
+	if node.Labels[gatewayHoldLabel] != gatewayHoldUpgrade {
+		return nil
+	}
+	return patchGatewayHold(ctx, c, &node, gatewayHoldNotReady)
+}
+
+func patchGatewayHold(ctx context.Context, c client.Client, node *corev1.Node, value string) error {
+	base := node.DeepCopy()
+	if node.Labels == nil {
+		node.Labels = map[string]string{}
+	}
+	node.Labels[gatewayHoldLabel] = value
+	if err := c.Patch(ctx, node, client.MergeFrom(base)); err != nil {
+		return fmt.Errorf("gateway hold of node %s: %w", node.Name, err)
+	}
+	return nil
 }
 
 func ovsRevision(ctx context.Context, c client.Client) (string, bool, error) {

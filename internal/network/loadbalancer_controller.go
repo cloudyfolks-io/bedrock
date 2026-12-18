@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -18,6 +19,7 @@ import (
 
 	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/network/fabric"
+	"github.com/cloudyfolks-io/bedrock/internal/settings"
 	"github.com/cloudyfolks-io/bedrock/internal/ssa"
 )
 
@@ -148,7 +150,11 @@ func (r *LoadBalancerReconciler) program(ctx context.Context, lb v1alpha1.LoadBa
 		}
 		return refused(lb, v)
 	}
-	listeners, missing, v := BuildListeners(lb.Spec.Listeners, targets.addresses)
+	tcpHealthCheck, err := DefaultHealthCheck(ctx, r.Client)
+	if err != nil {
+		return metav1.Condition{}, 0, err
+	}
+	listeners, missing, v := BuildListeners(lb.Spec.Listeners, targets.addresses, tcpHealthCheck)
 	if v != nil {
 		return refused(lb, v)
 	}
@@ -432,7 +438,11 @@ func (r *LoadBalancerReconciler) programInternal(ctx context.Context, lb v1alpha
 	if len(targets.subnets) > 1 {
 		return refused(lb, &Violation{Reason: ReasonTargetNetworkMismatch, Message: "all targets of an internal LoadBalancer must use one Subnet"})
 	}
-	listeners, missing, v := BuildListeners(lb.Spec.Listeners, targets.addresses)
+	tcpHealthCheck, err := DefaultHealthCheck(ctx, r.Client)
+	if err != nil {
+		return metav1.Condition{}, 0, err
+	}
+	listeners, missing, v := BuildListeners(lb.Spec.Listeners, targets.addresses, tcpHealthCheck)
 	if v != nil {
 		return refused(lb, v)
 	}
@@ -506,4 +516,25 @@ func (r *LoadBalancerReconciler) finalize(ctx context.Context, lb *v1alpha1.Load
 		return reconcile.Result{RequeueAfter: waitRequeue}, err
 	}
 	return reconcile.Result{}, releaseFinalizer(ctx, r.Client, lb)
+}
+
+// SettingDefaultHealthCheck decides the health check of a TCP listener that
+// omits healthCheck. Its catalog default false keeps the behavior of a cluster
+// installed before it existed; bedrock init sets true on a new cluster.
+const SettingDefaultHealthCheck = "network.load-balancer.default-health-check"
+
+// DefaultHealthCheck reads SettingDefaultHealthCheck. A missing or empty
+// Setting is the catalog default.
+func DefaultHealthCheck(ctx context.Context, c client.Reader) (bool, error) {
+	var setting v1alpha1.Setting
+	err := c.Get(ctx, client.ObjectKey{Name: SettingDefaultHealthCheck}, &setting)
+	if err != nil && !apierrors.IsNotFound(err) {
+		return false, err
+	}
+	value := settings.OrDefault(setting.Spec.Value, SettingDefaultHealthCheck)
+	checked, err := strconv.ParseBool(value)
+	if err != nil {
+		return false, fmt.Errorf("the setting %s %q is not a boolean", SettingDefaultHealthCheck, value)
+	}
+	return checked, nil
 }

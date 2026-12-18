@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io/fs"
+	"strings"
 	"testing"
 	"time"
 )
@@ -18,7 +19,11 @@ func (f fakeInfo) IsDir() bool        { return false }
 func (f fakeInfo) Sys() any           { return nil }
 
 func TestProbeDeviceBlockWithoutSignature(t *testing.T) {
-	e := &FakeExec{Errors: map[string]error{"blkid -p -o value -s TYPE /dev/sdb": &ExitError{Code: 2}}}
+	e := &FakeExec{
+		Errors:           map[string]error{"blkid -p -o value -s TYPE /dev/sdb": &ExitError{Code: 2}},
+		Responses:        map[string]string{"blockdev --getsize64 /dev/sdb": "161061273600\n"},
+		ResponsePrefixes: map[string]string{"dd if=/dev/sdb ": ""},
+	}
 	dev, err := ProbeDevice(context.Background(), e, func(string) (fs.FileInfo, error) { return fakeInfo{fs.ModeDevice}, nil }, "/dev/sdb")
 	if err != nil {
 		t.Fatal(err)
@@ -55,5 +60,50 @@ func TestProbeDeviceNotBlock(t *testing.T) {
 	}
 	if dev.Block {
 		t.Fatal("char device must not be block")
+	}
+}
+
+// A disk that was a Ceph Tentacle OSD and was wiped with wipefs -a keeps
+// the copies of its BlueStore label (seen on the 3-node lab at 1, 10 and
+// 100 GiB of a 150 GiB disk); Rook then skipped it as an OSD of another
+// Ceph cluster and StorageReady stayed OSDsNotUp.
+func TestProbeDeviceFindsACopyOfABlueStoreLabel(t *testing.T) {
+	e := &FakeExec{
+		Errors:    map[string]error{"blkid -p -o value -s TYPE /dev/sdb": &ExitError{Code: 2}},
+		Responses: map[string]string{"blockdev --getsize64 /dev/sdb": "161061273600\n"},
+		ResponsePrefixes: map[string]string{
+			"dd if=/dev/sdb bs=4096 skip=262144 ":  "\x00\x00",
+			"dd if=/dev/sdb bs=4096 skip=2621440 ": "bluestore block device\nf7ff89d6-6850-4424-88b5-b5cfa0834509\n",
+		},
+	}
+	dev, err := ProbeDevice(context.Background(), e, func(string) (fs.FileInfo, error) { return fakeInfo{fs.ModeDevice}, nil }, "/dev/sdb")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dev.Signature != "" || dev.BlueStoreCopyAt != "10 GiB" {
+		t.Fatalf("device %+v", dev)
+	}
+	for _, call := range e.Calls {
+		if strings.Contains(call, "skip=26214400 ") {
+			t.Fatalf("read past the 10 GiB copy that was found: %v", e.Calls)
+		}
+	}
+}
+
+func TestProbeDeviceReadsNoCopyPastTheEndOfTheDisk(t *testing.T) {
+	e := &FakeExec{
+		Errors:           map[string]error{"blkid -p -o value -s TYPE /dev/sdb": &ExitError{Code: 2}},
+		Responses:        map[string]string{"blockdev --getsize64 /dev/sdb": "5368709120\n"},
+		ResponsePrefixes: map[string]string{"dd if=/dev/sdb bs=4096 skip=262144 ": ""},
+	}
+	dev, err := ProbeDevice(context.Background(), e, func(string) (fs.FileInfo, error) { return fakeInfo{fs.ModeDevice}, nil }, "/dev/sdb")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dev.BlueStoreCopyAt != "" {
+		t.Fatalf("device %+v", dev)
+	}
+	if len(e.Calls) != 3 {
+		t.Fatalf("a 5 GiB disk has one copy offset: %v", e.Calls)
 	}
 }

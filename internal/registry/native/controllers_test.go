@@ -1,0 +1,418 @@
+package native
+
+import (
+	"bytes"
+	"crypto/ed25519"
+	"encoding/json"
+	"errors"
+	"io"
+	"strings"
+	"testing"
+
+	"github.com/go-jose/go-jose/v4"
+	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	"github.com/cloudyfolks-io/bedrock/internal/addons"
+	"github.com/cloudyfolks-io/bedrock/internal/registry/token"
+	"github.com/cloudyfolks-io/bedrock/internal/registry/tokenserver"
+)
+
+func addon(enabled bool) *v1alpha1.Addon {
+	return &v1alpha1.Addon{ObjectMeta: metav1.ObjectMeta{Name: addons.RegistryNative, Generation: 1}, Spec: v1alpha1.AddonSpec{Enabled: enabled}}
+}
+
+func setting(name, value string) *v1alpha1.Setting {
+	return &v1alpha1.Setting{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: v1alpha1.SettingSpec{Value: value}}
+}
+
+func counting() *bytes.Reader {
+	raw := make([]byte, 1<<12)
+	for i := range raw {
+		raw[i] = byte(i / ed25519.SeedSize)
+	}
+	return bytes.NewReader(raw)
+}
+
+func TestRotateKeysKeepsEverySignerTrusted(t *testing.T) {
+	random := counting()
+	first, changed, err := rotateKeys(nil, "", "pending-request", random)
+	if err != nil || !changed || len(first[KeyCurrent]) != ed25519.SeedSize || len(first[KeyNext]) != ed25519.SeedSize || first[KeyPrevious] != nil {
+		t.Fatalf("first keys %v, changed %t: %v", first, changed, err)
+	}
+	if same, changed, err := rotateKeys(first, "pending-request", "pending-request", random); err != nil || changed || !bytes.Equal(same[KeyCurrent], first[KeyCurrent]) {
+		t.Fatalf("a handled request rotated again: %t %v", changed, err)
+	}
+	second, changed, err := rotateKeys(first, "pending-request", "again", random)
+	if err != nil || !changed {
+		t.Fatalf("no rotation: %v", err)
+	}
+	if !bytes.Equal(second[KeyPrevious], first[KeyCurrent]) || !bytes.Equal(second[KeyCurrent], first[KeyNext]) ||
+		bytes.Equal(second[KeyNext], first[KeyNext]) || bytes.Equal(second[KeyNext], first[KeyCurrent]) {
+		t.Fatalf("rotation %v -> %v", first, second)
+	}
+	// The key that signs after the rotation was already published before it.
+	before, err := trustOf(first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var published jose.JSONWebKeySet
+	if err := json.Unmarshal(before, &published); err != nil {
+		t.Fatal(err)
+	}
+	signer := ed25519.NewKeyFromSeed(second[KeyCurrent]).Public().(ed25519.PublicKey)
+	found := false
+	for _, key := range published.Keys {
+		found = found || signer.Equal(key.Key)
+	}
+	if !found {
+		t.Fatal("the new signing key was not in the JWKS that the registries had loaded")
+	}
+	damaged := map[string][]byte{KeyCurrent: []byte("short"), KeyNext: first[KeyNext]}
+	if healed, changed, err := rotateKeys(damaged, "", "", random); err != nil || !changed || len(healed[KeyCurrent]) != ed25519.SeedSize {
+		t.Fatalf("a damaged key was kept: %v %v", healed, err)
+	}
+	if _, _, err := rotateKeys(nil, "", "", bytes.NewReader(make([]byte, 64))); err == nil {
+		t.Fatal("a repeating random source must be refused")
+	}
+	if _, _, err := rotateKeys(nil, "", "", bytes.NewReader(nil)); err == nil {
+		t.Fatal("an empty random source must be refused")
+	}
+}
+
+func rolledOut(name, hash string) *appsv1.Deployment {
+	replicas := int32(2)
+	return &appsv1.Deployment{
+		ObjectMeta: metav1.ObjectMeta{Namespace: Namespace, Name: name, Generation: 1},
+		Spec: appsv1.DeploymentSpec{Replicas: &replicas, Template: corev1.PodTemplateSpec{
+			ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{AnnotationJWKS: hash, "kept": "yes"}},
+		}},
+		Status: appsv1.DeploymentStatus{ObservedGeneration: 1, Replicas: 2, UpdatedReplicas: 2, AvailableReplicas: 2},
+	}
+}
+
+func TestPlatformMakesKeysAndRotatesOnlyAfterTheRollout(t *testing.T) {
+	ctx := t.Context()
+	cluster := fakeCluster(t, nil, addon(true), setting(hostSetting, "registry.example.com"))
+	reconciler := &PlatformReconciler{Client: cluster, Random: counting()}
+	keys := func() (corev1.Secret, string) {
+		t.Helper()
+		var secret corev1.Secret
+		if err := cluster.Get(ctx, client.ObjectKey{Namespace: Namespace, Name: KeysSecret}, &secret); err != nil {
+			t.Fatal(err)
+		}
+		var trust corev1.ConfigMap
+		if err := cluster.Get(ctx, client.ObjectKey{Namespace: Namespace, Name: JWKSConfigMap}, &trust); err != nil {
+			t.Fatal(err)
+		}
+		want, err := trustOf(secret.Data)
+		if err != nil || trust.Data[JWKSFile] != string(want) {
+			t.Fatalf("the JWKS does not match the keys: %v", err)
+		}
+		if strings.Contains(trust.Data[JWKSFile], `"d"`) {
+			t.Fatal("the ConfigMap holds private key material")
+		}
+		return secret, trustHash(want)
+	}
+	// The store has no CRD here: every other object must exist all the same.
+	jwks, waits := reconciler.ensureKeys(ctx, "")
+	if waits != nil || len(jwks) == 0 {
+		t.Fatal(waits)
+	}
+	if err := reconciler.ensureHTTPSecret(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var shared corev1.Secret
+	if err := cluster.Get(ctx, client.ObjectKey{Namespace: Namespace, Name: HTTPSecret}, &shared); err != nil || len(shared.Data[HTTPSecretKey]) != 64 {
+		t.Fatalf("HTTP secret %q: %v", shared.Data[HTTPSecretKey], err)
+	}
+	if err := reconciler.ensureHTTPSecret(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var again corev1.Secret
+	if err := cluster.Get(ctx, client.ObjectKey{Namespace: Namespace, Name: HTTPSecret}, &again); err != nil || !bytes.Equal(again.Data[HTTPSecretKey], shared.Data[HTTPSecretKey]) {
+		t.Fatal("the HTTP secret changed: every replica must share it")
+	}
+	first, hash := keys()
+
+	// Registries that have not loaded the JWKS yet hold a rotation back.
+	stale := rolledOut("registry", "older")
+	if err := cluster.Create(ctx, stale); err != nil {
+		t.Fatal(err)
+	}
+	if _, waits := reconciler.ensureKeys(ctx, "rotate-1"); !errors.Is(waits, errRotationWaits) {
+		t.Fatalf("a rotation ran before the rollout: %v", waits)
+	}
+	if held, _ := keys(); !bytes.Equal(held.Data[KeyCurrent], first.Data[KeyCurrent]) {
+		t.Fatal("the signing key changed while a registry still ran with an older JWKS")
+	}
+	if err := reconciler.restartOnTrustChange(ctx, jwks); err != nil {
+		t.Fatal(err)
+	}
+	var stamped appsv1.Deployment
+	if err := cluster.Get(ctx, client.ObjectKeyFromObject(stale), &stamped); err != nil {
+		t.Fatal(err)
+	}
+	if got := stamped.Spec.Template.Annotations; got[AnnotationJWKS] != hash || got["kept"] != "yes" {
+		t.Fatalf("pod annotations %v", got)
+	}
+	rotatedJWKS, waits := reconciler.ensureKeys(ctx, "rotate-1")
+	if waits != nil {
+		t.Fatal(waits)
+	}
+	second, _ := keys()
+	if !bytes.Equal(second.Data[KeyCurrent], first.Data[KeyNext]) || !bytes.Equal(second.Data[KeyPrevious], first.Data[KeyCurrent]) ||
+		second.Annotations[AnnotationRotate] != "rotate-1" {
+		t.Fatal("the rotation did not promote the next key")
+	}
+	var set jose.JSONWebKeySet
+	if err := json.Unmarshal(rotatedJWKS, &set); err != nil || len(set.Keys) != 3 {
+		t.Fatalf("want current, next and previous in the JWKS: %s", rotatedJWKS)
+	}
+	if _, waits := reconciler.ensureKeys(ctx, "rotate-1"); waits != nil {
+		t.Fatal(waits)
+	}
+	if third, _ := keys(); !bytes.Equal(third.Data[KeyCurrent], second.Data[KeyCurrent]) {
+		t.Fatal("a handled rotation request rotated again")
+	}
+}
+
+func TestPlatformReportsTheMissingStore(t *testing.T) {
+	ctx := t.Context()
+	cluster := fakeCluster(t, nil, addon(true), setting(hostSetting, "registry.example.com"))
+	reconciler := &PlatformReconciler{Client: cluster, Random: counting()}
+	if _, err := reconciler.Reconcile(ctx, ctrl.Request{}); err != nil {
+		t.Fatal(err)
+	}
+	var live v1alpha1.Addon
+	if err := cluster.Get(ctx, client.ObjectKey{Name: addons.RegistryNative}, &live); err != nil {
+		t.Fatal(err)
+	}
+	condition := meta.FindStatusCondition(live.Status.Conditions, ConditionRuntime)
+	if condition == nil || condition.Status != metav1.ConditionFalse || condition.Reason != "StorePending" {
+		t.Fatalf("condition %+v", condition)
+	}
+	for _, key := range []client.ObjectKey{{Namespace: Namespace, Name: KeysSecret}, {Namespace: Namespace, Name: HTTPSecret}} {
+		if err := cluster.Get(ctx, key, &corev1.Secret{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := cluster.Get(ctx, client.ObjectKey{Namespace: Namespace, Name: StoreIdentity}, &corev1.Secret{}); !apierrors.IsNotFound(err) {
+		t.Fatalf("a store Secret without a ready store user: %v", err)
+	}
+
+	off := fakeCluster(t, nil, addon(false))
+	if _, err := (&PlatformReconciler{Client: off}).Reconcile(ctx, ctrl.Request{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := off.Get(ctx, client.ObjectKey{Name: Namespace}, &corev1.Namespace{}); !apierrors.IsNotFound(err) {
+		t.Fatalf("a disabled addon made its namespace: %v", err)
+	}
+}
+
+func reconcileRegistry(t *testing.T, cluster client.Client, ns, name string) v1alpha1.Registry {
+	t.Helper()
+	request := ctrl.Request{NamespacedName: types.NamespacedName{Namespace: ns, Name: name}}
+	if _, err := (&RegistryReconciler{Client: cluster}).Reconcile(t.Context(), request); err != nil {
+		t.Fatal(err)
+	}
+	var live v1alpha1.Registry
+	if err := cluster.Get(t.Context(), request.NamespacedName, &live); err != nil {
+		t.Fatal(err)
+	}
+	return live
+}
+
+func TestRegistryGetsItsRepositoryNamespace(t *testing.T) {
+	quota := int64(5)
+	plain := &v1alpha1.Registry{ObjectMeta: metav1.ObjectMeta{Namespace: "acme", Name: "images", UID: "reg-a", Generation: 1,
+		Labels: map[string]string{LabelRepositoryNamespace: "br-forged"}}}
+	legacy := &v1alpha1.Registry{ObjectMeta: metav1.ObjectMeta{Namespace: "acme", Name: "legacy", UID: "reg-l", Generation: 1},
+		Spec: v1alpha1.RegistryProjectSpec{QuotaGB: &quota, Retention: &v1alpha1.RegistryRetention{}, Webhook: &v1alpha1.RegistryWebhook{URL: "https://hooks.example.com"}}}
+	cluster := fakeCluster(t, nil, namespace("acme", "ns-a"), plain, legacy, addon(true), setting(hostSetting, "registry.example.com"))
+
+	live := reconcileRegistry(t, cluster, "acme", "images")
+	want := token.Binding{ProjectUID: "ns-a", RegistryUID: "reg-a"}.RepositoryNamespace()
+	if live.Labels[LabelRepositoryNamespace] != want || live.Status.ProjectName != want || live.Status.Host != "registry.example.com" {
+		t.Fatalf("label %q, status %+v, want %q", live.Labels[LabelRepositoryNamespace], live.Status, want)
+	}
+	if !v1alpha1.IsConditionTrue(live.Status.Conditions, v1alpha1.ConditionReady) || !v1alpha1.IsConditionTrue(live.Status.Conditions, ConditionSpecSupported) {
+		t.Fatalf("conditions %+v", live.Status.Conditions)
+	}
+	live = reconcileRegistry(t, cluster, "acme", "legacy")
+	unsupported := meta.FindStatusCondition(live.Status.Conditions, ConditionSpecSupported)
+	if unsupported == nil || unsupported.Status != metav1.ConditionFalse || unsupported.Reason != reasonUnsupported ||
+		unsupported.Message != "the native registry does not enforce: quotaGB, retention, webhook" {
+		t.Fatalf("condition %+v", unsupported)
+	}
+
+	disabled := fakeCluster(t, nil, namespace("acme", "ns-a"), plain.DeepCopy(), addon(false), setting(hostSetting, "registry.example.com"))
+	live = reconcileRegistry(t, disabled, "acme", "images")
+	ready := meta.FindStatusCondition(live.Status.Conditions, v1alpha1.ConditionReady)
+	if ready == nil || ready.Reason != reasonNotAvailable || live.Status.Host != "" {
+		t.Fatalf("status with the addon off: %+v", live.Status)
+	}
+}
+
+func reconcileCredential(t *testing.T, cluster client.Client, random io.Reader, ns, name string) v1alpha1.RegistryCredential {
+	t.Helper()
+	request := ctrl.Request{NamespacedName: types.NamespacedName{Namespace: ns, Name: name}}
+	if _, err := (&CredentialReconciler{Client: cluster, Random: random}).Reconcile(t.Context(), request); err != nil {
+		t.Fatal(err)
+	}
+	var live v1alpha1.RegistryCredential
+	if err := cluster.Get(t.Context(), request.NamespacedName, &live); client.IgnoreNotFound(err) != nil {
+		t.Fatal(err)
+	}
+	return live
+}
+
+func TestCredentialIssuesARobotLoginThatTheDirectoryAccepts(t *testing.T) {
+	ctx := t.Context()
+	credential := &v1alpha1.RegistryCredential{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "acme", Name: "ci", UID: "cred-a", Generation: 1},
+		Spec:       v1alpha1.RegistryCredentialSpec{RegistryRef: v1alpha1.RegistryReference{Name: "images"}, Permission: "pushPull"},
+	}
+	cluster := fakeCluster(t, nil, namespace("acme", "ns-a"), registry("acme", "images", "reg-a", "ns-a"), credential, addon(true),
+		setting(hostSetting, "registry.example.com"), setting(cacheHostSetting, "mirror.example.com"), setting("registry-native.cache-upstream", "https://registry-1.docker.io"))
+	random := counting()
+	login := func() corev1.Secret {
+		t.Helper()
+		var secret corev1.Secret
+		if err := cluster.Get(ctx, client.ObjectKey{Namespace: "acme", Name: "ci-docker"}, &secret); err != nil {
+			t.Fatal(err)
+		}
+		return secret
+	}
+	accepted := func(password []byte) error {
+		_, err := (&Directory{Reader: cluster, Reviews: cluster}).Authenticate(ctx, "robot+acme+ci", string(password))
+		return err
+	}
+
+	live := reconcileCredential(t, cluster, random, "acme", "ci")
+	if live.Status.Username != "robot+acme+ci" || live.Status.SecretName != "ci-docker" || !v1alpha1.IsConditionTrue(live.Status.Conditions, v1alpha1.ConditionReady) {
+		t.Fatalf("status %+v", live.Status)
+	}
+	first := login()
+	var config struct {
+		Auths map[string]struct{ Username, Password, Auth string }
+	}
+	if err := json.Unmarshal(first.Data[dockerConfigKey], &config); err != nil {
+		t.Fatal(err)
+	}
+	if first.Type != corev1.SecretTypeDockerConfigJson || len(first.Data["password"]) != 43 || len(config.Auths) != 2 ||
+		config.Auths["registry.example.com"].Password != string(first.Data["password"]) || config.Auths["mirror.example.com"].Username != "robot+acme+ci" {
+		t.Fatalf("login Secret %v", config)
+	}
+	if !metav1.IsControlledBy(&first, &live) {
+		t.Fatal("the login Secret must go with its credential")
+	}
+	if err := accepted(first.Data["password"]); err != nil {
+		t.Fatal(err)
+	}
+	var digest corev1.Secret
+	if err := cluster.Get(ctx, client.ObjectKey{Namespace: Namespace, Name: verifierName("cred-a")}, &digest); err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(digest.Data[verifierKey], first.Data["password"]) || len(digest.Data) != 1 {
+		t.Fatal("the registry namespace must hold a digest only")
+	}
+
+	// Nothing changes while the login is current.
+	reconcileCredential(t, cluster, random, "acme", "ci")
+	if again := login(); !bytes.Equal(again.Data["password"], first.Data["password"]) {
+		t.Fatal("a steady pass rotated the password")
+	}
+
+	// A Project cannot choose its own password.
+	chosen := login()
+	chosen.Data["password"] = []byte("password")
+	if err := cluster.Update(ctx, &chosen); err != nil {
+		t.Fatal(err)
+	}
+	if err := accepted([]byte("password")); !errors.Is(err, tokenserver.ErrUnauthenticated) {
+		t.Fatalf("a self-chosen password logged in: %v", err)
+	}
+	reconcileCredential(t, cluster, random, "acme", "ci")
+	second := login()
+	if bytes.Equal(second.Data["password"], first.Data["password"]) || string(second.Data["password"]) == "password" {
+		t.Fatal("a tampered Secret did not get a new password")
+	}
+	if err := accepted(first.Data["password"]); !errors.Is(err, tokenserver.ErrUnauthenticated) {
+		t.Fatalf("the replaced password still logs in: %v", err)
+	}
+	if err := accepted(second.Data["password"]); err != nil {
+		t.Fatal(err)
+	}
+
+	// A reset request gives a new password once.
+	live = reconcileCredential(t, cluster, random, "acme", "ci")
+	live.Annotations = map[string]string{AnnotationReset: "2"}
+	if err := cluster.Update(ctx, &live); err != nil {
+		t.Fatal(err)
+	}
+	live = reconcileCredential(t, cluster, random, "acme", "ci")
+	third := login()
+	if bytes.Equal(third.Data["password"], second.Data["password"]) || live.Status.SecretReset != "2" {
+		t.Fatalf("no reset: status %+v", live.Status)
+	}
+	reconcileCredential(t, cluster, random, "acme", "ci")
+	if again := login(); !bytes.Equal(again.Data["password"], third.Data["password"]) {
+		t.Fatal("a handled reset rotated again")
+	}
+
+	// Deleting the credential revokes the login before the object goes.
+	if err := cluster.Delete(ctx, &live); err != nil {
+		t.Fatal(err)
+	}
+	reconcileCredential(t, cluster, random, "acme", "ci")
+	if err := cluster.Get(ctx, client.ObjectKey{Namespace: Namespace, Name: verifierName("cred-a")}, &corev1.Secret{}); !apierrors.IsNotFound(err) {
+		t.Fatalf("the digest outlived its credential: %v", err)
+	}
+	if err := cluster.Get(ctx, client.ObjectKeyFromObject(credential), &v1alpha1.RegistryCredential{}); !apierrors.IsNotFound(err) {
+		t.Fatalf("the finalizer was not removed: %v", err)
+	}
+	if err := accepted(third.Data["password"]); !errors.Is(err, tokenserver.ErrUnauthenticated) {
+		t.Fatalf("a deleted credential logs in: %v", err)
+	}
+}
+
+func TestCredentialWaitsAndNeverTakesAForeignSecret(t *testing.T) {
+	ctx := t.Context()
+	credential := func(name, target string) *v1alpha1.RegistryCredential {
+		return &v1alpha1.RegistryCredential{
+			ObjectMeta: metav1.ObjectMeta{Namespace: "acme", Name: name, UID: types.UID("cred-" + name), Generation: 1},
+			Spec:       v1alpha1.RegistryCredentialSpec{RegistryRef: v1alpha1.RegistryReference{Name: target}, Permission: "pull"},
+		}
+	}
+	foreign := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: "acme", Name: "taken-docker"}, Data: map[string][]byte{"password": []byte("mine")}}
+	cluster := fakeCluster(t, nil, namespace("acme", "ns-a"), registry("acme", "images", "reg-a", "ns-a"), foreign,
+		credential("taken", "images"), credential("lost", "missing"), addon(true), setting(hostSetting, "registry.example.com"))
+	for name, reason := range map[string]string{"taken": reasonSecretNameTaken, "lost": reasonRegistryMissing} {
+		live := reconcileCredential(t, cluster, counting(), "acme", name)
+		ready := meta.FindStatusCondition(live.Status.Conditions, v1alpha1.ConditionReady)
+		if ready == nil || ready.Status != metav1.ConditionFalse || ready.Reason != reason || live.Status.SecretName != "" {
+			t.Errorf("%s: status %+v", name, live.Status)
+		}
+		if err := cluster.Get(ctx, client.ObjectKey{Namespace: Namespace, Name: verifierName("cred-" + name)}, &corev1.Secret{}); !apierrors.IsNotFound(err) {
+			t.Errorf("%s: a digest without a login: %v", name, err)
+		}
+	}
+	var kept corev1.Secret
+	if err := cluster.Get(ctx, client.ObjectKeyFromObject(foreign), &kept); err != nil || string(kept.Data["password"]) != "mine" {
+		t.Fatalf("the foreign Secret changed: %v", err)
+	}
+
+	off := fakeCluster(t, nil, namespace("acme", "ns-a"), registry("acme", "images", "reg-a", "ns-a"), credential("ci", "images"), addon(false))
+	live := reconcileCredential(t, off, counting(), "acme", "ci")
+	if ready := meta.FindStatusCondition(live.Status.Conditions, v1alpha1.ConditionReady); ready == nil || ready.Reason != reasonNotAvailable {
+		t.Fatalf("status with the addon off: %+v", live.Status)
+	}
+}

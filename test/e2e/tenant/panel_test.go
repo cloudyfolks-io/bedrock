@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
 	"github.com/gorilla/websocket"
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -53,6 +55,9 @@ type streamFrame struct {
 		Metadata struct {
 			Name string `json:"name"`
 		} `json:"metadata"`
+		Spec struct {
+			Value string `json:"value"`
+		} `json:"spec"`
 	} `json:"object"`
 }
 
@@ -63,6 +68,25 @@ type subscribeFrame struct {
 	Version         string `json:"version"`
 	Resource        string `json:"resource"`
 	ResourceVersion string `json:"resourceVersion"`
+}
+
+// These fields are safe to retain. Keep raw HTTP and WebSocket data out of evidence.
+type panelLoginEvidence struct {
+	User        string    `json:"user"`
+	Admin       bool      `json:"admin"`
+	CSRFLength  int       `json:"csrf_length"`
+	VMUID       types.UID `json:"vm_uid"`
+	WithoutCSRF int       `json:"without_csrf"`
+	WithCSRF    int       `json:"with_csrf"`
+}
+
+type panelStreamEvidence struct {
+	Protocol      string `json:"protocol"`
+	Event         string `json:"event"`
+	Setting       string `json:"setting"`
+	Value         string `json:"value"`
+	Refusal       string `json:"refusal"`
+	ForeignOrigin int    `json:"foreign_origin"`
 }
 
 func (c *loginClient) request(t *testing.T, e env, method, path, csrf, contentType, body string) (int, []byte) {
@@ -121,7 +145,7 @@ func requireAuthz(t *testing.T, e env, c *loginClient, csrf string) {
 	}
 }
 
-func requireInventory(t *testing.T, e env, c *loginClient, project, viewerToken string) {
+func requireInventory(t *testing.T, e env, c *loginClient, project, viewerToken string, expectedVMUID types.UID) types.UID {
 	t.Helper()
 	status, body := c.request(t, e, http.MethodGet, "/proxy/v1/projects", "", "", "")
 	requireStatus(t, "admin project list", status, http.StatusOK, body)
@@ -140,6 +164,9 @@ func requireInventory(t *testing.T, e env, c *loginClient, project, viewerToken 
 	want, err := e.fetch(bedrockVirtualMachine, e.namespace, e.vm)
 	if err != nil {
 		t.Fatalf("read the expected inventory VM: %v", err)
+	}
+	if expectedVMUID != "" && want.GetUID() != expectedVMUID {
+		t.Fatal("inventory fixture differs from the approved VM")
 	}
 	query := url.Values{"limit": {"50"}, "fieldSelector": {"metadata.name=" + e.vm}}
 	clusterList := "/apis/" + bedrockGroupVersion + "/virtualmachines?" + query.Encode()
@@ -160,17 +187,19 @@ func requireInventory(t *testing.T, e env, c *loginClient, project, viewerToken 
 	if len(list.Items) != 1 || list.Items[0].UID != want.GetUID() {
 		t.Fatalf("the project inventory does not match VM %s/%s", e.namespace, e.vm)
 	}
+	return list.Items[0].UID
 }
 
-func requireCSRFGuard(t *testing.T, e env, c *loginClient, csrf, value string) {
+func requireCSRFGuard(t *testing.T, e env, c *loginClient, csrf, value string) (int, int) {
 	t.Helper()
 	patch := `{"spec":{"value":"` + value + `"}}`
 	status, body := c.request(t, e, http.MethodPatch, settingsPath+"/"+settingName, "", "application/merge-patch+json", patch)
 	if status != http.StatusForbidden || !strings.Contains(string(body), `"csrf"`) {
 		t.Fatalf("patch without csrf: status %d: %s, want 403 csrf", status, printable(body))
 	}
-	status, body = c.request(t, e, http.MethodPatch, settingsPath+"/"+settingName, csrf, "application/merge-patch+json", patch)
-	requireStatus(t, "patch with csrf", status, http.StatusOK, body)
+	withCSRF, body := c.request(t, e, http.MethodPatch, settingsPath+"/"+settingName, csrf, "application/merge-patch+json", patch)
+	requireStatus(t, "patch with csrf", withCSRF, http.StatusOK, body)
+	return status, withCSRF
 }
 
 func (e env) settingValue(t *testing.T) string {
@@ -203,9 +232,12 @@ func (c *loginClient) dialStream(e env, origin string) (*websocket.Conn, *http.R
 	return dialer.Dial("wss://console."+e.host+"/proxy/v1/stream", http.Header{"Origin": {origin}})
 }
 
-func readFrame(t *testing.T, conn *websocket.Conn, timeout time.Duration) streamFrame {
+func readFrame(t *testing.T, conn *websocket.Conn, deadline time.Time) streamFrame {
 	t.Helper()
-	_ = conn.SetReadDeadline(time.Now().Add(timeout))
+	if !time.Now().Before(deadline) {
+		t.Fatal("deadline reached before reading the expected stream frame")
+	}
+	_ = conn.SetReadDeadline(deadline)
 	_, data, err := conn.ReadMessage()
 	if err != nil {
 		t.Fatalf("read stream frame: %v", err)
@@ -228,56 +260,93 @@ func listResourceVersion(t *testing.T, e env, c *loginClient) string {
 	return list.Metadata.ResourceVersion
 }
 
-func requireStreamEvent(t *testing.T, e env, c *loginClient, previous string) {
+func requireStreamEvent(t *testing.T, e env, c *loginClient, previous string, protected bool) panelStreamEvidence {
 	t.Helper()
 	conn, resp, err := c.dialStream(e, e.consoleURL(""))
 	if err != nil {
 		t.Fatalf("stream handshake: %v (status %d)", err, statusOf(resp))
 	}
 	defer conn.Close()
-	if hello := readFrame(t, conn, eventTimeout); hello.Type != "hello" {
+	protocol := conn.Subprotocol()
+	if protected && protocol != streamSubprotocol {
+		t.Fatal("stream did not negotiate the expected subprotocol")
+	}
+	if hello := readFrame(t, conn, time.Now().Add(eventTimeout)); hello.Type != "hello" {
 		t.Fatalf("first stream frame is %q, want hello", hello.Type)
 	}
 	subscribe := subscribeFrame{Op: "subscribe", ID: "s1", Group: "bedrock.cloudyfolks.io", Version: "v1alpha1", Resource: "settings", ResourceVersion: listResourceVersion(t, e, c)}
 	if err := conn.WriteJSON(subscribe); err != nil {
 		t.Fatalf("subscribe: %v", err)
 	}
-	if frame := readFrame(t, conn, eventTimeout); frame.Type != "subscribed" || frame.ID != "s1" {
+	if frame := readFrame(t, conn, time.Now().Add(eventTimeout)); frame.Type != "subscribed" || frame.ID != "s1" {
 		t.Fatalf("answer to subscribe = %+v, want subscribed s1", frame)
 	}
 	next := "5"
 	if previous == next {
 		next = "6"
 	}
+	t.Cleanup(func() { e.patchSetting(t, previous) })
 	e.patchSetting(t, next)
-	frame := readFrame(t, conn, eventTimeout)
-	if frame.Type != "event" || frame.Event != "MODIFIED" || frame.Object.Metadata.Name != settingName {
-		t.Fatalf("frame after the patch = %+v, want a MODIFIED event of %s", frame, settingName)
+	deadline := time.Now().Add(eventTimeout)
+	var event streamFrame
+	for {
+		frame := readFrame(t, conn, deadline)
+		if frame.Type == "error" {
+			t.Fatalf("settings stream returned an error: %+v", frame)
+		}
+		if frame.Type == "event" && frame.ID == "s1" && frame.Event == "MODIFIED" &&
+			frame.Object.Metadata.Name == settingName && frame.Object.Spec.Value == next {
+			event = frame
+			break
+		}
 	}
-	e.patchSetting(t, previous)
 	if err := conn.WriteJSON(subscribeFrame{Op: "subscribe", ID: "s2", Group: "", Version: "v1", Resource: "secrets", ResourceVersion: "1"}); err != nil {
 		t.Fatalf("subscribe to secrets: %v", err)
 	}
+	deadline = time.Now().Add(eventTimeout)
 	for {
-		refused := readFrame(t, conn, eventTimeout)
+		refused := readFrame(t, conn, deadline)
 		if refused.ID == "s2" {
 			if refused.Type != "error" || refused.Code != "resource_not_allowed" {
 				t.Fatalf("answer to the secrets subscription = %+v, want error resource_not_allowed", refused)
 			}
-			return
+			return panelStreamEvidence{
+				Protocol: protocol, Event: event.Event, Setting: event.Object.Metadata.Name,
+				Value: event.Object.Spec.Value, Refusal: refused.Code,
+			}
 		}
 	}
 }
 
+func requirePanelCluster(t *testing.T, e env, uid string) types.UID {
+	t.Helper()
+	cluster, err := e.fetch(corev1.SchemeGroupVersion.WithKind("Namespace"), "", "kube-system")
+	if err != nil {
+		t.Fatalf("read the panel cluster UID: %v", err)
+	}
+	if string(cluster.GetUID()) != uid {
+		t.Fatal("panel cluster differs from the approved guest")
+	}
+	return cluster.GetUID()
+}
+
 func TestPanelLoginAndStream(t *testing.T) {
 	e := setupEnv(t)
+	proofFile := os.Getenv("E2E_PANEL_PROOF")
+	var guestUID, vmUID types.UID
+	if proofFile != "" {
+		guestUID = requirePanelCluster(t, e, requireEnv(t, "E2E_PANEL_GUEST_UID"))
+		vmUID = types.UID(requireEnv(t, "E2E_PANEL_VM_UID"))
+	}
 	adminToken := requireEnv(t, "TOKEN_ADMIN")
 	c := newLoginClient(t, e)
 	c.signInAsAdmin(t, e, requireEnv(t, "ADMIN_PASSWORD"))
 
 	var session sessionAnswer
+	var login panelLoginEvidence
 	t.Run("the session names the admin", func(t *testing.T) {
 		session = requireSession(t, e, c)
+		login.User, login.Admin, login.CSRFLength = session.User.Name, session.Admin, len(session.CSRF)
 	})
 
 	t.Run("access checks answer for the admin", func(t *testing.T) {
@@ -285,17 +354,18 @@ func TestPanelLoginAndStream(t *testing.T) {
 	})
 
 	t.Run("the admin lists resources and a project viewer stays in their project", func(t *testing.T) {
-		requireInventory(t, e, c, requireEnv(t, "PROJECT"), requireEnv(t, "TOKEN_VIEWER"))
+		login.VMUID = requireInventory(t, e, c, requireEnv(t, "PROJECT"), requireEnv(t, "TOKEN_VIEWER"), vmUID)
 	})
 
 	previous := e.settingValue(t)
 
 	t.Run("writes need the csrf header", func(t *testing.T) {
-		requireCSRFGuard(t, e, c, session.CSRF, previous)
+		login.WithoutCSRF, login.WithCSRF = requireCSRFGuard(t, e, c, session.CSRF, previous)
 	})
 
+	var streaming panelStreamEvidence
 	t.Run("the stream delivers a setting change", func(t *testing.T) {
-		requireStreamEvent(t, e, c, previous)
+		streaming = requireStreamEvent(t, e, c, previous, proofFile != "")
 	})
 
 	t.Run("the stream refuses a foreign origin", func(t *testing.T) {
@@ -307,6 +377,7 @@ func TestPanelLoginAndStream(t *testing.T) {
 		if resp == nil || resp.StatusCode != http.StatusForbidden {
 			t.Fatalf("foreign origin: %v, want status 403", err)
 		}
+		streaming.ForeignOrigin = resp.StatusCode
 	})
 
 	t.Run("the API host accepts the bearer and refuses junk", func(t *testing.T) {
@@ -317,4 +388,21 @@ func TestPanelLoginAndStream(t *testing.T) {
 		status, body = e.bearer(t, adminToken, http.MethodGet, e.apiURL("/oauth/login"))
 		requireStatus(t, "oauth login on the API host", status, http.StatusNotFound, body)
 	})
+
+	if proofFile != "" && !t.Failed() {
+		requirePanelCluster(t, e, string(guestUID))
+		evidence := struct {
+			Test      string              `json:"test"`
+			GuestUID  types.UID           `json:"guest_uid"`
+			Login     panelLoginEvidence  `json:"panel_login"`
+			Streaming panelStreamEvidence `json:"streaming"`
+		}{Test: t.Name(), GuestUID: guestUID, Login: login, Streaming: streaming}
+		raw, err := json.Marshal(evidence)
+		if err != nil {
+			t.Fatal("encode panel evidence")
+		}
+		if err := os.WriteFile(proofFile, raw, 0600); err != nil {
+			t.Fatal("write panel evidence")
+		}
+	}
 }

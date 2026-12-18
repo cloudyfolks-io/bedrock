@@ -19,5 +19,5 @@ func SetupWithManager(mgr ctrl.Manager, bundle release.Bundle) error {
 	if err := (&ObservabilityReconciler{Client: mgr.GetClient(), Reader: mgr.GetAPIReader(), Random: rand.Reader}).SetupWithManager(mgr); err != nil {
 		return err
 	}
-	return addSeeder(mgr)
+	return addSeeder(mgr, bundle)
 }

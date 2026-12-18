@@ -212,6 +212,11 @@ A project user with the prefix `bedrock:` cannot create a Pod or Deployment with
 - A `hostPort`.
 - `spec.nodeName`.
 
+A project user also must set `runtimeClassName` to the RuntimeClass of the Setting `container.runtime-class`, `kata` by default.
+With the value `none`, any RuntimeClass or none is allowed.
+The operator copies the setting to the ConfigMap `bedrock-system/tenant-runtime-rules`, the parameter of the policies `bedrock-tenant-pod-runtime`, `bedrock-tenant-deployment-runtime` and `bedrock-tenant-cronjob-runtime`.
+Until that ConfigMap exists, these policies do not check the RuntimeClass.
+
 The rule applies only in namespaces with the label `bedrock.cloudyfolks.io/tenant`.
 It covers Pods and the pod templates of Deployments, ReplicaSets, StatefulSets, DaemonSets, Jobs and CronJobs.
 A project user also cannot set network selection annotations on a Pod or in a pod template.

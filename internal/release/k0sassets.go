@@ -29,12 +29,33 @@ func ParseSums(text string) map[string]string {
 	return sums
 }
 
+func k0sAirgapFile(version, arch string) string {
+	return fmt.Sprintf("k0s-airgap-bundle-%s-linux-%s.tar", version, arch)
+}
+
+// K0sAirgapChecksums returns the upstream checksums that K0sAirgapBundle verifies the airgap tarballs against.
+func K0sAirgapChecksums(ctx context.Context, baseURL, version string, arches []string) (map[string]string, error) {
+	sums, err := fetchSums(ctx, K0sSumsURL(baseURL, version))
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]string, len(arches))
+	for _, arch := range arches {
+		sum, ok := sums[k0sAirgapFile(version, arch)]
+		if !ok {
+			return nil, fmt.Errorf("k0s %s: no checksum for %s", version, k0sAirgapFile(version, arch))
+		}
+		out[arch] = sum
+	}
+	return out, nil
+}
+
 func K0sAirgapBundle(ctx context.Context, baseURL, version, arch, cacheDir string) (string, error) {
 	sums, err := fetchSums(ctx, K0sSumsURL(baseURL, version))
 	if err != nil {
 		return "", err
 	}
-	file := fmt.Sprintf("k0s-airgap-bundle-%s-linux-%s.tar", version, arch)
+	file := k0sAirgapFile(version, arch)
 	want, ok := sums[file]
 	if !ok {
 		return "", fmt.Errorf("k0s %s: no checksum for %s", version, file)

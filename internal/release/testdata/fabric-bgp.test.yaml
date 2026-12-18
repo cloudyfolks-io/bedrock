@@ -1,0 +1,67 @@
+rule_files:
+  - rules.yaml
+evaluation_interval: 30s
+tests:
+  - name: one of two sessions of a gateway node goes down
+    interval: 30s
+    input_series:
+      - series: 'fabric_frr_bgp_peer_up{node="e2e-0", peer="100.65.0.2", pod="fabric-frr-a"}'
+        values: '1 1 0x10'
+      - series: 'fabric_frr_bgp_peer_up{node="e2e-0", peer="100.65.0.3", pod="fabric-frr-a"}'
+        values: '1x11'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: FabricBGPPeerDown
+        exp_alerts: []
+      - eval_time: 4m
+        alertname: FabricBGPPeerDown
+        exp_alerts:
+          - exp_labels: {severity: warning, node: e2e-0, peer: 100.65.0.2}
+      - eval_time: 4m
+        alertname: FabricBGPNodeIsolated
+        exp_alerts: []
+  - name: every session of a gateway node goes down
+    interval: 30s
+    input_series:
+      - series: 'fabric_frr_bgp_peer_up{node="e2e-1", peer="100.65.0.2", pod="fabric-frr-b"}'
+        values: '0x10'
+      - series: 'fabric_frr_bgp_peer_up{node="e2e-1", peer="100.65.0.3", pod="fabric-frr-b"}'
+        values: '0x10'
+      - series: 'fabric_frr_bgp_peer_up{node="e2e-2", peer="100.65.0.2", pod="fabric-frr-c"}'
+        values: '1x10'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: FabricBGPNodeIsolated
+        exp_alerts:
+          - exp_labels: {severity: critical, node: e2e-1}
+  - name: a session that comes back within the window does not alert
+    interval: 30s
+    input_series:
+      - series: 'fabric_frr_bgp_peer_up{node="e2e-0", peer="100.65.0.2", pod="fabric-frr-a"}'
+        values: '1 0 0 1x8'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: FabricBGPPeerDown
+        exp_alerts: []
+  - name: l2 mode exports no series and never alerts
+    interval: 30s
+    input_series:
+      - series: 'up{job="fabric-frr"}'
+        values: '1x10'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: FabricBGPNodeIsolated
+        exp_alerts: []
+  - name: a provider uplink that Fabric marks down
+    interval: 30s
+    input_series:
+      - series: 'bedrock_fabric_provider_uplink_down{node="e2e-0", provider="public", pod="bedrock-operator-a"}'
+        values: '_ 1x10'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: FabricProviderUplinkDown
+        exp_alerts: []
+      - eval_time: 3m
+        alertname: FabricProviderUplinkDown
+        exp_alerts:
+          - exp_labels: {severity: warning, node: e2e-0, provider: public}

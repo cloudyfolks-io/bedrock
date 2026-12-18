@@ -33,7 +33,8 @@ type deleteStep struct {
 func (r *Reconciler) deleteSteps() []deleteStep {
 	return []deleteStep{
 		{Message: "deleting the worker VMs", Run: r.deleteWorkerVMs},
-		{Message: "deleting the control plane and its volume", Run: r.deleteControlPlane},
+		{Message: "deleting the control plane and its volumes", Run: r.deleteControlPlane},
+		{Message: "deleting the API address", Run: r.deleteAPIAddress},
 		{Message: "removing the token requests and the cloud-init secrets", Run: r.removeTokens},
 	}
 }
@@ -187,8 +188,18 @@ func (r *Reconciler) removeWorkerLeftovers(ctx context.Context, cluster v1alpha1
 }
 
 func (r *Reconciler) deleteCloudInit(ctx context.Context, cluster v1alpha1.KubernetesCluster, worker string) error {
-	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: cluster.Namespace, Name: CloudInitSecretName(cluster.Name, worker)}}
-	return client.IgnoreNotFound(r.Client.Delete(ctx, secret))
+	if err := r.deleteLegacyJoinSecret(ctx, cluster, worker); err != nil {
+		return err
+	}
+	var secret corev1.Secret
+	err := r.secretReader().Get(ctx, client.ObjectKey{Namespace: cluster.Namespace, Name: JoinSecretName(cluster.Name, worker)}, &secret)
+	if apierrors.IsNotFound(err) || (err == nil && !metav1.IsControlledBy(&secret, &cluster)) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return deleteExact(ctx, r.Client, &secret)
 }
 
 func (r *Reconciler) tokenRequest(ctx context.Context, cluster v1alpha1.KubernetesCluster, worker string) (*unstructured.Unstructured, bool, error) {
@@ -229,7 +240,7 @@ func (r *Reconciler) deleteControlPlane(ctx context.Context, cluster v1alpha1.Ku
 	if err != nil || !gone {
 		return false, err
 	}
-	for _, check := range []func(context.Context, v1alpha1.KubernetesCluster) (bool, error){r.statefulSetGone, r.claimGone} {
+	for _, check := range []func(context.Context, v1alpha1.KubernetesCluster) (bool, error){r.statefulSetGone, r.claimGone, r.etcdGone} {
 		absent, err := check(ctx, cluster)
 		if err != nil || !absent {
 			return false, err
@@ -268,11 +279,30 @@ func (r *Reconciler) statefulSetGone(ctx context.Context, cluster v1alpha1.Kuber
 }
 
 func (r *Reconciler) claimGone(ctx context.Context, cluster v1alpha1.KubernetesCluster) (bool, error) {
-	err := r.Client.Get(ctx, client.ObjectKey{Namespace: cluster.Namespace, Name: ControlPlaneClaimName(cluster.Name)}, &corev1.PersistentVolumeClaim{})
-	if apierrors.IsNotFound(err) {
+	return r.claimsGone(ctx, cluster, []string{ControlPlaneClaimName(cluster.Name)})
+}
+
+func (r *Reconciler) claimsGone(ctx context.Context, cluster v1alpha1.KubernetesCluster, names []string) (bool, error) {
+	for _, name := range names {
+		err := r.Client.Get(ctx, client.ObjectKey{Namespace: cluster.Namespace, Name: name}, &corev1.PersistentVolumeClaim{})
+		if err == nil || !apierrors.IsNotFound(err) {
+			return false, err
+		}
+	}
+	return true, nil
+}
+
+// etcdGone waits for the etcd StatefulSet of a highly available control
+// plane and the claims of its members. The StatefulSet deletes its claims.
+func (r *Reconciler) etcdGone(ctx context.Context, cluster v1alpha1.KubernetesCluster) (bool, error) {
+	if !HighlyAvailable(cluster.Spec) {
 		return true, nil
 	}
-	return false, err
+	err := r.Client.Get(ctx, client.ObjectKey{Namespace: cluster.Namespace, Name: EtcdStatefulSetName(cluster.Name)}, &appsv1.StatefulSet{})
+	if err == nil || !apierrors.IsNotFound(err) {
+		return false, err
+	}
+	return r.claimsGone(ctx, cluster, EtcdClaimNames(cluster.Name, Replicas(cluster.Spec)))
 }
 
 func requestWorkers(requests *unstructured.UnstructuredList) []string {

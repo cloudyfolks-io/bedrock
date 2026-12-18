@@ -30,6 +30,7 @@ const (
 	ReasonSecretNotFound         = "SecretNotFound"
 	ReasonSecretTypeInvalid      = "SecretTypeInvalid"
 	ReasonKataUnavailable        = "KataUnavailable"
+	ReasonBuildDisabled          = "BuildDisabled"
 	ReasonTimeout                = "Timeout"
 	ReasonJobMissing             = "JobMissing"
 	ReasonStarting               = "Starting"
@@ -53,7 +54,7 @@ func Reasons() []string {
 
 func BuildReasons() []string {
 	return []string{
-		ReasonNotInProject, ReasonInvalidSpec, ReasonSubnetNotFound, ReasonSubnetNotReady, ReasonNoDNSServers, ReasonWaitingForDefaultGroup,
+		ReasonNotInProject, ReasonBuildDisabled, ReasonInvalidSpec, ReasonSubnetNotFound, ReasonSubnetNotReady, ReasonNoDNSServers, ReasonWaitingForDefaultGroup,
 		ReasonSecretNotFound, ReasonSecretTypeInvalid, ReasonKataUnavailable, ReasonApplyFailed, ReasonNameConflict,
 		ReasonStarting, ReasonRunning, ReasonSucceeded, ReasonFailed, ReasonCloneFailed, ReasonBuildFailed, ReasonPushFailed, ReasonTimeout,
 		ReasonImagePullFailed, ReasonContainerConfigError, ReasonJobMissing,

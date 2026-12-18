@@ -18,4 +18,10 @@ spec:
                 operator: In
                 values: [monitoring, bedrock-system]
         - ipBlock:
-            cidr: 100.64.0.0/16
+            cidr: ${BEDROCK_JOIN_CIDR}
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: kured

@@ -17,9 +17,9 @@ func TestRegistryDocNamesTheContract(t *testing.T) {
 	doc := string(raw)
 	for _, name := range []string{
 		reasonReady, reasonNotAvailable, reasonNameTaken, reasonNotEmpty, reasonPurge, reasonHarbor, reasonWebhook, reasonSettings,
-		reasonNameInvalid, reasonNameReserved, reasonRegistryMissing, reasonRegistryNotReady,
+		reasonNameInvalid, reasonNameReserved, reasonQuotaInvalid, reasonWebhookURL, reasonRegistryMissing, reasonRegistryNotReady,
 		AnnotationAdopt, AnnotationReservedNameApproved, AnnotationResetSecret,
-		"registry.default-quota-gb", "registry.reserved-names", "registry.reserved-prefixes", "registry.robot-prefix", "registry.proxy-caches",
+		"registry.default-quota-gb", "registry.max-quota-gb", "registry.reserved-names", "registry.reserved-prefixes", "registry.robot-prefix", "registry.proxy-caches",
 		"count/registries.bedrock.cloudyfolks.io", "kubernetes.io/dockerconfigjson", "<name>-docker", "bedrock-registry", "harbor-admin",
 		"BucketNotOwned", "ProxyCacheTypeMismatch", "forceDestroy", "keepLastN", "retainDays", "tagPattern", "retainUntagged", "schedule", "quotaGB",
 		"pull", "pushPull", "manage", "platform-events", "robotName", reasonRobotClaimed, "retentionApplied", "registry.gc-cron",

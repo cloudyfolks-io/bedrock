@@ -42,6 +42,7 @@ const (
 
 type upgradeEnv struct {
 	Client       client.Client
+	APIReader    client.Reader
 	Bundle       release.Bundle
 	Interval     time.Duration
 	Exec         execFunc
@@ -49,6 +50,13 @@ type upgradeEnv struct {
 	PollInterval time.Duration
 	GroupTimeout time.Duration
 	Dial         func(ctx context.Context, address string) error
+}
+
+func (env upgradeEnv) reader() client.Reader {
+	if env.APIReader != nil {
+		return env.APIReader
+	}
+	return env.Client
 }
 
 type phaseResult struct {

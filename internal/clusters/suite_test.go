@@ -2,12 +2,14 @@ package clusters
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	nodev1 "k8s.io/api/node/v1"
+	policyv1 "k8s.io/api/policy/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -53,6 +55,9 @@ func fixtureScheme(t *testing.T) *runtime.Scheme {
 	if err := nodev1.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
 	}
+	if err := policyv1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
 	if err := v1alpha1.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
 	}
@@ -70,6 +75,7 @@ func fixtureObjects() []client.Object {
 	return []client.Object{
 		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: fixtureNamespace, Labels: map[string]string{v1alpha1.LabelTenant: "acme", v1alpha1.LabelProject: "web"}}},
 		&v1alpha1.Addon{ObjectMeta: metav1.ObjectMeta{Name: "clusters"}, Spec: v1alpha1.AddonSpec{Enabled: true}},
+		&nodev1.RuntimeClass{ObjectMeta: metav1.ObjectMeta{Name: "kata"}, Handler: "kata"},
 		&v1alpha1.Network{
 			ObjectMeta: metav1.ObjectMeta{Name: fixtureNetwork},
 			Spec:       v1alpha1.NetworkSpec{EnableExternal: true},
@@ -149,6 +155,9 @@ func (h *harness) interceptors() interceptor.Funcs {
 			}
 			if stamp := obj.GetCreationTimestamp(); stamp.IsZero() {
 				obj.SetCreationTimestamp(metav1.NewTime(h.now))
+			}
+			if obj.GetUID() == "" {
+				obj.SetUID(types.UID(fmt.Sprintf("uid-%s-%d", obj.GetName(), len(*h.events))))
 			}
 			return c.Create(ctx, obj, opts...)
 		},

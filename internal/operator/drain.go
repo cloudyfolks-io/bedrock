@@ -19,10 +19,15 @@ const (
 	drainDelete = "delete"
 )
 
+// drainPods lists the pods that a drain of the node moves away. DaemonSet
+// pods, static pods and pods that tolerate the cordon stay: each would come
+// straight back after an eviction (ovn-central and the fabric controller
+// tolerate every NoSchedule taint), so a drain that waited for them would
+// never end. They stop when the host does.
 func drainPods(pods []corev1.Pod, node string) []corev1.Pod {
 	var draining []corev1.Pod
 	for _, pod := range pods {
-		if pod.Spec.NodeName == node && !daemonSetPod(pod) && !mirrorPod(pod) && !finishedPod(pod) {
+		if pod.Spec.NodeName == node && !daemonSetPod(pod) && !mirrorPod(pod) && !finishedPod(pod) && !toleratesCordon(pod) {
 			draining = append(draining, pod)
 		}
 	}
@@ -41,6 +46,20 @@ func evictablePods(pods []corev1.Pod) []corev1.Pod {
 
 func daemonSetPod(pod corev1.Pod) bool {
 	return slices.ContainsFunc(pod.OwnerReferences, func(ref metav1.OwnerReference) bool { return ref.Kind == "DaemonSet" })
+}
+
+// toleratesCordon reports whether the pod tolerates the taint of a
+// cordoned Node: the scheduler puts it straight back after an eviction.
+func toleratesCordon(pod corev1.Pod) bool {
+	return slices.ContainsFunc(pod.Spec.Tolerations, func(t corev1.Toleration) bool {
+		if t.Effect != "" && t.Effect != corev1.TaintEffectNoSchedule {
+			return false
+		}
+		if t.Key == "" {
+			return t.Operator == corev1.TolerationOpExists
+		}
+		return t.Key == corev1.TaintNodeUnschedulable && (t.Operator == corev1.TolerationOpExists || t.Value == "")
+	})
 }
 
 func mirrorPod(pod corev1.Pod) bool {
@@ -82,6 +101,10 @@ func setUnschedulable(ctx context.Context, c client.Client, name string, unsched
 	return c.Patch(ctx, patched, client.MergeFrom(&node))
 }
 
+// drainNode evicts (or, for a VM that allows a shutdown and cannot
+// live-migrate, deletes) the pods of drainPods and returns those still on
+// the node. The maintenance, the upgrade and bedrock node remove all drain
+// with it.
 func drainNode(ctx context.Context, c client.Client, node string) ([]string, error) {
 	var pods corev1.PodList
 	if err := c.List(ctx, &pods); err != nil {

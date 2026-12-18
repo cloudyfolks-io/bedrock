@@ -18,6 +18,16 @@ import (
 
 const initOVNTLSSetting = "network.ovn-tls"
 
+// freshInstallOVNTLS is the OVN TLS mode of a new Fabric when the cluster
+// configuration does not set spec.network.fabric.ovnTLS. The OVN databases
+// then listen with TLS from the start. The Setting default stays false, so a
+// cluster without the Setting keeps plain TCP; init records the mode it chose.
+const freshInstallOVNTLS = "true"
+
+func initOVNTLSMode(ctx context.Context, c client.Client, requested string, now time.Time) (string, error) {
+	return prepareInitOVNTLS(ctx, c, requested, freshInstallOVNTLS, now)
+}
+
 func recordInstalledOVNTLS(ctx context.Context, c client.Client) error {
 	desired := &v1alpha1.Setting{
 		ObjectMeta: metav1.ObjectMeta{

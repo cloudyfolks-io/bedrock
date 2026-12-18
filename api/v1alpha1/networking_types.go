@@ -140,7 +140,13 @@ type LoadBalancerTarget struct {
 	Port int32 `json:"port"`
 }
 
+// LoadBalancerHealthCheck turns the Fabric health check of a listener on or
+// off. Fabric probes each endpoint every 5 seconds and takes it out of
+// rotation after 3 failures; the timing fields are not used yet.
 type LoadBalancerHealthCheck struct {
+	// Enabled false turns the check off. A healthCheck without enabled is on.
+	// +optional
+	Enabled *bool `json:"enabled,omitempty"`
 	// +kubebuilder:validation:Minimum=1
 	// +kubebuilder:default=5
 	// +optional
@@ -169,6 +175,11 @@ type LoadBalancerListener struct {
 	// +optional
 	// +listType=atomic
 	Targets []LoadBalancerTarget `json:"targets,omitempty"`
+	// HealthCheck turns the Fabric health check of the listener on, or off
+	// with enabled false. When it is omitted, a TCP listener is checked if
+	// the Setting network.load-balancer.default-health-check is true (bedrock
+	// init sets it on a new cluster; an older cluster keeps false), and a UDP
+	// listener is not checked.
 	// +optional
 	HealthCheck *LoadBalancerHealthCheck `json:"healthCheck,omitempty"`
 }

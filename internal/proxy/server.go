@@ -108,6 +108,9 @@ func New(ctx context.Context, cfg Config) (http.Handler, error) {
 	if cfg.Subresources == nil {
 		cfg.Subresources = NewSubresources()
 	}
+	if err := cfg.Subresources.Register("buildconfigs", "instantiate", instantiateBuildConfig(upstream)); err != nil {
+		return nil, err
+	}
 	parts := serverParts{
 		ctx: ctx, cfg: cfg, host: host, upstream: upstream, privileged: privileged, resolver: resolver,
 		start: start, callback: callback, logout: logout,

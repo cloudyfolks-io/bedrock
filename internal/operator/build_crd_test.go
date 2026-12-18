@@ -182,4 +182,17 @@ func TestBuildStatus(t *testing.T) {
 	}
 	build.Status.Phase = "Paused"
 	requireInvalid(t, c.Status().Update(ctx, build), "Unsupported value")
+	build.Status.Phase = "Succeeded"
+	build.Status.Digest = "sha256:" + strings.Repeat("a", 64)
+	build.Status.Commit = strings.Repeat("b", 40)
+	if err := c.Status().Update(ctx, build); err != nil {
+		t.Fatalf("digest and commit: %v", err)
+	}
+	for _, digest := range []string{"sha256:abc", "registry.test/acme/shop@sha256:" + strings.Repeat("a", 64), "md5:" + strings.Repeat("a", 32)} {
+		build.Status.Digest = digest
+		requireInvalid(t, c.Status().Update(ctx, build), "status.digest")
+	}
+	build.Status.Digest = ""
+	build.Status.Commit = "main"
+	requireInvalid(t, c.Status().Update(ctx, build), "status.commit")
 }

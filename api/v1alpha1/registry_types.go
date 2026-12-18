@@ -33,7 +33,7 @@ type RegistrySecretKeyRef struct {
 }
 
 type RegistryWebhook struct {
-	// +kubebuilder:validation:Pattern=`^https?://[^\s]+$`
+	// +kubebuilder:validation:Pattern=`^https://[^\s]+$`
 	// +kubebuilder:validation:MaxLength=2048
 	URL string `json:"url"`
 	// +optional
@@ -45,7 +45,7 @@ type RegistryProjectSpec struct {
 	// +kubebuilder:validation:Pattern=`^[a-z0-9][a-z0-9-]{1,28}[a-z0-9]$`
 	// +optional
 	Name string `json:"name,omitempty"`
-	// +kubebuilder:validation:Minimum=0
+	// +kubebuilder:validation:Minimum=1
 	// +optional
 	QuotaGB *int64 `json:"quotaGB,omitempty"`
 	// +optional

@@ -68,7 +68,7 @@ func (s *Store) StoreDeviceAuthorization(ctx context.Context, clientID, deviceCo
 		Spec: v1alpha1.DeviceRequestSpec{
 			ClientID:     clientID,
 			Scopes:       slices.Clone(scopes),
-			Audience:     []string{audienceBedrock, clientID},
+			Audience:     accessAudience(clientID),
 			UserCodeHash: hash,
 			ExpiresAt:    metav1.NewTime(expires),
 		},

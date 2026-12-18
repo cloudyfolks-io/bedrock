@@ -155,3 +155,19 @@ func TestShipDoesNothingWithoutTarget(t *testing.T) {
 		t.Fatalf("state file exists: %v", err)
 	}
 }
+
+func TestShipMetricIsReadableByNodeExporter(t *testing.T) {
+	root := t.TempDir()
+	if err := writeShipMetric(root, shipState{LastUploadUnix: 1791428400}); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(filepath.Join(root, shipMetricDir, shipMetric))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// node-exporter runs as nobody: a file it cannot read fails the scrape
+	// of every textfile on the host.
+	if info.Mode().Perm()&0o004 == 0 {
+		t.Fatalf("mode %v, want world-readable", info.Mode().Perm())
+	}
+}

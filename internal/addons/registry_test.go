@@ -2,6 +2,7 @@ package addons
 
 import (
 	"encoding/json"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -125,7 +126,7 @@ func TestRegistryAdjustScalesTheThreeServicesAndDropsTheNamespace(t *testing.T) 
 
 func registryObjects(t *testing.T, settings map[string]string) []*unstructured.Unstructured {
 	t.Helper()
-	bundle, _ := buildAddon(t, Registry)
+	bundle, _ := buildAddon(t, filepath.Join("..", "registry", "testdata", "harbor-chart.yaml"), Registry)
 	def, _ := Lookup(Registry)
 	vars, err := def.Vars(nil, settings)
 	if err != nil {

@@ -76,11 +76,16 @@ spec:
                 name: kube-vip
           env:
             - name: vip_leaseduration
-              value: "15"
-            - name: vip_renewdeadline
               value: "10"
+            - name: vip_renewdeadline
+              value: "7"
             - name: vip_retryperiod
-              value: "2"
+              value: "1"
+            # Traefik's LoadBalancer Service uses the API VIP. kube-vip elects the
+            # Services leader apart from the control-plane leader; with one lease
+            # for both, the node that holds the API VIP also announces the Services.
+            - name: svc_leasename
+              value: plndr-cp-lock
           securityContext:
             capabilities:
               add: ["NET_ADMIN", "NET_RAW", "SYS_TIME"]
