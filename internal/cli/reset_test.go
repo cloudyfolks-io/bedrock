@@ -209,3 +209,51 @@ func TestResetReportsTheCephFSMountsThatK0sResetWaitedFor(t *testing.T) {
 		}
 	}
 }
+
+// An operator who wiped an old OSD disk with wipefs and sgdisk alone left
+// the BlueStore label copies, and the new OSD on it aborted. The reset wipes
+// the disks it is given, with the label copies, after k0s reset.
+func TestResetWipesTheNamedOSDDisksWithTheBlueStoreLabelCopies(t *testing.T) {
+	root := resetHost(t)
+	exec := &host.FakeExec{Responses: map[string]string{"blockdev --getsize64 /dev/sdb": "161061273600"}, ResponsePrefixes: map[string]string{"": ""}}
+	var out, errOut bytes.Buffer
+	o, err := parseResetFlags([]string{"--yes", "--wipe-disk", "/dev/sdb", "--device-timeout", "1s", "--k0s-timeout", "1s"}, &errOut)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code := RunReset(context.Background(), o, ResetDeps{Exec: exec, Root: root}, &out, &errOut); code != 0 {
+		t.Fatalf("exit %d\n%s\n%s", code, out.String(), errOut.String())
+	}
+	reset := indexOf(exec.Calls, o.k0sBin+" reset")
+	for _, want := range []string{
+		"wipefs -a /dev/sdb",
+		"sgdisk --zap-all /dev/sdb",
+		"dd if=/dev/zero of=/dev/sdb bs=1M count=1 seek=0 oflag=direct status=none",
+		"dd if=/dev/zero of=/dev/sdb bs=1M count=1 seek=1024 oflag=direct status=none",
+		"dd if=/dev/zero of=/dev/sdb bs=1M count=1 seek=10240 oflag=direct status=none",
+		"dd if=/dev/zero of=/dev/sdb bs=1M count=1 seek=102400 oflag=direct status=none",
+	} {
+		if i := indexOf(exec.Calls, want); i < 0 || i < reset {
+			t.Errorf("%q missing or before k0s reset (%d < %d)", want, i, reset)
+		}
+	}
+	if indexOf(exec.Calls, "dd if=/dev/zero of=/dev/sdb bs=1M count=1 seek=1024000") >= 0 {
+		t.Error("zeroed past the end of a 150 GiB disk")
+	}
+}
+
+func TestResetRefusesToWipeAMountedDisk(t *testing.T) {
+	root := resetHost(t)
+	exec := &host.FakeExec{Responses: map[string]string{"lsblk -nro MOUNTPOINTS /dev/sda": "/\n/boot\n"}, ResponsePrefixes: map[string]string{"": ""}}
+	var out, errOut bytes.Buffer
+	o, err := parseResetFlags([]string{"--yes", "--wipe-disk", "/dev/sda"}, &errOut)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code := RunReset(context.Background(), o, ResetDeps{Exec: exec, Root: root}, &out, &errOut); code != 1 || !strings.Contains(errOut.String(), "/dev/sda is mounted at /, /boot") {
+		t.Fatalf("exit %d\n%s", code, errOut.String())
+	}
+	if indexOf(exec.Calls, "wipefs") >= 0 {
+		t.Fatalf("wiped a mounted disk: %v", exec.Calls)
+	}
+}

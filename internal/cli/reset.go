@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
@@ -15,7 +16,7 @@ import (
 	"github.com/cloudyfolks-io/bedrock/internal/k0s"
 )
 
-const resetUsage = "usage: bedrock reset --yes [--volumes-only] [--device-timeout 30s] [--k0s-timeout 10m] [--k0s-bin FILE] [--kubelet-root-dir DIR]"
+const resetUsage = "usage: bedrock reset --yes [--wipe-disk DEVICE]... [--volumes-only] [--device-timeout 30s] [--k0s-timeout 10m] [--k0s-bin FILE] [--kubelet-root-dir DIR]"
 
 type resetOptions struct {
 	yes           bool
@@ -24,7 +25,13 @@ type resetOptions struct {
 	k0sTimeout    time.Duration
 	k0sBin        string
 	kubeletDir    string
+	wipeDisks     stringList
 }
+
+type stringList []string
+
+func (l *stringList) String() string     { return strings.Join(*l, ",") }
+func (l *stringList) Set(v string) error { *l = append(*l, v); return nil }
 
 // ResetDeps are the host access of bedrock reset. Exec must not wait for a
 // process that hangs in the kernel, see host.DetachedExec.
@@ -52,9 +59,14 @@ func parseResetFlags(args []string, stderr io.Writer) (resetOptions, error) {
 	flags.DurationVar(&o.deviceTimeout, "device-timeout", 30*time.Second, "timeout of each unmount and unmap")
 	flags.DurationVar(&o.k0sTimeout, "k0s-timeout", 10*time.Minute, "timeout of k0s stop and of k0s reset")
 	flags.StringVar(&o.k0sBin, "k0s-bin", k0s.DefaultBinary, "k0s binary path")
+	flags.Var(&o.wipeDisks, "wipe-disk", "after the reset, wipe this OSD disk for a new cluster (signatures, partition table and the BlueStore label copies at 0, 1, 10, 100 and 1000 GiB); repeat for each disk")
 	flags.StringVar(&o.kubeletDir, "kubelet-root-dir", k0s.DefaultKubeletRootDir, "kubelet root directory that bedrock init and join gave k0s")
 	if err := flags.Parse(args); err != nil {
 		return o, err
+	}
+	if len(o.wipeDisks) > 0 && o.volumesOnly {
+		fmt.Fprintln(stderr, "--wipe-disk needs a full reset, not --volumes-only")
+		return o, fmt.Errorf("--wipe-disk with --volumes-only")
 	}
 	if flags.NArg() > 0 || (!o.yes && !o.volumesOnly) {
 		fmt.Fprintln(stderr, resetUsage)
@@ -186,6 +198,17 @@ func RunReset(ctx context.Context, o resetOptions, deps ResetDeps, stdout, stder
 	if _, err := host.RemoveImageArchive(deps.Root); err != nil {
 		fmt.Fprintln(stderr, err)
 		return 1
+	}
+	for _, disk := range o.wipeDisks {
+		step(stdout, "wiping "+disk)
+		done, err := host.WipeDisk(ctx, deps.Exec, disk)
+		for _, line := range done {
+			fmt.Fprintf(stdout, "    %s\n", line)
+		}
+		if err != nil {
+			fmt.Fprintln(stderr, err)
+			return 1
+		}
 	}
 	fmt.Fprintln(stdout, "reset done: reboot the host before it joins a cluster again")
 	return 0

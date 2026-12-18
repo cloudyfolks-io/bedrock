@@ -120,8 +120,21 @@ sudo reboot
 volumes while Ceph is reachable, and then runs `k0s reset`. See
 `docs/storage.md#reset-a-host-with-guest-volumes`.
 
-Wipe its OSD disks before you use them in another cluster. Bedrock refuses
-disks with an old Ceph signature.
+Wipe its OSD disks before you use them in another cluster or join the host
+again. Name them on the reset, which wipes them after `k0s reset`:
+
+```
+sudo bedrock reset --yes --wipe-disk /dev/disk/by-id/<disk> [--wipe-disk ...]
+```
+
+It runs `wipefs -a`, `sgdisk --zap-all` and `blkdiscard` where the device
+supports it, and zeroes the first MiB at 0, 1, 10, 100 and 1000 GiB, where
+BlueStore (Ceph 19 and later) keeps copies of its label; it refuses a mounted
+disk. `wipefs` and `sgdisk` alone leave the label copies: in the lab the new
+OSD on such a disk aborted in `expand-bluefs` (`not all labels read
+properly`). `bedrock init` and `bedrock join` refuse disks with an old Ceph
+signature or label copy that they are given; devices added to the Host later
+are not checked, so wipe first.
 
 Check the cluster:
 

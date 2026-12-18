@@ -145,7 +145,11 @@ On each host:
    done
    ```
 
-   Check the disk name twice. Bedrock never wipes a disk. The preflight of
+   On a host that was in a Bedrock cluster, `sudo bedrock reset --yes
+   --wipe-disk <disk>` does all of this in one step.
+
+   Check the disk name twice. Bedrock wipes a disk only when you name it to
+   `bedrock reset --wipe-disk`. The preflight of
    `bedrock init` refuses a disk with a signature or a label copy.
 4. Copy the `bedrock` binary and, for an install without internet access,
    the release bundle (`--bundle`).
