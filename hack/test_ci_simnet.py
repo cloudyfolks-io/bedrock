@@ -296,7 +296,8 @@ class HostTest(unittest.TestCase):
         self.assertFalse(any(r.startswith("default via 172.31") for r in routes))
         names = [k.split("/", 1)[1] for k in m.snapshot()["links"]]
         self.assertNotIn("bond1", names)
-        self.assertIn("mode active-backup miimon 100", "\n".join(m.fake()["log"]))
+        self.assertIn("mode active-backup miimon 100 primary_reselect failure num_grat_arp 3 num_unsol_na 3",
+                      "\n".join(m.fake()["log"]))
         m.run("host.sh", "fault", "netem", "a0", "loss", "5%")
         m.run("host.sh", "heal")
         m.run("host.sh", "down")

@@ -53,10 +53,15 @@ hs_bond() { # B
   else
     if [ "$SN_MODE" = L ]; then
       opts="mode 802.3ad lacp_rate fast miimon 100 xmit_hash_policy layer3+4"
-    elif [ -n "$SN_ARP_TARGET" ]; then
-      opts="mode active-backup arp_interval 200 arp_ip_target $SN_ARP_TARGET arp_validate all"
     else
-      opts="mode active-backup miimon 100"
+      # Active-backup as docs/network-reference.md "Bonds" recommends: stay on the new member after a
+      # failover (no fail-back the moment the old member's carrier returns) and announce the move.
+      opts="primary_reselect failure num_grat_arp 3 num_unsol_na 3"
+      if [ -n "$SN_ARP_TARGET" ]; then
+        opts="mode active-backup arp_interval 200 arp_ip_target $SN_ARP_TARGET arp_validate all $opts"
+      else
+        opts="mode active-backup miimon 100 $opts"
+      fi
     fi
     # shellcheck disable=SC2086
     ip link add "$name" address "02:53:00:0$SN_IDX:0$b:00" type bond $opts
