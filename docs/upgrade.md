@@ -61,6 +61,10 @@ If a bug in the code of N that runs in an upgrade is found after N is tagged, th
 
 The upgrade then has the condition `UpgradeBlocked` with a message that names each problem. Fix them, then run `bedrock upgrade resume`.
 
+### What clients of the API see
+
+The `K0sUpdate` step restarts k0s on one control plane node at a time. When that node holds the API VIP (the kube-vip lease `kube-system/plndr-cp-lock`), its kube-vip stops with k0s and the VIP is away until a kube-vip holds the lease again, at most the lease duration (10 s). The etcd member of the node also leaves and rejoins, which can move the etcd leader. On the simulated fabric the API VIP was away 8.4 s once per upgrade (API connections 9.2 s), at the restart of the node that held it; the other restarts cost the API about 1 to 2 s. Clients that retry, as `kubectl` and the controllers do, see only the delay. Elastic IPs and VM traffic do not depend on the API VIP.
+
 ## Releases that remove managed databases or Harbor
 
 The first lean release supports fresh installs and a separately qualified
