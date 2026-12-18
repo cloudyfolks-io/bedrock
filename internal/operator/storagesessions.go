@@ -3,13 +3,14 @@ package operator
 import (
 	"context"
 	"encoding/json"
-	"slices"
 	"strconv"
 	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
 )
 
 // sessionAutocloseMargin is added to the fencing grace period to give the
@@ -34,7 +35,8 @@ func sessionAutoclose(values map[string]string) int {
 // of the file system in step with the fencing grace period.
 func advanceStorage(ctx context.Context, c client.Client, exec execFunc, in AddonInput) []metav1.Condition {
 	conditions := advanceAdoption(ctx, c, exec, in)
-	if adopt := in.Cluster.Spec.Storage.Adopt; adopt != nil && slices.Contains(adoptStepPhases, adoptPhase(in.Cluster)) {
+	// An adoption runs its own commands until the old cluster is Adopted.
+	if in.Cluster.Spec.Storage.Adopt != nil && adoptPhase(in.Cluster) != v1alpha1.ReasonAdopted {
 		return conditions
 	}
 	pod, err := rookOperatorPod(ctx, c)
