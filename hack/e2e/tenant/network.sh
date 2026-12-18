@@ -22,19 +22,32 @@ fabric_by_label() {
   kubectl get "$resource.fabric.cloudyfolks.io" -l "bedrock.cloudyfolks.io/kind=$kind,bedrock.cloudyfolks.io/name=$name,bedrock.cloudyfolks.io/project=$PROJECT" "${@:4}"
 }
 
+# E2E_EIP_MODE: the network.eip-mode of the cluster under test. l2 (default): the tenant provider network
+# is a Vlan and the external peer bdrext reaches an elastic IP by ARP on it. bgp (the simulated switch
+# fabric, hack/lab/simnet): the tenant provider network is an overlay subnet, the router ports of the
+# Vpcs are on the transit network (Vlan E2E_TRANSIT_VLAN), and the ToRs learn each elastic IP as a /32
+# by BGP, so bdrext reaches it through its gateway (the ToR) instead of by ARP.
+eip_mode() { echo "${E2E_EIP_MODE:-l2}"; }
+
 network_underlay() {
   underlay_is_ready
   wait_jsonpath 180 true get provider-networks.fabric.cloudyfolks.io public -o jsonpath='{.status.ready}'
-  # The flat lab's provider network is untagged; the simulated switch fabric (hack/lab/simnet) tags it.
-  expect_equal "${E2E_PROVIDER_VLAN:-0}" "$(kubectl get vlans.fabric.cloudyfolks.io public -o jsonpath='{.spec.id}')" "vlan id"
-  expect_equal "192.0.2.0/24 public" "$(kubectl get subnets.fabric.cloudyfolks.io provider-public -o jsonpath='{.spec.cidrBlock} {.spec.vlan}')" "provider subnet"
+  if [ "$(eip_mode)" = bgp ]; then
+    expect_equal "${E2E_TRANSIT_VLAN:-30}" "$(kubectl get vlans.fabric.cloudyfolks.io transit -o jsonpath='{.spec.id}')" "transit vlan id"
+    expect_equal "192.0.2.0/24 " "$(kubectl get subnets.fabric.cloudyfolks.io provider-public -o jsonpath='{.spec.cidrBlock} {.spec.vlan}')" "provider subnet"
+    expect_equal bedrock "$(kubectl get bgp-confs.fabric.cloudyfolks.io bedrock -o jsonpath='{.metadata.name}')" "bgp conf"
+  else
+    # The flat lab's provider network is untagged; the simulated switch fabric (hack/lab/simnet) tags it.
+    expect_equal "${E2E_PROVIDER_VLAN:-0}" "$(kubectl get vlans.fabric.cloudyfolks.io public -o jsonpath='{.spec.id}')" "vlan id"
+    expect_equal "192.0.2.0/24 public" "$(kubectl get subnets.fabric.cloudyfolks.io provider-public -o jsonpath='{.spec.cidrBlock} {.spec.vlan}')" "provider subnet"
+  fi
   expect_equal true "$(kubectl get network "$TENANT" -o jsonpath='{.spec.enableExternal}')" "default network is external"
   expect_equal public "$(kubectl get subnets.fabric.cloudyfolks.io provider-public -o jsonpath='{.metadata.labels.usability}')" "tenant pool usability"
   wait_reason 180 network "$TENANT" Ready VpcReady
   wait_reason 180 network "$TENANT" ExternalReady Connected
   expect_equal "$TENANT" "$(kubectl get network "$TENANT" -o jsonpath='{.status.vpc}')" "network vpc"
   expect_contains "$(kubectl get network "$TENANT" -o jsonpath='{range .status.subnets[*]}{.namespace}/{.name}{"\n"}{end}')" "$NS/default" "network subnets"
-  expect_equal 'true true ["provider-public"]' "$(kubectl get vpcs.fabric.cloudyfolks.io "$TENANT" -o jsonpath='{.status.standby} {.spec.enableExternal} {.spec.extraExternalSubnets}')" "vpc external"
+  expect_equal "true true [\"$(router_port_subnet)\"]" "$(kubectl get vpcs.fabric.cloudyfolks.io "$TENANT" -o jsonpath='{.status.standby} {.spec.enableExternal} {.spec.extraExternalSubnets}')" "vpc external"
   wait_reason 120 subnet default Ready Applied -n "$NS"
   expect_equal '{"cniVersion":"0.3.0","type":"fabric","server_socket":"/run/openvswitch/fabric-daemon.sock","provider":"default.'"$NS"'.fabric"}' "$(kubectl -n "$NS" get net-attach-def default -o jsonpath='{.spec.config}')" "network attachment"
   expect_equal "default.$NS.fabric $TENANT" "$(fabric_by_label subnets Subnet default -o jsonpath='{.items[0].spec.provider} {.items[0].spec.vpc}')" "fabric subnet"
@@ -224,6 +237,34 @@ provider_peer_resolves() {
   ip -n bdrext neigh show "$1" | grep -q lladdr
 }
 
+# The Fabric subnet of the router ports of the Vpcs: the tenant provider network in l2 mode, the
+# transit network in bgp mode.
+router_port_subnet() {
+  if [ "$(eip_mode)" = bgp ]; then echo provider-transit; else echo provider-public; fi
+}
+
+# provider_peer_route ADDRESS [del]: in bgp mode bdrext sends to an address of the tenant pool through
+# the gateway of the provider network (the ToR, which learned the /32 by BGP), not by ARP on its own
+# subnet. Nothing in l2 mode.
+provider_peer_route() {
+  [ "$(eip_mode)" = bgp ] || return 0
+  if [ "${2:-}" = del ]; then
+    ip -n bdrext route del "$1/32" 2>/dev/null || true
+  else
+    ip -n bdrext route replace "$1/32" via 192.0.2.1 dev bdrpub0p
+  fi
+}
+
+# provider_peer_reaches ADDRESS: the external peer reaches the address: in l2 mode it resolves it by ARP
+# on the provider network first.
+provider_peer_reaches() {
+  if [ "$(eip_mode)" = bgp ]; then
+    ip netns exec bdrext ping -c 1 -W 2 "$1" >/dev/null 2>&1
+  else
+    provider_peer_resolves "$1"
+  fi
+}
+
 vm_address() {
   kubectl -n "$NS" get virtualmachine vm1 -o jsonpath='{.status.addresses[0].ip}'
 }
@@ -252,8 +293,10 @@ ELASTICIP
   expect_contains "$(ovn_nbctl lr-nat-list "$TENANT")" "$address" "nat row"
   expect_contains "$(ovn_nbctl lr-nat-list "$TENANT")" "$(vm_address)" "nat row"
   expect_equal "$address" "$(kubectl -n "$NS" get virtualmachine vm1 -o jsonpath='{.status.elasticIP}')" "vm elastic ip"
-  retry_until 300 provider_peer_resolves "$address"
+  provider_peer_route "$address"
+  retry_until 300 provider_peer_reaches "$address"
   retry_until 600 ip netns exec bdrext ping -c 3 -W 2 "$address"
+  provider_peer_route "$address" del
   kubectl -n "$NS" patch elasticip ip1 --type merge -p '{"spec":{"target":null}}'
   wait_reason 180 elasticip ip1 Ready Reserved -n "$NS"
   expect_equal "$address" "$(elastic_ip_address ip1)" "address after detach"
@@ -529,7 +572,9 @@ internet_gateway_checks() {
   provider_pool_address "$address"
   expect_equal 1 "$(fabric_by_label ovn-snat-rules InternetGateway igw1 -o name | wc -l)" "one snat rule for the one range of the Network"
   expect_contains "$(ovn_nbctl lr-nat-list "$TENANT")" "$address" "snat row of the gateway address"
+  provider_peer_route "$address"
   probe_vm_succeeds igw-probe default igw 192.0.2.250
+  provider_peer_route "$address" del
 }
 
 network_internet_gateway() {

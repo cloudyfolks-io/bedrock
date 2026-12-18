@@ -301,7 +301,7 @@ set `TENANT_LEGS` to `[]` for `eipMode: l2` and to the `br-public.30`/`br-public
 `SN_EXT_PEER=<index>` gives the e2e tenant suite its external peer on the fabric: `simnet.sh up` makes the
 netns `bdrext` on the host with that index (the host that runs the suite) with `bdrpub0p` (`192.0.2.250/24`) and `bdrsvc0p` (`203.0.112.250/22`),
 cabled to access ports of ToR-A in VLAN 100 and 200 (`sn-p<i>x1`, `sn-p<i>x2`). The suite then runs with
-`E2E_PROVIDER_VLAN=100` and the guard legs `E2E_GUARD_LEG_INTERFACE`/`E2E_GUARD_SERVICES_LEG_INTERFACE`
+`E2E_PROVIDER_VLAN=100` (with `eipMode: bgp` also `E2E_EIP_MODE=bgp`: the suite then checks the transit Vlan (`E2E_TRANSIT_VLAN`, 30) and the overlay tenant pool, and `bdrext` reaches an elastic IP through the ToR, which learned its /32 by BGP, instead of by ARP) and the guard legs `E2E_GUARD_LEG_INTERFACE`/`E2E_GUARD_SERVICES_LEG_INTERFACE`
 on VLAN interfaces of `br-public`. Make `br-public.100` and `br-public.200` on every host, not only on the
 host that runs the suite: `network_host_guard` waits for the guard on all hosts (`LegInterfaceMissing` otherwise). The Container steps pull with
 `PullAlways`, so every host needs a way to `docker.io` (`--egress`, or a pull-through mirror in

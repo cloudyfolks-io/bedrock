@@ -68,5 +68,48 @@ network_underlay
         self.assertIn("provider subnet", out.stderr)
 
 
+class BgpModeTest(unittest.TestCase):
+    """In bgp mode the tenant pool is an overlay subnet and the router ports are on the transit Vlan."""
+
+    def underlay(self, **env):
+        body = """
+underlay_is_ready() { :; }
+wait_jsonpath() { :; }
+kubectl() {
+  case "$*" in
+    *'vlans.fabric.cloudyfolks.io transit'*) echo -n 30 ;;
+    *'vlans.fabric.cloudyfolks.io public'*) return 1 ;;
+    *'subnets.fabric.cloudyfolks.io provider-public'*'cidrBlock'*) echo -n '192.0.2.0/24 ' ;;
+    *'bgp-confs'*) echo -n bedrock ;;
+    *) return 7 ;;
+  esac
+}
+network_underlay
+"""
+        return run(body, **env)
+
+    def test_bgp_mode_checks_the_transit_vlan_and_the_overlay_pool(self):
+        out = self.underlay(E2E_EIP_MODE="bgp")
+        for check in ("transit vlan id", "provider subnet", "bgp conf"):
+            self.assertNotIn(check, out.stderr)
+        # The next check (the default network) is not stubbed and fails.
+        self.assertIn("default network is external", out.stderr)
+
+    def test_l2_mode_still_wants_the_public_vlan(self):
+        out = self.underlay()
+        self.assertIn("vlan id", out.stderr)
+
+    def test_the_router_ports_are_on_the_transit_subnet_in_bgp_mode(self):
+        self.assertEqual(run("router_port_subnet").stdout.strip(), "provider-public")
+        self.assertEqual(run("router_port_subnet", E2E_EIP_MODE="bgp").stdout.strip(), "provider-transit")
+
+    def test_the_external_peer_routes_an_elastic_ip_through_the_tor_only_in_bgp_mode(self):
+        body = 'ip() { echo "ip $*"; }; provider_peer_route 192.0.2.7; provider_peer_route 192.0.2.7 del'
+        self.assertEqual(run(body).stdout, "")
+        out = run(body, E2E_EIP_MODE="bgp").stdout.splitlines()
+        self.assertEqual(out, ["ip -n bdrext route replace 192.0.2.7/32 via 192.0.2.1 dev bdrpub0p",
+                               "ip -n bdrext route del 192.0.2.7/32"])
+
+
 if __name__ == "__main__":
     unittest.main()
