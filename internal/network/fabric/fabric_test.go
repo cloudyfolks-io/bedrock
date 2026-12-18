@@ -184,10 +184,14 @@ func TestVlanBuild(t *testing.T) {
 	equal(t, spec(t, Vlan(Meta{Name: "public"}, 0, "public")), map[string]any{"id": int64(0), "provider": "public"})
 }
 
+// TestBgpConfBuild also checks that no peer is in neighbours: fabric-frr
+// renders a neighbours entry with peerASN (the ASN of the first peer), so the
+// second ToR got two remote-as lines and lost its sessions after a reload
+// (S1-B S1-34).
 func TestBgpConfBuild(t *testing.T) {
 	u := BgpConf(Meta{Name: "bedrock"}, BgpConfSpec{LocalASN: 65001, RouterID: "10.0.0.9", Peers: []BgpPeer{{Address: "10.0.0.1", ASN: 65000}, {Address: "10.0.0.2", ASN: 65001}}, NodeSelector: map[string]string{LabelExternalGateway: "true"}})
 	got := spec(t, u)
-	if got["localASN"] != int64(65001) || got["routerId"] != "10.0.0.9" || got["peerASN"] != int64(65000) || len(got["peers"].([]any)) != 2 || !reflect.DeepEqual(got["neighbours"], []any{"10.0.0.1", "10.0.0.2"}) {
+	if got["localASN"] != int64(65001) || got["routerId"] != "10.0.0.9" || got["peerASN"] != int64(65000) || len(got["peers"].([]any)) != 2 || !reflect.DeepEqual(got["neighbours"], []any{}) {
 		t.Fatalf("unexpected spec %#v", got)
 	}
 	equal(t, got["nodeSelector"].(map[string]any), map[string]any{LabelExternalGateway: "true"})

@@ -367,16 +367,19 @@ func Vlan(m Meta, id int, provider string) *unstructured.Unstructured {
 
 func BgpConf(m Meta, s BgpConfSpec) *unstructured.Unstructured {
 	rendered := make([]any, len(s.Peers))
-	neighbours := make([]any, len(s.Peers))
 	for i, p := range s.Peers {
 		peer := map[string]any{"address": p.Address, "asn": int64(p.ASN)}
 		if p.BFD {
 			peer["bfd"] = true
 		}
 		rendered[i] = peer
-		neighbours[i] = p.Address
 	}
-	spec := map[string]any{"localASN": int64(s.LocalASN), "peers": rendered, "neighbours": neighbours, "nodeSelector": stringMap(s.NodeSelector)}
+	// The Fabric API requires neighbours and peerASN. fabric-frr renders a
+	// neighbours entry with peerASN and a peers entry with its own ASN, so a
+	// peer listed in both got two remote-as lines, and a config reload could
+	// leave the ASN of the first peer on the second ToR: its sessions went
+	// down. The peers alone carry the neighbours.
+	spec := map[string]any{"localASN": int64(s.LocalASN), "peers": rendered, "neighbours": []any{}, "nodeSelector": stringMap(s.NodeSelector)}
 	set(spec, "routerId", s.RouterID)
 	set(spec, "password", s.Password)
 	set(spec, "holdTime", durationText(s.HoldTime))

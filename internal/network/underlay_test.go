@@ -201,7 +201,7 @@ func TestRenderUnderlayBGPConf(t *testing.T) {
 	spec, _, _ := unstructured.NestedMap(byKindAndName(objects)["BgpConf/bedrock"].Object, "spec")
 	peers, _ := spec["peers"].([]any)
 	neighbours, _ := spec["neighbours"].([]any)
-	if len(peers) != 2 || len(neighbours) != 2 || spec["peerASN"] != int64(65000) || spec["localASN"] != int64(65001) || spec["routerId"] != nil {
+	if len(peers) != 2 || len(neighbours) != 0 || spec["peerASN"] != int64(65000) || spec["localASN"] != int64(65001) || spec["routerId"] != nil {
 		t.Fatalf("spec %v", spec)
 	}
 }
