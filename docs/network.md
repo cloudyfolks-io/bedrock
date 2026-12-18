@@ -382,8 +382,10 @@ Fabric must create the default Vpc and make its services router port Ready
 before a Service can claim an address.
 
 A platform Service uses the class `fabric.cloudyfolks.io/loadbalancer`, the
-label `fabric.cloudyfolks.io/lb-pool: services-plane` and, for a fixed address,
-the annotation `lb.fabric.cloudyfolks.io/ips`. Bedrock does not change existing
+annotation `lb.fabric.cloudyfolks.io/address-pool: services-plane` and, for a
+fixed address, the annotation `lb.fabric.cloudyfolks.io/ips`. The pool is not
+a default pool, so a label does not select it: without the annotation the
+Service gets the event `PoolSelectionFailed` and no address. Bedrock does not change existing
 Services or their addresses. The API ingress and database gate Services keep
 their kube-vip configuration.
 
