@@ -82,6 +82,13 @@ func parseResetFlags(args []string, stderr io.Writer) (resetOptions, error) {
 // first: a device that is still mapped or a CephFS mount that is still there
 // then waits for ever, and k0s reset, a later sync and the shutdown hang.
 func RunReset(ctx context.Context, o resetOptions, deps ResetDeps, stdout, stderr io.Writer) int {
+	// Refuse a wrong disk before the reset changes anything.
+	for _, disk := range o.wipeDisks {
+		if err := host.CheckWipeable(ctx, deps.Exec, disk); err != nil {
+			fmt.Fprintln(stderr, err)
+			return 1
+		}
+	}
 	volumes := host.VolumeRelease{Root: deps.Root, Exec: deps.Exec, Timeout: o.deviceTimeout}
 	release := func() bool {
 		step(stdout, "releasing the CephFS mounts and the RBD and NBD devices of guest volumes")

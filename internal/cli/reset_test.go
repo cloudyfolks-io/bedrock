@@ -253,7 +253,7 @@ func TestResetRefusesToWipeAMountedDisk(t *testing.T) {
 	if code := RunReset(context.Background(), o, ResetDeps{Exec: exec, Root: root}, &out, &errOut); code != 1 || !strings.Contains(errOut.String(), "/dev/sda is mounted at /, /boot") {
 		t.Fatalf("exit %d\n%s", code, errOut.String())
 	}
-	if indexOf(exec.Calls, "wipefs") >= 0 {
-		t.Fatalf("wiped a mounted disk: %v", exec.Calls)
+	if indexOf(exec.Calls, "wipefs") >= 0 || indexOf(exec.Calls, o.k0sBin+" stop") >= 0 {
+		t.Fatalf("wiped a mounted disk or reset the host before refusing it: %v", exec.Calls)
 	}
 }

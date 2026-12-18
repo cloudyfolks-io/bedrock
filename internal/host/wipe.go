@@ -15,12 +15,8 @@ import (
 // the disk for an OSD of another cluster or the new OSD fails to start. It
 // refuses a disk that has a mounted file system or partition.
 func WipeDisk(ctx context.Context, e Exec, path string) ([]string, error) {
-	mounts, err := e.Run(ctx, "lsblk", "-nro", "MOUNTPOINTS", path)
-	if err != nil {
-		return nil, fmt.Errorf("%s: %w", path, err)
-	}
-	if strings.TrimSpace(mounts) != "" {
-		return nil, fmt.Errorf("%s is mounted at %s: refusing to wipe it", path, strings.Join(strings.Fields(mounts), ", "))
+	if err := CheckWipeable(ctx, e, path); err != nil {
+		return nil, err
 	}
 	out, err := e.Run(ctx, "blockdev", "--getsize64", path)
 	if err != nil {
@@ -52,4 +48,17 @@ func WipeDisk(ctx context.Context, e Exec, path string) ([]string, error) {
 		done = append(done, fmt.Sprintf("zeroed 1 MiB at %d GiB", gib))
 	}
 	return done, nil
+}
+
+// CheckWipeable refuses a disk that is not a block device or that has a
+// mounted file system or partition, such as the root disk.
+func CheckWipeable(ctx context.Context, e Exec, path string) error {
+	mounts, err := e.Run(ctx, "lsblk", "-nro", "MOUNTPOINTS", path)
+	if err != nil {
+		return fmt.Errorf("%s: %w", path, err)
+	}
+	if strings.TrimSpace(mounts) != "" {
+		return fmt.Errorf("%s is mounted at %s: refusing to wipe it", path, strings.Join(strings.Fields(mounts), ", "))
+	}
+	return nil
 }
