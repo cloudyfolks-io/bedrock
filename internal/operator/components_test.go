@@ -519,9 +519,9 @@ func TestCycleOVSHoldsTheGatewaysOfTheNode(t *testing.T) {
 	c, _ := StartTestEnv(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	t.Cleanup(cancel)
-	saved := gatewayMoveWait
-	gatewayMoveWait = 10 * time.Millisecond
-	t.Cleanup(func() { gatewayMoveWait = saved })
+	saved, savedReturn := gatewayMoveWait, gatewayReturnWait
+	gatewayMoveWait, gatewayReturnWait = 10*time.Millisecond, 200*time.Millisecond
+	t.Cleanup(func() { gatewayMoveWait, gatewayReturnWait = saved, savedReturn })
 	createOVSDaemonSet(t, ctx, c)
 	createNode(t, ctx, c, "node-a", map[string]string{roles.FabricGWLabel: "true"})
 	createNode(t, ctx, c, "node-b", nil)
@@ -551,5 +551,43 @@ func TestCycleOVSHoldsTheGatewaysOfTheNode(t *testing.T) {
 		if got := nodeLabel(t, ctx, c, node, gatewayHoldLabel); got != want {
 			t.Fatalf("gateway hold of %s after the cycle: %q, want %q", node, got, want)
 		}
+	}
+}
+
+// TestAwaitGatewayReturn checks that the next node waits until fabric-daemon
+// lifted the hold of the node that was replaced, and goes on after the bound
+// when nobody lifts it (a Fabric without the hold).
+func TestAwaitGatewayReturn(t *testing.T) {
+	c, _ := StartTestEnv(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	t.Cleanup(cancel)
+	saved := gatewayReturnWait
+	gatewayReturnWait = 5 * time.Second
+	t.Cleanup(func() { gatewayReturnWait = saved })
+	createNode(t, ctx, c, "node-a", map[string]string{roles.FabricGWLabel: "true", gatewayHoldLabel: gatewayHoldNotReady})
+	go func() {
+		time.Sleep(time.Second)
+		var node corev1.Node
+		if err := c.Get(ctx, client.ObjectKey{Name: "node-a"}, &node); err == nil {
+			base := node.DeepCopy()
+			delete(node.Labels, gatewayHoldLabel)
+			_ = c.Patch(ctx, &node, client.MergeFrom(base))
+		}
+	}()
+	start := time.Now()
+	if err := awaitGatewayReturn(ctx, c, "node-a", 50*time.Millisecond); err != nil {
+		t.Fatal(err)
+	}
+	if waited := time.Since(start); waited < 900*time.Millisecond || waited > 4*time.Second {
+		t.Fatalf("waited %s for the hold that was lifted after 1 s", waited)
+	}
+	createNode(t, ctx, c, "node-b", map[string]string{roles.FabricGWLabel: "true", gatewayHoldLabel: gatewayHoldNotReady})
+	gatewayReturnWait = 300 * time.Millisecond
+	start = time.Now()
+	if err := awaitGatewayReturn(ctx, c, "node-b", 50*time.Millisecond); err != nil {
+		t.Fatalf("a hold that nobody lifts must not fail the upgrade: %v", err)
+	}
+	if waited := time.Since(start); waited > 2*time.Second {
+		t.Fatalf("waited %s past the bound", waited)
 	}
 }

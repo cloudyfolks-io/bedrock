@@ -47,6 +47,10 @@ const (
 // gateways off a node before it restarts the node's ovs-ovn.
 var gatewayMoveWait = 5 * time.Second
 
+// gatewayReturnWait bounds the wait for fabric-daemon to lift the gateway
+// hold of a node after its ovs-ovn was replaced (its hold time is 30 s).
+var gatewayReturnWait = 90 * time.Second
+
 func components(ctx context.Context, env upgradeEnv, cluster v1alpha1.Cluster) (phaseResult, error) {
 	if err := recheckRetiredProducts(ctx, env, cluster); err != nil {
 		return phaseResult{Failure: err.Error()}, nil
@@ -172,6 +176,33 @@ func cycleOVS(ctx context.Context, c client.Client, interval time.Duration) erro
 		}); err != nil {
 			return err
 		}
+		if err := awaitGatewayReturn(ctx, c, node, interval); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// awaitGatewayReturn waits, for at most gatewayReturnWait, until fabric-daemon
+// lifts the gateway hold of a node whose ovs-ovn was replaced, so the next
+// node gives its gateways to a node that is ready again and not to the one
+// that just restarted. A Fabric without the hold never lifts it; the upgrade
+// then goes on after the wait.
+func awaitGatewayReturn(ctx context.Context, c client.Client, name string, interval time.Duration) error {
+	wait, cancel := context.WithTimeout(ctx, gatewayReturnWait)
+	defer cancel()
+	err := waitUntil(wait, interval, func(ctx context.Context) (bool, string, error) {
+		var node corev1.Node
+		if err := c.Get(ctx, client.ObjectKey{Name: name}, &node); err != nil {
+			return apierrors.IsNotFound(err), "", nil
+		}
+		return node.Labels[gatewayHoldLabel] != gatewayHoldNotReady, "", nil
+	})
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if err != nil {
+		ctrl.LoggerFrom(ctx).Info("the gateway hold of the node is still set, going on", "node", name)
 	}
 	return nil
 }
