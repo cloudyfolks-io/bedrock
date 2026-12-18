@@ -199,6 +199,9 @@ type removalCeph struct {
 	safeWait int
 	downs    int
 	mons     []string
+	// noConf fails that many ceph calls as a new operator pod does
+	// before it writes the Ceph configuration.
+	noConf int
 	calls    []string
 }
 
@@ -269,6 +272,9 @@ func (f *removalCeph) exec(_ context.Context, _, pod, _ string, command []string
 		}
 		f.tree["n4"] = nil
 		return nil, nil
+	case strings.HasPrefix(line, "ceph quorum_status") && f.noConf > 0:
+		f.noConf--
+		return nil, fmt.Errorf("Error initializing cluster client: ObjectNotFound('RADOS object not found (error calling conf_read_file)')")
 	case strings.HasPrefix(line, "ceph quorum_status"):
 		mons := make([]map[string]string, 0, len(f.mons))
 		for _, mon := range f.mons {
@@ -374,6 +380,7 @@ func TestRemoveHostWalksEveryStepAndResumes(t *testing.T) {
 			if err := c.Create(ctx, removalPod("rook-ceph-operator-1", storageNamespace, "rook-ceph-operator", "n1")); err != nil {
 				t.Error(err)
 			}
+			ceph.noConf = 2
 		case strings.HasPrefix(line, "waiting for 3 Ceph monitors in quorum"):
 			ceph.mons = append(ceph.mons, "e")
 		case strings.Contains(line, "Stop it now"):

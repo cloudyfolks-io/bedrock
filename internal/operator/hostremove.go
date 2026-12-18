@@ -849,9 +849,16 @@ func startRookOperator(ctx context.Context, env RemoveEnv) error {
 	if err := scaleDeployment(ctx, env.Client, storageNamespace, rookOperatorDeployment, 1); err != nil {
 		return err
 	}
+	// A new operator pod runs some seconds before it has written the Ceph
+	// configuration that the ceph commands read (conf_read_file fails).
 	return poll(ctx, env, func() (bool, string, error) {
-		_, err := rookOperatorPod(ctx, env.Client)
-		return err == nil, "waiting for the Rook operator to start", nil
+		if _, err := rookOperatorPod(ctx, env.Client); err != nil {
+			return false, "waiting for the Rook operator to start", nil
+		}
+		if _, err := cephRun(ctx, env, "quorum_status", "--format", "json"); err != nil {
+			return false, fmt.Sprintf("waiting for the Rook operator to start: %v", err), nil
+		}
+		return true, "", nil
 	})
 }
 
