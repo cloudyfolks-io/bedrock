@@ -28,11 +28,12 @@ interface sn-trunk.@SN_SVC_VLAN@
  vrrp @SN_SVC_VLAN@ advertisement-interval 1000
  vrrp @SN_SVC_VLAN@ ip @SN_SVC_PREFIX@.1
 exit
-!
+! The transit gateway is the next hop of the VPCs in bgp mode: 200 ms adverts (master down 0.8 s)
+! keep a ToR loss inside the BFD budget of the inbound routes.
 interface sn-trunk.@SN_TRANSIT_VLAN@
  vrrp @SN_TRANSIT_VLAN@ version 3
  vrrp @SN_TRANSIT_VLAN@ priority @PRIO@
- vrrp @SN_TRANSIT_VLAN@ advertisement-interval 1000
+ vrrp @SN_TRANSIT_VLAN@ advertisement-interval 200
  vrrp @SN_TRANSIT_VLAN@ ip @SN_TRANSIT_PREFIX@.1
 exit
 !
