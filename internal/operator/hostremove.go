@@ -18,6 +18,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/rest"
@@ -34,11 +35,13 @@ import (
 const HostRemovingAnnotation = "bedrock.cloudyfolks.io/removing"
 
 const (
-	hostnameLabel      = "kubernetes.io/hostname"
-	minHAControllers   = 3
-	rookMonApp         = "rook-ceph-mon"
-	rookOSDPrefix      = "rook-ceph-osd-"
-	rookOSDPrepareName = "rook-ceph-osd-prepare-"
+	hostnameLabel          = "kubernetes.io/hostname"
+	minHAControllers       = 3
+	rookMonApp             = "rook-ceph-mon"
+	rookMonEndpoints       = "rook-ceph-mon-endpoints"
+	rookOperatorDeployment = "rook-ceph-operator"
+	rookOSDPrefix          = "rook-ceph-osd-"
+	rookOSDPrepareName     = "rook-ceph-osd-prepare-"
 )
 
 var (
@@ -723,30 +726,185 @@ func monsOn(ctx context.Context, c client.Client, target removalTarget) ([]appsv
 	return out, nil
 }
 
-// moveMon stops the monitor of the host. Rook sees it out of quorum and,
-// after its mon health timeout (10 minutes by default), starts a new monitor
-// on another host and removes the old one from the monmap.
+// moveMon takes the monitors of the host out of the cluster the way Rook
+// documents it: stop the monitor, remove it from the monmap, pause the Rook
+// operator, delete the monitor's Deployment and Service and its entry in
+// rook-ceph-mon-endpoints, and start the operator again. Rook's own
+// failover could not be relied on: in the lab its orchestration re-created
+// the stopped monitor and then kept refusing to restart a healthy one
+// ("not enough monitors would be available") for 17 minutes without ever
+// failing over. Then it waits until every monitor left is in quorum and,
+// when there are hosts enough, until Rook has started the replacement on
+// another host. Every step can run again after an interruption.
 func moveMon(ctx context.Context, env RemoveEnv, target removalTarget) error {
 	mons, err := monsOn(ctx, env.Client, target)
-	if err != nil || len(mons) == 0 {
+	if err != nil {
+		return err
+	}
+	// A removal that stopped while the operator was paused resumes here.
+	if err := startRookOperator(ctx, env); err != nil {
 		return err
 	}
 	for _, mon := range mons {
+		id := strings.TrimPrefix(mon.Name, rookMonApp+"-")
+		env.Log(fmt.Sprintf("removing the Ceph monitor %s of %s", id, target.Name))
 		if err := scaleDeployment(ctx, env.Client, storageNamespace, mon.Name, 0); err != nil {
 			return err
 		}
+		names, _, err := monQuorum(ctx, env)
+		if err != nil {
+			return err
+		}
+		if slices.Contains(names, id) {
+			if _, err := cephRun(ctx, env, "mon", "remove", id); err != nil {
+				return err
+			}
+		}
+		if err := stopRookOperator(ctx, env); err != nil {
+			return err
+		}
+		if err := forgetMon(ctx, env.Client, id); err != nil {
+			return err
+		}
+		if err := startRookOperator(ctx, env); err != nil {
+			return err
+		}
+	}
+	want, err := monsWanted(ctx, env.Client, target)
+	if err != nil {
+		return err
 	}
 	return poll(ctx, env, func() (bool, string, error) {
-		left, err := monsOn(ctx, env.Client, target)
+		names, quorum, err := monQuorum(ctx, env)
 		if err != nil {
 			return false, "", err
 		}
-		names := make([]string, 0, len(left))
-		for _, mon := range left {
-			names = append(names, mon.Name)
-		}
-		return len(left) == 0, fmt.Sprintf("waiting for Rook to fail over %s to another host (about 10 minutes)", strings.Join(names, ", ")), nil
+		message := fmt.Sprintf("waiting for %d Ceph monitors in quorum (monmap %s, quorum %s)", want, strings.Join(names, ","), strings.Join(quorum, ","))
+		return len(names) >= want && len(quorum) == len(names), message, nil
 	})
+}
+
+// monQuorum returns the monitors of the monmap and those in quorum.
+func monQuorum(ctx context.Context, env RemoveEnv) ([]string, []string, error) {
+	raw, err := cephRun(ctx, env, "quorum_status", "--format", "json")
+	if err != nil {
+		return nil, nil, err
+	}
+	var status struct {
+		QuorumNames []string `json:"quorum_names"`
+		MonMap      struct {
+			Mons []struct {
+				Name string `json:"name"`
+			} `json:"mons"`
+		} `json:"monmap"`
+	}
+	if err := json.Unmarshal(raw, &status); err != nil {
+		return nil, nil, fmt.Errorf("ceph quorum_status: %w", err)
+	}
+	names := make([]string, 0, len(status.MonMap.Mons))
+	for _, mon := range status.MonMap.Mons {
+		names = append(names, mon.Name)
+	}
+	return names, status.QuorumNames, nil
+}
+
+// monsWanted is the monitor count of the CephCluster, or fewer when fewer
+// hosts than that can take a monitor once the host is gone.
+func monsWanted(ctx context.Context, c client.Client, target removalTarget) (int, error) {
+	cluster := &unstructured.Unstructured{}
+	cluster.SetGroupVersionKind(schema.GroupVersionKind{Group: "ceph.rook.io", Version: "v1", Kind: "CephCluster"})
+	want := int64(3)
+	if err := c.Get(ctx, client.ObjectKey{Namespace: storageNamespace, Name: storageNamespace}, cluster); err != nil && !apierrors.IsNotFound(err) {
+		return 0, err
+	} else if count, ok, _ := unstructured.NestedInt64(cluster.Object, "spec", "mon", "count"); ok && count > 0 {
+		want = count
+	}
+	var nodes corev1.NodeList
+	if err := c.List(ctx, &nodes); err != nil {
+		return 0, err
+	}
+	hosts := int64(0)
+	for _, node := range nodes.Items {
+		if node.Name != target.Name && !node.Spec.Unschedulable && nodeReady(node) {
+			hosts++
+		}
+	}
+	return int(min(want, hosts)), nil
+}
+
+func stopRookOperator(ctx context.Context, env RemoveEnv) error {
+	if err := scaleDeployment(ctx, env.Client, storageNamespace, rookOperatorDeployment, 0); err != nil {
+		return err
+	}
+	return poll(ctx, env, func() (bool, string, error) {
+		var pods corev1.PodList
+		if err := env.Client.List(ctx, &pods, client.InNamespace(storageNamespace), client.MatchingLabels{"app": rookOperatorDeployment}); err != nil {
+			return false, "", err
+		}
+		return len(pods.Items) == 0, "waiting for the Rook operator to stop", nil
+	})
+}
+
+func startRookOperator(ctx context.Context, env RemoveEnv) error {
+	if err := scaleDeployment(ctx, env.Client, storageNamespace, rookOperatorDeployment, 1); err != nil {
+		return err
+	}
+	return poll(ctx, env, func() (bool, string, error) {
+		_, err := rookOperatorPod(ctx, env.Client)
+		return err == nil, "waiting for the Rook operator to start", nil
+	})
+}
+
+// forgetMon deletes what Rook keeps of a monitor: its Deployment, its
+// Service and its entry in rook-ceph-mon-endpoints, which Rook and the CSI
+// drivers read the monitor addresses from.
+func forgetMon(ctx context.Context, c client.Client, id string) error {
+	name := rookMonApp + "-" + id
+	if err := client.IgnoreNotFound(c.Delete(ctx, &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Namespace: storageNamespace, Name: name}})); err != nil {
+		return err
+	}
+	if err := client.IgnoreNotFound(c.Delete(ctx, &corev1.Service{ObjectMeta: metav1.ObjectMeta{Namespace: storageNamespace, Name: name}})); err != nil {
+		return err
+	}
+	var endpoints corev1.ConfigMap
+	if err := c.Get(ctx, client.ObjectKey{Namespace: storageNamespace, Name: rookMonEndpoints}, &endpoints); err != nil {
+		return client.IgnoreNotFound(err)
+	}
+	patched := endpoints.DeepCopy()
+	var kept []string
+	address := ""
+	for _, entry := range strings.Split(endpoints.Data["data"], ",") {
+		if mon, addr, ok := strings.Cut(entry, "="); ok && mon == id {
+			address = addr
+		} else if entry != "" {
+			kept = append(kept, entry)
+		}
+	}
+	patched.Data["data"] = strings.Join(kept, ",")
+	if raw := endpoints.Data["mapping"]; raw != "" {
+		var mapping map[string]any
+		if err := json.Unmarshal([]byte(raw), &mapping); err != nil {
+			return fmt.Errorf("%s mapping: %w", rookMonEndpoints, err)
+		}
+		if node, ok := mapping["node"].(map[string]any); ok {
+			delete(node, id)
+		}
+		out, _ := json.Marshal(mapping)
+		patched.Data["mapping"] = string(out)
+	}
+	if raw := endpoints.Data["csi-cluster-config-json"]; raw != "" && address != "" {
+		var clusters []map[string]any
+		if err := json.Unmarshal([]byte(raw), &clusters); err != nil {
+			return fmt.Errorf("%s csi-cluster-config-json: %w", rookMonEndpoints, err)
+		}
+		for _, cluster := range clusters {
+			monitors, _ := cluster["monitors"].([]any)
+			cluster["monitors"] = slices.DeleteFunc(monitors, func(m any) bool { return m == address })
+		}
+		out, _ := json.Marshal(clusters)
+		patched.Data["csi-cluster-config-json"] = string(out)
+	}
+	return c.Patch(ctx, patched, client.MergeFrom(&endpoints))
 }
 
 func removeCrushHost(ctx context.Context, env RemoveEnv, target removalTarget, ceph *cephRemovalFacts) error {

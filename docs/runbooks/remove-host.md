@@ -45,8 +45,18 @@ When the checks pass, the command marks the Host with the annotation
    back. The command names them (`<host> drained; ... tolerate the cordon
    and go with the Node`). They stop with k0s in step 8, and Kubernetes
    deletes them with the Node; no step waits for them.
-6. Scales the Ceph monitor of the host to 0 and waits until Rook moves it to
-   another host. Rook waits for its monitor timeout first (10 minutes).
+6. Removes the Ceph monitor of the host the way Rook documents it: scales it
+   to 0, removes it from the monmap (`ceph mon remove`), pauses the Rook
+   operator, deletes the monitor's Deployment, Service and entry in
+   `rook-ceph-mon-endpoints`, and starts the operator again. Then it waits
+   until the monitors left are in quorum and, when enough hosts remain,
+   Rook has started a replacement monitor on another host. That took 12
+   minutes in the lab: Rook first tries to restart the two monitors left,
+   Ceph refuses that while only two are in quorum (`not enough monitors
+   would be available`), and Rook goes on to the new monitor after 10
+   minutes.
+   Bedrock does not wait for Rook's own failover: in the lab Rook re-created
+   the stopped monitor and never failed it over.
 7. Removes the empty CRUSH host bucket.
 8. Waits until the Node is `NotReady`. **You stop the host in this step**: the
    command prints `Stop it now: run sudo k0s stop on <host>`.
@@ -156,7 +166,8 @@ with one replica per remaining master.
 | `waiting for the operator to drop <host> from the CephCluster` | The operator has not rendered the storage yet. | Check that `bedrock-operator` runs: `kubectl -n bedrock-system get pods`. |
 | `waiting for Ceph to move the data off OSDs ...` | The backfill runs. | Watch `ceph -s`. If it does not progress, check for full OSDs (`ceph osd df`). |
 | `draining <host>: ...` | Pods still run. A VM that cannot migrate blocks the drain. | See [Compute](../compute.md) for the eviction strategies. Stop the VM, or change its strategy. |
-| `waiting for Rook to fail over rook-ceph-mon-...` | Rook waits for its monitor timeout. | Wait about 10 minutes. Check the operator log if it takes longer. |
+| `waiting for the Rook operator to stop` or `to start` | Bedrock paused the operator to remove a monitor. | Wait. Run the command again after an interruption: it starts the operator first. |
+| `waiting for N Ceph monitors in quorum` | Rook has not started the replacement monitor yet. | Check the operator log and the `rook-ceph-mon-*` pods. |
 | `... Stop it now ...` | The command needs the host stopped. | Run `sudo k0s stop` on it, or power it off. |
 
 A host in maintenance (`spec.maintenance: true`) can be removed. While the

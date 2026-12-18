@@ -198,6 +198,7 @@ type removalCeph struct {
 	tree     map[string][]crushOSD
 	safeWait int
 	downs    int
+	mons     []string
 	calls    []string
 }
 
@@ -268,6 +269,16 @@ func (f *removalCeph) exec(_ context.Context, _, pod, _ string, command []string
 		}
 		f.tree["n4"] = nil
 		return nil, nil
+	case strings.HasPrefix(line, "ceph quorum_status"):
+		mons := make([]map[string]string, 0, len(f.mons))
+		for _, mon := range f.mons {
+			mons = append(mons, map[string]string{"name": mon})
+		}
+		raw, _ := json.Marshal(map[string]any{"quorum_names": f.mons, "monmap": map[string]any{"mons": mons}})
+		return raw, nil
+	case strings.HasPrefix(line, "ceph mon remove d"):
+		f.mons = slices.DeleteFunc(f.mons, func(mon string) bool { return mon == "d" })
+		return nil, nil
 	case strings.HasPrefix(line, "ceph osd crush rm n4"):
 		delete(f.tree, "n4")
 		return nil, nil
@@ -320,7 +331,18 @@ func TestRemoveHostWalksEveryStepAndResumes(t *testing.T) {
 	if err := c.Create(ctx, cluster); err != nil {
 		t.Fatal(err)
 	}
-	ceph := &removalCeph{tree: map[string][]crushOSD{}, safeWait: 1}
+	endpoints := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: storageNamespace, Name: rookMonEndpoints}, Data: map[string]string{
+		"data":                    "a=10.1.0.1:6789,c=10.1.0.3:6789,d=10.1.0.4:6789",
+		"mapping":                 `{"node":{"a":{"Name":"n1"},"c":{"Name":"n3"},"d":{"Name":"n4"}}}`,
+		"csi-cluster-config-json": `[{"clusterID":"rook-ceph","monitors":["10.1.0.1:6789","10.1.0.3:6789","10.1.0.4:6789"]}]`,
+	}}
+	for _, obj := range []client.Object{endpoints, removalDeployment("rook-ceph-operator", "rook-ceph-operator", ""),
+		&corev1.Service{ObjectMeta: metav1.ObjectMeta{Namespace: storageNamespace, Name: "rook-ceph-mon-d"}}} {
+		if err := c.Create(ctx, obj); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ceph := &removalCeph{tree: map[string][]crushOSD{}, safeWait: 1, mons: []string{"a", "c", "d"}}
 	for i, name := range []string{"n1", "n2", "n3", "n4"} {
 		ceph.tree[name] = []crushOSD{{ID: i, Up: true, Reweight: 1, CrushWeight: 0.1}}
 	}
@@ -342,10 +364,18 @@ func TestRemoveHostWalksEveryStepAndResumes(t *testing.T) {
 	log := func(line string) {
 		logs = append(logs, line)
 		switch {
-		case strings.Contains(line, "fail over"):
-			if err := c.Delete(ctx, &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: "rook-ceph-mon-d", Namespace: storageNamespace}}); err != nil {
+		// The kubelet stops and starts the operator pod; Rook starts a new
+		// monitor on another host once it runs again.
+		case line == "waiting for the Rook operator to stop":
+			if err := c.Delete(ctx, &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "rook-ceph-operator-1", Namespace: storageNamespace}}); err != nil {
 				t.Error(err)
 			}
+		case line == "waiting for the Rook operator to start":
+			if err := c.Create(ctx, removalPod("rook-ceph-operator-1", storageNamespace, "rook-ceph-operator", "n1")); err != nil {
+				t.Error(err)
+			}
+		case strings.HasPrefix(line, "waiting for 3 Ceph monitors in quorum"):
+			ceph.mons = append(ceph.mons, "e")
 		case strings.Contains(line, "Stop it now"):
 			var node corev1.Node
 			if err := c.Get(ctx, client.ObjectKey{Name: "n4"}, &node); err != nil {
@@ -372,7 +402,26 @@ func TestRemoveHostWalksEveryStepAndResumes(t *testing.T) {
 	if err := c.Get(ctx, client.ObjectKey{Namespace: storageNamespace, Name: "rook-ceph-mon-a"}, &appsv1.Deployment{}); err != nil {
 		t.Errorf("the monitor of another host was touched: %v", err)
 	}
+	for _, obj := range []client.Object{&appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: "rook-ceph-mon-d", Namespace: storageNamespace}}, &corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: "rook-ceph-mon-d", Namespace: storageNamespace}}} {
+		if err := c.Get(ctx, client.ObjectKeyFromObject(obj), obj); !apierrors.IsNotFound(err) {
+			t.Errorf("%T %s of the removed monitor still exists: %v", obj, obj.GetName(), err)
+		}
+	}
+	if err := c.Get(ctx, client.ObjectKeyFromObject(endpoints), endpoints); err != nil {
+		t.Fatal(err)
+	}
+	if endpoints.Data["data"] != "a=10.1.0.1:6789,c=10.1.0.3:6789" || strings.Contains(endpoints.Data["mapping"], `"d"`) || strings.Contains(endpoints.Data["csi-cluster-config-json"], "10.1.0.4") {
+		t.Errorf("monitor d still in %s: %v", rookMonEndpoints, endpoints.Data)
+	}
+	var operator appsv1.Deployment
+	if err := c.Get(ctx, client.ObjectKey{Namespace: storageNamespace, Name: "rook-ceph-operator"}, &operator); err != nil || *operator.Spec.Replicas != 1 {
+		t.Errorf("the Rook operator must run again: %v %v", err, operator.Spec.Replicas)
+	}
+	if !slices.Equal(ceph.mons, []string{"a", "c", "e"}) {
+		t.Errorf("monmap %v", ceph.mons)
+	}
 	for _, want := range []string{
+		"rook-ceph-operator-1: ceph mon remove d --connect-timeout=10 " + rookConfFlag,
 		"rook-ceph-operator-1: ceph osd crush reweight osd.3 0 --connect-timeout=10 " + rookConfFlag,
 		"rook-ceph-operator-1: ceph osd out 3 --connect-timeout=10 " + rookConfFlag,
 		"rook-ceph-operator-1: ceph osd purge 3 --yes-i-really-mean-it --connect-timeout=10 " + rookConfFlag,
