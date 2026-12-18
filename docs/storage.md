@@ -198,6 +198,20 @@ Bedrock also carries these settings of the old cluster:
 
 Bedrock does not carry `osd_pool_default_pg_autoscale_mode=on` (this is the Ceph default), the crash collector retention (the crash collector is off), the pool option `bulk` and `enableRBDStats` (adopted pools keep them), and the dashboard.
 
+## Disk I/O of VMs after a host failure
+
+When a host stops without warning (power loss, hard reset), writes to the
+placement groups whose primary OSD was on that host wait until Ceph marks
+those OSDs down. The other OSDs report a peer down after
+`osd_heartbeat_grace` (20 s) without heartbeats, so a VM whose disk has data
+there stalls for about 20 to 30 seconds and then continues; no data is lost
+and the VM does not restart. In the lab a VM on another host stalled 26 s
+(OSD marked down 24 s after the host stopped), while a VM whose writes went
+to OSDs on healthy hosts paused about 1 s. A host that shuts down cleanly
+(maintenance, drain, `bedrock node` commands) marks its OSDs down at once
+and causes no such stall. Bedrock keeps the Ceph defaults: a shorter grace
+marks OSDs of a busy but healthy host down and moves data for nothing.
+
 ## Monitor sessions after a host failure
 
 Bedrock writes the ConfigMap `rook-config-override` in `rook-ceph` (Rook mounts it as `/etc/ceph/ceph.conf` in every Ceph pod) with:

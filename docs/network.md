@@ -547,6 +547,10 @@ The other provider networks hold the elastic IPs.
 The FRR agent advertises the addresses.
 Every Network with `enableExternal` gets `enableBfd` and `dynamicRouting.localOnly` on its Fabric `Vpc`.
 Fabric advertises the NAT and load balancer addresses only from the chassis that holds the port.
+In bgp mode Fabric translates the floating IPs of such a VPC on its gateway chassis (centralized NAT), not on the host of the VM.
+The advertised next hop is the router port on the gateway chassis, so a distributed NAT rule would never be translated there.
+Fabric converges existing distributed rules of these VPCs within a minute, without a restart.
+The outbound traffic of every VPC goes to the gateway of the transit network: make it the redundant gateway (VRRP or anycast) of the switch pair, not the address of one switch (see `docs/network-reference.md`).
 A Network can pin its VRF id with `spec.vrfId`, a number from 1 to 65535 that is not 253, 254 or 255.
 Only a member of the group `bedrock:bedrock-admins` can set it.
 You can set it only when you create the Network.
