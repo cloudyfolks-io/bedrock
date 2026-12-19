@@ -21,9 +21,19 @@ func TestOperatorClusterRoleReadsLeasesOnly(t *testing.T) {
 			t.Errorf("the cluster role must allow %s on leases", verb)
 		}
 	}
-	for _, verb := range []string{"create", "update", "patch", "delete"} {
-		if allows(role, "coordination.k8s.io", "leases", verb) {
-			t.Errorf("the cluster role must not allow %s on leases", verb)
+	// The one exception: patch on the kube-vip lease, to move the API VIP
+	// off a controller before the upgrade restarts its k0s.
+	for _, rule := range role.Rules {
+		if !slices.Contains(rule.APIGroups, "coordination.k8s.io") || !slices.Contains(rule.Resources, "leases") {
+			continue
+		}
+		for _, verb := range []string{"create", "update", "patch", "delete"} {
+			if !slices.Contains(rule.Verbs, verb) {
+				continue
+			}
+			if verb != "patch" || !slices.Equal(rule.ResourceNames, []string{apiVIPLeaseName}) {
+				t.Errorf("the cluster role must not allow %s on leases: %+v", verb, rule)
+			}
 		}
 	}
 }

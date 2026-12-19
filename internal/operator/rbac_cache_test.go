@@ -112,6 +112,11 @@ func (m namespacedSecrets) RESTMapping(kind schema.GroupKind, versions ...string
 	if kind == (schema.GroupKind{Kind: "Secret"}) {
 		return &meta.RESTMapping{Resource: schema.GroupVersionResource{Version: "v1", Resource: "secrets"}, GroupVersionKind: schema.GroupVersionKind{Version: "v1", Kind: "Secret"}, Scope: meta.RESTScopeNamespace}, nil
 	}
+	// The Pod cache has a field selector, so the manager asks about Pods
+	// at once too.
+	if kind == (schema.GroupKind{Kind: "Pod"}) {
+		return &meta.RESTMapping{Resource: schema.GroupVersionResource{Version: "v1", Resource: "pods"}, GroupVersionKind: schema.GroupVersionKind{Version: "v1", Kind: "Pod"}, Scope: meta.RESTScopeNamespace}, nil
+	}
 	return m.RESTMapper.RESTMapping(kind, versions...)
 }
 
