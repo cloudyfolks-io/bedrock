@@ -837,6 +837,87 @@ See [Child clusters](runbooks/renew-certificates.md#child-clusters).
 | `clusters.certificate-auto-renew` | `true` | Renew the etcd certificates and replace the control plane pods of a KubernetesCluster 60 days before its certificates expire, one cluster at a time. |
 | `network.ovn-tls-auto-renew` | `true` | Renew the OVN certificate in `fabric-tls` from the kept OVN CA, and move a cluster without the kept CA key to a new CA in three steps. |
 
+## Losing the etcd quorum
+
+etcd needs a majority of its members: 2 of 3 controllers. It loses the
+quorum when two controllers are down, or when the controllers cannot reach
+each other on the management network for more than a few seconds.
+
+What stops:
+
+- The Kubernetes API, on every path: through the API VIP, through the
+  `kubernetes` Service (which lists the controllers' own addresses), and on
+  the controller that still runs. Its kube-apiserver cannot read or write
+  etcd. kubectl, the console, the Bedrock operator and every controller
+  (Kubernetes, KubeVirt, Fabric, Rook) make no change. The in-cluster path
+  of the `kubernetes` Service helps when the VIP moves, not here (S1-C: the
+  Service failed together with the VIP during an etcd peer outage).
+- kube-vip cannot renew its lease. After the renew deadline of 10 s the
+  holder gives the VIP up, and no controller takes it until etcd answers.
+- Nothing new happens: no new VM, no migration, no elastic IP change, no
+  fencing, no `bedrock node remove` (they all need the API).
+
+What keeps running:
+
+- The pods that run stay up: the kubelets do not stop containers because the
+  API is gone. VMs (their virt-launcher pods) keep running.
+- The network data path keeps the flows it has: `ovn-controller` on each host
+  forwards with its local flows, and elastic IPs stay where they are.
+  `ovn-central` has its own raft cluster on the same controllers; it loses
+  its quorum in the same case, so no network change applies until it is back.
+- When two controllers are really down (not only cut off), a 3-host cluster
+  also loses two of the three Ceph monitors and two of the three copies of
+  the data. The pools (3 copies, at least 2 to serve IO) stop serving IO,
+  and the disks of the VMs on the remaining host block until a host returns.
+  The VMs of the two down hosts are down with them.
+
+Recovery:
+
+1. **Bring a controller back.** Power it on or repair its management
+   network. etcd gets its quorum back by itself, and the API, the VIP, Ceph
+   and the controllers follow without a manual step. On the simulated
+   fabric, all management links of all three hosts were cut for 150 s: the
+   API answered 17 s after the links came back, the VIP 18 s, and nothing
+   needed a step. Check on a controller:
+
+   ```sh
+   k0s etcd member-list
+   kubectl get nodes
+   kubectl -n rook-ceph exec deploy/rook-ceph-operator -- ceph --conf=/var/lib/rook/rook-ceph/rook-ceph.config status
+   ```
+
+   A controller that comes back with a broken etcd member (a lost disk, a
+   damaged data directory) is replaced once the quorum is back:
+   [Replace an etcd member](runbooks/replace-etcd-member.md).
+2. **When no second controller can come back**, etcd cannot reach a
+   majority again, and the remaining member cannot serve alone. Restore the
+   control plane from an etcd snapshot on the controller that still runs:
+   - What Bedrock keeps: the agent of each controller takes a k0s backup
+     (`k0s backup`: etcd, the PKI, the manifests, the Helm home) and a copy of
+     the OVN databases, as the sealed file
+     `/var/lib/bedrock/backups/etcd-<stamp>.tar.gz.age`. The Setting
+     `backup.etcd-schedule` sets the time, daily at 02:00 by default; the
+     host keeps the newest 7. With `backup.target` set, the agent also
+     uploads each file to `<prefix>/etcd/<host>/` in the bucket. An upgrade
+     writes its own backup, `bedrock-<...>.tar.gz.age`, in the same
+     directory. See [Etcd snapshots](backup.md#etcd-snapshots).
+   - Every change after the snapshot is lost (up to a day with the default
+     schedule). The restore also brings back the Nodes and Hosts of that
+     time.
+   - Open the snapshot with the admin identity and restore it with the
+     script of [Etcd snapshots](backup.md#etcd-snapshots) (`bedrock backup
+     decrypt`, then `k0s restore`, then `systemctl start k0scontroller`).
+     The controller then runs a one-member etcd. Then do sections 3 to 6 of
+     [Restore the control plane](runbooks/restore-control-plane.md): join
+     the other controllers (new hosts, or the old ones after `bedrock reset`),
+     restart the kubelets of the workers and run `bedrock restart-workloads`.
+     Delete the Nodes and Hosts of the hosts that are gone.
+   - On a 3-host cluster that lost two hosts for good, Ceph has one monitor
+     and one copy of the data left. Rook must restore the monitor quorum from
+     the remaining monitor before any volume works again (the Rook
+     disaster-recovery guide, "Restoring Mon Quorum"). Bedrock has no runbook
+     for this case, and it was not tested.
+
 ## Replace a dead host
 
 In a 3-host cluster with 3 controllers and `storage.replicas` 3, a dead host
