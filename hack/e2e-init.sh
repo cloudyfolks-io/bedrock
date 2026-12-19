@@ -226,7 +226,13 @@ ovn_tls_ready() {
 }
 if [ "$ovn_tls" = true ]; then
   expect_equal true "$(kubectl get setting network.ovn-tls -o jsonpath='{.spec.value}')" "OVN TLS setting"
-  retry_until 120 ovn_tls_ready
+  # bedrock init has returned 0 here. The check goes through the API (kubectl exec), which a
+  # nested 3-host lab answered slowly for more than 120 s while Ceph came up.
+  if ! retry_until 600 ovn_tls_ready; then
+    echo "ovn_tls_ready: ovn-central did not answer list-dbs on ssl:$nodeip:6641 and :6642 within 600 s; last try:" >&2
+    ovn_tls_ready >&2 || true
+    exit 1
+  fi
 fi
 expect_equal '600 kube-apiserver' "$(stat -c '%a %U' /etc/bedrock/encryption/encryption.yaml)" "encryption file mode and owner"
 expect_equal '700 kube-apiserver' "$(stat -c '%a %U' /etc/bedrock/encryption)" "encryption directory mode and owner"

@@ -35,7 +35,7 @@ HARNESS_ROOT = Path("source-harness")
 # on a host with an active NetworkManager. The other files keep their c6685466
 # bytes.
 HARNESS = {
-    "hack/e2e-init.sh": ("100755", "8532605693bc7b15a4f74c1ac07bf44a398daad34cc11637efddc4363255612f"),
+    "hack/e2e-init.sh": ("100755", "a6615bfb5bf268a1004b0b150dd8d70006244a03f5d2b4d07037998c95088b6f"),
     "hack/e2e/cluster.yaml.tmpl": ("100644", "2a0f89807c94f9346f1cdaf2566af875de2701e2c7d21854999e7020410a1664"),
     "hack/e2e/lib.sh": ("100644", "1f3ef09530b50a995c5a9eb28104dd16f462121ab7d9c9e26bb6ec1a3ee708b9"),
 }
