@@ -418,3 +418,13 @@ before tenants use it (about half a day). Record each result.
 12. **Alerts.** During steps 4 to 10 the expected alerts fire and clear;
     `FabricBGPPeerDown` fires when a session stays down for 2 minutes and
     `FabricProviderUplinkDown` during step 10.
+13. **Bulk traffic beside etcd.** Bulk transfers (bundle copies, image
+    pulls) must use a separate link, or a QoS class below the management
+    VLAN, so that they cannot starve the management VLAN that carries etcd
+    and the API. Copy a release bundle to a controller the way an upgrade
+    will, and pull a large image on another one, while you watch the etcd
+    peer round trip (`etcd_network_peer_round_trip_time_seconds`, p99 below
+    10 ms), the k0s journal (no `rejected connection on peer endpoint`, no
+    leader change) and an API probe through the VIP and through the
+    `kubernetes` Service: no gap. In the lab, a bundle download over the
+    shared links made the in-cluster API fail for about 28 s.

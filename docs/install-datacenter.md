@@ -47,6 +47,17 @@ Plan these before you write `cluster.yaml`.
   and every OVS restart would cut the host off. Config validation and the
   preflight check `management-provider` refuse it; see
   [Management and provider interfaces](network-reference.md#management-and-provider-interfaces).
+- **Bulk traffic off the management network.** etcd and the API ride on the
+  management network, and etcd stops writing when its peers cannot reach
+  each other for a few seconds. Give bulk transfers (the bundle copy of an
+  install or an upgrade, image pulls from an outside registry, other
+  copies of several GB) a separate link, or a QoS class below the
+  management VLAN, so that they cannot fill the links that etcd uses. In
+  the lab, a 7.7 GB bundle download to one controller over the shared links
+  made the in-cluster API fail for about 28 s, and the etcd peers lost each
+  other during the image preload of an upgrade. Check it on the site with
+  the go-live checklist of
+  [the network reference](network-reference.md#go-live-checklist) (step 13).
 - **API VIP.** A free IPv4 address in the management network, in
   `spec.api.vip`. kube-vip announces it with ARP, so it must be in the subnet
   of the management interface. `bedrock init` refuses a VIP outside that
