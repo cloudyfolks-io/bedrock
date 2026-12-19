@@ -16,6 +16,10 @@ import (
 // a node shutdown left behind.
 const DefaultShutdownPodInterval = time.Minute
 
+// shutdownPodBatch caps the deletes of one run, so a backlog does not burst
+// the API server.
+const shutdownPodBatch = 500
+
 // Reasons the kubelet gives a pod that its graceful node shutdown stopped or
 // refused.
 const (
@@ -74,6 +78,9 @@ func (c *ShutdownPodCollector) Collect(ctx context.Context) (int, error) {
 		pod := &pods.Items[i]
 		if !leftByNodeShutdown(pod) {
 			continue
+		}
+		if deleted == shutdownPodBatch {
+			break
 		}
 		if err := c.Client.Delete(ctx, pod, client.Preconditions{UID: &pod.UID}); err != nil && !apierrors.IsNotFound(err) && !apierrors.IsConflict(err) {
 			return deleted, err

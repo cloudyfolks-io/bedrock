@@ -638,6 +638,15 @@ maintenance is safe too, and it does not hang:
    released while the network and the CSI node plugins still run; then, in
    the last 20 s, the node-critical pods (Open vSwitch, the CSI node plugins,
    kube-proxy).
+   The kubelet refuses every new pod from then on. So that a DaemonSet or a
+   Deployment whose pods tolerate every taint (Traefik, ovn-central) does
+   not get its next pod on this host again and again, the Bedrock agent
+   cordons the node when logind announces the shutdown (annotation
+   `bedrock.cloudyfolks.io/shutdown-cordoned-at`) and uncordons it when the
+   host is back. A node that was cordoned already, by a maintenance for
+   example, stays as it is. The operator deletes, every minute, the Failed
+   pods that a node shutdown still leaves (reason `NodeShutdown`, or
+   `Terminated` by the kubelet), at most 500 a run.
 2. logind allows such a lock for `InhibitDelayMaxSec`. Ubuntu limits it to
    30 s (`unattended-upgrades-logind-maxdelay.conf`), so Bedrock sets 90 s in
    `/etc/systemd/logind.conf.d/zz-bedrock-graceful-shutdown.conf`.

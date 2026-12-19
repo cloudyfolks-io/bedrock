@@ -54,6 +54,8 @@ type Deps struct {
 	AdminClient  func(kubeconfig string) (client.Client, error)
 	// Stat reads a device of spec.storage.devices; nil is os.Stat.
 	Stat func(string) (fs.FileInfo, error)
+	// ShutdownSignals announces a shutdown of the host; nil watches none.
+	ShutdownSignals func(context.Context) (<-chan struct{}, error)
 }
 
 func Run(ctx context.Context, c client.WithWatch, deps Deps) error {
@@ -70,6 +72,8 @@ func Run(ctx context.Context, c client.WithWatch, deps Deps) error {
 	var snapshots sync.WaitGroup
 	defer snapshots.Wait()
 	snapshots.Go(func() { snapshotLoop(ctx, c, deps) })
+	snapshots.Go(func() { uncordonAfterBoot(ctx, c, deps.Node) })
+	snapshots.Go(func() { watchShutdown(ctx, c, deps) })
 	for {
 		if err := Tick(ctx, c, deps); err != nil {
 			fmt.Fprintf(os.Stderr, "agent: %v\n", err)
