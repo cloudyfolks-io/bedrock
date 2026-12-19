@@ -228,6 +228,10 @@ func RunJoin(ctx context.Context, args []string, deps InitDeps, stdout, stderr i
 		}
 		opts = k0s.InstallOptions{Role: "controller", ConfigPath: configPath, TokenFile: tokenPath, EnableWorker: true, NoTaints: true, DynamicConfig: true, Labels: roles.Labels(nodeRoles), KubeletExtraArgs: kubeletArgs, DataDir: o.dataDir, KubeletRootDir: k0s.DefaultKubeletRootDir, DisableComponents: k0s.DefaultDisabledComponents}
 	}
+	step(stdout, "graceful node shutdown")
+	if err := host.EnsureGracefulShutdown(ctx, deps.Exec, deps.Root); err != nil {
+		return fail(stderr, fmt.Errorf("graceful node shutdown: %w", err))
+	}
 	step(stdout, "installing k0s %s", opts.Role)
 	if !running {
 		opts.Force = true

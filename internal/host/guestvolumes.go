@@ -58,6 +58,13 @@ type VolumeRelease struct {
 	Root    string
 	Exec    Exec
 	Timeout time.Duration
+	// UnmountOnly keeps the RBD devices mapped, their loop devices attached
+	// and the NBD servers running:
+	// a host that shuts down may have lost its network to the monitors
+	// already, and a force unmap then waits in the kernel for ever (D state).
+	// The lazy unmounts need no cluster, and they keep systemd-shutdown from
+	// waiting for the mounts.
+	UnmountOnly bool
 }
 
 // VolumeReport lists what Release did and what it could not do.
@@ -90,6 +97,9 @@ func (v VolumeRelease) Release(ctx context.Context) (VolumeReport, error) {
 	}
 	for _, target := range mounts {
 		v.run(ctx, &report, "unmount "+target, "umount", "-l", target)
+	}
+	if v.UnmountOnly {
+		return report, nil
 	}
 	loops, err := v.guestLoops()
 	if err != nil {

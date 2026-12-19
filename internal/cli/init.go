@@ -322,6 +322,10 @@ func RunInit(ctx context.Context, args []string, deps InitDeps, stdout, stderr i
 		}
 	}
 
+	step(stdout, "graceful node shutdown")
+	if err := host.EnsureGracefulShutdown(ctx, deps.Exec, deps.Root); err != nil {
+		return fail(stderr, fmt.Errorf("graceful node shutdown: %w", err))
+	}
 	step(stdout, "installing k0s controller")
 	if !running {
 		if err := k0sClient.Install(ctx, k0s.InstallOptions{

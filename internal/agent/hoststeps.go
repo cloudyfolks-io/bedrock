@@ -149,6 +149,11 @@ func reconfigureUnit(ctx context.Context, env StepEnv, service k0sService) (bool
 	if err != nil {
 		return false, err
 	}
+	// The kubelet flag --config-dir needs the directory: write the drop-ins
+	// of the graceful node shutdown first.
+	if err := host.EnsureGracefulShutdown(ctx, env.Deps.Exec, env.Deps.Root); err != nil {
+		return false, fmt.Errorf("graceful node shutdown: %w", err)
+	}
 	kubelet, err := ensureKubeletArgs(ctx, env, service)
 	return authn || audit || dns || kubelet, err
 }

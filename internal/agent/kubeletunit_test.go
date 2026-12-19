@@ -37,7 +37,7 @@ func TestWithKubeletArgsReplacesAnOldInstallFlag(t *testing.T) {
 func TestWithKubeletArgsAddsTheFlagWhenMissing(t *testing.T) {
 	unit := "[Service]\nExecStart=/usr/local/bin/k0s worker --token-file=/t\nRestart=always\n"
 	got, changed := withKubeletArgs(unit, wantedKubeletArgs)
-	if !changed || !strings.Contains(got, "--token-file=/t --kubelet-extra-args=\"--node-status-update-frequency=4s --system-reserved") || !strings.HasSuffix(got, "\nRestart=always\n") {
+	if !changed || !strings.Contains(got, "--token-file=/t --kubelet-extra-args=\"--node-status-update-frequency=4s --config-dir=/etc/bedrock/kubelet.conf.d --system-reserved") || !strings.HasSuffix(got, "\nRestart=always\n") {
 		t.Fatalf("changed %v:\n%s", changed, got)
 	}
 }

@@ -1015,3 +1015,30 @@ func TestRunJoinWithoutKubeletSettingsRecordsNone(t *testing.T) {
 		t.Fatalf("a join without --kubelet-setting wrote %s: %v", k0s.HostKubeletSettingsFile, err)
 	}
 }
+
+// F-reboot-hang of S1-C: the kubelet reads --config-dir, so the drop-in of the
+// graceful node shutdown and the logind delay must be there before k0s starts.
+func TestRunJoinSetsUpTheGracefulShutdownBeforeK0s(t *testing.T) {
+	root, e := fakeHost(t)
+	dataDir := filepath.Join(root, "var", "lib", "k0s")
+	e.Errors["/usr/local/bin/k0s status --data-dir "+dataDir] = &host.ExitError{Code: 1}
+	tokenPath := filepath.Join(root, "etc", "k0s", "join-token")
+	installArgs := k0s.InstallArgs(k0s.InstallOptions{Role: "worker", Force: true, TokenFile: tokenPath, Labels: roles.Labels([]string{"workload"}), KubeletExtraArgs: defaultKubeletArgs, DataDir: dataDir, KubeletRootDir: k0s.DefaultKubeletRootDir})
+	install := "/usr/local/bin/k0s " + strings.Join(installArgs, " ")
+	e.Responses[install] = ""
+	deps := InitDeps{Exec: e, Uid: 0, FreeBytes: func(string) (uint64, error) { return 100 << 30, nil }, Root: root, Executable: fakeExecutable(t)}
+	var out, errOut bytes.Buffer
+	if code := RunJoin(context.Background(), []string{"--token", joinToken(t), "--data-dir", dataDir, "--k0s-bin", "/usr/local/bin/k0s"}, deps, &out, &errOut); code != 0 {
+		t.Fatalf("exit %d\nstdout %s\nstderr %s", code, out.String(), errOut.String())
+	}
+	if !slices.Contains(installArgs, "--kubelet-extra-args") || !strings.Contains(strings.Join(installArgs, " "), "--config-dir="+host.KubeletConfigDir) {
+		t.Fatalf("the kubelet flags lack --config-dir: %v", installArgs)
+	}
+	if _, err := os.Stat(filepath.Join(root, host.KubeletConfigDir, "50-graceful-shutdown.conf")); err != nil {
+		t.Fatal(err)
+	}
+	logind, volumes, installed := slices.Index(e.Calls, "systemctl try-restart systemd-logind.service"), slices.Index(e.Calls, "systemctl enable --now bedrock-volumes.service"), slices.Index(e.Calls, install)
+	if logind < 0 || volumes < 0 || installed < logind || installed < volumes {
+		t.Fatalf("logind and the volume unit must be set up before k0s: %v", e.Calls)
+	}
+}

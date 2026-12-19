@@ -21,6 +21,7 @@ const resetUsage = "usage: bedrock reset --yes [--wipe-disk DEVICE]... [--volume
 type resetOptions struct {
 	yes           bool
 	volumesOnly   bool
+	unmountOnly   bool
 	deviceTimeout time.Duration
 	k0sTimeout    time.Duration
 	k0sBin        string
@@ -56,6 +57,7 @@ func parseResetFlags(args []string, stderr io.Writer) (resetOptions, error) {
 	var o resetOptions
 	flags.BoolVar(&o.yes, "yes", false, "remove k0s and the cluster state from this host")
 	flags.BoolVar(&o.volumesOnly, "volumes-only", false, "only release the CephFS mounts and the RBD and NBD devices of guest volumes, keep k0s")
+	flags.BoolVar(&o.unmountOnly, "unmount-only", false, "with --volumes-only: only unmount, keep the RBD and NBD devices (the shutdown of the host, when the monitors may be gone)")
 	flags.DurationVar(&o.deviceTimeout, "device-timeout", 30*time.Second, "timeout of each unmount and unmap")
 	flags.DurationVar(&o.k0sTimeout, "k0s-timeout", 10*time.Minute, "timeout of k0s stop and of k0s reset")
 	flags.StringVar(&o.k0sBin, "k0s-bin", k0s.DefaultBinary, "k0s binary path")
@@ -67,6 +69,10 @@ func parseResetFlags(args []string, stderr io.Writer) (resetOptions, error) {
 	if len(o.wipeDisks) > 0 && o.volumesOnly {
 		fmt.Fprintln(stderr, "--wipe-disk needs a full reset, not --volumes-only")
 		return o, fmt.Errorf("--wipe-disk with --volumes-only")
+	}
+	if o.unmountOnly && !o.volumesOnly {
+		fmt.Fprintln(stderr, "--unmount-only needs --volumes-only")
+		return o, fmt.Errorf("--unmount-only without --volumes-only")
 	}
 	if flags.NArg() > 0 || (!o.yes && !o.volumesOnly) {
 		fmt.Fprintln(stderr, resetUsage)
@@ -89,7 +95,7 @@ func RunReset(ctx context.Context, o resetOptions, deps ResetDeps, stdout, stder
 			return 1
 		}
 	}
-	volumes := host.VolumeRelease{Root: deps.Root, Exec: deps.Exec, Timeout: o.deviceTimeout}
+	volumes := host.VolumeRelease{Root: deps.Root, Exec: deps.Exec, Timeout: o.deviceTimeout, UnmountOnly: o.unmountOnly}
 	release := func() bool {
 		step(stdout, "releasing the CephFS mounts and the RBD and NBD devices of guest volumes")
 		report, err := volumes.Release(ctx)

@@ -164,6 +164,12 @@ func TestResetNeedsYes(t *testing.T) {
 	if o, err := parseResetFlags([]string{"--volumes-only"}, &errOut); err != nil || !o.volumesOnly {
 		t.Fatalf("parse = %+v, %v", o, err)
 	}
+	if o, err := parseResetFlags([]string{"--volumes-only", "--unmount-only"}, &errOut); err != nil || !o.unmountOnly {
+		t.Fatalf("parse = %+v, %v", o, err)
+	}
+	if _, err := parseResetFlags([]string{"--yes", "--unmount-only"}, &errOut); err == nil {
+		t.Fatal("--unmount-only without --volumes-only must be refused")
+	}
 }
 
 // L1 of the A5 rehearsal: a CephFS kernel mount (a Volume hot-plugged into a

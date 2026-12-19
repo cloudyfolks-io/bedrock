@@ -127,6 +127,8 @@ func fakeHost(t *testing.T) (string, *host.FakeExec) {
 		"ip addr replace 10.0.10.10/32 dev bond0.10":   "",
 		"systemctl daemon-reload":                      "",
 		"systemctl enable bedrock-vip.service":         "",
+		"systemctl try-restart systemd-logind.service":   "",
+		"systemctl enable --now bedrock-volumes.service": "",
 		"systemctl enable --now bedrock-agent.service": "",
 		"ip -json addr":                                `[{"addr_info":[{"family":"inet","local":"10.0.10.11"}]}]`,
 		"/usr/local/bin/k0s version":                   "v1.36.3+k0s.0\n",

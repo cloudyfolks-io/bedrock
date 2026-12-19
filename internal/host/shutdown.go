@@ -1,0 +1,161 @@
+package host
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"io/fs"
+	"os"
+	"path/filepath"
+)
+
+// KubeletConfigDir holds the kubelet configuration drop-ins of Bedrock. The
+// kubelet reads it with --config-dir, after the configuration that k0s
+// writes, which turns the graceful node shutdown off (shutdownGracePeriod 0s).
+const KubeletConfigDir = "/etc/bedrock/kubelet.conf.d"
+
+// VolumesUnitName releases the Ceph volumes of the host when it stops.
+const VolumesUnitName = "bedrock-volumes.service"
+
+// The kubelet stops the pods of the host when it shuts down or reboots: the
+// other pods first, then the critical ones (node-critical and
+// cluster-critical priority, such as the CSI node plugins and the network)
+// for the last 20 s. virt-launcher shuts its guest down within its part.
+const kubeletShutdownDropIn = `# Written by Bedrock: graceful node shutdown. A plain reboot or power-off
+# stops the pods, so their CephFS mounts and RBD devices go away while the
+# network and the Ceph monitors still answer.
+apiVersion: kubelet.config.k8s.io/v1beta1
+kind: KubeletConfiguration
+shutdownGracePeriod: 60s
+shutdownGracePeriodCriticalPods: 20s
+`
+
+// The kubelet takes a delay inhibitor lock for its grace period; logind
+// limits such a lock to InhibitDelayMaxSec. Ubuntu's
+// unattended-upgrades-logind-maxdelay.conf sets 30 s and sorts after the
+// 99-kubelet.conf that the kubelet writes, so this file sorts after both.
+const logindShutdownDropIn = `# Written by Bedrock: room for the graceful node shutdown of the kubelet (60 s).
+[Login]
+InhibitDelayMaxSec=90
+`
+
+// The last resort: when a stop hangs anyway, a hardware watchdog resets the
+// host after 3 minutes instead of the default 10. Without a watchdog device
+// the setting does nothing.
+const systemShutdownDropIn = `# Written by Bedrock: reset the host through the hardware watchdog when a
+# reboot or power-off hangs for 3 minutes.
+[Manager]
+RebootWatchdogSec=3min
+`
+
+// volumesUnit stops before k0s (it is ordered after it) and lazily unmounts
+// the CephFS mounts and the mounts of RBD and NBD devices that the kubelet
+// could not tear down within its grace period, for example a hot-plugged
+// Volume of a VM. The kubelet stops Open vSwitch and the CSI node plugins in
+// its last 20 s, so the monitors may be out of reach already: the unit does
+// not unmap (a force unmap would wait in the kernel for ever). Without it,
+// systemd-shutdown waits for these mounts for many minutes.
+const volumesUnit = `[Unit]
+Description=Bedrock: release the Ceph volumes of the host before k0s and the network stop
+After=network-online.target k0scontroller.service k0sworker.service bedrock-agent.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/true
+ExecStop=/usr/local/bin/bedrock reset --volumes-only --unmount-only --device-timeout 10s
+TimeoutStopSec=60
+KillMode=process
+
+[Install]
+WantedBy=multi-user.target
+`
+
+func kubeletShutdownPath(root string) string {
+	return filepath.Join(root, KubeletConfigDir, "50-graceful-shutdown.conf")
+}
+
+func logindShutdownPath(root string) string {
+	return filepath.Join(root, "etc", "systemd", "logind.conf.d", "zz-bedrock-graceful-shutdown.conf")
+}
+
+func systemShutdownPath(root string) string {
+	return filepath.Join(root, "etc", "systemd", "system.conf.d", "bedrock-shutdown-watchdog.conf")
+}
+
+func volumesUnitPath(root string) string {
+	return filepath.Join(root, "etc", "systemd", "system", VolumesUnitName)
+}
+
+// writeIfChanged writes content to path when it differs and says whether it
+// wrote.
+func writeIfChanged(path, content string) (bool, error) {
+	current, err := os.ReadFile(path)
+	if err == nil && bytes.Equal(current, []byte(content)) {
+		return false, nil
+	}
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return false, err
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return false, err
+	}
+	return true, os.WriteFile(path, []byte(content), 0o644)
+}
+
+// EnsureGracefulShutdown sets the host up so that a plain reboot or
+// power-off does not hang: the kubelet drop-in for the graceful node
+// shutdown (the kubelet needs --config-dir=KubeletConfigDir, see
+// k0s.KubeletArgs), the logind delay it needs, the unit that releases the
+// Ceph volumes before k0s and the network stop, and the shutdown watchdog.
+// It restarts logind only when its file changed, and starts the unit.
+func EnsureGracefulShutdown(ctx context.Context, e Exec, root string) error {
+	if _, err := writeIfChanged(kubeletShutdownPath(root), kubeletShutdownDropIn); err != nil {
+		return err
+	}
+	if _, err := writeIfChanged(systemShutdownPath(root), systemShutdownDropIn); err != nil {
+		return err
+	}
+	logind, err := writeIfChanged(logindShutdownPath(root), logindShutdownDropIn)
+	if err != nil {
+		return err
+	}
+	if logind {
+		// logind reads its configuration only when it starts. The sessions
+		// stay.
+		if _, err := e.Run(ctx, "systemctl", "try-restart", "systemd-logind.service"); err != nil {
+			return err
+		}
+	}
+	unit, err := writeIfChanged(volumesUnitPath(root), volumesUnit)
+	if err != nil {
+		return err
+	}
+	if !unit {
+		return nil
+	}
+	if _, err := e.Run(ctx, "systemctl", "daemon-reload"); err != nil {
+		return err
+	}
+	_, err = e.Run(ctx, "systemctl", "enable", "--now", VolumesUnitName)
+	return err
+}
+
+// removeGracefulShutdown takes the files of EnsureGracefulShutdown off a host
+// that leaves its cluster. The unit is disabled without a stop: reset
+// releases the volumes itself.
+func removeGracefulShutdown(ctx context.Context, e Exec, root string) error {
+	var errs []error
+	if _, err := os.Stat(volumesUnitPath(root)); err == nil {
+		if _, err := e.Run(ctx, "systemctl", "disable", VolumesUnitName); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	for _, path := range []string{volumesUnitPath(root), kubeletShutdownPath(root), logindShutdownPath(root), systemShutdownPath(root)} {
+		if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
+}

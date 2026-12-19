@@ -136,3 +136,23 @@ func TestDetachedExecDoesNotWaitForAHangingProcess(t *testing.T) {
 		t.Fatalf("Run = %q, %v", out, err)
 	}
 }
+
+// S1-C: the shutdown unit runs after the kubelet stopped Open vSwitch and the
+// CSI node plugins; a force unmap then waited in the kernel and held the
+// reboot for 12 minutes. UnmountOnly only unmounts.
+func TestVolumeReleaseUnmountOnlyLeavesTheDevices(t *testing.T) {
+	root := guestHost(t)
+	exec := &FakeExec{ResponsePrefixes: map[string]string{"umount -f -l ": "", "umount -l ": ""}}
+	report, err := VolumeRelease{Root: root, Exec: exec, Timeout: time.Second, UnmountOnly: true}.Release(context.Background())
+	if err != nil || len(report.Failed) > 0 {
+		t.Fatalf("Release = %+v, %v", report, err)
+	}
+	for _, call := range exec.Calls {
+		if !strings.HasPrefix(call, "umount ") {
+			t.Fatalf("UnmountOnly ran %q: %v", call, exec.Calls)
+		}
+	}
+	if len(exec.Calls) != 7 {
+		t.Fatalf("calls %v, want the 7 unmounts", exec.Calls)
+	}
+}

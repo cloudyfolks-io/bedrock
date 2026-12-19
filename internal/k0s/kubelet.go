@@ -13,6 +13,7 @@ import (
 
 	"k8s.io/apimachinery/pkg/api/resource"
 
+	"github.com/cloudyfolks-io/bedrock/internal/host"
 	"github.com/cloudyfolks-io/bedrock/internal/inventory"
 	"github.com/cloudyfolks-io/bedrock/internal/settings"
 )
@@ -21,6 +22,10 @@ const (
 	nodeStatusUpdateFlag  = "--node-status-update-frequency=4s"
 	reservedMemoryDivisor = 8
 )
+
+// kubeletConfigDirFlag reads the drop-ins of host.KubeletConfigDir, which
+// turn the graceful node shutdown on.
+const kubeletConfigDirFlag = "--config-dir=" + host.KubeletConfigDir
 
 type KubeletConfig struct {
 	SystemMemory string
@@ -174,6 +179,7 @@ func KubeletArgs(r KubeletConfig, nodeMemory int64) []string {
 	}, ",")
 	args := []string{
 		nodeStatusUpdateFlag,
+		kubeletConfigDirFlag,
 		"--system-reserved=cpu=" + r.SystemCPU + ",memory=" + cappedQuantity(r.SystemMemory, nodeMemory),
 		"--kube-reserved=cpu=" + r.KubeCPU + ",memory=" + cappedQuantity(r.KubeMemory, nodeMemory),
 		"--eviction-hard=" + eviction,

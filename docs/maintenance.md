@@ -622,6 +622,42 @@ Reboots continue once the operator, the CRD, the agents and kured are new.
 A kured pod that the DaemonSet update restarts while it holds the lock
 uncordons its Node and releases the lock, as after any restart.
 
+## A plain reboot or power-off
+
+Use host maintenance for planned work: it moves the VMs away first. A plain
+`reboot`, `shutdown` or a short press of the power button on a host outside
+maintenance is safe too, and it does not hang:
+
+1. The kubelet has the graceful node shutdown on (`shutdownGracePeriod` 60 s,
+   `shutdownGracePeriodCriticalPods` 20 s, in
+   `/etc/bedrock/kubelet.conf.d/50-graceful-shutdown.conf`, read through the
+   kubelet flag `--config-dir`). It holds the shutdown with a logind delay
+   lock and stops the pods of the host: first the workloads, VMs included
+   (virt-launcher shuts the guest down; the VM starts again on another host,
+   it does not live-migrate), so their CephFS mounts and RBD devices are
+   released while the network and the CSI node plugins still run; then, in
+   the last 20 s, the node-critical pods (Open vSwitch, the CSI node plugins,
+   kube-proxy).
+2. logind allows such a lock for `InhibitDelayMaxSec`. Ubuntu limits it to
+   30 s (`unattended-upgrades-logind-maxdelay.conf`), so Bedrock sets 90 s in
+   `/etc/systemd/logind.conf.d/zz-bedrock-graceful-shutdown.conf`.
+3. `bedrock-volumes.service` stops before k0s. It lazily unmounts what the
+   kubelet could not tear down in time (`bedrock reset --volumes-only
+   --unmount-only`), for example the hot-plugged Volume of a VM. It does not
+   unmap RBD devices: the monitors may be out of reach by then.
+4. When a stop hangs anyway, a hardware watchdog resets the host after
+   3 minutes (`RebootWatchdogSec=3min` in
+   `/etc/systemd/system.conf.d/bedrock-shutdown-watchdog.conf`). Without a
+   watchdog device this does nothing.
+
+`bedrock init` and `bedrock join` set this up; an upgrade sets it up on hosts
+of an older release in its `K0sReconfigure` step, which restarts k0s.
+
+Without it, the kubelet left the mounts, k0s stopped the network and the
+kernel Ceph clients waited for the monitors in `systemd-shutdown`: on the
+simulated fabric a plain reboot took 7 to 8.5 minutes. With it, a reboot
+takes about 2 minutes from the command to a running host.
+
 ## Host fencing
 
 When a host dies hard (power loss, kernel panic, mainboard), its Node goes

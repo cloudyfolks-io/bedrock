@@ -73,6 +73,9 @@ func RemoveHostUnits(ctx context.Context, e Exec, root string) error {
 			_, _ = e.Run(ctx, "ip", "addr", "del", m[1], "dev", m[2])
 		}
 	}
+	if err := removeGracefulShutdown(ctx, e, root); err != nil {
+		errs = append(errs, err)
+	}
 	for _, path := range []string{vipUnitPath(root), agentUnitPath(root)} {
 		if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			errs = append(errs, err)
