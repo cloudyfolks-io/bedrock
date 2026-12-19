@@ -7,7 +7,6 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
-	"k8s.io/apimachinery/pkg/fields"
 	"k8s.io/apimachinery/pkg/runtime"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
@@ -37,12 +36,6 @@ type RunOptions struct {
 	ReleaseDir string
 }
 
-// podCacheSelector keeps the pods that ended out of the operator's cache.
-var podCacheSelector = fields.AndSelectors(
-	fields.OneTermNotEqualSelector("status.phase", string(corev1.PodFailed)),
-	fields.OneTermNotEqualSelector("status.phase", string(corev1.PodSucceeded)),
-)
-
 func managerOptions(scheme *runtime.Scheme) ctrl.Options {
 	return ctrl.Options{
 		Scheme:                  scheme,
@@ -56,12 +49,13 @@ func managerOptions(scheme *runtime.Scheme) ctrl.Options {
 		// bedrock-system, where the namespaced operator Role grants list
 		// and watch; reads of Secrets bypass the cache.
 		//
-		// The Pod cache leaves out the pods that ended (no controller acts
-		// on them) and their managed fields: the lab.30 operator, limited
-		// to 256 MiB, was OOMKilled with 1,500 Failed pods in the cluster.
+		// The Pod cache drops the managed fields of every pod: the lab.30
+		// operator, limited to 256 MiB, was OOMKilled with 1,500 Failed pods
+		// in the cluster. It keeps the pods that ended: the Build controller
+		// reads the result of a finished build pod from the cache.
 		Cache: cache.Options{ByObject: map[client.Object]cache.ByObject{
 			&corev1.Secret{}: {Namespaces: map[string]cache.Config{release.SystemNamespace: {}}},
-			&corev1.Pod{}:    {Field: podCacheSelector, Transform: cache.TransformStripManagedFields()},
+			&corev1.Pod{}:    {Transform: cache.TransformStripManagedFields()},
 		}},
 	}
 }

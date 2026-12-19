@@ -99,7 +99,9 @@ func TestShutdownPodCollectorListsInPagesAndCapsTheDeletes(t *testing.T) {
 	}
 }
 
-func TestThePodCacheLeavesOutEndedPodsAndManagedFields(t *testing.T) {
+// 5cfc64d8 left Failed and Succeeded pods out of the cache; the Build
+// controller reads the result of a finished build pod through the cache.
+func TestThePodCacheKeepsEndedPodsAndDropsManagedFields(t *testing.T) {
 	scheme, err := Scheme()
 	if err != nil {
 		t.Fatal(err)
@@ -108,13 +110,14 @@ func TestThePodCacheLeavesOutEndedPodsAndManagedFields(t *testing.T) {
 		if _, ok := obj.(*corev1.Pod); !ok {
 			continue
 		}
-		if by.Field == nil || by.Transform == nil {
-			t.Fatalf("pod cache %+v", by)
+		if by.Field != nil && !by.Field.Matches(fields.Set{"status.phase": string(corev1.PodSucceeded)}) {
+			t.Fatalf("the pod cache leaves out Succeeded pods: %v", by.Field)
 		}
-		for phase, want := range map[corev1.PodPhase]bool{corev1.PodRunning: true, corev1.PodPending: true, corev1.PodFailed: false, corev1.PodSucceeded: false} {
-			if got := by.Field.Matches(fields.Set{"status.phase": string(phase)}); got != want {
-				t.Errorf("pod cache keeps %s = %v, want %v", phase, got, want)
-			}
+		if by.Field != nil && !by.Field.Matches(fields.Set{"status.phase": string(corev1.PodFailed)}) {
+			t.Fatalf("the pod cache leaves out Failed pods: %v", by.Field)
+		}
+		if by.Transform == nil {
+			t.Fatal("the pod cache keeps managed fields")
 		}
 		pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{ManagedFields: []metav1.ManagedFieldsEntry{{Manager: "kubelet"}}}}
 		out, err := by.Transform(pod)
@@ -123,5 +126,5 @@ func TestThePodCacheLeavesOutEndedPodsAndManagedFields(t *testing.T) {
 		}
 		return
 	}
-	t.Fatal("the manager caches every Pod of the cluster")
+	t.Fatal("the manager has no Pod cache options")
 }
