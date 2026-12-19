@@ -638,14 +638,28 @@ maintenance is safe too, and it does not hang:
    released while the network and the CSI node plugins still run; then, in
    the last 20 s, the node-critical pods (Open vSwitch, the CSI node plugins,
    kube-proxy).
-   The kubelet refuses every new pod from then on. So that a DaemonSet or a
-   Deployment whose pods tolerate every taint (Traefik, ovn-central) does
-   not get its next pod on this host again and again, the Bedrock agent
-   cordons the node when logind announces the shutdown (annotation
-   `bedrock.cloudyfolks.io/shutdown-cordoned-at`) and uncordons it when the
-   host is back. A node that was cordoned already, by a maintenance for
-   example, stays as it is. The operator deletes, every minute, the Failed
-   pods that a node shutdown still leaves (reason `NodeShutdown`, or
+   The kubelet refuses every new pod from then on (reason `NodeShutdown`).
+   When logind announces the shutdown, the Bedrock agent marks the node:
+   - it cordons it (annotation `bedrock.cloudyfolks.io/shutdown-cordoned-at`),
+     unless it was cordoned already, by a maintenance for example;
+   - it sets the label `bedrock.cloudyfolks.io/shutting-down` to the boot ID
+     that the kubelet reports (`status.nodeInfo.bootID`). While the label
+     matches, the ValidatingAdmissionPolicy `bedrock-node-shutdown` refuses
+     to bind any pod to the node. The pod stays Pending and the scheduler
+     tries again; it lands on the host when it is back, or elsewhere.
+
+   The cordon alone does not stop new pods: DaemonSet pods tolerate it, and
+   ovn-central and fabric-controller tolerate every `NoSchedule` taint. Their
+   controllers got their next pod on the host at once, the kubelet refused
+   it, and so on until the host was down: 346 Failed pods in one plain
+   reboot of a 3-host lab, 400 to 500 on the simulated fabric. With the
+   label, a plain reboot leaves only the pods that the shutdown itself
+   stopped. The agent takes the cordon and the label off when the host is
+   back, or when logind takes the shutdown back. A label that stays behind
+   refuses nothing after a boot, because the boot ID changes. The node's own
+   credentials may set a label but not a taint (NodeRestriction), so this is
+   a label and not a taint. The operator still deletes, every minute, the
+   Failed pods that a node shutdown leaves (reason `NodeShutdown`, or
    `Terminated` by the kubelet), at most 500 a run.
 2. logind allows such a lock for `InhibitDelayMaxSec`. Ubuntu limits it to
    30 s (`unattended-upgrades-logind-maxdelay.conf`), so Bedrock sets 90 s in

@@ -54,8 +54,9 @@ type Deps struct {
 	AdminClient  func(kubeconfig string) (client.Client, error)
 	// Stat reads a device of spec.storage.devices; nil is os.Stat.
 	Stat func(string) (fs.FileInfo, error)
-	// ShutdownSignals announces a shutdown of the host; nil watches none.
-	ShutdownSignals func(context.Context) (<-chan struct{}, error)
+	// ShutdownSignals announces a shutdown of the host (true) and takes it
+	// back (false); nil watches none.
+	ShutdownSignals func(context.Context) (<-chan bool, error)
 }
 
 func Run(ctx context.Context, c client.WithWatch, deps Deps) error {
