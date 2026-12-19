@@ -127,6 +127,9 @@ func k0sUpdate(ctx context.Context, env StepEnv) (Outcome, error) {
 			return Outcome{}, err
 		}
 	}
+	if service.Unit == k0sControllerUnit {
+		handOffEtcdLeader(ctx, env.Deps)
+	}
 	if _, err := env.Deps.Exec.Run(ctx, "systemctl", "restart", "--no-block", service.Unit); err != nil {
 		return Outcome{}, err
 	}
@@ -169,6 +172,9 @@ func k0sReconfigure(ctx context.Context, env StepEnv) (Outcome, error) {
 	}
 	if !reconfigured && !k0sConfigNewerThanAPIServer(env.Deps.Root, service) {
 		return Outcome{Message: service.Unit + " already configured"}, nil
+	}
+	if service.Unit == k0sControllerUnit {
+		handOffEtcdLeader(ctx, env.Deps)
 	}
 	if _, err := env.Deps.Exec.Run(ctx, "systemctl", "restart", "--no-block", service.Unit); err != nil {
 		return Outcome{}, err

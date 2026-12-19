@@ -50,6 +50,7 @@ func renewCertificates(ctx context.Context, deps Deps, grant string) error {
 		return err
 	}
 	logLine(fmt.Sprintf("certificates: restarting %s to renew the k0s certificates (grant %s)", k0sControllerUnit, grant))
+	handOffEtcdLeader(ctx, deps)
 	if _, err := deps.Exec.Run(ctx, "systemctl", "restart", "--no-block", k0sControllerUnit); err != nil {
 		return fmt.Errorf("certificates: restart %s: %w", k0sControllerUnit, err)
 	}
