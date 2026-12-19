@@ -2,6 +2,7 @@ package operator
 
 import (
 	"context"
+	"fmt"
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
@@ -54,5 +55,45 @@ func TestShutdownPodCollectorDeletesThePodsANodeShutdownLeft(t *testing.T) {
 		if err := c.Get(context.Background(), client.ObjectKey{Namespace: "kube-system", Name: name}, &corev1.Pod{}); err != nil {
 			t.Fatalf("%s: %v, want kept", name, err)
 		}
+	}
+}
+
+type pageCounter struct {
+	client.Reader
+	pages  int
+	limits []int64
+}
+
+func (p *pageCounter) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
+	p.pages++
+	o := (&client.ListOptions{}).ApplyOptions(opts)
+	p.limits = append(p.limits, o.Limit)
+	return p.Reader.List(ctx, list, opts...)
+}
+
+// The lab.30 operator (limit 256 MiB) was OOMKilled listing 1,500 Failed
+// pods at once.
+func TestShutdownPodCollectorListsInPagesAndCapsTheDeletes(t *testing.T) {
+	scheme := runtime.NewScheme()
+	_ = corev1.AddToScheme(scheme)
+	var pods []client.Object
+	for i := range shutdownPodBatch + 20 {
+		pods = append(pods, shutdownPod(fmt.Sprintf("rejected-%d", i), "NodeShutdown", true, corev1.PodFailed))
+	}
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(pods...).
+		WithIndex(&corev1.Pod{}, "status.phase", func(o client.Object) []string { return []string{string(o.(*corev1.Pod).Status.Phase)} }).Build()
+	reader := &pageCounter{Reader: c}
+	n, err := (&ShutdownPodCollector{Client: c, Reader: reader}).Collect(context.Background())
+	if err != nil || n != shutdownPodBatch {
+		t.Fatalf("Collect = %d, %v; want %d", n, err, shutdownPodBatch)
+	}
+	for _, limit := range reader.limits {
+		if limit != shutdownPodPage {
+			t.Fatalf("list limits %v, want pages of %d", reader.limits, shutdownPodPage)
+		}
+	}
+	var left corev1.PodList
+	if err := c.List(context.Background(), &left); err != nil || len(left.Items) != 20 {
+		t.Fatalf("left %d pods, %v; want 20", len(left.Items), err)
 	}
 }

@@ -20,6 +20,10 @@ const DefaultShutdownPodInterval = time.Minute
 // the API server.
 const shutdownPodBatch = 500
 
+// shutdownPodPage is the page size of the list: the lab.30 operator, with a
+// limit of 256 MiB, ran out of memory listing 1,500 Failed pods at once.
+const shutdownPodPage = 100
+
 // Reasons the kubelet gives a pod that its graceful node shutdown stopped or
 // refused.
 const (
@@ -69,25 +73,34 @@ func (c *ShutdownPodCollector) Collect(ctx context.Context) (int, error) {
 	if reader == nil {
 		reader = c.Client
 	}
-	var pods corev1.PodList
-	if err := reader.List(ctx, &pods, client.MatchingFieldsSelector{Selector: fields.OneTermEqualSelector("status.phase", string(corev1.PodFailed))}); err != nil {
-		return 0, err
-	}
 	deleted := 0
-	for i := range pods.Items {
-		pod := &pods.Items[i]
-		if !leftByNodeShutdown(pod) {
-			continue
-		}
-		if deleted == shutdownPodBatch {
-			break
-		}
-		if err := c.Client.Delete(ctx, pod, client.Preconditions{UID: &pod.UID}); err != nil && !apierrors.IsNotFound(err) && !apierrors.IsConflict(err) {
+	opts := []client.ListOption{
+		client.MatchingFieldsSelector{Selector: fields.OneTermEqualSelector("status.phase", string(corev1.PodFailed))},
+		client.Limit(shutdownPodPage),
+	}
+	for {
+		var pods corev1.PodList
+		if err := reader.List(ctx, &pods, opts...); err != nil {
 			return deleted, err
 		}
-		deleted++
+		for i := range pods.Items {
+			pod := &pods.Items[i]
+			if !leftByNodeShutdown(pod) {
+				continue
+			}
+			if deleted == shutdownPodBatch {
+				return deleted, nil
+			}
+			if err := c.Client.Delete(ctx, pod, client.Preconditions{UID: &pod.UID}); err != nil && !apierrors.IsNotFound(err) && !apierrors.IsConflict(err) {
+				return deleted, err
+			}
+			deleted++
+		}
+		if pods.Continue == "" {
+			return deleted, nil
+		}
+		opts = append(opts[:2:2], client.Continue(pods.Continue))
 	}
-	return deleted, nil
 }
 
 func leftByNodeShutdown(pod *corev1.Pod) bool {
