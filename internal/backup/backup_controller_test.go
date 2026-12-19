@@ -114,6 +114,12 @@ func createVMB(t *testing.T, name string, spec v1alpha1.VirtualMachineBackupSpec
 	return vmb
 }
 
+// oneShotOf is the name of the Velero Backup of the one-shot VMB name.
+func oneShotOf(t *testing.T, name string) string {
+	t.Helper()
+	return oneShotName(projectNamespace, name, string(getVMB(t, name).UID))
+}
+
 func newBackupReconciler(now time.Time) *BackupReconciler {
 	return &BackupReconciler{Client: k8sClient, Now: func() time.Time { return now }, Recorder: record.NewFakeRecorder(20)}
 }
@@ -173,7 +179,7 @@ func TestBackupOneShotCreatesOneVeleroBackup(t *testing.T) {
 	reconcileVMB(t, r, "once")
 	reconcileVMB(t, r, "once")
 	backups := listVelero(t, "Backup", vmbVeleroLabels("once"))
-	if len(backups) != 1 || backups[0].GetName() != VeleroName("vmb", projectNamespace, "once") {
+	if len(backups) != 1 || backups[0].GetName() != oneShotOf(t, "once") {
 		t.Fatalf("backups %v", backups)
 	}
 	selectors, _, _ := unstructured.NestedSlice(backups[0].Object, "spec", "orLabelSelectors")
@@ -334,7 +340,7 @@ func TestBackupFailedOneShotIsNotRetried(t *testing.T) {
 	createVMB(t, "fail", v1alpha1.VirtualMachineBackupSpec{VMRef: "fail-vm"})
 	r := newBackupReconciler(testNow)
 	reconcileVMB(t, r, "fail")
-	name := VeleroName("vmb", projectNamespace, "fail")
+	name := oneShotOf(t, "fail")
 	backup, err := getVelero(t, "Backup", name)
 	if err != nil {
 		t.Fatal(err)
@@ -400,7 +406,7 @@ func TestBackupPruneIgnoresOneShots(t *testing.T) {
 	createVMB(t, "keep1", v1alpha1.VirtualMachineBackupSpec{VMRef: "keep1-vm", Keep: 1})
 	r := newBackupReconciler(testNow)
 	reconcileVMB(t, r, "keep1")
-	created, err := getVelero(t, "Backup", VeleroName("vmb", projectNamespace, "keep1"))
+	created, err := getVelero(t, "Backup", oneShotOf(t, "keep1"))
 	if err != nil {
 		t.Fatal(err)
 	}

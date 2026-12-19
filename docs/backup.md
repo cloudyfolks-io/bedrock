@@ -202,8 +202,15 @@ its stored backups.
   again, Velero deletes them, with their data, when they expire (30 days for
   a one-shot backup, a year for a scheduled one). Otherwise delete them by
   hand: `kubectl -n velero delete backup <name>` and the objects in the old
-  bucket. Until then a new `VirtualMachineBackup` with the same name in the
-  same project counts them as its own.
+  bucket.
+- A `VirtualMachineBackup` owns only its own Velero backups. Bedrock labels
+  each Velero Backup and Schedule with the UID of the object
+  (`bedrock.cloudyfolks.io/backup-uid`), and the Velero Backup of a one-shot
+  backup has a name made from that UID. A new `VirtualMachineBackup` with the
+  name of a deleted one takes a new backup; it does not count, show or delete
+  the backups left by the old one. A Velero backup made by an older release
+  has no UID label: it belongs to the object of its name only if it was
+  created after that object.
 
 ## Backups stay when the VM is deleted
 

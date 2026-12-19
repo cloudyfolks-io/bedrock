@@ -105,7 +105,7 @@ func TestBackupOneShotCarriesTheVMSpec(t *testing.T) {
 	createVM(t, "oneshotsnap-vm")
 	createVMB(t, "oneshotsnap", v1alpha1.VirtualMachineBackupSpec{VMRef: "oneshotsnap-vm"})
 	reconcileVMB(t, newBackupReconciler(testNow), "oneshotsnap")
-	backup, err := getVelero(t, "Backup", VeleroName("vmb", projectNamespace, "oneshotsnap"))
+	backup, err := getVelero(t, "Backup", oneShotOf(t, "oneshotsnap"))
 	if err != nil {
 		t.Fatal(err)
 	}

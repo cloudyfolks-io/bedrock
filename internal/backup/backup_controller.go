@@ -379,16 +379,26 @@ func (r *BackupReconciler) ensureVelero(ctx context.Context, vmb *v1alpha1.Virtu
 		if err := ssa.Apply(ctx, r.Client, applied, v1alpha1.BackupFieldManager); err != nil {
 			return nil, err
 		}
-		return r.listVelero(ctx, backupListGVK, labels)
+		return r.ownedVelero(ctx, vmb, labels)
 	}
-	backups, err := r.listVelero(ctx, backupListGVK, labels)
+	backups, err := r.ownedVelero(ctx, vmb, labels)
 	if err != nil || len(backups) > 0 || !isFresh(vmb) || heldBy != "" {
 		return backups, err
 	}
 	if err := client.IgnoreAlreadyExists(r.Client.Create(ctx, desired, client.FieldOwner(v1alpha1.BackupFieldManager))); err != nil {
 		return nil, err
 	}
-	return r.listVelero(ctx, backupListGVK, labels)
+	return r.ownedVelero(ctx, vmb, labels)
+}
+
+// ownedVelero lists the Velero Backups of the VirtualMachineBackup: those
+// with its labels, less those of a former object of the same name.
+func (r *BackupReconciler) ownedVelero(ctx context.Context, vmb *v1alpha1.VirtualMachineBackup, labels map[string]string) ([]unstructured.Unstructured, error) {
+	backups, err := r.listVelero(ctx, backupListGVK, labels)
+	if err != nil {
+		return nil, err
+	}
+	return ownedBackups(*vmb, backups), nil
 }
 
 func (r *BackupReconciler) skippingWhenResumed(ctx context.Context, desired *unstructured.Unstructured) (*unstructured.Unstructured, error) {
@@ -710,7 +720,7 @@ func (r *BackupReconciler) removeVeleroObjects(ctx context.Context, vmb *v1alpha
 	if err := client.IgnoreNotFound(r.Client.Delete(ctx, schedule)); err != nil {
 		return 0, err
 	}
-	backups, err := r.listVelero(ctx, backupListGVK, v1alpha1.TenantLabels("VirtualMachineBackup", vmb.Name, scope.Tenant, scope.Project))
+	backups, err := r.ownedVelero(ctx, vmb, v1alpha1.TenantLabels("VirtualMachineBackup", vmb.Name, scope.Tenant, scope.Project))
 	if err != nil {
 		return 0, err
 	}
