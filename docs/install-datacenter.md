@@ -20,7 +20,7 @@ Read the whole page before you start. The preflight of `bedrock init` and
 | Memory | Size each host for Ceph and the kubelet reservations. Two OSDs, one mon, one mgr, one mds and one rgw request 16 GiB on a host (see `docs/storage.md`). The kubelet keeps 6 GiB plus 1 GiB for eviction (see `docs/upgrade.md`). The defaults fit hosts with 128 GiB. | Not checked. |
 | System disk | At least 20 GiB free on `/var/lib`, 100 GiB when you adopt a Ceph cluster. | `disk` warns. |
 | etcd disk | `/var/lib/k0s/etcd` of each controller on a low-latency disk: fsync p99 below 10 ms (NVMe, or a dedicated SSD). A slow disk delays the lease renewals of the API VIP and the controllers, and an upgrade writes a bundle of several GB onto each host. Check it with `fio --name=etcd --directory=/var/lib/k0s --rw=write --ioengine=sync --fdatasync=1 --size=22m --bs=2300`: the 99th percentile of `fsync/fdatasync/sync_file_range` `sync` must be below 10000 usec. | Not checked. The alert of frequent etcd leader changes names slow fdatasync (`docs/alerts.md`). |
-| OSD disks | Whole, empty disks. Name them by `/dev/disk/by-id/...`, because `/dev/sdX` names can change after a reboot. | `bedrock init` refuses a device of the first host that is not a block device or that has a signature (a file system, a partition table, LVM). Devices of joined hosts are not probed: see Step 5. |
+| OSD disks | Whole, empty disks. Name them by `/dev/disk/by-id/...`, because `/dev/sdX` names can change after a reboot. | `bedrock init` refuses a device of the first host that is not a block device or that has a signature (a file system, a partition table, LVM). The agent of each host probes the devices of its Host the same way, and the operator leaves such a device out of Ceph: see Step 5. |
 | Swap | Off. | `swap` is fatal. |
 | OS | A release in `supportedOS` of `release/components.yaml`, with systemd and cgroup v2. | `os`, `systemd` and `cgroup-v2` are fatal. |
 | Clock | Synchronized with NTP on every host, from a time source the host reaches without the cluster network. Ceph monitors refuse a large clock skew. | `ntp` refuses. |
@@ -287,9 +287,35 @@ kubectl patch host <node> --type merge \
   -p '{"spec":{"storage":{"devices":["/dev/disk/by-id/wwn-...","/dev/disk/by-id/wwn-..."]}}}'
 ```
 
-Bedrock does not probe these disks. Rook skips a disk that has a file
-system or partitions, and the storage condition then waits for that OSD.
-Wipe the disks in Step 1.
+The agent of the host probes each disk with the checks of `bedrock init`.
+The operator gives a disk to Rook only when the probe is clean. It leaves
+out a disk that is not a block device, that has a signature (a file system,
+a partition table, LVM, an old BlueStore OSD) or that keeps a copy of a
+BlueStore label. Rook would skip such a disk without an OSD, or start an old
+OSD from it. The same applies to a disk that you add to a Host later.
+
+The condition `StorageDevicesAccepted` of the Host says which disks are left
+out, and why:
+
+```sh
+kubectl get host <node> -o jsonpath='{.status.conditions[?(@.type=="StorageDevicesAccepted")]}{"\n"}'
+kubectl get host <node> -o jsonpath='{.status.storage.devices}{"\n"}'
+```
+
+The reasons are `DeviceNotClean` (wipe the disk), `DeviceProbeFailed` (the
+agent cannot probe it, the message says why) and `DeviceNotProbed` (the
+agent has not reported yet, usually for a few seconds). `StorageReady` of
+the Cluster is `False` while a disk is left out, with the reason
+`DevicesNotAccepted` once the other OSDs are up.
+
+To give a refused disk to Rook, wipe it with the loop of Step 1, or with
+`sudo bedrock reset --yes --wipe-disk <disk>` on a host that you reset. The
+agent probes a refused disk again at each report, about once a minute. Check
+the disk name twice before you wipe it.
+
+A disk that the CephCluster has already stays there: the agent probes a
+clean disk once, and Rook writes on it afterwards. The disks of a cluster
+that you upgrade from a release without this probe also stay.
 
 ## Step 6: Wait for the storage
 
