@@ -103,6 +103,9 @@ Costs of this layout:
 - Do not create other VLAN interfaces of `bond0` with the VLAN id of a
   provider network on a gateway host: the kernel takes that VLAN, and the
   provider network gets no traffic on that host.
+- A planned move of a gateway port (an upgrade drains its host) can cut the
+  router port of a VPC for about 8 s with Layer-2 elastic IPs. See
+  [Planned gateway moves](#planned-gateway-moves).
 - Qualify the layout on the simulated fabric (the one-bond scenarios of S1-B)
   before you run production on it; until then it has passed only the kernel
   check below.
@@ -274,6 +277,32 @@ to the dead leader, and raft fails such a command only after two election
 timers. The new gateway forwards only after its claim is committed, so the SB
 session and the election, not BFD, set the worst case. Elastic IPs with distributed NAT on other hosts lose nothing.
 
+### Planned gateway moves
+
+An upgrade drains each gateway host in turn, and its gateway ports move to
+another gateway host and back. OVN moves a port at once: the old chassis
+releases it and the new one claims it in the same millisecond. What remains
+is the time the outside network takes to learn the new place of the
+router port's MAC.
+
+- **Known limitation: one-bond layout with Layer-2 elastic IPs
+  (`eipMode: l2`).** The router port of a VPC (its external gateway address)
+  can be unreachable from outside for about 8 s at each planned move: the
+  ToRs learn the MAC on the new host's port only from the gratuitous ARPs of
+  the new chassis, and the first one can come too early or get lost. The
+  simulated fabric (S1-C) measured 8.2 s and 8.1 s at the two moves of one
+  upgrade, and 1.1 s for the same moves in another upgrade. The elastic IPs
+  of the VMs (distributed NAT on their own hosts) lost at most 1.2 s. A
+  later Fabric release fixes it (a gratuitous ARP again once the flows of
+  the new chassis are in place). Until then, expect one gap of up to about
+  8 s for traffic to the router port at each gateway move in an upgrade
+  window.
+- **Two bonds, and BGP elastic IPs.** Planned moves stay under 1.5 s
+  (S1-B: at most 1.4 s with routed /32s; no MAC table to relearn).
+
+The unplanned failover of the table above (a gateway host that stops) is not
+affected: 3.8 s on the one-bond layout in S1-C.
+
 The tunnel BFD Settings go to the Fabric controller flags `--tunnel-bfd-*`,
 which set the `NB_Global` options `bfd-min-rx`, `bfd-min-tx` and `bfd-mult`;
 `ovn-controller` writes them to every tunnel interface. Detection takes about
@@ -428,3 +457,6 @@ before tenants use it (about half a day). Record each result.
     leader change) and an API probe through the VIP and through the
     `kubernetes` Service: no gap. In the lab, a bundle download over the
     shared links made the in-cluster API fail for about 28 s.
+14. **One-bond layout with Layer-2 elastic IPs only.** Move a gateway port
+    as an upgrade does (drain its host) and record the gap of the router
+    port from outside; see [Planned gateway moves](#planned-gateway-moves).
