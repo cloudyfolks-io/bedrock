@@ -176,9 +176,8 @@ The operator does not restart a VM.
 Raise the MTU only with a planned VM restart.
 
 When no MTU is set, Fabric gives the pod interface of the guest the MTU of the node NIC minus 100 (the pod MTU of the node, or `podMTU`).
-Fabric v1.2.8 gives the guest the same value in the DHCP option `mtu` (and in the IPv6 router advertisement): the smallest pod MTU of the nodes, which each Fabric agent writes to the Node annotation `fabric.cloudyfolks.io/pod_mtu`.
-Fabric v1.2.7 gives the DHCP MTU 1400, which is 1500 minus 100, while the interface has the larger pod MTU: a guest that honours DHCP then uses 1400.
-With Fabric v1.2.7, set `network.mtu` (or `spec.mtu`) to make the two agree, for example to 8900 on node NICs with an MTU of 9000.
+Fabric (v1.2.9 and later) gives the guest the same value in the DHCP option `mtu` (and in the IPv6 router advertisement): the smallest pod MTU of the nodes, which each Fabric agent writes to the Node annotation `fabric.cloudyfolks.io/pod_mtu`.
+Fabric v1.2.7, which earlier Bedrock releases pinned, gave the DHCP MTU 1400 while the interface had the larger pod MTU, so `network.mtu` had to be set to make the two agree; with v1.2.9 they agree without it.
 Geneve adds 100 bytes to every packet between nodes.
 Keep `network.mtu` and `spec.mtu` at or below the MTU of the node NICs minus 100.
 A larger value drops or fragments the packets between nodes.
@@ -508,7 +507,7 @@ Provider networks on one interface share the list.
 `bond0.10` stays a kernel VLAN device with the management address when Fabric puts `bond0` into the OVS bridge on a gateway host: Linux delivers VLAN 10 to `bond0.10` before OVS sees it, so the management network does not pass through OVS.
 A restart of `ovs-ovn` (a Fabric upgrade restarts it) and a reboot leave it alone, and kube-vip keeps the API VIP on `bond0.10`.
 The operator does not write the list to the Fabric `ProviderNetwork`: Fabric v1.2.7 moves the addresses of a listed interface to an OVS internal port that gets no frame while `bond0.10` exists, and the host loses its management network.
-Fabric v1.2.8 keeps a listed interface as a kernel device and puts back the addresses that an earlier version moved to an internal port.
+Fabric v1.2.9, which Bedrock pins, keeps a listed interface as a kernel device and puts back the addresses that an earlier version moved to an internal port.
 Each entry is `<interface>.<vlan id>` on the interface of the provider network, at most 15 characters, with a VLAN id from 1 to 4094 that no provider network on the same interface uses: the kernel would take that VLAN before OVS.
 Without the entry, `bedrock init` refuses a management interface that is a VLAN interface of a provider interface (see [Management and provider interfaces](network-reference.md#management-and-provider-interfaces)).
 An upgrade takes the list off a Fabric `ProviderNetwork` that an earlier Bedrock wrote; Fabric then removes the internal port and puts the addresses back on the VLAN interface.
@@ -1135,7 +1134,7 @@ The Traefik of Bedrock reads IngressRoutes, Middlewares, ServersTransports and I
 | `network.eip-mode` | `l2` | How elastic IPs reach the physical network: `l2` or `bgp`. |
 | `network.provider-networks` | empty | JSON list of provider networks with name, interface, vlan, cidr, gateway, excludeIPs, role, providerName and vlanInterfaces. |
 | `network.bgp.local-asn` | empty | Local AS number of the FRR agent. |
-| `network.bgp.router-id` | empty | Must stay empty. One cluster-wide router id gave every gateway node the same id, which BGP peers refuse; each gateway node uses its InternalIP. To choose the id of a node, set the Node annotation `fabric.cloudyfolks.io/bgp_router_id` (Fabric v1.2.8 and later) with a different address on each gateway node. |
+| `network.bgp.router-id` | empty | Must stay empty. One cluster-wide router id gave every gateway node the same id, which BGP peers refuse; each gateway node uses its InternalIP. To choose the id of a node, set the Node annotation `fabric.cloudyfolks.io/bgp_router_id` (Fabric v1.2.9 and later) with a different address on each gateway node. |
 | `network.bgp.peers` | empty | Comma list of `<ipv4>@<asn>`. |
 | `network.bgp.transit-network` | empty | Provider network that carries the router ports in bgp mode. |
 | `network.bgp.bfd` | `true` | Enable BFD on the BGP peers of the FRR agent. The Fabric `Vpc` of a Network in bgp mode always has BFD, and this Setting does not change it. |
@@ -1157,9 +1156,9 @@ The Traefik of Bedrock reads IngressRoutes, Middlewares, ServersTransports and I
 | `network.tenant-management.managed-cidr` | `100.80.0.0/13` | IPv4 network of `tenant-managed`. The gateway is its first host address. Bedrock reserves it. |
 | `network.policy-enforcement` | `standard` | NetworkPolicy enforcement of Fabric: `standard` blocks all traffic that no policy allows, `lax` also lets ARP, DHCP and ICMP through. A change reaches the cluster at the next upgrade run. |
 | `network.ovn-tls` | `false` (`bedrock init` records `true` on a new cluster) | Encrypt the OVN database connections of Fabric with TLS. A change reaches the cluster at the next upgrade run and restarts all OVN components. See [OVN database TLS](#ovn-database-tls). |
-| `network.tunnel-bfd-detect-multiplier` | empty | BFD packets on the Geneve tunnels that may be lost before a host counts as dead and another gateway host takes over its gateway ports, from 2 to 255. Empty keeps the OVS default 3. Needs Fabric v1.2.8. See [gateway failover](network-reference.md#gateway-failover). |
-| `network.tunnel-bfd-receive-interval-ms` | empty | Shortest interval in ms, from 100 to 60000, at which a host wants BFD packets on the tunnels. Empty keeps the OVS default 1000. Detection takes about the multiplier times the larger interval. Needs Fabric v1.2.8. |
-| `network.tunnel-bfd-transmit-interval-ms` | empty | Shortest interval in ms, from 100 to 60000, at which a host sends BFD packets on the tunnels. Empty keeps the OVS default 100. Needs Fabric v1.2.8. |
+| `network.tunnel-bfd-detect-multiplier` | empty | BFD packets on the Geneve tunnels that may be lost before a host counts as dead and another gateway host takes over its gateway ports, from 2 to 255. Empty keeps the OVS default 3. See [gateway failover](network-reference.md#gateway-failover). |
+| `network.tunnel-bfd-receive-interval-ms` | empty | Shortest interval in ms, from 100 to 60000, at which a host wants BFD packets on the tunnels. Empty keeps the OVS default 1000. Detection takes about the multiplier times the larger interval. |
+| `network.tunnel-bfd-transmit-interval-ms` | empty | Shortest interval in ms, from 100 to 60000, at which a host sends BFD packets on the tunnels. Empty keeps the OVS default 100. |
 | `network.peering.range` | `169.254.0.0/16` | IPv4 network from which each NetworkPeering without `connectCIDR` gets a /30 connect network. The prefix must be 30 or shorter. |
 | `network.services.provider-network` | empty | Name of the provider network with the role `services`. Every external Network attaches to it. Empty turns the services plane off. |
 | `network.services.identity-range` | empty | IPv4 network inside the services provider network. Each Network gets one address from it for source NAT. The prefix must be 30 or shorter. |

@@ -92,8 +92,8 @@ not write the list to the Fabric `ProviderNetwork`: Fabric v1.2.7 moved the
 addresses of a listed interface to an OVS internal port tagged 10, which
 never receives a frame while `bond0.10` exists, and the host lost its
 management network as soon as `bond0` joined the bridge (simnet finding
-F-1bond). Fabric v1.2.8 keeps listed interfaces as kernel devices too, and
-puts back the addresses that an earlier version moved.
+F-1bond). Fabric v1.2.9, which Bedrock pins, keeps listed interfaces as kernel
+devices too, and puts back the addresses that an earlier version moved.
 
 Costs of this layout:
 
@@ -191,7 +191,7 @@ the MAC tables age out. `primary_reselect failure`, or an `updelay` of at
 least the forwarding delay of the switch port, and three gratuitous ARPs and
 unsolicited neighbour advertisements avoid it.
 
-Fabric (v1.2.8) watches the carrier of the provider interface of each
+Fabric (v1.2.9 and later) watches the carrier of the provider interface of each
 gateway node and moves the external gateways off a node that lost it; the
 alert `FabricProviderUplinkDown` reports it. A bond loses carrier only when
 the bond takes out its last member, which needs `miimon` (or LACP): a bond
@@ -206,7 +206,7 @@ move the gateways.
 | Host NICs, bonds, VLAN interfaces, OVS bridges | 9000 | The same on every host |
 | Geneve overhead | 100 bytes | Fabric subtracts it |
 | Pod MTU (`spec.network.podMTU`) | empty: 8900 | Ceph and live migration ride the overlay, so they gain from it |
-| Guest MTU (`network.mtu`) | 1500 | Safe for guests that talk to the internet. A Subnet `mtu` above the underlay MTU minus 100 is refused (`MTUExceedsUnderlay`). Empty: the guest interface gets the pod MTU (8900), and so does DHCP with Fabric v1.2.8; Fabric v1.2.7 offers 1400 by DHCP, so set a value there |
+| Guest MTU (`network.mtu`) | 1500 | Safe for guests that talk to the internet. A Subnet `mtu` above the underlay MTU minus 100 is refused (`MTUExceedsUnderlay`). Empty: the guest interface gets the pod MTU (8900), and so does DHCP (Fabric v1.2.9 and later; v1.2.7 offered 1400 by DHCP) |
 
 Rules:
 
@@ -261,8 +261,8 @@ the port, sends gratuitous ARP and keeps the MAC.
 
 | Phase | Default | Setting |
 |---|---|---|
-| Tunnel BFD detects the dead host | about 3 s: multiplier 3 x 1000 ms (OVS defaults; the transmit interval is 100 ms) | `network.tunnel-bfd-detect-multiplier`, `network.tunnel-bfd-receive-interval-ms`, `network.tunnel-bfd-transmit-interval-ms` (Fabric v1.2.8) |
-| The new gateway notices that its OVN SB server died with the host, when it was on that host, and commits its claim (to a new SB leader when the leader died too) | up to 2 s, plus the election when the SB leader died | Fabric chart `ovsOvn.ovnRemoteProbeInterval`, 1000 ms in Bedrock; `central.electionTimer`, 1000 ms in Bedrock (Fabric v1.2.8) |
+| Tunnel BFD detects the dead host | about 3 s: multiplier 3 x 1000 ms (OVS defaults; the transmit interval is 100 ms) | `network.tunnel-bfd-detect-multiplier`, `network.tunnel-bfd-receive-interval-ms`, `network.tunnel-bfd-transmit-interval-ms` (Fabric v1.2.9) |
+| The new gateway notices that its OVN SB server died with the host, when it was on that host, and commits its claim (to a new SB leader when the leader died too) | up to 2 s, plus the election when the SB leader died | Fabric chart `ovsOvn.ovnRemoteProbeInterval`, 1000 ms in Bedrock; `central.electionTimer`, 1000 ms in Bedrock (Fabric v1.2.9) |
 | Claim, gratuitous ARP, ToR MAC move | about 1 s | none |
 
 Measured on the simulated fabric: about 2 s with tunnel BFD 300 ms x 3 and
@@ -281,8 +281,9 @@ the multiplier times the larger of the receive and transmit intervals.
 Empty keeps the OVS default. The intervals take 100 to 60000 ms and the
 multiplier 2 to 255. They are values of the Fabric release: a change reaches
 the cluster at the next upgrade run and restarts the Fabric controller; the
-hosts apply it to their tunnels without a restart. They need Fabric v1.2.8:
-the Fabric v1.2.7 chart ignores them and keeps the OVS defaults.
+hosts apply it to their tunnels without a restart. Fabric v1.2.9, which
+Bedrock pins, renders them; the Fabric v1.2.7 chart ignored them and kept the
+OVS defaults.
 
 Shorter timers shorten the failover but run in `ovs-vswitchd` on every host:
 a busy or briefly stalled host then counts as dead and moves its gateway
@@ -300,7 +301,7 @@ Used only with `network.eip-mode: bgp`.
 | `network.bgp.local-asn` | none | The cluster ASN (private, for example 65010) |
 | `network.bgp.peers` | none | `<ToR address>@<ASN>` on the transit VLAN, one per ToR |
 | `network.bgp.transit-network` | none | The provider network of the transit VLAN |
-| `network.bgp.router-id` | empty | Must stay empty (a value is refused): each gateway node uses its InternalIP. To choose the id of a node, set the Node annotation `fabric.cloudyfolks.io/bgp_router_id` (Fabric v1.2.8), a different address on each gateway node |
+| `network.bgp.router-id` | empty | Must stay empty (a value is refused): each gateway node uses its InternalIP. To choose the id of a node, set the Node annotation `fabric.cloudyfolks.io/bgp_router_id` (Fabric v1.2.9), a different address on each gateway node |
 | `network.bgp.hold-time` / `keepalive-time` | `9s` / `3s` | Without BFD the hold time is the detection time |
 | `network.bgp.graceful-restart` | `true` | The ToR must be a GR helper: it keeps the routes while `fabric-frr` restarts |
 | `network.bgp.bfd` | `true` | BFD on every peer |
