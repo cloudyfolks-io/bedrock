@@ -50,6 +50,8 @@ type AddonInput struct {
 	CephMonFSID    string
 	CephProblems   []string
 	CephxLive      LiveCephx
+	// CephDevices are the devices of each node in the live CephCluster.
+	CephDevices map[string][]string
 	// HostSources are the node InternalIPs as /32, the source of host
 	// traffic to a pod on another node (release.HostSources).
 	HostSources []string
@@ -168,6 +170,10 @@ func (r *AddonReconciler) input(ctx context.Context, cluster v1alpha1.Cluster) (
 	}
 	input := AddonInput{Cluster: cluster, Hosts: hosts.Items, HostSources: release.HostSources(nodes.Items), Settings: values, Bundle: r.Bundle, PlatformCA: platformCA, WebhookToken: string(secretData(token, WebhookTokenKey)), AuthnInstalled: installed, UploadProxyCA: uploadProxyCA, ProxyInstalled: proxyInstalled, CephMonFSID: monFSID}
 	input.CephxLive, err = readLiveCephx(ctx, r.Client, r.Exec, values[cephxCipherKey])
+	if err != nil {
+		return AddonInput{}, err
+	}
+	input.CephDevices, err = readCephDevices(ctx, r.Client)
 	if err != nil {
 		return AddonInput{}, err
 	}

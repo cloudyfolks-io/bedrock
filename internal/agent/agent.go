@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"fmt"
+	"io/fs"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -51,6 +52,8 @@ type Deps struct {
 	AuthnOwner   apiserver.Owner
 	EtcdEndpoint string
 	AdminClient  func(kubeconfig string) (client.Client, error)
+	// Stat reads a device of spec.storage.devices; nil is os.Stat.
+	Stat func(string) (fs.FileInfo, error)
 }
 
 func Run(ctx context.Context, c client.WithWatch, deps Deps) error {
@@ -198,14 +201,14 @@ func watchOwn(ctx context.Context, c client.WithWatch, name string) (<-chan stru
 }
 
 // onlyReportsChanged is true when a Host changed in nothing but what
-// the agent measures and reports itself (inventory, checks, report time,
-// the reboot sentinel) or the reboot checks of the operator. The agent
-// never acts on these: its own status write must not wake it again, or a
-// value that changes on every read (the free space of /var/lib on a busy
-// controller) runs the whole loop back to back (round 5: e2e-0 wrote its
-// Host every 1.4 s and its agent used more than one core). The operator
-// writes the reboot checks every 10 seconds while the host needs a reboot,
-// which can last as long as another host stays cordoned.
+// the agent measures and reports itself (inventory, checks, device probes,
+// report time, the reboot sentinel) or the reboot checks of the operator.
+// The agent never acts on these: its own status write must not wake it
+// again, or a value that changes on every read (the free space of /var/lib
+// on a busy controller) runs the whole loop back to back (round 5: e2e-0
+// wrote its Host every 1.4 s and its agent used more than one core). The
+// operator writes the reboot checks every 10 seconds while the host needs
+// a reboot, which can last as long as another host stays cordoned.
 func onlyReportsChanged(previous, next *v1alpha1.Host) bool {
 	if previous == nil || next == nil {
 		return false
@@ -216,6 +219,7 @@ func onlyReportsChanged(previous, next *v1alpha1.Host) bool {
 		host.ManagedFields = nil
 		host.Status.Inventory = v1alpha1.Inventory{}
 		host.Status.Checks = nil
+		host.Status.Storage = nil
 		host.Status.ReportedAt = nil
 		host.Status.RebootRequired = false
 		host.Status.RebootGate = nil
@@ -258,6 +262,7 @@ func tick(ctx context.Context, c client.Client, deps Deps) (inventoryErr, writeE
 	}
 	next := v1alpha1.HostStatus{
 		Inventory:    gathered.Inventory,
+		Storage:      storageStatus(ctx, deps, current),
 		Applied:      current.Status.Applied,
 		AgentVersion: deps.Version,
 		K0sVersion:   probedK0sVersion(ctx, deps),

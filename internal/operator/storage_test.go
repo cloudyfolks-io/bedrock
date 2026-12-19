@@ -5,7 +5,9 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	sigyaml "sigs.k8s.io/yaml"
 
@@ -19,11 +21,18 @@ func storageInput(hosts []v1alpha1.Host, replicas string) AddonInput {
 	return AddonInput{Hosts: hosts, Settings: map[string]string{"storage.replicas": replicas}, Bundle: bundle}
 }
 
+// osdHost is a host whose agent found every device clean.
 func osdHost(name string, devices ...string) v1alpha1.Host {
 	host := v1alpha1.Host{}
 	host.Name = name
 	host.Spec.Roles = []string{v1alpha1.RoleControlPlane, v1alpha1.RoleCephOSD}
 	host.Spec.Storage.Devices = devices
+	if len(devices) > 0 {
+		host.Status.Storage = &v1alpha1.HostStorageStatus{}
+		for _, device := range devices {
+			host.Status.Storage.Devices = append(host.Status.Storage.Devices, v1alpha1.DeviceProbe{Path: device, Block: true, ProbedAt: metav1.NewTime(time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC))})
+		}
+	}
 	return host
 }
 

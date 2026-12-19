@@ -601,6 +601,60 @@ spec:
                 - backup
                 - completedAt
                 type: object
+              storage:
+                description: |-
+                  Storage is the probe of spec.storage.devices by the agent. The
+                  operator gives a device to Rook only when the probe is clean, or when
+                  the CephCluster has the device already (condition
+                  StorageDevicesAccepted).
+                properties:
+                  devices:
+                    items:
+                      description: |-
+                        DeviceProbe is what the agent found on a device of spec.storage.devices,
+                        with the probe of bedrock init: blkid and the copies of a BlueStore label.
+                      properties:
+                        block:
+                          description: Block is true for a block device.
+                          type: boolean
+                        blueStoreCopyAt:
+                          description: |-
+                            BlueStoreCopyAt is the offset of a copy of a BlueStore label, such as
+                            "1 GiB", on a device without a signature at its start.
+                          type: string
+                        cephFSID:
+                          description: |-
+                            CephFSID is the fsid of the Ceph cluster in the BlueStore label or the
+                            LVM tags of the device.
+                          type: string
+                        error:
+                          description: Error says why the probe failed.
+                          type: string
+                        path:
+                          description: Path is the device as spec.storage.devices
+                            names it.
+                          type: string
+                        probedAt:
+                          description: |-
+                            ProbedAt is when the agent found this result. A clean device is
+                            probed once: Rook writes BlueStore on it afterwards. Another result is
+                            probed again at each report, so a wiped device is seen.
+                          format: date-time
+                          type: string
+                        signature:
+                          description: |-
+                            Signature is the type that blkid reports, such as ceph_bluestore,
+                            LVM2_member, a partition table or a file system.
+                          type: string
+                      required:
+                      - path
+                      - probedAt
+                      type: object
+                    type: array
+                    x-kubernetes-list-map-keys:
+                    - path
+                    x-kubernetes-list-type: map
+                type: object
             type: object
         required:
         - spec

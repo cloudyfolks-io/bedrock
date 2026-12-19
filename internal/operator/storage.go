@@ -37,9 +37,9 @@ func RenderStorage(in AddonInput) (Rendered, error) {
 	if adopt := in.Cluster.Spec.Storage.Adopt; adopt != nil {
 		return renderAdopted(in, *adopt)
 	}
-	hosts := osdHosts(in.Hosts)
+	hosts, refused := acceptedOSDHosts(in)
 	if len(hosts) == 0 {
-		return noDevices(), nil
+		return withoutDevices(refused), nil
 	}
 	image, replicas, err := storageSettings(in)
 	if err != nil {
@@ -52,11 +52,20 @@ func RenderStorage(in AddonInput) (Rendered, error) {
 	plan := planCephx(in, nil)
 	cluster := cephCluster(image, hosts, monCount(replicas), replicas, plan, sizing)
 	objects := slices.Concat([]*unstructured.Unstructured{cephConfigOverride(), cluster}, storageObjects(replicas, hosts, hostingNames(in), sizing))
-	return Rendered{Objects: objects, Probes: storageProbes(cephGate(deviceCount(hosts)), len(hosts)), Conditions: plan.Conditions}, nil
+	return Rendered{Objects: objects, Probes: storageProbes(refusedGate(cephGate(deviceCount(hosts)), refused), len(hosts)), Conditions: plan.Conditions}, nil
 }
 
 func noDevices() Rendered {
 	return Rendered{SkipReason: "NoDevices", SkipMessage: "no host with role ceph-osd lists a storage device"}
+}
+
+// withoutDevices is the skip when no device is given to Rook: none listed,
+// or all left out (refused lists them).
+func withoutDevices(refused string) Rendered {
+	if refused != "" {
+		return devicesNotAccepted(refused)
+	}
+	return noDevices()
 }
 
 func storageSettings(in AddonInput) (string, int, error) {

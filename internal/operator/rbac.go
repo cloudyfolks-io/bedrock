@@ -242,7 +242,11 @@ func renderedAddonKinds(bundle release.Bundle) ([]schema.GroupVersionKind, error
 
 func sampleAddonInputs(bundle release.Bundle) []AddonInput {
 	cluster := v1alpha1.Cluster{Spec: v1alpha1.ClusterSpec{API: v1alpha1.APISpec{VIP: "10.0.0.10"}}}
-	hosts := []v1alpha1.Host{{ObjectMeta: metav1.ObjectMeta{Name: "sample"}, Spec: v1alpha1.HostSpec{Roles: []string{v1alpha1.RoleCephOSD}, Storage: v1alpha1.HostStorageSpec{Devices: []string{"/dev/sample"}}}}}
+	hosts := []v1alpha1.Host{{
+		ObjectMeta: metav1.ObjectMeta{Name: "sample"},
+		Spec:       v1alpha1.HostSpec{Roles: []string{v1alpha1.RoleCephOSD}, Storage: v1alpha1.HostStorageSpec{Devices: []string{"/dev/sample"}}},
+		Status:     v1alpha1.HostStatus{Storage: &v1alpha1.HostStorageStatus{Devices: []v1alpha1.DeviceProbe{{Path: "/dev/sample", Block: true}}}},
+	}}
 	secret := &corev1.Secret{Data: map[string][]byte{"tls.crt": []byte("crt"), "tls.key": []byte("key")}}
 	ca := &corev1.Secret{Data: map[string][]byte{"ca.crt": []byte("ca"), "tls.crt": []byte("ca"), "tls.key": []byte("key")}}
 	letsEncrypt := withSettings(sampleSettings(), map[string]string{"platform.tls-mode": "LetsEncrypt", "letsencrypt.email": "ops@example.com"})

@@ -9,6 +9,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -89,8 +90,24 @@ func (r *HostReconciler) reconcileHost(ctx context.Context, req ctrl.Request) (c
 	if err := r.ensureHostConfig(ctx, host, cluster); err != nil {
 		return ctrl.Result{}, err
 	}
+	cephDevices, err := readCephDevices(ctx, r.Client)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
 	next := hostStatus(host, &node, metav1.ConditionTrue, "RolesApplied", "")
+	setStorageDevicesCondition(&next, host, cephDevices[host.Name], clusterAdoptFSID(cluster))
 	return ctrl.Result{RequeueAfter: waitImports}, r.updateStatus(ctx, host, next)
+}
+
+// setStorageDevicesCondition says on the Host which of its devices the
+// operator leaves out of the CephCluster, and why.
+func setStorageDevicesCondition(status *v1alpha1.HostStatus, host v1alpha1.Host, live []string, adoptFSID string) {
+	condition := storageDevicesCondition(host, live, adoptFSID)
+	if condition == nil {
+		meta.RemoveStatusCondition(&status.Conditions, v1alpha1.ConditionStorageDevicesAccepted)
+		return
+	}
+	v1alpha1.SetCondition(&status.Conditions, *condition)
 }
 
 const (

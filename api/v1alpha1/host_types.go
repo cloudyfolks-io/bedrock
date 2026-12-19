@@ -24,11 +24,29 @@ const (
 	// ConditionNMStateAvailable tells, on a managed host, whether the
 	// nmstate handler can run: it needs an active NetworkManager.
 	ConditionNMStateAvailable = "NMStateAvailable"
+	// ConditionStorageDevicesAccepted tells, on a host with the ceph-osd
+	// role and storage devices, whether the operator gives every device of
+	// spec.storage.devices to Rook. The operator leaves out a device that
+	// the agent has not probed yet or that holds an old signature.
+	ConditionStorageDevicesAccepted = "StorageDevicesAccepted"
 
 	// ReasonImagesImporting of ImagesImported: k0s still imports the images
 	// of the bundle that bedrock join gave it. The node keeps the taint
 	// bedrock.cloudyfolks.io/images-importing meanwhile.
 	ReasonImagesImporting = "Importing"
+)
+
+// Reasons of the StorageDevicesAccepted condition.
+const (
+	ReasonDevicesAccepted = "Accepted"
+	// ReasonDeviceNotProbed: the agent of the host has not reported a probe
+	// of the device yet.
+	ReasonDeviceNotProbed = "DeviceNotProbed"
+	// ReasonDeviceProbeFailed: the agent could not probe the device.
+	ReasonDeviceProbeFailed = "DeviceProbeFailed"
+	// ReasonDeviceNotClean: the device holds a signature or a copy of a
+	// BlueStore label, the checks of bedrock init refuse it too.
+	ReasonDeviceNotClean = "DeviceNotClean"
 )
 
 // Fencing phases of HostFencingStatus.Phase.
@@ -151,6 +169,43 @@ type HostSpec struct {
 	Storage HostStorageSpec `json:"storage,omitempty"`
 	// +optional
 	BMC *BMCSpec `json:"bmc,omitempty"`
+}
+
+// DeviceProbe is what the agent found on a device of spec.storage.devices,
+// with the probe of bedrock init: blkid and the copies of a BlueStore label.
+type DeviceProbe struct {
+	// Path is the device as spec.storage.devices names it.
+	Path string `json:"path"`
+	// Block is true for a block device.
+	// +optional
+	Block bool `json:"block,omitempty"`
+	// Signature is the type that blkid reports, such as ceph_bluestore,
+	// LVM2_member, a partition table or a file system.
+	// +optional
+	Signature string `json:"signature,omitempty"`
+	// CephFSID is the fsid of the Ceph cluster in the BlueStore label or the
+	// LVM tags of the device.
+	// +optional
+	CephFSID string `json:"cephFSID,omitempty"`
+	// BlueStoreCopyAt is the offset of a copy of a BlueStore label, such as
+	// "1 GiB", on a device without a signature at its start.
+	// +optional
+	BlueStoreCopyAt string `json:"blueStoreCopyAt,omitempty"`
+	// Error says why the probe failed.
+	// +optional
+	Error string `json:"error,omitempty"`
+	// ProbedAt is when the agent found this result. A clean device is
+	// probed once: Rook writes BlueStore on it afterwards. Another result is
+	// probed again at each report, so a wiped device is seen.
+	ProbedAt metav1.Time `json:"probedAt"`
+}
+
+// HostStorageStatus is what the agent found on the storage devices.
+type HostStorageStatus struct {
+	// +optional
+	// +listType=map
+	// +listMapKey=path
+	Devices []DeviceProbe `json:"devices,omitempty"`
 }
 
 type CPUInfo struct {
@@ -378,6 +433,12 @@ type HostStatus struct {
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
 	// +optional
 	Inventory Inventory `json:"inventory,omitempty"`
+	// Storage is the probe of spec.storage.devices by the agent. The
+	// operator gives a device to Rook only when the probe is clean, or when
+	// the CephCluster has the device already (condition
+	// StorageDevicesAccepted).
+	// +optional
+	Storage *HostStorageStatus `json:"storage,omitempty"`
 	// +optional
 	Applied *AppliedConfig `json:"applied,omitempty"`
 	// +optional

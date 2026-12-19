@@ -204,18 +204,40 @@ func vipFreeCheck(ctx context.Context, e host.Exec, vip string) Result {
 
 func deviceCheck(device host.Device, adoptFSID string) Result {
 	name := "device-" + device.Path
+	if problem := DeviceProblem(device, adoptFSID); problem != "" {
+		return Result{Name: name, Fatal: true, Message: problem}
+	}
+	return Result{Name: name, Fatal: true, OK: true}
+}
+
+// DeviceProblem says why the device cannot become an OSD, or "" when it
+// can: a device with a signature or a copy of a BlueStore label is refused,
+// unless it holds a Ceph label of storage.adopt.fsid. bedrock init checks
+// its devices with it, the operator the devices that the agent probed.
+func DeviceProblem(device host.Device, adoptFSID string) string {
 	labelled := adoptFSID != "" && slices.Contains(cephSignatures, device.Signature) && device.CephFSID != ""
 	switch {
 	case !device.Block:
-		return Result{Name: name, Fatal: true, Message: "not a block device"}
+		return "not a block device"
 	case labelled && device.CephFSID != adoptFSID:
-		return Result{Name: name, Fatal: true, Message: fmt.Sprintf("Ceph label fsid %s does not match storage.adopt.fsid", device.CephFSID)}
+		return fmt.Sprintf("Ceph label fsid %s does not match storage.adopt.fsid", device.CephFSID)
 	case device.Signature != "" && !labelled:
-		return Result{Name: name, Fatal: true, Message: fmt.Sprintf("has a %s signature, wipe it first", device.Signature)}
+		return fmt.Sprintf("has a %s signature, wipe it first", device.Signature)
 	case device.Signature == "" && device.BlueStoreCopyAt != "":
-		return Result{Name: name, Fatal: true, Message: fmt.Sprintf("has a copy of a BlueStore label at %s that wipefs and sgdisk do not remove, and Rook would skip the disk as an OSD of another Ceph cluster: zero the first MiB at 0, 1, 10, 100 and 1000 GiB (see docs/install-datacenter.md, step 1)", device.BlueStoreCopyAt)}
+		return fmt.Sprintf("has a copy of a BlueStore label at %s that wipefs and sgdisk do not remove, and Rook would skip the disk as an OSD of another Ceph cluster: zero the first MiB at 0, 1, 10, 100 and 1000 GiB (see docs/install-datacenter.md, step 1)", device.BlueStoreCopyAt)
 	}
-	return Result{Name: name, Fatal: true, OK: true}
+	return ""
+}
+
+// ProbedDevice is the device that the agent reported in a probe.
+func ProbedDevice(probe v1alpha1.DeviceProbe) host.Device {
+	return host.Device{Path: probe.Path, Block: probe.Block, Signature: probe.Signature, CephFSID: probe.CephFSID, BlueStoreCopyAt: probe.BlueStoreCopyAt}
+}
+
+// CleanProbe tells whether the probe found a device that any cluster may
+// take: a block device without a signature or a copy of a BlueStore label.
+func CleanProbe(probe v1alpha1.DeviceProbe) bool {
+	return probe.Error == "" && DeviceProblem(ProbedDevice(probe), "") == ""
 }
 
 func AdoptChecks(adopt v1alpha1.AdoptSpec, facts host.Facts, adoptFacts host.AdoptFacts) []Result {

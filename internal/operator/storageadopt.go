@@ -46,7 +46,7 @@ func adoptedMonFSID(ctx context.Context, c client.Reader, cluster v1alpha1.Clust
 }
 
 func renderAdopted(in AddonInput, adopt v1alpha1.AdoptSpec) (Rendered, error) {
-	hosts := osdHosts(in.Hosts)
+	hosts, refused := acceptedOSDHosts(in)
 	phase := adoptPhase(in.Cluster)
 	if phase != v1alpha1.ReasonAdopted {
 		if reason, message := adoptWait(in.CephMonFSID, adopt, osdNodeNames(in.Hosts)); reason != "" {
@@ -54,7 +54,7 @@ func renderAdopted(in AddonInput, adopt v1alpha1.AdoptSpec) (Rendered, error) {
 		}
 	}
 	if len(hosts) == 0 {
-		return noDevices(), nil
+		return withoutDevices(refused), nil
 	}
 	image, replicas, err := storageSettings(in)
 	if err != nil {
@@ -73,7 +73,7 @@ func renderAdopted(in AddonInput, adopt v1alpha1.AdoptSpec) (Rendered, error) {
 	switch phase {
 	case v1alpha1.ReasonAdopted:
 		objects := slices.Concat([]*unstructured.Unstructured{cephConfigOverride(), cluster}, storageObjects(replicas, hosts, hostingNames(in), sizing))
-		return Rendered{Objects: objects, Probes: storageProbes(adoptedGate(cephGate(deviceCount(hosts)), in.CephProblems), len(hosts)), Conditions: plan.Conditions}, nil
+		return Rendered{Objects: objects, Probes: storageProbes(refusedGate(adoptedGate(cephGate(deviceCount(hosts)), in.CephProblems), refused), len(hosts)), Conditions: plan.Conditions}, nil
 	case "", v1alpha1.ReasonWaitingForIdentity, v1alpha1.ReasonWaitingForHosts:
 		quorum := adoptedCondition(v1alpha1.ReasonWaitingForQuorum, "the CephCluster is rendered and waits for every monitor to join the quorum")
 		return adoptionPending(cluster, v1alpha1.ReasonWaitingForQuorum, quorum), nil
