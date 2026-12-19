@@ -8,6 +8,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/fields"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -96,4 +97,31 @@ func TestShutdownPodCollectorListsInPagesAndCapsTheDeletes(t *testing.T) {
 	if err := c.List(context.Background(), &left); err != nil || len(left.Items) != 20 {
 		t.Fatalf("left %d pods, %v; want 20", len(left.Items), err)
 	}
+}
+
+func TestThePodCacheLeavesOutEndedPodsAndManagedFields(t *testing.T) {
+	scheme, err := Scheme()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for obj, by := range managerOptions(scheme).Cache.ByObject {
+		if _, ok := obj.(*corev1.Pod); !ok {
+			continue
+		}
+		if by.Field == nil || by.Transform == nil {
+			t.Fatalf("pod cache %+v", by)
+		}
+		for phase, want := range map[corev1.PodPhase]bool{corev1.PodRunning: true, corev1.PodPending: true, corev1.PodFailed: false, corev1.PodSucceeded: false} {
+			if got := by.Field.Matches(fields.Set{"status.phase": string(phase)}); got != want {
+				t.Errorf("pod cache keeps %s = %v, want %v", phase, got, want)
+			}
+		}
+		pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{ManagedFields: []metav1.ManagedFieldsEntry{{Manager: "kubelet"}}}}
+		out, err := by.Transform(pod)
+		if err != nil || len(out.(*corev1.Pod).ManagedFields) != 0 {
+			t.Fatalf("transform = %+v, %v", out, err)
+		}
+		return
+	}
+	t.Fatal("the manager caches every Pod of the cluster")
 }
