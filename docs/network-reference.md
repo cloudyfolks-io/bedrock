@@ -255,6 +255,18 @@ Requirements:
 - Storm control must not police the burst of gratuitous ARP after a gateway
   failover (one per gateway port).
 
+API VIP failover: kube-vip renews its lease every 2 s and holds the VIP while
+a renewal succeeds within 10 s (lease 15 s, renew deadline 10 s, retry 2 s).
+After a hard loss of the holder (power, kernel, a cut of its management
+links) another controller takes the lease when it runs out: up to about 15 s
+plus the retry and the gratuitous ARP, 19 to 20 s measured on the simulated
+fabric (S1-B). External clients, kubeconfigs and joins use the VIP and wait
+that long. In-cluster clients do not depend on the VIP: the `kubernetes`
+Service lists the management address of each controller, so pods, the
+operator and Velero keep the API through the other controllers. Planned
+restarts (upgrades) move the lease before they stop the holder: 0.2 s.
+Details in [kube-vip leases](network.md#kube-vip-leases).
+
 ## Gateway failover
 
 The external gateway of a VPC (its router port on a provider network) runs on

@@ -62,7 +62,13 @@ Plan these before you write `cluster.yaml`.
   `spec.api.vip`. kube-vip announces it with ARP, so it must be in the subnet
   of the management interface. `bedrock init` refuses a VIP outside that
   subnet, and a VIP that already answers ping. `spec.api.vipMode` must be
-  `arp`. BGP is not implemented.
+  `arp`. BGP is not implemented. kube-vip holds the VIP with a lease of
+  15 s (renew deadline 10 s, retry 2 s). When the holder is lost hard, the
+  VIP moves after the lease runs out: about 15 to 20 s without the API
+  through the VIP (19 to 20 s measured on the simulated fabric). In-cluster
+  clients do not use the VIP: the `kubernetes` Service lists the management
+  address of each controller. See
+  [kube-vip leases](network.md#kube-vip-leases).
 - **Management CIDR.** `bedrock init` reads it from the management
   interface. It stops when the interface has more than one IPv4 network: set
   `spec.network.managementCIDR` then. Bedrock limits NodePorts to this network.
