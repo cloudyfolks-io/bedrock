@@ -34,7 +34,7 @@ const (
 	apiVIPLeaseNamespace = "kube-system"
 	apiVIPLeaseName      = "plndr-cp-lock"
 	kubeVIPAppLabel      = "kube-vip"
-	defaultAPIVIPLease   = 10 * time.Second
+	defaultAPIVIPLease   = 15 * time.Second
 )
 
 func apiVIPMovedAnnotation(flow nodeFlow) string {

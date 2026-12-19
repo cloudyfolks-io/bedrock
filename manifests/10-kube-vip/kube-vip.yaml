@@ -75,12 +75,15 @@ spec:
             - configMapRef:
                 name: kube-vip
           env:
+            # The upstream defaults. 10/7/1 failed over 7 s faster, but on the
+            # simulated fabric etcd stalls of 7 to 13 s made the holder miss its
+            # renewal six times in 2.5 hours (S1-C).
             - name: vip_leaseduration
-              value: "10"
+              value: "15"
             - name: vip_renewdeadline
-              value: "7"
+              value: "10"
             - name: vip_retryperiod
-              value: "1"
+              value: "2"
             # Traefik's LoadBalancer Service uses the API VIP. kube-vip elects the
             # Services leader apart from the control-plane leader; with one lease
             # for both, the node that holds the API VIP also announces the Services.

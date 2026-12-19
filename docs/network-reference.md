@@ -234,7 +234,7 @@ proves every host pair.
 
 | Event | What moves | What the switch sees |
 |---|---|---|
-| API VIP failover (kube-vip, lease 10 s) | The VIP moves to another controller with that controller's MAC | Gratuitous ARP for the VIP from the new holder |
+| API VIP failover (kube-vip, lease 15 s) | The VIP moves to another controller with that controller's MAC | Gratuitous ARP for the VIP from the new holder |
 | L2 gateway failover (OVN, BFD between chassis) | The gateway port keeps its MAC and moves to another gateway host | MAC move of `#VPCs x #tenant provider networks` MACs to another port at once |
 | Live migration | Nothing on the provider network (NAT is centralized) | Nothing |
 
@@ -346,7 +346,7 @@ tunnel BFD 300 ms x 3, three hosts):
 | Gateway node loses both BGP sessions (`bgp-isolated`) | 11.8 s, then 1.1 s on its return |
 | Upgrade restarts `ovs-ovn` on the gateway node (gateway hold) | 1.2 to 2.7 s away, 1.2 s back |
 | Services-plane LoadBalancer VIP, holder lost / planned move | up to 1.1 s / 1.1 s |
-| API VIP (kube-vip 10/7/1 s), holder lost / planned move | 11.8 s (19 to 20 s with 15/10/2) / 1.2 s |
+| API VIP (kube-vip 15/10/2 s), holder lost / planned move | 19 to 20 s (11.8 s with 10/7/1, which lost the lease under etcd stalls of 7 to 13 s in S1-C) / 1.2 s |
 | Whole fabric down 150 s, then back | API 8 to 9 s, ovn-central 3/3 Ready 17 to 31 s, no manual step |
 
 A gateway node that returns keeps the hold label until it has been Ready
