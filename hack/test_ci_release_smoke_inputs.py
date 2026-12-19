@@ -157,7 +157,9 @@ class SmokeInputsTest(unittest.TestCase):
 
     def test_rejects_unapproved_fabric_identity_or_missing_verifier_pins_before_reading_zip(self):
         self.create_artifact()
-        for ref in (inputs.FABRIC_REF.replace("v1.2.7", "v1.2.6"), inputs.FABRIC_REF[:-1] + "0"):
+        older = re.sub(r":v[0-9]+\.[0-9]+\.[0-9]+@", ":v1.2.6@", inputs.FABRIC_REF)
+        other_digest = inputs.FABRIC_REF[:-1] + ("e" if inputs.FABRIC_REF.endswith("f") else "f")
+        for ref in (older, other_digest):
             self.binding["fabric_ref"] = ref
             with self.subTest(ref=ref), self.assertRaisesRegex(ValueError, "confirmed Fabric"), self.prepare():
                 self.fail("accepted unapproved Fabric")

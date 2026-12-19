@@ -14,7 +14,11 @@ import (
 )
 
 var fabricReleaseTag = regexp.MustCompile(`^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$`)
-var fabricACLReceiptVersion = k8sversion.MustParseSemantic("v1.2.7")
+
+// fabricMinimumVersion is the oldest Fabric release that Bedrock installs: v1.2.7 reports the applied ACL
+// generation, and v1.2.9 brings the tunnel BFD timers, the OVN election timer, the DHCP MTU and the provider
+// VLAN interfaces that the network settings and the gateway failover budget rely on.
+var fabricMinimumVersion = k8sversion.MustParseSemantic("v1.2.9")
 
 func FabricImageFromValues(raw []byte) (string, error) {
 	var values map[string]any
@@ -30,8 +34,8 @@ func FabricImageFromValues(raw []byte) (string, error) {
 		return "", fmt.Errorf("set global.registry.address, global.images.fabric.repository and global.images.fabric.tag with a vX.Y.Z@sha256 digest in the Fabric release values")
 	}
 	parsedVersion, err := k8sversion.ParseSemantic(version)
-	if err != nil || !parsedVersion.AtLeast(fabricACLReceiptVersion) {
-		return "", fmt.Errorf("the Fabric release must be v%s or later to report the applied ACL generation", fabricACLReceiptVersion)
+	if err != nil || !parsedVersion.AtLeast(fabricMinimumVersion) {
+		return "", fmt.Errorf("the Fabric release must be v%s or later", fabricMinimumVersion)
 	}
 	base := address + "/" + repository
 	if path.Clean(base) != base || strings.HasPrefix(base, "/") {

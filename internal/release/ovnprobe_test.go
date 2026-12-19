@@ -49,8 +49,8 @@ func TestOVNControllerNoticesADeadSBServerWithinTheFailoverBudget(t *testing.T) 
 }
 
 // The commit of the new gateway waits for a new raft leader when the dead host held the SB leader. The
-// election timer of the cluster was 5 s; 2 s keeps the election within the failover budget. The Fabric v1.2.8
-// chart passes central.electionTimer to the leader checker (OVN_ELECTION_TIMER); the v1.2.7 chart ignores it.
+// election timer of the cluster was 5 s; 2 s keeps the election within the failover budget. The Fabric chart
+// (v1.2.9 and later) passes central.electionTimer to the leader checker (OVN_ELECTION_TIMER).
 func TestOVNCentralElectsANewLeaderWithinTheFailoverBudget(t *testing.T) {
 	raw, err := os.ReadFile("../../release/values/fabric.yaml")
 	if err != nil {

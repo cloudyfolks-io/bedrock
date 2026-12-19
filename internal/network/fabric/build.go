@@ -352,7 +352,7 @@ func SecurityGroup(m Meta, ingress, egress []SGRule) *unstructured.Unstructured 
 }
 
 // ProviderNetwork renders a Fabric ProviderNetwork on iface. It never sets
-// spec.vlanInterfaces: Fabric up to v1.2.7 moves the addresses of a listed
+// spec.vlanInterfaces: Fabric before v1.2.9 moves the addresses of a listed
 // host VLAN interface to an OVS internal port that gets no frame while the
 // kernel VLAN device exists (the kernel takes the VLAN before OVS), and cuts
 // the management network of a one-bond host. Left alone, the host VLAN

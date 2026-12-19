@@ -16,7 +16,7 @@ var tunnelBFDValues = map[string]string{
 }
 
 // The Settings network.tunnel-bfd-* reach the Fabric chart value
-// networking.tunnelBfd, which Fabric v1.2.8 renders into the controller flags
+// networking.tunnelBfd, which Fabric v1.2.9 renders into the controller flags
 // --tunnel-bfd-* (NB_Global bfd-min-rx, bfd-min-tx and bfd-mult).
 func TestFabricValuesCarryTheTunnelBFDSettings(t *testing.T) {
 	raw, err := os.ReadFile("../../release/values/fabric.yaml")
@@ -39,7 +39,7 @@ func TestFabricValuesCarryTheTunnelBFDSettings(t *testing.T) {
 }
 
 // A Fabric chart with the tunnel BFD flags must get the placeholders, not a
-// number that Helm made of them. The vendored chart v1.2.7 has no such flag.
+// number that Helm made of them.
 func TestFabricControllerGetsTheTunnelBFDPlaceholders(t *testing.T) {
 	args := fabricControllerArgs(t)
 	var found []string
@@ -49,7 +49,7 @@ func TestFabricControllerGetsTheTunnelBFDPlaceholders(t *testing.T) {
 		}
 	}
 	if len(found) == 0 {
-		t.Skip("the vendored Fabric chart has no --tunnel-bfd-* flags (it predates v1.2.8)")
+		t.Fatal("the vendored Fabric chart renders no --tunnel-bfd-* flags; Fabric v1.2.9 does")
 	}
 	for flag, key := range map[string]string{"min-rx": "minRx", "min-tx": "minTx", "mult": "mult"} {
 		want := fmt.Sprintf("--tunnel-bfd-%s=%s", flag, tunnelBFDValues[key])

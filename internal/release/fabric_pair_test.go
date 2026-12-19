@@ -9,7 +9,7 @@ import (
 )
 
 func TestFabricImageFromValuesRequiresAnExplicitReleasePin(t *testing.T) {
-	const tag = "v1.2.7@" + ownDigest
+	const tag = "v1.2.9@" + ownDigest
 	const values = `crds:
   enabled: true
 global:
@@ -29,8 +29,9 @@ global:
 		{"missing repository", strings.Replace(values, "      repository: fabric\n", "", 1)},
 		{"mutable tag", strings.Replace(values, tag, "v1.2.6", 1)},
 		{"release without ACL receipt", strings.Replace(values, tag, "v1.2.6@"+ownDigest, 1)},
+		{"release without the tunnel BFD timers", strings.Replace(values, tag, "v1.2.8@"+ownDigest, 1)},
 		{"nonrelease tag", strings.Replace(values, tag, "dev@"+ownDigest, 1)},
-		{"malformed digest", strings.Replace(values, tag, "v1.2.7@sha256:01234", 1)},
+		{"malformed digest", strings.Replace(values, tag, "v1.2.9@sha256:01234", 1)},
 		{"malformed registry", strings.Replace(values, "ghcr.io/cloudyfolks-io", "https://ghcr.io/cloudyfolks-io", 1)},
 		{"duplicate key", values + "      tag: " + tag + "\n"},
 	} {

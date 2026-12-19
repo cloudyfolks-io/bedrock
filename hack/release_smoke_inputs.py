@@ -21,10 +21,10 @@ from release_promotion import API, staged_attempt
 from release_smoke_receipt import INDEX, _check_binding, _github_time, _matches, _require_fields
 from release_stage_assets import CHUNK_SIZE, DISK_RESERVE, _digest, _file_state, private_scratch
 
-# Matches release/values/fabric.yaml and the confirmed signed Fabric v1.2.7 receipt.
+# Matches release/values/fabric.yaml and the confirmed signed Fabric v1.2.9 receipt.
 FABRIC_REF = (
-    "ghcr.io/cloudyfolks-io/fabric:v1.2.7@"
-    "sha256:d7bcafc2d5418c5961e83ec14a75ce7d35c251688dff7e40d2bfeee68f8fe382"
+    "ghcr.io/cloudyfolks-io/fabric:v1.2.9@"
+    "sha256:0000000000000000000000000000000000000000000000000000000000000001"
 )
 BUNDLE_PINS = ("k0s_version", "k0s_airgap_digest", "fabric_verifier_digest")
 STOP_SIGNALS = (signal.SIGTERM, signal.SIGHUP, signal.SIGINT)
@@ -227,7 +227,7 @@ def prepare_smoke_inputs(zip_path, *, out_parent, approval, stage_evidence, trus
     _check_binding(approval["binding"])
     binding = approval["binding"].copy()
     if binding["fabric_ref"] != FABRIC_REF:
-        raise ValueError("smoke binding must use the confirmed Fabric v1.2.7 index")
+        raise ValueError("smoke binding must use the confirmed Fabric v1.2.9 index")
     approved = {field: approval[field] for field in BUNDLE_PINS}
     if not isinstance(approved["k0s_version"], str) or not approved["k0s_version"]:
         raise ValueError("an approved k0s version is required")

@@ -160,6 +160,6 @@ func TestDefaultGateAcceptsAPodDisruptionBudget(t *testing.T) {
 		"spec":     map[string]any{"maxUnavailable": int64(1)},
 	}}
 	if readiness := DefaultGate(budget); !readiness.Ready {
-		t.Fatalf("a PodDisruptionBudget in a release group, such as the ovn-central budget of Fabric v1.2.8, must not hold the install: %+v", readiness)
+		t.Fatalf("a PodDisruptionBudget in a release group, such as the ovn-central budget of Fabric v1.2.9, must not hold the install: %+v", readiness)
 	}
 }
