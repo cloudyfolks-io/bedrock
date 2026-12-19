@@ -6,7 +6,11 @@ import (
 	sigyaml "sigs.k8s.io/yaml"
 )
 
-var DefaultDisabledComponents = []string{"konnectivity-server", "metrics-server", "helm", "coredns"}
+// DefaultDisabledComponents are the k0s components Bedrock does not run.
+// Without the endpoint-reconciler of k0s, each kube-apiserver puts its own
+// address in the kubernetes Service (the lease reconciler) instead of the API
+// VIP, so in-cluster clients keep the API while the VIP moves.
+var DefaultDisabledComponents = []string{"konnectivity-server", "metrics-server", "helm", "coredns", "endpoint-reconciler"}
 
 type Config struct {
 	VIP string

@@ -454,10 +454,13 @@ If the identity range has no free address, the Network gets `Ready=False` with t
 ### kube-vip leases
 
 The kube-vip DaemonSet uses the upstream values: a lease time of 15 seconds, a renew deadline of 10 seconds and a retry period of 2 seconds.
-A slow lease write must not move an address, because each move resets every flow on it, and the API of every in-cluster client (the `kubernetes` Service points at the API VIP) is away until the new holder answers: a holder keeps the lease while each write takes less than 10 seconds.
+A slow lease write must not move an address, because each move resets every flow on it: a holder keeps the lease while each write takes less than 10 seconds.
 The S1-C round on the simulated fabric ran 10, 7 and 1 seconds and saw etcd stall lease writes for 7 to 13 seconds on its slow disks; the holder missed its renewal six times in 2.5 hours, and one move failed a Velero restore. The earlier values of 5, 3 and 1 seconds moved the addresses on a 3-second write.
 A node that stops loses its addresses to another node after the lease time, plus up to one retry period and the gratuitous ARP: about 19 to 20 seconds (11 to 12 seconds with 10, 7 and 1).
 The DaemonSet sets these values itself, so they win over the ConfigMap `kube-vip` of an older release.
+
+In-cluster clients do not use the API VIP. The `kubernetes` Service in `default` lists the management address of each controller (port 6443): Bedrock disables the k0s component `endpoint-reconciler`, which would write the VIP there, so each kube-apiserver adds its own `--advertise-address` and removes it when it stops (the kube-apiserver lease reconciler). Pods, operators and Velero keep the API while the VIP moves. A controller that stops stays in the list until its lease ends (about 15 seconds), and a client that picks it retries on another one. Upgrades add the component to `--disable-components` of `k0scontroller.service` on each controller at its K0sUpdate or K0sReconfigure step.
+In the S1-C round, the API VIP was unreachable for 20 seconds while the `kubernetes` Service (10.201.0.1) answered every request.
 
 ## Elastic IPs
 

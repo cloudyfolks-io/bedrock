@@ -28,7 +28,7 @@ func TestK0sUpdateDisablesTheK0sCoreDNSOfAnOldInstall(t *testing.T) {
 		t.Fatal(err)
 	}
 	unit := readFixtureFile(t, controllerUnitPath(root))
-	if !strings.Contains(unit, "--disable-components=konnectivity-server,metrics-server,helm,coredns ") {
+	if !strings.Contains(unit, "--disable-components=konnectivity-server,metrics-server,helm,coredns,endpoint-reconciler ") {
 		t.Fatalf("unit %q", unit)
 	}
 	reload := slices.Index(fake.calls, "systemctl daemon-reload")
@@ -79,8 +79,8 @@ func TestK0sReconfigureDisablesTheK0sCoreDNSAndRestartsOnce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(readFixtureFile(t, controllerUnitPath(root)), "helm,coredns ") {
-		t.Fatal("the unit must disable coredns")
+	if !strings.Contains(readFixtureFile(t, controllerUnitPath(root)), "helm,coredns,endpoint-reconciler ") {
+		t.Fatal("the unit must disable coredns and the endpoint reconciler")
 	}
 	reload := slices.Index(fake.calls, "systemctl daemon-reload")
 	restart := slices.Index(fake.calls, "systemctl restart --no-block k0scontroller.service")
@@ -106,6 +106,6 @@ func TestK0sReconfigureDoesNotRestartAnUpToDateUnit(t *testing.T) {
 }
 
 func upToDateUnit() string {
-	unit, _ := withKubeletArgs(strings.Replace(controllerUnit, "helm ", "helm,coredns ", 1), wantedKubeletArgs)
+	unit, _ := withKubeletArgs(strings.Replace(controllerUnit, "helm ", "helm,coredns,endpoint-reconciler ", 1), wantedKubeletArgs)
 	return unit
 }

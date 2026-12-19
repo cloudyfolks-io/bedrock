@@ -27,7 +27,7 @@ func TestK0sReconfigureSetsUpTheGracefulShutdown(t *testing.T) {
 	writeFixtureFile(t, filepath.Join(root, "usr/local/bin/k0s"), "new k0s")
 	fake.running = newK0s
 	writeFixtureFile(t, filepath.Join(root, "etc/k0s/k0s.yaml"), "apiVersion: k0s.k0sproject.io/v1beta1\n")
-	unit, _ := withKubeletArgs(strings.Replace(controllerUnit, "helm ", "helm,coredns ", 1), []string{"--node-status-update-frequency=4s", "--node-ip=172.31.10.11"})
+	unit, _ := withKubeletArgs(strings.Replace(controllerUnit, "helm ", "helm,coredns,endpoint-reconciler ", 1), []string{"--node-status-update-frequency=4s", "--node-ip=172.31.10.11"})
 	writeFixtureFile(t, controllerUnitPath(root), unit)
 
 	outcome, err := k0sReconfigure(context.Background(), env)

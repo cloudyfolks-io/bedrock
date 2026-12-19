@@ -89,7 +89,7 @@ func TestK0sReconfigureAppliesTheKubeletSettingsOfTheCluster(t *testing.T) {
 	writeFixtureFile(t, filepath.Join(root, "etc/k0s/k0s.yaml"), "apiVersion: k0s.k0sproject.io/v1beta1\n")
 	const resolver = "/run/systemd/resolve/resolv.conf"
 	writeFixtureFile(t, filepath.Join(root, resolver), "nameserver 192.0.2.53\n")
-	unit, _ := withKubeletArgs(strings.Replace(controllerUnit, "helm ", "helm,coredns ", 1), []string{"--max-pods=200", "--resolv-conf=/etc/custom.conf"})
+	unit, _ := withKubeletArgs(strings.Replace(controllerUnit, "helm ", "helm,coredns,endpoint-reconciler ", 1), []string{"--max-pods=200", "--resolv-conf=/etc/custom.conf"})
 	writeFixtureFile(t, controllerUnitPath(root), unit)
 	for name, value := range map[string]string{"kubelet.kube-reserved-memory": "6Gi", "kubelet.max-pods": "220", "kubelet.resolv-conf": resolver} {
 		createSetting(t, name, value)
@@ -124,7 +124,7 @@ func TestK0sReconfigureKeepsTheKubeletSettingsTheHostWasJoinedWith(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	unit, _ := withKubeletArgs(strings.Replace(controllerUnit, "helm ", "helm,coredns ", 1), joinArgs)
+	unit, _ := withKubeletArgs(strings.Replace(controllerUnit, "helm ", "helm,coredns,endpoint-reconciler ", 1), joinArgs)
 	writeFixtureFile(t, controllerUnitPath(root), unit)
 	createSetting(t, "kubelet.system-reserved-cpu", "750m")
 	if _, err := k0sReconfigure(context.Background(), env); err != nil {
