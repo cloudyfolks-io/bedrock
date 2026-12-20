@@ -72,6 +72,33 @@ KillMode=process
 WantedBy=multi-user.target
 `
 
+// k0sShutdownDropIn kills, after k0s stopped at a shutdown or reboot, the
+// pod processes and shims that outlived the graceful node shutdown (see
+// LeftoverKill). systemd-shutdown would otherwise wait 90 s for them before
+// it kills them anyway. The network is still up then: bedrock-volumes stopped
+// before k0s, and the network stops after it. The leading "-" keeps the stop
+// of k0s good when the command fails.
+const k0sShutdownDropIn = `# Written by Bedrock: at a shutdown or reboot, kill the pod processes and
+# containerd shims that outlived the graceful node shutdown once k0s stopped,
+# so that systemd-shutdown does not wait 90 s for them. Does nothing at a
+# restart of k0s.
+[Service]
+ExecStopPost=-` + LeftoverKillCommand + `
+`
+
+// LeftoverKillCommand is the ExecStopPost of the k0s units.
+const LeftoverKillCommand = "/usr/local/bin/bedrock reset --leftover-processes"
+
+// k0sShutdownDropInPaths are the drop-ins of both k0s units; a drop-in of a
+// unit that the host does not have does nothing.
+func k0sShutdownDropInPaths(root string) []string {
+	paths := make([]string, 0, len(k0sUnits))
+	for _, unit := range k0sUnits {
+		paths = append(paths, filepath.Join(root, "etc", "systemd", "system", unit+".d", "zz-bedrock-shutdown.conf"))
+	}
+	return paths
+}
+
 func kubeletShutdownPath(root string) string {
 	return filepath.Join(root, KubeletConfigDir, "50-graceful-shutdown.conf")
 }
@@ -108,8 +135,10 @@ func writeIfChanged(path, content string) (bool, error) {
 // power-off does not hang: the kubelet drop-in for the graceful node
 // shutdown (the kubelet needs --config-dir=KubeletConfigDir, see
 // k0s.KubeletArgs), the logind delay it needs, the unit that releases the
-// Ceph volumes before k0s and the network stop, and the shutdown watchdog.
-// It restarts logind only when its file changed, and starts the unit.
+// Ceph volumes before k0s and the network stop, the k0s drop-in that kills
+// what outlived the kubelet's part, and the shutdown watchdog. It restarts
+// logind only when its file changed, reloads systemd only when a unit file
+// changed, and starts the unit. k0s needs no restart for its drop-in.
 func EnsureGracefulShutdown(ctx context.Context, e Exec, root string) error {
 	if _, err := writeIfChanged(kubeletShutdownPath(root), kubeletShutdownDropIn); err != nil {
 		return err
@@ -128,15 +157,26 @@ func EnsureGracefulShutdown(ctx context.Context, e Exec, root string) error {
 			return err
 		}
 	}
+	dropIns := false
+	for _, path := range k0sShutdownDropInPaths(root) {
+		changed, err := writeIfChanged(path, k0sShutdownDropIn)
+		if err != nil {
+			return err
+		}
+		dropIns = dropIns || changed
+	}
 	unit, err := writeIfChanged(volumesUnitPath(root), volumesUnit)
 	if err != nil {
 		return err
 	}
-	if !unit {
+	if !unit && !dropIns {
 		return nil
 	}
 	if _, err := e.Run(ctx, "systemctl", "daemon-reload"); err != nil {
 		return err
+	}
+	if !unit {
+		return nil
 	}
 	_, err = e.Run(ctx, "systemctl", "enable", "--now", VolumesUnitName)
 	return err
@@ -152,7 +192,8 @@ func removeGracefulShutdown(ctx context.Context, e Exec, root string) error {
 			errs = append(errs, err)
 		}
 	}
-	for _, path := range []string{volumesUnitPath(root), kubeletShutdownPath(root), logindShutdownPath(root), systemShutdownPath(root)} {
+	paths := append([]string{volumesUnitPath(root), kubeletShutdownPath(root), logindShutdownPath(root), systemShutdownPath(root)}, k0sShutdownDropInPaths(root)...)
+	for _, path := range paths {
 		if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			errs = append(errs, err)
 		}

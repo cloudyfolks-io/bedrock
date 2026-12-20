@@ -16,12 +16,13 @@ import (
 	"github.com/cloudyfolks-io/bedrock/internal/k0s"
 )
 
-const resetUsage = "usage: bedrock reset --yes [--wipe-disk DEVICE]... [--volumes-only] [--device-timeout 30s] [--k0s-timeout 10m] [--k0s-bin FILE] [--kubelet-root-dir DIR]"
+const resetUsage = "usage: bedrock reset --yes [--wipe-disk DEVICE]... [--volumes-only] [--device-timeout 30s] [--k0s-timeout 10m] [--k0s-bin FILE] [--kubelet-root-dir DIR] | bedrock reset --leftover-processes"
 
 type resetOptions struct {
 	yes           bool
 	volumesOnly   bool
 	unmountOnly   bool
+	leftovers     bool
 	deviceTimeout time.Duration
 	k0sTimeout    time.Duration
 	k0sBin        string
@@ -48,6 +49,17 @@ func resetCommand(args []string, stdout, stderr io.Writer) int {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()
+	if o.leftovers {
+		kill := host.LeftoverKill{
+			Exec:           host.RealExec{},
+			CgroupRoot:     "/sys/fs/cgroup",
+			SelfCgroupFile: "/proc/self/cgroup",
+			Self:           os.Getpid(),
+			Kill:           func(pid int) error { return syscall.Kill(pid, syscall.SIGKILL) },
+			Wait:           leftoverWait,
+		}
+		return RunLeftoverKill(ctx, kill, stdout, stderr)
+	}
 	return RunReset(ctx, o, ResetDeps{Exec: host.DetachedExec{}, Root: "/"}, stdout, stderr)
 }
 
@@ -58,6 +70,7 @@ func parseResetFlags(args []string, stderr io.Writer) (resetOptions, error) {
 	flags.BoolVar(&o.yes, "yes", false, "remove k0s and the cluster state from this host")
 	flags.BoolVar(&o.volumesOnly, "volumes-only", false, "only release the CephFS mounts and the RBD and NBD devices of guest volumes, keep k0s")
 	flags.BoolVar(&o.unmountOnly, "unmount-only", false, "with --volumes-only: only unmount, keep the RBD and NBD devices (the shutdown of the host, when the monitors may be gone)")
+	flags.BoolVar(&o.leftovers, "leftover-processes", false, "only at a shutdown or reboot, after k0s stopped (ExecStopPost of the k0s unit): kill the pod processes and containerd shims that outlived the graceful node shutdown; does nothing while systemd is not stopping")
 	flags.DurationVar(&o.deviceTimeout, "device-timeout", 30*time.Second, "timeout of each unmount and unmap")
 	flags.DurationVar(&o.k0sTimeout, "k0s-timeout", 10*time.Minute, "timeout of k0s stop and of k0s reset")
 	flags.StringVar(&o.k0sBin, "k0s-bin", k0s.DefaultBinary, "k0s binary path")
@@ -65,6 +78,13 @@ func parseResetFlags(args []string, stderr io.Writer) (resetOptions, error) {
 	flags.StringVar(&o.kubeletDir, "kubelet-root-dir", k0s.DefaultKubeletRootDir, "kubelet root directory that bedrock init and join gave k0s")
 	if err := flags.Parse(args); err != nil {
 		return o, err
+	}
+	if o.leftovers {
+		if o.yes || o.volumesOnly || o.unmountOnly || len(o.wipeDisks) > 0 || flags.NArg() > 0 {
+			fmt.Fprintln(stderr, "--leftover-processes takes no other flag")
+			return o, fmt.Errorf("--leftover-processes with other flags")
+		}
+		return o, nil
 	}
 	if len(o.wipeDisks) > 0 && o.volumesOnly {
 		fmt.Fprintln(stderr, "--wipe-disk needs a full reset, not --volumes-only")
@@ -80,6 +100,30 @@ func parseResetFlags(args []string, stderr io.Writer) (resetOptions, error) {
 		return o, fmt.Errorf("--yes is required")
 	}
 	return o, nil
+}
+
+// leftoverWait bounds the kill of the leftovers at a shutdown; a process in
+// the kernel (D state) does not die from SIGKILL, and the stop of the host
+// must go on.
+const leftoverWait = 10 * time.Second
+
+// RunLeftoverKill runs the leftover kill of a shutdown and reports it in the
+// journal of the k0s unit.
+func RunLeftoverKill(ctx context.Context, kill host.LeftoverKill, stdout, stderr io.Writer) int {
+	report, err := kill.Run(ctx)
+	if report.Skipped {
+		fmt.Fprintf(stdout, "systemd is %s, not stopping: no leftover processes are killed\n", report.State)
+		return 0
+	}
+	fmt.Fprintf(stdout, "shutdown: killed %d leftover processes of the pods and k0s (%s)\n", len(report.Killed), strings.Join(report.Cgroups, " "))
+	if len(report.Left) > 0 {
+		fmt.Fprintf(stderr, "still there after %s: %v\n", kill.Wait, report.Left)
+	}
+	if err != nil {
+		fmt.Fprintln(stderr, err)
+		return 1
+	}
+	return 0
 }
 
 // RunReset removes a host from its cluster without hanging on guest volumes.

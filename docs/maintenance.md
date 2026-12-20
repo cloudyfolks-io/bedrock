@@ -668,13 +668,30 @@ maintenance is safe too, and it does not hang:
    kubelet could not tear down in time (`bedrock reset --volumes-only
    --unmount-only`), for example the hot-plugged Volume of a VM. It does not
    unmap RBD devices: the monitors may be out of reach by then.
-4. When a stop hangs anyway, a hardware watchdog resets the host after
+4. The kubelet releases its lock at the end of the 20 s whether the critical
+   pods are gone or not. A container whose first process ignores SIGTERM (a
+   shell, such as the log-rotator of the Ceph CSI controller plugins or the
+   frr container of Fabric) uses its whole grace period, and a pod that the
+   taint eviction deletes during the shutdown keeps its own grace period
+   (30 s for the CSI controller plugins). systemd stops k0s right after the
+   lock, and k0s keeps the containers and their containerd shims (its unit
+   has `KillMode=process`, so that a restart of k0s keeps the pods). Without
+   more, `systemd-shutdown` waited 90 s for them before it killed them: on
+   two of three plain reboots a host took 2m47s instead of about 1m50s.
+   So the drop-in `zz-bedrock-shutdown.conf` of `k0scontroller.service` and
+   `k0sworker.service` runs `bedrock reset --leftover-processes` after k0s
+   stopped: while systemd is stopping (a shutdown or reboot, never a restart
+   or crash of k0s), it sends SIGKILL to every process left in the pod
+   cgroups (`kubepods`) and in the k0s unit, and waits up to 10 s for them.
+   The network is still up at that point.
+5. When a stop hangs anyway, a hardware watchdog resets the host after
    3 minutes (`RebootWatchdogSec=3min` in
    `/etc/systemd/system.conf.d/bedrock-shutdown-watchdog.conf`). Without a
    watchdog device this does nothing.
 
 `bedrock init` and `bedrock join` set this up; an upgrade sets it up on hosts
-of an older release in its `K0sReconfigure` step, which restarts k0s.
+of an older release in its `K0sReconfigure` step, which restarts k0s. The k0s
+drop-in alone needs only a `systemctl daemon-reload`, no restart.
 
 Without it, the kubelet left the mounts, k0s stopped the network and the
 kernel Ceph clients waited for the monitors in `systemd-shutdown`: on the

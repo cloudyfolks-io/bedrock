@@ -59,9 +59,48 @@ func TestEnsureGracefulShutdownSetsUpTheHost(t *testing.T) {
 	if watchdog := readHostFile(t, root, "etc", "systemd", "system.conf.d", "bedrock-shutdown-watchdog.conf"); !strings.Contains(watchdog, "RebootWatchdogSec=3min") {
 		t.Fatalf("watchdog drop-in:\n%s", watchdog)
 	}
+	for _, unit := range []string{"k0scontroller.service", "k0sworker.service"} {
+		dropIn := readHostFile(t, root, "etc", "systemd", "system", unit+".d", "zz-bedrock-shutdown.conf")
+		if !strings.Contains(dropIn, "[Service]\nExecStopPost=-/usr/local/bin/bedrock reset --leftover-processes\n") {
+			t.Fatalf("%s drop-in:\n%s", unit, dropIn)
+		}
+		// The drop-in must not touch what a restart of k0s keeps.
+		for _, banned := range []string{"KillMode", "TimeoutStopSec", "ExecStop="} {
+			if strings.Contains(dropIn, banned) {
+				t.Fatalf("%s drop-in sets %s:\n%s", unit, banned, dropIn)
+			}
+		}
+	}
 	want := []string{"systemctl try-restart systemd-logind.service", "systemctl daemon-reload", "systemctl enable --now bedrock-volumes.service"}
 	if !slices.Equal(e.Calls, want) {
 		t.Fatalf("calls %v, want %v", e.Calls, want)
+	}
+}
+
+// F-shutdown-linger: a host of lab.35 has every file but the k0s drop-in.
+// The upgrade adds it and reloads systemd; logind, the volume unit and k0s
+// keep running.
+func TestEnsureGracefulShutdownAddsTheK0sDropInToAnOlderHost(t *testing.T) {
+	root := t.TempDir()
+	if err := EnsureGracefulShutdown(context.Background(), gracefulShutdownExec(), root); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range k0sShutdownDropInPaths(root) {
+		if err := os.RemoveAll(filepath.Dir(path)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	e := gracefulShutdownExec()
+	if err := EnsureGracefulShutdown(context.Background(), e, root); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(e.Calls, []string{"systemctl daemon-reload"}) {
+		t.Fatalf("calls %v, want only a daemon-reload", e.Calls)
+	}
+	for _, path := range k0sShutdownDropInPaths(root) {
+		if _, err := os.Stat(path); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 
@@ -88,7 +127,7 @@ func TestRemoveHostUnitsTakesTheGracefulShutdownOff(t *testing.T) {
 	if err := RemoveHostUnits(context.Background(), e, root); err != nil {
 		t.Fatal(err)
 	}
-	for _, path := range []string{volumesUnitPath(root), kubeletShutdownPath(root), logindShutdownPath(root), systemShutdownPath(root)} {
+	for _, path := range append([]string{volumesUnitPath(root), kubeletShutdownPath(root), logindShutdownPath(root), systemShutdownPath(root)}, k0sShutdownDropInPaths(root)...) {
 		if _, err := os.Stat(path); !os.IsNotExist(err) {
 			t.Fatalf("%s is still there: %v", path, err)
 		}

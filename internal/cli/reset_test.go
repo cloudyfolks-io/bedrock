@@ -263,3 +263,59 @@ func TestResetRefusesToWipeAMountedDisk(t *testing.T) {
 		t.Fatalf("wiped a mounted disk or reset the host before refusing it: %v", exec.Calls)
 	}
 }
+
+// F-shutdown-linger: the ExecStopPost that Bedrock puts on the k0s units must
+// parse as the leftover kill, which needs no --yes and takes no other flag.
+func TestResetLeftoverProcessesIsTheK0sStopPost(t *testing.T) {
+	fields := strings.Fields(host.LeftoverKillCommand)
+	if len(fields) < 3 || fields[0] != "/usr/local/bin/bedrock" || fields[1] != "reset" {
+		t.Fatalf("command %q", host.LeftoverKillCommand)
+	}
+	var errOut bytes.Buffer
+	o, err := parseResetFlags(fields[2:], &errOut)
+	if err != nil || !o.leftovers || o.yes || o.volumesOnly {
+		t.Fatalf("parse %v = %+v, %v, %s", fields[2:], o, err, errOut.String())
+	}
+	for _, args := range [][]string{{"--leftover-processes", "--yes"}, {"--leftover-processes", "--volumes-only"}, {"--leftover-processes", "--wipe-disk", "/dev/sdb"}, {"--leftover-processes", "extra"}} {
+		if _, err := parseResetFlags(args, &errOut); err == nil {
+			t.Fatalf("%v must be refused", args)
+		}
+	}
+}
+
+func TestRunLeftoverKillReportsASkipAndAKill(t *testing.T) {
+	root := t.TempDir()
+	self := filepath.Join(root, "self")
+	if err := os.WriteFile(self, []byte("0::/system.slice/k0scontroller.service\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	procs := filepath.Join(root, "cg", "kubepods", "pod-a", "c", "cgroup.procs")
+	if err := os.MkdirAll(filepath.Dir(procs), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(procs, []byte("4242\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var killed []int
+	kill := host.LeftoverKill{
+		CgroupRoot:     filepath.Join(root, "cg"),
+		SelfCgroupFile: self,
+		Self:           900,
+		Kill: func(pid int) error {
+			killed = append(killed, pid)
+			return os.WriteFile(procs, nil, 0o644)
+		},
+		Wait: time.Second,
+		Poll: time.Millisecond,
+	}
+	var out, errOut bytes.Buffer
+	kill.Exec = &host.FakeExec{Responses: map[string]string{"systemctl show --property=SystemState --value": "running\n"}}
+	if code := RunLeftoverKill(context.Background(), kill, &out, &errOut); code != 0 || len(killed) != 0 || !strings.Contains(out.String(), "systemd is running") {
+		t.Fatalf("code %d killed %v out %q", code, killed, out.String())
+	}
+	out.Reset()
+	kill.Exec = &host.FakeExec{Responses: map[string]string{"systemctl show --property=SystemState --value": "stopping\n"}}
+	if code := RunLeftoverKill(context.Background(), kill, &out, &errOut); code != 0 || !slices.Equal(killed, []int{4242}) || !strings.Contains(out.String(), "killed 1 leftover") {
+		t.Fatalf("code %d killed %v out %q err %q", code, killed, out.String(), errOut.String())
+	}
+}
