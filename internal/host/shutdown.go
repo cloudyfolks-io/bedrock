@@ -157,13 +157,9 @@ func EnsureGracefulShutdown(ctx context.Context, e Exec, root string) error {
 			return err
 		}
 	}
-	dropIns := false
-	for _, path := range k0sShutdownDropInPaths(root) {
-		changed, err := writeIfChanged(path, k0sShutdownDropIn)
-		if err != nil {
-			return err
-		}
-		dropIns = dropIns || changed
+	dropIns, err := writeK0sShutdownDropIns(root)
+	if err != nil {
+		return err
 	}
 	unit, err := writeIfChanged(volumesUnitPath(root), volumesUnit)
 	if err != nil {
@@ -179,6 +175,40 @@ func EnsureGracefulShutdown(ctx context.Context, e Exec, root string) error {
 		return nil
 	}
 	_, err = e.Run(ctx, "systemctl", "enable", "--now", VolumesUnitName)
+	return err
+}
+
+func writeK0sShutdownDropIns(root string) (bool, error) {
+	written := false
+	for _, path := range k0sShutdownDropInPaths(root) {
+		changed, err := writeIfChanged(path, k0sShutdownDropIn)
+		if err != nil {
+			return false, err
+		}
+		written = written || changed
+	}
+	return written, nil
+}
+
+// EnsureK0sShutdownDropIn writes the k0s drop-in of EnsureGracefulShutdown
+// on a host with a k0s unit and reloads systemd when it changed. The agent
+// runs it when it starts: the upgrade of a worker updates k0s before the
+// agent, so the K0sReconfigure path of the new agent does not run there.
+func EnsureK0sShutdownDropIn(ctx context.Context, e Exec, root string) error {
+	present := false
+	for _, unit := range k0sUnits {
+		if _, err := os.Stat(filepath.Join(root, "etc", "systemd", "system", unit)); err == nil {
+			present = true
+		}
+	}
+	if !present {
+		return nil
+	}
+	changed, err := writeK0sShutdownDropIns(root)
+	if err != nil || !changed {
+		return err
+	}
+	_, err = e.Run(ctx, "systemctl", "daemon-reload")
 	return err
 }
 

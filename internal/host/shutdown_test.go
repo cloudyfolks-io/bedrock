@@ -136,3 +136,41 @@ func TestRemoveHostUnitsTakesTheGracefulShutdownOff(t *testing.T) {
 		t.Fatalf("calls %v", e.Calls)
 	}
 }
+
+// The upgrade of a worker runs K0sUpdate with the old agent and no
+// K0sReconfigure: the new agent adds the k0s drop-in when it starts.
+func TestEnsureK0sShutdownDropInOnAWorkerOfAnOlderRelease(t *testing.T) {
+	root := t.TempDir()
+	unit := filepath.Join(root, "etc", "systemd", "system", "k0sworker.service")
+	if err := os.MkdirAll(filepath.Dir(unit), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(unit, []byte("[Service]\nKillMode=process\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	e := gracefulShutdownExec()
+	if err := EnsureK0sShutdownDropIn(context.Background(), e, root); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(e.Calls, []string{"systemctl daemon-reload"}) {
+		t.Fatalf("calls %v", e.Calls)
+	}
+	if dropIn := readHostFile(t, root, "etc", "systemd", "system", "k0sworker.service.d", "zz-bedrock-shutdown.conf"); !strings.Contains(dropIn, "ExecStopPost=-"+LeftoverKillCommand) {
+		t.Fatalf("drop-in:\n%s", dropIn)
+	}
+	e = gracefulShutdownExec()
+	if err := EnsureK0sShutdownDropIn(context.Background(), e, root); err != nil || len(e.Calls) != 0 {
+		t.Fatalf("second run: calls %v, %v", e.Calls, err)
+	}
+}
+
+func TestEnsureK0sShutdownDropInWithoutK0sWritesNothing(t *testing.T) {
+	root := t.TempDir()
+	e := gracefulShutdownExec()
+	if err := EnsureK0sShutdownDropIn(context.Background(), e, root); err != nil || len(e.Calls) != 0 {
+		t.Fatalf("calls %v, %v", e.Calls, err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "etc", "systemd", "system", "k0sworker.service.d")); !os.IsNotExist(err) {
+		t.Fatalf("drop-in directory written on a host without k0s: %v", err)
+	}
+}

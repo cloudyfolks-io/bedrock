@@ -70,6 +70,9 @@ func Run(ctx context.Context, c client.WithWatch, deps Deps) error {
 	if _, err := ensureHostKey(deps.Root, logLine); err != nil {
 		logLine(fmt.Sprintf("host backup key: %v", err))
 	}
+	if err := host.EnsureK0sShutdownDropIn(ctx, deps.Exec, deps.Root); err != nil {
+		logLine(fmt.Sprintf("k0s shutdown drop-in: %v", err))
+	}
 	var snapshots sync.WaitGroup
 	defer snapshots.Wait()
 	snapshots.Go(func() { snapshotLoop(ctx, c, deps) })

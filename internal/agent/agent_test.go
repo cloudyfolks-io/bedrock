@@ -928,3 +928,36 @@ func TestOnlyReportsChangedIgnoresTheOwnReportsOfTheAgent(t *testing.T) {
 		t.Fatal("metadata and other status changes must wake the agent")
 	}
 }
+
+// F-shutdown-linger: a worker gets the new agent after K0sUpdate and has no
+// K0sReconfigure step, so the agent writes the k0s drop-in when it starts.
+func TestRunAddsTheK0sShutdownDropIn(t *testing.T) {
+	createHost(t, "node-a", false, "")
+	watching, err := client.NewWithWatch(cfg, client.Options{Scheme: k8sClient.Scheme()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	deps := newDeps(&host.FakeExec{Responses: map[string]string{"systemctl daemon-reload": ""}}, time.Now())
+	deps.Root = t.TempDir()
+	writeFixtureFile(t, filepath.Join(deps.Root, "etc/systemd/system/k0sworker.service"), "[Service]\nKillMode=process\n")
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- Run(ctx, watching, deps) }()
+	dropIn := filepath.Join(deps.Root, "etc/systemd/system/k0sworker.service.d/zz-bedrock-shutdown.conf")
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if raw, err := os.ReadFile(dropIn); err == nil && strings.Contains(string(raw), "ExecStopPost=-"+host.LeftoverKillCommand) {
+			break
+		}
+		if time.Now().After(deadline) {
+			cancel()
+			<-done
+			t.Fatalf("no k0s drop-in at %s", dropIn)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+}

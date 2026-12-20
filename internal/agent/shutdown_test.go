@@ -43,6 +43,10 @@ func TestK0sReconfigureSetsUpTheGracefulShutdown(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(root, "etc/systemd/system/bedrock-volumes.service")); err != nil {
 		t.Fatal(err)
 	}
+	// F-shutdown-linger: the k0s drop-in that kills what outlived the kubelet.
+	if dropIn := readFixtureFile(t, filepath.Join(root, "etc/systemd/system/k0scontroller.service.d/zz-bedrock-shutdown.conf")); !strings.Contains(dropIn, "ExecStopPost=-/usr/local/bin/bedrock reset --leftover-processes") {
+		t.Fatalf("k0s drop-in:\n%s", dropIn)
+	}
 	logind := slices.Index(fake.calls, "systemctl try-restart systemd-logind.service")
 	volumes := slices.Index(fake.calls, "systemctl enable --now bedrock-volumes.service")
 	restart := slices.Index(fake.calls, "systemctl restart --no-block k0scontroller.service")
