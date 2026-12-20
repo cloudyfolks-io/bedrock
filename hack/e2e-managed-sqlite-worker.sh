@@ -21,6 +21,12 @@ fi
 script_dir=$(dirname "${BASH_SOURCE[0]}")
 source "$script_dir/e2e/lib.sh"
 
+sqlite_bootcmd= sqlite_boot_begin= sqlite_boot_assets= sqlite_boot_done= sqlite_boot_serial=
+if [[ -n ${E2E_GROUPED_SQLITE_NONCE:-}${E2E_GROUPED_SQLITE_BINDING:-}${E2E_GROUPED_SQLITE_OBSERVER:-} ]]; then
+  source "$script_dir/e2e/grouped-sqlite-boot.sh"
+  sqlite_boot_seed "${E2E_GROUPED_SQLITE_NONCE:-}" "${E2E_GROUPED_SQLITE_BINDING:-}" "${E2E_GROUPED_SQLITE_OBSERVER:-}"
+fi
+
 [[ -f $2 && ! -L $2 && -O $2 ]]
 source_receipt=$(realpath -e -- "$2")
 assets=$3
@@ -237,6 +243,7 @@ kubectl -n "$namespace" create secret generic "$worker-bootstrap" --from-file=us
 #cloud-config
 hostname: $worker
 preserve_hostname: false
+$sqlite_bootcmd
 write_files:
   - path: /etc/k0s/join.token
     owner: root:root
@@ -248,6 +255,7 @@ write_files:
     permissions: "0700"
     content: |
       set -eu
+      $sqlite_boot_begin
       install -d -m 0755 /var/lib/k0s/images /var/lib/sqlite-continuity
       printf '%s\n' 'Downloading the k0s binary.'
       curl -fsS --retry 4 --connect-timeout 10 --max-time 900 http://$asset_ip:8080/k0s -o /usr/local/bin/k0s
@@ -256,6 +264,7 @@ write_files:
       printf '%s\n' 'Downloading the worker workload image.'
       curl -fsS --retry 4 --connect-timeout 10 --max-time 300 http://$asset_ip:8080/busybox.tar -o /var/lib/k0s/images/busybox.tar
       printf '%s  %s\n' '$k0s_sha' /usr/local/bin/k0s '$airgap_sha' /var/lib/k0s/images/k0s-airgap.tar '$busybox_sha' /var/lib/k0s/images/busybox.tar | sha256sum -c --status
+      $sqlite_boot_assets
       chmod 0755 /usr/local/bin/k0s
       /usr/local/bin/k0s version | grep -Fx '${release#k0s-}'
       printf '%s\n' 'sqlite-worker-data-before-handoff' > /var/lib/sqlite-continuity/marker
@@ -264,6 +273,7 @@ write_files:
       /usr/local/bin/k0s install worker --token-file=/etc/k0s/join.token
       /usr/local/bin/k0s start
       printf '%s\n' 'Started the k0s worker service.'
+      $sqlite_boot_done
 runcmd:
   - [/bin/sh, /usr/local/sbin/join-sqlite-worker]
 EOF
@@ -291,6 +301,7 @@ spec:
         firmware:
           uuid: $firmware_uid
         devices:
+$sqlite_boot_serial
           disks:
             - name: root
               disk: {bus: virtio}

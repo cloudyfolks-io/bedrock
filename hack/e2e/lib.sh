@@ -18,6 +18,63 @@ dump_logs() {
   kubectl -n "$namespace" logs -l "$selector" --tail=200 --all-containers --prefix || true
 }
 
+dump_scheduling_failure() {
+  local component
+  local -a bounded=(timeout --kill-after=1s 8s)
+  local -a kube=("${bounded[@]}" kubectl --request-timeout=5s)
+  local -a format=("${bounded[@]}" jq -ecr)
+  local -a paths=(/ /var/lib/k0s /var/lib/k0s/containerd /var/lib/k0s/images /var/lib/kubelet /var/lib/containerd
+    /var/lib/bedrock /var/lib/bedrock/images /var/lib/bedrock/staged /var/lib/bedrock/backups)
+
+  echo "--- E2E scheduling diagnostics"
+  echo "--- Pending Pods (up to 40, unscheduled first)"
+  "${kube[@]}" get pods -A --field-selector=status.phase=Pending -o json 2>/dev/null |
+    "${format[@]}" '
+      [.items[] | {
+        pod: (.metadata.namespace + "/" + .metadata.name), node: (.spec.nodeName // null),
+        PodScheduled: (first(.status.conditions[]? | select(.type == "PodScheduled") |
+          {status, reason, message: (.message // "" | .[:768])}) // null)
+      }] | if length == 0 then "No Pending Pods"
+            else sort_by(.PodScheduled.status == "True") | .[:40][] end' 2>/dev/null ||
+    echo "Pending Pod diagnostics unavailable"
+
+  echo "--- FailedScheduling events (up to 40, newest first)"
+  "${kube[@]}" get events -A --field-selector=reason=FailedScheduling,involvedObject.kind=Pod -o json 2>/dev/null |
+    "${format[@]}" '
+      [.items[] | {
+        time: (.series.lastObservedTime // .lastTimestamp // .eventTime // .metadata.creationTimestamp),
+        pod: (.metadata.namespace + "/" + .involvedObject.name), reason,
+        scheduler: (.reportingComponent // .source.component), count: (.series.count // .count // 1),
+        message: (.message // "" | .[:768])
+      }] | if length == 0 then "No FailedScheduling events"
+            else sort_by(.time) | reverse | .[:40][] end' 2>/dev/null ||
+    echo "FailedScheduling events unavailable"
+
+  echo "--- Nodes: taints, unschedulable, DiskPressure, capacity and allocatable (up to 20)"
+  "${kube[@]}" get nodes -o json 2>/dev/null |
+    "${format[@]}" '
+      .items | if . == [] then "No Nodes returned"
+      else .[:20][] | {
+         node: .metadata.name, unschedulable: (.spec.unschedulable // false),
+         taintCount: (.spec.taints // [] | length), taints: (.spec.taints // [] | .[:20]),
+         DiskPressure: (first(.status.conditions[]? | select(.type == "DiskPressure") | {status, reason}) // null),
+         capacity: (.status.capacity // {} | to_entries[:20] | from_entries),
+         allocatable: (.status.allocatable // {} | to_entries[:20] | from_entries)
+       } end' 2>/dev/null || echo "Node scheduling state unavailable"
+
+  echo "--- Host filesystem bytes"
+  "${bounded[@]}" df -B1 --output=file,source,target,size,used,avail,pcent -- "${paths[@]}" || true
+  echo "--- Host filesystem inodes"
+  "${bounded[@]}" df --output=file,source,target,itotal,iused,iavail,ipcent -- "${paths[@]}" || true
+
+  for component in kube-scheduler kubelet; do
+    echo "--- k0s $component journal (last hour, up to 60 entries)"
+    "${bounded[@]}" journalctl -u k0scontroller.service -u k0sworker.service --since=-60min \
+      --no-pager --quiet --grep="component=$component\\b" -n 60 -o short-iso 2>/dev/null |
+      cut -b -1536 | head -n 60 || echo "No matching $component entries or journal unavailable"
+  done
+}
+
 dump_nmstate() {
   local pod
   echo "--- nmstate"
@@ -40,6 +97,17 @@ retry_until() {
     fi
     sleep 3
   done
+}
+
+render_upgrade_watch_config() {
+  # Bedrock renders this block in the source k0s config. Per-resource cache sizing does not support CRDs.
+  awk '
+    /^  [^ ]/ { api = /^  api:$/ }
+    api && /^    extraArgs:$/ { print; print "      watch-cache: \"false\""; changes++; next }
+    api && /^      watch-cache:/ { existing = 1 }
+    { print }
+    END { if (changes != 1 || existing) exit 1 }
+  ' "$1"
 }
 
 jsonpath_of() {
@@ -66,6 +134,36 @@ apply_settings() {
 lab_sizing_settings=(storage.osd-memory=2Gi storage.osd-memory-target=1536Mi storage.osd-cpu=1 storage.mon-memory=1Gi storage.mgr-memory=512Mi storage.mds-memory=512Mi storage.rgw-memory=512Mi)
 lab_kubelet_flags=(--kubelet-setting=kubelet.eviction-memory-available=256Mi --kubelet-setting=kubelet.system-reserved-memory=512Mi --kubelet-setting=kubelet.kube-reserved-memory=1Gi)
 single_vm_sizing_settings=(storage.osd-memory=3Gi storage.osd-memory-target=2Gi storage.osd-cpu=1 storage.mon-memory=1Gi storage.mgr-memory=512Mi storage.mds-memory=1Gi storage.rgw-memory=1Gi)
+
+hosted_cpu_settings=(kubelet.system-reserved-cpu=100m kubelet.kube-reserved-cpu=100m)
+
+run_init() {
+  local setting
+  if [ "${E2E_HOSTED_CPU:-}" = 1 ]; then
+    # The hosted 4-core node needs 3800m allocatable for the platform pods.
+    for setting in "${hosted_cpu_settings[@]}"; do
+      set -- "$@" "--kubelet-setting=$setting"
+    done
+  fi
+  if [ "${E2E_HOSTED_TENANT:-}" = 1 ]; then
+    set -- "$@" "${lab_kubelet_flags[@]}"
+  fi
+  "$@" | (umask 077 && tee "$workdir/init.log") | grep --line-buffered -v '^admin password: '
+}
+
+assert_hosted_cpu() {
+  [ "${E2E_HOSTED_CPU:-}" = 1 ] || return 0
+  local setting key value capacity allocatable reserved=0
+  for setting in "${hosted_cpu_settings[@]}"; do
+    key=${setting%%=*}
+    value=${setting#*=}
+    expect_equal "$value" "$(kubectl get setting "$key" -o jsonpath='{.spec.value}')" "$key" || return 1
+    reserved=$((reserved + ${value%m}))
+  done
+  read -r capacity allocatable < <(kubectl get nodes -o jsonpath='{.items[0].status.capacity.cpu} {.items[0].status.allocatable.cpu}{"\n"}') || return 1
+  expect_equal "$((capacity * 1000 - reserved))m" "$allocatable" "hosted allocatable CPU ($capacity cores)" || return 1
+  echo "Hosted node CPU: $allocatable allocatable from $capacity cores"
+}
 
 wait_jsonpath() {
   local timeout=$1 want=$2
@@ -193,7 +291,9 @@ as_user() {
 }
 
 guest_console_log() {
-  kubectl -n "$NS" logs -l "vm.kubevirt.io/name=$1" -c guest-console-log --tail=-1
+  local name=$1
+  shift
+  kubectl -n "$NS" logs -l "vm.kubevirt.io/name=$name" -c guest-console-log --tail=-1 "$@"
 }
 
 state_dir() {
@@ -338,18 +438,45 @@ assert_secret_encrypted() {
   expect_equal 'k8s:enc:aesgcm:v1:key1:' "$(etcd_value "/registry/secrets/$1/$2" | head -c 23)" "secret $1/$2 is encrypted in etcd"
 }
 
+# Fabric IPAM must leave the fixture's static addresses and DB VIP pool free.
+e2e_services_host_ip=203.0.112.249
+e2e_services_peer_ip=203.0.112.250
+e2e_services_host_exclusion="$e2e_services_host_ip..$e2e_services_peer_ip"
+e2e_database_vip_prefix=203.0.113
+e2e_database_vip_exclusion="$e2e_database_vip_prefix.0..$e2e_database_vip_prefix.255"
+
 underlay_remove() {
-  local veth netns
-  veth=$(state_read veth)
+  local netns remaining key link
   netns=$(state_read netns)
   if [ -n "$netns" ]; then
-    ip netns del "$netns" 2>/dev/null || true
+    if ! ip netns del "$netns" 2>/dev/null; then
+      remaining=$(ip netns list) || return 1
+      if awk -v name="$netns" '$1 == name { found=1 } END { exit !found }' <<<"$remaining"; then
+        echo "Could not remove owned fixture namespace $netns" >&2
+        return 1
+      fi
+    fi
   fi
-  if [ -n "$veth" ]; then
-    ip link del "$veth" 2>/dev/null || true
-  fi
-  state_clear veth
+  for key in services-veth veth; do
+    link=$(state_read "$key")
+    [ -n "$link" ] || continue
+    if ! ip link del "$link" 2>/dev/null; then
+      remaining=$(ip -o link show) || return 1
+      if awk -v name="$link" '$2 == name ":" || index($2, name "@") == 1 { found=1 } END { exit !found }' <<<"$remaining"; then
+        echo "Could not remove owned fixture link $link" >&2
+        return 1
+      fi
+    fi
+    state_clear "$key"
+  done
   state_clear netns
+  state_clear services-mtu
+}
+
+link_mtu() {
+  local link=$1
+  shift
+  ip "$@" -json link show dev "$link" | jq -er '.[0].mtu | select(type == "number" and . > 0 and . == floor)'
 }
 
 underlay_is_ready() {
@@ -358,7 +485,9 @@ underlay_is_ready() {
 }
 
 provider_underlay_up() {
-  underlay_remove
+  local uplink=$1 services_mtu
+  local -a mtu_args=()
+  underlay_remove || return 1
   if ip link show bdrpub0 >/dev/null 2>&1 || ip link show bdrsvc0 >/dev/null 2>&1 || ip netns list | grep -qw bdrext; then
     echo "bdrpub0, bdrsvc0 or bdrext exists and this run did not create it" >&2
     return 1
@@ -372,17 +501,27 @@ provider_underlay_up() {
   ip -n bdrext link set lo up
   ip -n bdrext link set bdrpub0p up
   ip -n bdrext addr add 192.0.2.250/24 dev bdrpub0p
-  ip link add bdrsvc0 type veth peer name bdrsvc0p
+  if [ "${E2E_HOSTED_TENANT:-}" = 1 ]; then
+    # Fabric takes the services bridge MTU from its carrier and sizes the overlay from the uplink.
+    services_mtu=$(link_mtu "$uplink") || return 1
+    mtu_args=(mtu "$services_mtu")
+  fi
+  ip link add bdrsvc0 "${mtu_args[@]}" type veth peer name bdrsvc0p "${mtu_args[@]}" netns bdrext || return 1
+  state_write services-veth bdrsvc0
+  if [ "${E2E_HOSTED_TENANT:-}" = 1 ]; then
+    state_write services-mtu "$services_mtu"
+  fi
   ip link set bdrsvc0 up
-  ip link set bdrsvc0p netns bdrext
   ip -n bdrext link set bdrsvc0p up
-  ip -n bdrext addr add 203.0.112.250/22 dev bdrsvc0p
+  ip -n bdrext addr add "$e2e_services_peer_ip/22" dev bdrsvc0p
   underlay_is_ready
 }
 
 e2e_cleanup() {
-  underlay_remove
-  osd_loop_remove
+  local status=0
+  underlay_remove || status=1
+  osd_loop_remove || status=1
+  return "$status"
 }
 
 provider_network_entry() {
@@ -390,7 +529,10 @@ provider_network_entry() {
 }
 
 services_network_entry() {
-  echo "{name: services, interface: bdrsvc0, cidr: 203.0.112.0/22, gateway: 203.0.112.1, excludeIPs: [\"203.0.115.240..203.0.115.254\"], role: services}"
+  local gateway=203.0.112.1
+  # Match Fabric's canonical exclusions so Bedrock and Fabric apply the same list.
+  printf '{name: services, interface: bdrsvc0, cidr: 203.0.112.0/22, gateway: %s, excludeIPs: ["%s", "%s", "%s", "203.0.115.240..203.0.115.254"], role: services}\n' \
+    "$gateway" "$gateway" "$e2e_services_host_exclusion" "$e2e_database_vip_exclusion"
 }
 
 docs_restore_script() {

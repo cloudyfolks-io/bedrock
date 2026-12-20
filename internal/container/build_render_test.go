@@ -36,6 +36,7 @@ func baseBuildInput() BuildInput {
 				Network:        v1alpha1.BuildNetwork{SubnetRef: "default"},
 			},
 		},
+		GitAuth:       true,
 		Labels:        v1alpha1.TenantLabels("Build", "shop-1", "t1", "prod"),
 		NIC:           network.NIC{Namespace: "t1-prod", Subnet: "default"},
 		DNSServers:    []string{"10.0.0.2", "10.0.0.3"},
@@ -146,7 +147,7 @@ func TestRenderBuildNeverUsesTheClusterDNS(t *testing.T) {
 func TestBuildctlArgsWithoutCache(t *testing.T) {
 	job, _ := mustRenderBuild(t, baseBuildInput())
 	build := containerNamed(t, job.Spec.Template.Spec.Containers, "build")
-	if build.Image != "moby/buildkit:v0.31.2" || !reflect.DeepEqual(build.Command, []string{"buildctl-daemonless.sh"}) {
+	if build.Image != "moby/buildkit:v0.31.2" || !reflect.DeepEqual(build.Command, []string{"sh", "-c", buildkitScript, "buildkit"}) {
 		t.Fatalf("image %s command %v", build.Image, build.Command)
 	}
 	want := []string{
@@ -276,15 +277,21 @@ func TestTheGitTokenReachesOnlyTheCloneContainer(t *testing.T) {
 		}
 		for _, volume := range pod.Volumes {
 			if volume.Secret != nil && volume.Secret.SecretName != in.Build.Spec.Output.PushSecretRef {
-				t.Errorf("volume %s mounts the Secret %s", volume.Name, volume.Secret.SecretName)
+				if !in.GitCA || volume.Name != "git-ca" || !reflect.DeepEqual(volume.Secret.Items, []corev1.KeyToPath{{Key: "ca.crt", Path: "ca.crt"}}) {
+					t.Errorf("volume %s mounts the Secret %s with the items %v", volume.Name, volume.Secret.SecretName, volume.Secret.Items)
+				}
 			}
 			if volume.Projected != nil {
 				t.Errorf("volume %s is projected", volume.Name)
 			}
 		}
 		if secret := in.Build.Spec.Source.Git.SecretRef; secret != "" {
-			if count := strings.Count(toJSON(t, rendered.Job.Object), "\""+secret+"\""); count != 2 {
-				t.Errorf("the git Secret is named %d times, want 2 (username and token)", count)
+			want := 2
+			if in.GitCA {
+				want = 3
+			}
+			if count := strings.Count(toJSON(t, rendered.Job.Object), "\""+secret+"\""); count != want {
+				t.Errorf("the git Secret is named %d times, want %d (username, token and the CA volume)", count, want)
 			}
 		}
 	}
@@ -400,8 +407,9 @@ func allBuildInputs() []BuildInput {
 		for _, size := range []string{"", "s", "m", "l"} {
 			for _, cache := range []bool{false, true} {
 				for _, mirrors := range [][]settings.RegistryMirror{nil, {{Upstream: "docker.io", Target: "r.test/d"}}} {
-					for _, secret := range []string{"", "git-credentials"} {
+					for _, secret := range []string{"", "git-credentials", "git-with-ca"} {
 						in := baseBuildInput()
+						in.GitCA = secret == "git-with-ca"
 						in.Build.Spec.Type = buildType
 						in.Build.Spec.Size = size
 						in.Build.Spec.Cache.Enabled = cache

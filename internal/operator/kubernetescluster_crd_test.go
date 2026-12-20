@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
@@ -120,6 +121,11 @@ func TestKubernetesClusterRefusesWrongValues(t *testing.T) {
 		}, "Too many"},
 		{"worker-name-twice", func(x *v1alpha1.KubernetesCluster) { x.Spec.Workers = append(x.Spec.Workers, validWorker("a")) }, "Duplicate value"},
 		{"worker-image-name-empty", func(x *v1alpha1.KubernetesCluster) { x.Spec.Workers[0].Image.Name = "" }, "image"},
+		{"control-plane-two-replicas", func(x *v1alpha1.KubernetesCluster) { x.Spec.ControlPlane.Replicas = ptr.To(int32(2)) }, "spec.controlPlane.replicas"},
+		{"control-plane-three-replicas-with-address", func(x *v1alpha1.KubernetesCluster) {
+			x.Spec.ControlPlane.Replicas = ptr.To(int32(3))
+			x.Spec.ControlPlane.Address = "10.0.0.10"
+		}, "a control plane with 3 replicas gets its address from the load balancer plane"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -209,6 +215,31 @@ func TestKubernetesClusterImmutableFields(t *testing.T) {
 	if err := c.Update(ctx, fresh); err != nil {
 		t.Fatalf("suspend, groups and worker size must stay editable: %v", err)
 	}
+}
+
+func TestKubernetesClusterReplicasAreSetOnceAndNeverChange(t *testing.T) {
+	c, _ := StartTestEnv(t)
+	ctx := context.Background()
+	createValid(t, c, validKubernetesCluster("replicas"))
+	fresh := getKubernetesCluster(t, c, "replicas")
+	if fresh.Spec.ControlPlane.Replicas != nil {
+		t.Fatalf("the API server must not default replicas: Bedrock takes them from a Setting, got %d", *fresh.Spec.ControlPlane.Replicas)
+	}
+	fresh.Spec.ControlPlane.Replicas = ptr.To(int32(3))
+	if err := c.Update(ctx, fresh); err != nil {
+		t.Fatalf("an empty replicas field can be set once: %v", err)
+	}
+	for name, replicas := range map[string]*int32{"changed": ptr.To(int32(1)), "removed": nil} {
+		t.Run(name, func(t *testing.T) {
+			fresh := getKubernetesCluster(t, c, "replicas")
+			fresh.Spec.ControlPlane.Replicas = replicas
+			updateInvalid(t, c, fresh, "replicas is immutable")
+		})
+	}
+	single := validKubernetesCluster("single")
+	single.Spec.ControlPlane.Replicas = ptr.To(int32(1))
+	single.Spec.ControlPlane.Address = "10.0.0.10"
+	createValid(t, c, single)
 }
 
 func TestKubernetesClusterWithoutWorkersCanGainAndLoseThem(t *testing.T) {

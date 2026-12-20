@@ -18,12 +18,54 @@ listing_lacks() {
   ! grep -q "$1/" <<<"$listing"
 }
 
+# The suite points backup.target, and so the Velero location velero/default,
+# at its own SeaweedFS fixture. backup_target saves the settings it replaces
+# and backup_target_restore, run by the EXIT trap, puts them back and removes
+# the fixture, so the cluster is never left with a location of a bucket that
+# is gone.
+backup_saved_settings() {
+  echo "$workdir/backup-settings"
+}
+
+backup_target_save() {
+  local saved key
+  saved=$(backup_saved_settings)
+  [ -e "$saved" ] && return 0
+  : >"$saved.tmp"
+  for key in backup.target backup.credentials-secret; do
+    printf '%s\t%s\n' "$key" "$(kubectl get setting "$key" -o jsonpath='{.spec.value}')" >>"$saved.tmp"
+  done
+  if kubectl -n bedrock-system get secret backup-e2e >/dev/null 2>&1; then
+    printf 'secret\tkeep\n' >>"$saved.tmp"
+  fi
+  mv "$saved.tmp" "$saved"
+}
+
+backup_target_restore() {
+  local saved key value status=0 keep_secret=
+  saved=$(backup_saved_settings)
+  [ -e "$saved" ] || return 0
+  while IFS=$'\t' read -r key value; do
+    case "$key" in
+      secret) keep_secret=1 ;;
+      *) kubectl patch setting "$key" --type merge -p "$(jq -cn --arg v "$value" '{spec: {value: $v}}')" || status=1 ;;
+    esac
+  done <"$saved"
+  if [ -z "$keep_secret" ]; then
+    kubectl -n bedrock-system delete secret backup-e2e --ignore-not-found || status=1
+  fi
+  kubectl delete namespace "$S3_NS" --ignore-not-found --wait=false || status=1
+  [ "$status" = 0 ] && rm -f "$saved"
+  return "$status"
+}
+
 backup_target() {
+  backup_target_save
   kubectl apply -f test/e2e/tenant/fixtures/seaweedfs.yaml -f test/e2e/tenant/fixtures/bucket-job.yaml
   kubectl -n "$S3_NS" rollout status deployment/seaweedfs --timeout=300s
   kubectl -n "$S3_NS" wait --for=condition=complete job/make-bucket --timeout=300s
-  kubectl -n bedrock-system create secret generic backup-e2e \
-    --from-literal=access-key-id=e2e-access-key --from-literal=secret-access-key=e2e-secret-key --from-literal=repository-password=e2e-repo-password
+  kubectl -n bedrock-system create secret generic backup-e2e --dry-run=client -o yaml \
+    --from-literal=access-key-id=e2e-access-key --from-literal=secret-access-key=e2e-secret-key --from-literal=repository-password=e2e-repo-password | kubectl apply -f -
   kubectl patch setting backup.credentials-secret --type merge -p '{"spec":{"value":"backup-e2e"}}'
   kubectl patch setting backup.target --type merge -p "{\"spec\":{\"value\":\"$backup_target_url\"}}"
   wait_jsonpath 300 Available -n velero get backupstoragelocation default -o jsonpath='{.status.phase}'

@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	nodev1 "k8s.io/api/node/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -13,6 +14,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	"github.com/cloudyfolks-io/bedrock/internal/container"
 	"github.com/cloudyfolks-io/bedrock/internal/network"
 )
 
@@ -44,9 +46,34 @@ func TestResolveSucceedsWithTheFixture(t *testing.T) {
 	if resolved.Address != "10.100.0.10" || !resolved.AddressIsNew {
 		t.Fatalf("resolved %+v", resolved)
 	}
-	if resolved.NIC.Class != "" || len(resolved.NIC.ManagementRoutes) != 0 || resolved.RuntimeClass != "" {
-		t.Fatalf("disabled management networking changed the control plane: %+v", resolved)
+	if resolved.NIC.Class != "" || len(resolved.NIC.ManagementRoutes) != 0 || resolved.RuntimeClass != "kata" {
+		t.Fatalf("single-interface control plane must still use the default RuntimeClass: %+v", resolved)
 	}
+}
+
+func TestResolveSingleInterfaceControlPlaneRuntimeOverrides(t *testing.T) {
+	t.Run("configured", func(t *testing.T) {
+		h := newHarness(t,
+			&v1alpha1.Setting{ObjectMeta: metav1.ObjectMeta{Name: container.RuntimeSetting}, Spec: v1alpha1.SettingSpec{Value: "kata-custom"}},
+			&nodev1.RuntimeClass{ObjectMeta: metav1.ObjectMeta{Name: "kata-custom"}, Handler: "kata"},
+		)
+		resolved, gate := resolveCluster(t, h, testCluster2("prod"))
+		if gate != nil || resolved.RuntimeClass != "kata-custom" {
+			t.Fatalf("resolved %+v gate %+v", resolved, gate)
+		}
+	})
+	t.Run("none", func(t *testing.T) {
+		h := newHarness(t, &v1alpha1.Setting{ObjectMeta: metav1.ObjectMeta{Name: container.RuntimeSetting}, Spec: v1alpha1.SettingSpec{Value: container.RuntimeNone}})
+		resolved, gate := resolveCluster(t, h, testCluster2("prod"))
+		if gate != nil || resolved.RuntimeClass != "" {
+			t.Fatalf("resolved %+v gate %+v", resolved, gate)
+		}
+	})
+	t.Run("missing", func(t *testing.T) {
+		h := newHarness(t, &v1alpha1.Setting{ObjectMeta: metav1.ObjectMeta{Name: container.RuntimeSetting}, Spec: v1alpha1.SettingSpec{Value: "missing"}})
+		_, gate := resolveCluster(t, h, testCluster2("prod"))
+		requireGate(t, gate, ReasonRuntimeUnavailable)
+	})
 }
 
 func TestResolveKeepsTheRecordedAddress(t *testing.T) {

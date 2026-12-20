@@ -348,3 +348,20 @@ func TestClustersVersionsSetting(t *testing.T) {
 		}
 	}
 }
+
+func TestCatalogDefaultControlPlaneReplicas(t *testing.T) {
+	def, ok := Lookup("clusters.default-control-plane-replicas")
+	if !ok || def.Default != "1" {
+		t.Fatalf("got %+v, %v", def, ok)
+	}
+	for _, valid := range []string{"", "1", "3"} {
+		if err := def.Validate(valid); err != nil {
+			t.Errorf("%q: %v", valid, err)
+		}
+	}
+	for _, invalid := range []string{"2", "5", "three", "0"} {
+		if err := def.Validate(invalid); err == nil {
+			t.Errorf("%q passed", invalid)
+		}
+	}
+}

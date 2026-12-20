@@ -170,7 +170,8 @@ describe("panel landing routes and drilldowns", () => {
     expect(api.calls.some((call) => call.path === `${scoped}/virtualmachines/web-1`)).toBe(true);
   });
 
-  it.each(definitionsFor("project").map((def) => [def.plural === "virtualmachinerestores" ? "restores" : def.path, def] as const))(
+  const inventoryKey: Record<string, string> = { virtualmachinerestores: "restores", buildconfigs: "build-configs" };
+  it.each(definitionsFor("project").map((def) => [inventoryKey[def.plural] ?? def.path, def] as const))(
     "loads the %s inventory view",
     async (kind, def) => {
       const route = `/admin/inventory?kind=${kind}${def.scope === "Namespaced" ? "&project=web" : ""}`;

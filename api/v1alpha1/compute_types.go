@@ -51,6 +51,11 @@ type VMRootDisk struct {
 	// +kubebuilder:validation:Pattern=`^[A-Za-z0-9._-]+$`
 	// +optional
 	Serial string `json:"serial,omitempty"`
+	// Bus of the root disk. Without it, the bus of the root Volume, or else
+	// the preferred bus of the preference, or else virtio.
+	// +kubebuilder:validation:Enum=virtio;sata;scsi
+	// +optional
+	Bus string `json:"bus,omitempty"`
 }
 
 type VMDisk struct {

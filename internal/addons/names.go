@@ -8,6 +8,7 @@ const (
 	Clusters             = "clusters"
 	CNPG                 = "cnpg"
 	Registry             = "registry"
+	RegistryNative       = "registry-native"
 	PerconaPS            = "percona-ps"
 	Descheduler          = "descheduler"
 	ConditionPreflight   = "Preflight"

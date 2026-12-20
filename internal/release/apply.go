@@ -44,8 +44,12 @@ func immutableJob(obj *unstructured.Unstructured, err error) bool {
 }
 
 func (a Applier) Prune(ctx context.Context, previous, current Inventory) error {
+	kept := Inventory{}
+	for ref := range current {
+		kept[groupRef(ref)] = struct{}{}
+	}
 	for _, ref := range previous.sorted() {
-		if _, keep := current[ref]; keep || neverPrune(ref) {
+		if _, keep := kept[groupRef(ref)]; keep || neverPrune(ref) {
 			continue
 		}
 		obj := &unstructured.Unstructured{}
@@ -58,6 +62,12 @@ func (a Applier) Prune(ctx context.Context, previous, current Inventory) error {
 		}
 	}
 	return nil
+}
+
+// groupRef drops the version, because an object that moves to another version of its group is the same live object.
+func groupRef(ref ObjectRef) ObjectRef {
+	ref.APIVersion = schema.FromAPIVersionAndKind(ref.APIVersion, ref.Kind).Group
+	return ref
 }
 
 func neverPrune(ref ObjectRef) bool {

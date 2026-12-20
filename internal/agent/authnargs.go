@@ -89,6 +89,7 @@ func hasFlag(dir, flag string) bool {
 }
 
 func restartForAuthn(ctx context.Context, deps Deps) error {
+	handOffEtcdLeader(ctx, deps)
 	if _, err := deps.Exec.Run(ctx, "systemctl", "restart", "--no-block", k0sControllerUnit); err != nil {
 		return err
 	}

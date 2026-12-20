@@ -15,21 +15,45 @@ networkPolicies:
   enforcement: "${BEDROCK_NP_ENFORCEMENT}"
 networking:
   enableSsl: "${BEDROCK_FABRIC_ENABLE_SSL}"
+  # Bedrock renews fabric-tls from the kept OVN CA (internal/network/ovntls.go).
+  # The rotation of the Fabric controller would replace it with a new CA.
+  kubeOvnTlsRotationInterval: "0"
   pods:
     cidr:
-      v4: 10.16.0.0/16
+      v4: "${BEDROCK_POD_CIDR}"
+    gateways:
+      v4: "${BEDROCK_POD_GATEWAY}"
   services:
     cidr:
-      v4: 10.96.0.0/12
+      v4: "${BEDROCK_SERVICE_CIDR}"
   join:
     cidr:
-      v4: 100.64.0.0/16
+      v4: "${BEDROCK_JOIN_CIDR}"
+  # Settings network.tunnel-bfd-*: BFD of the Geneve tunnels, which detects a dead gateway host (Fabric v1.2.8;
+  # an older chart ignores it). 0 keeps the OVS default (1000 ms x 3).
+  tunnelBfd:
+    minRx: "${BEDROCK_TUNNEL_BFD_MIN_RX}"
+    minTx: "${BEDROCK_TUNNEL_BFD_MIN_TX}"
+    mult: "${BEDROCK_TUNNEL_BFD_MULT}"
 masterNodesLabels:
   fabric/role: master
 masterNodes: ["${BEDROCK_MASTER_IPS}"]
 ovsOvn:
   updateStrategy:
     type: OnDelete
+  # A gateway host that dies may also be the SB server of the chassis that takes over: that chassis claims the
+  # gateway port after BFD but forwards for it only once ovn-controller drops the dead SB session (one idle
+  # interval, one probe interval) and commits the claim. On the simulated fabric with the SB leader on the dead
+  # gateway the loss was 7.4 to 13 s with 5 s, 5.3 to 5.9 s with 2 s (one run 12.9 s) and 0.8 to 3.4 s with 1 s,
+  # the minimum, against the 5 s BGP failover budget. The probe is one echo per idle second per host.
+  ovnRemoteProbeInterval: 1000
+central:
+  # The raft election timer of the NB and SB clusters (the leader checker moves a running cluster to it step by
+  # step). When the dead host held the SB leader, the claim of the new gateway can reach a follower that still
+  # forwards it to the dead leader; raft fails that command after two election timers and ovn-controller sends it
+  # again. On the simulated fabric the worst case was 8.1 s with 2000 ms and 3.6 to 4.3 s with 1000 ms; with
+  # 1000 ms no leader changed under 4 unthrottled 7.7 GB copies onto the NB and SB leader hosts and VM restarts.
+  electionTimer: 1000
 prometheusRule:
   enabled: true
 controller:

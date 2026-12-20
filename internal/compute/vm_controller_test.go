@@ -3,6 +3,7 @@ package compute
 import (
 	"context"
 	"errors"
+	"fmt"
 	"reflect"
 	"slices"
 	"strings"
@@ -213,6 +214,37 @@ func TestVMRefusesVolumeInUse(t *testing.T) {
 	createVM(t, c, ns, "c", func(vm *v1alpha1.VirtualMachine) { vm.Spec.Disks = []v1alpha1.VMDisk{{VolumeRef: "ghost"}} })
 	reconcileVM(t, r, ns, "c")
 	requireReason(t, getVM(t, c, ns, "c"), "VolumeNotFound")
+}
+
+func TestVMListsVolumeHoldersOncePerReconcile(t *testing.T) {
+	base, plain := watchClient(t)
+	ns := seedPlatform(t, plain)
+	readyVolume(t, plain, ns, "data2")
+	readyVolume(t, plain, ns, "data3")
+	readyVolume(t, plain, ns, "data4")
+	lists := func(name string, disks ...string) map[string]int {
+		createVM(t, plain, ns, name, func(vm *v1alpha1.VirtualMachine) {
+			vm.Spec.Disks = nil
+			for _, disk := range disks {
+				vm.Spec.Disks = append(vm.Spec.Disks, v1alpha1.VMDisk{VolumeRef: disk})
+			}
+		})
+		counts := map[string]int{}
+		counting := interceptor.NewClient(base, interceptor.Funcs{
+			List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+				counts[fmt.Sprintf("%T", list)+list.GetObjectKind().GroupVersionKind().Kind]++
+				return c.List(ctx, list, opts...)
+			},
+		})
+		reconcileVM(t, newVMReconciler(counting), ns, name)
+		requirePresent(t, plain, kubeVirtVMGVK, ns, name)
+		return counts
+	}
+	one := lists("one", "data1")
+	three := lists("three", "data2", "data3", "data4")
+	if !reflect.DeepEqual(one, three) {
+		t.Fatalf("lists grow with the disks: one disk %v, three disks %v", one, three)
+	}
 }
 
 func TestVolumeOwner(t *testing.T) {
@@ -734,6 +766,65 @@ func TestVMCustomSizeFollowsThePreferenceTopology(t *testing.T) {
 	cpu, _, _ := unstructured.NestedMap(requirePresent(t, c, kubeVirtVMGVK, ns, "web-1").Object, "spec", "template", "spec", "domain", "cpu")
 	if want := map[string]any{"sockets": int64(1), "cores": int64(2), "threads": int64(1)}; !reflect.DeepEqual(cpu, want) {
 		t.Fatalf("cpu %+v", cpu)
+	}
+}
+
+func renderedDiskBuses(t *testing.T, c client.Client, ns, name string) (root, cloudInit any) {
+	t.Helper()
+	disks, _, _ := unstructured.NestedSlice(requirePresent(t, c, kubeVirtVMGVK, ns, name).Object, "spec", "template", "spec", "domain", "devices", "disks")
+	for _, item := range disks {
+		disk := item.(map[string]any)
+		bus := disk["disk"].(map[string]any)["bus"]
+		switch disk["name"] {
+		case "rootdisk":
+			root = bus
+		case "cloudinit":
+			cloudInit = bus
+		}
+	}
+	return root, cloudInit
+}
+
+func TestVMRootDiskBusDefaultsToVirtioUnlessThePreferenceChooses(t *testing.T) {
+	c, _ := startEnv(t)
+	ns := seedPlatform(t, c)
+	ensureUnstructured(t, c, preferenceGVK, "sata-disks",
+		map[string]any{"devices": map[string]any{"preferredDiskBus": "sata"}})
+	r := newVMReconciler(c)
+	createVM(t, c, ns, "plain", func(vm *v1alpha1.VirtualMachine) { vm.Spec.Disks = nil })
+	createVM(t, c, ns, "legacy-os", func(vm *v1alpha1.VirtualMachine) {
+		vm.Spec.Disks = nil
+		vm.Spec.Preference = "sata-disks"
+	})
+	reconcileVM(t, r, ns, "plain")
+	reconcileVM(t, r, ns, "legacy-os")
+	if root, cloudInit := renderedDiskBuses(t, c, ns, "plain"); root != "virtio" || cloudInit != "virtio" {
+		t.Fatalf("plain: root bus %v, cloud-init bus %v", root, cloudInit)
+	}
+	if root, cloudInit := renderedDiskBuses(t, c, ns, "legacy-os"); root != nil || cloudInit != nil {
+		t.Fatalf("preference: root bus %v, cloud-init bus %v", root, cloudInit)
+	}
+}
+
+func TestVMRenderedByAnOlderReleaseKeepsItsDiskBus(t *testing.T) {
+	c, _ := startEnv(t)
+	ns := seedPlatform(t, c)
+	r := newVMReconciler(c)
+	createVM(t, c, ns, "web-1", func(*v1alpha1.VirtualMachine) {})
+	reconcileVM(t, r, ns, "web-1")
+	kubeVirt := requirePresent(t, c, kubeVirtVMGVK, ns, "web-1")
+	kubeVirt.SetAnnotations(nil)
+	must(t, c.Update(context.Background(), kubeVirt))
+	reconcileVM(t, r, ns, "web-1")
+	if root, cloudInit := renderedDiskBuses(t, c, ns, "web-1"); root != nil || cloudInit != nil {
+		t.Fatalf("root bus %v, cloud-init bus %v", root, cloudInit)
+	}
+	vm := getVM(t, c, ns, "web-1")
+	vm.Spec.RootDisk.Bus = v1alpha1.DiskBusVirtio
+	must(t, c.Update(context.Background(), &vm))
+	reconcileVM(t, r, ns, "web-1")
+	if root, cloudInit := renderedDiskBuses(t, c, ns, "web-1"); root != "virtio" || cloudInit != "virtio" {
+		t.Fatalf("explicit: root bus %v, cloud-init bus %v", root, cloudInit)
 	}
 }
 

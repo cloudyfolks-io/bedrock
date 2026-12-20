@@ -50,6 +50,59 @@ func ResolvePeering(self v1alpha1.NetworkPeering, all []v1alpha1.NetworkPeering,
 	return allocateConnectCIDR(rangeCIDR, others)
 }
 
+// PeeringOverlap finds a range conflict of a peering: the ranges of its two sides overlap, or a range of one side
+// equals a route that the other side already has through a peering with a connect network.
+// Fabric keeps one route for each CIDR, so an identical route is lost; a nested route works by longest-prefix match.
+func PeeringOverlap(self v1alpha1.NetworkPeering, all []v1alpha1.NetworkPeering, networks []v1alpha1.Network) *Violation {
+	if len(self.Spec.NetworkRefs) != 2 {
+		return nil
+	}
+	rangesOf := func(name string) []string {
+		i := slices.IndexFunc(networks, func(n v1alpha1.Network) bool { return n.Name == name && n.DeletionTimestamp.IsZero() })
+		if i < 0 {
+			return nil
+		}
+		return networks[i].Spec.Ranges()
+	}
+	first, second := self.Spec.NetworkRefs[0], self.Spec.NetworkRefs[1]
+	if a, b, ok := firstRangeOverlap(rangesOf(first), rangesOf(second)); ok {
+		return &Violation{Reason: ReasonCIDROverlap, Message: fmt.Sprintf("the range %s of the Network %s overlaps the range %s of the Network %s", a, first, b, second)}
+	}
+	peers := slices.DeleteFunc(activePeerings(all), func(p v1alpha1.NetworkPeering) bool {
+		return p.Name == self.Name || samePair(p, self) || len(p.Spec.NetworkRefs) != 2 || p.Status.ConnectCIDR == ""
+	})
+	for side, local := range self.Spec.NetworkRefs {
+		remote := self.Spec.NetworkRefs[1-side]
+		for _, p := range peers {
+			i := slices.Index(p.Spec.NetworkRefs, local)
+			if i < 0 {
+				continue
+			}
+			owner := p.Spec.NetworkRefs[1-i]
+			routes := rangesOf(owner)
+			if j := slices.IndexFunc(rangesOf(remote), func(r string) bool { return slices.Contains(routes, r) }); j >= 0 {
+				return &Violation{Reason: ReasonCIDROverlap, Message: fmt.Sprintf("the range %s of the Network %s is already a route of the Network %s to the Network %s", rangesOf(remote)[j], remote, local, owner)}
+			}
+		}
+	}
+	return nil
+}
+
+func firstRangeOverlap(as, bs []string) (string, string, bool) {
+	for _, a := range as {
+		x, err := netip.ParsePrefix(a)
+		if err != nil {
+			continue
+		}
+		for _, b := range bs {
+			if y, err := netip.ParsePrefix(b); err == nil && x.Overlaps(y) {
+				return a, b, true
+			}
+		}
+	}
+	return "", "", false
+}
+
 func allocateConnectCIDR(rangeCIDR string, others []v1alpha1.NetworkPeering) (string, *Violation) {
 	prefix, err := netip.ParsePrefix(rangeCIDR)
 	if err != nil {

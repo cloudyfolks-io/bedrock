@@ -147,7 +147,7 @@ const twoNetworks = `[{"name":"transit","interface":"bond0","vlan":10,"cidr":"19
 func bgpValues(extra map[string]string) map[string]string {
 	values := map[string]string{
 		"network.eip-mode": "bgp", "network.provider-networks": twoNetworks, "network.bgp.local-asn": "65001",
-		"network.bgp.peers": "10.0.0.1@65000,10.0.0.2@65001", "network.bgp.transit-network": "transit", "network.bgp.router-id": "10.0.0.9",
+		"network.bgp.peers": "10.0.0.1@65000,10.0.0.2@65001", "network.bgp.transit-network": "transit",
 	}
 	for k, v := range extra {
 		values[k] = v
@@ -177,12 +177,31 @@ func TestRenderUnderlayBGPSplitsTransitAndPools(t *testing.T) {
 	}
 }
 
+// TestRenderUnderlayBGPWarnsOfATransitGatewayOnOnePeer is the regression test
+// of the S1-B ToR loss in bgp mode: the transit gateway was the address of
+// ToR-A, the default route of the VPCs went only there, and the elastic IPs
+// were cut for the whole time ToR-A was down although BGP moved the inbound
+// routes to ToR-B in under a second.
+func TestRenderUnderlayBGPWarnsOfATransitGatewayOnOnePeer(t *testing.T) {
+	onPeer := `[{"name":"transit","interface":"bond0","vlan":10,"cidr":"10.0.0.0/24","gateway":"10.0.0.1"},{"name":"pool","interface":"bond0","vlan":20,"cidr":"198.51.100.0/24","gateway":"198.51.100.1"}]`
+	objects, warnings := RenderUnderlay(configOf(t, bgpValues(map[string]string{"network.provider-networks": onPeer})))
+	if len(warnings) != 1 || !strings.Contains(warnings[0], "the gateway 10.0.0.1 of the transit network transit is the BGP peer 10.0.0.1") {
+		t.Fatalf("warnings %v", warnings)
+	}
+	if byKindAndName(objects)["BgpConf/bedrock"] == nil {
+		t.Fatal("the warning must not hold back the BgpConf")
+	}
+	if _, warnings := RenderUnderlay(configOf(t, bgpValues(map[string]string{"network.provider-networks": onPeer, "network.bgp.peers": "10.0.0.1@65000"}))); len(warnings) != 0 {
+		t.Fatalf("one peer has no switch pair to fail over to: %v", warnings)
+	}
+}
+
 func TestRenderUnderlayBGPConf(t *testing.T) {
 	objects, _ := RenderUnderlay(configOf(t, bgpValues(nil)))
 	spec, _, _ := unstructured.NestedMap(byKindAndName(objects)["BgpConf/bedrock"].Object, "spec")
 	peers, _ := spec["peers"].([]any)
 	neighbours, _ := spec["neighbours"].([]any)
-	if len(peers) != 2 || len(neighbours) != 2 || spec["peerASN"] != int64(65000) || spec["localASN"] != int64(65001) || spec["routerId"] != "10.0.0.9" {
+	if len(peers) != 2 || len(neighbours) != 0 || spec["peerASN"] != int64(65000) || spec["localASN"] != int64(65001) || spec["routerId"] != nil {
 		t.Fatalf("spec %v", spec)
 	}
 }
@@ -318,5 +337,71 @@ func TestRenderUnderlayBGPUnknownTransit(t *testing.T) {
 	}
 	if byKindAndName(objects)["BgpConf/bedrock"] != nil {
 		t.Fatal("no BgpConf without a transit network")
+	}
+}
+
+// F-1bond: one bond carries the management VLAN and the provider VLANs. The
+// management VLAN interface bond0.10 must stay a kernel device with its
+// address: the kernel delivers VLAN 10 to it before the OVS bridge of bond0.
+// Fabric moved the address of an interface in spec.vlanInterfaces to an OVS
+// internal port that never got a frame, and the host lost its management
+// network (simnet O-S1-01). So the ProviderNetwork names no VLAN interface.
+func TestRenderUnderlayLeavesTheHostVlanInterfacesToTheKernel(t *testing.T) {
+	networks := `[{"name":"public","interface":"bond0","vlan":100,"cidr":"192.0.2.0/24","gateway":"192.0.2.1","vlanInterfaces":["bond0.10"]},` +
+		`{"name":"services","interface":"bond0","vlan":200,"cidr":"203.0.112.0/22","gateway":"203.0.112.1","role":"services","vlanInterfaces":["bond0.20","bond0.10"]},` +
+		`{"name":"other","interface":"bond1","vlan":300,"cidr":"198.51.100.0/24","gateway":"198.51.100.1"}]`
+	cfg := configOf(t, map[string]string{"network.provider-networks": networks})
+	objects, warnings := RenderUnderlay(cfg)
+	if len(warnings) != 0 {
+		t.Fatalf("warnings %v", warnings)
+	}
+	got := byKindAndName(objects)
+	for _, name := range []string{"ProviderNetwork/public", "ProviderNetwork/other"} {
+		pn := got[name]
+		if pn == nil {
+			t.Fatalf("no %s: %v", name, got)
+		}
+		if _, found, _ := unstructured.NestedFieldNoCopy(pn.Object, "spec", "vlanInterfaces"); found {
+			t.Fatalf("%s sets spec.vlanInterfaces: %v", name, pn.Object["spec"])
+		}
+		if _, found, _ := unstructured.NestedFieldNoCopy(pn.Object, "spec", "preserveVlanInterfaces"); found {
+			t.Fatalf("%s sets spec.preserveVlanInterfaces: %v", name, pn.Object["spec"])
+		}
+	}
+	if iface, _, _ := unstructured.NestedString(got["ProviderNetwork/public"].Object, "spec", "defaultInterface"); iface != "bond0" {
+		t.Fatalf("defaultInterface %q", iface)
+	}
+}
+
+// P6: the BFD timers of the peers were always the FRR defaults (3 x 300 ms).
+// The Settings render to spec.bfd of the BgpConf, the field of the Fabric
+// agent (detectMultiplier, receiveIntervalMs, transmitIntervalMs).
+func TestRenderUnderlayBGPConfCarriesTheBFDTimers(t *testing.T) {
+	spec := bgpConfSpecOf(t, nil)
+	if _, found := spec["bfd"]; found {
+		t.Fatalf("no timer Setting must leave spec.bfd out (FRR defaults): %v", spec)
+	}
+	spec = bgpConfSpecOf(t, map[string]string{"network.bgp.bfd-detect-multiplier": "4", "network.bgp.bfd-receive-interval-ms": "150", "network.bgp.bfd-transmit-interval-ms": "200"})
+	want := map[string]any{"detectMultiplier": int64(4), "receiveIntervalMs": int64(150), "transmitIntervalMs": int64(200)}
+	if !reflect.DeepEqual(spec["bfd"], want) {
+		t.Fatalf("spec.bfd %v, want %v", spec["bfd"], want)
+	}
+	spec = bgpConfSpecOf(t, map[string]string{"network.bgp.bfd-receive-interval-ms": "100"})
+	if !reflect.DeepEqual(spec["bfd"], map[string]any{"receiveIntervalMs": int64(100)}) {
+		t.Fatalf("a timer left empty keeps the FRR default: %v", spec["bfd"])
+	}
+	spec = bgpConfSpecOf(t, map[string]string{"network.bgp.bfd": "false", "network.bgp.bfd-detect-multiplier": "4"})
+	if _, found := spec["bfd"]; found {
+		t.Fatalf("timers without BFD on the peers: %v", spec)
+	}
+}
+
+// P5: a router id in the BgpConf was the id of every gateway node. Even a
+// value left in the Setting store from before is not rendered.
+func TestRenderUnderlayBGPConfHasNoClusterWideRouterID(t *testing.T) {
+	cfg := configOf(t, bgpValues(map[string]string{"network.bgp.router-id": "10.0.0.9"}))
+	objects, _ := RenderUnderlay(cfg)
+	if spec, _, _ := unstructured.NestedMap(byKindAndName(objects)["BgpConf/bedrock"].Object, "spec"); spec["routerId"] != nil {
+		t.Fatalf("spec.routerId %v", spec["routerId"])
 	}
 }

@@ -25,6 +25,9 @@ const (
 	VarDNS01OnlyArg        = "BEDROCK_DNS01_ONLY_ARG"
 	VarNPEnforcement       = "BEDROCK_NP_ENFORCEMENT"
 	VarFabricEnableSSL     = "BEDROCK_FABRIC_ENABLE_SSL"
+	VarTunnelBFDMinRx      = "BEDROCK_TUNNEL_BFD_MIN_RX"
+	VarTunnelBFDMinTx      = "BEDROCK_TUNNEL_BFD_MIN_TX"
+	VarTunnelBFDMult       = "BEDROCK_TUNNEL_BFD_MULT"
 
 	NodeResolvConf = "/etc/resolv.conf"
 
@@ -33,7 +36,7 @@ const (
 	dnsOffsetFromAPIService    = 9
 )
 
-func SettingVars(values map[string]string, apiAddress string) map[string]string {
+func SettingVars(values map[string]string, apiAddress string, networks config.Networks) map[string]string {
 	forward := strings.TrimSpace(values["dns.upstreams"])
 	if forward == "" {
 		forward = NodeResolvConf
@@ -41,11 +44,16 @@ func SettingVars(values map[string]string, apiAddress string) map[string]string 
 	vars := map[string]string{
 		VarDNSForward:          forward,
 		VarEgressHTTPProxy:     values["egress.http-proxy"],
-		VarEgressNoProxy:       egressNoProxy(values, apiAddress),
+		VarEgressNoProxy:       egressNoProxy(values, apiAddress, networks),
 		VarDNS01NameserversArg: "",
 		VarDNS01OnlyArg:        "",
 		VarNPEnforcement:       settings.OrDefault(values["network.policy-enforcement"], "network.policy-enforcement"),
 		VarFabricEnableSSL:     settings.OrDefault(values["network.ovn-tls"], "network.ovn-tls"),
+		// 0 keeps the OVS default of the tunnel BFD timer (Fabric controller
+		// flags --tunnel-bfd-*).
+		VarTunnelBFDMinRx: orZero(values["network.tunnel-bfd-receive-interval-ms"]),
+		VarTunnelBFDMinTx: orZero(values["network.tunnel-bfd-transmit-interval-ms"]),
+		VarTunnelBFDMult:  orZero(values["network.tunnel-bfd-detect-multiplier"]),
 	}
 	if nameservers := values["letsencrypt.dns01-nameservers"]; nameservers != "" {
 		vars[VarDNS01NameserversArg] = "--dns01-recursive-nameservers=" + nameservers
@@ -54,15 +62,25 @@ func SettingVars(values map[string]string, apiAddress string) map[string]string 
 	return vars
 }
 
-func egressNoProxy(values map[string]string, apiAddress string) string {
+func orZero(value string) string {
+	if value = strings.TrimSpace(value); value == "" {
+		return "0"
+	}
+	return value
+}
+
+func egressNoProxy(values map[string]string, apiAddress string, networks config.Networks) string {
 	if values["egress.http-proxy"] == "" {
 		return ""
 	}
-	return NoProxy(values["egress.no-proxy"], apiAddress)
+	return NoProxy(values["egress.no-proxy"], apiAddress, networks)
 }
 
-func NoProxy(setting, apiAddress string) string {
-	entries := []string{config.DefaultPodCIDR, config.DefaultServiceCIDR, "cluster.local", ".cluster.local", ".svc", "localhost", "127.0.0.1", apiAddress}
+// NoProxy lists what a proxied client reaches directly: the pod and service
+// networks of the cluster, the cluster names, the API address and the
+// setting egress.no-proxy.
+func NoProxy(setting, apiAddress string, networks config.Networks) string {
+	entries := []string{networks.Pod, networks.Service, "cluster.local", ".cluster.local", ".svc", "localhost", "127.0.0.1", apiAddress}
 	if setting != "" {
 		entries = append(entries, strings.Split(setting, ",")...)
 	}

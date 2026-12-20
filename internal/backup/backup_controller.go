@@ -54,6 +54,12 @@ const (
 	requeueDeleting  = 10 * time.Second
 	deletionTimeout  = 10 * time.Minute
 	ReasonLeftBehind = "BackupsLeftBehind"
+	// ReasonTargetGone: the backups of a deleted VirtualMachineBackup were
+	// left behind at once because the backup target is gone.
+	ReasonTargetGone = "BackupTargetGone"
+	// ReasonDeletionFailed: Velero failed to delete a backup; it is asked
+	// again until the deletion timeout.
+	ReasonDeletionFailed = "BackupDeletionFailed"
 )
 
 var (
@@ -373,16 +379,26 @@ func (r *BackupReconciler) ensureVelero(ctx context.Context, vmb *v1alpha1.Virtu
 		if err := ssa.Apply(ctx, r.Client, applied, v1alpha1.BackupFieldManager); err != nil {
 			return nil, err
 		}
-		return r.listVelero(ctx, backupListGVK, labels)
+		return r.ownedVelero(ctx, vmb, labels)
 	}
-	backups, err := r.listVelero(ctx, backupListGVK, labels)
+	backups, err := r.ownedVelero(ctx, vmb, labels)
 	if err != nil || len(backups) > 0 || !isFresh(vmb) || heldBy != "" {
 		return backups, err
 	}
 	if err := client.IgnoreAlreadyExists(r.Client.Create(ctx, desired, client.FieldOwner(v1alpha1.BackupFieldManager))); err != nil {
 		return nil, err
 	}
-	return r.listVelero(ctx, backupListGVK, labels)
+	return r.ownedVelero(ctx, vmb, labels)
+}
+
+// ownedVelero lists the Velero Backups of the VirtualMachineBackup: those
+// with its labels, less those of a former object of the same name.
+func (r *BackupReconciler) ownedVelero(ctx context.Context, vmb *v1alpha1.VirtualMachineBackup, labels map[string]string) ([]unstructured.Unstructured, error) {
+	backups, err := r.listVelero(ctx, backupListGVK, labels)
+	if err != nil {
+		return nil, err
+	}
+	return ownedBackups(*vmb, backups), nil
 }
 
 func (r *BackupReconciler) skippingWhenResumed(ctx context.Context, desired *unstructured.Unstructured) (*unstructured.Unstructured, error) {
@@ -608,7 +624,7 @@ func (r *BackupReconciler) pendingDeletions(ctx context.Context, scope Scope) ([
 		return nil, err
 	}
 	names := make([]string, 0, len(requests))
-	var failed []string
+	failed := deletionFailures{}
 	for i := range requests {
 		name, _, _ := unstructured.NestedString(requests[i].Object, "spec", "backupName")
 		if !deletionFailed(requests[i]) {
@@ -618,12 +634,29 @@ func (r *BackupReconciler) pendingDeletions(ctx context.Context, scope Scope) ([
 		if err := client.IgnoreNotFound(r.Client.Delete(ctx, &requests[i])); err != nil {
 			return nil, err
 		}
-		failed = append(failed, name)
+		problems, _, _ := unstructured.NestedStringSlice(requests[i].Object, "status", "errors")
+		failed.Names = append(failed.Names, name)
+		failed.Problems = append(failed.Problems, problems...)
 	}
-	if len(failed) > 0 {
-		return nil, fmt.Errorf("deletion of backups %s failed in Velero; the requests are removed and retried", strings.Join(failed, ", "))
+	if len(failed.Names) > 0 {
+		return nil, failed
 	}
 	return names, nil
+}
+
+// deletionFailures are DeleteBackupRequests that Velero processed with
+// errors. They are removed, so the next pass asks again.
+type deletionFailures struct {
+	Names    []string
+	Problems []string
+}
+
+func (f deletionFailures) Error() string {
+	message := fmt.Sprintf("deletion of backups %s failed in Velero; the requests are removed and retried", strings.Join(f.Names, ", "))
+	if len(f.Problems) > 0 {
+		message += ": " + strings.Join(slices.Compact(slices.Sorted(slices.Values(f.Problems))), "; ")
+	}
+	return message
 }
 
 func deletionFailed(request unstructured.Unstructured) bool {
@@ -654,6 +687,13 @@ func (r *BackupReconciler) finalize(ctx context.Context, vmb *v1alpha1.VirtualMa
 	if meta.IsNoMatchError(err) {
 		return ctrl.Result{}, r.releaseFinalizer(ctx, vmb)
 	}
+	// A failed Velero deletion is asked again on the next pass, but it
+	// must not hold the backup past the deletion timeout.
+	var failed deletionFailures
+	if errors.As(err, &failed) {
+		r.Recorder.Event(vmb, corev1.EventTypeWarning, ReasonDeletionFailed, failed.Error())
+		err = nil
+	}
 	if err != nil {
 		return ctrl.Result{}, err
 	}
@@ -668,28 +708,78 @@ func (r *BackupReconciler) finalize(ctx context.Context, vmb *v1alpha1.VirtualMa
 	return ctrl.Result{RequeueAfter: requeueDeleting}, nil
 }
 
+// removeVeleroObjects deletes the Schedule and asks Velero to delete the
+// backups of the VirtualMachineBackup. It returns how many backups are left.
+// A deletionFailures error comes with that count.
 func (r *BackupReconciler) removeVeleroObjects(ctx context.Context, vmb *v1alpha1.VirtualMachineBackup) (int, error) {
 	scope, refused, err := r.scopeOf(ctx, vmb)
 	if err != nil || refused != nil {
-		return 0, err
-	}
-	if _, err := r.pendingDeletions(ctx, scope); err != nil {
 		return 0, err
 	}
 	schedule := veleroStub("Schedule", VeleroName("vmb", scope.Namespace, vmb.Name))
 	if err := client.IgnoreNotFound(r.Client.Delete(ctx, schedule)); err != nil {
 		return 0, err
 	}
-	backups, err := r.listVelero(ctx, backupListGVK, v1alpha1.TenantLabels("VirtualMachineBackup", vmb.Name, scope.Tenant, scope.Project))
+	backups, err := r.ownedVelero(ctx, vmb, v1alpha1.TenantLabels("VirtualMachineBackup", vmb.Name, scope.Tenant, scope.Project))
 	if err != nil {
 		return 0, err
+	}
+	backups, err = r.forgetWithoutLocation(ctx, vmb, scope, backups)
+	if err != nil {
+		return 0, err
+	}
+	_, failed := r.pendingDeletions(ctx, scope)
+	if failed != nil && !errors.As(failed, new(deletionFailures)) {
+		return 0, failed
 	}
 	for _, backup := range backups {
 		if err := r.requestDeletion(ctx, scope, backup.GetName()); err != nil {
 			return 0, err
 		}
 	}
-	return len(backups), nil
+	return len(backups), failed
+}
+
+// forgetWithoutLocation returns the Velero backups whose
+// BackupStorageLocation exists. Velero deletes a backup through its
+// location: without it every DeleteBackupRequest fails ("backup storage
+// location default not found"), and the VirtualMachineBackup, its project
+// and namespace stayed Terminating (S1-A O-backup). The backups without a
+// location are not asked for again: their requests are removed and the
+// VirtualMachineBackup lets them go with an event. The operator may not
+// delete Velero backups itself (narrow rules), so their objects stay in the
+// velero namespace; if the same location comes back, Velero deletes them,
+// with their data, when they expire.
+func (r *BackupReconciler) forgetWithoutLocation(ctx context.Context, vmb *v1alpha1.VirtualMachineBackup, scope Scope, backups []unstructured.Unstructured) ([]unstructured.Unstructured, error) {
+	present := map[string]bool{}
+	var kept []unstructured.Unstructured
+	var forgotten []string
+	for i := range backups {
+		location, _, _ := unstructured.NestedString(backups[i].Object, "spec", "storageLocation")
+		location = cmpOr(location, LocationName)
+		exists, known := present[location]
+		if !known {
+			err := r.Client.Get(ctx, types.NamespacedName{Namespace: VeleroNamespace, Name: location}, veleroStub("BackupStorageLocation", location))
+			if err != nil && !apierrors.IsNotFound(err) {
+				return nil, err
+			}
+			exists = err == nil
+			present[location] = exists
+		}
+		if exists {
+			kept = append(kept, backups[i])
+			continue
+		}
+		if err := client.IgnoreNotFound(r.Client.Delete(ctx, DeleteBackupRequest(scope, backups[i].GetName()))); err != nil {
+			return nil, err
+		}
+		forgotten = append(forgotten, backups[i].GetName())
+	}
+	if len(forgotten) > 0 {
+		r.Recorder.Eventf(vmb, corev1.EventTypeWarning, ReasonTargetGone,
+			"the backup target no longer exists (no Velero BackupStorageLocation), so Velero cannot delete the backups %s: they are left in the velero namespace and in the old bucket", strings.Join(forgotten, ", "))
+	}
+	return kept, nil
 }
 
 func (r *BackupReconciler) releaseFinalizer(ctx context.Context, vmb *v1alpha1.VirtualMachineBackup) error {

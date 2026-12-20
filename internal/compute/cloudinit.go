@@ -164,7 +164,13 @@ func CloudInitSources(ci *v1alpha1.VMCloudInit, referenced *corev1.Secret) (stri
 	return string(userData), string(referenced.Data[secretNetworkData]), nil
 }
 
+// CloudInitSecret is the NoCloud source of the VM. KubeVirt refuses a source
+// without user data and network data, and the VM then never starts, so a VM
+// without cloud-init gets an empty #cloud-config document.
 func CloudInitSecret(vm v1alpha1.VirtualMachine, labels map[string]string, userData, networkData string) corev1.Secret {
+	if strings.TrimSpace(userData) == "" && networkData == "" {
+		userData = cloudConfigHeader + "\n"
+	}
 	data := map[string][]byte{secretUserData: []byte(userData)}
 	if networkData != "" {
 		data[secretNetworkData] = []byte(networkData)

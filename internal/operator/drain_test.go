@@ -42,7 +42,11 @@ func TestDrainPods(t *testing.T) {
 	scratch.Spec.Volumes = []corev1.Volume{{Name: "tmp", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}}}
 	launcher := podOn("virt-launcher-db-abcde", "node-a")
 	elsewhere := podOn("elsewhere", "node-b")
-	pods := []corev1.Pod{daemon, mirror, finished, terminating, scratch, launcher, elsewhere}
+	everywhere := podOn("ovn-central-1", "node-a")
+	everywhere.Spec.Tolerations = []corev1.Toleration{{Operator: corev1.TolerationOpExists, Effect: corev1.TaintEffectNoSchedule}}
+	unschedulable := podOn("fabric-controller-1", "node-a")
+	unschedulable.Spec.Tolerations = []corev1.Toleration{{Key: corev1.TaintNodeUnschedulable, Operator: corev1.TolerationOpExists}}
+	pods := []corev1.Pod{daemon, mirror, finished, terminating, scratch, launcher, elsewhere, everywhere, unschedulable}
 
 	if got := podNames(drainPods(pods, "node-a")); !slices.Equal(got, []string{"terminating", "scratch", "virt-launcher-db-abcde"}) {
 		t.Fatalf("pods to drain %v", got)
@@ -111,7 +115,11 @@ func TestDrainNode(t *testing.T) {
 	createNodeWithStatus(t, ctx, c, readyNode("node-a", "amd64"))
 	daemon := podOn("daemon", "node-a")
 	daemon.OwnerReferences = []metav1.OwnerReference{{APIVersion: "apps/v1", Kind: "DaemonSet", Name: "ovs-ovn", UID: "ds"}}
-	for _, pod := range []corev1.Pod{daemon, podOn("web", "node-a"), podOn("guarded", "node-a"), podOn("other", "node-b")} {
+	// Like ovn-central: the scheduler would put it straight back on the
+	// cordoned Node, so a drain that evicted it would never end.
+	tolerant := podOn("tolerant", "node-a")
+	tolerant.Spec.Tolerations = []corev1.Toleration{{Operator: corev1.TolerationOpExists, Effect: corev1.TaintEffectNoSchedule}}
+	for _, pod := range []corev1.Pod{daemon, tolerant, podOn("web", "node-a"), podOn("guarded", "node-a"), podOn("other", "node-b")} {
 		pod.Status = corev1.PodStatus{Phase: corev1.PodRunning, Conditions: []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}}}
 		createPod(t, ctx, c, pod)
 	}
@@ -135,8 +143,8 @@ func TestDrainNode(t *testing.T) {
 	if !slices.Equal(left, []string{"tenant-a/guarded", "tenant-a/web"}) {
 		t.Fatalf("pods left %v", left)
 	}
-	var web, guarded, kept corev1.Pod
-	for name, pod := range map[string]*corev1.Pod{"web": &web, "guarded": &guarded, "daemon": &kept} {
+	var web, guarded, kept, stays corev1.Pod
+	for name, pod := range map[string]*corev1.Pod{"web": &web, "guarded": &guarded, "daemon": &kept, "tolerant": &stays} {
 		if err := c.Get(ctx, client.ObjectKey{Namespace: "tenant-a", Name: name}, pod); err != nil {
 			t.Fatal(err)
 		}
@@ -149,6 +157,9 @@ func TestDrainNode(t *testing.T) {
 	}
 	if kept.DeletionTimestamp != nil {
 		t.Fatal("daemonset pods stay")
+	}
+	if stays.DeletionTimestamp != nil {
+		t.Fatal("a pod that tolerates the cordon stays")
 	}
 	if again, err := drainNode(ctx, c, "node-a"); err != nil || !slices.Equal(again, left) {
 		t.Fatalf("a second drain is idempotent: %v %v", again, err)

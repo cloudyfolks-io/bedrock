@@ -83,16 +83,25 @@ rules:
 - apiGroups:
   - apps
   resources:
+  - deployments
   - replicasets
   verbs:
   - get
 - apiGroups:
   - apps
   resources:
+  - statefulsets
+  verbs:
+  - get
+  - list
+  - patch
+  - watch
+- apiGroups:
+  - apps
+  resources:
   - controllerrevisions
   - daemonsets
   - deployments
-  - statefulsets
   verbs:
   - get
   - list
@@ -169,6 +178,7 @@ rules:
   - authcodes/status
   - authrequests
   - authrequests/status
+  - buildconfigs
   - builds
   - builds/status
   - clusterconfigs
@@ -483,6 +493,15 @@ rules:
 - apiGroups:
   - kubevirt.io
   resources:
+  - virtualmachineinstancemigrations
+  verbs:
+  - create
+  - delete
+  - list
+  - watch
+- apiGroups:
+  - kubevirt.io
+  resources:
   - virtualmachines
   verbs:
   - create
@@ -611,6 +630,15 @@ rules:
   - patch
   - update
   - watch
+- apiGroups:
+  - policy
+  resources:
+  - poddisruptionbudgets
+  verbs:
+  - create
+  - delete
+  - get
+  - patch
 - apiGroups:
   - postgresql.cnpg.io
   resources:
@@ -745,6 +773,13 @@ rules:
 - apiGroups:
   - storage.k8s.io
   resources:
+  - volumeattachments
+  verbs:
+  - delete
+  - list
+- apiGroups:
+  - storage.k8s.io
+  resources:
   - storageclasses
   verbs:
   - list
@@ -797,6 +832,13 @@ rules:
   verbs:
   - create
   - get
+  - list
+- apiGroups:
+  - velero.io
+  resources:
+  - backuprepositories
+  verbs:
+  - delete
   - list
 - apiGroups:
   - velero.io
@@ -945,3 +987,11 @@ rules:
   verbs:
   - list
   - watch
+- apiGroups:
+  - coordination.k8s.io
+  resourceNames:
+  - plndr-cp-lock
+  resources:
+  - leases
+  verbs:
+  - patch

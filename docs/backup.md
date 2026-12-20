@@ -120,6 +120,17 @@ raises a warning event on the Setting. The event never shows secret values.
 If you empty `backup.target`, the controller removes the backup location and
 the credential Secrets that it created.
 
+Velero keeps one `BackupRepository` per project namespace and location
+(for example `acme-prod-default-kopia`). When the location is deleted, Velero
+marks them `NotReady` ("re-establish on BSL change, create or delete") and does
+not notice a new location with the same name, so the first backups after you
+empty `backup.target` and set it again would fail. The controller therefore
+deletes the repositories of the location `default` when it removes the
+location, and the repositories that are older than the location when it sets
+it up. It raises the event `StaleRepositoriesRemoved` on the Setting. A
+`BackupRepository` holds no data: the next backup makes a new one, which
+connects to the repository in the bucket or creates it.
+
 ## Back up a VM
 
 Create a `VirtualMachineBackup` in the project namespace. This example makes
@@ -171,11 +182,35 @@ kubectl -n acme-prod get virtualmachinebackup web-daily -o yaml
 
 The field `status.phase` is `Pending`, `InProgress`, `Completed` or
 `Failed`. The field `status.lastBackup` is the time of the newest completed
-backup. The field `status.backups` lists the newest completed backups. Each
+backup. The field `status.backups` lists the newest completed backups, up to
+365, the most that `keep` allows. Each
 entry has an `id`, a `time` and `sizeBytes`.
 
 When you delete a `VirtualMachineBackup`, Bedrock deletes its schedule and
 its stored backups.
+
+- Velero deletes a backup through the backup target. While a deletion fails,
+  Bedrock asks again and raises the warning event `BackupDeletionFailed` with
+  Velero's error. After 10 minutes it lets the object go with the warning
+  event `BackupsLeftBehind`; the backups left stay in the target.
+- When the backup target no longer exists (`backup.target` is empty, or the
+  Velero location `default` is gone), Velero cannot delete anything. Bedrock
+  then lets the object go at once and raises the warning event
+  `BackupTargetGone` with the names of the backups. The operator does not
+  delete Velero backups itself, so their objects stay in the `velero`
+  namespace and their data in the old bucket. If you set the same target
+  again, Velero deletes them, with their data, when they expire (30 days for
+  a one-shot backup, a year for a scheduled one). Otherwise delete them by
+  hand: `kubectl -n velero delete backup <name>` and the objects in the old
+  bucket.
+- A `VirtualMachineBackup` owns only its own Velero backups. Bedrock labels
+  each Velero Backup and Schedule with the UID of the object
+  (`bedrock.cloudyfolks.io/backup-uid`), and the Velero Backup of a one-shot
+  backup has a name made from that UID. A new `VirtualMachineBackup` with the
+  name of a deleted one takes a new backup; it does not count, show or delete
+  the backups left by the old one. A Velero backup made by an older release
+  has no UID label: it belongs to the object of its name only if it was
+  created after that object.
 
 ## Backups stay when the VM is deleted
 
@@ -358,6 +393,55 @@ The file contains the k0s backup and the OVN databases. It does not contain
 the encryption key of the Secrets. See [Secrets at rest](secrets-at-rest.md).
 The host keeps the newest 7 snapshots. Backups of an upgrade
 (`bedrock-*.tar.gz.age`) are not touched.
+
+On a Fabric master the `ovn/` folder of the archive holds two kinds of copy:
+
+- `ovnnb_db.db` and `ovnsb_db.db`: the raw raft files of the host. They hold
+  the raft state of this member and are not a clean restore source.
+- `ovnnb_db.backup` and `ovnsb_db.backup`: a consistent copy that the agent
+  takes with `ovsdb-client backup` in the local `ovn-central` pod. Restore
+  from these. See [Restore the OVN databases](runbooks/restore-ovn.md).
+
+If the OVN backup fails, the snapshot is still written. The archive then
+holds `ovn/ovn-backup-error.txt`, and the alert `BedrockOVNBackupFailing`
+fires.
+
+### Without a backup target
+
+With an empty `backup.target`, the snapshots stay on the controller hosts. A
+lost host loses its snapshots, and a lost cluster loses all of them. Bedrock
+warns in three places, but the install goes on:
+
+- `bedrock init` prints a `WARNING` line at the end.
+- The Cluster condition `BackupTargetConfigured` is `False` with the reason
+  `NoTarget`.
+- The alert `BedrockBackupTargetUnset` fires.
+
+Set the target before the cluster holds data you need. See
+[Set the backup target](#set-the-backup-target).
+
+### Backup target health
+
+When `backup.target` is set, the operator copies the phase of the Velero
+BackupStorageLocation `velero/default` to the Cluster condition
+`BackupTargetAvailable`:
+
+| Status | Reason | Meaning |
+|---|---|---|
+| `True` | `Available` | Velero reached the bucket. |
+| `Unknown` | `Validating` | Velero has not checked the location yet. |
+| `False` | `Unavailable` | Velero cannot use the bucket. The message holds the error of Velero, for example `NoSuchBucket`. |
+| `False` | `BackupCredentialsInvalid`, `BackupTargetInvalid` | The Secret or the URL is wrong; the location is not changed. |
+| `False` | `LocationMissing` | The location does not exist. |
+
+The operator reads the location every minute while it is not `Available`,
+and every 5 minutes after. With an empty `backup.target` the condition is
+removed. The alert `BedrockBackupTargetUnavailable` fires after 15 minutes
+of `False`.
+
+```
+kubectl get cluster cluster -o jsonpath='{.status.conditions[?(@.type=="BackupTargetAvailable")]}'
+```
 
 ### Off-cluster copy
 

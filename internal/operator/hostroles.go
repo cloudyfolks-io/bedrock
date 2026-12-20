@@ -37,6 +37,22 @@ func ApplyRoles(node *corev1.Node, roleNames []string, managed bool) bool {
 	return changed
 }
 
+// ApplyNetworkManager sets the label bedrock.cloudyfolks.io/network-manager
+// from the inventory of the host. The NMState object selects Nodes with it,
+// so the nmstate handler does not crash-loop on a host without an active
+// NetworkManager. It says whether the label changed.
+func ApplyNetworkManager(node *corev1.Node, active bool) bool {
+	value := strconv.FormatBool(active)
+	if node.Labels[v1alpha1.LabelNetworkManager] == value {
+		return false
+	}
+	if node.Labels == nil {
+		node.Labels = map[string]string{}
+	}
+	node.Labels[v1alpha1.LabelNetworkManager] = value
+	return true
+}
+
 type taintKey struct {
 	Key    string
 	Value  string

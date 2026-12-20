@@ -29,6 +29,11 @@ func Commands() map[string]Command {
 		"login":             loginCommand,
 		"proxy":             proxyCommand,
 		"backup":            backupCommand,
+		"registry":          registryCommand,
+		"node":              nodeCommand,
+		"reset":             resetCommand,
+		"reboot-gate":       rebootGateCommand,
+		"cert":              certCommand,
 	}
 }
 

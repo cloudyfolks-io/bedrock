@@ -18,6 +18,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
@@ -49,6 +50,11 @@ type AddonInput struct {
 	CephMonFSID    string
 	CephProblems   []string
 	CephxLive      LiveCephx
+	// CephDevices are the devices of each node in the live CephCluster.
+	CephDevices map[string][]string
+	// HostSources are the node InternalIPs as /32, the source of host
+	// traffic to a pod on another node (release.HostSources).
+	HostSources []string
 }
 
 type Probe struct {
@@ -158,8 +164,16 @@ func (r *AddonReconciler) input(ctx context.Context, cluster v1alpha1.Cluster) (
 	if err != nil {
 		return AddonInput{}, err
 	}
-	input := AddonInput{Cluster: cluster, Hosts: hosts.Items, Settings: values, Bundle: r.Bundle, PlatformCA: platformCA, WebhookToken: string(secretData(token, WebhookTokenKey)), AuthnInstalled: installed, UploadProxyCA: uploadProxyCA, ProxyInstalled: proxyInstalled, CephMonFSID: monFSID}
+	var nodes corev1.NodeList
+	if err := r.Client.List(ctx, &nodes); err != nil {
+		return AddonInput{}, err
+	}
+	input := AddonInput{Cluster: cluster, Hosts: hosts.Items, HostSources: release.HostSources(nodes.Items), Settings: values, Bundle: r.Bundle, PlatformCA: platformCA, WebhookToken: string(secretData(token, WebhookTokenKey)), AuthnInstalled: installed, UploadProxyCA: uploadProxyCA, ProxyInstalled: proxyInstalled, CephMonFSID: monFSID}
 	input.CephxLive, err = readLiveCephx(ctx, r.Client, r.Exec, values[cephxCipherKey])
+	if err != nil {
+		return AddonInput{}, err
+	}
+	input.CephDevices, err = readCephDevices(ctx, r.Client)
 	if err != nil {
 		return AddonInput{}, err
 	}
@@ -342,5 +356,6 @@ func (r *AddonReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		For(&v1alpha1.Cluster{}).
 		Watches(&v1alpha1.Host{}, enqueueCluster()).
 		Watches(&v1alpha1.Setting{}, enqueueCluster()).
+		Watches(&corev1.Node{}, enqueueCluster(), builder.WithPredicates(release.NodeAddressesChanged())).
 		Complete(r)
 }

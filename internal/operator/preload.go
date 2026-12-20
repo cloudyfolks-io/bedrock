@@ -50,7 +50,7 @@ func preloadThenSwitch(ctx context.Context, env upgradeEnv, cluster v1alpha1.Clu
 		return result, err
 	}
 	to := cluster.Status.Upgrade.To
-	target, err := optionalRelease(ctx, env.Client, to)
+	target, err := optionalRelease(ctx, env.reader(), to)
 	if err != nil {
 		return phaseResult{}, err
 	}

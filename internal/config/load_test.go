@@ -39,11 +39,27 @@ func TestValidateRejectsBadInput(t *testing.T) {
 		"bad role":         func(c *v1alpha1.ClusterConfig) { c.Spec.Roles = []string{"storage"} },
 		"no control-plane": func(c *v1alpha1.ClusterConfig) { c.Spec.Roles = []string{"workload"} },
 		"bad eip mode":     func(c *v1alpha1.ClusterConfig) { c.Spec.Network.Fabric.EIPMode = "arp" },
-		"bad cidr":         func(c *v1alpha1.ClusterConfig) { c.Spec.Network.Fabric.PodCIDR = "10.16.0.0" },
-		"custom cidr":      func(c *v1alpha1.ClusterConfig) { c.Spec.Network.Fabric.PodCIDR = "10.200.0.0/16" },
-		"no version":       func(c *v1alpha1.ClusterConfig) { c.Spec.Version = "" },
-		"wrong apiVersion": func(c *v1alpha1.ClusterConfig) { c.APIVersion = "bedrock.cloudyfolks.io/v1" },
-		"wrong kind":       func(c *v1alpha1.ClusterConfig) { c.Kind = "Cluster" },
+		"bgp vip mode":     func(c *v1alpha1.ClusterConfig) { c.Spec.API.VIPMode = "bgp" },
+		"vip off subnet":   func(c *v1alpha1.ClusterConfig) { c.Spec.Network.ManagementCIDR = "192.168.7.0/24" },
+		"management in the service network": func(c *v1alpha1.ClusterConfig) {
+			c.Spec.API.VIP = "10.100.0.10"
+			c.Spec.Network.ManagementCIDR = "10.100.0.0/24"
+		},
+		"provider in the pod network": func(c *v1alpha1.ClusterConfig) { c.Spec.Network.Fabric.ProviderNetworks[0].CIDR = "10.16.200.0/24" },
+		"bad cidr":                    func(c *v1alpha1.ClusterConfig) { c.Spec.Network.Fabric.PodCIDR = "10.16.0.0" },
+		"pod overlaps service":        func(c *v1alpha1.ClusterConfig) { c.Spec.Network.Fabric.PodCIDR = "10.100.0.0/16" },
+		"join overlaps pod":           func(c *v1alpha1.ClusterConfig) { c.Spec.Network.Fabric.JoinCIDR = "10.16.128.0/24" },
+		"service too large":           func(c *v1alpha1.ClusterConfig) { c.Spec.Network.Fabric.ServiceCIDR = "172.0.0.0/11" },
+		"pod host bits":               func(c *v1alpha1.ClusterConfig) { c.Spec.Network.Fabric.PodCIDR = "172.20.0.1/16" },
+		"ipv6 pod network":            func(c *v1alpha1.ClusterConfig) { c.Spec.Network.Fabric.PodCIDR = "fd00:10:16::/112" },
+		"management in a custom pod network": func(c *v1alpha1.ClusterConfig) {
+			c.Spec.Network.Fabric.PodCIDR = "10.0.0.0/16"
+			c.Spec.Network.ManagementCIDR = "10.0.10.0/24"
+		},
+		"provider in a custom join network": func(c *v1alpha1.ClusterConfig) { c.Spec.Network.Fabric.JoinCIDR = "91.246.0.0/16" },
+		"no version":                        func(c *v1alpha1.ClusterConfig) { c.Spec.Version = "" },
+		"wrong apiVersion":                  func(c *v1alpha1.ClusterConfig) { c.APIVersion = "bedrock.cloudyfolks.io/v1" },
+		"wrong kind":                        func(c *v1alpha1.ClusterConfig) { c.Kind = "Cluster" },
 	}
 	for name, mutate := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -260,7 +276,7 @@ func TestToSettingsCarriesProviderNetworks(t *testing.T) {
 	for _, s := range ToSettings(cfg) {
 		got[s.Name] = s.Spec.Value
 	}
-	want := `[{"name":"public","interface":"bond0","vlan":100,"cidr":"91.246.31.0/24","gateway":"91.246.31.1"}]`
+	want := `[{"name":"public","interface":"bond1","vlan":100,"cidr":"91.246.31.0/24","gateway":"91.246.31.1"}]`
 	if got["network.eip-mode"] != "l2" || got["network.provider-networks"] != want {
 		t.Fatalf("settings %v", got)
 	}
@@ -839,5 +855,182 @@ func TestInstallWritesTheOVNTLSSettingOnlyWhenConfigured(t *testing.T) {
 				t.Fatalf("missing %s setting object", key)
 			}
 		})
+	}
+}
+
+func TestVIPInManagementNetwork(t *testing.T) {
+	if err := VIPInManagementNetwork("10.0.10.10", "10.0.10.0/24"); err != nil {
+		t.Fatal(err)
+	}
+	err := VIPInManagementNetwork("10.0.20.10", "10.0.10.0/24")
+	if err == nil || !strings.Contains(err.Error(), "outside the management network 10.0.10.0/24") {
+		t.Fatalf("err %v", err)
+	}
+}
+
+func TestNetworksOverlap(t *testing.T) {
+	networks := DefaultNetworks()
+	if err := networks.Overlap("x", "10.0.10.0/24"); err != nil {
+		t.Fatal(err)
+	}
+	for _, cidr := range []string{"10.16.0.0/24", "10.0.0.0/8", "100.64.10.0/24"} {
+		if err := networks.Overlap("x", cidr); err == nil || !strings.Contains(err.Error(), "spec.network.fabric") {
+			t.Errorf("%s: %v", cidr, err)
+		}
+	}
+	custom := Networks{Pod: "172.20.0.0/16", Service: "172.21.0.0/16", Join: "172.22.0.0/16"}
+	if err := custom.Overlap("x", "10.16.0.0/24"); err != nil {
+		t.Fatalf("the default pod network is free once another is configured: %v", err)
+	}
+	if err := custom.Overlap("x", "172.21.5.0/24"); err == nil || !strings.Contains(err.Error(), "service network 172.21.0.0/16") {
+		t.Fatalf("err %v", err)
+	}
+}
+
+func TestCustomClusterNetworksAreAccepted(t *testing.T) {
+	cfg, err := Load(filepath.Join("testdata", "single-node.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Spec.Network.Fabric.PodCIDR = "172.20.0.0/16"
+	cfg.Spec.Network.Fabric.ServiceCIDR = "172.21.0.0/16"
+	cfg.Spec.Network.Fabric.JoinCIDR = "172.22.0.0/22"
+	cfg.Spec.Network.ManagementCIDR = "10.0.10.0/24"
+	if err := Validate(cfg); err != nil {
+		t.Fatal(err)
+	}
+	cluster := ToCluster(cfg)
+	if cluster.Spec.PodCIDR != "172.20.0.0/16" || cluster.Spec.ServiceCIDR != "172.21.0.0/16" || cluster.Spec.JoinCIDR != "172.22.0.0/22" {
+		t.Fatalf("the Cluster must record the networks: %+v", cluster.Spec)
+	}
+	if got := ClusterNetworksOf(cluster.Spec); got != NetworksOf(cfg) {
+		t.Fatalf("networks %v, want %v", got, NetworksOf(cfg))
+	}
+}
+
+func TestNetworksValidate(t *testing.T) {
+	cases := map[string]struct {
+		networks Networks
+		want     string
+	}{
+		"defaults":            {DefaultNetworks(), ""},
+		"service /28":         {Networks{Pod: "10.16.0.0/16", Service: "10.96.0.0/28", Join: "100.64.0.0/16"}, ""},
+		"service /29":         {Networks{Pod: "10.16.0.0/16", Service: "10.96.0.0/29", Join: "100.64.0.0/16"}, "prefix length"},
+		"pod /23":             {Networks{Pod: "10.16.0.0/23", Service: "10.96.0.0/12", Join: "100.64.0.0/16"}, "prefix length"},
+		"join /25":            {Networks{Pod: "10.16.0.0/16", Service: "10.96.0.0/12", Join: "100.64.0.0/25"}, "prefix length"},
+		"not a cidr":          {Networks{Pod: "10.16.0.0", Service: "10.96.0.0/12", Join: "100.64.0.0/16"}, "podCIDR"},
+		"service in join":     {Networks{Pod: "10.16.0.0/16", Service: "100.64.0.0/16", Join: "100.64.0.0/12"}, "overlaps the service network"},
+		"link-local join":     {Networks{Pod: "10.16.0.0/16", Service: "10.96.0.0/12", Join: "169.254.0.0/16"}, "link-local"},
+		"loopback pod":        {Networks{Pod: "127.0.0.0/16", Service: "10.96.0.0/12", Join: "100.64.0.0/16"}, "loopback"},
+		"load balancer plane": {Networks{Pod: "10.16.0.0/16", Service: "10.96.0.0/12", Join: "100.69.0.0/16"}, "network.load-balancer.cidr"},
+		"tenant management":   {Networks{Pod: "100.72.0.0/16", Service: "10.96.0.0/12", Join: "100.64.0.0/16"}, "network.tenant-management.workload-cidr"},
+	}
+	for name, tc := range cases {
+		err := tc.networks.Validate()
+		if tc.want == "" && err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+		if tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
+			t.Errorf("%s: %v, want %q", name, err, tc.want)
+		}
+	}
+}
+
+func TestNetworksChangedFrom(t *testing.T) {
+	if err := DefaultNetworks().ChangedFrom(ClusterNetworksOf(v1alpha1.ClusterSpec{})); err != nil {
+		t.Fatalf("a Cluster without recorded networks has the defaults: %v", err)
+	}
+	custom := Networks{Pod: "172.20.0.0/16", Service: "10.96.0.0/12", Join: "100.64.0.0/16"}
+	if err := custom.ChangedFrom(DefaultNetworks()); err == nil || !strings.Contains(err.Error(), "cannot change") {
+		t.Fatalf("err %v", err)
+	}
+}
+
+// P1: Fabric puts a provider interface into an OVS bridge, so a management
+// interface on it loses the host at every ovs-ovn restart.
+func TestValidateRefusesAManagementInterfaceOnAProviderInterface(t *testing.T) {
+	base, err := Load(filepath.Join("testdata", "single-node.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool := func(iface string, vlan int32, kept ...string) v1alpha1.ProviderNetworkSpec {
+		return v1alpha1.ProviderNetworkSpec{Name: "public", Interface: iface, Vlan: vlan, CIDR: "91.246.31.0/24", Gateway: "91.246.31.1", VlanInterfaces: kept}
+	}
+	for name, tc := range map[string]struct {
+		management string
+		pool       v1alpha1.ProviderNetworkSpec
+		want       string
+	}{
+		"same interface":               {"bond0", pool("bond0", 100), "is the interface of provider network public"},
+		"vlan of the provider bond":    {"bond0.10", pool("bond0", 100), "add bond0.10 to vlanInterfaces"},
+		"kept vlan of another network": {"bond0.10", pool("bond0", 100, "bond0.20"), "is not in its vlanInterfaces"},
+		"parent of a provider vlan":    {"bond0", pool("bond0.100", 0), "is under bond0.100"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg := *base.DeepCopy()
+			cfg.Spec.Network.ManagementInterface = tc.management
+			cfg.Spec.Network.Fabric.ProviderNetworks = []v1alpha1.ProviderNetworkSpec{tc.pool}
+			err := Validate(cfg)
+			if err == nil || !strings.Contains(err.Error(), tc.want) || !strings.Contains(err.Error(), "docs/network-reference.md") {
+				t.Fatalf("err %v, want %q", err, tc.want)
+			}
+		})
+	}
+	for name, tc := range map[string]struct {
+		management string
+		pool       v1alpha1.ProviderNetworkSpec
+	}{
+		"two bonds":                  {"bond0", pool("bond1", 100)},
+		"one bond with kept vlan":    {"bond0.10", pool("bond0", 100, "bond0.10")},
+		"vlan of another bond":       {"bond0.10", pool("bond1", 100)},
+		"no provider network at all": {"bond0", v1alpha1.ProviderNetworkSpec{}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg := *base.DeepCopy()
+			cfg.Spec.Network.ManagementInterface = tc.management
+			cfg.Spec.Network.Fabric.ProviderNetworks = []v1alpha1.ProviderNetworkSpec{tc.pool}
+			if tc.pool.Name == "" {
+				cfg.Spec.Network.Fabric.ProviderNetworks = nil
+			}
+			if err := Validate(cfg); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+func TestManagementProviderConflictSeesTheBondMembersOfTheHost(t *testing.T) {
+	pools := []v1alpha1.ProviderNetworkSpec{{Name: "public", Interface: "bond1"}}
+	lowers := map[string][]string{"bond1": {"eno1", "eno2"}, "mgmt10": {"bond1"}}
+	if err := ManagementProviderConflict("eno1", pools, lowers); err == nil || !strings.Contains(err.Error(), "is under bond1") {
+		t.Fatalf("a member of the provider bond: %v", err)
+	}
+	if err := ManagementProviderConflict("mgmt10", pools, lowers); err == nil || !strings.Contains(err.Error(), "sits on bond1") {
+		t.Fatalf("a VLAN interface of the provider bond with another name: %v", err)
+	}
+	if err := ManagementProviderConflict("eno3", pools, lowers); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// P3: storageVlan and migrationVlan were accepted and did nothing.
+func TestValidateRefusesTheDedicatedStorageAndMigrationVlans(t *testing.T) {
+	base, err := Load(filepath.Join("testdata", "single-node.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, mutate := range map[string]func(*v1alpha1.ClusterConfig){
+		"storage":   func(c *v1alpha1.ClusterConfig) { c.Spec.Network.StorageVlan = 20 },
+		"migration": func(c *v1alpha1.ClusterConfig) { c.Spec.Network.MigrationVlan = 30 },
+	} {
+		cfg := *base.DeepCopy()
+		mutate(&cfg)
+		if err := Validate(cfg); err == nil || !strings.Contains(err.Error(), "not supported in this release") {
+			t.Fatalf("%s: %v", name, err)
+		}
+	}
+	values := SettingValues(base)
+	if values["storage.network"] != "" || values["migration.network"] != "" {
+		t.Fatalf("settings %v", values)
 	}
 }

@@ -1,0 +1,165 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.20.0
+  name: buildconfigs.bedrock.cloudyfolks.io
+spec:
+  group: bedrock.cloudyfolks.io
+  names:
+    kind: BuildConfig
+    listKind: BuildConfigList
+    plural: buildconfigs
+    singular: buildconfig
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .spec.output.image
+      name: Image
+      type: string
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            properties:
+              cache:
+                default: {}
+                properties:
+                  enabled:
+                    type: boolean
+                type: object
+              contextPath:
+                default: .
+                maxLength: 255
+                type: string
+                x-kubernetes-validations:
+                - message: the path must be relative and without ..
+                  rule: '!self.startsWith(''/'') && !self.split(''/'').exists(part,
+                    part == ''..'')'
+              dockerfilePath:
+                default: Dockerfile
+                maxLength: 255
+                type: string
+                x-kubernetes-validations:
+                - message: the path must be relative and without ..
+                  rule: '!self.startsWith(''/'') && !self.split(''/'').exists(part,
+                    part == ''..'')'
+              failedBuildsHistoryLimit:
+                default: 5
+                description: FailedBuildsHistoryLimit is the number of Failed Builds
+                  of this BuildConfig to keep.
+                format: int32
+                maximum: 100
+                minimum: 0
+                type: integer
+              network:
+                properties:
+                  subnetRef:
+                    maxLength: 63
+                    minLength: 1
+                    pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
+                    type: string
+                required:
+                - subnetRef
+                type: object
+              output:
+                properties:
+                  image:
+                    maxLength: 512
+                    minLength: 1
+                    pattern: ^[a-z0-9][a-z0-9.-]*(:[0-9]+)?(/[a-z0-9._-]+)+(:[A-Za-z0-9._-]+)?$
+                    type: string
+                  pushSecretRef:
+                    maxLength: 253
+                    minLength: 1
+                    pattern: ^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$
+                    type: string
+                required:
+                - image
+                - pushSecretRef
+                type: object
+              size:
+                default: m
+                enum:
+                - s
+                - m
+                - l
+                type: string
+              source:
+                properties:
+                  git:
+                    properties:
+                      revision:
+                        maxLength: 255
+                        minLength: 1
+                        pattern: ^[^\s-][^\s]*$
+                        type: string
+                      secretRef:
+                        maxLength: 253
+                        pattern: ^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$
+                        type: string
+                      url:
+                        maxLength: 512
+                        minLength: 9
+                        pattern: ^https://[^\s/@]+(/[^\s]*)?$
+                        type: string
+                    required:
+                    - revision
+                    - url
+                    type: object
+                required:
+                - git
+                type: object
+              successfulBuildsHistoryLimit:
+                default: 5
+                description: SuccessfulBuildsHistoryLimit is the number of Succeeded
+                  Builds of this BuildConfig to keep.
+                format: int32
+                maximum: 100
+                minimum: 0
+                type: integer
+              timeout:
+                type: string
+              type:
+                default: dockerfile
+                enum:
+                - dockerfile
+                - buildpacks
+                type: string
+            required:
+            - network
+            - output
+            - source
+            type: object
+        required:
+        - spec
+        type: object
+        x-kubernetes-validations:
+        - message: a BuildConfig only supports Dockerfile builds
+          rule: self.spec.type == 'dockerfile'
+        - message: the name must have at most 63 characters
+          rule: self.metadata.name.size() <= 63
+        - message: the name must be a DNS label
+          rule: self.metadata.name.matches('^[a-z0-9]([-a-z0-9]*[a-z0-9])?$')
+    served: true
+    storage: true
+    subresources: {}

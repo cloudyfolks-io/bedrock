@@ -25,6 +25,8 @@ type ReleaseSpec struct {
 	// +optional
 	K0sChecksums map[string]string `json:"k0sChecksums,omitempty"`
 	// +optional
+	K0sAirgapChecksums map[string]string `json:"k0sAirgapChecksums,omitempty"`
+	// +optional
 	BedrockChecksums map[string]string `json:"bedrockChecksums,omitempty"`
 	// +optional
 	Images []string `json:"images,omitempty"`

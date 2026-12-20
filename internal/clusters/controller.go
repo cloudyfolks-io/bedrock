@@ -7,6 +7,7 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	policyv1 "k8s.io/api/policy/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -61,6 +62,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	if err != nil {
 		return ctrl.Result{}, err
 	}
+	if observed.Certificates, err = r.certificates(ctx, cluster, done.Gate, observed); err != nil {
+		return ctrl.Result{}, fmt.Errorf("renew the control plane certificates: %w", err)
+	}
 	if err := r.writeStatus(ctx, cluster, done.Gate, observed); err != nil {
 		return ctrl.Result{}, fmt.Errorf("write the cluster status: %w", err)
 	}
@@ -68,6 +72,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 }
 
 func requeueAfter(done outcome, observed Observed, suspended bool) time.Duration {
+	if renewal := observed.Certificates.RequeueAfter; renewal > 0 && (done.RequeueAfter == 0 || renewal < done.RequeueAfter) {
+		return renewal
+	}
 	if done.RequeueAfter > 0 {
 		return done.RequeueAfter
 	}
@@ -119,12 +126,18 @@ func (r *Reconciler) converge(ctx context.Context, cluster v1alpha1.KubernetesCl
 	if !ok {
 		return outcome{Gate: gateOf(ReasonNotInProject, "the namespace is not a project namespace")}, nil
 	}
+	if gate, err := r.pinReplicas(ctx, &cluster); err != nil || gate != nil {
+		return outcome{Gate: gate}, err
+	}
 	if issues := ValidateCluster(cluster); len(issues) > 0 {
 		return outcome{Gate: gateOf(ReasonInvalidSpec, "%s", IssueMessage(issues))}, nil
 	}
 	resolved, gate, err := r.resolver().Resolve(ctx, cluster)
 	if err != nil || gate != nil {
 		return outcome{Gate: gate, RequeueAfter: retryFor(gate)}, err
+	}
+	if HighlyAvailable(cluster.Spec) {
+		return r.convergeHighlyAvailable(ctx, cluster, labels, resolved)
 	}
 	address := resolved.Address
 	if resolved.AddressIsNew {
@@ -134,6 +147,35 @@ func (r *Reconciler) converge(ctx context.Context, cluster v1alpha1.KubernetesCl
 		}
 	}
 	resolved.Address, resolved.NIC.Address = address, address
+	return r.provision(ctx, cluster, labels, resolved)
+}
+
+// convergeHighlyAvailable records the addresses of the three pods, then
+// makes the API address, records it, and only then makes the control plane:
+// the certificate of the API server holds the address.
+func (r *Reconciler) convergeHighlyAvailable(ctx context.Context, cluster v1alpha1.KubernetesCluster, labels map[string]string, resolved Resolved) (outcome, error) {
+	if resolved.PoolIsNew {
+		pool, err := r.recordPodAddresses(ctx, cluster, resolved.PodAddresses)
+		if err != nil {
+			return outcome{}, fmt.Errorf("record the control plane pod addresses: %w", err)
+		}
+		resolved.PodAddresses = pool
+		cluster.Status.ControlPlane.PodAddresses = pool
+	}
+	address, gate, err := r.ensureAPIAddress(ctx, cluster, labels, resolved)
+	var conflict nameConflict
+	if errors.As(err, &conflict) {
+		return outcome{Gate: gateOf(ReasonNameConflict, "%s", conflict.Error()), RequeueAfter: applyFailureRetry}, nil
+	}
+	if err != nil || gate != nil {
+		return outcome{Gate: gate, RequeueAfter: provisionRetry}, err
+	}
+	if cluster.Status.ControlPlane.Address == "" {
+		if address, err = r.recordAddress(ctx, cluster, address); err != nil {
+			return outcome{}, fmt.Errorf("record the control plane address: %w", err)
+		}
+	}
+	resolved.Address = address
 	return r.provision(ctx, cluster, labels, resolved)
 }
 
@@ -186,12 +228,17 @@ func (r *Reconciler) provision(ctx context.Context, cluster v1alpha1.KubernetesC
 }
 
 func (r *Reconciler) provisionAll(ctx context.Context, cluster v1alpha1.KubernetesCluster, labels map[string]string, resolved Resolved) (outcome, error) {
-	controlPlane, err := RenderControlPlane(ControlPlaneInput{Cluster: cluster, Labels: labels, Address: resolved.Address, NIC: resolved.NIC, RuntimeClass: resolved.RuntimeClass})
+	controlPlane, err := RenderControlPlane(ControlPlaneInput{Cluster: cluster, Labels: labels, Address: resolved.Address, PodAddresses: resolved.PodAddresses, NIC: resolved.NIC, RuntimeClass: resolved.RuntimeClass})
 	if err != nil {
 		return outcome{}, err
 	}
 	if err := r.applyOwned(ctx, controlPlane, cluster); err != nil {
 		return outcome{}, fmt.Errorf("apply the control plane: %w", err)
+	}
+	for _, budget := range RenderBudgets(cluster, labels) {
+		if err := r.applyBudget(ctx, budget, cluster); err != nil {
+			return outcome{}, fmt.Errorf("apply the disruption budget %s: %w", budget.Name, err)
+		}
 	}
 	view, err := r.observeControlPlane(ctx, cluster)
 	if err != nil || !view.Ready {
@@ -206,6 +253,18 @@ func (r *Reconciler) applyOwned(ctx context.Context, desired *unstructured.Unstr
 	err := r.Client.Get(ctx, client.ObjectKeyFromObject(desired), existing)
 	if err == nil && !metav1.IsControlledBy(existing, &owner) {
 		return nameConflict{Kind: desired.GetKind(), Name: desired.GetName()}
+	}
+	if err != nil && !apierrors.IsNotFound(err) {
+		return err
+	}
+	return ssa.Apply(ctx, r.Client, desired, v1alpha1.KubernetesClusterFieldManager)
+}
+
+func (r *Reconciler) applyBudget(ctx context.Context, desired *policyv1.PodDisruptionBudget, owner v1alpha1.KubernetesCluster) error {
+	var existing policyv1.PodDisruptionBudget
+	err := r.Client.Get(ctx, client.ObjectKeyFromObject(desired), &existing)
+	if err == nil && !metav1.IsControlledBy(&existing, &owner) {
+		return nameConflict{Kind: "PodDisruptionBudget", Name: desired.Name}
 	}
 	if err != nil && !apierrors.IsNotFound(err) {
 		return err

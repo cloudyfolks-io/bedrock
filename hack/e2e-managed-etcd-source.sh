@@ -1,8 +1,18 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+fresh=false
+if [[ $# == 4 && $1 == --fresh-smoke && $3 =~ ^sha256:[0-9a-f]{64}$ && $4 =~ ^sha256:[0-9a-f]{64}$ ]]; then
+  # The protected runner clears the guest environment.
+  E2E_MANAGED_ETCD_SOURCE=1
+  fresh=true
+  controller_digest=$3
+  etcd_digest=$4
+  set -- "$2"
+fi
 if [[ ${E2E_MANAGED_ETCD_SOURCE:-} != 1 || $# != 1 || ! ${1:-} =~ ^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$ ]]; then
   printf '%s\n' 'Usage: E2E_MANAGED_ETCD_SOURCE=1 bash hack/e2e-managed-etcd-source.sh <isolated-guest-kube-system-uid>' >&2
+  printf '%s\n' '       bash hack/e2e-managed-etcd-source.sh --fresh-smoke <guest-uid> <controller-index> <etcd-index>' >&2
   exit 2
 fi
 
@@ -39,6 +49,18 @@ controller_image=quay.io/k0sproject/k0s:${clusters_proof_version/+k0s./-k0s.}
 storage_class=block-retain
 driver=rook-ceph.rbd.csi.ceph.com
 marker=bedrock-etcd-continuity
+
+if [[ $fresh == true ]]; then
+  command -v crictl >/dev/null
+  command -v timeout >/dev/null
+  test -x "$script_dir/managed-etcd-marker"
+  k0s ctr --namespace k8s.io images ls | awk \
+    -v controller="$controller_image" -v ctrl="$controller_digest" -v etcd="$etcd_image" -v member="$etcd_digest" '
+      $1 == controller { controllers++; if ($3 != ctrl) bad=1 }
+      $1 == etcd { members++; if ($3 != member) bad=1 }
+      END { exit !(controllers == 1 && members == 1 && !bad) }' ||
+    { printf '%s\n' 'Preload both approved managed-etcd images in the isolated guest.' >&2; exit 1; }
+fi
 
 kubectl get storageclass "$storage_class" -o json | jq -e --arg driver "$driver" '
   .metadata.deletionTimestamp == null and .provisioner == $driver and .reclaimPolicy == "Retain" and
@@ -161,13 +183,20 @@ statefulset_evidence() {
         any(.volumeMounts[]; .name == $claim and .mountPath == $path and (.subPath // "") == "" and (.readOnly // false) == false))) |
     .metadata.uid | select(length > 0)') || return 1
   kubectl -n "$namespace" get pod "$pod" -o json | jq -cer \
-    --arg set "$set" --arg uid "$set_uid" --arg claim "$template-$pod" --arg volume "$template" --arg container "$container" '
+    --arg set "$set" --arg uid "$set_uid" --arg claim "$template-$pod" --arg volume "$template" \
+    --arg container "$container" --arg image "$image" --argjson fresh "$fresh" '
     select(.metadata.deletionTimestamp == null and .status.phase == "Running" and
       any(.metadata.ownerReferences[]; .kind == "StatefulSet" and .name == $set and .uid == $uid and .controller == true) and
       any(.spec.volumes[]; .name == $volume and .persistentVolumeClaim.claimName == $claim)) |
+    select($fresh == false or any(.spec.containers[]; .name == $container and .image == $image)) |
+    (.status.containerStatuses[] | select(.name == $container and .ready)) as $running |
     {statefulset:$set, statefulset_uid:$uid, pod:.metadata.name, pod_uid:.metadata.uid,
-     image_id:(.status.containerStatuses[] | select(.name == $container and .ready) | .imageID)} |
-    select((.image_id | test("sha256:[0-9a-f]{64}$")) and (.pod_uid | length > 0))'
+     image_id:$running.imageID} |
+    select((.image_id | test("sha256:[0-9a-f]{64}$")) and (.pod_uid | length > 0)) |
+    if $fresh then
+      select($running.state.running != null and ($running.containerID | test("^containerd://[0-9a-f]{64}$"))) |
+      . + {container_id:$running.containerID,restart_count:$running.restartCount}
+    else . end'
 }
 
 disk_evidence() {
@@ -223,19 +252,28 @@ etcdctl_fixture() {
     [[ $ETCDCTL_ENDPOINTS == "$1" && $ETCDCTL_CACERT == /var/lib/k0s/pki/etcd/ca.crt &&
       $ETCDCTL_CERT == /var/lib/k0s/pki/etcd/server.crt && $ETCDCTL_KEY == /var/lib/k0s/pki/etcd/server.key ]]
     test -s /var/lib/k0s/etcd/member/snap/db
-    shift
+    endpoint=$1 fresh=$2
+    shift 2
+    if [[ $fresh == true ]]; then
+      exec -c etcdctl --endpoints="$endpoint" --cacert="$ETCDCTL_CACERT" --cert="$ETCDCTL_CERT" --key="$ETCDCTL_KEY" \
+        --insecure-transport=false --insecure-skip-tls-verify=false --dial-timeout=5s --command-timeout=10s --write-out=json "$@"
+    fi
     exec etcdctl --dial-timeout=5s --command-timeout=10s --write-out=json "$@"
-  ' etcdctl "$etcd_endpoint" "$@"
+  ' etcdctl "$etcd_endpoint" "$fresh" "$@"
 }
 
-retry_until 180 child_kubectl get --raw=/readyz
-child_kubectl -n default create configmap "$marker" --from-literal=state=before-handoff >&2
-marker_evidence=$(child_kubectl -n default get configmap "$marker" -o json | jq -cer '
-  select(.data == {state:"before-handoff"} and (.metadata.uid | length) > 0 and (.metadata.resourceVersion | test("^[1-9][0-9]*$"))) |
-  {name:.metadata.name, uid:.metadata.uid, revision:.metadata.resourceVersion}')
-members=$(etcdctl_fixture member list)
-endpoint_status=$(etcdctl_fixture endpoint status)
-etcd_status=$(python3 -I -c '
+read_marker() {
+  child_kubectl -n default get configmap "$marker" -o json | jq -cer --argjson fresh "$fresh" '
+    select(.data == {state:"before-handoff"} and (.metadata.uid | length) > 0 and (.metadata.resourceVersion | test("^[1-9][0-9]*$"))) |
+    {name:.metadata.name, uid:.metadata.uid, revision:.metadata.resourceVersion} +
+    (if $fresh then {namespace:.metadata.namespace, state:.data.state} else {} end)'
+}
+
+read_member() {
+  local members endpoint_status
+  members=$(etcdctl_fixture member list) || return
+  endpoint_status=$(etcdctl_fixture endpoint status) || return
+  python3 -I -c '
 import json
 import sys
 
@@ -261,13 +299,57 @@ except (KeyError, TypeError, ValueError):
 print(json.dumps({"cluster_id": f"{cluster_id:016x}", "member_id": f"{member_id:016x}", "peer_url": peer, "endpoint": endpoint,
                   "version": version, "committed_revision": str(revision), "raft_term": str(term),
                   "raft_index": str(index), "raft_applied_index": str(applied)}))
-' "$members" "$endpoint_status" "$etcd_pod" "$etcd_peer" "$etcd_endpoint" "$etcd_version" "$(jq -er .revision <<<"$marker_evidence")")
+' "$members" "$endpoint_status" "$etcd_pod" "$etcd_peer" "$etcd_endpoint" "$etcd_version" "$(jq -er .revision <<<"$1")"
+}
+
+fresh_task() {
+  local pod=$1 name=$2 uid id cri pid endpoint=unix:///run/k0s/containerd.sock
+  uid=$(jq -er .pod_uid <<<"$pod") || return
+  id=$(jq -er '.container_id | sub("^containerd://"; "")' <<<"$pod") || return
+  cri=$(timeout --kill-after=5s 30s crictl --runtime-endpoint "$endpoint" --image-endpoint "$endpoint" \
+      inspect --output json "$id" | jq -ce --arg id "$id" --arg uid "$uid" --arg name "$name" '
+    .status | select(.id==$id and .state=="CONTAINER_RUNNING" and .metadata.name==$name and .labels["io.kubernetes.pod.uid"]==$uid)
+    | (if has("imageId") and .imageId!="" then "imageId" else "imageRef" end) as $field
+    | {image_config_digest:.[$field],cri_digest_field:$field}') || return
+  pid=$(timeout --kill-after=5s 30s k0s ctr --namespace k8s.io tasks ls | awk -v id="$id" '$1 == id {
+    count++; if (NF == 3 && $2 ~ /^[1-9][0-9]*$/ && $3 == "RUNNING") pid=$2
+  } END { if (count != 1 || !pid) exit 1; print pid }') || return
+  jq -cn --arg id "$id" --argjson cri "$cri" --argjson pid "$pid" \
+    '$cri + {container_id:("containerd://"+$id),pid:$pid,state:"RUNNING"}'
+}
+
+retry_until 180 child_kubectl get --raw=/readyz
+child_kubectl -n default create configmap "$marker" --from-literal=state=before-handoff >&2
+marker_evidence=$(read_marker)
+etcd_status=$(read_member "$marker_evidence")
+fresh_evidence=null
+if [[ $fresh == true ]]; then
+  controller_task=$(fresh_task "$controller" controller)
+  etcd_task=$(fresh_task "$etcd" etcd)
+  # k0s uses etcdPrefix as the full registry root for external etcd.
+  stored=$(etcdctl_fixture get --consistency=l "/$cluster/configmaps/default/$marker" | "$script_dir/managed-etcd-marker")
+  marker_recheck=$(read_marker)
+  status_recheck=$(read_member "$marker_recheck")
+  controller_recheck=$(statefulset_evidence "$controller_set" "$controller_pod" "$controller_set" controller /var/lib/k0s "$controller_image")
+  etcd_recheck=$(statefulset_evidence "$etcd_set" "$etcd_pod" etcd-data etcd /var/lib/k0s/etcd "$etcd_image")
+  controller_task_recheck=$(fresh_task "$controller_recheck" controller)
+  etcd_task_recheck=$(fresh_task "$etcd_recheck" etcd)
+  fresh_evidence=$(jq -cn --argjson stored "$stored" --argjson marker "$marker_recheck" --argjson status "$status_recheck" \
+    --argjson controller "$controller_recheck" --argjson etcd "$etcd_recheck" \
+    --argjson controller_task "$controller_task" --argjson etcd_task "$etcd_task" \
+    --argjson controller_task_recheck "$controller_task_recheck" --argjson etcd_task_recheck "$etcd_task_recheck" '
+    {stored:$stored, marker_recheck:$marker, member_recheck:$status, controller_recheck:$controller, etcd_recheck:$etcd,
+     controller_task:$controller_task, etcd_task:$etcd_task,
+     controller_task_recheck:$controller_task_recheck, etcd_task_recheck:$etcd_task_recheck}')
+fi
 
 jq -n --arg guest "$guest_uid" --arg ns "$namespace" --arg ns_uid "$namespace_uid" --arg cluster "$cluster" --arg uid "$cluster_uid" \
   --arg version "$clusters_proof_version" --argjson controller "$controller" --argjson etcd "$etcd" \
   --argjson controller_disk "$controller_disk" --argjson etcd_disk "$etcd_disk" --argjson api_service "$api_service" \
-  --argjson etcd_service "$etcd_service" --argjson marker "$marker_evidence" --argjson status "$etcd_status" '
+  --argjson etcd_service "$etcd_service" --argjson marker "$marker_evidence" --argjson status "$etcd_status" \
+  --argjson fresh "$fresh_evidence" '
   {version:1, guest_uid:$guest, namespace:$ns, namespace_uid:$ns_uid, cluster:$cluster, cluster_uid:$uid, k0s_version:$version,
    api_endpoint:("https://" + $api_service.address + ":6443"), konnectivity_endpoint:($api_service.address + ":8132"),
    api_service:$api_service, controller:($controller + {disk:$controller_disk}),
-   etcd:($etcd + {disk:$etcd_disk, service:$etcd_service, status:$status}), marker:$marker}'
+   etcd:($etcd + {disk:$etcd_disk, service:$etcd_service, status:$status}), marker:$marker} |
+  if $fresh == null then . else . + {version:2, fresh:$fresh} end'

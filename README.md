@@ -1,8 +1,9 @@
 # sCloud Bedrock
 
 A private cloud platform that installs on your existing GNU/Linux hosts.
-Virtual machines, tenant networks, distributed storage and identity on
-Kubernetes, with one binary and one upgrade path.
+Bedrock runs virtual machines, containers and managed Kubernetes.
+It provides tenant networks, distributed storage and identity with one
+binary and one upgrade path.
 
 Status: pre-release. Follow the milestones in the GitHub project.
 
@@ -55,17 +56,21 @@ Read `docs/authn.md` for users, groups, LDAP and OIDC, API tokens,
 
 ## Documentation
 
+- [Datacenter install](docs/install-datacenter.md): hardware, network plan and the steps for three or more hosts.
 - [Authentication](docs/authn.md): users, groups, tokens and login.
 - [Tenancy](docs/tenancy.md): tenants, projects, roles and quota.
 - [Images](docs/images.md): images, uploads and the catalog.
 - [Compute](docs/compute.md): virtual machines, volumes, snapshots, SSH keys and consoles.
+- [Containers](docs/containers.md): project containers, images, volumes and networking.
+- [Managed Kubernetes](docs/clusters.md): Kubernetes clusters and workers.
 - [Network](docs/network.md): Fabric networks, subnets, elastic IPs, load balancers, DNS zones and security groups.
 - [Backup](docs/backup.md): back up and restore VMs, etcd snapshots.
 - [Secrets at rest](docs/secrets-at-rest.md): Secret encryption, the key file and KMS v2.
 - [Storage keys](docs/storage.md): the cephx key type, its kernel rule and the rotation stages.
 - [Object storage](docs/object-storage.md): S3 users and buckets on the shared Ceph object store.
-- [Databases](docs/database.md): managed PostgreSQL with users, logical databases, backups and restore.
-- [Registry](docs/registry.md): Harbor registries and robot credentials.
+- [Legacy managed databases](docs/database.md): reference for older bundles and migration.
+- [Native registry](docs/registry-native.md): the optional OCI registry on CNCF Distribution, image seeding and the pull-through cache.
+- [Legacy Harbor registry](docs/registry.md): reference for older bundles and migration.
 - [Proxy and panel API](docs/proxy.md): the edge service for the panel and the API.
 - [Panel](docs/panel.md): the web console.
 - [Addons, audit and monitoring](docs/addons.md): optional addons, audit log and metering.

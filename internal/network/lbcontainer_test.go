@@ -330,7 +330,7 @@ func TestBuildListenersCollectsContainerEndpoints(t *testing.T) {
 		listenerSpec(83, "TCP", target("gone", 83)),
 	}
 	addresses := map[string][]string{"Container/web": {"10.0.0.9", "10.0.0.8"}, "a": {"10.0.0.2"}, "Container/idle": {}}
-	got, missing, v := BuildListeners(spec, addresses)
+	got, missing, v := BuildListeners(spec, addresses, false)
 	if v != nil || !slices.Equal(missing, []string{"gone"}) {
 		t.Fatalf("missing %v violation %+v", missing, v)
 	}

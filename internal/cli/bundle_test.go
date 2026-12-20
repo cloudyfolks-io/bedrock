@@ -161,6 +161,11 @@ func bundleServer(t *testing.T, version string, bundle []byte, sums string) *htt
 	return httptest.NewServer(mux)
 }
 
+func verifyingBundleDeps() (BundleDeps, *host.FakeExec) {
+	exec := &host.FakeExec{Responses: map[string]string{"cosign version --json": `{"gitVersion":"v3.0.2"}`}, ResponsePrefixes: map[string]string{"cosign verify-blob": ""}}
+	return BundleDeps{Exec: exec, LookPath: func(string) (string, error) { return "/usr/bin/cosign", nil }}, exec
+}
+
 func TestRunBundlePullVerifiesWithCosign(t *testing.T) {
 	bundle := []byte("bundle-bytes")
 	sum := sha256.Sum256(bundle)
@@ -168,8 +173,7 @@ func TestRunBundlePullVerifiesWithCosign(t *testing.T) {
 	server := bundleServer(t, "v0.1.0", bundle, sums)
 	defer server.Close()
 	out := t.TempDir()
-	exec := &host.FakeExec{Responses: map[string]string{"cosign version --json": `{"gitVersion":"v3.0.2"}`}, ResponsePrefixes: map[string]string{"cosign verify-blob": ""}}
-	deps := BundleDeps{Exec: exec, LookPath: func(string) (string, error) { return "/usr/bin/cosign", nil }}
+	deps, exec := verifyingBundleDeps()
 	var stdout, stderr bytes.Buffer
 	code := RunBundlePull(context.Background(), bundlePullOptions{version: "v0.1.0", out: out, arch: "amd64", baseURL: server.URL}, deps, &stdout, &stderr)
 	if code != 0 {
@@ -265,7 +269,7 @@ func TestRunBundlePullSplitArchive(t *testing.T) {
 					}
 					if other != nil {
 						options := bundlePullOptions{version: version, out: out, arch: "amd64", baseURL: other.URL}
-						deps := BundleDeps{LookPath: func(string) (string, error) { return "", errors.New("not found") }}
+						deps, _ := verifyingBundleDeps()
 						if code := RunBundlePull(r.Context(), options, deps, io.Discard, io.Discard); code != 0 {
 							t.Errorf("concurrent pull failed with exit %d", code)
 						}
@@ -274,8 +278,7 @@ func TestRunBundlePullSplitArchive(t *testing.T) {
 				}
 			}))
 			defer server.Close()
-			exec := &host.FakeExec{Responses: map[string]string{"cosign version --json": `{"gitVersion":"v3.0.2"}`}, ResponsePrefixes: map[string]string{"cosign verify-blob": ""}}
-			deps := BundleDeps{Exec: exec, LookPath: func(string) (string, error) { return "/usr/bin/cosign", nil }}
+			deps, exec := verifyingBundleDeps()
 			var stdout, stderr bytes.Buffer
 			code := RunBundlePull(context.Background(), bundlePullOptions{version: version, out: out, arch: "amd64", baseURL: server.URL}, deps, &stdout, &stderr)
 			var gotRequests []string
@@ -319,18 +322,23 @@ func TestRunBundlePullSplitArchive(t *testing.T) {
 	}
 }
 
-func TestRunBundlePullWarnsWithoutCosign(t *testing.T) {
-	bundle := []byte("b")
-	sum := sha256.Sum256(bundle)
-	server := bundleServer(t, "v0.1.0", bundle, hex.EncodeToString(sum[:])+"  "+BundleAssetName("v0.1.0", "amd64")+"\n")
+func TestRunBundlePullRefusesWithoutCosign(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("unexpected request %s without cosign", r.URL.Path)
+		http.NotFound(w, r)
+	}))
 	defer server.Close()
-	deps := BundleDeps{Exec: &host.FakeExec{}, LookPath: func(string) (string, error) { return "", errors.New("not found") }}
+	out := t.TempDir()
+	deps := BundleDeps{LookPath: func(string) (string, error) { return "", errors.New("not found") }}
 	var stdout, stderr bytes.Buffer
-	if code := RunBundlePull(context.Background(), bundlePullOptions{version: "v0.1.0", out: t.TempDir(), arch: "amd64", baseURL: server.URL}, deps, &stdout, &stderr); code != 0 {
+	if code := RunBundlePull(context.Background(), bundlePullOptions{version: "v0.1.0", out: out, arch: "amd64", baseURL: server.URL}, deps, &stdout, &stderr); code == 0 {
 		t.Fatalf("exit %d: %s", code, stderr.String())
 	}
-	if !strings.Contains(stderr.String(), "cosign not found") {
+	if !strings.Contains(stderr.String(), "cosign v3.0.0 or newer is required") {
 		t.Fatalf("stderr %q", stderr.String())
+	}
+	if entries, err := os.ReadDir(out); err != nil || len(entries) != 0 {
+		t.Fatalf("output directory has %v, error %v", entries, err)
 	}
 }
 
@@ -338,10 +346,10 @@ func TestRunBundlePullRejectsBadChecksum(t *testing.T) {
 	server := bundleServer(t, "v0.1.0", []byte("b"), strings.Repeat("0", 64)+"  "+BundleAssetName("v0.1.0", "amd64")+"\n")
 	defer server.Close()
 	out := t.TempDir()
-	deps := BundleDeps{Exec: &host.FakeExec{}, LookPath: func(string) (string, error) { return "", errors.New("not found") }}
+	deps, _ := verifyingBundleDeps()
 	var stdout, stderr bytes.Buffer
-	if code := RunBundlePull(context.Background(), bundlePullOptions{version: "v0.1.0", out: out, arch: "amd64", baseURL: server.URL}, deps, &stdout, &stderr); code == 0 {
-		t.Fatal("expected failure")
+	if code := RunBundlePull(context.Background(), bundlePullOptions{version: "v0.1.0", out: out, arch: "amd64", baseURL: server.URL}, deps, &stdout, &stderr); code == 0 || !strings.Contains(stderr.String(), "checksum mismatch") {
+		t.Fatalf("expected a checksum failure, got exit %d: %s", code, stderr.String())
 	}
 	if _, err := os.Stat(filepath.Join(out, BundleAssetName("v0.1.0", "amd64"))); !os.IsNotExist(err) {
 		t.Fatal("bad bundle must be removed")

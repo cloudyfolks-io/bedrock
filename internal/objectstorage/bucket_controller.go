@@ -149,12 +149,18 @@ func (r *BucketReconciler) projectRefusal(ctx context.Context, bucket *v1alpha1.
 		return bucketState{}, err
 	}
 	others := []v1alpha1.ObjectStorageBucket{}
+	draining := false
 	for _, other := range buckets.Items {
-		if other.Name != bucket.Name && other.DeletionTimestamp.IsZero() {
+		switch {
+		case other.Name == bucket.Name:
+		case other.DeletionTimestamp.IsZero():
 			others = append(others, other)
+		case S3BucketName(&other) == name && ownsBucket(&other, name):
+			// A deleting bucket keeps its S3 bucket until its finalizer purges it.
+			draining = true
 		}
 	}
-	if usesName(others, bucket, name) {
+	if draining || usesName(others, bucket, name) {
 		return blocked(reasonNameTaken, fmt.Sprintf("another bucket of this project uses the name %q", name), steadyRequeue), nil
 	}
 	if !ownsBucket(bucket, S3BucketName(bucket)) && rank(others, bucket) >= rules.MaxBuckets {

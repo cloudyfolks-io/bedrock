@@ -181,8 +181,7 @@ spec:
     - subnetRef: default
       securityGroups: [$lab_name]
   cloudInit:
-    secretRef:
-      name: $lab_vm-cloudinit
+    secretRef: $lab_vm-join
   running: true
 VM
 }
@@ -211,7 +210,7 @@ stage_proof() {
   wait_not_empty 180 -n "$NS" get secret "$lab_vm" -o jsonpath='{.data.token}'
   local token
   token=$(kubectl -n "$NS" get secret "$lab_vm" -o jsonpath='{.data.token}' | base64 -d)
-  kubectl -n "$NS" create secret generic "$lab_vm-cloudinit" --from-literal=userdata="$(cloud_init "$token")" --dry-run=client -o yaml | kubectl -n "$NS" apply -f -
+  kubectl -n "$NS" create secret generic "$lab_vm-join" --from-literal=userdata="$(cloud_init "$token")" --dry-run=client -o yaml | kubectl -n "$NS" apply -f -
   worker_vm | kubectl -n "$NS" apply -f -
   wait_jsonpath 900 Running -n "$NS" get virtualmachine "$lab_vm" -o jsonpath='{.status.phase}'
   log "worker join"
@@ -290,7 +289,7 @@ stage_full() {
 
 stage_down() {
   kubectl -n "$NS" delete virtualmachine "$lab_vm" --ignore-not-found
-  kubectl -n "$NS" delete secret "$lab_vm-cloudinit" --ignore-not-found
+  kubectl -n "$NS" delete secret "$lab_vm-join" --ignore-not-found
   kubectl -n "$NS" delete jointokenrequest.k0smotron.io "$lab_vm" --ignore-not-found --wait=false
   kubectl -n "$NS" delete kubernetescluster "$lab_name" --ignore-not-found
   kubectl -n "$NS" delete cluster.k0smotron.io "$lab_name" --ignore-not-found

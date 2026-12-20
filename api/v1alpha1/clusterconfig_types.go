@@ -36,13 +36,35 @@ type ProviderNetworkSpec struct {
 	// +kubebuilder:validation:Enum=tenant;platform;transit;services
 	// +optional
 	Role string `json:"role,omitempty"`
+	// VlanInterfaces are host VLAN interfaces on Interface, such as
+	// bond0.10 for the management network of a host with one bond. They
+	// stay kernel VLAN devices with their addresses: the kernel delivers
+	// their VLAN before the OVS bridge of Interface, so they keep working
+	// while Interface is a bridge port. Bedrock accepts such an interface as
+	// managementInterface and keeps provider networks off its VLAN id; it
+	// does not pass the list to Fabric. Each name is <interface>.<vlan id>.
+	// Provider networks on the same interface share the list. See
+	// docs/network-reference.md for the one-bond layout.
+	// +kubebuilder:validation:MaxItems=8
+	// +kubebuilder:validation:items:Pattern=`^[a-zA-Z0-9_-]+\.[0-9]{1,4}$`
+	// +kubebuilder:validation:items:MaxLength=15
+	// +listType=set
+	// +optional
+	VlanInterfaces []string `json:"vlanInterfaces,omitempty"`
 }
 
 type FabricSpec struct {
+	// PodCIDR is the pod network, default 10.16.0.0/16. It is set at
+	// install and cannot change later.
 	// +optional
 	PodCIDR string `json:"podCIDR,omitempty"`
+	// ServiceCIDR is the service network, default 10.96.0.0/12. The cluster
+	// DNS Service takes its tenth address. It is set at install and cannot
+	// change later.
 	// +optional
 	ServiceCIDR string `json:"serviceCIDR,omitempty"`
+	// JoinCIDR is the Fabric join network between the nodes and the pods,
+	// default 100.64.0.0/16. It is set at install and cannot change later.
 	// +optional
 	JoinCIDR string `json:"joinCIDR,omitempty"`
 	OVNTLS   *bool  `json:"ovnTLS,omitempty"`

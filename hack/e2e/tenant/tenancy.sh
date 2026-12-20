@@ -39,12 +39,18 @@ TOKEN
 token_authenticates() {
   local user=$1 token
   token=$(cat "$TOKEN_DIR/$user")
-  [ "$(kubectl --kubeconfig /dev/null --server "https://$VIP:6443" --certificate-authority /var/lib/k0s/pki/ca.crt --token "$token" auth whoami -o jsonpath='{.status.userInfo.username}')" = "bedrock:$user" ]
+  # Keep the bearer out of kubectl's process arguments.
+  [ "$(kubectl --kubeconfig <(printf '{"apiVersion":"v1","kind":"Config","users":[{"name":"fixture","user":{"token":"%s"}}]}\n' "$token") \
+    --user fixture --server "https://$VIP:6443" --certificate-authority /var/lib/k0s/pki/ca.crt \
+    auth whoami -o jsonpath='{.status.userInfo.username}')" = "bedrock:$user" ]
 }
 
 issue_tokens() {
   local user
-  for user in alice bob carol dana erin admin; do
+  if [ "$#" -eq 0 ]; then
+    set -- alice bob carol dana erin admin
+  fi
+  for user; do
     create_token "$user"
     retry_until 120 token_authenticates "$user"
   done
@@ -68,7 +74,7 @@ metadata:
 spec:
   members: [dana]
 GROUP
-  issue_tokens
+  issue_tokens "$@"
 }
 
 tenancy_tenant() {
@@ -154,6 +160,7 @@ spec:
       labels:
         app: $name
     spec:
+      runtimeClassName: kata
       containers:
         - name: pause
           image: $image
@@ -170,7 +177,7 @@ tenancy_workloads() {
   images=$(k0s ctr --namespace k8s.io images ls -q)
   pause=$(grep -m1 '/pause:' <<<"$images")
   test -n "$pause"
-  sleeper_manifest sleeper 1 "$pause" | as_user bob -n "$NS" create -f -
+  sleeper_manifest sleeper 100m "$pause" | as_user bob -n "$NS" create -f -
   sleeper_manifest big 5 "$pause" | as_user bob -n "$NS" create -f -
   retry_until 180 pod_runs sleeper
   retry_until 120 pod_is_gated big
@@ -180,7 +187,7 @@ tenancy_workloads() {
   expect_equal no "$(as_user carol -n "$NS" auth can-i create deployments)" "carol creates deployments"
   expect_equal yes "$(as_user carol -n "$NS" auth can-i get pods)" "carol reads pods"
   expect_equal no "$(as_user bob -n "$NS" auth can-i create virtualmachines.kubevirt.io)" "bob creates kubevirt VMs"
-  expect_refused "are not allowed in a project" as_user bob -n "$NS" run privileged --image="$pause" --overrides='{"spec":{"containers":[{"name":"privileged","image":"'"$pause"'","imagePullPolicy":"Never","securityContext":{"privileged":true}}]}}'
+  expect_refused "privileged containers are not allowed in a project" as_user bob -n "$NS" run privileged --image="$pause" --overrides='{"spec":{"runtimeClassName":"kata","containers":[{"name":"privileged","image":"'"$pause"'","imagePullPolicy":"Never","securityContext":{"privileged":true}}]}}'
   kubectl -n "$NS" delete deployment sleeper big
 }
 

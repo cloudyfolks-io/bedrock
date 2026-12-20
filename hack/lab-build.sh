@@ -74,7 +74,9 @@ trust_image() {
   mkdir -p "$layer/etc/ssl/certs"
   "$crane" export --platform "$platform" "$base" - | tar -xO etc/ssl/certs/ca-certificates.crt >"$layer/etc/ssl/certs/ca-certificates.crt"
   cat "$work/ca.crt" >>"$layer/etc/ssl/certs/ca-certificates.crt"
-  tar -C "$layer" -cf "$layer.tar" etc
+  # The layer replaces the modes of /etc, /etc/ssl and /etc/ssl/certs in the image.
+  # Fix them so that a caller umask such as 077 cannot hide /etc from the non-root build user.
+  tar -C "$layer" --owner=0 --group=0 --numeric-owner --mode=u=rwX,go=rX -cf "$layer.tar" etc
   "$crane" mutate "$base" --platform "$platform" --append "$layer.tar" --tag "$target" --output "$work/$name.tar"
   import_image "$work/$name.tar"
 }
@@ -99,7 +101,9 @@ write_repositories() {
     git -C "$bare/$name.git" update-server-info
     git -C "$source/$name" rev-parse HEAD >"$work/$name.revision"
   done
-  tar -C "$bare" -czf "$work/repos.tgz" .
+  # nginx serves the repositories as its unprivileged worker user: fix the modes so that
+  # a caller umask such as 077 cannot make them unreadable (HTTP 403 on info/refs).
+  tar -C "$bare" --owner=0 --group=0 --numeric-owner --mode=u=rwX,go=rX -czf "$work/repos.tgz" .
   base64 -w0 "$work/repos.tgz" >"$work/repos.b64"
 }
 
@@ -121,6 +125,7 @@ START
 
 stage_prepare() {
   local entry base target setting
+  set_setting build.enabled true
   log "making the lab CA and the git repositories"
   make_certificates
   write_repositories
@@ -162,10 +167,32 @@ $extra_env
   network:
     subnetRef: default
     address: $address
+    securityGroups: [lab-serve]
 CONTAINER
 }
 
+serve_security_group() {
+  local cidr
+  cidr=$(kubectl -n "$ns" get subnet default -o jsonpath='{.spec.cidr}')
+  test -n "$cidr"
+  # The default group of a project denies all ingress. The build pod reaches
+  # the registry and the git server from the same Subnet.
+  kubectl -n "$ns" apply -f - <<GROUP
+apiVersion: bedrock.cloudyfolks.io/v1alpha1
+kind: SecurityGroup
+metadata:
+  name: lab-serve
+spec:
+  ingress:
+    - {protocol: tcp, port: $registry_port, cidr: $cidr}
+    - {protocol: tcp, port: 443, cidr: $cidr}
+  egress:
+    - {protocol: all, cidr: 0.0.0.0/0}
+GROUP
+}
+
 stage_serve() {
+  serve_security_group
   kubectl -n "$ns" create secret generic lab-serve \
     --from-file=tls.crt="$work/tls.crt" --from-file=tls.key="$work/tls.key" \
     --from-file=registry-start.sh="$work/registry-start.sh" --from-file=git-start.sh="$work/git-start.sh" \
@@ -225,6 +252,24 @@ expect_image_pushed() {
   expect_contains "$(registry_get "$1/manifests/$2")" '"layers"' "manifest of $1:$2"
 }
 
+expect_digest_recorded() {
+  local build=$1 repository=$2 digest commit
+  digest=$(kubectl -n "$ns" get build "$build" -o jsonpath='{.status.digest}')
+  commit=$(kubectl -n "$ns" get build "$build" -o jsonpath='{.status.commit}')
+  if [[ ! "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]; then
+    echo "the build $build has no digest in the status: '$digest'" >&2
+    return 1
+  fi
+  if [[ ! "$commit" =~ ^[a-f0-9]{40,64}$ ]]; then
+    echo "the build $build has no commit in the status: '$commit'" >&2
+    return 1
+  fi
+  if [ -z "$(registry_get "$repository/manifests/$digest")" ]; then
+    echo "the registry has no manifest $digest in $repository" >&2
+    return 1
+  fi
+}
+
 expect_token_hidden() {
   local pod=$1 token seen
   token=$(cat "$git_token_file")
@@ -268,6 +313,7 @@ stage_dockerfile() {
   expect_equal "$registry_ref/lab/docker:1" "$(kubectl -n "$ns" get build lab-docker -o jsonpath='{.status.image}')" "image in the status"
   expect_image_pushed lab/docker 1
   expect_image_pushed lab/docker cache
+  expect_digest_recorded lab-docker lab/docker
   expect_logs lab-docker "exporting to image"
 }
 
@@ -275,6 +321,7 @@ stage_buildpacks() {
   build_manifest lab-pack buildpacks pack Dockerfile lab/pack:1 | kubectl -n "$ns" apply -f -
   wait_jsonpath 2400 Succeeded -n "$ns" get build lab-pack -o jsonpath='{.status.phase}'
   expect_image_pushed lab/pack 1
+  expect_digest_recorded lab-pack lab/pack
   expect_logs lab-pack "Paketo"
 }
 
@@ -299,8 +346,9 @@ stage_cancel() {
 stage_down() {
   kubectl -n "$ns" delete build --all --ignore-not-found
   kubectl -n "$ns" delete container lab-registry lab-git --ignore-not-found
+  kubectl -n "$ns" delete securitygroup lab-serve --ignore-not-found
   kubectl -n "$ns" delete secret lab-serve lab-push lab-git --ignore-not-found
-  for setting in build.git-image build.buildkit-image build.builder-image build.registry-mirrors; do
+  for setting in build.git-image build.buildkit-image build.builder-image build.registry-mirrors build.enabled; do
     set_setting "$setting" ""
   done
   rm -rf "$work"

@@ -147,6 +147,46 @@ func TestLabScriptUsesTheDefaultBuildImages(t *testing.T) {
 	}
 }
 
+// The appended CA layer carries /etc and its parents. Their modes must not
+// come from the umask of the caller: with umask 077 the build user (1001)
+// could not read /etc and git failed with "Error relocating ... symbol not found".
+func TestLabScriptFixesTheModesOfTheCALayer(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "..", "hack", "lab-build.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), `--mode=u=rwX,go=rX -cf "$layer.tar" etc`) {
+		t.Error("hack/lab-build.sh packs the CA layer with the modes of the caller umask")
+	}
+}
+
+// nginx reads the lab repositories as its worker user. Packed with the
+// modes of a 077 umask, they were unreadable and the clone got HTTP 403.
+func TestLabScriptFixesTheModesOfTheRepositories(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "..", "hack", "lab-build.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), `--mode=u=rwX,go=rX -czf "$work/repos.tgz" .`) {
+		t.Error("hack/lab-build.sh packs the lab repositories with the modes of the caller umask")
+	}
+}
+
+// The default security group of a project denies all ingress, so the lab
+// registry and git server need a group that lets the build pod in.
+func TestLabScriptOpensTheServedContainersToTheSubnet(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "..", "hack", "lab-build.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	script := string(raw)
+	for _, want := range []string{"securityGroups: [lab-serve]", "kind: SecurityGroup", "port: $registry_port, cidr: $cidr", "port: 443, cidr: $cidr", "delete securitygroup lab-serve"} {
+		if !strings.Contains(script, want) {
+			t.Errorf("hack/lab-build.sh does not contain %q", want)
+		}
+	}
+}
+
 func TestParseRegistryMirrorsLenientKeepsTheValidEntries(t *testing.T) {
 	mirrors, problems := ParseRegistryMirrorsLenient("docker.io=r.test/d,broken,ghcr.io=,quay.io=r.test/q")
 	want := []RegistryMirror{{"docker.io", "r.test/d"}, {"quay.io", "r.test/q"}}

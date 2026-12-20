@@ -295,36 +295,42 @@ func installedOneMasterThenJoined(t *testing.T, c client.Client, r *ClusterRecon
 	}
 }
 
-func TestFabricMastersRecreateTheCompletedHookJob(t *testing.T) {
+func TestFabricMastersLeaveTheUpgradeHooksAlone(t *testing.T) {
 	c, _ := StartTestEnv(t)
 	ctx := context.Background()
 	gateFails.Store(false)
 	r := fabricMastersReconciler(t, c)
-	installedOneMasterThenJoined(t, c, r, "10.0.10.12", "10.0.10.13")
-	var before batchv1.Job
+	installedOneMasterThenJoined(t, c, r, "10.0.10.12")
 	key := client.ObjectKey{Namespace: fabricNamespace, Name: "fabric-post-upgrade-hook"}
-	if err := c.Get(ctx, key, &before); !apierrors.IsNotFound(err) {
-		t.Fatalf("initial install must omit the upgrade Job: %v", err)
+	if err := r.reconcileFabricMasters(ctx); err != nil {
+		t.Fatal(err)
 	}
-	vars := map[string]string{release.VarVIP: "10.0.0.10", release.VarMasterIPs: "10.0.10.11"}
+	var hook batchv1.Job
+	if err := c.Get(ctx, key, &hook); !apierrors.IsNotFound(err) {
+		t.Fatalf("a join must not run the upgrade hooks of the chart: %v", err)
+	}
+	if ips, _ := liveCentralIPs(t, c); ips != "10.0.10.11,10.0.10.12" {
+		t.Fatalf("NODE_IPS %q", ips)
+	}
+
+	vars := map[string]string{release.VarVIP: "10.0.0.10", release.VarMasterIPs: "10.0.10.11,10.0.10.12"}
 	if err := release.UpgradeGroup(ctx, c, r.Bundle, vars, r.Gates, r.Interval, r.GroupTimeout, fabricGroupName, release.SkipHook, release.SkipHook, release.SkipHook); err != nil {
 		t.Fatal(err)
 	}
-	if err := c.Get(ctx, key, &before); err != nil {
-		t.Fatal(err)
+	var upgraded batchv1.Job
+	if err := c.Get(ctx, key, &upgraded); err != nil {
+		t.Fatalf("an upgrade runs the hooks: %v", err)
 	}
+	addMasterNode(t, c, "host-3", "10.0.10.13")
 	if err := r.reconcileFabricMasters(ctx); err != nil {
-		t.Fatalf("a completed hook Job must not block the re-render: %v", err)
+		t.Fatal(err)
 	}
 	var after batchv1.Job
-	if err := c.Get(ctx, key, &after); err != nil {
-		t.Fatal(err)
+	if err := c.Get(ctx, key, &after); err != nil || after.UID != upgraded.UID {
+		t.Fatalf("the next join must leave the hook Job of the last upgrade alone: %v", err)
 	}
-	if after.UID == before.UID {
-		t.Fatal("the hook Job must be recreated")
-	}
-	if got := after.Spec.Template.Spec.Containers[0].Env[0].Value; got != "10.0.10.11,10.0.10.12,10.0.10.13" {
-		t.Fatalf("OVN_DB_IPS %q", got)
+	if ips, _ := liveCentralIPs(t, c); ips != "10.0.10.11,10.0.10.12,10.0.10.13" {
+		t.Fatalf("NODE_IPS %q", ips)
 	}
 }
 

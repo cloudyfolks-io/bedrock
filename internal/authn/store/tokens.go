@@ -95,8 +95,10 @@ func (r *RefreshTokenRequest) GetAMR() []string {
 	return r.Object.Spec.AMR
 }
 
+// GetAudience recomputes the audience, so a refresh token stored before the
+// first-party check cannot keep minting kube-apiserver tokens.
 func (r *RefreshTokenRequest) GetAudience() []string {
-	return r.Object.Spec.Audience
+	return accessAudience(r.Object.Spec.ClientID)
 }
 
 func (r *RefreshTokenRequest) GetAuthTime() time.Time {

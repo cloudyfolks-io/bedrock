@@ -34,7 +34,7 @@ them to `/p`. The server remains the authority for access.
 | `/admin/overview` | Cluster inventory counts and host readiness |
 | `/admin/inventory` | Resource inventory across projects |
 | `/admin/hosts` | Hosts |
-| `/admin/hosts/:name` | Host detail: overview, inventory, metrics, maintenance mode |
+| `/admin/hosts/:name` | Host detail: overview, inventory, metrics, maintenance mode (the switch shows the progress and the refusals of [Host maintenance](maintenance.md#host-maintenance)) |
 | `/admin/settings` | Settings, grouped by prefix |
 | `/admin/upgrades` | Upgrade phase, releases, resume and abort |
 | `/admin/network-peerings` | Network peerings |

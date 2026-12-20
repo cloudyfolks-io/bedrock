@@ -16,7 +16,8 @@ import (
 const (
 	VarCentralNodes = "BEDROCK_CENTRAL_NODES"
 
-	centralName = "ovn-central"
+	centralName    = "ovn-central"
+	controllerName = "fabric-controller"
 )
 
 var centralTermsPath = []string{"spec", "template", "spec", "affinity", "nodeAffinity", "requiredDuringSchedulingIgnoredDuringExecution", "nodeSelectorTerms"}
@@ -82,7 +83,15 @@ func SetCentralTopology(bundle Bundle, vars map[string]string) Bundle {
 	return out
 }
 
+// withCentralTopology sets the replicas of ovn-central and fabric-controller
+// to the number of masters. The chart counts the masters at build time, when
+// the list is one placeholder, so both render with one replica.
 func withCentralTopology(obj *unstructured.Unstructured, replicas int64, names []string) *unstructured.Unstructured {
+	if obj.GetKind() == "Deployment" && obj.GetName() == controllerName {
+		copied := obj.DeepCopy()
+		_ = unstructured.SetNestedField(copied.Object, replicas, "spec", "replicas")
+		return copied
+	}
 	if obj.GetKind() != "Deployment" || obj.GetName() != centralName {
 		return obj
 	}

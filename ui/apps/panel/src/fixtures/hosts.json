@@ -144,9 +144,9 @@
           },
           {
             "type": "MaintenanceMode",
-            "status": "True",
-            "reason": "Draining",
-            "message": "VMs are migrating",
+            "status": "False",
+            "reason": "EnteringMaintenance",
+            "message": "Node cordoned; noout on osd.2; VMs left 1: tenant-a/web migrating (attempt 1)",
             "lastTransitionTime": "2026-10-01T10:00:00Z"
           }
         ],

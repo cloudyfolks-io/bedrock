@@ -11,7 +11,8 @@ func TestPreUpgradeBackupUsesTheRgwStorage(t *testing.T) {
 	obj := PreUpgradeBackup(bedrockSpec(), testUID+"-pre-100")
 	cluster, _, _ := unstructured.NestedString(obj.Object, "spec", "clusterName")
 	storage, _, _ := unstructured.NestedString(obj.Object, "spec", "storageName")
-	if obj.GetKind() != "PerconaServerMySQLBackup" || obj.GetName() != testUID+"-pre-100" || cluster != testUID || storage != "rgw" || obj.GetNamespace() != "bedrock-dbaas" {
+	if obj.GetKind() != "PerconaServerMySQLBackup" || obj.GetName() != testUID+"-pre-100" || cluster != testUID || storage != "rgw" || obj.GetNamespace() != "bedrock-dbaas" ||
+		len(obj.GetFinalizers()) != 1 || obj.GetFinalizers()[0] != "percona.com/delete-backup" {
 		t.Fatalf("backup %v", obj.Object)
 	}
 }

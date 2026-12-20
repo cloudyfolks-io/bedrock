@@ -31,6 +31,11 @@ type Facts struct {
 	FreeVarLibBytes  uint64
 	IOMMUGroups      int
 	Swaps            []string
+	Firewalls        []string
+	// InterfaceLowers maps an interface to the devices under it: the
+	// parent of a VLAN interface, the members of a bond
+	// (/sys/class/net/<name>/lower_*).
+	InterfaceLowers map[string][]string
 }
 
 type route struct {
@@ -98,10 +103,48 @@ func Gather(ctx context.Context, e Exec, root string, freeBytes func(string) (ui
 		DefaultInterface: iface,
 		DefaultIP:        ip,
 		Interfaces:       links,
+		InterfaceLowers:  interfaceLowers(root, links),
 		FreeVarLibBytes:  free,
 		IOMMUGroups:      countEntries(filepath.Join(root, "sys", "kernel", "iommu_groups")),
 		Swaps:            swaps,
+		Firewalls:        activeFirewalls(ctx, e, root),
 	}, nil
+}
+
+// interfaceLowers reads the lower devices of each interface from sysfs.
+func interfaceLowers(root string, links []string) map[string][]string {
+	lowers := map[string][]string{}
+	for _, name := range links {
+		entries, err := os.ReadDir(filepath.Join(root, "sys", "class", "net", name))
+		if err != nil {
+			continue
+		}
+		for _, entry := range entries {
+			if lower, ok := strings.CutPrefix(entry.Name(), "lower_"); ok {
+				lowers[name] = append(lowers[name], lower)
+			}
+		}
+	}
+	return lowers
+}
+
+// activeFirewalls names the host firewalls that filter incoming traffic.
+// ufw counts when /etc/ufw/ufw.conf enables it; its unit is active on a
+// stock Ubuntu host even when ufw is off.
+func activeFirewalls(ctx context.Context, e Exec, root string) []string {
+	var active []string
+	if raw, err := os.ReadFile(filepath.Join(root, "etc", "ufw", "ufw.conf")); err == nil {
+		for _, line := range strings.Split(string(raw), "\n") {
+			key, value, ok := strings.Cut(strings.TrimSpace(line), "=")
+			if ok && key == "ENABLED" && strings.EqualFold(strings.Trim(value, "\"' "), "yes") {
+				active = append(active, "ufw")
+			}
+		}
+	}
+	if _, err := e.Run(ctx, "firewall-cmd", "--state"); err == nil {
+		active = append(active, "firewalld")
+	}
+	return active
 }
 
 func readSwaps(path string) ([]string, error) {
@@ -198,26 +241,59 @@ func primaryAddress(ctx context.Context, e Exec, iface string) (string, error) {
 const hostPrefixLen = 32
 
 func InterfaceCIDR(ctx context.Context, e Exec, iface string) (string, error) {
-	out, err := e.Run(ctx, "ip", "-json", "-4", "addr", "show", "dev", iface)
+	info, err := networkAddress(ctx, e, iface, "")
+	if err != nil {
+		return "", fmt.Errorf("%w and the management network is ambiguous: set managementCIDR", err)
+	}
+	return maskedAddress(info, iface)
+}
+
+// InterfaceAddress returns the IPv4 address of iface in the network cidr, or
+// the address of the one network of iface when cidr is empty. A host address
+// (/32), such as the API VIP, does not count.
+func InterfaceAddress(ctx context.Context, e Exec, iface, cidr string) (string, error) {
+	info, err := networkAddress(ctx, e, iface, cidr)
 	if err != nil {
 		return "", err
 	}
+	return info.Local, nil
+}
+
+func networkAddress(ctx context.Context, e Exec, iface, cidr string) (addrInfo, error) {
+	var network netip.Prefix
+	if cidr != "" {
+		var err error
+		if network, err = netip.ParsePrefix(cidr); err != nil {
+			return addrInfo{}, fmt.Errorf("network %q: %w", cidr, err)
+		}
+	}
+	out, err := e.Run(ctx, "ip", "-json", "-4", "addr", "show", "dev", iface)
+	if err != nil {
+		return addrInfo{}, err
+	}
 	var entries []addrEntry
 	if err := json.Unmarshal([]byte(out), &entries); err != nil {
-		return "", fmt.Errorf("parse addresses: %w", err)
+		return addrInfo{}, fmt.Errorf("parse addresses: %w", err)
 	}
 	var found []addrInfo
 	for _, entry := range entries {
 		for _, info := range entry.AddrInfo {
-			if info.Family == "inet" && info.Local != "" && info.PrefixLen != hostPrefixLen {
-				found = append(found, info)
+			if info.Family != "inet" || info.Local == "" || info.PrefixLen == hostPrefixLen {
+				continue
 			}
+			if addr, err := netip.ParseAddr(info.Local); cidr != "" && (err != nil || !network.Contains(addr)) {
+				continue
+			}
+			found = append(found, info)
 		}
 	}
-	if len(found) == 1 {
-		return maskedAddress(found[0], iface)
+	if len(found) != 1 && cidr != "" {
+		return addrInfo{}, fmt.Errorf("%s has %d IPv4 addresses in %s", iface, len(found), cidr)
 	}
-	return "", fmt.Errorf("%s has %d IPv4 networks and the management network is ambiguous: set managementCIDR", iface, len(found))
+	if len(found) != 1 {
+		return addrInfo{}, fmt.Errorf("%s has %d IPv4 networks", iface, len(found))
+	}
+	return found[0], nil
 }
 
 func maskedAddress(info addrInfo, iface string) (string, error) {

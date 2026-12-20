@@ -1,0 +1,60 @@
+! ToR router @NAME@ (rendered by switch.sh). SVIs on the trunk to the ToR bridge, VRRP gateways,
+! eBGP + BFD to the spine, eBGP + BFD to the cluster gateway hosts on the transit VLAN (bgp EIP mode).
+frr defaults datacenter
+hostname @NAME@
+log stdout informational
+service integrated-vtysh-config
+!
+ip prefix-list HOST-IN seq 10 permit 0.0.0.0/0 ge 32
+ip prefix-list NONE seq 10 deny 0.0.0.0/0 le 32
+!
+interface sn-trunk.@SN_MGMT_VLAN@
+ vrrp @SN_MGMT_VLAN@ version 3
+ vrrp @SN_MGMT_VLAN@ priority @PRIO@
+ vrrp @SN_MGMT_VLAN@ advertisement-interval 1000
+ vrrp @SN_MGMT_VLAN@ ip @SN_MGMT_PREFIX@.1
+exit
+!
+interface sn-trunk.@SN_PUB_VLAN@
+ vrrp @SN_PUB_VLAN@ version 3
+ vrrp @SN_PUB_VLAN@ priority @PRIO@
+ vrrp @SN_PUB_VLAN@ advertisement-interval 1000
+ vrrp @SN_PUB_VLAN@ ip @SN_PUB_PREFIX@.1
+exit
+!
+interface sn-trunk.@SN_SVC_VLAN@
+ vrrp @SN_SVC_VLAN@ version 3
+ vrrp @SN_SVC_VLAN@ priority @PRIO@
+ vrrp @SN_SVC_VLAN@ advertisement-interval 1000
+ vrrp @SN_SVC_VLAN@ ip @SN_SVC_PREFIX@.1
+exit
+! The transit gateway is the next hop of the VPCs in bgp mode: 200 ms adverts (master down 0.8 s)
+! keep a ToR loss inside the BFD budget of the inbound routes.
+interface sn-trunk.@SN_TRANSIT_VLAN@
+ vrrp @SN_TRANSIT_VLAN@ version 3
+ vrrp @SN_TRANSIT_VLAN@ priority @PRIO@
+ vrrp @SN_TRANSIT_VLAN@ advertisement-interval 200
+ vrrp @SN_TRANSIT_VLAN@ ip @SN_TRANSIT_PREFIX@.1
+exit
+!
+router bgp @ASN@
+ bgp router-id @RID@
+ no bgp ebgp-requires-policy
+ bgp bestpath as-path multipath-relax
+ neighbor SPINE peer-group
+ neighbor SPINE remote-as external
+ neighbor SPINE bfd
+ neighbor @SPINE_IP@ peer-group SPINE
+ neighbor HOSTS peer-group
+ neighbor HOSTS remote-as @SN_CLUSTER_ASN@
+ neighbor HOSTS bfd
+ bgp listen range @SN_TRANSIT_PREFIX@.0/24 peer-group HOSTS
+ !
+ address-family ipv4 unicast
+  redistribute connected
+  neighbor HOSTS prefix-list HOST-IN in
+  neighbor HOSTS prefix-list NONE out
+  neighbor HOSTS maximum-prefix @SN_HOST_MAX_PREFIX@
+ exit-address-family
+exit
+!

@@ -1,0 +1,26 @@
+! Spine router sn-spine (rendered by switch.sh): eBGP + BFD to both ToRs, ECMP over them,
+! default route to sn-ext (the "internet").
+frr defaults datacenter
+hostname sn-spine
+log stdout informational
+service integrated-vtysh-config
+!
+ip route 0.0.0.0/0 @SN_EXT_PREFIX@.10
+!
+router bgp @SN_SPINE_ASN@
+ bgp router-id 10.255.255.100
+ no bgp ebgp-requires-policy
+ bgp bestpath as-path multipath-relax
+ neighbor TORS peer-group
+ neighbor TORS remote-as external
+ neighbor TORS bfd
+ neighbor 10.255.0.0 peer-group TORS
+ neighbor 10.255.0.2 peer-group TORS
+ !
+ address-family ipv4 unicast
+  redistribute connected
+  neighbor TORS default-originate
+  maximum-paths 2
+ exit-address-family
+exit
+!

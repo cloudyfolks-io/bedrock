@@ -24,10 +24,11 @@ func TestSummarize(t *testing.T) {
 		t.Fatalf("failed %+v", failed)
 	}
 	var many []BackupInfo
-	for i := 0; i < 60; i++ {
-		many = append(many, completed(fmt.Sprintf("b%02d", i), i))
+	for i := 0; i < MaxKeep+10; i++ {
+		many = append(many, completed(fmt.Sprintf("b%03d", i), i))
 	}
-	if got := Summarize(many); len(got.Completed) != 50 || got.Completed[0].ID != "b00" {
+	got := Summarize(many)
+	if len(got.Completed) != MaxKeep || got.Completed[0].ID != "b000" || got.Completed[MaxKeep-1].ID != fmt.Sprintf("b%03d", MaxKeep-1) {
 		t.Fatalf("cut %d", len(got.Completed))
 	}
 }

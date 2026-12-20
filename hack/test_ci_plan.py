@@ -1,4 +1,9 @@
 import json
+import os
+import re
+import subprocess
+import tempfile
+import textwrap
 import unittest
 from pathlib import Path
 
@@ -58,11 +63,108 @@ class PlanTest(unittest.TestCase):
         self.assertIn("ENVTEST_SHARD: ${{ matrix.shard }}", envtest)
         self.assertIn("schedule:", workflow)
         self.assertIn("workflow_dispatch:", workflow)
-        self.assertIn("needs: [fast-checks, envtest]", workflow)
-        self.assertIn('test "$FAST" = success && test "$ENVTEST" = success', workflow)
+        self.assertIn(
+            "needs: [source-tree, plan, fast-checks, envtest, e2e-kind, e2e-authn, e2e-tenant, upgrade-build, e2e-upgrade]",
+            workflow,
+        )
         release = (Path(__file__).resolve().parents[1] / ".github/workflows/release.yml").read_text()
         self.assertIn("uses: ./.github/workflows/ci.yml", release)
-        self.assertIn("needs: qualification", release)
+        self.assertIn("needs: [prepare, qualification]", release)
         self.assertEqual(workflow.count("hack/e2e-upgrade-build.sh"), 1)
         self.assertIn("needs: [upgrade-build]", workflow)
         self.assertIn('test "$(cat dist/upgrade-source)" = "$(git rev-parse HEAD)"', workflow)
+
+    def test_hosted_e2e_jobs_start_with_bounded_swap_setup(self):
+        workflow = (Path(__file__).resolve().parents[1] / ".github/workflows/ci.yml").read_text()
+        for job in sorted(ALL):
+            with self.subTest(job=job):
+                section = workflow.split(f"\n  e2e-{job}:\n", 1)[1]
+                first_step = section.split("\n    steps:\n", 1)[1].splitlines()[0]
+                self.assertRegex(first_step, r"^      - [*&]disable-swap$")
+        step = workflow.split("      - &disable-swap\n", 1)[1].split("      - ", 1)[0]
+        self.assertIn("        timeout-minutes: 2\n", step)
+
+    def test_non_pr_qualification_selects_every_suite(self):
+        root = Path(__file__).resolve().parents[1]
+        workflow = (root / ".github/workflows/ci.yml").read_text()
+        self.assertIn("  workflow_dispatch:\n  workflow_call:\npermissions:", workflow)
+        plan = workflow.split("  plan:\n", 1)[1].split("  fast-checks:\n", 1)[0]
+        script = textwrap.dedent(plan.split("        run: |\n", 1)[1])
+        with tempfile.TemporaryDirectory() as scratch:
+            (Path(scratch) / "hack").symlink_to(root / "hack")
+            for event in ("workflow_dispatch", "schedule", "push"):
+                with self.subTest(event=event):
+                    result = subprocess.run(
+                        ["bash", "-e", "-c", script], cwd=scratch,
+                        env={**os.environ, "EVENT": event, "GITHUB_OUTPUT": "/dev/stdout"},
+                        capture_output=True, text=True,
+                    )
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(json.loads(result.stdout.removeprefix("jobs=")), sorted(ALL))
+
+    def test_fast_checks_run_every_offline_tooling_test(self):
+        root = Path(__file__).resolve().parents[1]
+        workflow = (root / ".github/workflows/ci.yml").read_text()
+        fast = workflow.split("\n  fast-checks:\n", 1)[1].split("\n  envtest:\n", 1)[0]
+        self.assertIn("unittest discover -s hack -p 'test_ci_*.py'", fast)
+        # Desktop-only: needs the signed published tags absent from a shallow checkout.
+        desktop_only = {"hack/test_release_smoke_forward.py"}
+        for path in sorted({*root.glob("hack/test_*.py"), *root.glob("hack/*/test_*.py")}):
+            name = path.relative_to(root).as_posix()
+            if path.name.startswith("test_ci_") and path.parent.name == "hack" or name in desktop_only:
+                continue
+            with self.subTest(test=name):
+                self.assertRegex(fast, rf"cd {re.escape(path.parent.relative_to(root).as_posix())} "
+                                       rf"&& /usr/bin/python3 -m unittest[^)]*\b{path.stem}\b")
+        for module in sorted(root.glob("hack/*/go.mod")):
+            directory = module.parent.relative_to(root).as_posix()
+            with self.subTest(module=directory):
+                self.assertIn(f"(cd {directory} && go vet ./... && go test -count=1 ./...)", fast)
+
+    def test_tenant_uses_exact_source_fast_checks_artifact(self):
+        workflow = (Path(__file__).resolve().parents[1] / ".github/workflows/ci.yml").read_text()
+        producer = workflow.split("\n  fast-checks:\n", 1)[1].split("\n  envtest:\n", 1)[0]
+        tenant = workflow.split("\n  e2e-tenant:\n", 1)[1].split("\n  upgrade-build:\n", 1)[0]
+        self.assertIn("    needs: [fast-checks, plan]\n", tenant)
+        self.assertIn("uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4\n        with:\n          name: ui-${{ github.sha }}", producer)
+        self.assertIn("uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4\n        with:\n          name: ui-${{ github.sha }}", tenant)
+
+    def test_aggregate_requires_exact_selected_jobs(self):
+        workflow = (Path(__file__).resolve().parents[1] / ".github/workflows/ci.yml").read_text()
+        aggregate = workflow.split("  test:\n", 1)[1].split("  e2e-kind:\n", 1)[0]
+        script = textwrap.dedent(aggregate.split("        run: |\n", 1)[1])
+        self.assertIn("if: always()", aggregate)
+        self.assertIn("JOB_RESULTS: ${{ toJSON(needs) }}", aggregate)
+
+        for tier in ([], ["kind"], sorted(ALL)):
+            with self.subTest(tier=tier):
+                jobs = {name: {"result": "success"} for name in ("plan", "fast-checks", "envtest")}
+                event = "workflow_dispatch" if tier == sorted(ALL) else "pull_request"
+                jobs["source-tree"] = {"result": "success" if event == "pull_request" else "skipped"}
+                jobs["plan"]["outputs"] = {"jobs": json.dumps(tier)}
+                jobs.update({
+                    name: {"result": "success" if key in tier else "skipped"}
+                    for name, key in (
+                        ("e2e-kind", "kind"), ("e2e-authn", "authn"), ("e2e-tenant", "tenant"),
+                        ("upgrade-build", "upgrade"), ("e2e-upgrade", "upgrade"),
+                    )
+                })
+
+                def run(payload, event_name=event):
+                    return subprocess.run(
+                        ["bash", "-e", "-c", script], capture_output=True, text=True,
+                        env={**os.environ, "GITHUB_EVENT_NAME": event_name, "JOB_RESULTS": json.dumps(payload)},
+                    )
+
+                result = run(jobs)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                for name, state in jobs.items():
+                    unexpected = "skipped" if state["result"] == "success" else "success"
+                    self.assertNotEqual(run(jobs | {name: state | {"result": unexpected}}).returncode, 0)
+                if tier:
+                    self.assertNotEqual(run(jobs | {"e2e-kind": {"result": "failure"}}).returncode, 0)
+                self.assertNotEqual(run(jobs | {"plan": {"result": "success", "outputs": {}}}).returncode, 0)
+                if event == "pull_request":
+                    result = run(jobs | {"source-tree": {"result": "skipped"}}, "workflow_dispatch")
+                    self.assertIn("Unexpected qualification plan", result.stderr)
+                    self.assertNotEqual(result.returncode, 0)

@@ -247,6 +247,9 @@ export function detailFacts(plural: string, obj: KubeObject, locale: Locale): De
       return [field(L.resultImage, "status.image", copy), field(L.image, "spec.output.image", copy), field(L.type, "spec.type"),
         field(L.source, "spec.source.git.url", copy), field(L.revision, "spec.source.git.revision", copy), date(L.finishedAt, "status.finishedAt"),
         ref(L.subnet, "spec.network.subnetRef", "subnets")];
+    case "buildconfigs":
+      return [field(L.image, "spec.output.image", copy), field(L.type, "spec.type"), field(L.source, "spec.source.git.url", copy),
+        field(L.revision, "spec.source.git.revision", copy), ref(L.subnet, "spec.network.subnetRef", "subnets")];
     case "kubernetesclusters":
       return [field(L.endpoint, "status.endpoint", copy), field(L.version, "spec.version"), ref(L.subnet, "spec.network.subnetRef", "subnets"),
         list(L.workers, "status.workers", (entry) => text(entry, "vm"), { link: "vms" })];

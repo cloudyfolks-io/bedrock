@@ -36,6 +36,17 @@ function render(object: KubeObject, allow: (check: Check) => boolean = () => tru
   );
 }
 
+function withMaintenance(on: boolean, condition: { status: string; reason: string; message: string }): KubeObject {
+  const base = host("host-01");
+  const status = (base.status ?? {}) as { conditions?: { type: string }[] };
+  const conditions = (status.conditions ?? []).filter((item) => item.type !== "MaintenanceMode");
+  return {
+    ...base,
+    spec: { ...base.spec, maintenance: on },
+    status: { ...status, conditions: [...conditions, { type: "MaintenanceMode", lastTransitionTime: "2026-12-13T09:00:00Z", ...condition }] },
+  };
+}
+
 describe("HostDetailPage", () => {
   it("shows the overview with condition text", async () => {
     render(host("host-01"));
@@ -107,16 +118,46 @@ describe("HostDetailPage", () => {
     expect(patch?.headers.get("Content-Type")).toBe("application/merge-patch+json");
   });
 
-  it("hides the switch without update permission and disables it while pending", async () => {
+  it("hides the switch without update permission and disables it while the host leaves", async () => {
     const denied = render(host("host-01"), () => false);
     await screen.findByRole("heading", { level: 1, name: "host-01" });
     await waitFor(() => expect(denied.api.calls.some((call) => call.path === "/proxy/v1/authz")).toBe(true));
     expect(screen.queryByRole("switch", { name: "Maintenance mode" })).toBeNull();
     denied.unmount();
-    const pending = { ...host("host-01"), spec: { ...host("host-01").spec, maintenance: true } };
-    render(pending);
+    const leaving = withMaintenance(false, { status: "True", reason: "LeavingMaintenance", message: "Node uncordoned; waiting for osd.2 of the host to be up before noout is cleared" });
+    render(leaving);
     const toggle = await screen.findByRole("switch", { name: "Maintenance mode" });
     expect(toggle.getAttribute("data-disabled")).not.toBeNull();
+    expect(screen.getByText(/Leaving maintenance\./)).toBeTruthy();
+    expect(screen.getAllByText("Node uncordoned; waiting for osd.2 of the host to be up before noout is cleared").length).toBeGreaterThan(0);
+  });
+
+  it("shows the progress while the host enters and lets the switch cancel", async () => {
+    const user = userEvent.setup();
+    const { api } = render(host("host-02"));
+    const toggle = await screen.findByRole("switch", { name: "Maintenance mode" });
+    expect(toggle.getAttribute("data-disabled")).toBeNull();
+    expect(within(screen.getByText(/Entering maintenance\./).closest("[role=status]") as HTMLElement).getByText("Node cordoned; noout on osd.2; VMs left 1: tenant-a/web migrating (attempt 1)")).toBeTruthy();
+    await user.click(toggle);
+    await waitFor(() => expect(api.calls.some((call) => call.method === "PATCH")).toBe(true));
+    expect(api.calls.find((call) => call.method === "PATCH")?.body).toEqual({ spec: { maintenance: false } });
+  });
+
+  it("shows a refusal with its reasons and lets the switch cancel it", async () => {
+    const refused = withMaintenance(true, { status: "False", reason: "MaintenanceRefused", message: "refused, checked again every 30 s (set spec.maintenance to false to cancel): the host host-02 is in maintenance (InMaintenance): one host at a time" });
+    render(refused);
+    const toggle = await screen.findByRole("switch", { name: "Maintenance mode" });
+    expect(toggle.getAttribute("data-disabled")).toBeNull();
+    const alert = await screen.findByRole("alert");
+    expect(within(alert).getByText(/Maintenance refused/)).toBeTruthy();
+    expect(within(alert).getByText(/one host at a time/)).toBeTruthy();
+  });
+
+  it("shows no notice for a host in service", async () => {
+    render(host("host-01"));
+    await screen.findByRole("switch", { name: "Maintenance mode" });
+    expect(screen.queryByText(/maintenance\./i)).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 
   it("TestRolesEditUsesTheForm", async () => {

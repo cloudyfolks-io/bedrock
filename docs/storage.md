@@ -52,6 +52,125 @@ kubectl patch setting storage.cephx-cipher --type=merge -p '{"spec":{"value":"ae
 
 Watch the stages with `kubectl get cluster bedrock -o jsonpath='{.status.conditions[?(@.type=="StorageCephxRestricted")]}'`.
 
+## LVM on the hosts
+
+The CSI driver maps the RBD image of each VM volume on the host of the VM, as `/dev/rbdN`.
+The host sees the partitions and the LVM volumes of the guest on this device.
+Without a filter, the LVM tools of the host scan these devices, and udev activates the volume groups of the guests on the host.
+When the host loses the Ceph cluster with a device still mapped (after `k0s reset`, or when the network stops first), I/O to the device waits forever.
+`lvm2-monitor.service` then blocks the shutdown for more than 4 minutes, until systemd kills it.
+
+Bedrock therefore keeps the LVM of every host off these devices with this filter in `/etc/lvm/lvmlocal.conf`:
+
+```
+devices {
+	global_filter = [ "r|^/dev/rbd|", "r|^/dev/nbd|" ]
+}
+```
+
+`bedrock init` and `bedrock join` write it (step `lvm filter for guest volumes`), so every host has it, also with host management off.
+With host management on, the agent keeps it with the HostConfig step `lvmFilter`.
+The lines sit between the markers `# BEGIN bedrock` and `# END bedrock`.
+When `lvmlocal.conf` already has a `devices` section, the lines go into that section.
+
+The Ceph OSDs do not use LVM, and the filter does not hide the disks of the host.
+On a host without lvm2 the step does nothing (`Skipped` for the agent).
+When `lvm.conf` or `lvmlocal.conf` sets `global_filter`, Bedrock leaves the file alone: `init` and `join` print `skipped:` and the agent step is `Skipped`.
+Then add `"r|^/dev/rbd|"` and `"r|^/dev/nbd|"` to your filter yourself.
+
+## Reset a host with guest volumes
+
+`k0s reset` stops the network and the Ceph clients of the host first.
+An RBD device that is still mapped then waits for its I/O forever: `k0s reset` hangs, and a mount of the device blocks the shutdown.
+The hosts have no `rbd` command, so `rbd unmap` is not available either.
+
+Run `bedrock reset` instead of `k0s reset`:
+
+```sh
+kubectl drain <node> --ignore-daemonsets --delete-emptydir-data   # first, from a controller
+sudo bedrock reset --yes
+sudo reboot
+```
+
+`bedrock reset` does these steps, each with a timeout, and goes on when one step does not answer:
+
+1. While k0s and the Ceph monitors still run, it force-unmounts (`umount -f -l`) every CephFS mount of the host (type `ceph` or `fuse.ceph-fuse`: pod volumes and the staging mounts of Volumes hot-plugged into VMs), unmounts (`umount -l`) the mounts of `/dev/rbd*` and `/dev/nbd*`, detaches the loop devices that kubelet holds on them, force-unmaps each RBD device through `/sys/bus/rbd/remove_single_major` (or `/sys/bus/rbd/remove`), and stops the `rbd-nbd` server of each NBD device. Each call has `--device-timeout` (30 s).
+2. It stops `bedrock-agent.service`, removes the units `bedrock-agent.service` and `bedrock-vip.service` and the API VIP address that `bedrock-vip.service` added, and runs `k0s stop`. Without this, the host would put the old API VIP on its interface at every boot when the VIP does not answer a ping.
+3. It disables the k0s unit (`k0scontroller.service` or `k0sworker.service`), so a reboot before `k0s reset` ends does not start the old cluster again, and releases the devices again, because kubelet can map a volume again until it stops.
+4. It runs `k0s reset --kubelet-root-dir /var/lib/kubelet` with `--k0s-timeout` (10 minutes). Without the flag, `k0s reset` keeps `/var/lib/kubelet` and the kubelet serving certificate of the old cluster, and the API server of a new cluster refuses that kubelet for `kubectl logs`, `exec` and metrics.
+5. It removes the OVN databases `/etc/origin/ovn/ovnnb_db.db` and `ovnsb_db.db`. `ovn-central` trusts an existing database: on a new cluster it would start as a member of the old raft cluster and wait for ever for the old peers. The raft headers (`*.hdr`) stay, so a host that joins the same cluster again (for example after a control-plane restore) rejoins under its old raft server ID.
+6. It removes the Open vSwitch database `/etc/origin/openvswitch/conf.db` (and its lock). `ovs-ovn` loads an existing database at its next start, so a new cluster on the host would get the bridges and ports of the old one, for example a provider bridge of a provider network the new cluster does not have, holding an interface that now serves something else. The system id (`system-id.conf`) stays.
+7. It removes the CNI configuration of multus and Fabric (`/etc/cni/net.d/00-multus.conf`, `multus.d`, `01-fabric.conflist` and `/etc/cni/multus`). A new cluster installs Fabric before multus; with the old multus configuration, no pod would get a network until multus runs, and the install would stop.
+8. It removes `/var/lib/rook`: the Ceph monitor stores and the Rook files of the host. Rook names the monitors of a new cluster `a`, `b`, `c` again and keeps a monitor store that is already there, so a new cluster would start its first monitor with the monitor map and keys of the old cluster. A host that joins the same cluster again gets a new store from the monitor quorum. The OSD data stays on the OSD disks. To adopt the Ceph cluster of a host later (`docs/runbooks/adopt-ceph.md`), copy `/var/lib/rook` off the host first, as that runbook says, or use `k0s reset`.
+9. It removes the image archive `/var/lib/bedrock/images` and `/var/lib/bedrock/join-images.json`. `init` and `join` archive the images of their bundle again. The etcd snapshots in `/var/lib/bedrock/backups` stay.
+
+A CephFS kernel mount that outlives the monitors makes `k0s reset` wait until its timeout, and every later `sync`, `umount` or disk wipe then waits in the kernel (D state) for ever; only a reboot ends it.
+
+When a device does not unmap, the command names it and goes on. When `k0s reset` does not end, the command lists the RBD devices that are still mapped and the CephFS mounts that are still there, and stops. Do not run `sync`, `umount` or `sgdisk` on such a host: reboot the host, then run `sudo bedrock reset --yes` again to finish the steps after `k0s reset`. The LVM filter keeps the shutdown from waiting for the devices, and the disabled k0s unit keeps the old cluster from starting at boot.
+
+A device does not unmap when Ceph has no monitor quorum, for example on the last host when you reset every host of a cluster. Reset the hosts with mapped guest volumes (`ls /sys/bus/rbd/devices`) while the others still run.
+
+Drain the node first. A force unmap under a running VM gives the guest I/O errors.
+
+`sudo bedrock reset --volumes-only` does step 1 only and keeps k0s.
+A force unmount of a CephFS volume under a running pod or VM gives it I/O errors, as the force unmap does.
+
+### What reset does with /etc/bedrock and /var/lib/bedrock
+
+After `k0s stop`, and before `k0s reset`, `bedrock reset` copies the PKI and the configuration of the old cluster to `/var/lib/bedrock/reset-backup/<UTC time>/` and removes them.
+The directory and its parent have mode `0700`; the copies keep the paths and modes of the files.
+A new cluster on the host then makes its own authn CA, Secrets key and backup key.
+Before this, `bedrock init` took over the authn CA and the Secrets key that it found, and the agent took over the host backup key.
+
+| Path | What it is | Reset |
+|---|---|---|
+| `/var/lib/bedrock/authn` | The authn CA, its key and the webhook bearer token. | Copied, removed |
+| `/etc/bedrock/authn` | The authentication config and the webhook kubeconfig of the API server. | Copied, removed |
+| `/etc/bedrock/encryption` | The Secrets key, the retired keys and the markers of the agent. | Copied, removed |
+| `/etc/bedrock/backup` | The host key that seals the backups, and the retired host keys. | Copied, removed |
+| `/etc/bedrock/audit` | The audit policy. | Copied, removed |
+| `/var/lib/bedrock/ca-backup` | The copies that `bedrock cert` made of the old k0s CAs. | Copied, removed |
+| `/etc/bedrock/cluster-identity.json` | The cluster that the PKI above belongs to (see below). | Copied, removed |
+| `restore.json`, `certificate-renew`, `etcd-ship.json`, `etcd-defrag`, `ovn-backup-ok`, `image-sync.json`, `image-unnamed`, `image-links` in `/var/lib/bedrock` | Records of the agent about the old cluster. | Removed |
+| `/var/lib/bedrock/staged`, `/var/lib/bedrock/previous` | The staged bundle and the previous k0s binary of an upgrade of the old cluster. | Removed |
+| `/var/lib/bedrock/backups` | The etcd snapshots. | Kept. They are sealed to the host key and the admin recipients: open them with the admin identity or with the copy of `host.key` in the reset backup. |
+| `/var/lib/bedrock/depot` | The bundles that the host serves. They belong to a release, not to a cluster. | Kept |
+| `/etc/bedrock/tenant-legs.nft`, `tenant-legs.applied` and `bedrock-tenant-legs.service` | The firewall that drops host-bound traffic from the tenant legs. | Kept, so the legs stay closed. The agent of the next cluster rewrites or removes it. |
+| `/var/lib/bedrock/reset-backup` | The copies of earlier resets. | Kept. Delete a copy when you no longer need the keys in it. |
+
+The copy holds the Secrets key and the authn CA key of the old cluster. Keep it like the key copies in your vault, or delete it.
+
+`bedrock init` and `bedrock join` write `/etc/bedrock/cluster-identity.json`: the SHA-256 of the public key of the k0s CA of the cluster.
+On a host where k0s does not run and has no etcd data, they check the PKI that they find before they change the host:
+
+- `bedrock init` refuses PKI of a cluster that the record names, and PKI without a record, for example after `k0s reset` or a `bedrock reset` of an older release.
+  It takes PKI that its own unfinished run made.
+  A Secrets key in `/etc/bedrock/encryption` without a record is the exception: `bedrock init` keeps a key that you put there before the install (see `docs/secrets-at-rest.md`), and prints a `WARNING`.
+- `bedrock join` takes only PKI of the cluster of its token, and refuses other PKI and PKI without a record.
+
+To go on, run `sudo bedrock reset --yes`, or move the named paths off the host.
+
+## CSI controller plugins
+
+The RBD and the CephFS driver each run their controller plugin (`rook-ceph.rbd.csi.ceph.com-ctrlplugin`, `rook-ceph.cephfs.csi.ceph.com-ctrlplugin` in `rook-ceph`) with 2 replicas.
+The controller plugin attaches volumes, so a VM migration that attaches a volume on the target host waits for it.
+
+- The replicas prefer different hosts (preferred pod anti-affinity on `kubernetes.io/hostname`). A cluster with one ready host runs both on it; the operator moves one when another host is ready (see [Replicas that share a host](maintenance.md#replicas-that-share-a-host)).
+- Each has a PodDisruptionBudget with `maxUnavailable: 1` and `unhealthyPodEvictionPolicy: AlwaysAllow`. A drain evicts one replica at a time.
+- One replica is the leader (a lease of 137 s). `csi-attacher` runs with `--feature-gates=ReleaseLeaderElectionOnExit=true`, so an evicted leader hands its lease back and the other replica takes it within 26 s. Without it the other replica waited for the lease to expire: with one replica, a drain of its host held every attach for about 3 minutes.
+- After a host failure, the lease expires first: attaches wait up to about 2.5 minutes.
+
+## Placement of the metadata servers and the object gateways
+
+With two or more OSD hosts, the file system has an active and a standby metadata server, and the object store two gateways.
+Rook creates the second of each when the second OSD host registers. That host still imports its bundle images then and takes no pods, so without a rule both would run on the first host, and a failure of that host would stop the file system and the object store.
+Bedrock therefore sets a pod anti-affinity on the host name in the CephFilesystem and the CephObjectStore:
+
+- With three OSD hosts or more, the rule is required: the two never run on one host. A drain or a reboot of one host leaves another host for the moved one.
+- With two OSD hosts, the rule is a preference, so a drain does not leave a metadata server or a gateway `Pending`.
+
+A cluster installed before this rule gets it at the next reconcile of the operator. Rook then replaces the metadata server and gateway pods once, one at a time.
+
 ## Resources of the Ceph pods
 
 Bedrock sets requests and limits on the Ceph pods in the CephCluster, CephFilesystem and CephObjectStore specs. An adopted CephCluster gets the same values.
@@ -78,3 +197,45 @@ Bedrock also carries these settings of the old cluster:
 - The object gateway APIs `s3`, `admin` and `iam`.
 
 Bedrock does not carry `osd_pool_default_pg_autoscale_mode=on` (this is the Ceph default), the crash collector retention (the crash collector is off), the pool option `bulk` and `enableRBDStats` (adopted pools keep them), and the dashboard.
+
+## Disk I/O of VMs after a host failure
+
+When a host stops without warning (power loss, hard reset), writes to the
+placement groups whose primary OSD was on that host wait until Ceph marks
+those OSDs down. The other OSDs report a peer down after
+`osd_heartbeat_grace` (20 s) without heartbeats, so a VM whose disk has data
+there stalls for about 20 to 30 seconds and then continues; no data is lost
+and the VM does not restart. In the lab a VM on another host stalled 26 s
+(OSD marked down 24 s after the host stopped), while a VM whose writes went
+to OSDs on healthy hosts paused about 1 s. A host that shuts down cleanly
+(maintenance, drain, `bedrock node` commands) marks its OSDs down at once
+and causes no such stall. Bedrock keeps the Ceph defaults: a shorter grace
+marks OSDs of a busy but healthy host down and moves data for nothing.
+
+## CephFS sessions of a host that is cut off
+
+The kernel client of each host holds one session with the active metadata server (MDS) for its CephFS mounts: pod volumes and the Volumes hot-plugged into VMs. When the host stops answering, the MDS marks the session stale after the file system's `session_timeout` (60 s) and takes back its caps, so the clients of other hosts go on. After `session_autoclose` it evicts the session and blocklists the client; a mount that comes back after that gets I/O errors on its open files, and a VM whose disk is on that mount pauses with `PausedIOError` until it is restarted.
+
+Bedrock sets `session_autoclose` of `bedrock-fs` to the Setting `fencing.grace-period` plus 5 minutes (600 s with the default grace; the Ceph default is 300 s) and sets it again when the Setting changes. Only the fence cuts off a host that is away: it blocklists the host's addresses, among them its join address, which ends its MDS sessions at once. A host that comes back before that keeps its sessions.
+
+One case is not covered. When the host that is cut off also runs the active MDS, the standby takes over and waits `mds_reconnect_timeout` (45 s) for the clients to reconnect; a client that is still cut off then is evicted. In the lab a 90 s cut of the host with the active MDS and a VM with a CephFS volume left that VM paused (`PausedIOError`); a restart of the VM (`virtctl restart <vm>`, or deleting its VirtualMachineInstance) recovered it. A longer reconnect timeout would stall every CephFS client of the cluster for that long whenever the host of the active MDS really dies, so Bedrock keeps 45 s. Put VM disks on RBD volumes (the `block` StorageClasses), which keep their I/O through such a cut: in the same run a VM with only RBD disks on that host ran on with no I/O error, as it did through a 3-minute cut.
+
+## Monitor sessions after a host failure
+
+Bedrock writes the ConfigMap `rook-config-override` in `rook-ceph` (Rook mounts it as `/etc/ceph/ceph.conf` in every Ceph pod) with:
+
+```
+[mon]
+ms_connection_idle_timeout = 60
+```
+
+A monitor keeps the same address (its Service IP) when it restarts, so the other monitors cannot tell the new process from the old one. When a host stops without closing its connections (power loss, hard reset), they keep the session to its monitor: its packets go to the old pod IP, which nothing answers after the restart, and TCP retries them for about 15 minutes. While that session exists they refuse every connection of the restarted monitor as stale, so it stays `probing` and Rook replaces it after 10 minutes. With the Ceph default of 900 s the cluster had two of three monitors for 10 to 13 minutes after each single-host power loss. With 60 s the dead session is closed one to two minutes after the failure and the monitor joins the quorum as soon as it runs again. Monitors ping each other every second and clients ping them every 10 seconds, so a working session is never idle for a minute.
+
+A monitor reads the file only when it starts, and each connection keeps the value it was created with. On a cluster installed before this setting, it takes effect when each monitor restarts (an upgrade of Ceph or Rook does that). To apply it at once, restart the monitors one at a time and wait for the quorum after each:
+
+```
+kubectl -n rook-ceph rollout restart deploy/rook-ceph-mon-<id>
+kubectl -n rook-ceph rollout status deploy/rook-ceph-mon-<id>
+```
+
+Bedrock owns the `config` key of this ConfigMap and writes it back on each reconcile.

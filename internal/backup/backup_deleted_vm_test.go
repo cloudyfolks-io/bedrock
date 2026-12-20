@@ -171,7 +171,7 @@ func TestDeletingTheVMKeepsAOneShotBackup(t *testing.T) {
 	createVMB(t, "shot", v1alpha1.VirtualMachineBackupSpec{VMRef: "shot-vm"})
 	r := newBackupReconciler(testNow)
 	reconcileVMB(t, r, "shot")
-	id := VeleroName("vmb", projectNamespace, "shot")
+	id := oneShotOf(t, "shot")
 
 	deleteVM(t, "shot-vm")
 	reconcileVMB(t, r, "shot")

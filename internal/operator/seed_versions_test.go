@@ -59,7 +59,7 @@ func TestPerconaSeedVersionsPassTheCRD(t *testing.T) {
 
 func TestValkeySeedVersionsPassTheCRD(t *testing.T) {
 	c, _ := StartTestEnv(t)
-	raw, err := os.ReadFile(filepath.Join("..", "..", "manifests", "90-bedrock", "database-valkey-versions.yaml"))
+	raw, err := os.ReadFile(filepath.Join("..", "..", "manifests", "legacy", "database-valkey-versions.yaml"))
 	if err != nil {
 		t.Fatal(err)
 	}

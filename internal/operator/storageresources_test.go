@@ -117,3 +117,35 @@ func TestRenderStorageAdoptedClusterGetsTheSameSizing(t *testing.T) {
 		}
 	}
 }
+
+// Issue 25: after a hard stop of a host, the other monitors kept their session
+// to its monitor (silently dropped, ~15 min until TCP gives up) and refused the
+// restarted monitor as stale, so Rook replaced it after 10 minutes. The idle
+// timeout closes the dead session; it must be in the file the monitors read
+// at start, before the CephCluster that makes Rook start them.
+func TestRenderStorageClosesIdleMonitorSessionsFromTheFirstConnection(t *testing.T) {
+	for name, in := range map[string]AddonInput{
+		"fresh":    storageInput([]v1alpha1.Host{osdHost("a", "/dev/sdb")}, "1"),
+		"adopted":  adoptInput(v1alpha1.ReasonAdopted),
+		"adopting": adoptInput(v1alpha1.ReasonWaitingForQuorum),
+	} {
+		t.Run(name, func(t *testing.T) {
+			objects := renderedStorage(t, in)
+			override := findObject(objects, "ConfigMap", "rook-config-override")
+			if override == nil || override.GetNamespace() != "rook-ceph" {
+				t.Fatalf("no rook-config-override in %v", renderedKinds(objects))
+			}
+			config, _, _ := unstructured.NestedString(override.Object, "data", "config")
+			if config != "[mon]\nms_connection_idle_timeout = 60\n" {
+				t.Fatalf("config %q", config)
+			}
+			if objects[0] != override {
+				t.Fatalf("the override must be applied before the CephCluster: %v", renderedKinds(objects))
+			}
+			cluster := findObject(objects, "CephCluster", "rook-ceph")
+			if _, found := nested(t, cluster, "spec", "cephConfig")["mon"].(map[string]any)["ms_connection_idle_timeout"]; found {
+				t.Fatal("ms_connection_idle_timeout belongs in rook-config-override only")
+			}
+		})
+	}
+}

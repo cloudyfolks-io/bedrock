@@ -701,11 +701,23 @@ msgstr "متصل"
 msgid "hostDetail.maintenance"
 msgstr "وضع الصيانة"
 
+msgid "hostDetail.maintenance.active"
+msgstr "في الصيانة."
+
 msgid "hostDetail.maintenance.confirm"
 msgstr "الدخول في الصيانة"
 
 msgid "hostDetail.maintenance.description"
-msgstr "تُرحَّل الأجهزة الافتراضية من هذا المضيف. يضبط Ceph الخيار noout لأقراصه. يبقى المضيف خارج الجدولة حتى توقف هذا الوضع."
+msgstr "يتحقق Bedrock أولًا من أن العنقود يستطيع الاستغناء عن هذا المضيف: لا مضيف آخر في الصيانة أو متوقف، ويحافظ etcd وCeph على النصاب، وCeph سليم، وكل جهاز افتراضي يمكن ترحيله حيًّا. ثم يعزل المضيف عن الجدولة، ويضبط Ceph الخيار noout لأقراصه، ويرحّل أجهزته الافتراضية حيًّا، ويُخلي بقية حاوياته. يبقى المضيف خارج الجدولة حتى توقف هذا الوضع."
+
+msgid "hostDetail.maintenance.entering"
+msgstr "جارٍ الدخول في الصيانة."
+
+msgid "hostDetail.maintenance.leaving"
+msgstr "جارٍ الخروج من الصيانة."
+
+msgid "hostDetail.maintenance.refused"
+msgstr "رُفضت الصيانة. يعيد المشغّل التحقق كل 30 ثانية ويبدؤها عند نجاح الفحوص؛ أوقف المفتاح للإلغاء."
 
 msgid "hostDetail.maintenance.title"
 msgstr "الدخول في وضع الصيانة"
@@ -1851,6 +1863,9 @@ msgstr "المستأجر"
 
 msgid "inventory.unknownType"
 msgstr "اختر نوع المورد"
+
+msgid "inventory.buildConfigs"
+msgstr "إعدادات البناء"
 
 msgid "inventory.vmRestores"
 msgstr "عمليات استعادة الأجهزة الافتراضية"

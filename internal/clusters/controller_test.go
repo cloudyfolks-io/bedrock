@@ -17,6 +17,7 @@ import (
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	sigyaml "sigs.k8s.io/yaml"
 
 	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/network"
@@ -77,6 +78,15 @@ func TestReconcileAppliesTheControlPlaneWithTheRecordedAddress(t *testing.T) {
 	sans, _, _ := unstructured.NestedStringSlice(obj.Object, "spec", "k0sConfig", "spec", "api", "sans")
 	if address != "10.100.0.10" || !slices.Equal(sans, []string{"10.100.0.10"}) {
 		t.Fatalf("address %q sans %v", address, sans)
+	}
+	patches := nested[[]any](t, obj, "spec", "patches")
+	content := patches[0].(map[string]any)["patch"].(map[string]any)["content"].(string)
+	var patch appsv1.StatefulSet
+	if err := sigyaml.Unmarshal([]byte(content), &patch); err != nil {
+		t.Fatal(err)
+	}
+	if got := ptr.Deref(patch.Spec.Template.Spec.RuntimeClassName, ""); got != "kata" {
+		t.Fatalf("control plane patch RuntimeClass %q, want kata", got)
 	}
 	if obj.GetLabels()["bedrock.cloudyfolks.io/tenant"] != "acme" || obj.GetLabels()["bedrock.cloudyfolks.io/project"] != "web" {
 		t.Errorf("labels %v", obj.GetLabels())
@@ -236,7 +246,7 @@ func TestTokenFlowOrderAndNoTokenInTheVM(t *testing.T) {
 	mark = len(*h.events)
 	h.reconcile("prod")
 	events := h.eventsSince(mark)
-	secretAt, vmAt := index(events, "apply:Secret/prod-a-cloudinit"), index(events, "apply:VirtualMachine/prod-a")
+	secretAt, vmAt := index(events, "apply:Secret/prod-a-join"), index(events, "apply:VirtualMachine/prod-a")
 	if secretAt < 0 || vmAt < 0 || secretAt > vmAt {
 		t.Fatalf("order %v", events)
 	}
@@ -248,10 +258,10 @@ func TestTokenFlowOrderAndNoTokenInTheVM(t *testing.T) {
 	if strings.Contains(string(body), "SECRET-TOKEN-A") {
 		t.Fatal("the VM holds the join token")
 	}
-	if vm.Spec.CloudInit == nil || vm.Spec.CloudInit.SecretRef != "prod-a-cloudinit" {
+	if vm.Spec.CloudInit == nil || vm.Spec.CloudInit.SecretRef != "prod-a-join" {
 		t.Fatalf("cloudInit %+v", vm.Spec.CloudInit)
 	}
-	secret, found := h.secret("prod-a-cloudinit")
+	secret, found := h.secret("prod-a-join")
 	if !found || !strings.Contains(string(secret.Data["userdata"]), "SECRET-TOKEN-A") || !strings.Contains(string(secret.Data["userdata"]), "K0S_VERSION=v1.36.3+k0s.1") {
 		t.Fatalf("cloud-init secret %+v", secret)
 	}

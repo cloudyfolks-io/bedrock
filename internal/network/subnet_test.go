@@ -35,7 +35,7 @@ func TestDesiredFabricSubnet(t *testing.T) {
 	spec, _, _ := unstructured.NestedMap(u.Object, "spec")
 	want := map[string]any{
 		"vpc": "t1", "protocol": "IPv4", "cidrBlock": "10.100.1.0/24", "gateway": "10.100.1.1",
-		"excludeIps": []any{"10.100.1.2..10.100.1.5"}, "provider": "default.t1-prod.fabric",
+		"excludeIps": []any{"10.100.1.1", "10.100.1.2..10.100.1.5"}, "provider": "default.t1-prod.fabric",
 		"gatewayType": "distributed", "natOutgoing": false, "private": false, "disableGatewayCheck": true,
 		"enableDHCP": true, "mtu": int64(1500), "dhcpV4Options": "mtu=1500,dns_server=1.1.1.1;8.8.8.8", "acls": []any{},
 	}

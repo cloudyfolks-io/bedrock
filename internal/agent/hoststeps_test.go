@@ -149,7 +149,7 @@ func (h *k0sHost) Run(ctx context.Context, name string, args ...string) (string,
 		}
 		h.running, h.starting = h.versions[string(raw)], h.startPolls
 		return "", nil
-	case call == "systemctl daemon-reload":
+	case call == "systemctl daemon-reload", call == "systemctl try-restart systemd-logind.service", call == "systemctl enable --now bedrock-volumes.service":
 		return "", nil
 	case call == "/usr/local/bin/k0s status -o json" && h.starting > 0:
 		h.starting--
@@ -190,6 +190,11 @@ func k0sStepEnv(t *testing.T, node, role string) (StepEnv, *k0sHost) {
 	deps.Node = node
 	deps.K0sTimeout = time.Minute
 	deps.K0sPoll = time.Millisecond
+	// The graceful node shutdown is set up already: the steps make no calls
+	// for it (TestK0sReconfigureSetsUpTheGracefulShutdown covers them).
+	if err := host.EnsureGracefulShutdown(context.Background(), &host.FakeExec{ResponsePrefixes: map[string]string{"systemctl ": ""}}, root); err != nil {
+		t.Fatal(err)
+	}
 	writeFixtureFile(t, filepath.Join(root, "var/lib/bedrock/staged/v0.3.0/k0s"), "new k0s")
 	writeFixtureFile(t, filepath.Join(root, "usr/local/bin/k0s"), "old k0s")
 	sum, err := release.FileSHA256(filepath.Join(root, "var/lib/bedrock/staged/v0.3.0/k0s"))

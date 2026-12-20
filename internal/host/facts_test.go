@@ -237,3 +237,49 @@ func TestInterfaceCIDRRefusesOnlyHostAddresses(t *testing.T) {
 		t.Fatalf("err %v", err)
 	}
 }
+
+func TestGatherFindsActiveFirewalls(t *testing.T) {
+	root := fakeRoot(t, true)
+	e := fakeIP()
+	facts, err := Gather(context.Background(), e, root, func(string) (uint64, error) { return 1, nil }, 0)
+	if err != nil || len(facts.Firewalls) != 0 {
+		t.Fatalf("no firewall: %v %v", facts.Firewalls, err)
+	}
+	if err := os.MkdirAll(filepath.Join(root, "etc", "ufw"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "etc", "ufw", "ufw.conf"), []byte("# comment\nENABLED=no\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if facts, _ := Gather(context.Background(), e, root, func(string) (uint64, error) { return 1, nil }, 0); len(facts.Firewalls) != 0 {
+		t.Fatalf("a disabled ufw is no firewall: %v", facts.Firewalls)
+	}
+	if err := os.WriteFile(filepath.Join(root, "etc", "ufw", "ufw.conf"), []byte("ENABLED=yes\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	e.Responses["firewall-cmd --state"] = "running\n"
+	facts, err = Gather(context.Background(), e, root, func(string) (uint64, error) { return 1, nil }, 0)
+	if err != nil || strings.Join(facts.Firewalls, ",") != "ufw,firewalld" {
+		t.Fatalf("firewalls %v %v", facts.Firewalls, err)
+	}
+}
+
+func TestInterfaceAddressIgnoresTheVIP(t *testing.T) {
+	exec := addrExec(`{"family":"inet","local":"192.168.5.250","prefixlen":32},{"family":"inet","local":"192.168.5.15","prefixlen":24}`)
+	if got, err := InterfaceAddress(context.Background(), exec, "eth0", ""); err != nil || got != "192.168.5.15" {
+		t.Fatalf("address %q err %v", got, err)
+	}
+}
+
+func TestInterfaceAddressPicksTheManagementNetwork(t *testing.T) {
+	exec := addrExec(`{"family":"inet","local":"10.0.20.11","prefixlen":24},{"family":"inet","local":"10.0.10.11","prefixlen":24}`)
+	if got, err := InterfaceAddress(context.Background(), exec, "eth0", "10.0.10.0/24"); err != nil || got != "10.0.10.11" {
+		t.Fatalf("address %q err %v", got, err)
+	}
+	if got, err := InterfaceAddress(context.Background(), exec, "eth0", ""); err == nil {
+		t.Fatalf("two networks without managementCIDR: %q", got)
+	}
+	if got, err := InterfaceAddress(context.Background(), exec, "eth0", "10.0.30.0/24"); err == nil {
+		t.Fatalf("no address in the management network: %q", got)
+	}
+}

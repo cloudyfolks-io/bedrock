@@ -137,3 +137,39 @@ spec:
             summary: 'A Host condition is False.'
             description: 'The condition {{ $labels.type }} of the Host {{ $labels.name }} is False for 15 minutes. The reason is {{ $labels.reason }}.'
             runbook_url: https://github.com/cloudyfolks-io/bedrock/blob/main/docs/alerts.md#bedrockhostconditionfalse
+        - alert: BedrockHostInMaintenance
+          expr: 'label_replace(max by (name) (bedrock_host_maintenance_phase_start_timestamp_seconds), "host", "$1", "name", "(.*)")'
+          keep_firing_for: 5m
+          labels:
+            severity: info
+          annotations:
+            summary: 'A host is in maintenance.'
+            description: 'The host {{ $labels.name }} is entering, in or leaving maintenance (and for 5 minutes after it left). While it is, Alertmanager holds the Ceph alerts that the maintenance of this one host explains: CephOSDDown and CephMonQuorumAtRisk of this host, CephPGsNotClean, CephHealthWarning with checks="host-down", StorageReady with OSDsNotUp, and the Kubernetes alerts on the Pending monitor and OSD pods in rook-ceph.'
+            runbook_url: https://github.com/cloudyfolks-io/bedrock/blob/main/docs/alerts.md#bedrockhostinmaintenance
+        - alert: BedrockHostMaintenanceStuck
+          expr: 'time() - bedrock_host_maintenance_phase_start_timestamp_seconds{phase=~"Entering|Leaving"} > 1800'
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: 'A host has been entering or leaving maintenance for 30 minutes.'
+            description: 'The host {{ $labels.name }} is in the maintenance phase {{ $labels.phase }} for more than 30 minutes. The message of its condition MaintenanceMode says what it waits for: a VM that cannot migrate, a pod held by a PodDisruptionBudget, OSDs of the host that are not up, or Ceph recovery.'
+            runbook_url: https://github.com/cloudyfolks-io/bedrock/blob/main/docs/alerts.md#bedrockhostmaintenancestuck
+        - alert: BedrockHostMaintenanceRefused
+          expr: 'bedrock_condition_status{kind="Host",type="MaintenanceMode",reason="MaintenanceRefused"} == 0'
+          for: 1h
+          labels:
+            severity: warning
+          annotations:
+            summary: 'The maintenance of a host has been refused for an hour.'
+            description: 'The host {{ $labels.name }} has spec.maintenance true, but the checks have refused the maintenance for an hour. The operator starts it by itself as soon as the checks pass. The message of the condition MaintenanceMode lists the reasons.'
+            runbook_url: https://github.com/cloudyfolks-io/bedrock/blob/main/docs/alerts.md#bedrockhostmaintenancerefused
+        - alert: BedrockHostRebootHeld
+          expr: 'bedrock_host_reboot_required == 1 unless on(name) bedrock_host_reboot_precheck_allowed == 1'
+          for: 2h
+          labels:
+            severity: warning
+          annotations:
+            summary: 'A host that needs a reboot has been held for 2 hours.'
+            description: 'The host {{ $labels.name }} needs a reboot (/var/run/reboot-required), but the reboot check before the kured lock has not allowed it for 2 hours, so kured does not drain or reboot it. status.rebootPrecheck.message of the Host says why: another host down, cordoned or fenced, or Ceph not HEALTH_OK.'
+            runbook_url: https://github.com/cloudyfolks-io/bedrock/blob/main/docs/alerts.md#bedrockhostrebootheld

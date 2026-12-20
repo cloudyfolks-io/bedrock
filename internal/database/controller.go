@@ -169,6 +169,13 @@ func (r *Reconciler) finalize(ctx context.Context, db v1alpha1.Database) (ctrl.R
 	if !gone {
 		return ctrl.Result{RequeueAfter: deleteRequeue}, nil
 	}
+	gone, err = RetireOrphanedEngineWorkloads(ctx, r.Client, db)
+	if err != nil {
+		return ctrl.Result{}, fmt.Errorf("retire the orphaned engine pods: %w", err)
+	}
+	if !gone {
+		return ctrl.Result{RequeueAfter: deleteRequeue}, nil
+	}
 	return ctrl.Result{}, ReleaseFinalizer(ctx, r.Client, &db)
 }
 

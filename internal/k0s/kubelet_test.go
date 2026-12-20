@@ -11,6 +11,7 @@ func TestKubeletArgsDefaultsForALargeHost(t *testing.T) {
 	got := KubeletArgs(KubeletConfigFrom(nil), 128<<30)
 	want := []string{
 		"--node-status-update-frequency=4s",
+		"--config-dir=/etc/bedrock/kubelet.conf.d",
 		"--system-reserved=cpu=500m,memory=2Gi",
 		"--kube-reserved=cpu=1,memory=4Gi",
 		"--eviction-hard=memory.available<1Gi,nodefs.available<10%,nodefs.inodesFree<5%,imagefs.available<15%",
@@ -30,6 +31,7 @@ func TestKubeletArgsUseTheClusterSettings(t *testing.T) {
 	}
 	got := KubeletArgs(KubeletConfigFrom(values), 128<<30)
 	want := []string{
+		"--config-dir=/etc/bedrock/kubelet.conf.d",
 		"--system-reserved=cpu=500m,memory=3Gi",
 		"--kube-reserved=cpu=2,memory=4Gi",
 		"--eviction-hard=memory.available<2Gi,nodefs.available<5%,nodefs.inodesFree<5%,imagefs.available<15%",
@@ -43,6 +45,7 @@ func TestKubeletArgsUseTheClusterSettings(t *testing.T) {
 func TestKubeletArgsCapReservationsOnASmallNode(t *testing.T) {
 	got := KubeletArgs(KubeletConfigFrom(nil), 8<<30)
 	want := []string{
+		"--config-dir=/etc/bedrock/kubelet.conf.d",
 		"--system-reserved=cpu=500m,memory=1Gi",
 		"--kube-reserved=cpu=1,memory=1Gi",
 		"--eviction-hard=memory.available<1Gi,nodefs.available<10%,nodefs.inodesFree<5%,imagefs.available<15%",

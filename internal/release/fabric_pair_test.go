@@ -5,10 +5,11 @@ import (
 	"testing"
 
 	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
 
 func TestFabricImageFromValuesRequiresAnExplicitReleasePin(t *testing.T) {
-	const tag = "v1.2.7@" + ownDigest
+	const tag = "v1.2.9@" + ownDigest
 	const values = `crds:
   enabled: true
 global:
@@ -28,8 +29,9 @@ global:
 		{"missing repository", strings.Replace(values, "      repository: fabric\n", "", 1)},
 		{"mutable tag", strings.Replace(values, tag, "v1.2.6", 1)},
 		{"release without ACL receipt", strings.Replace(values, tag, "v1.2.6@"+ownDigest, 1)},
+		{"release without the tunnel BFD timers", strings.Replace(values, tag, "v1.2.8@"+ownDigest, 1)},
 		{"nonrelease tag", strings.Replace(values, tag, "dev@"+ownDigest, 1)},
-		{"malformed digest", strings.Replace(values, tag, "v1.2.7@sha256:01234", 1)},
+		{"malformed digest", strings.Replace(values, tag, "v1.2.9@sha256:01234", 1)},
 		{"malformed registry", strings.Replace(values, "ghcr.io/cloudyfolks-io", "https://ghcr.io/cloudyfolks-io", 1)},
 		{"duplicate key", values + "      tag: " + tag + "\n"},
 	} {
@@ -86,13 +88,21 @@ spec:
 		inventory       []string
 		controllerOrder int
 		wantError       string
+		specExtra       string
+		addonImage      string
 	}{
-		{"paired release", schema, image, image, []string{image}, 20, ""},
-		{"old Fabric binary", schema, oldImage, image, []string{image, oldImage}, 20, "does not use the expected image"},
-		{"old Fabric schema", strings.Replace(schema, "observedGeneration", "olderStatus", 1), image, image, []string{image}, 20, "lacks the v1 ACL generation receipt"},
-		{"unlisted image", schema, image, image, nil, 20, "inventories do not contain"},
-		{"mutable selected image", schema, image, "localhost:5001/fabric:test", []string{image}, 20, "SHA-256 digest"},
-		{"controller before schema", schema, image, image, []string{image}, 0, "CRD before the controller"},
+		{"paired release", schema, image, image, []string{image}, 20, "", "", ""},
+		{"paired release with separate FRR image", schema, image, image, []string{image, "quay.io/frrouting/frr:10.7.0"}, 20, "", "", ""},
+		{"mutable image in inventory", schema, image, image, []string{image, "localhost:5001/fabric:test"}, 20, "does not match the expected release pin", "", ""},
+		{"official image is not the selected mirror", schema, image, image, []string{image, oldImage}, 20, "does not match the expected release pin", "", ""},
+		{"digest-only image in specification", schema, image, image, []string{image}, 20, "does not match the expected release pin", "localhost:5001/fabric@" + ownDigest, ""},
+		{"stale image only in addon", schema, image, image, []string{image}, 20, "does not match the expected release pin", "", oldImage},
+		{"mutable rendered init image", schema, image + "\n      initContainers:\n        - name: setup\n          image: localhost:5001/fabric:test", image, []string{image}, 20, "does not match the expected release pin", "", ""},
+		{"old Fabric binary", schema, oldImage, image, []string{image, oldImage}, 20, "does not use the expected image", "", ""},
+		{"old Fabric schema", strings.Replace(schema, "observedGeneration", "olderStatus", 1), image, image, []string{image}, 20, "lacks the v1 ACL generation receipt", "", ""},
+		{"unlisted image", schema, image, image, nil, 20, "inventories do not contain", "", ""},
+		{"mutable selected image", schema, image, "localhost:5001/fabric:test", []string{image}, 20, "SHA-256 digest", "", ""},
+		{"controller before schema", schema, image, image, []string{image}, 0, "CRD before the controller", "", ""},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			crds, err := splitDocuments([]byte(test.crd))
@@ -107,6 +117,16 @@ spec:
 				Spec:   v1alpha1.ReleaseSpec{Images: []string{image}},
 				Images: test.inventory,
 				Groups: []Group{{Name: "crds", Objects: crds}, {Name: "fabric", Order: test.controllerOrder, Objects: deployments}},
+			}
+			if test.specExtra != "" {
+				bundle.Spec.Images = append(bundle.Spec.Images, test.specExtra)
+			}
+			if test.addonImage != "" {
+				addon, err := splitDocuments([]byte(controller + test.addonImage + "\n"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				bundle.Addons = map[string][]*unstructured.Unstructured{"test": addon}
 			}
 			err = VerifyFabricPair(bundle, test.expectedImage)
 			if test.wantError == "" && err != nil || test.wantError != "" && (err == nil || !strings.Contains(err.Error(), test.wantError)) {

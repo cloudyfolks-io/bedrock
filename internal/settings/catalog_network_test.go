@@ -16,7 +16,8 @@ func TestNetworkCatalogKeysAndDefaults(t *testing.T) {
 		"network.peering.range":  "169.254.0.0/16",
 		"network.reserved-cidrs": "100.64.0.0/10", "network.subnet-allowed-ranges": "10.0.0.0/8,172.16.0.0/12,192.168.0.0/16",
 		"network.load-balancer.cidr": "100.69.0.0/24", "network.load-balancer.gateway": "100.69.0.1",
-		"network.tenant-management.enabled": "false", "network.tenant-management.workload-cidr": "100.72.0.0/13", "network.tenant-management.managed-cidr": "100.80.0.0/13",
+		"network.load-balancer.default-health-check": "false",
+		"network.tenant-management.enabled":          "false", "network.tenant-management.workload-cidr": "100.72.0.0/13", "network.tenant-management.managed-cidr": "100.80.0.0/13",
 		"network.policy-enforcement": "standard", "network.ovn-tls": "false", "tenancy.pod-network-admission": "off",
 	}
 	for key, def := range want {
@@ -79,25 +80,33 @@ func TestProviderNetworksValidation(t *testing.T) {
 		value string
 		valid bool
 	}{
-		"empty":                   {"", true},
-		"valid":                   {publicNetwork, true},
-		"duplicate names":         {`[{"name":"a","interface":"b","cidr":"10.0.0.0/24","gateway":"10.0.0.1"},{"name":"a","interface":"c","cidr":"10.0.1.0/24","gateway":"10.0.1.1"}]`, false},
-		"long name":               {`[{"name":"` + long + `","interface":"b","cidr":"10.0.0.0/24","gateway":"10.0.0.1"}]`, false},
-		"long interface":          {`[{"name":"a","interface":"abcdefghijklmnop","cidr":"10.0.0.0/24","gateway":"10.0.0.1"}]`, false},
-		"empty interface":         {`[{"name":"a","interface":"","cidr":"10.0.0.0/24","gateway":"10.0.0.1"}]`, false},
-		"vlan too high":           {`[{"name":"a","interface":"b","vlan":4095,"cidr":"10.0.0.0/24","gateway":"10.0.0.1"}]`, false},
-		"host bits":               {`[{"name":"a","interface":"b","cidr":"10.0.0.5/24","gateway":"10.0.0.1"}]`, false},
-		"ipv6":                    {`[{"name":"a","interface":"b","cidr":"fd00::/64","gateway":"fd00::1"}]`, false},
-		"gateway outside":         {`[{"name":"a","interface":"b","cidr":"10.0.0.0/24","gateway":"10.0.1.1"}]`, false},
-		"backwards range":         {`[{"name":"a","interface":"b","cidr":"91.246.31.0/24","gateway":"91.246.31.1","excludeIPs":["91.246.31.10..91.246.31.2"]}]`, false},
-		"exclude outside":         {`[{"name":"a","interface":"b","cidr":"91.246.31.0/24","gateway":"91.246.31.1","excludeIPs":["91.246.32.5"]}]`, false},
-		"range end outside":       {`[{"name":"a","interface":"b","cidr":"91.246.31.0/24","gateway":"91.246.31.1","excludeIPs":["91.246.31.5..91.246.32.5"]}]`, false},
-		"role platform":           {`[{"name":"a","interface":"b","cidr":"10.0.0.0/24","gateway":"10.0.0.1","role":"platform"}]`, true},
-		"role unknown":            {`[{"name":"a","interface":"b","cidr":"10.0.0.0/24","gateway":"10.0.0.1","role":"public"}]`, false},
-		"single address":          {`[{"name":"a","interface":"b","cidr":"91.246.31.0/24","gateway":"91.246.31.1","excludeIPs":["91.246.31.5"]}]`, true},
-		"same interface and vlan": {`[{"name":"a","interface":"bond0","cidr":"91.246.31.0/27","gateway":"91.246.31.1"},{"name":"b","interface":"bond0","cidr":"91.246.31.32/27","gateway":"91.246.31.33"}]`, true},
-		"not json":                {`public`, false},
-		"unknown field":           {`[{"name":"a","interface":"b","cidr":"10.0.0.0/24","gateway":"10.0.0.1","color":"red"}]`, false},
+		"empty":                    {"", true},
+		"valid":                    {publicNetwork, true},
+		"duplicate names":          {`[{"name":"a","interface":"b","cidr":"10.0.0.0/24","gateway":"10.0.0.1"},{"name":"a","interface":"c","cidr":"10.0.1.0/24","gateway":"10.0.1.1"}]`, false},
+		"long name":                {`[{"name":"` + long + `","interface":"b","cidr":"10.0.0.0/24","gateway":"10.0.0.1"}]`, false},
+		"long interface":           {`[{"name":"a","interface":"abcdefghijklmnop","cidr":"10.0.0.0/24","gateway":"10.0.0.1"}]`, false},
+		"empty interface":          {`[{"name":"a","interface":"","cidr":"10.0.0.0/24","gateway":"10.0.0.1"}]`, false},
+		"vlan too high":            {`[{"name":"a","interface":"b","vlan":4095,"cidr":"10.0.0.0/24","gateway":"10.0.0.1"}]`, false},
+		"host bits":                {`[{"name":"a","interface":"b","cidr":"10.0.0.5/24","gateway":"10.0.0.1"}]`, false},
+		"ipv6":                     {`[{"name":"a","interface":"b","cidr":"fd00::/64","gateway":"fd00::1"}]`, false},
+		"gateway outside":          {`[{"name":"a","interface":"b","cidr":"10.0.0.0/24","gateway":"10.0.1.1"}]`, false},
+		"backwards range":          {`[{"name":"a","interface":"b","cidr":"91.246.31.0/24","gateway":"91.246.31.1","excludeIPs":["91.246.31.10..91.246.31.2"]}]`, false},
+		"exclude outside":          {`[{"name":"a","interface":"b","cidr":"91.246.31.0/24","gateway":"91.246.31.1","excludeIPs":["91.246.32.5"]}]`, false},
+		"range end outside":        {`[{"name":"a","interface":"b","cidr":"91.246.31.0/24","gateway":"91.246.31.1","excludeIPs":["91.246.31.5..91.246.32.5"]}]`, false},
+		"role platform":            {`[{"name":"a","interface":"b","cidr":"10.0.0.0/24","gateway":"10.0.0.1","role":"platform"}]`, true},
+		"role unknown":             {`[{"name":"a","interface":"b","cidr":"10.0.0.0/24","gateway":"10.0.0.1","role":"public"}]`, false},
+		"single address":           {`[{"name":"a","interface":"b","cidr":"91.246.31.0/24","gateway":"91.246.31.1","excludeIPs":["91.246.31.5"]}]`, true},
+		"same interface and vlan":  {`[{"name":"a","interface":"bond0","cidr":"91.246.31.0/27","gateway":"91.246.31.1"},{"name":"b","interface":"bond0","cidr":"91.246.31.32/27","gateway":"91.246.31.33"}]`, true},
+		"not json":                 {`public`, false},
+		"unknown field":            {`[{"name":"a","interface":"b","cidr":"10.0.0.0/24","gateway":"10.0.0.1","color":"red"}]`, false},
+		"kept vlan interface":      {`[{"name":"a","interface":"bond0","vlan":100,"cidr":"10.0.0.0/24","gateway":"10.0.0.1","vlanInterfaces":["bond0.10"]}]`, true},
+		"vlan interface of other":  {`[{"name":"a","interface":"bond0","vlan":100,"cidr":"10.0.0.0/24","gateway":"10.0.0.1","vlanInterfaces":["bond1.10"]}]`, false},
+		"vlan interface no id":     {`[{"name":"a","interface":"bond0","vlan":100,"cidr":"10.0.0.0/24","gateway":"10.0.0.1","vlanInterfaces":["bond0"]}]`, false},
+		"vlan interface id 0":      {`[{"name":"a","interface":"bond0","vlan":100,"cidr":"10.0.0.0/24","gateway":"10.0.0.1","vlanInterfaces":["bond0.0"]}]`, false},
+		"vlan interface id 4095":   {`[{"name":"a","interface":"bond0","vlan":100,"cidr":"10.0.0.0/24","gateway":"10.0.0.1","vlanInterfaces":["bond0.4095"]}]`, false},
+		"vlan interface too long":  {`[{"name":"a","interface":"enp129s0f0np0","vlan":100,"cidr":"10.0.0.0/24","gateway":"10.0.0.1","vlanInterfaces":["enp129s0f0np0.10"]}]`, false},
+		"vlan interface shares id": {`[{"name":"a","interface":"bond0","vlan":100,"cidr":"10.0.0.0/24","gateway":"10.0.0.1","vlanInterfaces":["bond0.10"]},{"name":"b","interface":"bond0","vlan":10,"cidr":"10.0.1.0/24","gateway":"10.0.1.1"}]`, false},
+		"vlan interface untagged":  {`[{"name":"a","interface":"bond0","cidr":"10.0.0.0/24","gateway":"10.0.0.1","vlanInterfaces":["bond0.10"]}]`, true},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -122,8 +131,9 @@ func TestIPv4ListValidation(t *testing.T) {
 			t.Fatalf("dns-servers %q valid=%v", value, valid)
 		}
 	}
-	if validates(t, "network.bgp.router-id", "10.0.0.9") != nil || validates(t, "network.bgp.router-id", "x") == nil {
-		t.Fatal("router id must be an IPv4 address")
+	// P5: one Setting gave every gateway node the same router id.
+	if validates(t, "network.bgp.router-id", "") != nil || validates(t, "network.bgp.router-id", "10.0.0.9") == nil {
+		t.Fatal("a cluster-wide router id must be refused")
 	}
 }
 
@@ -287,6 +297,54 @@ func TestTenantManagementAndFabricSettingsValidation(t *testing.T) {
 	for _, c := range cases {
 		if (validates(t, c.key, c.value) == nil) != c.valid {
 			t.Fatalf("%s %q valid=%v", c.key, c.value, c.valid)
+		}
+	}
+}
+
+func TestBFDTimerSettingsValidation(t *testing.T) {
+	for key, cases := range map[string]map[string]bool{
+		"network.bgp.bfd-detect-multiplier":    {"": true, "2": true, "255": true, "1": false, "256": false, "x": false},
+		"network.bgp.bfd-receive-interval-ms":  {"": true, "10": true, "60000": true, "9": false, "60001": false, "300ms": false},
+		"network.bgp.bfd-transmit-interval-ms": {"": true, "300": true, "0": false},
+	} {
+		for value, valid := range cases {
+			if (validates(t, key, value) == nil) != valid {
+				t.Errorf("%s=%q valid=%v", key, value, valid)
+			}
+		}
+	}
+}
+
+func TestTunnelBFDSettingsValidation(t *testing.T) {
+	for key, cases := range map[string]map[string]bool{
+		"network.tunnel-bfd-detect-multiplier":    {"": true, "2": true, "3": true, "255": true, "1": false, "0": false, "256": false, "x": false},
+		"network.tunnel-bfd-receive-interval-ms":  {"": true, "100": true, "300": true, "60000": true, "99": false, "10": false, "60001": false, "300ms": false},
+		"network.tunnel-bfd-transmit-interval-ms": {"": true, "100": true, "1000": true, "0": false, "99": false},
+	} {
+		def, ok := Lookup(key)
+		if !ok || def.Default != "" || !strings.Contains(def.Description, "next upgrade run") {
+			t.Fatalf("setting %q: %+v", key, def)
+		}
+		for value, valid := range cases {
+			if (validates(t, key, value) == nil) != valid {
+				t.Errorf("%s=%q valid=%v", key, value, valid)
+			}
+		}
+	}
+}
+
+func TestBGPPasswordSecretSettingNamesASecret(t *testing.T) {
+	for value, valid := range map[string]bool{"": true, "bgp-password": true, "Bad_Name": false, "a b": false} {
+		if (validates(t, "network.bgp.password-secret", value) == nil) != valid {
+			t.Errorf("%q valid=%v", value, valid)
+		}
+	}
+}
+
+func TestStorageAndMigrationNetworkSettingsAcceptOnlyEmpty(t *testing.T) {
+	for _, key := range []string{"storage.network", "migration.network"} {
+		if validates(t, key, "") != nil || validates(t, key, "20") == nil {
+			t.Errorf("%s must accept only the empty value", key)
 		}
 	}
 }
