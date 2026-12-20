@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -48,10 +49,12 @@ type LeftoverKill struct {
 	SelfCgroupFile string
 	// Self is the PID of this process; it is not killed.
 	Self int
-	// Kill sends SIGKILL to a process.
-	Kill func(pid int) error
-	// Wait bounds the whole kill; Poll is the pause between rounds.
-	Wait, Poll time.Duration
+	// Signal sends a signal to a process.
+	Signal func(pid int, sig syscall.Signal) error
+	// TermWait is the time the leftovers get after SIGTERM before SIGKILL
+	// (etcd of a controller can still be writing); Wait bounds the whole
+	// kill; Poll is the pause between looks.
+	TermWait, Wait, Poll time.Duration
 }
 
 // LeftoverReport says what LeftoverKill found and did.
@@ -62,11 +65,14 @@ type LeftoverReport struct {
 	Skipped bool
 	// Cgroups are the cgroups that were swept.
 	Cgroups []string
-	// Killed are the PIDs that got SIGKILL, Left those still there at the end.
-	Killed, Left []int
+	// Found are the PIDs found (they got SIGTERM), Killed those that got
+	// SIGKILL, Left those still there at the end.
+	Found, Killed, Left []int
 }
 
-// Run kills the leftovers and waits until they are gone or Wait is over.
+// Run stops the leftovers: SIGTERM, then SIGKILL for those still there after
+// TermWait, until they are gone or Wait is over. A container's PID 1 ignores
+// the SIGTERM, a shim whose container is gone and etcd do not.
 func (l LeftoverKill) Run(ctx context.Context) (LeftoverReport, error) {
 	var report LeftoverReport
 	out, err := l.Exec.Run(ctx, "systemctl", "show", "--property=SystemState", "--value")
@@ -90,8 +96,8 @@ func (l LeftoverKill) Run(ctx context.Context) (LeftoverReport, error) {
 	if poll <= 0 {
 		poll = 100 * time.Millisecond
 	}
-	deadline := time.Now().Add(l.Wait)
-	for round := 0; ; round++ {
+	start := time.Now()
+	for {
 		pids, err := l.processes(report.Cgroups)
 		if err != nil {
 			return report, err
@@ -99,16 +105,23 @@ func (l LeftoverKill) Run(ctx context.Context) (LeftoverReport, error) {
 		if len(pids) == 0 {
 			return report, nil
 		}
-		if round > 0 && !time.Now().Before(deadline) {
+		elapsed := time.Since(start)
+		if elapsed >= l.Wait && len(report.Killed) > 0 {
 			report.Left = pids
 			return report, nil
 		}
 		for _, pid := range pids {
-			if !slices.Contains(report.Killed, pid) {
-				report.Killed = append(report.Killed, pid)
+			switch {
+			case !slices.Contains(report.Found, pid):
+				// A process that is gone already is fine.
+				report.Found = append(report.Found, pid)
+				_ = l.Signal(pid, syscall.SIGTERM)
+			case elapsed >= l.TermWait || elapsed >= l.Wait:
+				if !slices.Contains(report.Killed, pid) {
+					report.Killed = append(report.Killed, pid)
+				}
+				_ = l.Signal(pid, syscall.SIGKILL)
 			}
-			// A process that is gone already is fine.
-			_ = l.Kill(pid)
 		}
 		select {
 		case <-ctx.Done():
@@ -119,8 +132,8 @@ func (l LeftoverKill) Run(ctx context.Context) (LeftoverReport, error) {
 	}
 }
 
-// ownK0sCgroup is the cgroup of this process when it is a k0s unit (the
-// ExecStopPost of the unit runs there, with the shims), else "".
+// ownK0sCgroup is the cgroup of the k0s unit that this process runs in (as
+// its ExecStopPost, next to the shims), else "".
 func (l LeftoverKill) ownK0sCgroup() (string, error) {
 	raw, err := os.ReadFile(l.SelfCgroupFile)
 	if err != nil {
@@ -132,9 +145,14 @@ func (l LeftoverKill) ownK0sCgroup() (string, error) {
 		if !ok {
 			continue
 		}
-		rel = path.Clean("/" + strings.TrimSpace(rel))
-		if slices.Contains(k0sUnits, path.Base(rel)) {
-			return filepath.Join(l.CgroupRoot, filepath.FromSlash(rel)), nil
+		// With Delegate=yes (the k0s units) systemd runs ExecStopPost in the
+		// subgroup .control of the unit, and k0s may make subgroups of its own:
+		// the unit's cgroup is the path up to the k0s unit.
+		parts := strings.Split(path.Clean("/"+strings.TrimSpace(rel)), "/")
+		for i, part := range parts {
+			if slices.Contains(k0sUnits, part) {
+				return filepath.Join(l.CgroupRoot, filepath.FromSlash(strings.Join(parts[:i+1], "/"))), nil
+			}
 		}
 	}
 	return "", nil

@@ -55,7 +55,8 @@ func resetCommand(args []string, stdout, stderr io.Writer) int {
 			CgroupRoot:     "/sys/fs/cgroup",
 			SelfCgroupFile: "/proc/self/cgroup",
 			Self:           os.Getpid(),
-			Kill:           func(pid int) error { return syscall.Kill(pid, syscall.SIGKILL) },
+			Signal:         syscall.Kill,
+			TermWait:       leftoverTermWait,
 			Wait:           leftoverWait,
 		}
 		return RunLeftoverKill(ctx, kill, stdout, stderr)
@@ -102,10 +103,13 @@ func parseResetFlags(args []string, stderr io.Writer) (resetOptions, error) {
 	return o, nil
 }
 
-// leftoverWait bounds the kill of the leftovers at a shutdown; a process in
-// the kernel (D state) does not die from SIGKILL, and the stop of the host
-// must go on.
-const leftoverWait = 10 * time.Second
+// The leftovers of a shutdown get SIGTERM, and SIGKILL after
+// leftoverTermWait. leftoverWait bounds it all: a process in the kernel (D
+// state) does not die from SIGKILL, and the stop of the host must go on.
+const (
+	leftoverTermWait = 3 * time.Second
+	leftoverWait     = 10 * time.Second
+)
 
 // RunLeftoverKill runs the leftover kill of a shutdown and reports it in the
 // journal of the k0s unit.
@@ -115,7 +119,7 @@ func RunLeftoverKill(ctx context.Context, kill host.LeftoverKill, stdout, stderr
 		fmt.Fprintf(stdout, "systemd is %s, not stopping: no leftover processes are killed\n", report.State)
 		return 0
 	}
-	fmt.Fprintf(stdout, "shutdown: killed %d leftover processes of the pods and k0s (%s)\n", len(report.Killed), strings.Join(report.Cgroups, " "))
+	fmt.Fprintf(stdout, "shutdown: stopped %d leftover processes of the pods and k0s, %d of them with SIGKILL (%s)\n", len(report.Found), len(report.Killed), strings.Join(report.Cgroups, " "))
 	if len(report.Left) > 0 {
 		fmt.Fprintf(stderr, "still there after %s: %v\n", kill.Wait, report.Left)
 	}

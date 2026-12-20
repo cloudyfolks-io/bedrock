@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -301,12 +302,13 @@ func TestRunLeftoverKillReportsASkipAndAKill(t *testing.T) {
 		CgroupRoot:     filepath.Join(root, "cg"),
 		SelfCgroupFile: self,
 		Self:           900,
-		Kill: func(pid int) error {
+		Signal: func(pid int, sig syscall.Signal) error {
 			killed = append(killed, pid)
 			return os.WriteFile(procs, nil, 0o644)
 		},
-		Wait: time.Second,
-		Poll: time.Millisecond,
+		TermWait: time.Second,
+		Wait:     time.Second,
+		Poll:     time.Millisecond,
 	}
 	var out, errOut bytes.Buffer
 	kill.Exec = &host.FakeExec{Responses: map[string]string{"systemctl show --property=SystemState --value": "running\n"}}
@@ -315,7 +317,7 @@ func TestRunLeftoverKillReportsASkipAndAKill(t *testing.T) {
 	}
 	out.Reset()
 	kill.Exec = &host.FakeExec{Responses: map[string]string{"systemctl show --property=SystemState --value": "stopping\n"}}
-	if code := RunLeftoverKill(context.Background(), kill, &out, &errOut); code != 0 || !slices.Equal(killed, []int{4242}) || !strings.Contains(out.String(), "killed 1 leftover") {
+	if code := RunLeftoverKill(context.Background(), kill, &out, &errOut); code != 0 || !slices.Equal(killed, []int{4242}) || !strings.Contains(out.String(), "stopped 1 leftover processes of the pods and k0s, 0 of them with SIGKILL") {
 		t.Fatalf("code %d killed %v out %q err %q", code, killed, out.String(), errOut.String())
 	}
 }

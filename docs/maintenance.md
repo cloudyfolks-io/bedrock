@@ -681,9 +681,10 @@ maintenance is safe too, and it does not hang:
    So the drop-in `zz-bedrock-shutdown.conf` of `k0scontroller.service` and
    `k0sworker.service` runs `bedrock reset --leftover-processes` after k0s
    stopped: while systemd is stopping (a shutdown or reboot, never a restart
-   or crash of k0s), it sends SIGKILL to every process left in the pod
-   cgroups (`kubepods`) and in the k0s unit, and waits up to 10 s for them.
-   The network is still up at that point.
+   or crash of k0s), it sends SIGTERM to every process left in the pod
+   cgroups (`kubepods`) and in the k0s unit, SIGKILL to those still there
+   3 s later, and waits up to 10 s in all. The network is still up at that
+   point.
 5. When a stop hangs anyway, a hardware watchdog resets the host after
    3 minutes (`RebootWatchdogSec=3min` in
    `/etc/systemd/system.conf.d/bedrock-shutdown-watchdog.conf`). Without a
