@@ -2,6 +2,7 @@
 
 import json
 import stat
+import subprocess
 import unittest
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
@@ -27,6 +28,17 @@ SOURCE_HARNESS = MappingProxyType({
     **HARNESS,
     "hack/e2e-init.sh": ("100755", "509e3ca321bbb1d35effb3405ee5e71c6bb31de8141b2e5ad19806c381f4047c"),
 })
+
+
+
+
+def _has_source():
+    # SOURCE sits on no branch of the published repository, so a CI checkout
+    # lacks its signed objects; the tests that read them run where it exists.
+    return subprocess.run(
+        ["git", "-C", str(Path(__file__).resolve().parent), "cat-file", "-e", SOURCE + "^{commit}"],
+        capture_output=True,
+    ).returncode == 0
 
 
 class FreshGuestInputTest(unittest.TestCase):
@@ -74,6 +86,7 @@ class FreshGuestInputTest(unittest.TestCase):
                       crictl=self.crictl, crictl_sha256=self.crictl_sha, fixtures=self.fixtures)
         return assembly.assemble_fresh_guest_inputs(source, **(config | changes))
 
+    @unittest.skipUnless(_has_source(), "needs the signed objects of SOURCE")
     def test_exact_signed_source_byte_layout_and_recheck(self):
         seen = []
         with assembly.own_fresh_guest_source(self.root, lambda source: seen.append(source) is None) as source:
@@ -125,6 +138,7 @@ class FreshGuestInputTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "assembly expired"):
                 self.assemble(source, run=expired)
 
+    @unittest.skipUnless(_has_source(), "needs the signed objects of SOURCE")
     def test_exact_coordinator_disk_uuid_is_sealed_read_only(self):
         raw = sqlite_cri_uuid_bytes(self.run_state.guest.name, "4ced942c-b266-44cf-86a6-6d241fc091ad")
         with assembly.own_fresh_guest_source(self.root, lambda _: True) as source:
@@ -140,6 +154,7 @@ class FreshGuestInputTest(unittest.TestCase):
             self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o400)
             tree.verify(source)
 
+    @unittest.skipUnless(_has_source(), "needs the signed objects of SOURCE")
     def test_explicit_supplement_uses_fixed_read_only_path_and_checks_its_pin(self):
         archive = self.root / "private-etcd.tar"
         digest = put(archive, b"approved supplemental fixture")
@@ -163,6 +178,7 @@ class FreshGuestInputTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "requires both approved etcd tar and loader"):
                 self.assemble(source, supplemental_etcd=(archive, digest))
 
+    @unittest.skipUnless(_has_source(), "needs the signed objects of SOURCE")
     def test_changed_binary_does_not_yield_and_failed_teardown_retains_source(self):
         binary = self.inputs["linux_binaries"]["amd64"]
         binary.unlink()
@@ -180,6 +196,7 @@ class FreshGuestInputTest(unittest.TestCase):
         self.assertEqual(seen, [source])
         self.assertTrue(source.is_dir())
 
+    @unittest.skipUnless(_has_source(), "needs the signed objects of SOURCE")
     def test_wrong_crictl_arch_and_fixture_digest_fail_closed(self):
         raw = self.crictl.read_bytes()
         self.crictl.unlink()
