@@ -697,7 +697,9 @@ drop-in alone needs only a `systemctl daemon-reload`, no restart.
 Without it, the kubelet left the mounts, k0s stopped the network and the
 kernel Ceph clients waited for the monitors in `systemd-shutdown`: on the
 simulated fabric a plain reboot took 7 to 8.5 minutes. With it, a reboot
-takes about 2 minutes from the command to a running host.
+takes about 1m20s from the command to a booting host on the lab (60 s of it
+are the kubelet's graceful shutdown), 79 to 81 s on six measured reboots;
+before the leftover kill, two of three took 2m46s to 2m48s.
 
 ## Host fencing
 
