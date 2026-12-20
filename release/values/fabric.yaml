@@ -6,7 +6,7 @@ global:
   images:
     fabric:
       repository: fabric
-      tag: v1.2.9@sha256:0000000000000000000000000000000000000000000000000000000000000001
+      tag: v1.2.9@sha256:2d267abc85b50db0664572771852f4e5223c48fcd7a19a1efe3081e945ace715
 features:
   enableOvnLbSvc: true
 frr:

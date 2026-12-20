@@ -24,7 +24,7 @@ from release_stage_assets import CHUNK_SIZE, DISK_RESERVE, _digest, _file_state,
 # Matches release/values/fabric.yaml and the confirmed signed Fabric v1.2.9 receipt.
 FABRIC_REF = (
     "ghcr.io/cloudyfolks-io/fabric:v1.2.9@"
-    "sha256:0000000000000000000000000000000000000000000000000000000000000001"
+    "sha256:2d267abc85b50db0664572771852f4e5223c48fcd7a19a1efe3081e945ace715"
 )
 BUNDLE_PINS = ("k0s_version", "k0s_airgap_digest", "fabric_verifier_digest")
 STOP_SIGNALS = (signal.SIGTERM, signal.SIGHUP, signal.SIGINT)
