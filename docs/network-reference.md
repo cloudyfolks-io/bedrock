@@ -106,29 +106,26 @@ Costs of this layout:
 - A planned move of a gateway port (an upgrade drains its host) can cut the
   router port of a VPC for about 8 s with Layer-2 elastic IPs. See
   [Planned gateway moves](#planned-gateway-moves).
-- Qualify the layout on the simulated fabric (the one-bond scenarios of S1-B)
-  before you run production on it; until then it has passed only the kernel
-  check below.
+- The layout is qualified on the simulated fabric (round S1-C, LACP bond,
+  Layer-2 elastic IPs); the go-live checklist still applies on real
+  switches.
 
 Bond `bond0` must carry no address itself in this layout.
 
-What S1-B must verify live on the one-bond layout: the install of three
-controllers with `managementInterface: bond0.10` (the join of the second and
-third host through the VIP); no management loss while Fabric puts `bond0`
-into `br-<name>`; an `ovs-ovn` restart and a Fabric upgrade on the VIP holder
-and on the gateway host with no loss of ping, etcd member or Ceph OSD; a
-reboot of a gateway host (the management address back on `bond0.10` without
-any step, the VIP and the gateway ports back); the scenarios of layout two
-(member and ToR failures, gateway hard stop, uplink loss) on the one bond;
-and, from a host upgraded from a Fabric that made a `kv10-` internal port,
-that the port is gone and the address is on `bond0.10`. A kernel check on the
-lab (Ubuntu 24.04 kernel, Fabric OVS) already showed it with a veth pair in
-place of the bond: the host VLAN answered with its parent in OVS and with
-the parent out of OVS; an internal port tagged with the same VLAN got no
-reply while the kernel VLAN device existed (up or down) or was recreated,
-and got replies only once the device was deleted.
-
-### Management and provider interfaces
+What S1-B must Round S1-C verified the one-bond layout live on the simulated fabric: three
+controllers installed with `managementInterface: bond0.10`, the second and
+third host joining through the VIP; no management loss when Fabric put
+`bond0` into `br-<name>` (0.2-0.3 s gaps after a reboot); `ovs-ovn` and
+Fabric restarts on the VIP holder and the gateway host with no management or
+VIP loss; reboots of every host with the management address, default route
+and VIP back on `bond0.10` without any step, no `kv` internal port and
+VLAN 10 off the OVS trunk; a provider network with VLAN 10 refused; the
+member, ToR and gateway failure scenarios of layout two; an uninterrupted
+tenant suite; upgrades with live VMs; and a 150 s outage of the whole fabric
+recovered without a manual step. A kernel check on the lab (Ubuntu 24.04
+kernel, Fabric OVS) showed the mechanism before: the host VLAN answered with
+its parent in OVS and out of it, while an internal port tagged with the same
+VLAN got no reply as long as the kernel VLAN device existed.t and provider interfaces
 
 Fabric takes a provider interface into an OVS bridge. `bedrock init` refuses
 a management interface that would go with it:
