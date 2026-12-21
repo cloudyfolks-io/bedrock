@@ -33,9 +33,9 @@ The operator does not restart k0s, replace the agent, or touch a host. `status.r
 
 ## Compatibility of the API
 
-This rule starts with the first release that has no managed upgrade. That release removes kinds and status fields, so it does not take over a cluster installed with an earlier pre-release: install the cluster again.
-
 The Bedrock API stays `v1alpha1`, with no conversion. A change of a CRD only adds optional fields. It does not remove or rename a field, change its type, add a required field, add a default to a field, or add a validation that an existing object fails.
+
+This rule starts with the first release that has no managed upgrade. That release removes kinds and status fields, so it does not take over a cluster installed with an earlier pre-release: install the cluster again.
 
 ## Copying the bundle onto a controller
 
