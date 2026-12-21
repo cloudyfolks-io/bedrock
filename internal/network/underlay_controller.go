@@ -105,11 +105,21 @@ func (r *UnderlayReconciler) Reconcile(ctx context.Context, _ reconcile.Request)
 		return reconcile.Result{}, err
 	}
 	objects = append(objects, egress...)
+	bgpConflict := false
 	for _, object := range objects {
+		wanted[identity(object)] = true
+		if object.GroupVersionKind() == fabric.BgpConfGVK && len(cfg.BGP.RedistributeTables) != 0 {
+			bgpConflict, err = r.redistributeConflict(ctx, cfg.BGP.RedistributeTables)
+			if err != nil {
+				return reconcile.Result{}, err
+			}
+			if bgpConflict {
+				continue
+			}
+		}
 		if err := ssa.Apply(ctx, r.Client, object, v1alpha1.NetworkFieldManager); err != nil {
 			return reconcile.Result{}, withoutPassword(object, err)
 		}
-		wanted[identity(object)] = true
 	}
 	servicesReady, err := r.syncServicesPool(ctx, cfg)
 	if err != nil {
@@ -124,6 +134,9 @@ func (r *UnderlayReconciler) Reconcile(ctx context.Context, _ reconcile.Request)
 	}
 	if refused != "" {
 		return reconcile.Result{RequeueAfter: underlayRetry}, warn(ctx, r.Client, settingReference(keyProviderNetwork), ReasonInUse, refused)
+	}
+	if bgpConflict {
+		return reconcile.Result{RequeueAfter: underlayRetry}, nil
 	}
 	if egressRetry != 0 {
 		return reconcile.Result{RequeueAfter: egressRetry}, nil
@@ -142,6 +155,20 @@ func (r *UnderlayReconciler) Reconcile(ctx context.Context, _ reconcile.Request)
 	return reconcile.Result{}, nil
 }
 
+func (r *UnderlayReconciler) redistributeConflict(ctx context.Context, tables []uint32) (bool, error) {
+	used, err := usedVrfIDs(ctx, r.live(), nil)
+	if err != nil {
+		return false, err
+	}
+	for _, id := range tables {
+		if slices.Contains(used, id) {
+			message := fmt.Sprintf("a Network or Fabric Vpc holds VRF id %d, so the BgpConf cannot redistribute that table", id)
+			return true, warn(ctx, r.Client, settingReference(keyBGPRedistributeTables), ReasonVRFInUse, message)
+		}
+	}
+	return false, nil
+}
+
 func (r *UnderlayReconciler) clusterRanges(ctx context.Context) (ClusterRanges, error) {
 	var cluster v1alpha1.Cluster
 	err := r.Client.Get(ctx, client.ObjectKey{Name: v1alpha1.ClusterName}, &cluster)
@@ -154,6 +181,13 @@ func (r *UnderlayReconciler) clusterRanges(ctx context.Context) (ClusterRanges, 
 func (r *UnderlayReconciler) egressRouter(ctx context.Context, cfg Config, ranges ClusterRanges) ([]*unstructured.Unstructured, time.Duration, error) {
 	objects, missing := egressObjects(cfg, ranges)
 	if len(missing) > 0 {
+		subnet, err := getObject(ctx, r.live(), fabric.SubnetGVK, EgressManagedSubnetName)
+		if client.IgnoreNotFound(err) != nil {
+			return nil, 0, err
+		}
+		if message := managedCIDRChange(subnet, cfg.Egress); message != "" {
+			return nil, underlayRetry, warn(ctx, r.Client, settingReference(keyEgressManagedCIDR), "InvalidSettings", message+". "+strings.Join(missing, ", "))
+		}
 		return nil, underlayRetry, warn(ctx, r.Client, settingReference(keyEgressAddresses), "InvalidSettings", strings.Join(missing, ", "))
 	}
 	if len(objects) == 0 {
@@ -185,6 +219,9 @@ func (r *UnderlayReconciler) egressRouter(ctx context.Context, cfg Config, range
 		message := fmt.Sprintf("the OvnEip %s is pinned to %s. Please disable shared egress to change the router address", servicesPort, specText(port, "v4Ip"))
 		return nil, underlayRetry, warn(ctx, r.Client, settingReference(keyEgressRouterAddress), "InvalidSettings", message)
 	}
+	if message := managedCIDRChange(existing["Subnet/"+EgressManagedSubnetName], cfg.Egress); message != "" {
+		return nil, underlayRetry, warn(ctx, r.Client, settingReference(keyEgressManagedCIDR), "InvalidSettings", message)
+	}
 	established := false
 	used, err := usedVrfIDs(ctx, reader, func(vpc *unstructured.Unstructured) bool {
 		if vpc.GetName() != EgressVpcName || vpc.GetLabels()[LabelComponent] != ComponentUnderlay {
@@ -204,6 +241,13 @@ func (r *UnderlayReconciler) egressRouter(ctx context.Context, cfg Config, range
 		}
 	}
 	return objects, 0, nil
+}
+
+func managedCIDRChange(subnet *unstructured.Unstructured, e Egress) string {
+	if subnet == nil || subnet.GetLabels()[LabelComponent] != ComponentUnderlay || specText(subnet, "cidrBlock") == e.ManagedCIDR.String() {
+		return ""
+	}
+	return fmt.Sprintf("the Subnet %s is pinned to %s. Please disable shared egress to change the managed CIDR", EgressManagedSubnetName, specText(subnet, "cidrBlock"))
 }
 
 func existingEgress(ctx context.Context, reader client.Reader, objects []*unstructured.Unstructured) (map[string]*unstructured.Unstructured, error) {

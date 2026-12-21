@@ -2,6 +2,7 @@ package network
 
 import (
 	"context"
+	"slices"
 	"strings"
 
 	appsv1 "k8s.io/api/apps/v1"
@@ -33,28 +34,44 @@ func EgressVpcChanged() predicate.Predicate {
 	return predicate.And(named, predicate.Funcs{UpdateFunc: func(e event.UpdateEvent) bool {
 		old := e.ObjectOld.(*unstructured.Unstructured)
 		current := e.ObjectNew.(*unstructured.Unstructured)
-		return fabric.VpcStandby(old) != fabric.VpcStandby(current) || old.GetLabels()[LabelComponent] != current.GetLabels()[LabelComponent] ||
+		return fabric.VpcStandby(old) != fabric.VpcStandby(current) || !slices.Equal(fabric.VpcSubnets(old), fabric.VpcSubnets(current)) ||
+			old.GetLabels()[LabelComponent] != current.GetLabels()[LabelComponent] ||
 			old.GetDeletionTimestamp().IsZero() != current.GetDeletionTimestamp().IsZero()
 	}})
 }
 
-func EgressNATChanged() predicate.Predicate {
+func EgressNATChanged(c client.Reader) predicate.Predicate {
 	owned := func(obj client.Object) bool {
 		return strings.HasPrefix(obj.GetName(), EgressVpcName+"-") && obj.GetLabels()[LabelComponent] == ComponentUnderlay
 	}
-	watch := predicate.NewPredicateFuncs(owned)
+	watched := func(obj client.Object) bool {
+		if owned(obj) {
+			return true
+		}
+		if obj.GetObjectKind().GroupVersionKind() != fabric.OvnEipGVK || !strings.HasPrefix(obj.GetName(), ServicesPortName(EgressVpcName, ExternalSubnetName(""))) {
+			return false
+		}
+		var transit v1alpha1.Setting
+		return c.Get(context.Background(), client.ObjectKey{Name: keyBGPTransit}, &transit) == nil &&
+			obj.GetName() == ServicesPortName(EgressVpcName, ExternalSubnetName(transit.Spec.Value))
+	}
+	watch := predicate.NewPredicateFuncs(watched)
 	watch.UpdateFunc = func(e event.UpdateEvent) bool {
 		old := e.ObjectOld.(*unstructured.Unstructured)
 		current := e.ObjectNew.(*unstructured.Unstructured)
-		if !owned(old) || !owned(current) {
-			return owned(old) != owned(current)
+		if owned(old) != owned(current) {
+			return true
+		}
+		if !watched(current) {
+			return false
 		}
 		if old.GetDeletionTimestamp().IsZero() != current.GetDeletionTimestamp().IsZero() {
 			return true
 		}
 		if current.GroupVersionKind() == fabric.OvnEipGVK {
 			return fabric.EipReady(old) != fabric.EipReady(current) || fabric.EipAddress(old) != fabric.EipAddress(current) ||
-				specText(old, "type") != specText(current, "type") || old.GetAnnotations()[egressTeardownAnnotation] != current.GetAnnotations()[egressTeardownAnnotation]
+				specText(old, "type") != specText(current, "type") || specText(old, "externalSubnet") != specText(current, "externalSubnet") ||
+				old.GetAnnotations()[egressTeardownAnnotation] != current.GetAnnotations()[egressTeardownAnnotation]
 		}
 		return fabric.SnatRuleReady(old) != fabric.SnatRuleReady(current)
 	}
@@ -109,8 +126,8 @@ func (r *NetworkReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		For(&v1alpha1.Network{}).
 		Watches(fabricObject("Vpc"), ownerAnnotationHandler(), builder.WithPredicates(managedOnly())).
 		Watches(fabricObject("Vpc"), handler.EnqueueRequestsFromMapFunc(externalNetworks(c)), builder.WithPredicates(EgressVpcChanged())).
-		Watches(fabricObject("OvnEip"), handler.EnqueueRequestsFromMapFunc(externalNetworks(c)), builder.WithPredicates(EgressNATChanged())).
-		Watches(fabricObject("OvnSnatRule"), handler.EnqueueRequestsFromMapFunc(externalNetworks(c)), builder.WithPredicates(EgressNATChanged())).
+		Watches(fabricObject("OvnEip"), handler.EnqueueRequestsFromMapFunc(externalNetworks(c)), builder.WithPredicates(EgressNATChanged(c))).
+		Watches(fabricObject("OvnSnatRule"), handler.EnqueueRequestsFromMapFunc(externalNetworks(c)), builder.WithPredicates(EgressNATChanged(c))).
 		Watches(&v1alpha1.InternetGateway{}, egress).
 		Watches(fabricObject("OvnFip"), egress).
 		Watches(fabricObject("RouterLBRule"), egress).

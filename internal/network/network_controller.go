@@ -215,6 +215,19 @@ func egressRouterReady(ctx context.Context, reader client.Reader, cfg Config) (b
 	if vpc.GetLabels()[LabelComponent] != ComponentUnderlay || !vpc.GetDeletionTimestamp().IsZero() || !fabric.VpcStandby(vpc) {
 		return false, fmt.Sprintf("the underlay Vpc %q is not ready", EgressVpcName), nil
 	}
+	if !slices.Contains(fabric.VpcSubnets(vpc), EgressManagedSubnetName) {
+		return false, fmt.Sprintf("the Vpc %q does not list the Subnet %q", EgressVpcName, EgressManagedSubnetName), nil
+	}
+	transit := ExternalSubnetName(cfg.BGP.Transit)
+	transitName := ServicesPortName(EgressVpcName, transit)
+	transitPort, err := getObject(ctx, reader, fabric.OvnEipGVK, transitName)
+	if err != nil {
+		return false, fmt.Sprintf("the transit port OvnEip %q is missing", transitName), client.IgnoreNotFound(err)
+	}
+	if !transitPort.GetDeletionTimestamp().IsZero() || specText(transitPort, "type") != "lrp" || specText(transitPort, "externalSubnet") != transit ||
+		!fabric.EipReady(transitPort) || fabric.EipAddress(transitPort) == "" {
+		return false, fmt.Sprintf("the transit port OvnEip %q is not ready", transitName), nil
+	}
 	portName := ServicesPortName(EgressVpcName, ExternalSubnetName(cfg.Services.ProviderNetwork))
 	port, err := getObject(ctx, reader, fabric.OvnEipGVK, portName)
 	if err != nil {
@@ -388,7 +401,7 @@ func vpcVrfIDs(ctx context.Context, reader client.Reader, exclude func(*unstruct
 		return nil, err
 	}
 	for _, vpc := range vpcs {
-		if exclude(vpc) {
+		if exclude != nil && exclude(vpc) {
 			continue
 		}
 		if id, found := vpcVrfID(vpc); found {

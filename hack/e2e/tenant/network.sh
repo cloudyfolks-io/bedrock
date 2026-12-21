@@ -243,8 +243,19 @@ fabric_equals() {
 }
 
 provider_pool_address() {
+  local transit
   case "$1" in
-  192.0.2.1 | 192.0.2.249 | 192.0.2.250 | "$shared_egress_address") return 1 ;;
+  192.0.2.1 | 192.0.2.249 | 192.0.2.250) return 1 ;;
+  "$shared_egress_address")
+    transit=$(shared_egress_transit) || return 1
+    [ -z "$transit" ] || return 1
+    kubectl get setting network.provider-networks -o jsonpath='{.spec.value}' |
+      jq -e --arg address "$1" '
+        def ip: split(".") | map(tonumber);
+        ($address | ip) as $target |
+        all(.[] | select(.name == "public") | .excludeIPs[]?;
+          split("..") | map(ip) | $target < .[0] or $target > .[-1])' >/dev/null
+    ;;
   192.0.2.[0-9]*) return 0 ;;
   *) return 1 ;;
   esac

@@ -111,6 +111,15 @@ func markEgressRouterStandby(t *testing.T, c client.Client) {
 func readyEgressDependencies(t *testing.T, c client.Client, cfg Config) {
 	t.Helper()
 	ctx := context.Background()
+	if err := fabrictest.SetVpcSubnets(ctx, c, EgressVpcName, EgressManagedSubnetName); err != nil {
+		t.Fatal(err)
+	}
+	transit := ExternalSubnetName(cfg.BGP.Transit)
+	name := ServicesPortName(EgressVpcName, transit)
+	requireAccepted(t, c, fabric.OvnEipLRP(fabric.Meta{Name: name}, transit))
+	if err := fabrictest.MarkEipAllocated(ctx, c, name, "100.65.0.2"); err != nil {
+		t.Fatal(err)
+	}
 	for _, obj := range EgressObjects(cfg) {
 		switch obj.GroupVersionKind() {
 		case fabric.OvnEipGVK:
@@ -287,6 +296,13 @@ func TestEgressRouterWatch(t *testing.T) {
 	if !changed(pending, ready) || !changed(ready, pending) || !changed(ready, foreign) || changed(ready, ready) {
 		t.Fatal("the watch must detect changes in standby and underlay ownership")
 	}
+	if err := fabrictest.SetVpcSubnets(t.Context(), c, EgressVpcName, EgressManagedSubnetName); err != nil {
+		t.Fatal(err)
+	}
+	attached := vpcOf(t, c, EgressVpcName)
+	if !changed(ready, attached) || !changed(attached, ready) || changed(attached, attached) {
+		t.Fatal("the watch must detect changes in the Vpc subnets")
+	}
 	if got := externalNetworks(c)(context.Background(), ready); !reflect.DeepEqual(got, []reconcile.Request{requestOf("", external.Name)}) {
 		t.Fatalf("expected only the external Network, got %v", got)
 	}
@@ -370,10 +386,76 @@ func TestEgressInputsWaitForRouterDependencies(t *testing.T) {
 	check(false)
 }
 
+func TestEgressRouterWaitsForManagedSubnetAndTransit(t *testing.T) {
+	ctx := t.Context()
+	cfg := sharedVpcInput(t).Config
+	c := readyEgressClient(t, cfg)
+	check := func(missing string) {
+		t.Helper()
+		ready, message, err := EgressRouterReady(ctx, c, cfg)
+		if err != nil || ready != (missing == "") || !strings.Contains(message, missing) {
+			t.Fatalf("waiting for %q: ready %t, message %q, error %v", missing, ready, message, err)
+		}
+	}
+	if err := fabrictest.SetVpcSubnets(ctx, c, EgressVpcName, "other"); err != nil {
+		t.Fatal(err)
+	}
+	check(EgressManagedSubnetName)
+	if err := fabrictest.SetVpcSubnets(ctx, c, EgressVpcName, "other", EgressManagedSubnetName); err != nil {
+		t.Fatal(err)
+	}
+	check("")
+	const name = "bedrock-egress-provider-transit"
+	port, err := getObject(ctx, c, fabric.OvnEipGVK, name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for field, wrong := range map[string]string{"type": "nat", "externalSubnet": "provider-other"} {
+		spec := port.Object["spec"].(map[string]any)
+		correct := spec[field]
+		spec[field] = wrong
+		if err := c.Update(ctx, port); err != nil {
+			t.Fatal(err)
+		}
+		check(name)
+		port.Object["spec"].(map[string]any)[field] = correct
+		if err := c.Update(ctx, port); err != nil {
+			t.Fatal(err)
+		}
+		check("")
+	}
+	for _, status := range []map[string]any{{"ready": false, "v4Ip": "100.65.0.2"}, {"ready": true}} {
+		port.Object["status"] = status
+		if err := c.Status().Update(ctx, port); err != nil {
+			t.Fatal(err)
+		}
+		check(name)
+	}
+	if err := c.Delete(ctx, port); err != nil {
+		t.Fatal(err)
+	}
+	check(name)
+}
+
 func TestEgressNATWatch(t *testing.T) {
-	watch := EgressNATChanged()
+	scheme, err := testScheme()
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := fake.NewClientBuilder().WithScheme(scheme).Build()
+	putSetting(t, c, keyBGPTransit, "wan-east")
+	watch := EgressNATChanged(c)
 	changed := func(old, current client.Object) bool {
 		return watch.Update(event.UpdateEvent{ObjectOld: old, ObjectNew: current})
+	}
+	transit := fabric.OvnEipLRP(fabric.Meta{Name: "bedrock-egress-provider-wan-east"}, "provider-wan-east")
+	ready := transit.DeepCopy()
+	ready.Object["status"] = map[string]any{"ready": true, "v4Ip": "100.65.0.2"}
+	wrong := ready.DeepCopy()
+	wrong.Object["spec"].(map[string]any)["externalSubnet"] = "provider-other"
+	if !watch.Create(event.CreateEvent{Object: transit}) || !watch.Delete(event.DeleteEvent{Object: ready}) ||
+		!changed(transit, ready) || !changed(ready, wrong) || changed(ready, ready) {
+		t.Fatal("the watch must detect the unlabelled transit OvnEip by name")
 	}
 	for _, obj := range []*unstructured.Unstructured{
 		fabric.OvnEipLRPAt(underlayMeta("OvnEip", "bedrock-egress-provider-services"), "provider-services", "100.66.0.2"),

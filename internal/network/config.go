@@ -308,6 +308,10 @@ func ProviderOf(c Config, name string) (v1alpha1.ProviderNetworkSpec, bool) {
 }
 
 func MissingEgressSettings(cfg Config) []string {
+	return missingEgressSettings(cfg, ClusterRanges{})
+}
+
+func missingEgressSettings(cfg Config, cluster ClusterRanges) []string {
 	e := cfg.Egress
 	if !e.Enabled() {
 		return nil
@@ -317,6 +321,10 @@ func MissingEgressSettings(cfg Config) []string {
 		missing = append(missing, keyEIPMode+"="+cfg.EIPMode+" (unsupported for shared egress, use bgp)")
 	}
 	missing = append(missing, missingEgressProviderSettings(cfg)...)
+	ranges := append(providerAndClusterRanges(cfg, cluster), tenantManagementRanges(cfg)...)
+	if other, found := firstOverlap(e.ManagedCIDR, ranges); found {
+		missing = append(missing, fmt.Sprintf("%s=%s (overlaps the %s range %s)", keyEgressManagedCIDR, e.ManagedCIDR, other.Name, other.CIDR))
+	}
 	if cfg.Services.ProviderNetwork == "" {
 		missing = append(missing, keyServicesProviderNetwork)
 	} else {

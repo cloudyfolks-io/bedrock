@@ -39,10 +39,14 @@ func PlaneReserved(cfg Config) []ReservedRange {
 }
 
 func TenantManagementReserved(cfg Config) []ReservedRange {
-	var ranges []ReservedRange
 	if !cfg.TenantManagement.Enabled {
 		return nil
 	}
+	return tenantManagementRanges(cfg)
+}
+
+func tenantManagementRanges(cfg Config) []ReservedRange {
+	var ranges []ReservedRange
 	if cfg.TenantManagement.WorkloadCIDR.IsValid() {
 		ranges = append(ranges, ReservedRange{Name: "tenant management workload", CIDR: cfg.TenantManagement.WorkloadCIDR.String()})
 	}

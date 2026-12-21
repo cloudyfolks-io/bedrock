@@ -88,7 +88,7 @@ func TestSetupStartsBuildWhenManagedEgressBecomesReady(t *testing.T) {
 }
 
 func TestSetupStartsBuildOnRouterReadiness(t *testing.T) {
-	for _, pending := range []string{"bedrock-egress-provider-services", "bedrock-egress-snat-100-67-0-0-26-198-51-100-9"} {
+	for _, pending := range []string{"bedrock-egress-provider-services", "bedrock-egress-provider-transit", "bedrock-egress-snat-100-67-0-0-26-198-51-100-9"} {
 		t.Run(pending, func(t *testing.T) {
 			testManagedEgressWatch(t, pending)
 		})
@@ -120,6 +120,8 @@ func testManagedEgressWatch(t *testing.T, pending string) {
 		must(t, fabrictest.MarkSubnetReady(ctx, c, pending))
 	case "bedrock-egress-provider-services":
 		must(t, fabrictest.MarkEipAllocated(ctx, c, pending, "100.66.0.2"))
+	case "bedrock-egress-provider-transit":
+		must(t, fabrictest.MarkEipAllocated(ctx, c, pending, "100.65.0.2"))
 	default:
 		must(t, fabrictest.MarkSnatRuleReady(ctx, c, pending))
 	}

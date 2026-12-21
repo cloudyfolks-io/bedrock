@@ -79,16 +79,23 @@ func TenantManagementMissing(cfg Config, cluster ClusterRanges) error {
 	return nil
 }
 
-func TenantManagementConflict(cfg Config, cluster ClusterRanges) error {
+func providerAndClusterRanges(cfg Config, cluster ClusterRanges) []ReservedRange {
 	var others []ReservedRange
 	for _, pn := range cfg.ProviderNetworks {
 		others = append(others, ReservedRange{Name: "provider network " + pn.Name, CIDR: pn.CIDR})
 	}
-	for name, cidr := range map[string]string{"management": cluster.Management, "join subnet": cluster.Join, "pod": cluster.Pod, "service": cluster.Service, "peering": cfg.PeeringRange} {
-		if cidr != "" {
-			others = append(others, ReservedRange{Name: name, CIDR: cidr})
-		}
-	}
+	return append(others,
+		ReservedRange{Name: "join subnet", CIDR: cluster.Join},
+		ReservedRange{Name: "pod", CIDR: cluster.Pod},
+		ReservedRange{Name: "service", CIDR: cluster.Service},
+	)
+}
+
+func TenantManagementConflict(cfg Config, cluster ClusterRanges) error {
+	others := append(providerAndClusterRanges(cfg, cluster),
+		ReservedRange{Name: "management", CIDR: cluster.Management},
+		ReservedRange{Name: "peering", CIDR: cfg.PeeringRange},
+	)
 	slices.SortFunc(others, func(a, b ReservedRange) int { return cmp.Compare(a.Name, b.Name) })
 	for _, prefix := range []netip.Prefix{cfg.TenantManagement.WorkloadCIDR, cfg.TenantManagement.ManagedCIDR} {
 		if other, found := firstOverlap(prefix, others); found {

@@ -39,7 +39,7 @@ func egressObjects(cfg Config, cluster ClusterRanges) ([]*unstructured.Unstructu
 	if !e.Enabled() {
 		return nil, nil
 	}
-	if missing := append(MissingEgressSettings(cfg), MissingBGPSettings(cfg)...); len(missing) > 0 {
+	if missing := append(missingEgressSettings(cfg, cluster), MissingBGPSettings(cfg)...); len(missing) > 0 {
 		return nil, missing
 	}
 	transit, found := ProviderOf(cfg, cfg.BGP.Transit)

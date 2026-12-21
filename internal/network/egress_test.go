@@ -46,6 +46,39 @@ func TestEgressObjectsIncomplete(t *testing.T) {
 	}
 }
 
+func TestManagedEgressCIDROverlap(t *testing.T) {
+	values := bgpValues(egressValues())
+	values[keyProviderNetwork] = strings.NewReplacer("100.65.0.0/16", "198.18.0.0/24", "100.65.0.1", "198.18.0.1").Replace(values[keyProviderNetwork])
+	cfg := configOf(t, values)
+	cluster := ClusterRanges{Pod: "10.40.0.0/16", Service: "10.41.0.0/16", Join: "10.42.0.0/16"}
+	for _, tc := range []struct{ cidr, conflict string }{
+		{"198.18.0.0/24", "provider network transit"},
+		{"100.66.1.0/24", "provider network services"},
+		{"91.246.0.0/16", "provider network public"},
+		{"10.40.1.0/24", "pod"},
+		{"10.41.1.0/24", "service"},
+		{"10.42.1.0/24", "join"},
+		{"100.72.1.0/24", "workload"},
+		{"100.80.1.0/24", "tenant management managed"},
+	} {
+		t.Run(tc.conflict, func(t *testing.T) {
+			cfg := cfg
+			cfg.Egress.ManagedCIDR = netip.MustParsePrefix(tc.cidr)
+			objects, missing := egressObjects(cfg, cluster)
+			if len(objects) != 0 || len(missing) != 1 || !strings.Contains(missing[0], keyEgressManagedCIDR+"="+tc.cidr) || !strings.Contains(missing[0], tc.conflict) {
+				t.Fatalf("rendered %d objects, issues %v", len(objects), missing)
+			}
+		})
+	}
+	cfg.Egress.ManagedCIDR = netip.MustParsePrefix(DefaultClusterRanges().Pod)
+	if objects, missing := egressObjects(cfg, cluster); len(objects) == 0 || len(missing) != 0 {
+		t.Fatalf("the custom pod range leaves %s available: %v", cfg.Egress.ManagedCIDR, missing)
+	}
+	if objects := EgressObjects(cfg); len(objects) != 0 {
+		t.Fatal("the default pod range was accepted")
+	}
+}
+
 func TestEgressObjectsBGP(t *testing.T) {
 	cfg := configOf(t, bgpValues(egressValues()))
 	objects := EgressObjects(cfg)

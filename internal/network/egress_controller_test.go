@@ -2,6 +2,7 @@ package network
 
 import (
 	"context"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -410,6 +411,81 @@ func TestUnderlayEgressRefusesRouterAddressChange(t *testing.T) {
 	port, err := getObject(t.Context(), c, fabric.OvnEipGVK, "bedrock-egress-provider-services")
 	if err != nil || specText(port, "v4Ip") != "100.66.0.2" {
 		t.Fatalf("pinned port %v, error %v", port, err)
+	}
+}
+
+func TestUnderlayKeepsEstablishedEgress(t *testing.T) {
+	for _, tc := range []struct {
+		key, value, reason, detail string
+	}{
+		{keyBGPRedistributeTables, "198,900", ReasonVRFInUse, "900"},
+		{keyEgressManagedCIDR, "100.89.0.0/16", "InvalidSettings", "disable shared egress to change the managed CIDR"},
+		{keyEgressManagedCIDR, "100.65.0.0/24", "InvalidSettings", "disable shared egress to change the managed CIDR"},
+	} {
+		t.Run(tc.key+"="+tc.value, func(t *testing.T) {
+			scheme, err := testScheme()
+			if err != nil {
+				t.Fatal(err)
+			}
+			c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(fabric.Vpc(fabric.Meta{Name: tenantManagementVPC}, fabric.VpcSpec{})).Build()
+			values := bgpValues(egressValues())
+			values[keyEgressVrfID] = "900"
+			for key, value := range values {
+				putSetting(t, c, key, value)
+			}
+			reconcileUnderlay(t, c)
+			before := underlayObjects(t, c)
+			if id, _ := vpcVrfID(vpcOf(t, c, EgressVpcName)); id != 900 {
+				t.Fatalf("expected egress VRF 900, got %d", id)
+			}
+			if err := c.Delete(t.Context(), before["Subnet/provider-public"]); err != nil {
+				t.Fatal(err)
+			}
+			putSetting(t, c, tc.key, tc.value)
+			result, err := (&UnderlayReconciler{Client: c}).Reconcile(t.Context(), UnderlayRequest)
+			if err != nil || result.RequeueAfter != underlayRetry {
+				t.Fatalf("result %+v, error %v", result, err)
+			}
+			requireEgressWarning(t, c, tc.key, tc.reason, tc.detail)
+			after := underlayObjects(t, c)
+			if after["Subnet/provider-public"] == nil {
+				t.Fatal("the public subnet was not reconciled")
+			}
+			cfg := configOf(t, values)
+			for _, obj := range append(EgressObjects(cfg), bgpConf(cfg)) {
+				name := identity(obj)
+				if before[name] == nil || after[name] == nil || !reflect.DeepEqual(before[name].Object["spec"], after[name].Object["spec"]) {
+					t.Errorf("%s changed or missing", name)
+				}
+			}
+		})
+	}
+}
+
+func TestUnderlayRejectsRedistributionOfLiveVRFs(t *testing.T) {
+	scheme, err := testScheme()
+	if err != nil {
+		t.Fatal(err)
+	}
+	network := networkOf("tenant", "acme", "10.100.0.0/16")
+	network.Annotations = map[string]string{AnnotationVrfID: "901"}
+	vpc := fabric.Vpc(fabric.Meta{Name: "other"}, fabric.VpcSpec{Dynamic: &fabric.DynamicRouting{VrfID: 901}})
+	for _, holder := range []client.Object{network, vpc} {
+		t.Run(holder.GetName(), func(t *testing.T) {
+			c := fake.NewClientBuilder().WithScheme(scheme).Build()
+			for key, value := range bgpValues(map[string]string{keyBGPRedistributeTables: "901"}) {
+				putSetting(t, c, key, value)
+			}
+			r := UnderlayReconciler{Client: c, Reader: fake.NewClientBuilder().WithScheme(scheme).WithObjects(holder).Build()}
+			result, err := r.Reconcile(t.Context(), UnderlayRequest)
+			if err != nil || result.RequeueAfter != underlayRetry {
+				t.Fatalf("result %+v, error %v", result, err)
+			}
+			requireEgressWarning(t, c, keyBGPRedistributeTables, ReasonVRFInUse, "901")
+			if got := underlayObjects(t, c); got["BgpConf/"+bgpConfName] != nil || got["Subnet/provider-transit"] == nil {
+				t.Fatal("expected only the BgpConf to be withheld")
+			}
+		})
 	}
 }
 

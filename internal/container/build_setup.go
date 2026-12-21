@@ -50,8 +50,8 @@ func (r *BuildReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Watches(&v1alpha1.Subnet{}, handler.EnqueueRequestsFromMapFunc(r.buildsOfSubnet)).
 		Watches(buildNetworkObject(fabric.SubnetGVK), pending, builder.WithPredicates(managedEgressSubnetChanged())).
 		Watches(buildNetworkObject(fabric.VpcGVK), pending, builder.WithPredicates(network.EgressVpcChanged())).
-		Watches(buildNetworkObject(fabric.OvnEipGVK), pending, builder.WithPredicates(network.EgressNATChanged())).
-		Watches(buildNetworkObject(fabric.OvnSnatRuleGVK), pending, builder.WithPredicates(network.EgressNATChanged())).
+		Watches(buildNetworkObject(fabric.OvnEipGVK), pending, builder.WithPredicates(network.EgressNATChanged(r.Client))).
+		Watches(buildNetworkObject(fabric.OvnSnatRuleGVK), pending, builder.WithPredicates(network.EgressNATChanged(r.Client))).
 		Watches(network.VPCAttachment(), pending, builder.WithPredicates(predicate.NewPredicateFuncs(func(obj client.Object) bool {
 			return obj.GetNamespace() == network.VPCAttachmentNamespace && obj.GetName() == network.VPCAttachmentName ||
 				obj.GetNamespace() == network.EgressAttachmentNamespace && obj.GetName() == network.EgressAttachmentName

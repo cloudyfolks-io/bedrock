@@ -60,6 +60,12 @@ func seedBuildRouter(t *testing.T, c client.Client, pending string) {
 	ctx := t.Context()
 	cfg, err := network.LoadConfig(ctx, c)
 	must(t, err)
+	transit := network.ExternalSubnetName(cfg.BGP.Transit)
+	name := network.ServicesPortName(network.EgressVpcName, transit)
+	createObject(t, c, fabric.OvnEipLRP(fabric.Meta{Name: name}, transit))
+	if name != pending {
+		must(t, fabrictest.MarkEipAllocated(ctx, c, name, "100.65.0.2"))
+	}
 	for _, obj := range network.EgressObjects(cfg) {
 		switch obj.GroupVersionKind() {
 		case fabric.VpcGVK, fabric.OvnEipGVK, fabric.OvnSnatRuleGVK:
@@ -73,6 +79,7 @@ func seedBuildRouter(t *testing.T, c client.Client, pending string) {
 		switch obj.GroupVersionKind() {
 		case fabric.VpcGVK:
 			must(t, fabrictest.MarkVpcStandby(ctx, c, obj.GetName()))
+			must(t, fabrictest.SetVpcSubnets(ctx, c, obj.GetName(), network.EgressManagedSubnetName))
 		case fabric.OvnEipGVK:
 			address, _, err := unstructured.NestedString(obj.Object, "spec", "v4Ip")
 			must(t, err)
