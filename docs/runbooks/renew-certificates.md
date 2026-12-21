@@ -28,11 +28,7 @@ The k0s certificates of the controllers renew on their own (see
 
 The Host series is the earliest expiry among the files of the k0s and
 kubelet rows on that host, as the agent reports it in
-`Host.status.checks.certificatesNotAfter`. An upgrade refuses a host whose
-certificates expire in less than 7 days.
-
-A Bedrock upgrade restarts k0s on every host, which also renews the k0s
-certificates of the controllers.
+`Host.status.checks.certificatesNotAfter`.
 
 ## Automatic renewal of the k0s certificates
 
@@ -55,8 +51,7 @@ API server and etcd answer `/readyz`, and the next report ends the grant.
 The operator grants one controller at a time, and only when:
 
 - the Setting `certificates.auto-renew` is `true` (the default),
-- no upgrade runs and no Host holds an authn restart or encryption apply
-  grant,
+- no Host holds an authn restart or encryption apply grant,
 - every controller reports fresh, its Node is `Ready` and its node lease is
   fresh, and every controller reports all etcd members healthy,
 - the host is not fenced and is inside its maintenance window, when it has
@@ -236,8 +231,7 @@ kubectl -n kube-system get secret fabric-tls -o jsonpath='{.data.cert}' | base64
 Do one host at a time. Do not restart a second controller before the first
 is back and etcd is healthy.
 
-1. Check that etcd is healthy on the other controllers and that no upgrade
-   runs:
+1. Check that etcd is healthy on the other controllers:
 
    ```
    kubectl get hosts -o custom-columns=NAME:.metadata.name,ETCD:.status.checks.etcdHealthy
@@ -288,7 +282,7 @@ controller gets them from the first one. The front proxy CA is not shared:
 each controller makes its own (same subject, another key). Every host has
 the cluster CA in the kubelet kubeconfig `/var/lib/k0s/kubelet.conf`.
 
-1. Check the dates, the etcd health, and that no upgrade runs. Turn the
+1. Check the dates, and the etcd health. Turn the
    automatic restarts off for the change, and take a backup:
 
    ```
@@ -438,7 +432,7 @@ kubectl -n bedrock-pki get secret fabric-tls-ca -o jsonpath='{.metadata.annotati
 
 A cluster made before Bedrock kept the key has a CA without a kept key. The
 operator moves it to a new CA, whose key it keeps, in three steps, once
-every OVN pod is ready and no upgrade runs. The annotation
+every OVN pod is ready. The annotation
 `bedrock.cloudyfolks.io/ovn-ca-rotation` of `bedrock-pki/fabric-tls-ca` holds
 the step, so a restarted operator goes on where it was:
 

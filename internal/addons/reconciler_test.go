@@ -54,14 +54,14 @@ func newFixture(t *testing.T) (*Reconciler, client.Client) {
 	c := newClient(t)
 	resetEnv(t, c)
 	t.Cleanup(func() { resetEnv(t, c) })
-	setClusterVersion(t, c, "v1")
+	setClusterVersion(t, c, testBundle.Spec.Version)
 	return &Reconciler{Client: c, Bundle: testBundle, Interval: time.Second, ReadyInterval: time.Minute}, c
 }
 
 func setClusterVersion(t *testing.T, c client.Client, version string) {
 	t.Helper()
 	ctx := context.Background()
-	cluster := &v1alpha1.Cluster{ObjectMeta: metav1.ObjectMeta{Name: v1alpha1.ClusterName}, Spec: v1alpha1.ClusterSpec{DesiredVersion: "v1", API: v1alpha1.APISpec{VIP: "10.0.0.250"}}}
+	cluster := &v1alpha1.Cluster{ObjectMeta: metav1.ObjectMeta{Name: v1alpha1.ClusterName}, Spec: v1alpha1.ClusterSpec{API: v1alpha1.APISpec{VIP: "10.0.0.250"}}}
 	if err := c.Create(ctx, cluster); err != nil && !apierrors.IsAlreadyExists(err) {
 		t.Fatal(err)
 	}

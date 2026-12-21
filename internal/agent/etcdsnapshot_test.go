@@ -213,34 +213,6 @@ func TestEtcdSnapshotKeepsSevenNewestOfMixedArchives(t *testing.T) {
 	}
 }
 
-func TestEtcdSnapshotKeepsUpgradeBackups(t *testing.T) {
-	createControlPlaneHost(t, "node-a", v1alpha1.RoleControlPlane)
-	exec := &fakeK0sBackup{}
-	deps := snapshotDeps(t, exec, at("2026-10-08T02:30:00Z"))
-	upgrades := []string{"bedrock-v0.2.0-20260901T100000Z.tar.gz", "bedrock-v0.2.0-20260902T100000Z.tar.gz", "bedrock-v0.2.0-20260903T100000Z.tar.gz"}
-	for _, name := range upgrades {
-		writeFixtureFile(t, filepath.Join(deps.Root, backupDir, name), "upgrade")
-	}
-	for day := 0; day < 8; day++ {
-		now := at("2026-10-01T02:00:00Z").AddDate(0, 0, day)
-		deps.Now = func() time.Time { return now }
-		if err := RunEtcdSnapshots(context.Background(), k8sClient, deps); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if got := snapshotFiles(t, deps, "bedrock-*.tar.gz"); !slices.Equal(got, upgrades) {
-		t.Fatalf("upgrade backups %v", got)
-	}
-	deps.Now = func() time.Time { return at("2026-10-09T10:00:00Z") }
-	env := StepEnv{Deps: deps, Client: k8sClient, Upgrade: v1alpha1.NodeUpgrade{Spec: v1alpha1.NodeUpgradeSpec{Node: "node-a", Version: "v0.3.0", From: "v0.2.0", Attempt: 1}}}
-	if _, err := backup(context.Background(), env); err != nil {
-		t.Fatal(err)
-	}
-	if got := snapshotFiles(t, deps, "etcd-*.tar.gz.age"); len(got) != 7 {
-		t.Fatalf("an upgrade backup removed snapshots: %v", got)
-	}
-}
-
 func TestEtcdSnapshotInvalidScheduleReturnsAnError(t *testing.T) {
 	createControlPlaneHost(t, "node-a", v1alpha1.RoleControlPlane)
 	setEtcdSchedule(t, "@daily")

@@ -22,8 +22,7 @@ from types import MappingProxyType
 
 from release_core_runtime import PHASES
 from release_grouped_smoke import write_record_at
-from release_smoke_forward import TARGET_K0S, checked_file, private_bytes
-from release_smoke_forward_stage import GUEST_SCRIPT_SHA256
+from release_smoke_support import GUEST_SCRIPT_SHA256, TARGET_K0S, checked_file, private_bytes
 from release_smoke_guest import GuestRunner
 from release_smoke_receipt import INDEX, MAX_JSON_BYTES, REPOSITORY, SHA256, _check_binding, _matches, _require_fields, _unique
 

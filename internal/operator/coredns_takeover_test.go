@@ -282,7 +282,7 @@ func TestInstallRunsTheTakeoverBeforeTheCoreDNSGroup(t *testing.T) {
 
 func createCluster(t *testing.T, c client.Client) {
 	t.Helper()
-	cluster := &v1alpha1.Cluster{ObjectMeta: metav1.ObjectMeta{Name: v1alpha1.ClusterName}, Spec: v1alpha1.ClusterSpec{DesiredVersion: "v0.3.0", API: v1alpha1.APISpec{VIP: "10.0.10.10"}}}
+	cluster := &v1alpha1.Cluster{ObjectMeta: metav1.ObjectMeta{Name: v1alpha1.ClusterName}, Spec: v1alpha1.ClusterSpec{API: v1alpha1.APISpec{VIP: "10.0.10.10"}}}
 	if err := c.Create(context.Background(), cluster); err != nil {
 		t.Fatal(err)
 	}

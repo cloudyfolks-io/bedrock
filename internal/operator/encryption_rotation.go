@@ -19,16 +19,16 @@ import (
 const stalledWaitingForEtcd = "WaitingForEtcd"
 
 type rotationInput struct {
-	Action    string
-	KMS       bool
-	Upgrading bool
-	Status    v1alpha1.EncryptionRotationStatus
-	Secret    []byte
-	Hosts     []v1alpha1.Host
-	Nodes     []corev1.Node
-	Leases    []coordinationv1.Lease
-	Now       time.Time
-	Random    io.Reader
+	Action   string
+	KMS      bool
+	Applying bool
+	Status   v1alpha1.EncryptionRotationStatus
+	Secret   []byte
+	Hosts    []v1alpha1.Host
+	Nodes    []corev1.Node
+	Leases   []coordinationv1.Lease
+	Now      time.Time
+	Random   io.Reader
 }
 
 type rotationDecision struct {
@@ -67,8 +67,8 @@ func startRotation(in rotationInput) rotationDecision {
 		return refuseAction(in, "rotate ignored: a rotation is in progress")
 	case in.KMS:
 		return refuseAction(in, "rotate refused: the cluster uses a KMS, rotate the key in the KMS service")
-	case in.Upgrading:
-		return refuseAction(in, "rotate refused: an upgrade is in progress")
+	case in.Applying:
+		return refuseAction(in, "rotate refused: a release is being applied")
 	case in.Secret == nil:
 		return refuseAction(in, "rotate refused: the cluster is not encrypted, the encryption Secret does not exist")
 	}
@@ -144,8 +144,8 @@ func stalled(status v1alpha1.EncryptionRotationStatus, message string, revoke []
 
 func advanceRotation(in rotationInput) rotationDecision {
 	switch {
-	case in.Upgrading:
-		return stalled(in.Status, "rotation paused: an upgrade is in progress", nil)
+	case in.Applying:
+		return stalled(in.Status, "rotation paused: a release is being applied", nil)
 	case in.Secret == nil:
 		return stalled(in.Status, "rotation stalled: the encryption Secret is missing", nil)
 	}

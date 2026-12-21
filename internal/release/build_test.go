@@ -277,7 +277,6 @@ func TestBuildAppliesOverridesAndBinaryChecksums(t *testing.T) {
 		}
 	}
 	opts.K0sVersion = "v1.36.2+k0s.0"
-	opts.UpgradeFrom = []string{"v9.9.8"}
 	opts.Binaries = binaries
 	if err := Build(cfg, opts); err != nil {
 		t.Fatal(err)
@@ -286,7 +285,7 @@ func TestBuildAppliesOverridesAndBinaryChecksums(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if bundle.Spec.K0sVersion != "v1.36.2+k0s.0" || !slices.Equal(bundle.Spec.UpgradeFrom, []string{"v9.9.8"}) {
+	if bundle.Spec.K0sVersion != "v1.36.2+k0s.0" {
 		t.Fatalf("overrides not applied: %+v", bundle.Spec)
 	}
 	want, err := FileSHA256(filepath.Join(binaries, "bedrock-v9.9.9-linux-arm64"))

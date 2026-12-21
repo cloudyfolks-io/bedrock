@@ -12,7 +12,7 @@ from release_core_fresh_install import _identity
 from release_core_managed_etcd import IMAGES, _uid, supplemental_etcd_archive_graph
 from release_core_evidence import _json_bytes
 from release_grouped_smoke import evidence_bytes, pinned_evidence
-from release_smoke_forward import FORWARD_EXIT_LIMIT, checked_file, clean_guest_command_exit
+from release_smoke_support import FORWARD_EXIT_LIMIT, checked_file, clean_guest_command_exit
 from release_smoke_guest import GuestRunner, RECORD_LIMIT
 from release_smoke_receipt import INDEX, SHA256, _matches, _require_fields
 

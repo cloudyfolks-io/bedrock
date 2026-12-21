@@ -24,7 +24,7 @@ from types import MappingProxyType
 
 from release_core_evidence import CORE_STAGE_CHECKS, _attempt_identity, _json_bytes, fresh_bundle_image_graph
 from release_grouped_smoke import StageGuest, StageRun
-from release_smoke_forward import (
+from release_smoke_support import (
     FORWARD_EXIT_LIMIT, OBJECT_ID, RUNTIME_LIMIT, check_runtime_images, clean_guest_command_exit,
 )
 from release_smoke_receipt import MAX_JSON_BYTES, _matches, _require_fields

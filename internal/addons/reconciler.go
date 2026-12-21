@@ -111,7 +111,7 @@ func (r *Reconciler) gather(ctx context.Context, addon v1alpha1.Addon, def Defin
 	if err := r.Client.Get(ctx, client.ObjectKey{Name: v1alpha1.ClusterName}, &cluster); client.IgnoreNotFound(err) != nil {
 		return input, err
 	}
-	input.decision.ClusterSettled = clusterSettled(cluster)
+	input.decision.ClusterSettled = release.Settled(cluster, r.Bundle.Spec.Version)
 	var err error
 	if input.settings, err = settingValues(ctx, r.Client); err != nil {
 		return input, err
@@ -137,14 +137,6 @@ func (r *Reconciler) gather(ctx context.Context, addon v1alpha1.Addon, def Defin
 		input.decision.Verdict = def.Check(facts)
 	}
 	return input, nil
-}
-
-func clusterSettled(cluster v1alpha1.Cluster) bool {
-	if cluster.Status.Version == "" {
-		return false
-	}
-	upgrade := cluster.Status.Upgrade
-	return upgrade == nil || upgrade.To == "" || upgrade.To == cluster.Status.Version
 }
 
 func (r *Reconciler) act(ctx context.Context, addon v1alpha1.Addon, def Definition, input gathered, decision Decision) outcome {

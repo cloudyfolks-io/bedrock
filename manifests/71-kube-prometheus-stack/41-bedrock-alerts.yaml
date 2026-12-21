@@ -14,7 +14,7 @@ spec:
             severity: critical
           annotations:
             summary: 'The Bedrock operator is not scraped or is down.'
-            description: 'Prometheus cannot scrape the Bedrock operator for 5 minutes. Upgrades, Hosts and addons are not reconciled.'
+            description: 'Prometheus cannot scrape the Bedrock operator for 5 minutes. The Cluster, Hosts and addons are not reconciled.'
             runbook_url: https://github.com/cloudyfolks-io/bedrock/blob/main/docs/alerts.md#bedrockoperatordown
         - alert: BedrockOperatorNoLeader
           expr: 'sum(leader_election_master_status{name="bedrock-operator"}) < 1'
@@ -34,53 +34,6 @@ spec:
             summary: 'A Bedrock controller fails to reconcile.'
             description: 'The controller {{ $labels.controller }} returned reconcile errors for 30 minutes.'
             runbook_url: https://github.com/cloudyfolks-io/bedrock/blob/main/docs/alerts.md#bedrockreconcileerrors
-    - name: bedrock.upgrade
-      rules:
-        - alert: BedrockUpgradeFailed
-          expr: 'bedrock_cluster_phase{phase="Failed"} == 1'
-          for: 5m
-          labels:
-            severity: critical
-          annotations:
-            summary: 'The Bedrock upgrade is in the phase Failed.'
-            description: 'The Cluster is in the phase Failed. The upgrade does not continue.'
-            runbook_url: https://github.com/cloudyfolks-io/bedrock/blob/main/docs/alerts.md#bedrockupgradefailed
-        - alert: BedrockUpgradeStuck
-          expr: 'time() - bedrock_cluster_upgrade_phase_start_timestamp_seconds{phase!~"Idle|Failed"} > 14400'
-          for: 5m
-          labels:
-            severity: warning
-          annotations:
-            summary: 'A Bedrock upgrade phase runs for more than 4 hours.'
-            description: 'The upgrade phase {{ $labels.phase }} runs for more than 4 hours without a change.'
-            runbook_url: https://github.com/cloudyfolks-io/bedrock/blob/main/docs/alerts.md#bedrockupgradestuck
-        - alert: BedrockUpgradeBlocked
-          expr: 'bedrock_condition_status{kind="Cluster",type="UpgradeBlocked"} == 1'
-          for: 30m
-          labels:
-            severity: warning
-          annotations:
-            summary: 'The Bedrock upgrade is blocked.'
-            description: 'The Cluster has the condition UpgradeBlocked for 30 minutes. The reason is {{ $labels.reason }}.'
-            runbook_url: https://github.com/cloudyfolks-io/bedrock/blob/main/docs/alerts.md#bedrockupgradeblocked
-        - alert: BedrockNodeUpgradeStepFailed
-          expr: 'bedrock_nodeupgrade_step_failed == 1'
-          for: 10m
-          labels:
-            severity: critical
-          annotations:
-            summary: 'A node upgrade step failed.'
-            description: 'The step {{ $labels.step }} of the NodeUpgrade for the node {{ $labels.node }} failed.'
-            runbook_url: https://github.com/cloudyfolks-io/bedrock/blob/main/docs/alerts.md#bedrocknodeupgradestepfailed
-        - alert: BedrockNodeUpgradeStepRetrying
-          expr: 'bedrock_nodeupgrade_step_attempt > 2'
-          for: 10m
-          labels:
-            severity: warning
-          annotations:
-            summary: 'A node upgrade step retries many times.'
-            description: 'The step {{ $labels.step }} of the NodeUpgrade for the node {{ $labels.node }} is at attempt {{ $value }}.'
-            runbook_url: https://github.com/cloudyfolks-io/bedrock/blob/main/docs/alerts.md#bedrocknodeupgradestepretrying
     - name: bedrock.conditions
       rules:
         - alert: BedrockClusterConditionFalse

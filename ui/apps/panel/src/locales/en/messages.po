@@ -204,9 +204,6 @@ msgstr "Database name"
 msgid "col.default"
 msgstr "Default"
 
-msgid "col.desiredVersion"
-msgstr "Desired version"
-
 msgid "col.dhcp"
 msgstr "DHCP"
 
@@ -259,9 +256,6 @@ msgstr "Ingress rules"
 
 msgid "col.instanceType"
 msgstr "Instance type"
-
-msgid "col.k0sVersion"
-msgstr "k0s version"
 
 msgid "col.keep"
 msgstr "Keep"
@@ -1024,9 +1018,6 @@ msgstr "Subnets"
 msgid "nav.item.tenants"
 msgstr "Tenants"
 
-msgid "nav.item.upgrades"
-msgstr "Upgrades"
-
 msgid "nav.item.vms"
 msgstr "Virtual machines"
 
@@ -1426,92 +1417,8 @@ msgstr "Projects"
 msgid "tenantDetail.quota"
 msgstr "Quota use"
 
-msgid "upgrades.abort"
-msgstr "Abort"
-
-msgid "upgrades.abort.description"
-msgstr "Type abort to stop the failed upgrade."
-
-msgid "upgrades.abort.title"
-msgstr "Abort the upgrade"
-
-msgid "upgrades.available"
-msgstr "Available"
-
-msgid "upgrades.backup.location"
-msgstr "Location"
-
 msgid "upgrades.backup.time"
 msgstr "Time"
-
-msgid "upgrades.backups"
-msgstr "Upgrade backups"
-
-msgid "upgrades.ceph"
-msgstr "Ceph usage"
-
-msgid "upgrades.components"
-msgstr "Components"
-
-msgid "upgrades.concurrency"
-msgstr "Node concurrency"
-
-msgid "upgrades.degraded"
-msgstr "Degraded"
-
-msgid "upgrades.editSettings"
-msgstr "Edit upgrade settings"
-
-msgid "upgrades.phaseStartedAt"
-msgstr "Phase start (UTC)"
-
-msgid "upgrades.recovery"
-msgstr "Upgrade recovery"
-
-msgid "upgrades.resume"
-msgstr "Resume"
-
-msgid "upgrades.resumeRequested"
-msgstr "Resume requested."
-
-msgid "upgrades.rollbackRequested"
-msgstr "Rollback requested."
-
-msgid "upgrades.start.button"
-msgstr "Start upgrade"
-
-msgid "upgrades.start.description"
-msgstr "Upgrade the cluster to {target}."
-
-msgid "upgrades.start.title"
-msgstr "Start an upgrade"
-
-msgid "upgrades.startRequested"
-msgstr "Upgrade requested."
-
-msgid "upgrades.startedAt"
-msgstr "Upgrade start (UTC)"
-
-msgid "upgrades.step.active"
-msgstr "In progress"
-
-msgid "upgrades.step.done"
-msgstr "Done"
-
-msgid "upgrades.step.failed"
-msgstr "Failed"
-
-msgid "upgrades.step.pending"
-msgstr "Pending"
-
-msgid "upgrades.target"
-msgstr "Target version"
-
-msgid "upgrades.timeline"
-msgstr "Upgrade phases"
-
-msgid "upgrades.window"
-msgstr "Maintenance window"
 
 msgid "users.showCredentials"
 msgstr "Show credentials"
@@ -2160,15 +2067,6 @@ msgstr "Storage"
 
 msgid "tenantDetail.quota.usage"
 msgstr "{resource}: {usedDisplay} / {limit}"
-
-msgid "upgrades.blocked"
-msgstr "Upgrade blocked"
-
-msgid "upgrades.currentVersion"
-msgstr "Current version"
-
-msgid "upgrades.status"
-msgstr "Upgrade status"
 
 msgid "vmDetail.actions.more"
 msgstr "More VM actions"

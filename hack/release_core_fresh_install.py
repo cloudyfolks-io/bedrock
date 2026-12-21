@@ -6,11 +6,10 @@ from pathlib import Path
 
 from release_core_evidence import CORE_STAGE_CHECKS, NONCE, _attempt_identity, _json_bytes
 from release_grouped_smoke import StageGuest, StageRun
-from release_smoke_forward import (
-    FORWARD_EXIT_LIMIT, LIVE_OBJECT_ID, SUMS, checked_file, checked_sums, clean_guest_command_exit, names, private_bytes,
-    stable_file,
+from release_smoke_support import (
+    FORWARD_EXIT_LIMIT, LIVE_OBJECT_ID, SUMS, checked_file, checked_sums, clean_guest_command_exit, harness_files, names,
+    private_bytes, stable_file,
 )
-from release_smoke_forward_stage import harness_files
 from release_smoke_guest import GuestRunner, SQLITE_CRI_UUID_FILE, safe_path, sqlite_cri_uuid_bytes
 from release_smoke_receipt import SHA256, _check_binding, _matches, _require_fields
 from release_smoke_sqlite_log_mount import require_log_uuid
@@ -37,7 +36,7 @@ HARNESS_ROOT = Path("source-harness")
 HARNESS = {
     "hack/e2e-init.sh": ("100755", "2a9db7ef71ee14aa48c5c39cf759462eec386318df789d6f4d234df55752cd09"),
     "hack/e2e/cluster.yaml.tmpl": ("100644", "908d47885f619f88013f7ba03d49cfe9254e1039152d5f2bb3f1886476ac16c2"),
-    "hack/e2e/lib.sh": ("100644", "66398a877a951371cd4d6a72466815d651c7f5dc4c19db04409dabd2cda10ba1"),
+    "hack/e2e/lib.sh": ("100644", "72b47d14d9fb60181d43ebf4b50a97fc0cd78995c65d3affa8e2d275ebe2f210"),
 }
 LOG = "work-fresh-install.log"
 EXIT = "work-fresh-install-exit.json"

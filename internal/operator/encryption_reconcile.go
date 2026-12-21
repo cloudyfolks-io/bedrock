@@ -55,16 +55,16 @@ func (r *ClusterReconciler) reconcileEncryption(ctx context.Context) (time.Durat
 		return 0, err
 	}
 	decision := nextRotation(rotationInput{
-		Action:    action,
-		KMS:       cluster.Spec.Encryption.KMS != nil,
-		Upgrading: cluster.Status.Upgrade != nil,
-		Status:    status,
-		Secret:    secret,
-		Hosts:     hosts.Items,
-		Nodes:     nodes.Items,
-		Leases:    leases.Items,
-		Now:       time.Now(),
-		Random:    rand.Reader,
+		Action:   action,
+		KMS:      cluster.Spec.Encryption.KMS != nil,
+		Applying: cluster.ReleaseBeingApplied(),
+		Status:   status,
+		Secret:   secret,
+		Hosts:    hosts.Items,
+		Nodes:    nodes.Items,
+		Leases:   leases.Items,
+		Now:      time.Now(),
+		Random:   rand.Reader,
 	})
 	if decision.Rewrite {
 		decision, err = r.rewriteAndRecord(ctx, decision)

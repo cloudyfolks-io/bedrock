@@ -96,7 +96,7 @@ func (r *AddonReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 	if err := r.Client.Get(ctx, req.NamespacedName, &cluster); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
-	if cluster.Status.Version == "" || upgrading(cluster.Status) {
+	if !release.Settled(cluster, r.Bundle.Spec.Version) {
 		return ctrl.Result{RequeueAfter: r.Interval}, nil
 	}
 	if err := ensureAuthnMaterial(ctx, r.Client, rand.Reader, time.Now()); err != nil {
@@ -338,10 +338,6 @@ func (r *AddonReconciler) probe(ctx context.Context, addon Addon, probes []Probe
 
 func addonCondition(addon Addon, status metav1.ConditionStatus, reason, message string) metav1.Condition {
 	return metav1.Condition{Type: addon.Condition, Status: status, Reason: reason, Message: message}
-}
-
-func upgrading(status v1alpha1.ClusterStatus) bool {
-	return status.Upgrade != nil && status.Upgrade.To != status.Version
 }
 
 func enqueueCluster() handler.EventHandler {

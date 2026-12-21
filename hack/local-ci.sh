@@ -15,12 +15,8 @@ osd_disk=$vm-osd
 repo=$(git rev-parse --show-toplevel)
 arch=$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')
 base_images=(golang:1.27 gcr.io/distroless/static:nonroot registry:3 node:24-bookworm-slim)
-version_a=v0.0.0-e2e.1
-version_b=v0.0.0-e2e.2
-upgrade_env="REGISTRY=localhost:$port ARCH=$arch VERSION_A=$version_a VERSION_B=$version_b K0S_A=v1.36.2+k0s.0 K0S_B=v1.36.3+k0s.1"
-release_ref=${CI_RELEASE_REF:-}
-default_jobs=(test e2e-kind e2e-bundle e2e-upgrade e2e-upgrade-abort e2e-authn e2e-tenant)
-known_jobs=("${default_jobs[@]}" e2e-upgrade-from-release)
+default_jobs=(test e2e-kind e2e-bundle e2e-authn e2e-tenant)
+known_jobs=("${default_jobs[@]}")
 vm_path=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 
 if [ "$#" -eq 0 ]; then
@@ -40,10 +36,6 @@ is_known_job() {
 for job in "$@"; do
   if ! is_known_job "$job"; then
     echo "unknown job: $job" >&2
-    exit 1
-  fi
-  if [ "$job" = e2e-upgrade-from-release ] && [ -z "$release_ref" ]; then
-    echo "e2e-upgrade-from-release requires an explicit CI_RELEASE_REF" >&2
     exit 1
   fi
 done
@@ -319,30 +311,6 @@ run_e2e_tenant() {
   in_vm "BEDROCK_BIN=dist/bedrock-dev-linux-$arch E2E_TEST=dist/e2e-tenant-$arch.test" hack/e2e-tenant.sh
   rm -f "dist/bedrock-dev-bundle-$arch.tar.zst"
   vm_down
-}
-
-run_upgrade() {
-  local build_env=$1 job_env=$2
-  ensure_images
-  registry_up
-  env $upgrade_env $build_env hack/e2e-upgrade-build.sh
-  registry_down
-  remove_job_images
-  vm_up
-  if ! ntp_synced; then
-    echo "the VM clock is not NTP synchronized; the upgrade Preflight would block" >&2
-    return 1
-  fi
-  in_vm "$upgrade_env $job_env EMULATION=$(emulation_flag)" hack/e2e-upgrade.sh
-  rm -f "dist/bedrock-$version_a-bundle-$arch.tar.zst" "dist/bedrock-$version_b-bundle-$arch.tar.zst"
-  vm_down
-}
-
-run_e2e_upgrade() { run_upgrade "" E2E_UPGRADE_ETCD_WATCH=1; }
-run_e2e_upgrade_abort() { run_upgrade "" ABORT_IN=ControlPlane; }
-run_e2e_upgrade_from_release() {
-  run_upgrade "VERSION_A_REF=$release_ref" "INIT_A=dist/e2e-init-$version_a.sh ASSERT_AUTHN=1 VERSION_A_ARCHIVES=0"
-  rm -f "dist/e2e-init-$version_a.sh"
 }
 
 cache_size() {

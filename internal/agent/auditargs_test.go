@@ -197,25 +197,3 @@ func TestAuditPolicyChangeWaitsForTheRestartGrant(t *testing.T) {
 		t.Fatalf("a fresh grant allows one restart: %v", f.exec.Calls)
 	}
 }
-
-func TestK0sUpdateAddsAuditArgs(t *testing.T) {
-	env, fake := k0sStepEnv(t, "k0s-audit-a", v1alpha1.RoleControlPlane)
-	root := env.Deps.Root
-	writeFixtureFile(t, filepath.Join(root, "usr/local/bin/k0s"), "new k0s")
-	fake.running = newK0s
-	config := filepath.Join(root, "etc/k0s/k0s.yaml")
-	writeFixtureFile(t, config, plainConfig)
-	writeFixtureFile(t, policyPath(root), "policy")
-	makeLogDir(t, root)
-	outcome, err := k0sUpdate(context.Background(), env)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(fake.calls) == 0 || fake.calls[0] != restartCall || outcome.Message != "k0s v1.36.3+k0s.0 installed, restarted k0scontroller.service" {
-		t.Fatalf("a controller that gained the audit flags must restart: %+v %v", outcome, fake.calls)
-	}
-	args := extraArgsOf(t, []byte(readFixtureFile(t, config)))
-	if args["audit-policy-file"] != "/etc/bedrock/audit/policy.yaml" || args["default-not-ready-toleration-seconds"] != "30" {
-		t.Fatalf("extraArgs %v", args)
-	}
-}

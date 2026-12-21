@@ -390,7 +390,7 @@ OIDC users, because their password lives upstream, not in Bedrock.
 ## Upgrade from an earlier release
 
 A cluster from a release without Bedrock authn has no `admin` user after
-the upgrade. The operator creates the platform CA and the webhook token.
+the operator of a release with authn applies its release. The operator creates the platform CA and the webhook token.
 The agent on each controller then adds the kube-apiserver flags. Then
 the agent waits for a restart grant from the operator. The operator
 gives one grant at a time, so only one `k0scontroller` restarts at a
@@ -398,7 +398,7 @@ time. A grant is the annotation `bedrock.cloudyfolks.io/authn-restart` on
 the `Host`. It holds the grant time and lasts 15 minutes. The operator
 removes it when the restart is done or the time is over.
 
-1. Wait until the upgrade is complete.
+1. Wait until the operator has applied the release (the condition `Progressing` of the Cluster is `False`).
 2. On one controller, run this command once:
 
    ```sh
@@ -424,8 +424,7 @@ kubectl patch setting platform.host --type merge -p '{"spec":{"value":"<domain>"
 A cluster that was installed before the domain became required can have
 an empty `platform.host`. For such a cluster, the platform and authn
 components report `PlatformHostNotSet` and render nothing. Run the
-command above to fix it. `bedrock upgrade` refuses to start until
-`platform.host` is set.
+command above to fix it.
 
 kube-apiserver reloads `authentication.yaml` while it runs. It starts to
 verify tokens for the new issuer after discovery succeeds. Sign in with

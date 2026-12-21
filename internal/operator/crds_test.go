@@ -29,15 +29,6 @@ func TestCRDsRoundTrip(t *testing.T) {
 	if err := c.Create(ctx, bad); err == nil {
 		t.Fatal("invalid role must be rejected by the CRD schema")
 	}
-	release := &v1alpha1.Release{ObjectMeta: metav1.ObjectMeta{Name: "v0.1.0"}, Spec: v1alpha1.ReleaseSpec{Version: "v0.1.0", Image: "ghcr.io/cloudyfolks-io/bedrock/release:v0.1.0", K0sVersion: "v1.36.3+k0s.0"}}
-	if err := c.Create(ctx, release); err != nil {
-		t.Fatal(err)
-	}
-	release.Spec.K0sVersion = "v1.36.4+k0s.0"
-	if err := c.Update(ctx, release); err == nil {
-		t.Fatal("release spec must be immutable")
-	}
-
 	var got v1alpha1.Setting
 	if err := c.Get(ctx, client.ObjectKey{Name: "platform.host"}, &got); err != nil {
 		t.Fatal(err)
@@ -52,7 +43,7 @@ func TestClusterJoinCIDRDefaultsAndIsImmutable(t *testing.T) {
 	ctx := context.Background()
 	cluster := &v1alpha1.Cluster{
 		ObjectMeta: metav1.ObjectMeta{Name: v1alpha1.ClusterName},
-		Spec:       v1alpha1.ClusterSpec{DesiredVersion: "v0.1.0", API: v1alpha1.APISpec{VIP: "10.0.0.10"}},
+		Spec:       v1alpha1.ClusterSpec{API: v1alpha1.APISpec{VIP: "10.0.0.10"}},
 	}
 	if err := c.Create(ctx, cluster); err != nil {
 		t.Fatal(err)
@@ -60,7 +51,7 @@ func TestClusterJoinCIDRDefaultsAndIsImmutable(t *testing.T) {
 	if cluster.Spec.JoinCIDR != "100.64.0.0/16" {
 		t.Fatalf("joinCIDR must default to the kube-ovn join subnet: %q", cluster.Spec.JoinCIDR)
 	}
-	cluster.Spec.NodeConcurrency = 2
+	cluster.Spec.Registry.Mirror = "mirror.example.com"
 	if err := c.Update(ctx, cluster); err != nil {
 		t.Fatalf("updating another field must not trip the joinCIDR immutability rule: %v", err)
 	}
@@ -74,13 +65,13 @@ func TestClusterPodMTUMustBeFrom576To9000(t *testing.T) {
 	c, _ := StartTestEnv(t)
 	ctx := context.Background()
 	for _, mtu := range []int32{575, 9001} {
-		cluster := newCluster("v0.1.0")
+		cluster := newCluster()
 		cluster.Spec.PodMTU = mtu
 		if err := c.Create(ctx, cluster); err == nil {
 			t.Fatalf("podMTU %d must be rejected", mtu)
 		}
 	}
-	cluster := newCluster("v0.1.0")
+	cluster := newCluster()
 	cluster.Spec.PodMTU = 1500
 	if err := c.Create(ctx, cluster); err != nil {
 		t.Fatal(err)
@@ -93,7 +84,7 @@ func TestClusterPodMTUMustBeFrom576To9000(t *testing.T) {
 func clusterWithEncryption(encryption v1alpha1.EncryptionSpec) *v1alpha1.Cluster {
 	return &v1alpha1.Cluster{
 		ObjectMeta: metav1.ObjectMeta{Name: v1alpha1.ClusterName},
-		Spec:       v1alpha1.ClusterSpec{DesiredVersion: "v0.1.0", API: v1alpha1.APISpec{VIP: "10.0.0.10"}, Encryption: encryption},
+		Spec:       v1alpha1.ClusterSpec{API: v1alpha1.APISpec{VIP: "10.0.0.10"}, Encryption: encryption},
 	}
 }
 
@@ -124,7 +115,7 @@ func TestClusterKMSIsImmutable(t *testing.T) {
 	updateInvalid(t, c, removed, "encryption.kms is set at install and is immutable")
 
 	window := currentCluster(t, c)
-	window.Spec.MaintenanceWindow = "Sun 02:00-04:00"
+	window.Spec.Registry.Mirror = "mirror.example.com"
 	if err := c.Update(ctx, window); err != nil {
 		t.Fatalf("updating another field must not trip the KMS immutability rule: %v", err)
 	}
@@ -140,7 +131,7 @@ func TestClusterKMSCannotBeAdded(t *testing.T) {
 	updateInvalid(t, c, added, "encryption.kms is set at install and is immutable")
 
 	concurrency := currentCluster(t, c)
-	concurrency.Spec.NodeConcurrency = 2
+	concurrency.Spec.Registry.Mirror = "mirror.example.com"
 	if err := c.Update(ctx, concurrency); err != nil {
 		t.Fatalf("updating another field must not trip the KMS immutability rule: %v", err)
 	}
@@ -199,7 +190,7 @@ func storedClusterWithoutStorage(t *testing.T, c client.Client) *unstructured.Un
 		"apiVersion": v1alpha1.GroupVersion.String(),
 		"kind":       "Cluster",
 		"metadata":   map[string]any{"name": v1alpha1.ClusterName},
-		"spec":       map[string]any{"desiredVersion": "v0.1.0", "api": map[string]any{"vip": "10.0.0.10"}},
+		"spec":       map[string]any{"api": map[string]any{"vip": "10.0.0.10"}},
 	}}
 	createValid(t, c, stored)
 	current := &unstructured.Unstructured{}
@@ -233,7 +224,7 @@ func TestClusterStoredWithoutStorageCannotGainAdopt(t *testing.T) {
 	updateInvalid(t, c, added, adoptImmutableMessage)
 
 	concurrency := current.DeepCopy()
-	if err := unstructured.SetNestedField(concurrency.Object, int64(2), "spec", "nodeConcurrency"); err != nil {
+	if err := unstructured.SetNestedField(concurrency.Object, "mirror.example.com", "spec", "registry", "mirror"); err != nil {
 		t.Fatal(err)
 	}
 	if err := c.Update(ctx, concurrency); err != nil {
@@ -251,7 +242,7 @@ func TestClusterAdoptCannotBeAdded(t *testing.T) {
 	updateInvalid(t, c, added, adoptImmutableMessage)
 
 	concurrency := currentCluster(t, c)
-	concurrency.Spec.NodeConcurrency = 2
+	concurrency.Spec.Registry.Mirror = "mirror.example.com"
 	if err := c.Update(ctx, concurrency); err != nil {
 		t.Fatalf("updating another field must not trip the adopt immutability rule: %v", err)
 	}

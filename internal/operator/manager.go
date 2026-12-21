@@ -21,6 +21,11 @@ import (
 	"github.com/cloudyfolks-io/bedrock/internal/settings"
 )
 
+const (
+	operatorDeployment = "bedrock-operator"
+	operatorContainer  = "operator"
+)
+
 func Scheme() (*runtime.Scheme, error) {
 	scheme := runtime.NewScheme()
 	if err := clientgoscheme.AddToScheme(scheme); err != nil {
@@ -120,26 +125,26 @@ func setupControllers(mgr ctrl.Manager, cfg *rest.Config, bundle release.Bundle)
 	if err := (&SettingReconciler{Client: mgr.GetClient()}).SetupWithManager(mgr); err != nil {
 		return err
 	}
-	if err := (&HostReconciler{Client: mgr.GetClient(), APIReader: mgr.GetAPIReader()}).SetupWithManager(mgr); err != nil {
+	if err := (&HostReconciler{Client: mgr.GetClient(), APIReader: mgr.GetAPIReader(), Release: bundle.Spec.Version}).SetupWithManager(mgr); err != nil {
 		return err
 	}
 	exec, err := podExec(cfg)
 	if err != nil {
 		return err
 	}
-	if err := (&ClusterReconciler{Client: mgr.GetClient(), APIReader: mgr.GetAPIReader(), Bundle: bundle, Gates: release.Gates{}, Interval: 2 * time.Second, GroupTimeout: 30 * time.Minute, UpgradeInterval: 10 * time.Second, Exec: exec, Dial: dialTCP, Recorder: mgr.GetEventRecorderFor("bedrock-operator")}).SetupWithManager(mgr); err != nil {
+	if err := (&ClusterReconciler{Client: mgr.GetClient(), APIReader: mgr.GetAPIReader(), Bundle: bundle, Gates: release.Gates{}, Interval: 2 * time.Second, GroupTimeout: 30 * time.Minute, Exec: exec, Recorder: mgr.GetEventRecorderFor("bedrock-operator")}).SetupWithManager(mgr); err != nil {
 		return err
 	}
 	if err := (&FencingReconciler{Client: mgr.GetClient(), APIReader: mgr.GetAPIReader(), Exec: exec, Recorder: mgr.GetEventRecorderFor(fenceEventComponent)}).SetupWithManager(mgr); err != nil {
 		return err
 	}
-	if err := (&MaintenanceReconciler{Client: mgr.GetClient(), APIReader: mgr.GetAPIReader(), Exec: exec, Recorder: mgr.GetEventRecorderFor(maintenanceEventComponent)}).SetupWithManager(mgr); err != nil {
+	if err := (&MaintenanceReconciler{Client: mgr.GetClient(), APIReader: mgr.GetAPIReader(), Exec: exec, Recorder: mgr.GetEventRecorderFor(maintenanceEventComponent), Release: bundle.Spec.Version}).SetupWithManager(mgr); err != nil {
 		return err
 	}
 	if err := (&StorageTopologyReconciler{Client: mgr.GetClient()}).SetupWithManager(mgr); err != nil {
 		return err
 	}
-	if err := mgr.Add(&network.OVNTLSRenewer{Client: mgr.GetClient(), Reader: mgr.GetAPIReader(), Exec: network.ExecFunc(exec), Now: time.Now}); err != nil {
+	if err := mgr.Add(&network.OVNTLSRenewer{Client: mgr.GetClient(), Reader: mgr.GetAPIReader(), Exec: network.ExecFunc(exec), Now: time.Now, Release: bundle.Spec.Version}); err != nil {
 		return err
 	}
 	if err := mgr.Add(&ShutdownPodCollector{Client: mgr.GetClient(), Reader: mgr.GetAPIReader()}); err != nil {

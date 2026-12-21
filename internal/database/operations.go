@@ -136,8 +136,8 @@ func suspendSteps(applied v1alpha1.DatabaseApplied, spec v1alpha1.DatabaseSpec) 
 	return nil
 }
 
-func ImageToApply(statusImage, appliedVersion, desiredVersion, catalogImage string, refresh bool) string {
-	if statusImage == "" || refresh || desiredVersion != appliedVersion {
+func ImageToApply(statusImage, appliedVersion, wantedVersion, catalogImage string, refresh bool) string {
+	if statusImage == "" || refresh || wantedVersion != appliedVersion {
 		return catalogImage
 	}
 	return statusImage

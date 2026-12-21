@@ -44,23 +44,19 @@ func TestParseCephStatus(t *testing.T) {
 func TestCephProblems(t *testing.T) {
 	cases := map[string]struct {
 		report cephReport
-		health string
 		pgs    string
 	}{
-		"skipped":            {cephReport{Skipped: true}, "", ""},
-		"healthy":            {cephReport{Health: "HEALTH_OK", PGs: 33, CleanPGs: 33, UpOSDs: 1}, "", ""},
-		"no pools":           {cephReport{Health: "HEALTH_OK", UpOSDs: 1}, "", ""},
-		"no osd up":          {cephReport{Health: "HEALTH_OK"}, "ceph: no OSD is up", ""},
-		"warn and no osd":    {cephReport{Health: "HEALTH_WARN"}, "ceph: health is HEALTH_WARN", ""},
-		"warn and clean":     {cephReport{Health: "HEALTH_WARN", PGs: 33, CleanPGs: 33, UpOSDs: 1}, "ceph: health is HEALTH_WARN", ""},
-		"ok and not clean":   {cephReport{Health: "HEALTH_OK", PGs: 33, CleanPGs: 30, ActivePGs: 33, UpOSDs: 1}, "ceph: 3 of 33 PGs are not active+clean", "ceph: 3 of 33 PGs are not active+clean"},
-		"warn and not clean": {cephReport{Health: "HEALTH_WARN", PGs: 33, CleanPGs: 1, UpOSDs: 1}, "ceph: health is HEALTH_WARN", "ceph: 32 of 33 PGs are not active+clean"},
+		"skipped":            {cephReport{Skipped: true}, ""},
+		"healthy":            {cephReport{Health: "HEALTH_OK", PGs: 33, CleanPGs: 33, UpOSDs: 1}, ""},
+		"no pools":           {cephReport{Health: "HEALTH_OK", UpOSDs: 1}, ""},
+		"no osd up":          {cephReport{Health: "HEALTH_OK"}, ""},
+		"warn and no osd":    {cephReport{Health: "HEALTH_WARN"}, ""},
+		"warn and clean":     {cephReport{Health: "HEALTH_WARN", PGs: 33, CleanPGs: 33, UpOSDs: 1}, ""},
+		"ok and not clean":   {cephReport{Health: "HEALTH_OK", PGs: 33, CleanPGs: 30, ActivePGs: 33, UpOSDs: 1}, "ceph: 3 of 33 PGs are not active+clean"},
+		"warn and not clean": {cephReport{Health: "HEALTH_WARN", PGs: 33, CleanPGs: 1, UpOSDs: 1}, "ceph: 32 of 33 PGs are not active+clean"},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
-			if got := cephHealthProblem(tc.report); got != tc.health {
-				t.Fatalf("health problem %q, want %q", got, tc.health)
-			}
 			if got := cephPGProblem(tc.report); got != tc.pgs {
 				t.Fatalf("pg problem %q, want %q", got, tc.pgs)
 			}

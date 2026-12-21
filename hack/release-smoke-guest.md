@@ -46,18 +46,13 @@ profile uses 24 CPUs, 32 GiB RAM, and a 160 GiB root disk.
    cleanup, including `forward-native-teardown.json` for forward. An absent
    runner or failed cleanup cannot produce a passing receipt.
 
-The forward stage belongs to the schema-1 grouped receipt only. It upgrades
-the published v0.5.0, and the lean release, with `upgradeFrom: []`, is not
-such a target: see [the forward contract](e2e-upgrade-exact.md). The forward
-launcher prepares the exact files in [the approved forward
-contract](e2e-upgrade-exact.md). Reuse the authenticated published v0.5.0 and
-verified staged archives and binaries. Run the existing input checker with the
-held forward lock descriptor, and populate `source-harness` and `target-harness`
-from the pinned Git archives. Supply the relative file list from that approved
-assembly, including the exact adapter and `forward-inputs.json`. Keep the
-base and these inputs immutable with no writable aliases until teardown. The
+The forward stage belongs to the schema-1 grouped receipt only. No adapter
+in this repository prepares its inputs: the forward upgrade smoke was removed
+with the host upgrade, and the lean release is a fresh install only (see
+[the exact smoke guest script](e2e-upgrade-exact.md)). Keep the base and the
+inputs of any stage immutable with no writable aliases until teardown. The
 runner checks the local base SHA-256, file identity and input layout. It does
-not replace release authentication or the forward runtime verifier.
+not replace release authentication.
 
 Paths must be absolute, canonical and use ASCII letters, digits, `/`, `.`,
 `_`, or `-`. The evidence and input trees are separate owner-only `0700`

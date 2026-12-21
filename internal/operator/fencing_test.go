@@ -561,9 +561,6 @@ func TestFenceAutomaticGates(t *testing.T) {
 		"cordoned":      {func(w *fenceWorld) { n := w.node("n3"); n.Spec.Unschedulable = true; must(w.t, w.c.Update(w.ctx, &n)) }, "cordoned", true},
 		"osd up":        {func(w *fenceWorld) { w.ceph.osdUp["n3"] = true }, "OSDs [2] of the host are up", false},
 		"mon in quorum": {func(w *fenceWorld) { w.ceph.quorum = []string{"a", "b", "c"} }, "monitor c of the host is in quorum", false},
-		"upgrade": {func(w *fenceWorld) {
-			must(w.t, w.c.Create(w.ctx, &v1alpha1.NodeUpgrade{ObjectMeta: metav1.ObjectMeta{Name: "u-n3"}, Spec: v1alpha1.NodeUpgradeSpec{Node: "n3"}, Status: v1alpha1.NodeUpgradeStatus{Steps: []v1alpha1.NodeUpgradeStepStatus{{Name: v1alpha1.StepK0sUpdate, State: v1alpha1.StepRunning}}}}))
-		}, "NodeUpgrade step runs", true},
 		"bmc identity": {func(w *fenceWorld) {
 			h := w.host("n3")
 			h.Status.Inventory.Firmware.SystemUUID = "11111111-0000-0000-0000-000000000003"

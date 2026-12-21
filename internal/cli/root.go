@@ -23,7 +23,6 @@ func Commands() map[string]Command {
 		"join":              joinCommand,
 		"token":             tokenCommand,
 		"agent":             agentCommand,
-		"upgrade":           upgradeCommand,
 		"restart-workloads": restartWorkloadsCommand,
 		"authn":             authnCommand,
 		"login":             loginCommand,

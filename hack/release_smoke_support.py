@@ -1,10 +1,6 @@
-#!/usr/bin/env python3
-"""Check pinned inputs and offline host results for the grouped forward smoke."""
+"""Shared input checks and bundle identity helpers for the release smoke."""
 
-import argparse
 import hashlib
-import io
-import json
 import os
 import re
 import shlex
@@ -20,37 +16,25 @@ from release_bundle_contents import (
     amd64_manifest, checked_descriptor, descriptor_json, image_contents, image_file, json_mapping, read_oci_layout, small_member,
     tar_entries, yaml_mapping,
 )
-from release_smoke_receipt import INDEX, REPOSITORY, SHA256, _check_binding, _matches, _require_fields
-from release_stage_assets import SIGNATURE, SUMS, _digest, _file_state
+from release_smoke_receipt import INDEX, REPOSITORY, SHA256, _matches, _require_fields
+from release_stage_assets import SUMS, _digest, _file_state
 
-HARNESS = "4d349149b6b1e25238f2ac8851ec4b4cf40cdb5a"
+SIGNING_COMMIT = "4d349149b6b1e25238f2ac8851ec4b4cf40cdb5a"
 SIGNER = "C96BE1E772AAB912C6181D46C4185415A62D23FD"
-SOURCE_VERSION = "v0.5.0"
-SOURCE_TAG = "575d4c4572f8c6404c90d2882180a7196e0fbdf7"
-SOURCE_COMMIT = "2a2a3cee0d3b64172c1bfae4905782e3d88c9b1c"
-SOURCE_K0S = "v1.36.3+k0s.0"
 TARGET_K0S = "v1.36.3+k0s.1"
-SOURCE_SUMS = "880b886e1290441f5a309f4beeb2c1ff0ad9a4ba16f77f5a48967372242400a6"
-SOURCE_SIGNATURE = "05252cc359e41d4a802c5b2d054e720d57c356997f2fddf7c4f7af124865c40f"
-SOURCE_BINARY = "642119820150a1f252aaa5b5b70ec3a09f001f5e3f80eb98e912eaad8eba41e1"
-SOURCE_SIGNATURE_SIZE = 10579
-SOURCE_BINARY_SIZE = 90312611
-SOURCE_ARCHIVE_SIZE = 11564797349
 MAX_ARCHIVE_SIZE = 16 * 1024**3
 METADATA = {"bundle.yaml", "release/release.yaml"}
 PRODUCTS = {"bedrock": f"ghcr.io/{REPOSITORY}", "fabric": "ghcr.io/cloudyfolks-io/fabric"}
 FORWARD_LOG = "upgrade.log"
 FORWARD_EXIT = "upgrade-exit.json"
-FORWARD_LOG_LIMIT = 64 * 1024**2
 FORWARD_EXIT_LIMIT = 64 * 1024
 RUNTIME_LIMIT = 64 * 1024
-RUNTIME_SCHEMA = "bedrock-forward-runtime/v1"
-HARNESS_MARKER = "e2e-upgrade passed"
-ID128 = r"(?!0{32}$)[0-9a-f]{32}"
 OBJECT_ID = r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"
 # Kubernetes never assigns the nil UUID; evidence must not accept it as an object identity.
 LIVE_OBJECT_ID = r"(?!00000000-0000-0000-0000-000000000000$)" + OBJECT_ID
 FORWARD_NATIVE_TEARDOWN = "forward-native-teardown.json"
+GUEST_SCRIPT = "e2e-upgrade-exact-guest.sh"
+GUEST_SCRIPT_SHA256 = "92151ede0f85ad308467d0d73d48ebce201db37136faf21720918b31513ef1a4"
 
 
 def names(version):
@@ -140,7 +124,7 @@ def native_teardown_proof(raw, *, nonce, binding_sha256, guest, lima_home):
     }
 
 
-def git_forward(repo, *args):
+def git_run(repo, *args):
     env = {"PATH": os.environ.get("PATH", os.defpath), "LC_ALL": "C", "GIT_NO_REPLACE_OBJECTS": "1",
            "GIT_NO_LAZY_FETCH": "1", "GIT_OPTIONAL_LOCKS": "0", "GIT_CONFIG_NOSYSTEM": "1",
            "GIT_CONFIG_GLOBAL": os.devnull}
@@ -153,7 +137,7 @@ def verify_git_signatures(repo, objects):
     # The compiled fingerprint authenticates the public key from the pinned object.
     with tempfile.TemporaryDirectory(prefix="forward-gpg.") as temp:
         keyring = Path(temp) / "trusted.gpg"
-        keyring.write_bytes(git_forward(repo, "show", f"{HARNESS}:release/trust/promotion.gpg").stdout)
+        keyring.write_bytes(git_run(repo, "show", f"{SIGNING_COMMIT}:release/trust/promotion.gpg").stdout)
         program = Path(temp) / "gpg"
         program.write_text(
             "#!/bin/sh\nexec gpg --no-options --batch --no-tty --no-autostart --disable-dirmngr "
@@ -163,36 +147,13 @@ def verify_git_signatures(repo, objects):
         )
         program.chmod(0o700)
         for action, oid in objects:
-            status = git_forward(
+            status = git_run(
                 repo, "-c", "gpg.format=openpgp", "-c", f"gpg.openpgp.program={program}", action, "--raw", oid,
             )
             fingerprints = [line.split()[-1] for line in status.stderr.splitlines()
                             if line.startswith(b"[GNUPG:] VALIDSIG ")]
             if fingerprints != [SIGNER.encode("ascii")]:
                 raise ValueError(f"unexpected signer for {oid}")
-
-
-def verify_git(repo):
-    verify_git_signatures(repo, (("verify-tag", SOURCE_TAG), ("verify-commit", HARNESS)))
-    if git_forward(repo, "rev-parse", "--verify", f"{SOURCE_TAG}^{{commit}}").stdout.strip() != SOURCE_COMMIT.encode("ascii"):
-        raise ValueError("the signed published tag does not identify the pinned installer")
-
-
-def require_forward_lock(path, fd):
-    """Verify the existing Linux flock on the inherited open file description."""
-    if path.name != ".bedrock-exact-upgrade.lock" or not path.is_absolute() or path.resolve(strict=True) != path:
-        raise ValueError("expected the existing canonical forward lock path")
-    info = path.lstat()
-    if (
-        fd < 3 or not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
-        or info.st_nlink != 1 or info.st_mode & 0o022 or not os.path.samestat(info, os.fstat(fd))
-    ):
-        raise ValueError("inherited forward lock descriptor and path differ")
-    stamp = f"{os.major(info.st_dev):02x}:{os.minor(info.st_dev):02x}:{info.st_ino}"
-    fields = Path(f"/proc/self/fdinfo/{fd}").read_text(encoding="ascii").splitlines()
-    pattern = rf"lock:\s+\d+:\s+FLOCK\s+ADVISORY\s+WRITE\s+-?\d+\s+{stamp}\s+0\s+EOF"
-    if not any(re.fullmatch(pattern, line) for line in fields):
-        raise ValueError("forward lock is not held exclusively on the inherited descriptor")
 
 
 def bundle_products(bundle, *, repositories=PRODUCTS):
@@ -316,85 +277,10 @@ def release_identity(metadata, version, k0s, binary_sha, *, target=None):
         raise ValueError("Bedrock image digest differs from its bundle index")
     if target is not None and (
         image != f"{tagged}@{target['bedrock_index']}" or fabric["ref"] != target["fabric_ref"]
-        or SOURCE_VERSION not in release["upgradeFrom"]
         or release["bedrockChecksums"]["amd64"] != f"sha256:{binary_sha}"
     ):
-        raise ValueError("target does not match the approved offline pair or admit the published upgrade")
+        raise ValueError("target does not match the approved offline pair")
     return {"version": version, "k0s": k0s, "bedrock": bedrock, "fabric": fabric}
-
-
-def check_inputs(repo, published, staged, base, base_sha, binding):
-    """Read the exact materialized bytes from the parent artifact verifier."""
-    _check_binding(binding)
-    version = binding["tag"]
-    if version == SOURCE_VERSION or binding["source_sha"] == SOURCE_COMMIT:
-        raise ValueError("the staged release must differ from the published upgrade source")
-    for directory in (published, staged, base.parent):
-        private_path(directory, directory=True)
-    verify_git(repo)
-    checked_file(base, base_sha, MAX_ARCHIVE_SIZE)
-
-    source, source_binaries = names(SOURCE_VERSION)
-    target, target_binaries = names(version)
-    source_sums = checked_sums(published / SUMS, SOURCE_SUMS, [source, *source_binaries], maximum=288, size=288)
-    checked_file(published / SIGNATURE, SOURCE_SIGNATURE, SOURCE_SIGNATURE_SIZE, size=SOURCE_SIGNATURE_SIZE)
-    if source_sums[source_binaries[0]] != SOURCE_BINARY:
-        raise ValueError("published binary pin differs from signed v0.5.0 checksums")
-    checked_file(published / source_binaries[0], SOURCE_BINARY, SOURCE_BINARY_SIZE, size=SOURCE_BINARY_SIZE)
-
-    target_sums = checked_sums(staged / SUMS, binding["sha256sums_sha256"], [target, *target_binaries])
-    if target_sums[target] != binding["bundle_sha256"]:
-        raise ValueError("staged checksum file does not name the approved bundle")
-    checked_file(staged / target_binaries[0], target_sums[target_binaries[0]], MAX_ARCHIVE_SIZE)
-
-    source_meta, source_platforms = bundle_metadata(published / source, source_sums[source], size=SOURCE_ARCHIVE_SIZE)
-    target_meta, target_platforms = bundle_metadata(staged / target, binding["bundle_sha256"])
-    old = release_identity(source_meta, SOURCE_VERSION, SOURCE_K0S, SOURCE_BINARY)
-    new = release_identity(target_meta, version, TARGET_K0S, target_sums[target_binaries[0]], target=binding)
-    for role in PRODUCTS:
-        old[role].update(source_platforms[role])
-        new[role].update(target_platforms[role])
-    return {
-        "schema": "bedrock-forward-inputs/v1", "harness": HARNESS, "source_tag": SOURCE_TAG,
-        "source_commit": SOURCE_COMMIT, "binding": binding, "base_sha256": base_sha,
-        "source": {**old, "archive_sha256": source_sums[source], "binary_sha256": SOURCE_BINARY},
-        "target": {**new, "archive_sha256": binding["bundle_sha256"], "binary_sha256": target_sums[target_binaries[0]]},
-    }
-
-
-def _frame_bytes(frame, run):
-    _require_fields(frame, ("schema", "harness", "source_tag", "source_commit", "binding", "base_sha256",
-                            "source", "target"), "forward input frame")
-    binding = frame["binding"]
-    _check_binding(binding)
-    binding_hash = hashlib.sha256(json.dumps(binding, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
-    if (
-        run.stage != "forward" or not _matches(ID128, run.nonce)
-        or run.binding_sha256 != binding_hash or not _matches(SHA256, frame["base_sha256"])
-        or (frame["schema"], frame["harness"], frame["source_tag"], frame["source_commit"])
-        != ("bedrock-forward-inputs/v1", HARNESS, SOURCE_TAG, SOURCE_COMMIT)
-    ):
-        raise ValueError("checked forward input frame does not match this run")
-    for phase, version, k0s in (("source", SOURCE_VERSION, SOURCE_K0S), ("target", binding["tag"], TARGET_K0S)):
-        release = frame[phase]
-        _require_fields(release, ("version", "k0s", "archive_sha256", "binary_sha256", *PRODUCTS), phase)
-        if ((release["version"], release["k0s"]) != (version, k0s)
-                or not all(_matches(SHA256, release[key]) for key in ("archive_sha256", "binary_sha256"))):
-            raise ValueError(f"invalid checked forward {phase} release")
-        for role in PRODUCTS:
-            image = release[role]
-            _require_fields(image, ("ref", "digest", "manifest", "config"), f"forward {phase} {role}")
-            tagged = rf"{re.escape(PRODUCTS[role])}:[0-9A-Za-z_][0-9A-Za-z_.-]{{0,127}}"
-            if (not all(_matches(INDEX, image[key]) for key in ("digest", "manifest", "config"))
-                    or not _matches(rf"{tagged}(?:@{image['digest']})?", image["ref"])):
-                raise ValueError(f"invalid checked forward {phase} {role} graph")
-    target = frame["target"]
-    if (target["archive_sha256"] != binding["bundle_sha256"] or frame["source"]["binary_sha256"] != SOURCE_BINARY
-            or target["bedrock"]["digest"] != binding["bedrock_index"] or target["fabric"]["ref"] != binding["fabric_ref"]
-            or target["fabric"]["digest"] != binding["fabric_ref"].rsplit("@", 1)[1]
-            or target["bedrock"]["ref"] != f"{PRODUCTS['bedrock']}:{binding['tag']}@{binding['bedrock_index']}"):
-        raise ValueError("checked forward releases do not match their pins")
-    return json.dumps(frame, sort_keys=True).encode() + b"\n"
 
 
 def runtime_pod_image_ids(repository, image):
@@ -460,94 +346,6 @@ def _positive_int(value):
     return type(value) is int and 0 < value < 2**63
 
 
-def _check_journal(journal):
-    counts = ("source_entries", "upgraded_entries", "restore_entries")
-    epochs = ("source_controller", "upgraded_controller", "restored_controller")
-    start, end = "replay_started_monotonic_us", "observed_until_monotonic_us"
-    _require_fields(journal, (*counts, *epochs, start, end, "entries", "boot_id"), "forward journal")
-    if (not _matches(ID128, journal["boot_id"])
-            or not all(_positive_int(journal[field]) for field in (*counts, start, end, "entries"))
-            or sum(journal[field] for field in counts) > journal["entries"]):
-        raise ValueError("invalid forward journal boot, bounds or entry counts")
-    invocations, active = set(), []
-    boundary = "restore_boundary_monotonic_us"
-    for epoch in epochs:
-        controller = journal[epoch]
-        fields = ("boot_id", "invocation_id", "active_at", "active_monotonic_us")
-        _require_fields(controller, (*fields, boundary) if epoch == "upgraded_controller" else fields, epoch)
-        if (controller["boot_id"] != journal["boot_id"] or not _matches(ID128, controller["invocation_id"])
-                or not _matches(r"[ -~]{1,128}", controller["active_at"])
-                or not _positive_int(controller["active_monotonic_us"])):
-            raise ValueError(f"invalid forward journal {epoch} identity")
-        invocations.add(controller["invocation_id"])
-        active.append(controller["active_monotonic_us"])
-    source, upgraded, restored = active
-    before_restore = journal["upgraded_controller"][boundary]
-    if (len(invocations) != 3 or not _positive_int(before_restore)
-            or not journal[start] <= source < upgraded <= before_restore < restored <= journal[end]):
-        raise ValueError("forward journal requires three ordered invocations in one replay boot")
-
-
-def forward_runtime_proof(raw, *, run, frame, exit_code):
-    """Validate exact log bytes against the checked input frame and build the six forward observations."""
-    if type(exit_code) is not int or exit_code != 0:
-        raise ValueError("forward guest did not exit successfully")
-    if type(raw) is not bytes or not 0 < len(raw) <= FORWARD_LOG_LIMIT or not raw.endswith(b"\n"):
-        raise ValueError("invalid or incomplete forward log")
-    frame_raw = _frame_bytes(frame, run)
-    runtime_start = raw.rfind(b"\n", 0, len(raw) - 1) + 1
-    if not 1 < len(raw) - runtime_start <= RUNTIME_LIMIT + 1:
-        raise ValueError("invalid terminal forward runtime size")
-    runtime_raw = raw[runtime_start:]
-    log = io.BytesIO(raw)
-    marker = HARNESS_MARKER.encode() + b"\n"
-    markers = 0
-    while log.tell() < runtime_start:
-        line = log.readline()
-        if line == marker:
-            markers += 1
-        elif line.lstrip(b" \t\r").startswith(b"{"):
-            try:
-                candidate = json_mapping(line.decode("utf-8"))
-            except (ValueError, RecursionError):
-                continue
-            if candidate.get("schema") == RUNTIME_SCHEMA:
-                raise ValueError("forward log contains a nonterminal runtime record")
-    if markers != 1:
-        raise ValueError("forward log requires one signed harness pass and one terminal runtime record")
-    try:
-        runtime = json_mapping(runtime_raw.decode("utf-8"))
-    except (ValueError, RecursionError) as exc:
-        raise ValueError("invalid terminal forward runtime JSON") from exc
-    _require_fields(runtime, ("schema", "observations", "journal"), "forward runtime")
-    if runtime["schema"] != RUNTIME_SCHEMA:
-        raise ValueError("unexpected terminal forward runtime schema")
-    cluster_uid = check_runtime_images(runtime["observations"], {phase: frame[phase] for phase in ("source", "target")})
-    journal = runtime["journal"]
-    _check_journal(journal)
-    common = {
-        "schema": "bedrock-forward-runtime-proof/v1", "harness": HARNESS,
-        "upgrade_log_sha256": hashlib.sha256(raw).hexdigest(),
-        "input_frame_sha256": hashlib.sha256(frame_raw).hexdigest(),
-        "runtime_sha256": hashlib.sha256(runtime_raw).hexdigest(),
-    }
-    return {
-        "base_identity": {**common, "base_sha256": frame["base_sha256"], "boot_id": journal["boot_id"]},
-        "release_identity": {**common, "input_frame": frame, "cluster_uid": cluster_uid,
-                             "observations": runtime["observations"]},
-        "authn": {**common, "assert_authn": True, "harness_marker": HARNESS_MARKER},
-        "dns": {**common, "cluster_dns": True, "harness_marker": HARNESS_MARKER},
-        "forward_upgrade": {**common, "exit_code": exit_code, "harness_marker": HARNESS_MARKER, "journal": journal},
-        "encrypted_etcd_restore": {**common, "sealed_snapshot_restore": True, "cluster_uid": cluster_uid,
-                                   "restored_controller": journal["restored_controller"]},
-    }
-
-
-def verify_forward_log(run, frame, exit_code, raw):
-    """Validate already-read log bytes with a caller-verified exit status."""
-    return forward_runtime_proof(raw, run=run, frame=frame, exit_code=exit_code)
-
-
 def clean_guest_command_exit(raw):
     """Check the runner's exact exit schema for a successful, reaped command."""
     if type(raw) is not bytes or not 0 < len(raw) <= FORWARD_EXIT_LIMIT:
@@ -564,61 +362,25 @@ def clean_guest_command_exit(raw):
     return status["exit"]
 
 
-def replay_forward_evidence(run, frame, records):
-    """Rebuild observations from the exact native runner log and exit record."""
-    _require_fields(records, (FORWARD_LOG, FORWARD_EXIT), "forward runner evidence")
-    exit_raw = records[FORWARD_EXIT]
-    exit_code = clean_guest_command_exit(exit_raw)
-    observations = forward_runtime_proof(records[FORWARD_LOG], run=run, frame=frame, exit_code=exit_code)
-    observations["forward_upgrade"]["guest_exit_sha256"] = hashlib.sha256(exit_raw).hexdigest()
-    return observations
-
-
-def forward_stage_observations(run, frame):
-    """Read the closed, durable native runner evidence from the pinned stage directory."""
-    from release_grouped_smoke import evidence_bytes
-
-    directory = os.open(run.directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-    try:
-        info = os.fstat(directory)
-        if (info.st_dev, info.st_ino) != run.directory_identity:
-            raise ValueError("forward evidence directory changed")
-        records = {
-            FORWARD_LOG: evidence_bytes(FORWARD_LOG, directory, limit=FORWARD_LOG_LIMIT),
-            FORWARD_EXIT: evidence_bytes(FORWARD_EXIT, directory, limit=FORWARD_EXIT_LIMIT),
-        }
-        if not os.path.samestat(info, run.directory.lstat()):
-            raise ValueError("forward evidence directory changed")
-        return replay_forward_evidence(run, frame, records)
-    finally:
-        os.close(directory)
-
-
-def main():
-    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
-    parser.add_argument("--check", action="store_true", required=True)
-    parser.add_argument("--repo", type=Path, required=True)
-    parser.add_argument("--published", type=Path, required=True)
-    parser.add_argument("--staged", type=Path, required=True)
-    parser.add_argument("--base-image", type=Path, required=True)
-    parser.add_argument("--base-sha256", required=True, help="pin from the approved desktop inputs")
-    parser.add_argument("--binding", type=Path, required=True, help="independently approved release binding")
-    parser.add_argument("--forward-lock", type=Path)
-    parser.add_argument("--forward-lock-fd", type=int)
-    args = parser.parse_args()
-    try:
-        if (args.forward_lock is None) != (args.forward_lock_fd is None):
-            raise ValueError("supply both the forward lock path and its inherited descriptor")
-        if args.forward_lock is not None:
-            require_forward_lock(args.forward_lock, args.forward_lock_fd)
-        frame = check_inputs(args.repo, args.published, args.staged, args.base_image, args.base_sha256,
-                             json_mapping(private_bytes(args.binding, 4096)))
-        if args.forward_lock is not None:
-            require_forward_lock(args.forward_lock, args.forward_lock_fd)
-        print(json.dumps(frame, sort_keys=True))
-    except (KeyError, OSError, TypeError, ValueError, subprocess.SubprocessError, tarfile.TarError) as exc:
-        parser.exit(1, f"forward inputs rejected: {exc}\n")
-
-
-if __name__ == "__main__":
-    main()
+def harness_files(repo, commit, prefix, pins, paths):
+    """Verify names, modes and bytes independently of Git object integrity."""
+    listing = git_run(repo, "ls-tree", "-rz", commit, "--", *paths).stdout
+    if not listing.endswith(b"\0"):
+        raise ValueError("missing or malformed harness listing")
+    entries = {}
+    for entry in listing[:-1].split(b"\0"):
+        metadata, name = entry.decode("ascii").split("\t", 1)
+        mode, kind, oid = metadata.split()
+        if name not in pins or name in entries or kind != "blob" or mode != pins[name][0]:
+            raise ValueError(f"unexpected harness entry or mode: {name}")
+        entries[name] = oid
+    if entries.keys() != pins.keys():
+        raise ValueError("missing entry in the pinned harness")
+    files = {}
+    for name, oid in entries.items():
+        mode, digest = pins[name]
+        raw = git_run(repo, "cat-file", "blob", oid).stdout
+        if hashlib.sha256(raw).hexdigest() != digest:
+            raise ValueError(f"harness digest mismatch: {name}")
+        files[Path(prefix) / name] = (raw, mode == "100755")
+    return files

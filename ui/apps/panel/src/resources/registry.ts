@@ -105,7 +105,6 @@ interface Row {
 
 const t = {
   hosts: msg({ id: "nav.item.hosts", message: "Hosts" }),
-  upgrades: msg({ id: "nav.item.upgrades", message: "Upgrades" }),
   settings: msg({ id: "nav.item.settings", message: "Settings" }),
   addons: msg({ id: "nav.item.addons", message: "Addons" }),
   tenants: msg({ id: "nav.item.tenants", message: "Tenants" }),
@@ -144,8 +143,6 @@ function row(r: Omit<Row, "actions" | "createPath" | "validate" | "uiSchema" | "
 
 const rows: Row[] = [
   row({ kind: "Host", plural: "hosts", scope: "Cluster", perspective: "admin", section: "Infrastructure", path: "hosts", title: t.hosts, create: false, edit: true }),
-  row({ kind: "Cluster", plural: "clusters", scope: "Cluster", perspective: "admin", section: "Infrastructure", path: "upgrades", title: t.upgrades, create: false, edit: true }),
-  row({ kind: "Release", plural: "releases", scope: "Cluster", perspective: "admin", section: "Infrastructure", path: "upgrades", title: t.upgrades, create: false, edit: false }),
   row({ kind: "NetworkPeering", plural: "networkpeerings", scope: "Cluster", perspective: "admin", section: "Infrastructure", path: "network-peerings", title: t.networkPeerings, create: true, edit: false, actions: [del("typed")] }),
   row({ kind: "Setting", plural: "settings", scope: "Cluster", perspective: "admin", section: "Platform", path: "settings", title: t.settings, create: false, edit: true }),
   row({ kind: "Addon", plural: "addons", scope: "Cluster", perspective: "admin", section: "Platform", path: "addons", title: t.addons, create: false, edit: true }),
@@ -201,7 +198,7 @@ export const definitions: ResourceDef[] = rows.map((r) => ({
   ...(r.refFields === undefined ? {} : { refFields: r.refFields }),
 }));
 
-export const notShown: readonly string[] = ["HostConfig", "ClusterConfig", "NodeUpgrade"];
+export const notShown: readonly string[] = ["HostConfig", "ClusterConfig", "Cluster"];
 
 export const authnKinds: readonly string[] = [
   "APIToken",

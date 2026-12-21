@@ -539,7 +539,6 @@ func TestMaintenanceProblems(t *testing.T) {
 		"the host itself fenced": {func(f *maintenanceFacts) {
 			f.Host.Status.Fencing = &v1alpha1.HostFencingStatus{Phase: v1alpha1.FencePhaseSuspected}
 		}, []string{"the host itself is Suspected"}},
-		"upgrade": {func(f *maintenanceFacts) { f.Upgrades = []string{"the upgrade to v2 runs"} }, []string{"the upgrade to v2 runs"}},
 		"etcd would lose its quorum": {func(f *maintenanceFacts) {
 			f.Hosts[0].Status.Checks.EtcdHealthy = false
 		}, []string{"etcd: without the host only 1 of 3 controllers is healthy (n2), etcd needs 2 for its quorum"}},
@@ -586,6 +585,7 @@ func TestMaintenanceProblems(t *testing.T) {
 			f.VMIs = []unstructured.Unstructured{vmi("db", false), vmi("web", true)}
 			f.VMs = []unstructured.Unstructured{vm("db", nil)}
 		}, []string{"vms: tenant-a/db cannot live-migrate (DisksNotLiveMigratable) and lacks bedrock.cloudyfolks.io/allow-shutdown=true"}},
+		"release being applied": {func(f *maintenanceFacts) { f.Applying = true }, []string{"a release is being applied"}},
 		"vm that may shut down": {func(f *maintenanceFacts) {
 			f.VMIs = []unstructured.Unstructured{vmi("db", false)}
 			f.VMs = []unstructured.Unstructured{vm("db", map[string]any{allowShutdownAnnotation: "true"})}

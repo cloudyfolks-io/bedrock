@@ -473,18 +473,16 @@ func ToCluster(cfg v1alpha1.ClusterConfig) v1alpha1.Cluster {
 	return v1alpha1.Cluster{
 		ObjectMeta: metav1.ObjectMeta{Name: v1alpha1.ClusterName, Labels: map[string]string{v1alpha1.LabelKind: "Cluster", v1alpha1.LabelName: v1alpha1.ClusterName}},
 		Spec: v1alpha1.ClusterSpec{
-			DesiredVersion:  cfg.Spec.Version,
-			API:             cfg.Spec.API,
-			NodeConcurrency: 1,
-			Registry:        v1alpha1.RegistrySpec{Mirror: cfg.Spec.Registry.Mirror},
-			Encryption:      *cfg.Spec.Encryption.DeepCopy(),
-			PodCIDR:         NetworksOf(cfg).Pod,
-			ServiceCIDR:     NetworksOf(cfg).Service,
-			JoinCIDR:        NetworksOf(cfg).Join,
-			PodMTU:          cfg.Spec.Network.PodMTU,
-			ManagementCIDR:  cfg.Spec.Network.ManagementCIDR,
-			TenantLegs:      cfg.DeepCopy().Spec.Network.TenantLegs,
-			Storage:         v1alpha1.ClusterStorageSpec{Adopt: adoptWithoutKeyFile(cfg.Spec.Storage.Adopt)},
+			API:            cfg.Spec.API,
+			Registry:       v1alpha1.RegistrySpec{Mirror: cfg.Spec.Registry.Mirror},
+			Encryption:     *cfg.Spec.Encryption.DeepCopy(),
+			PodCIDR:        NetworksOf(cfg).Pod,
+			ServiceCIDR:    NetworksOf(cfg).Service,
+			JoinCIDR:       NetworksOf(cfg).Join,
+			PodMTU:         cfg.Spec.Network.PodMTU,
+			ManagementCIDR: cfg.Spec.Network.ManagementCIDR,
+			TenantLegs:     cfg.DeepCopy().Spec.Network.TenantLegs,
+			Storage:        v1alpha1.ClusterStorageSpec{Adopt: adoptWithoutKeyFile(cfg.Spec.Storage.Adopt)},
 		},
 	}
 }

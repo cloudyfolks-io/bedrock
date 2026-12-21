@@ -23,6 +23,7 @@ import (
 
 	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/k0s"
+	"github.com/cloudyfolks-io/bedrock/internal/release"
 	"github.com/cloudyfolks-io/bedrock/internal/settings"
 )
 
@@ -152,6 +153,8 @@ type OVNTLSRenewer struct {
 	Reader client.Reader
 	Exec   ExecFunc
 	Now    func() time.Time
+	// Release is the version of the release that the operator embeds.
+	Release string
 }
 
 func (r *OVNTLSRenewer) NeedLeaderElection() bool { return true }
@@ -279,7 +282,7 @@ func (r *OVNTLSRenewer) renew(ctx context.Context, fabric, caSecret corev1.Secre
 }
 
 // startRotation keeps a new CA with the phase TrustBoth, once Fabric runs
-// fully and no upgrade runs.
+// fully and no release is being applied.
 func (r *OVNTLSRenewer) startRotation(ctx context.Context, ca *corev1.Secret, now time.Time) (time.Duration, error) {
 	if problem, err := r.fabricProblem(ctx); err != nil || problem != "" {
 		if problem != "" {
@@ -429,8 +432,8 @@ func (r *OVNTLSRenewer) fabricProblem(ctx context.Context) (string, error) {
 	if err != nil && !apierrors.IsNotFound(err) {
 		return "", err
 	}
-	if cluster.Status.Upgrade != nil {
-		return "an upgrade runs", nil
+	if release.Pending(cluster, r.Release) {
+		return "the release is being applied", nil
 	}
 	for _, member := range ovnMembers {
 		problem, err := r.workloadProblem(ctx, member)

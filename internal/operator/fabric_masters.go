@@ -60,7 +60,7 @@ func (r *ClusterReconciler) reconcileFabricMasters(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	env := r.upgradeEnv()
+	env := r.rolloutEnv()
 	steps := growthSteps(central, masters)
 	base := release.WithPodMTU(vars, cluster.Spec.PodMTU)
 	err = r.growCentral(ctx, base, steps)

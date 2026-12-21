@@ -222,10 +222,6 @@ func TestReleaseAppliesHelmHooksOnlyForMatchingEvents(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertSeen([]string{"before-upgrade", "before-ready", "regular", "after-upgrade"})
-	if err := UpgradeGroup(ctx, c, bundle, nil, gates, time.Second, time.Minute, "fabric", SkipHook, beforeReady, SkipHook); err != nil {
-		t.Fatal(err)
-	}
-	assertSeen([]string{"before-upgrade", "before-ready", "regular", "after-upgrade"})
 	if err := InstallGroup(ctx, c, bundle, nil, gates, time.Second, time.Minute, "fabric", SkipHook, SkipHook); err != nil {
 		t.Fatal(err)
 	}

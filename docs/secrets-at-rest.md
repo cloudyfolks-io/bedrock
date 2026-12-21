@@ -56,7 +56,7 @@ After you restore the file by hand, set the mode to `0600` and the owner to
 
 ## Backups do not hold the key
 
-The etcd snapshots and the backups of `bedrock upgrade` do not hold the key.
+The etcd snapshots do not hold the key.
 This is on purpose. `k0s backup` archives `/var/lib/k0s/pki`, and Bedrock
 keeps the key outside of that directory. A backup alone does not show the
 Secrets.
@@ -166,7 +166,7 @@ The operator gives a node its turn with the annotation
 `bedrock.cloudyfolks.io/encryption-apply` on the Host. The agent reads the
 new content with the admin kubeconfig of the node, writes the file, restarts
 `k0scontroller` and waits for `/readyz`. A rotation does not start, and it
-does not go on, during an upgrade.
+does not go on, while a node upgrade restarts k0s.
 
 ### If a rotation stops
 
@@ -306,8 +306,8 @@ cannot change after install.
 
 ## Limits
 
-- A cluster installed before 0.5 is not encrypted. An upgrade does not
-  enable encryption. `bedrock init` on such a node does not enable it.
+- A cluster installed before 0.5 is not encrypted. The operator does not
+  enable encryption on it. `bedrock init` on such a node does not enable it.
 - You cannot switch between AES-GCM and KMS v2 after install.
 - Rotation works only with AES-GCM. A KMS v2 cluster rotates the key in its
   KMS service.

@@ -144,18 +144,25 @@ func TestCertRenewalWaitsForAControllerNodeThatIsNotReady(t *testing.T) {
 	}
 }
 
-func TestCertRenewalWaitsForUpgradesAndOtherGrants(t *testing.T) {
-	in := renewInput(renewHost("a", 10*24*time.Hour), renewHost("b", year), renewHost("c", year))
-	in.Upgrading = true
-	if got := nextCertRenewal(in); got.Grant != "" || got.Waiting != "an upgrade runs" {
-		t.Fatalf("decision %+v", got)
-	}
+func TestCertRenewalWaitsForOtherGrants(t *testing.T) {
 	for _, annotation := range []string{v1alpha1.AnnotationAuthnRestart, v1alpha1.AnnotationEncryptionApply} {
 		b := renewHost("b", year)
 		b.Annotations[annotation] = "x"
 		if got := nextCertRenewal(renewInput(renewHost("a", 10*24*time.Hour), b, renewHost("c", year))); got.Grant != "" || !strings.Contains(got.Waiting, "host b holds") {
 			t.Fatalf("%s: decision %+v", annotation, got)
 		}
+	}
+}
+
+func TestCertRenewalWaitsWhileAReleaseIsApplied(t *testing.T) {
+	in := renewInput(renewHost("a", 10*24*time.Hour), renewHost("b", year), renewHost("c", year))
+	in.Applying = true
+	if got := nextCertRenewal(in); got.Grant != "" || !strings.Contains(got.Waiting, "release is being applied") {
+		t.Fatalf("decision %+v", got)
+	}
+	in.Applying = false
+	if got := nextCertRenewal(in); got.Grant != "a" {
+		t.Fatalf("decision %+v", got)
 	}
 }
 

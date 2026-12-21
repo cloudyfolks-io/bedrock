@@ -5,7 +5,7 @@ from pathlib import Path
 
 from release_core_evidence import CORE_STAGE_CHECKS, NONCE, _json_bytes
 from release_grouped_smoke import StageGuest, StageRun, evidence_bytes, pinned_evidence
-from release_smoke_forward import FORWARD_EXIT_LIMIT, LIVE_OBJECT_ID, checked_file, clean_guest_command_exit
+from release_smoke_support import FORWARD_EXIT_LIMIT, LIVE_OBJECT_ID, checked_file, clean_guest_command_exit
 from release_smoke_guest import GuestRunner
 from release_smoke_receipt import SHA256, _matches, _require_fields
 

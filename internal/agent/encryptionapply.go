@@ -31,10 +31,6 @@ func ApplyEncryption(ctx context.Context, c client.Client, deps Deps, report fun
 	if readEncryptionFailure(deps.Root) == grant {
 		return resumeRollback(ctx, deps, grant)
 	}
-	upgrading, err := nodeUpgrading(ctx, c, deps.Node)
-	if err != nil || upgrading {
-		return err
-	}
 	current, err := os.ReadFile(filepath.Join(deps.Root, encryption.File))
 	if err != nil {
 		return nil

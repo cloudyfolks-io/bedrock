@@ -1,17 +1,14 @@
 package agent
 
 import (
-	"context"
 	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
 	"testing"
 
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	sigyaml "sigs.k8s.io/yaml"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/release"
 )
 
@@ -32,7 +29,7 @@ func TestAdoptFilesATarballIntoEveryVersionThatNamesIt(t *testing.T) {
 	root := t.TempDir()
 	writeImageTarball(t, root, "shared.tar")
 	writeImageTarball(t, root, "new.tar")
-	if err := adoptK0sImages(root, twoVersionLists, "v0.3.0"); err != nil {
+	if err := adoptK0sImages(root, twoVersionLists); err != nil {
 		t.Fatal(err)
 	}
 	for _, kept := range []string{archiveFile(root, "v0.2.0", "shared.tar"), archiveFile(root, "v0.3.0", "shared.tar"), archiveFile(root, "v0.3.0", "new.tar")} {
@@ -51,7 +48,7 @@ func TestAdoptFilesATarballIntoEveryVersionThatNamesIt(t *testing.T) {
 func TestAdoptLeavesATarballThatNoVersionNamesUntouched(t *testing.T) {
 	root := t.TempDir()
 	writeImageTarball(t, root, "stranger.tar")
-	if err := adoptK0sImages(root, twoVersionLists, "v0.3.0"); err != nil {
+	if err := adoptK0sImages(root, twoVersionLists); err != nil {
 		t.Fatal(err)
 	}
 	if readFixtureFile(t, k0sFile(root, "stranger.tar")) != "tar" {
@@ -61,9 +58,9 @@ func TestAdoptLeavesATarballThatNoVersionNamesUntouched(t *testing.T) {
 
 func TestAdoptFilesAirgapTarballsByVersion(t *testing.T) {
 	root := t.TempDir()
-	writeFixtureFile(t, k0sFile(root, "k0s-airgap.tar"), "old airgap")
+	writeFixtureFile(t, k0sFile(root, "k0s-airgap-v0.2.0.tar"), "old airgap")
 	writeFixtureFile(t, k0sFile(root, "k0s-airgap-v0.3.0.tar"), "new airgap")
-	if err := adoptK0sImages(root, nil, "v0.2.0"); err != nil {
+	if err := adoptK0sImages(root, nil); err != nil {
 		t.Fatal(err)
 	}
 	for version, want := range map[string]string{"v0.2.0": "old airgap", "v0.3.0": "new airgap"} {
@@ -76,26 +73,11 @@ func TestAdoptFilesAirgapTarballsByVersion(t *testing.T) {
 	}
 }
 
-func TestAdoptFilesAnUnversionedAirgapUnderTheReleaseItCameFromBesideTheNewOne(t *testing.T) {
-	root := t.TempDir()
-	writeFixtureFile(t, k0sFile(root, "k0s-airgap-v0.6.0.tar"), "new airgap")
-	writeFixtureFile(t, k0sFile(root, "k0s-airgap.tar"), "old airgap")
-	if err := adoptK0sImages(root, nil, "v0.5.0"); err != nil {
-		t.Fatal(err)
-	}
-	if readFixtureFile(t, archiveFile(root, "v0.6.0", "k0s-airgap.tar")) != "new airgap" || readFixtureFile(t, archiveFile(root, "v0.5.0", "k0s-airgap.tar")) != "old airgap" {
-		t.Fatal("each airgap must sit under its own version")
-	}
-	if len(k0sDirEntries(t, root)) != 0 {
-		t.Fatalf("left %v", k0sDirEntries(t, root))
-	}
-}
-
 func TestAdoptRemovesAnUnversionedAirgapThatIsAlreadyArchived(t *testing.T) {
 	root := t.TempDir()
 	writeFixtureFile(t, archiveFile(root, "v0.5.0", "k0s-airgap.tar"), "same")
 	writeFixtureFile(t, k0sFile(root, "k0s-airgap.tar"), "same")
-	if err := adoptK0sImages(root, nil, ""); err != nil {
+	if err := adoptK0sImages(root, nil); err != nil {
 		t.Fatal(err)
 	}
 	if len(k0sDirEntries(t, root)) != 0 {
@@ -107,7 +89,7 @@ func TestAdoptNeverDeletesASourceThatDiffersFromTheArchivedFile(t *testing.T) {
 	root := t.TempDir()
 	writeFixtureFile(t, archiveFile(root, "v0.3.0", "k0s-airgap.tar"), "other content")
 	writeImageTarball(t, root, "k0s-airgap.tar")
-	if err := adoptK0sImages(root, nil, "v0.3.0"); err != nil {
+	if err := adoptK0sImages(root, nil); err != nil {
 		t.Fatal(err)
 	}
 	if readFixtureFile(t, k0sFile(root, "k0s-airgap.tar")) != "tar" {
@@ -123,7 +105,7 @@ func TestAdoptRemovesASourceEqualToTheArchivedFile(t *testing.T) {
 	writeFixtureFile(t, archiveFile(root, "v0.3.0", "new.tar"), "tar")
 	writeImageTarball(t, root, "new.tar")
 	for range 2 {
-		if err := adoptK0sImages(root, twoVersionLists, "v0.3.0"); err != nil {
+		if err := adoptK0sImages(root, twoVersionLists); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -139,7 +121,7 @@ func TestAdoptSkipsLinksTheAgentMade(t *testing.T) {
 	if err := recordLinks(root, []string{"v0.2.0-old.tar"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := adoptK0sImages(root, twoVersionLists, "v0.3.0"); err != nil {
+	if err := adoptK0sImages(root, twoVersionLists); err != nil {
 		t.Fatal(err)
 	}
 	if !exists(k0sFile(root, "v0.2.0-old.tar")) || exists(archiveFile(root, "v0.3.0", "v0.2.0-old.tar")) {
@@ -156,7 +138,7 @@ func TestAdoptSkipsAFileThatIsTheSameInodeAsAnArchivedFile(t *testing.T) {
 	if err := os.Link(archiveFile(root, "v0.2.0", "old.tar"), k0sFile(root, "restore-script-name.tar")); err != nil {
 		t.Fatal(err)
 	}
-	if err := adoptK0sImages(root, twoVersionLists, "v0.3.0"); err != nil {
+	if err := adoptK0sImages(root, twoVersionLists); err != nil {
 		t.Fatal(err)
 	}
 	if !exists(k0sFile(root, "restore-script-name.tar")) {
@@ -165,111 +147,45 @@ func TestAdoptSkipsAFileThatIsTheSameInodeAsAnArchivedFile(t *testing.T) {
 }
 
 func TestAdoptWithoutTheK0sDirectoryDoesNothing(t *testing.T) {
-	if err := adoptK0sImages(t.TempDir(), twoVersionLists, "v0.3.0"); err != nil {
+	if err := adoptK0sImages(t.TempDir(), twoVersionLists); err != nil {
 		t.Fatal(err)
 	}
 }
 
-func TestReleaseListsReadsBundleManifestsOfTheDepotAndTheArchive(t *testing.T) {
+func TestReleaseListsReadsTheBundleManifestsOfTheArchive(t *testing.T) {
 	root := t.TempDir()
 	spec, err := sigyaml.Marshal(release.BundleSpec{Version: "v0.3.0", Images: []release.BundleImage{{Ref: pinnedImage, File: release.ImageFileName(pinnedImage)}}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	writeFixtureFile(t, filepath.Join(root, "var/lib/bedrock/depot/v0.3.0", runtime.GOARCH, release.BundleFileName), string(spec))
-	got := releaseLists(t.Context(), nil, root)
+	writeFixtureFile(t, archiveFile(root, "v0.3.0", release.BundleFileName), string(spec))
+	got := releaseLists(root)
 	if !slices.Equal(got["v0.3.0"], []string{release.ImageFileName(pinnedImage)}) {
 		t.Fatalf("lists %v", got)
 	}
 }
 
-func TestRetainArchiveCarriesSharedTarballsAndDropsOtherVersions(t *testing.T) {
-	root := t.TempDir()
-	writeFixtureFile(t, archiveFile(root, "v0.2.0", "shared.tar"), "shared")
-	writeFixtureFile(t, archiveFile(root, "v0.2.0", "old.tar"), "old")
-	writeFixtureFile(t, archiveFile(root, "v0.3.0", "new.tar"), "new")
-	if err := retainArchive(root, "v0.3.0", []string{"shared.tar", "new.tar"}); err != nil {
-		t.Fatal(err)
+func namesOf(t *testing.T, refs ...string) []string {
+	t.Helper()
+	var names []string
+	for _, ref := range refs {
+		refNames, err := release.ContainerdNames(ref)
+		if err != nil {
+			t.Fatal(err)
+		}
+		names = append(names, refNames...)
 	}
-	if readFixtureFile(t, archiveFile(root, "v0.3.0", "shared.tar")) != "shared" || readFixtureFile(t, archiveFile(root, "v0.3.0", "new.tar")) != "new" {
-		t.Fatal("the kept version must hold its own and the shared tarballs")
-	}
-	if exists(filepath.Join(root, archiveDir, "v0.2.0")) {
-		t.Fatal("the other version must be removed")
-	}
+	return names
 }
 
-func TestRetainArchiveRemovesFilesTheKeptListDoesNotName(t *testing.T) {
-	root := t.TempDir()
-	writeFixtureFile(t, archiveFile(root, "v0.3.0", "new.tar"), "new")
-	writeFixtureFile(t, archiveFile(root, "v0.3.0", "stale.tar"), "stale")
-	writeFixtureFile(t, archiveFile(root, "v0.3.0", "k0s-airgap.tar"), "airgap")
-	writeFixtureFile(t, archiveFile(root, "v0.3.0", release.BundleFileName), "manifest")
-	if err := retainArchive(root, "v0.3.0", archiveFileNames([]string{pinnedImage})); err != nil {
-		t.Fatal(err)
-	}
-	if exists(archiveFile(root, "v0.3.0", "stale.tar")) || exists(archiveFile(root, "v0.3.0", "new.tar")) {
-		t.Fatal("files outside the list must go")
-	}
-	if !exists(archiveFile(root, "v0.3.0", "k0s-airgap.tar")) || !exists(archiveFile(root, "v0.3.0", release.BundleFileName)) {
-		t.Fatal("the airgap tarball and the manifest must stay")
-	}
+func writeImageTarball(t *testing.T, root, name string) {
+	t.Helper()
+	writeFixtureFile(t, filepath.Join(root, k0sImagesDir, name), "tar")
 }
 
-func TestRetainArchiveDoesNotCarryAnAirgapTarballAcrossVersions(t *testing.T) {
-	root := t.TempDir()
-	writeFixtureFile(t, archiveFile(root, "v0.2.0", "k0s-airgap.tar"), "airgap of v0.2.0")
-	writeFixtureFile(t, archiveFile(root, "v0.3.0", "new.tar"), "new")
-	if err := retainArchive(root, "v0.3.0", archiveFileNames(nil)); err != nil {
-		t.Fatal(err)
-	}
-	if exists(archiveFile(root, "v0.3.0", "k0s-airgap.tar")) {
-		t.Fatal("an airgap tarball belongs to one version")
-	}
-}
-
-func TestRetainArchiveKeepsEverythingWhenTheKeptVersionIsMissing(t *testing.T) {
-	root := t.TempDir()
-	writeFixtureFile(t, archiveFile(root, "v0.2.0", "old.tar"), "old")
-	if err := retainArchive(root, "v0.3.0", []string{"new.tar"}); err != nil {
-		t.Fatal(err)
-	}
-	if !exists(archiveFile(root, "v0.2.0", "old.tar")) {
-		t.Fatal("the last copy of a tarball must never go")
-	}
-}
-
-func TestRetainArchiveWithoutAnArchiveDoesNothing(t *testing.T) {
-	if err := retainArchive(t.TempDir(), "v0.3.0", nil); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func TestSettleArchiveDropsTheTargetVersionWhenTheKeptVersionIsMissing(t *testing.T) {
-	root := t.TempDir()
-	writeFixtureFile(t, archiveFile(root, "v0.3.0", "shared.tar"), "shared")
-	writeFixtureFile(t, archiveFile(root, "v0.3.0", "new.tar"), "new")
-	if err := settleArchive(root, "v0.2.0", []string{"shared.tar", "old.tar"}); err != nil {
-		t.Fatal(err)
-	}
-	if exists(filepath.Join(root, archiveDir, "v0.3.0")) {
-		t.Fatal("the target version must leave the archive after an abort")
-	}
-	if readFixtureFile(t, archiveFile(root, "v0.2.0", "shared.tar")) != "shared" {
-		t.Fatal("a tarball the kept version names must be carried before the other version goes")
-	}
-}
-
-func TestLegacyAirgapVersionIsTheReleaseTheHostUpgradedFrom(t *testing.T) {
-	ctx := context.Background()
-	upgrade := &v1alpha1.NodeUpgrade{ObjectMeta: metav1.ObjectMeta{Name: v1alpha1.NodeUpgradeName("v0.6.0", "cp-legacy-airgap")}, Spec: v1alpha1.NodeUpgradeSpec{Node: "cp-legacy-airgap", Version: "v0.6.0", From: "v0.5.0", Attempt: 1, Steps: []string{v1alpha1.StepPreload}}}
-	if err := k8sClient.Create(ctx, upgrade); err != nil {
-		t.Fatal(err)
-	}
-	if got := legacyAirgapVersion(ctx, k8sClient, Deps{Node: "cp-legacy-airgap", Version: "v0.6.0"}); got != "v0.5.0" {
-		t.Fatalf("legacy version %q", got)
-	}
-	if got := legacyAirgapVersion(ctx, k8sClient, Deps{Node: "cp-legacy-airgap-other", Version: "v0.6.0"}); got != "" {
-		t.Fatalf("a host without an upgrade has no legacy version, got %q", got)
+func writeArchived(t *testing.T, root, version string, names ...string) {
+	t.Helper()
+	for _, name := range names {
+		writeFixtureFile(t, archiveFile(root, version, name), "tar")
 	}
 }

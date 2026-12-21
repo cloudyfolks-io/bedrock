@@ -11,25 +11,26 @@ from release_core_evidence import CORE_STAGE_CHECKS, _attempt_identity
 from release_core_runtime import FRAME_SCHEMA, PHASES, SCHEMA, core_release_identity_replay, prepare_core_release_identity
 from release_grouped_smoke import StageGuest, StageRun
 from test_ci_release_core_evidence import encoded
-from test_release_smoke_forward import TARGET_VERSION, binding_for, forward, make_bundle, sha
+import release_smoke_support as support
+from release_smoke_testlib import TARGET_VERSION, binding_for, make_bundle, sha
 
 
 @unittest.skipUnless(shutil.which("zstd"), "requires zstd for a packed bundle fixture")
 class CoreReleaseIdentityTest(unittest.TestCase):
     def setUp(self):
         root = Path(self.enterContext(TemporaryDirectory())).resolve()
-        self.enterContext(patch.object(forward, "yaml_mapping", forward.json_mapping))
+        self.enterContext(patch.object(support, "yaml_mapping", support.json_mapping))
         name, _, digest, sums, self.images = make_bundle(
-            root, TARGET_VERSION, forward.TARGET_K0S, target=True, upgrade_sources=(),
+            root, TARGET_VERSION, support.TARGET_K0S, target=True,
         )
         self.bundle = root / name
         self.binding = binding_for(self.images, digest, sums)
         self.frames, self.replay = prepare_core_release_identity(
-            self.bundle, expected_binding=self.binding, expected_k0s=forward.TARGET_K0S,
+            self.bundle, expected_binding=self.binding, expected_k0s=support.TARGET_K0S,
         )
 
     def prepare(self, binding):
-        return core_release_identity_replay(self.bundle, expected_binding=binding, expected_k0s=forward.TARGET_K0S)
+        return core_release_identity_replay(self.bundle, expected_binding=binding, expected_k0s=support.TARGET_K0S)
 
     def capture(self, stage):
         identity = _attempt_identity(self.binding, "1" * 32)
@@ -44,7 +45,7 @@ class CoreReleaseIdentityTest(unittest.TestCase):
                 digest = graph["digest"] if role == "bedrock" else graph["manifest"]
                 pod = {"deployment_uid": f"{i}0000000-0000-0000-0000-000000000001",
                        "pod_uid": f"{i}0000000-0000-0000-0000-000000000002",
-                       "node": "desktop-guest", "image_id": f"{forward.PRODUCTS[role]}@{digest}",
+                       "node": "desktop-guest", "image_id": f"{support.PRODUCTS[role]}@{digest}",
                        "container_id": "containerd://" + str(i) * 64}
                 task = {"container_id": pod["container_id"], "pid": i, "state": "RUNNING",
                         "image_config_digest": graph["config"], "cri_digest_field": "imageId"}
@@ -137,4 +138,4 @@ class CoreReleaseIdentityTest(unittest.TestCase):
             self.replay(run, expected_guest_uid=uid, records=changed,
                         capture_sha256={name: sha(raw) for name, raw in changed.items()})
         with self.assertRaisesRegex(ValueError, "approved Fabric image"):
-            self.prepare(self.binding | {"fabric_ref": f"{forward.PRODUCTS['fabric']}:v1.2.7@sha256:{'5' * 64}"})
+            self.prepare(self.binding | {"fabric_ref": f"{support.PRODUCTS['fabric']}:v1.2.7@sha256:{'5' * 64}"})

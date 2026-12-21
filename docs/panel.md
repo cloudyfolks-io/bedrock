@@ -36,7 +36,6 @@ them to `/p`. The server remains the authority for access.
 | `/admin/hosts` | Hosts |
 | `/admin/hosts/:name` | Host detail: overview, inventory, metrics, maintenance mode (the switch shows the progress and the refusals of [Host maintenance](maintenance.md#host-maintenance)) |
 | `/admin/settings` | Settings, grouped by prefix |
-| `/admin/upgrades` | Upgrade phase, releases, resume and abort |
 | `/admin/network-peerings` | Network peerings |
 | `/admin/tenants` | Tenants |
 | `/admin/tenants/:name` | Tenant detail: quota use and projects |

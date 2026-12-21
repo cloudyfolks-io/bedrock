@@ -157,16 +157,6 @@ esac
         self.assertIn("--- kernel oom", result.stdout)
         self.assertNotIn("unbound variable", result.stderr)
 
-    def test_upgrade_uses_current_init_evidence_and_falls_back_for_legacy_init(self):
-        old_init = self.stub("legacy-init", "exit 47\n")
-        for abort in ("", "ControlPlane"):
-            for init, status in (("hack/e2e-init.sh", 1), (str(old_init), 47)):
-                with self.subTest(init=init, abort=abort):
-                    result = self.run_bash("hack/e2e-upgrade.sh", INIT_A=init, ABORT_IN=abort, FAIL_PODS="1")
-                    self.assertEqual(result.returncode, status, result.stderr)
-                    self.assertEqual(result.stdout.count(HEADING), 1, result.stdout)
-                    self.assertLess(result.stdout.index(HEADING), result.stdout.index("--- upgrade log"))
-
 
 if __name__ == "__main__":
     unittest.main()

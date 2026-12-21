@@ -25,10 +25,6 @@ const metricsAddress = ":8080"
 var (
 	conditionDesc   = prometheus.NewDesc("bedrock_condition_status", "Status of a condition: 1 for True, 0 for False.", []string{"kind", "name", "type", "reason"}, nil)
 	transitionDesc  = prometheus.NewDesc("bedrock_condition_transition_timestamp_seconds", "Time of the last change of a condition.", []string{"kind", "name", "type"}, nil)
-	phaseDesc       = prometheus.NewDesc("bedrock_cluster_phase", "Current phase of the Cluster, 1 for the phase that is active.", []string{"phase"}, nil)
-	phaseStartDesc  = prometheus.NewDesc("bedrock_cluster_upgrade_phase_start_timestamp_seconds", "Start time of the current upgrade phase.", []string{"phase"}, nil)
-	stepFailedDesc  = prometheus.NewDesc("bedrock_nodeupgrade_step_failed", "1 when a NodeUpgrade step failed.", []string{"node", "step"}, nil)
-	stepAttemptDesc = prometheus.NewDesc("bedrock_nodeupgrade_step_attempt", "Attempt of a NodeUpgrade step that has not succeeded.", []string{"node", "step"}, nil)
 	controllersDesc = prometheus.NewDesc("bedrock_controller_hosts", "Hosts with the role control-plane.", nil, nil)
 	etcdHealthyDesc = prometheus.NewDesc("bedrock_host_etcd_healthy", "1 when the API server of a controller host reaches etcd, as its agent reports.", []string{"name"}, nil)
 	fencePhaseDesc  = prometheus.NewDesc("bedrock_host_fencing_phase", "1 for the current fencing phase of a Host: Suspected, AwaitingConfirmation, PoweringOff, Isolating, Fenced, Recovering or Failed.", []string{"name", "phase"}, nil)
@@ -84,29 +80,6 @@ func clusterSamples(cluster v1alpha1.Cluster) []sample {
 		conditions = append(conditions, condition)
 	}
 	samples := conditionSamples("Cluster", cluster.Name, conditions)
-	if cluster.Status.Phase == "" {
-		return samples
-	}
-	samples = append(samples, sample{phaseDesc, 1, []string{cluster.Status.Phase}})
-	if upgrade := cluster.Status.Upgrade; upgrade != nil {
-		samples = append(samples, sample{phaseStartDesc, float64(upgrade.PhaseStartedAt.Unix()), []string{cluster.Status.Phase}})
-	}
-	return samples
-}
-
-func nodeUpgradeSamples(upgrade v1alpha1.NodeUpgrade) []sample {
-	var samples []sample
-	for _, step := range upgrade.Status.Steps {
-		if step.State == v1alpha1.StepSucceeded {
-			continue
-		}
-		labels := []string{upgrade.Spec.Node, step.Name}
-		failed := 0.0
-		if step.State == v1alpha1.StepFailed {
-			failed = 1
-		}
-		samples = append(samples, sample{stepFailedDesc, failed, labels}, sample{stepAttemptDesc, float64(step.Attempt), labels})
-	}
 	return samples
 }
 
@@ -197,7 +170,7 @@ func (c statusCollector) leading() bool {
 }
 
 func (statusCollector) Describe(ch chan<- *prometheus.Desc) {
-	for _, desc := range []*prometheus.Desc{conditionDesc, transitionDesc, phaseDesc, phaseStartDesc, stepFailedDesc, stepAttemptDesc, controllersDesc, etcdHealthyDesc, fencePhaseDesc, fenceFailDesc, maintenanceDesc, notAfterDesc, renewableDesc, childCertDesc, childRenewDesc, ovnKeptDesc, ovnNotAfterDesc, ovnRotationDesc, uplinkDownDesc} {
+	for _, desc := range []*prometheus.Desc{conditionDesc, transitionDesc, controllersDesc, etcdHealthyDesc, fencePhaseDesc, fenceFailDesc, maintenanceDesc, notAfterDesc, renewableDesc, childCertDesc, childRenewDesc, ovnKeptDesc, ovnNotAfterDesc, ovnRotationDesc, uplinkDownDesc} {
 		ch <- desc
 	}
 }
@@ -222,12 +195,6 @@ func (c statusCollector) Collect(ch chan<- prometheus.Metric) {
 	var nodes corev1.NodeList
 	if c.reader.List(ctx, &nodes) == nil {
 		samples = append(samples, uplinkSamples(nodes.Items)...)
-	}
-	var upgrades v1alpha1.NodeUpgradeList
-	if c.reader.List(ctx, &upgrades) == nil {
-		for _, upgrade := range upgrades.Items {
-			samples = append(samples, nodeUpgradeSamples(upgrade)...)
-		}
 	}
 	var children v1alpha1.KubernetesClusterList
 	if c.reader.List(ctx, &children) == nil {

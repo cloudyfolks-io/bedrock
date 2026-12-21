@@ -18,7 +18,7 @@ import (
 )
 
 const (
-	// KubectlKoBundlePath is kubectl-ko in a bundle and in a depot.
+	// KubectlKoBundlePath is kubectl-ko in a bundle.
 	KubectlKoBundlePath = "fabric/kubectl-ko"
 	// KubectlKoBinary is where Bedrock installs the kubectl plugin of
 	// Fabric on every host: kubectl ko nb|sb status|stale|backup ...

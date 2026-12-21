@@ -67,16 +67,14 @@ func neededBy(retiredStamp string, stamps []string) bool {
 
 func archiveStamps(dir string) ([]string, error) {
 	var stamps []string
-	for _, prefix := range []string{upgradeBackupPrefix, etcdSnapshotPrefix} {
-		for _, tail := range []string{"", partialSuffix} {
-			paths, err := archivePaths(dir, prefix, tail)
-			if err != nil {
-				return nil, err
-			}
-			for _, path := range paths {
-				if stamp := backupStamp(strings.TrimSuffix(path, partialSuffix)); validStamp(stamp) {
-					stamps = append(stamps, stamp)
-				}
+	for _, tail := range []string{"", partialSuffix} {
+		paths, err := archivePaths(dir, etcdSnapshotPrefix, tail)
+		if err != nil {
+			return nil, err
+		}
+		for _, path := range paths {
+			if stamp := backupStamp(strings.TrimSuffix(path, partialSuffix)); validStamp(stamp) {
+				stamps = append(stamps, stamp)
 			}
 		}
 	}

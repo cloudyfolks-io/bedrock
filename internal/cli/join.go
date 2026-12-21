@@ -170,15 +170,6 @@ func RunJoin(ctx context.Context, args []string, deps InitDeps, stdout, stderr i
 		}
 	}
 
-	if len(o.kubelet) > 0 {
-		// Recorded for the agent, which writes the kubelet flags again in
-		// every upgrade: without the record the first upgrade replaced
-		// them with the cluster Settings.
-		if err := k0s.WriteHostKubeletSettings(deps.Root, o.kubelet); err != nil {
-			return fail(stderr, err)
-		}
-	}
-
 	nodeAddress, err := joinNodeAddress(ctx, deps.Exec, token, hasRole(nodeRoles, v1alpha1.RoleControlPlane), stderr)
 	if err != nil {
 		return fail(stderr, err)

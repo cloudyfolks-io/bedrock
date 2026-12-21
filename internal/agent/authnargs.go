@@ -8,7 +8,6 @@ import (
 	"slices"
 	"strings"
 
-	"k8s.io/apimachinery/pkg/fields"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
@@ -27,10 +26,6 @@ func EnableAuthnArgs(ctx context.Context, c client.Client, deps Deps) error {
 	if service.Unit != k0sControllerUnit || !(authnFilesPresent(deps.Root) || auditFilesPresent(deps.Root)) {
 		return nil
 	}
-	upgrading, err := nodeUpgrading(ctx, c, deps.Node)
-	if err != nil || upgrading {
-		return err
-	}
 	if _, err := ensureAuthnArgs(deps.Root, service); err != nil {
 		return err
 	}
@@ -44,14 +39,6 @@ func EnableAuthnArgs(ctx context.Context, c client.Client, deps Deps) error {
 		return nil
 	}
 	return restartForAuthn(ctx, deps)
-}
-
-func nodeUpgrading(ctx context.Context, c client.Client, node string) (bool, error) {
-	var list v1alpha1.NodeUpgradeList
-	if err := c.List(ctx, &list, client.MatchingFieldsSelector{Selector: fields.OneTermEqualSelector("spec.node", node)}); err != nil {
-		return false, err
-	}
-	return len(list.Items) > 0, nil
 }
 
 func authnRestartWanted(root string, service k0sService) (wanted, known bool) {

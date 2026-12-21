@@ -27,6 +27,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	"github.com/cloudyfolks-io/bedrock/internal/release"
 )
 
 const (
@@ -96,6 +97,8 @@ type MaintenanceReconciler struct {
 	Exec      execFunc
 	Recorder  record.EventRecorder
 	Now       func() time.Time
+	// Release is the version of the release that the operator embeds.
+	Release string
 }
 
 func (r *MaintenanceReconciler) now() time.Time {
@@ -219,8 +222,8 @@ type maintenanceFacts struct {
 	Node  *corev1.Node
 	Hosts []v1alpha1.Host
 	Nodes []corev1.Node
-	// Upgrades says which upgrade runs, empty when none.
-	Upgrades []string
+	// Applying is true while the operator applies a release.
+	Applying bool
 	// VMIs are the VirtualMachineInstances on the Node of the host.
 	VMIs []unstructured.Unstructured
 	VMs  []unstructured.Unstructured
@@ -306,8 +309,8 @@ func maintenanceOtherProblems(f maintenanceFacts) []string {
 	if f.Node != nil && others == 0 {
 		problems = append(problems, "no other Ready and schedulable Node can take the VMs and pods of the host")
 	}
-	for _, upgrade := range f.Upgrades {
-		problems = append(problems, upgrade)
+	if f.Applying {
+		problems = append(problems, "a release is being applied")
 	}
 	return problems
 }
@@ -415,8 +418,8 @@ func maintenanceCephProblems(f maintenanceFacts) []string {
 
 // maintenanceVMProblems refuses a host with a VM that cannot live-migrate,
 // unless its VirtualMachine allows a shutdown (the annotation
-// bedrock.cloudyfolks.io/allow-shutdown=true, the same rule as the
-// upgrade): the maintenance never stops a VM without that consent.
+// bedrock.cloudyfolks.io/allow-shutdown=true): the maintenance never stops a
+// VM without that consent.
 func maintenanceVMProblems(f maintenanceFacts) []string {
 	var problems []string
 	for _, instance := range f.VMIs {
@@ -476,20 +479,7 @@ func (r *MaintenanceReconciler) facts(ctx context.Context, host v1alpha1.Host) (
 	if err := r.Client.List(ctx, &clusters); err != nil && !meta.IsNoMatchError(err) {
 		return f, err
 	}
-	for _, cluster := range clusters.Items {
-		if upgrade := cluster.Status.Upgrade; upgrade != nil {
-			f.Upgrades = append(f.Upgrades, fmt.Sprintf("the upgrade to %s runs", upgrade.To))
-		}
-	}
-	var upgrades v1alpha1.NodeUpgradeList
-	if err := r.Client.List(ctx, &upgrades); err != nil && !meta.IsNoMatchError(err) {
-		return f, err
-	}
-	for _, upgrade := range upgrades.Items {
-		if slices.ContainsFunc(upgrade.Status.Steps, func(step v1alpha1.NodeUpgradeStepStatus) bool { return step.State == v1alpha1.StepRunning }) {
-			f.Upgrades = append(f.Upgrades, fmt.Sprintf("a NodeUpgrade step runs on %s", upgrade.Spec.Node))
-		}
-	}
+	f.Applying = slices.ContainsFunc(clusters.Items, func(c v1alpha1.Cluster) bool { return release.Pending(c, r.Release) })
 	var err error
 	if f.VMIs, err = vmisOn(ctx, r.Client, host.Name); err != nil {
 		return f, err
@@ -934,8 +924,8 @@ func truncate(value string, n int) string {
 	return value[:n]
 }
 
-// stopVM deletes the virt-launcher pods of the VMI, as the upgrade does for
-// a VM that allows a shutdown.
+// stopVM deletes the virt-launcher pods of the VMI, for a VM that allows a
+// shutdown.
 func (r *MaintenanceReconciler) stopVM(ctx context.Context, instance unstructured.Unstructured) error {
 	var pods corev1.PodList
 	if err := r.Client.List(ctx, &pods, client.InNamespace(instance.GetNamespace()), client.MatchingLabels{vmNameLabel: instance.GetName()}); err != nil {

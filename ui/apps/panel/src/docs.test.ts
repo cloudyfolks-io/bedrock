@@ -8,7 +8,6 @@ const routes = [
   "/admin/hosts",
   "/admin/hosts/:name",
   "/admin/settings",
-  "/admin/upgrades",
   "/admin/network-peerings",
   "/admin/tenants",
   "/admin/tenants/:name",

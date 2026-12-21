@@ -7,9 +7,9 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 import release_core_managed_etcd as managed
-import release_smoke_forward as forward
+import release_smoke_support as support
 from release_bundle_contents import IMAGE_NAME, IMAGE_REF
-from test_release_smoke_forward import BEDROCK, FABRIC, TARGET_VERSION, image_layout, put, sha, tar_bytes
+from release_smoke_testlib import BEDROCK, FABRIC, TARGET_VERSION, image_layout, put, sha, tar_bytes
 
 
 INDEX = "application/vnd.oci.image.index.v1+json"
@@ -52,7 +52,7 @@ def fixture_image(tagged, *, bundled):
 class ManagedEtcdImagePinsTest(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(TemporaryDirectory())).resolve()
-        self.enterContext(patch.object(forward, "yaml_mapping", forward.json_mapping))
+        self.enterContext(patch.object(support, "yaml_mapping", support.json_mapping))
         self.controller, self.controller_files, _ = fixture_image(managed.IMAGES["controller"], bundled=True)
         self.etcd, self.etcd_files, self.upstream = fixture_image(managed.IMAGES["etcd"], bundled=False)
         self.bundle = self.root / "bedrock.tar.zst"
@@ -67,15 +67,15 @@ class ManagedEtcdImagePinsTest(unittest.TestCase):
         fabric, fabric_tar = image_layout(f"{FABRIC}:v1.2.7")
         images = (bedrock, fabric, self.controller) if declare_controller else (bedrock, fabric)
         metadata = {"arch": arch, "images": [
-            {"ref": image["ref"], "digest": image["digest"], "file": forward.image_file(image["ref"])}
+            {"ref": image["ref"], "digest": image["digest"], "file": support.image_file(image["ref"])}
             for image in images
         ]}
         members = {"bundle.yaml": encoded(metadata),
                    "release/release.yaml": encoded({"images": [image["ref"] for image in images]}),
-                   "images/" + forward.image_file(bedrock["ref"]): bedrock_tar,
-                   "images/" + forward.image_file(fabric["ref"]): fabric_tar}
+                   "images/" + support.image_file(bedrock["ref"]): bedrock_tar,
+                   "images/" + support.image_file(fabric["ref"]): fabric_tar}
         if include_controller:
-            members["images/" + forward.image_file(self.controller["ref"])] = tar_bytes(self.controller_files)
+            members["images/" + support.image_file(self.controller["ref"])] = tar_bytes(self.controller_files)
         result = subprocess.run(("zstd", "-zc"), input=tar_bytes(members), check=True, capture_output=True)
         return put(self.bundle, result.stdout)
 
@@ -91,7 +91,7 @@ class ManagedEtcdImagePinsTest(unittest.TestCase):
         })
         self.assertNotEqual(self.controller["digest"], self.controller["manifest"])
         self.assertEqual(self.etcd["digest"], self.etcd["manifest"])
-        _, legacy = forward.bundle_metadata(self.bundle, self.bundle_sha)
+        _, legacy = support.bundle_metadata(self.bundle, self.bundle_sha)
         self.assertEqual(set(legacy), {"bedrock", "fabric"})
 
     def test_refuses_wrong_hashes_for_each_source(self):

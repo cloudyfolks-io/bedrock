@@ -10,7 +10,7 @@ Regional adoption requires separate qualification and is not an upgrade source.
 import hashlib
 import json
 
-from release_smoke_forward import PRODUCTS, bundle_metadata, release_identity
+from release_smoke_support import PRODUCTS, bundle_metadata, release_identity
 from release_smoke_receipt import MAX_JSON_BYTES, REPOSITORY, SHA256, _check_binding, _load_json, _matches, _require_fields
 
 
@@ -90,9 +90,6 @@ def _fresh_bundle_metadata(bundle, *, expected_binding):
     image = f"ghcr.io/{REPOSITORY}:{version}@{expected_binding['bedrock_index']}"
     if release.get("version") != version or release.get("image") != image:
         raise ValueError("fresh core bundle metadata differs from the verified release")
-    # ReleaseSpec omits upgradeFrom when it has no entries.
-    if release.get("upgradeFrom", []) != []:
-        raise ValueError("fresh core bundle must not offer upgrade sources")
     return metadata, platforms
 
 

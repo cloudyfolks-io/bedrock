@@ -177,15 +177,6 @@ func (r *FencingReconciler) input(ctx context.Context, name string) (*fenceInput
 	if in.Lease, err = r.lease(ctx, name); err != nil {
 		return nil, err
 	}
-	var upgrades v1alpha1.NodeUpgradeList
-	if err := r.Client.List(ctx, &upgrades); err != nil {
-		return nil, err
-	}
-	for _, upgrade := range upgrades.Items {
-		if upgrade.Spec.Node == name && slices.ContainsFunc(upgrade.Status.Steps, func(step v1alpha1.NodeUpgradeStepStatus) bool { return step.State == v1alpha1.StepRunning }) {
-			in.Upgrading = true
-		}
-	}
 	return in, nil
 }
 

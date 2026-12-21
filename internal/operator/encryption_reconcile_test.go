@@ -92,7 +92,7 @@ func TestReconcileEncryptionRunsAFullRotation(t *testing.T) {
 	c, _ := StartTestEnv(t)
 	ctx := context.Background()
 	chain := newConfigChain(t)
-	cluster := newCluster("v0.1.0")
+	cluster := newCluster()
 	cluster.Spec.Encryption.Action = v1alpha1.EncryptionActionRotate
 	createValid(t, c, cluster)
 	createEncryptionSecret(t, c, chain.one)
@@ -153,7 +153,7 @@ func TestReconcileEncryptionRefusesKMS(t *testing.T) {
 	c, _ := StartTestEnv(t)
 	ctx := context.Background()
 	chain := newConfigChain(t)
-	cluster := newCluster("v0.1.0")
+	cluster := newCluster()
 	cluster.Spec.Encryption = kmsEncryption("unix:///run/kms/kms.sock")
 	cluster.Spec.Encryption.Action = v1alpha1.EncryptionActionRotate
 	createValid(t, c, cluster)
@@ -174,7 +174,7 @@ func TestReconcileEncryptionRefusesKMS(t *testing.T) {
 
 func TestReconcileEncryptionDoesNothingWhenIdle(t *testing.T) {
 	c, _ := StartTestEnv(t)
-	createValid(t, c, newCluster("v0.1.0"))
+	createValid(t, c, newCluster())
 	wait, err := encryptionReconciler(c).reconcileEncryption(context.Background())
 	if err != nil || wait != 0 {
 		t.Fatalf("wait %v err %v", wait, err)
@@ -188,7 +188,7 @@ func TestReconcileEncryptionRevertsInAddingKey(t *testing.T) {
 	c, _ := StartTestEnv(t)
 	ctx := context.Background()
 	chain := newConfigChain(t)
-	cluster := newCluster("v0.1.0")
+	cluster := newCluster()
 	cluster.Spec.Encryption.Action = v1alpha1.EncryptionActionRotate
 	createValid(t, c, cluster)
 	createEncryptionSecret(t, c, chain.one)

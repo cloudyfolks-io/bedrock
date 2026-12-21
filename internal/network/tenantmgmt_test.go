@@ -216,7 +216,7 @@ func TestSweeperDoesNotSweepTenantManagementSubnets(t *testing.T) {
 func withManagementCIDR(t *testing.T, c client.Client) {
 	t.Helper()
 	ctx := context.Background()
-	cluster := &v1alpha1.Cluster{ObjectMeta: metav1.ObjectMeta{Name: v1alpha1.ClusterName}, Spec: v1alpha1.ClusterSpec{DesiredVersion: "v1", API: v1alpha1.APISpec{VIP: "10.0.10.10"}, ManagementCIDR: "10.0.10.0/24"}}
+	cluster := &v1alpha1.Cluster{ObjectMeta: metav1.ObjectMeta{Name: v1alpha1.ClusterName}, Spec: v1alpha1.ClusterSpec{API: v1alpha1.APISpec{VIP: "10.0.10.10"}, ManagementCIDR: "10.0.10.0/24"}}
 	if err := c.Create(ctx, cluster); err != nil {
 		t.Fatal(err)
 	}

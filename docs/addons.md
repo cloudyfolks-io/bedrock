@@ -85,7 +85,7 @@ read.
 | `PreflightPending` | A host did not report yet. Bedrock changes nothing. |
 | `InvalidValues` | `spec.values` has an error. Bedrock changes nothing. |
 | `UnknownAddon` | This release has no addon with this name. |
-| `WaitingForCluster` | The cluster has no settled version, or an upgrade runs. |
+| `WaitingForCluster` | The cluster has no settled version, or the operator applies a release. |
 | `ApplyFailed` | The API server refused an object. The message names it. |
 | `MissingCRD` | A kind that the addon needs does not exist. |
 | `RenderFailed` | Bedrock could not render the manifests. |

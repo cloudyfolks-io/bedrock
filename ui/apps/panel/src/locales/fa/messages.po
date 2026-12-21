@@ -201,9 +201,6 @@ msgstr "نام پایگاه داده"
 msgid "col.default"
 msgstr "پیش‌فرض"
 
-msgid "col.desiredVersion"
-msgstr "نسخه مطلوب"
-
 msgid "col.dhcp"
 msgstr "DHCP"
 
@@ -256,9 +253,6 @@ msgstr "قوانین ورودی"
 
 msgid "col.instanceType"
 msgstr "نوع نمونه"
-
-msgid "col.k0sVersion"
-msgstr "نسخه k0s"
 
 msgid "col.keep"
 msgstr "نگهداری تعداد"
@@ -952,9 +946,6 @@ msgstr "زیرشبکه‌ها"
 msgid "nav.item.tenants"
 msgstr "مستأجرها"
 
-msgid "nav.item.upgrades"
-msgstr "ارتقاها"
-
 msgid "nav.item.vms"
 msgstr "ماشین‌های مجازی"
 
@@ -1345,74 +1336,8 @@ msgstr "پروژه‌ها"
 msgid "tenantDetail.quota"
 msgstr "مصرف سهمیه"
 
-msgid "upgrades.abort"
-msgstr "لغو"
-
-msgid "upgrades.abort.description"
-msgstr "برای توقف ارتقای ناموفق abort را بنویسید."
-
-msgid "upgrades.abort.title"
-msgstr "لغو ارتقا"
-
-msgid "upgrades.available"
-msgstr "در دسترس"
-
-msgid "upgrades.backup.location"
-msgstr "مکان"
-
 msgid "upgrades.backup.time"
 msgstr "زمان"
-
-msgid "upgrades.backups"
-msgstr "پشتیبان‌های ارتقا"
-
-msgid "upgrades.ceph"
-msgstr "مصرف Ceph"
-
-msgid "upgrades.components"
-msgstr "اجزا"
-
-msgid "upgrades.concurrency"
-msgstr "همزمانی گره‌ها"
-
-msgid "upgrades.degraded"
-msgstr "تضعیف‌شده"
-
-msgid "upgrades.editSettings"
-msgstr "ویرایش تنظیمات ارتقا"
-
-msgid "upgrades.resume"
-msgstr "ادامه"
-
-msgid "upgrades.start.button"
-msgstr "شروع ارتقا"
-
-msgid "upgrades.start.description"
-msgstr "خوشه را به {target} ارتقا دهید."
-
-msgid "upgrades.start.title"
-msgstr "شروع ارتقا"
-
-msgid "upgrades.step.active"
-msgstr "در حال انجام"
-
-msgid "upgrades.step.done"
-msgstr "انجام شد"
-
-msgid "upgrades.step.failed"
-msgstr "ناموفق"
-
-msgid "upgrades.step.pending"
-msgstr "در انتظار"
-
-msgid "upgrades.target"
-msgstr "نسخه هدف"
-
-msgid "upgrades.timeline"
-msgstr "مراحل ارتقا"
-
-msgid "upgrades.window"
-msgstr "بازه نگهداری"
 
 msgid "users.showCredentials"
 msgstr "نمایش اعتبارنامه‌ها"
@@ -2142,33 +2067,6 @@ msgstr "ذخیره‌سازی"
 
 msgid "tenantDetail.quota.usage"
 msgstr "{resource}: {usedDisplay} از {limit}"
-
-msgid "upgrades.blocked"
-msgstr "ارتقا مسدود شده است"
-
-msgid "upgrades.currentVersion"
-msgstr "نسخه فعلی"
-
-msgid "upgrades.phaseStartedAt"
-msgstr "زمان شروع مرحله (UTC)"
-
-msgid "upgrades.recovery"
-msgstr "بازیابی ارتقا"
-
-msgid "upgrades.resumeRequested"
-msgstr "درخواست ادامه ارتقا ارسال شد."
-
-msgid "upgrades.rollbackRequested"
-msgstr "درخواست بازگشت به نسخه قبلی ارسال شد."
-
-msgid "upgrades.startRequested"
-msgstr "درخواست ارتقا ارسال شد."
-
-msgid "upgrades.startedAt"
-msgstr "زمان شروع ارتقا (UTC)"
-
-msgid "upgrades.status"
-msgstr "وضعیت ارتقا"
 
 msgid "vmDetail.actions.more"
 msgstr "عملیات بیشتر ماشین مجازی"

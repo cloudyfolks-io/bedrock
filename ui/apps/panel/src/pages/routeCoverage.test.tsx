@@ -85,9 +85,7 @@ for (const perspective of ["admin", "project"] as const) {
 
       it(`loads ${listRoute} with fixture data`, async () => {
         const { api } = show(listRoute, perspective);
-        if (def.path === "upgrades") {
-          expect(await main().findByRole("list", { name: "Upgrade phases" }, ready)).toBeTruthy();
-        } else if (def.path === "addons") {
+        if (def.path === "addons") {
           expect(await main().findByRole("region", { name }, ready)).toBeTruthy();
         } else if (def.path === "settings") {
           expect(await main().findByText(name, { selector: "bdi" }, ready)).toBeTruthy();

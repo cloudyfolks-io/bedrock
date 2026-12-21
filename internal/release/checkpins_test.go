@@ -19,7 +19,7 @@ func runCheckPins(t *testing.T, release string, pinned bool) (string, error) {
 }
 
 func TestCheckReleasePinsAcceptsAListedVersion(t *testing.T) {
-	out, err := runCheckPins(t, "version: v1.0.0\nupgradeFrom:\n- v0.5.0\nimage: "+ownImage+"\n", false)
+	out, err := runCheckPins(t, "version: v1.0.0\nimage: "+ownImage+"\n", false)
 	if err != nil {
 		t.Fatalf("%v: %s", err, out)
 	}

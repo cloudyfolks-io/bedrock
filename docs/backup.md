@@ -391,8 +391,7 @@ Each snapshot is a sealed file on the host:
 
 The file contains the k0s backup and the OVN databases. It does not contain
 the encryption key of the Secrets. See [Secrets at rest](secrets-at-rest.md).
-The host keeps the newest 7 snapshots. Backups of an upgrade
-(`bedrock-*.tar.gz.age`) are not touched.
+The host keeps the newest 7 snapshots.
 
 On a Fabric master the `ovn/` folder of the archive holds two kinds of copy:
 
@@ -588,8 +587,8 @@ before you run the script. See [Secrets at rest](secrets-at-rest.md).
 
 A scheduled etcd snapshot holds no image tarballs. The host keeps the
 tarballs in the image archive `/var/lib/bedrock/images`, and the directory
-`/var/lib/k0s/images` stays empty. See [Upgrade](upgrade.md). A snapshot of an
-older release and a backup of an upgrade hold the directory `images`. For
+`/var/lib/k0s/images` stays empty. A snapshot of an
+older release holds the directory `images`. For
 these archives, the script moves the directory aside and restores it from the
 archive. The agent then moves these tarballs into the image archive. When
 the host has no containerd store, the script links the tarballs of the image
@@ -669,11 +668,9 @@ cannot be emptied by a sync from an empty bucket after a total loss.
 
 ## Sealed archives
 
-Every archive that a host writes is sealed. This is true for etcd snapshots
-and for the backups of `bedrock upgrade`. The names end in `.tar.gz.age`:
+Every archive that a host writes is sealed. The names end in `.tar.gz.age`:
 
 ```
-/var/lib/bedrock/backups/bedrock-<from>-<stamp>.tar.gz.age
 /var/lib/bedrock/backups/etcd-<stamp>.tar.gz.age
 ```
 
@@ -698,7 +695,6 @@ is root. The agent makes the key the first time that it needs it. The key is
 never in an archive. Each control-plane host has its own key.
 
 The host key lets the agent restore an archive while the API server is down.
-This is how the automatic restore of `bedrock upgrade abort` works.
 
 ### Rotate the host key
 
@@ -844,10 +840,6 @@ The agent also removes leftover `.work-*` and `.restore-*` directories from
 the backup directory. It removes all of them when it starts. Later, it
 removes only the directories that are older than one hour.
 
-The list `status.backups` of the `Cluster` keeps the old path of such an
-archive. The file on disk is then `<path>.age`. The record keeps its old
-digest. That digest is for the plain file, not for the sealed file.
-
 The retention counts plain archives and sealed archives together. A plain
 archive and its sealed copy count as one archive.
 
@@ -881,4 +873,4 @@ kubectl -n velero logs deployment/velero
 ```
 
 If a condition says `VeleroNotInstalled`, the Velero component is not in the
-release yet. Wait for the upgrade to finish.
+release yet. Wait for the operator to finish applying the release.

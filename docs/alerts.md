@@ -99,9 +99,9 @@ Run `ceph pg dump_stuck inactive` and `ceph health detail`. Bring back the OSDs 
 
 Run `ceph health detail` to find the OSDs. Check the disk and the network of those hosts. Restart the OSD only after you find the cause.
 
-## Bedrock operator and upgrades
+## Bedrock operator
 
-The operator exposes metrics on port 8080. The PodMonitor `bedrock-operator` scrapes them. The operator also exports the conditions of Cluster, Host and NodeUpgrade as the series `bedrock_condition_status`, `bedrock_cluster_phase` and `bedrock_nodeupgrade_step_failed`.
+The operator exposes metrics on port 8080. The PodMonitor `bedrock-operator` scrapes them. The operator also exports the conditions of Cluster and Host as the series `bedrock_condition_status`.
 
 ### BedrockOperatorDown
 
@@ -114,26 +114,6 @@ Read the lease with `kubectl -n bedrock-system get lease bedrock-operator -o yam
 ### BedrockReconcileErrors
 
 Read the logs of the deployment bedrock-operator and filter for the controller name. Fix the cause that the log names.
-
-### BedrockUpgradeFailed
-
-Read `kubectl get cluster cluster -o yaml` for status.upgrade.message and status.upgrade.failedPhase. Fix the cause. Then set spec.upgrade.action to resume or abort. See the upgrade guide.
-
-### BedrockUpgradeStuck
-
-Read status.upgrade.message of the Cluster and the NodeUpgrade objects. Check the agent logs on the host that the message names.
-
-### BedrockUpgradeBlocked
-
-Read the message of the condition. Fix the preflight failure that it names. The upgrade starts again by itself.
-
-### BedrockNodeUpgradeStepFailed
-
-Read the message of the step in `kubectl get nodeupgrade -o yaml`. Read the journal of bedrock-agent on the node. Fix the cause. The upgrade retries or you resume it.
-
-### BedrockNodeUpgradeStepRetrying
-
-Read the message of the step and the journal of bedrock-agent on the node. A step that retries is not healthy even if it later passes.
 
 ## Bedrock conditions
 
@@ -185,7 +165,7 @@ A certificate that cert-manager does not renew expires in less than 30 days. `ki
 
 ### BedrockCertificateExpiresInSevenDays
 
-The same as BedrockCertificateExpiringSoon, with less than 7 days left. Upgrades already refuse the host. Renew now: see [Renew certificates](runbooks/renew-certificates.md).
+The same as BedrockCertificateExpiringSoon, with less than 7 days left. Renew now: see [Renew certificates](runbooks/renew-certificates.md).
 
 ### BedrockCertificateRenewalStalled
 
@@ -193,7 +173,7 @@ The operator restarts k0s on a controller 60 days before its k0s certificates ex
 
 - The Setting `certificates.auto-renew` is `false`.
 - etcd is not healthy on every controller, a controller Node is not `Ready`, or a controller agent does not report (`kubectl get hosts`).
-- An upgrade runs, or another restart grant (authn, encryption) holds.
+- Another restart grant (authn, encryption) holds.
 - The host has a maintenance window that has not opened.
 - The last try failed: the Host has the annotation `bedrock.cloudyfolks.io/certificate-renew-last`, and the operator tries again one day later. Read the agent log on the host (`journalctl -u bedrock-agent | grep certificates`).
 
@@ -222,7 +202,7 @@ kubectl -n <namespace> get kubernetescluster <cluster> -o jsonpath='{.status.con
 
 ### BedrockOVNTLSCAKeyMissing
 
-The certificate in `kube-system/fabric-tls` is not signed by the CA whose key Bedrock keeps in `bedrock-pki/fabric-tls-ca`, so the certificate cannot be renewed. A cluster made before Bedrock kept the key moves to a new CA in three steps; see [Renew certificates](runbooks/renew-certificates.md#fabric-tls). The rotation waits until every pod of ovn-central, ovs-ovn and fabric-controller is ready and no upgrade runs:
+The certificate in `kube-system/fabric-tls` is not signed by the CA whose key Bedrock keeps in `bedrock-pki/fabric-tls-ca`, so the certificate cannot be renewed. A cluster made before Bedrock kept the key moves to a new CA in three steps; see [Renew certificates](runbooks/renew-certificates.md#fabric-tls). The rotation waits until every pod of ovn-central, ovs-ovn and fabric-controller is ready:
 
 ```
 kubectl -n bedrock-system logs deploy/bedrock-operator | grep ovn-tls

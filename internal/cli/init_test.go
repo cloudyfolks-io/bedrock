@@ -276,7 +276,7 @@ func TestRunInitHappyPath(t *testing.T) {
 		t.Fatalf("kube-vip configmap %v %v", cm.Data, err)
 	}
 	var cluster v1alpha1.Cluster
-	if err := c.Get(ctx, client.ObjectKey{Name: v1alpha1.ClusterName}, &cluster); err != nil || cluster.Spec.DesiredVersion != "v0.1.0-test" {
+	if err := c.Get(ctx, client.ObjectKey{Name: v1alpha1.ClusterName}, &cluster); err != nil {
 		t.Fatalf("cluster %v %v", cluster.Spec, err)
 	}
 	var h v1alpha1.Host

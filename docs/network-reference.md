@@ -318,7 +318,7 @@ which set the `NB_Global` options `bfd-min-rx`, `bfd-min-tx` and `bfd-mult`;
 the multiplier times the larger of the receive and transmit intervals.
 Empty keeps the OVS default. The intervals take 100 to 60000 ms and the
 multiplier 2 to 255. They are values of the Fabric release: a change reaches
-the cluster at the next upgrade run and restarts the Fabric controller; the
+the cluster when the operator applies its component set and restarts the Fabric controller; the
 hosts apply it to their tunnels without a restart. Fabric v1.2.9, which
 Bedrock pins, renders them; the Fabric v1.2.7 chart ignored them and kept the
 OVS defaults.

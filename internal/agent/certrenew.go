@@ -31,10 +31,6 @@ func RenewCertificates(ctx context.Context, c client.Client, deps Deps) error {
 	if !certRenewWanted(own, deps) {
 		return nil
 	}
-	upgrading, err := nodeUpgrading(ctx, c, deps.Node)
-	if err != nil || upgrading {
-		return err
-	}
 	return renewCertificates(ctx, deps, own.Annotations[v1alpha1.AnnotationCertificateRenew])
 }
 

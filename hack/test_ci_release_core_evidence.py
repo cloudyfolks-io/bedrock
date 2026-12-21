@@ -9,7 +9,8 @@ import release_promotion as promotion
 from release_core_evidence import check_core_evidence_index, check_fresh_bundle
 from release_smoke_receipt import parse_receipt
 from test_ci_smoke_receipt import fixture, sha256
-from test_release_smoke_forward import TARGET_VERSION, binding_for, forward, make_bundle
+import release_smoke_support as support
+from release_smoke_testlib import TARGET_VERSION, binding_for, make_bundle
 
 
 def encoded(value):
@@ -128,12 +129,6 @@ class CoreEvidenceIndexTest(unittest.TestCase):
         ):
             with self.subTest(field=field), self.assertRaisesRegex(ValueError, reason):
                 self.check(raw=encoded({**baseline, field: value}))
-        for upgrade_from in (["v0.5.0"], ["ir-central-1"], None, "[]"):
-            with self.subTest(upgrade_from=upgrade_from):
-                self.release["upgradeFrom"] = upgrade_from
-                with self.assertRaisesRegex(ValueError, "must not offer upgrade sources"):
-                    self.check()
-        self.release["upgradeFrom"] = []
         self.assertIsNone(self.check())
         self.release["image"] = self.release["image"].split("@")[0]
         with self.assertRaisesRegex(ValueError, "bundle metadata differs from the verified release"):
@@ -191,20 +186,14 @@ class CoreEvidenceIndexTest(unittest.TestCase):
 
 class FreshBundleTest(unittest.TestCase):
     @unittest.skipUnless(shutil.which("zstd"), "requires zstd for a packed bundle fixture")
-    def test_reads_upgrade_policy_from_authenticated_archive_bytes(self):
-        with TemporaryDirectory() as temp, patch.object(forward, "yaml_mapping", forward.json_mapping):
+    def test_reads_metadata_from_authenticated_archive_bytes(self):
+        with TemporaryDirectory() as temp, patch.object(support, "yaml_mapping", support.json_mapping):
             root = Path(temp).resolve()
-            name, _, digest, sums, products = make_bundle(root, TARGET_VERSION, forward.TARGET_K0S, target=True)
-            upgrade_binding = binding_for(products, digest, sums)
-            with self.assertRaisesRegex(ValueError, "must not offer upgrade sources"):
-                check_fresh_bundle(root / name, expected_binding=upgrade_binding)
-
-            name, _, digest, sums, products = make_bundle(
-                root, TARGET_VERSION, forward.TARGET_K0S, target=True, upgrade_sources=(),
-            )
-            check_fresh_bundle(root / name, expected_binding=binding_for(products, digest, sums))
+            name, _, digest, sums, products = make_bundle(root, TARGET_VERSION, support.TARGET_K0S, target=True)
+            binding = binding_for(products, digest, sums)
+            check_fresh_bundle(root / name, expected_binding=binding)
             with self.assertRaisesRegex(ValueError, "digest mismatch"):
-                check_fresh_bundle(root / name, expected_binding=upgrade_binding)
+                check_fresh_bundle(root / name, expected_binding={**binding, "bundle_sha256": "0" * 63 + "1"})
 
 
 if __name__ == "__main__":

@@ -18,8 +18,8 @@ import release_core_panel as panel
 import release_core_panel_fixture as panel_fixture
 from release_core_evidence import _attempt_identity, _json_bytes
 from release_core_runtime import FRAME_SCHEMA, PHASES
-from release_smoke_forward import (
-    MAX_ARCHIVE_SIZE, SUMS, checked_sums, git_forward, names, private_path, stable_file, verify_git_signatures,
+from release_smoke_support import (
+    MAX_ARCHIVE_SIZE, SUMS, checked_sums, git_run, names, private_path, stable_file, verify_git_signatures,
 )
 from release_smoke_guest import RECORD_LIMIT, SQLITE_CRI_UUID, SQLITE_CRI_UUID_FILE, safe_path, sqlite_cri_uuid_bytes
 from release_smoke_inputs import _owned_directory, _snapshot
@@ -155,7 +155,7 @@ def assemble_fresh_guest_inputs(source, *, run, inputs, frames, repo, crictl, cr
     fixtures = dict(fixtures)
     _require_fields(fixtures, FIXTURE_LIMITS, "approved fresh guest fixture files")
     source_sha = binding["source_sha"]
-    commit = git_forward(repo, "cat-file", "commit", source_sha).stdout
+    commit = git_run(repo, "cat-file", "commit", source_sha).stdout
     header = f"commit {len(commit)}\0".encode("ascii")
     if hashlib.sha1(header + commit, usedforsecurity=False).hexdigest() != source_sha:
         raise ValueError("fresh harness Git object does not match the bound source commit")

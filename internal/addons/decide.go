@@ -27,7 +27,7 @@ func Decide(in DecisionInput) Decision {
 	case !in.Known:
 		return Decision{Action: ActionHold, Reason: "UnknownAddon", Message: "no addon with this name exists in this release"}
 	case !in.ClusterSettled:
-		return Decision{Action: ActionHold, Reason: "WaitingForCluster", Message: "the cluster has no settled version yet"}
+		return Decision{Action: ActionHold, Reason: "WaitingForCluster", Message: "the cluster does not run the release of this operator"}
 	case in.ValuesErr != nil:
 		return Decision{Action: ActionHold, Reason: "InvalidValues", Message: in.ValuesErr.Error()}
 	case !in.Enabled:

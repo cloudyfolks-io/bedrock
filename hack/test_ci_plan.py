@@ -18,7 +18,7 @@ class PlanTest(unittest.TestCase):
 
     def test_fail_closed(self):
         for path in ["go.mod", ".github/workflows/ci.yml", "internal/new/file.go",
-                     "internal/cli/upgrade.go", "internal/operator/upgrade.go",
+                     "internal/cli/init.go", "internal/operator/cluster_controller.go",
                      "hack/e2e-init.sh", "release/components.yaml", "Makefile"]:
             with self.subTest(path=path):
                 self.assertEqual(select([path]), ["kind"])
@@ -50,7 +50,6 @@ class PlanTest(unittest.TestCase):
         workflow = (Path(__file__).resolve().parents[1] / ".github/workflows/ci.yml").read_text()
         for job in ALL:
             self.assertIn(f"  e2e-{job}:", workflow)
-        self.assertIn("name: e2e-upgrade-abort", workflow)
         self.assertNotIn("  e2e-bundle:", workflow)
         authn = workflow.split("  e2e-authn:\n")[1].split("  e2e-tenant:")[0]
         self.assertIn("hack/e2e-init.sh", authn)
@@ -64,15 +63,12 @@ class PlanTest(unittest.TestCase):
         self.assertIn("schedule:", workflow)
         self.assertIn("workflow_dispatch:", workflow)
         self.assertIn(
-            "needs: [source-tree, plan, fast-checks, envtest, e2e-kind, e2e-authn, e2e-tenant, upgrade-build, e2e-upgrade]",
+            "needs: [source-tree, plan, fast-checks, envtest, e2e-kind, e2e-authn, e2e-tenant]",
             workflow,
         )
         release = (Path(__file__).resolve().parents[1] / ".github/workflows/release.yml").read_text()
         self.assertIn("uses: ./.github/workflows/ci.yml", release)
         self.assertIn("needs: [prepare, qualification]", release)
-        self.assertEqual(workflow.count("hack/e2e-upgrade-build.sh"), 1)
-        self.assertIn("needs: [upgrade-build]", workflow)
-        self.assertIn('test "$(cat dist/upgrade-source)" = "$(git rev-parse HEAD)"', workflow)
 
     def test_hosted_e2e_jobs_start_with_bounded_swap_setup(self):
         workflow = (Path(__file__).resolve().parents[1] / ".github/workflows/ci.yml").read_text()
@@ -107,11 +103,9 @@ class PlanTest(unittest.TestCase):
         workflow = (root / ".github/workflows/ci.yml").read_text()
         fast = workflow.split("\n  fast-checks:\n", 1)[1].split("\n  envtest:\n", 1)[0]
         self.assertIn("unittest discover -s hack -p 'test_ci_*.py'", fast)
-        # Desktop-only: needs the signed published tags absent from a shallow checkout.
-        desktop_only = {"hack/test_release_smoke_forward.py"}
         for path in sorted({*root.glob("hack/test_*.py"), *root.glob("hack/*/test_*.py")}):
             name = path.relative_to(root).as_posix()
-            if path.name.startswith("test_ci_") and path.parent.name == "hack" or name in desktop_only:
+            if path.name.startswith("test_ci_") and path.parent.name == "hack":
                 continue
             with self.subTest(test=name):
                 self.assertRegex(fast, rf"cd {re.escape(path.parent.relative_to(root).as_posix())} "
@@ -124,7 +118,7 @@ class PlanTest(unittest.TestCase):
     def test_tenant_uses_exact_source_fast_checks_artifact(self):
         workflow = (Path(__file__).resolve().parents[1] / ".github/workflows/ci.yml").read_text()
         producer = workflow.split("\n  fast-checks:\n", 1)[1].split("\n  envtest:\n", 1)[0]
-        tenant = workflow.split("\n  e2e-tenant:\n", 1)[1].split("\n  upgrade-build:\n", 1)[0]
+        tenant = workflow.split("\n  e2e-tenant:\n", 1)[1]
         self.assertIn("    needs: [fast-checks, plan]\n", tenant)
         self.assertIn("uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4\n        with:\n          name: ui-${{ github.sha }}", producer)
         self.assertIn("uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4\n        with:\n          name: ui-${{ github.sha }}", tenant)
@@ -146,7 +140,6 @@ class PlanTest(unittest.TestCase):
                     name: {"result": "success" if key in tier else "skipped"}
                     for name, key in (
                         ("e2e-kind", "kind"), ("e2e-authn", "authn"), ("e2e-tenant", "tenant"),
-                        ("upgrade-build", "upgrade"), ("e2e-upgrade", "upgrade"),
                     )
                 })
 

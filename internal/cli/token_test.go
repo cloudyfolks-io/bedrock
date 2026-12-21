@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -41,6 +42,37 @@ func TestTokenCreateRequiresRoles(t *testing.T) {
 	}
 }
 
+func publishedRelease() *v1alpha1.ClusterRelease {
+	return &v1alpha1.ClusterRelease{Version: "v0.1.0-test", K0sVersion: "v1.36.3+k0s.0", K0sChecksums: map[string]string{"amd64": "sha256:aa"}, SupportedOS: []string{"ubuntu-24.04"}}
+}
+
+func TestBuildTokenCarriesThePublishedRelease(t *testing.T) {
+	e := &host.FakeExec{Responses: map[string]string{"/usr/local/bin/k0s token create --role worker --expiry 1h": "tok\n"}}
+	token, err := buildToken(context.Background(), tokenClient(t), k0s.Client{Exec: e, Binary: "/usr/local/bin/k0s"}, []string{v1alpha1.RoleWorkload}, "1h", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if token.Version != "v0.1.0-test" || token.K0sVersion != "v1.36.3+k0s.0" || token.K0sChecksums["amd64"] != "sha256:aa" || !slices.Equal(token.SupportedOS, []string{"ubuntu-24.04"}) || token.VIP != "10.0.10.10" {
+		t.Fatalf("token %+v", token)
+	}
+}
+
+func TestBuildTokenNeedsAPublishedRelease(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := v1alpha1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	for name, status := range map[string]v1alpha1.ClusterStatus{"not installed": {}, "no release published": {Version: "v0.1.0-test"}} {
+		t.Run(name, func(t *testing.T) {
+			cluster := &v1alpha1.Cluster{ObjectMeta: metav1.ObjectMeta{Name: v1alpha1.ClusterName}, Spec: v1alpha1.ClusterSpec{API: v1alpha1.APISpec{VIP: "10.0.10.10"}}, Status: status}
+			c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(cluster).WithStatusSubresource(cluster).Build()
+			if _, err := buildToken(context.Background(), c, k0s.Client{Exec: &host.FakeExec{}, Binary: "/usr/local/bin/k0s"}, []string{v1alpha1.RoleWorkload}, "1h", "", ""); err == nil || !strings.Contains(err.Error(), "no installed release") {
+				t.Fatalf("error %v", err)
+			}
+		})
+	}
+}
+
 func TestBuildTokenCarriesMirror(t *testing.T) {
 	scheme := runtime.NewScheme()
 	if err := v1alpha1.AddToScheme(scheme); err != nil {
@@ -48,11 +80,10 @@ func TestBuildTokenCarriesMirror(t *testing.T) {
 	}
 	cluster := &v1alpha1.Cluster{
 		ObjectMeta: metav1.ObjectMeta{Name: v1alpha1.ClusterName},
-		Spec:       v1alpha1.ClusterSpec{DesiredVersion: "v0.1.0-test", API: v1alpha1.APISpec{VIP: "10.0.10.10"}, Registry: v1alpha1.RegistrySpec{Mirror: "https://m.example"}},
-		Status:     v1alpha1.ClusterStatus{Version: "v0.1.0-test"},
+		Spec:       v1alpha1.ClusterSpec{API: v1alpha1.APISpec{VIP: "10.0.10.10"}, Registry: v1alpha1.RegistrySpec{Mirror: "https://m.example"}},
+		Status:     v1alpha1.ClusterStatus{Version: "v0.1.0-test", Release: publishedRelease()},
 	}
-	rel := &v1alpha1.Release{ObjectMeta: metav1.ObjectMeta{Name: "v0.1.0-test"}, Spec: v1alpha1.ReleaseSpec{Version: "v0.1.0-test", K0sVersion: "v1.36.3+k0s.0"}}
-	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(cluster, rel).WithStatusSubresource(cluster).Build()
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(cluster).WithStatusSubresource(cluster).Build()
 	e := &host.FakeExec{Responses: map[string]string{"/usr/local/bin/k0s token create --role worker --expiry 1h": "tok\n"}}
 	token, err := buildToken(context.Background(), c, k0s.Client{Exec: e, Binary: "/usr/local/bin/k0s"}, []string{v1alpha1.RoleWorkload}, "1h", "", "")
 	if err != nil {
@@ -86,11 +117,10 @@ func tokenClient(t *testing.T, extra ...client.Object) client.Client {
 	}
 	cluster := &v1alpha1.Cluster{
 		ObjectMeta: metav1.ObjectMeta{Name: v1alpha1.ClusterName},
-		Spec:       v1alpha1.ClusterSpec{DesiredVersion: "v0.1.0-test", API: v1alpha1.APISpec{VIP: "10.0.10.10"}},
-		Status:     v1alpha1.ClusterStatus{Version: "v0.1.0-test"},
+		Spec:       v1alpha1.ClusterSpec{API: v1alpha1.APISpec{VIP: "10.0.10.10"}},
+		Status:     v1alpha1.ClusterStatus{Version: "v0.1.0-test", Release: publishedRelease()},
 	}
-	rel := &v1alpha1.Release{ObjectMeta: metav1.ObjectMeta{Name: "v0.1.0-test"}, Spec: v1alpha1.ReleaseSpec{Version: "v0.1.0-test", K0sVersion: "v1.36.3+k0s.0"}}
-	return fake.NewClientBuilder().WithScheme(scheme).WithObjects(append([]client.Object{cluster, rel}, extra...)...).WithStatusSubresource(cluster).Build()
+	return fake.NewClientBuilder().WithScheme(scheme).WithObjects(append([]client.Object{cluster}, extra...)...).WithStatusSubresource(cluster).Build()
 }
 
 func TestControllerTokenCarriesAuthnFiles(t *testing.T) {
@@ -229,11 +259,10 @@ func TestBuildTokenCarriesTheClusterNetworks(t *testing.T) {
 	}
 	cluster := &v1alpha1.Cluster{
 		ObjectMeta: metav1.ObjectMeta{Name: v1alpha1.ClusterName},
-		Spec:       v1alpha1.ClusterSpec{DesiredVersion: "v0.1.0-test", API: v1alpha1.APISpec{VIP: "10.0.10.10"}, PodCIDR: "172.20.0.0/16", ServiceCIDR: "172.21.0.0/16", JoinCIDR: "172.22.0.0/16"},
-		Status:     v1alpha1.ClusterStatus{Version: "v0.1.0-test"},
+		Spec:       v1alpha1.ClusterSpec{API: v1alpha1.APISpec{VIP: "10.0.10.10"}, PodCIDR: "172.20.0.0/16", ServiceCIDR: "172.21.0.0/16", JoinCIDR: "172.22.0.0/16"},
+		Status:     v1alpha1.ClusterStatus{Version: "v0.1.0-test", Release: publishedRelease()},
 	}
-	rel := &v1alpha1.Release{ObjectMeta: metav1.ObjectMeta{Name: "v0.1.0-test"}, Spec: v1alpha1.ReleaseSpec{Version: "v0.1.0-test", K0sVersion: "v1.36.3+k0s.0"}}
-	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(cluster, rel).WithStatusSubresource(cluster).Build()
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(cluster).WithStatusSubresource(cluster).Build()
 	e := &host.FakeExec{Responses: map[string]string{"/usr/local/bin/k0s token create --role worker --expiry 1h": "tok\n"}}
 	token, err := buildToken(context.Background(), c, k0s.Client{Exec: e, Binary: "/usr/local/bin/k0s"}, []string{v1alpha1.RoleWorkload}, "1h", "", "")
 	if err != nil {

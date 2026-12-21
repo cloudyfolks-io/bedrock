@@ -18,11 +18,12 @@ import release_smoke_host as host
 import test_release_smoke_sqlite as sqlite_fixture
 from release_core_runtime import SCHEMA
 from release_grouped_smoke import LockPin, SlotDirectoryPin
-from release_smoke_forward import PRODUCTS, TARGET_K0S
+from release_smoke_support import PRODUCTS, TARGET_K0S
 from release_smoke_guest import GuestRunner
 from test_ci_release_core_managed_etcd import source_fixture
 from test_ci_release_core_managed_etcd_images import fixture_image
-from test_release_smoke_forward import TARGET_VERSION, binding_for, forward, make_bundle, sha, tar_bytes
+import release_smoke_support as support
+from release_smoke_testlib import TARGET_VERSION, binding_for, make_bundle, sha, tar_bytes
 
 
 @unittest.skipUnless(sys.platform == "linux" and shutil.which("zstd"), "requires Linux guest paths and zstd")
@@ -50,12 +51,12 @@ class FreshInstallStageTest(unittest.TestCase):
         self.guest = fresh.StageGuest(f"br-{token}", fresh.LIMA_ROOT / f"brup.{token}")
         self.deadline = datetime.now(timezone.utc) + timedelta(minutes=5)
 
-        self.enterContext(patch.object(forward, "yaml_mapping", forward.json_mapping))
+        self.enterContext(patch.object(support, "yaml_mapping", support.json_mapping))
         name, _, digest, sums, self.images = make_bundle(
-            self.artifact_assets, TARGET_VERSION, TARGET_K0S, target=True, upgrade_sources=(),
+            self.artifact_assets, TARGET_VERSION, TARGET_K0S, target=True,
         )
         self.bundle = self.artifact_assets / name
-        self.amd64 = self.artifact_assets / forward.names(TARGET_VERSION)[1][0]
+        self.amd64 = self.artifact_assets / support.names(TARGET_VERSION)[1][0]
         self.binding = binding_for(self.images, digest, sums)
         self.prepared = SimpleNamespace(directory=self.source, binding=self.binding, expires_at=self.deadline)
         self.inputs = {
@@ -141,7 +142,7 @@ class FreshInstallStageTest(unittest.TestCase):
         self.phase_fixture.guest = run.guest.name
         self.phase_fixture.lima_home = str(run.guest.lima_home)
         files = self.fixture_bytes | {Path(name): raw for name, (raw, _) in frames.items()}
-        for asset in (self.bundle, self.amd64, self.artifact_assets / forward.SUMS):
+        for asset in (self.bundle, self.amd64, self.artifact_assets / support.SUMS):
             files[asset.relative_to(self.artifact)] = asset.read_bytes()
         for path, raw in files.items():
             destination = self.guest_root / path

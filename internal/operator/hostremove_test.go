@@ -342,8 +342,7 @@ func TestRemoveHostWalksEveryStepAndResumes(t *testing.T) {
 	}
 	hosts, nodes := removalControllers(4, true)
 	objects := []client.Object{removalPod("rook-ceph-operator-1", storageNamespace, "rook-ceph-operator", "n1"), removalPod("ovn-central-1", fabricNamespace, ovnCentralDeployment, "n1"), removalPod("ovn-central-4", fabricNamespace, ovnCentralDeployment, "n4"),
-		removalDeployment("rook-ceph-osd-3", "rook-ceph-osd", "n4"), removalDeployment("rook-ceph-mon-d", rookMonApp, "n4"), removalDeployment("rook-ceph-mon-a", rookMonApp, "n1"),
-		&v1alpha1.NodeUpgrade{ObjectMeta: metav1.ObjectMeta{Name: "v1-n4"}, Spec: v1alpha1.NodeUpgradeSpec{Node: "n4"}}}
+		removalDeployment("rook-ceph-osd-3", "rook-ceph-osd", "n4"), removalDeployment("rook-ceph-mon-d", rookMonApp, "n4"), removalDeployment("rook-ceph-mon-a", rookMonApp, "n1")}
 	for i := range hosts {
 		objects = append(objects, &hosts[i], &nodes[i])
 	}
@@ -420,7 +419,7 @@ func TestRemoveHostWalksEveryStepAndResumes(t *testing.T) {
 	if err := RemoveHost(ctx, env, "n4"); err != nil {
 		t.Fatalf("remove: %v\nlogs %v", err, logs)
 	}
-	for _, obj := range []client.Object{&v1alpha1.Host{ObjectMeta: metav1.ObjectMeta{Name: "n4"}}, &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "n4"}}, &v1alpha1.NodeUpgrade{ObjectMeta: metav1.ObjectMeta{Name: "v1-n4"}},
+	for _, obj := range []client.Object{&v1alpha1.Host{ObjectMeta: metav1.ObjectMeta{Name: "n4"}}, &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "n4"}},
 		&appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: "rook-ceph-osd-3", Namespace: storageNamespace}}} {
 		if err := c.Get(ctx, client.ObjectKeyFromObject(obj), obj); !apierrors.IsNotFound(err) {
 			t.Errorf("%T %s still exists: %v", obj, obj.GetName(), err)

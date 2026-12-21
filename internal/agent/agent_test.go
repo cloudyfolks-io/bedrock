@@ -110,13 +110,7 @@ func TestTickBoundsHungProbes(t *testing.T) {
 	deps.Root = t.TempDir()
 	deps.Node = "node-hung"
 	deps.Inventory = lscpuInventory
-	bundle := filepath.Join(deps.Root, "var/lib/bedrock/depot/v0.3.0/amd64/bundle.yaml")
-	for _, dir := range []string{filepath.Join(deps.Root, "var/lib/k0s/pki/etcd"), filepath.Dir(bundle)} {
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := os.WriteFile(bundle, []byte("version: v0.3.0\n"), 0o644); err != nil {
+	if err := os.MkdirAll(filepath.Join(deps.Root, "var/lib/k0s/pki/etcd"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	deps.Exec = &host.FakeExec{Responses: map[string]string{
@@ -129,7 +123,7 @@ func TestTickBoundsHungProbes(t *testing.T) {
 	if err := Tick(context.Background(), k8sClient, deps); err != nil {
 		t.Fatal(err)
 	}
-	if status := getHost(t, "node-hung").Status; status.K0sVersion == "" || !status.Checks.TimeSynced || status.Checks.EtcdMembers != 3 || !status.Checks.EtcdHealthy || status.Depot == nil || status.Inventory.CPU.Cores != 4 {
+	if status := getHost(t, "node-hung").Status; status.K0sVersion == "" || !status.Checks.TimeSynced || status.Checks.EtcdMembers != 3 || !status.Checks.EtcdHealthy || status.Inventory.CPU.Cores != 4 {
 		t.Fatalf("the first tick must report good facts: %+v %+v", status, status.Checks)
 	}
 	deps.Exec = hungExec{}
@@ -140,7 +134,7 @@ func TestTickBoundsHungProbes(t *testing.T) {
 		t.Fatalf("hung probes must stop at their limit and not hold the tick: %v", err)
 	}
 	status := getHost(t, "node-hung").Status
-	if status.K0sVersion != "" || status.Checks.TimeSynced || status.Checks.EtcdMembers != 0 || status.Checks.EtcdHealthy || status.Depot != nil {
+	if status.K0sVersion != "" || status.Checks.TimeSynced || status.Checks.EtcdMembers != 0 || status.Checks.EtcdHealthy {
 		t.Fatalf("a probe that timed out must report unknown, not the last value: %+v %+v", status, status.Checks)
 	}
 	if status.Inventory.CPU.Cores != 4 {
@@ -207,72 +201,6 @@ func createNode(t *testing.T, name, internalIP string) {
 	node.Status.Addresses = []corev1.NodeAddress{{Type: corev1.NodeHostName, Address: name}, {Type: corev1.NodeInternalIP, Address: internalIP}}
 	if err := k8sClient.Status().Update(context.Background(), node); err != nil {
 		t.Fatal(err)
-	}
-}
-
-func TestNodeInternalIP(t *testing.T) {
-	createNode(t, "node-b", "10.0.0.12")
-	ip, err := NodeInternalIP(context.Background(), k8sClient, "node-b")
-	if err != nil || ip != "10.0.0.12" {
-		t.Fatalf("ip %q err %v", ip, err)
-	}
-	if _, err := NodeInternalIP(context.Background(), k8sClient, "node-missing"); err == nil {
-		t.Fatal("a missing node must be an error")
-	}
-}
-
-func TestTickReportsDepotOnlyWithBundles(t *testing.T) {
-	createHost(t, "node-a", false)
-	createNode(t, "node-a", "10.0.0.11")
-	root := t.TempDir()
-	deps := newDeps(&host.FakeExec{}, time.Now())
-	deps.Root = root
-	if err := Tick(context.Background(), k8sClient, deps); err != nil {
-		t.Fatal(err)
-	}
-	if depot := getHost(t, "node-a").Status.Depot; depot != nil {
-		t.Fatalf("an empty depot must not be reported, got %+v", depot)
-	}
-	manifest := filepath.Join(root, "var/lib/bedrock/depot/v0.3.0/amd64/bundle.yaml")
-	if err := os.MkdirAll(filepath.Dir(manifest), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(manifest, []byte("version: v0.3.0\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := Tick(context.Background(), k8sClient, deps); err != nil {
-		t.Fatal(err)
-	}
-	depot := getHost(t, "node-a").Status.Depot
-	if depot == nil || depot.URL != "http://10.0.0.11:9480" || len(depot.Bundles) != 1 || depot.Bundles[0].Version != "v0.3.0" || depot.Bundles[0].Arch != "amd64" {
-		t.Fatalf("depot %+v", depot)
-	}
-}
-
-func TestTickReportsTheRestoreMarker(t *testing.T) {
-	createHost(t, "node-a", false)
-	root := t.TempDir()
-	deps := newDeps(&host.FakeExec{}, time.Now())
-	deps.Root = root
-	if err := Tick(context.Background(), k8sClient, deps); err != nil {
-		t.Fatal(err)
-	}
-	if restore := getHost(t, "node-a").Status.Restore; restore != nil {
-		t.Fatalf("no marker must mean no restore, got %+v", restore)
-	}
-	marker := `{"backup":"/var/lib/bedrock/backups/a.tar.gz","completedAt":"2026-10-01T10:00:00Z"}`
-	if err := os.MkdirAll(filepath.Join(root, "var/lib/bedrock"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(root, "var/lib/bedrock/restore.json"), []byte(marker), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := Tick(context.Background(), k8sClient, deps); err != nil {
-		t.Fatal(err)
-	}
-	got := getHost(t, "node-a").Status.Restore
-	if got == nil || got.Backup != "/var/lib/bedrock/backups/a.tar.gz" || !got.CompletedAt.Time.Equal(time.Date(2026, 10, 1, 10, 0, 0, 0, time.UTC)) {
-		t.Fatalf("restore %+v", got)
 	}
 }
 
@@ -600,34 +528,6 @@ func TestRunWaitsATickBeforeRewatching(t *testing.T) {
 	}
 	if got > 36 {
 		t.Fatalf("watch calls %d, a closed watch must wait a tick before the next attempt", got)
-	}
-}
-
-func TestRunWakesForOwnNodeUpgrades(t *testing.T) {
-	createHost(t, "node-a", false)
-	createReleases(t)
-	watching, err := client.NewWithWatch(cfg, client.Options{Scheme: k8sClient.Scheme()})
-	if err != nil {
-		t.Fatal(err)
-	}
-	deps := newDeps(&host.FakeExec{}, time.Now())
-	deps.Root = t.TempDir()
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan error, 1)
-	go func() { done <- Run(ctx, watching, deps) }()
-	time.Sleep(500 * time.Millisecond)
-	createUpgrade(t, "node-a", v1alpha1.StepPreload)
-	deadline := time.Now().Add(5 * time.Second)
-	for len(getUpgrade(t, "node-a").Status.Steps) == 0 {
-		if time.Now().After(deadline) {
-			cancel()
-			t.Fatal("a new NodeUpgrade must wake the loop although the interval is an hour")
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
-	cancel()
-	if err := <-done; err != nil {
-		t.Fatal(err)
 	}
 }
 

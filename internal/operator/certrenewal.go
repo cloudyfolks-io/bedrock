@@ -15,6 +15,7 @@ import (
 
 	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/maintenance"
+	"github.com/cloudyfolks-io/bedrock/internal/release"
 	"github.com/cloudyfolks-io/bedrock/internal/settings"
 )
 
@@ -23,8 +24,8 @@ import (
 // k0s signs them again from its CAs at every start. The grant waits for:
 //
 //   - the Setting certificates.auto-renew (default true),
-//   - no upgrade (Cluster status or NodeUpgrade) and no other restart grant
-//     (authn restart, encryption apply) on any Host,
+//   - no release being applied and no other restart grant (authn restart,
+//     encryption apply) on any Host,
 //   - fresh reports and node leases of all controllers, every controller
 //     Node Ready, and every controller reporting all etcd members healthy,
 //     so the restart takes one member out of a full quorum,
@@ -36,12 +37,12 @@ import (
 // the grant, or after v1alpha1.CertificateRenewGrantLifetime.
 
 type certRenewalInput struct {
-	Hosts     []v1alpha1.Host
-	Nodes     []corev1.Node
-	Leases    []coordinationv1.Lease
-	Upgrading bool
-	Enabled   bool
-	Now       time.Time
+	Hosts    []v1alpha1.Host
+	Nodes    []corev1.Node
+	Leases   []coordinationv1.Lease
+	Applying bool
+	Enabled  bool
+	Now      time.Time
 }
 
 type certRenewalDecision struct {
@@ -120,8 +121,8 @@ func certRenewalGate(in certRenewalInput, holding string) string {
 		return "the Setting " + settings.CertificatesAutoRenew + " is false"
 	case holding != "":
 		return "host " + holding + " renews its certificates"
-	case in.Upgrading:
-		return "an upgrade runs"
+	case in.Applying:
+		return "a release is being applied"
 	}
 	for _, host := range in.Hosts {
 		if _, ok := host.Annotations[v1alpha1.AnnotationAuthnRestart]; ok {
@@ -222,10 +223,6 @@ func (r *HostReconciler) certRenewalInput(ctx context.Context, hosts []v1alpha1.
 	if err := r.APIReader.List(ctx, &leases, client.InNamespace(nodeLeaseNamespace)); err != nil {
 		return in, err
 	}
-	var upgrades v1alpha1.NodeUpgradeList
-	if err := r.APIReader.List(ctx, &upgrades); err != nil {
-		return in, err
-	}
 	var clusters v1alpha1.ClusterList
 	if err := r.APIReader.List(ctx, &clusters); err != nil {
 		return in, err
@@ -235,7 +232,7 @@ func (r *HostReconciler) certRenewalInput(ctx context.Context, hosts []v1alpha1.
 		return in, err
 	}
 	in.Nodes, in.Leases = nodes.Items, leases.Items
-	in.Upgrading = len(upgrades.Items) > 0 || slices.ContainsFunc(clusters.Items, func(cluster v1alpha1.Cluster) bool { return cluster.Status.Upgrade != nil })
+	in.Applying = slices.ContainsFunc(clusters.Items, func(c v1alpha1.Cluster) bool { return release.Pending(c, r.Release) })
 	in.Enabled = values[settings.CertificatesAutoRenew] != "false"
 	return in, nil
 }

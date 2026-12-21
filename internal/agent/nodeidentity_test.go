@@ -10,7 +10,6 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/client-go/rest"
@@ -110,7 +109,7 @@ func TestAgentCallsStayWithinTheRightsOfTheNodeIdentity(t *testing.T) {
 	t.Cleanup(func() { _ = k8sClient.Delete(ctx, node) })
 	nodeClient := nodeIdentityRESTClient(t)
 
-	env, fake := k0sStepEnv(t, identityNode, v1alpha1.RoleControlPlane)
+	createControlPlaneHost(t, identityNode, v1alpha1.RoleControlPlane)
 	own := getHost(t, identityNode)
 	own.Spec.Management.Enabled = true
 	if err := k8sClient.Update(ctx, &own); err != nil {
@@ -121,8 +120,6 @@ func TestAgentCallsStayWithinTheRightsOfTheNodeIdentity(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = k8sClient.Delete(ctx, hostConfig) })
-	createReleases(t)
-	createUpgrade(t, identityNode, v1alpha1.StepPreload)
 
 	deps := newDeps(&host.FakeExec{}, time.Now())
 	deps.Node = identityNode
@@ -130,37 +127,9 @@ func TestAgentCallsStayWithinTheRightsOfTheNodeIdentity(t *testing.T) {
 	deps.Apply = func(context.Context, hostconfig.Deps, v1alpha1.HostConfigSpec) []v1alpha1.StepResult { return nil }
 	deps.Guard = func(context.Context, hostconfig.Deps, v1alpha1.HostConfigSpec) error { return nil }
 
-	t.Run("K0sReconfigure reads the kubelet settings", func(t *testing.T) {
-		writeFixtureFile(t, filepath.Join(env.Deps.Root, "usr/local/bin/k0s"), "new k0s")
-		fake.running = newK0s
-		writeFixtureFile(t, filepath.Join(env.Deps.Root, "etc/k0s/k0s.yaml"), "apiVersion: k0s.k0sproject.io/v1beta1\n")
-		writeFixtureFile(t, controllerUnitPath(env.Deps.Root), controllerUnit)
-		env.Client = nodeClient
-		if _, err := k0sReconfigure(ctx, env); err != nil {
-			t.Fatal(err)
-		}
-	})
 	t.Run("Tick reads own Host and HostConfig and writes the Host status", func(t *testing.T) {
 		if err := Tick(ctx, nodeClient, deps); err != nil {
 			t.Fatal(err)
-		}
-	})
-	t.Run("RunUpgrades lists own NodeUpgrades, reads Releases, writes NodeUpgrade status", func(t *testing.T) {
-		noop := func(context.Context, StepEnv) (Outcome, error) { return Outcome{Message: "done"}, nil }
-		if err := RunUpgrades(ctx, nodeClient, deps, map[string]Step{v1alpha1.StepPreload: noop}); err != nil {
-			t.Fatal(err)
-		}
-	})
-	t.Run("Prune checks stale CoreDNS with the admin client", func(t *testing.T) {
-		markTakeoverDone(t)
-		writeFixtureFile(t, filepath.Join(staleCoreDNSDir(deps.Root), "coredns.yaml"), "kind: Deployment\n")
-		adminUsed := false
-		deps.AdminClient = func(string) (client.Client, error) { adminUsed = true; return k8sClient, nil }
-		if err := removeStaleCoreDNSManifests(ctx, StepEnv{Deps: deps, Client: nodeClient}); err != nil {
-			t.Fatal(err)
-		}
-		if !adminUsed {
-			t.Fatal("the stale CoreDNS check must use the admin client")
 		}
 	})
 	t.Run("backup schedule and archive recipients are read", func(t *testing.T) {
@@ -174,11 +143,7 @@ func TestAgentCallsStayWithinTheRightsOfTheNodeIdentity(t *testing.T) {
 			t.Fatal(err)
 		}
 	})
-	t.Run("image sync lists Releases, adoption lists own NodeUpgrades", func(t *testing.T) {
-		releaseLists(ctx, nodeClient, deps.Root)
-		legacyAirgapVersion(ctx, nodeClient, deps)
-	})
-	t.Run("authn and encryption steps read own Host and NodeUpgrades", func(t *testing.T) {
+	t.Run("authn and encryption steps read own Host", func(t *testing.T) {
 		if err := EnableAuthnArgs(ctx, nodeClient, deps); err != nil {
 			t.Fatal(err)
 		}
@@ -189,11 +154,6 @@ func TestAgentCallsStayWithinTheRightsOfTheNodeIdentity(t *testing.T) {
 	t.Run("defrag lists Hosts", func(t *testing.T) {
 		if err := RunEtcdDefrag(ctx, nodeClient, deps); err != nil {
 			t.Fatal(err)
-		}
-	})
-	t.Run("depot status reads the own Node", func(t *testing.T) {
-		if _, err := NodeInternalIP(ctx, nodeClient, identityNode); err == nil || apierrors.IsForbidden(err) {
-			t.Fatalf("a Node without address must fail with a plain error, got %v", err)
 		}
 	})
 	t.Run("etcd ship reads backup.target and the agent credentials Secret", func(t *testing.T) {

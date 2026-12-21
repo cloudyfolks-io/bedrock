@@ -148,7 +148,7 @@ func TestARewriteFailureStallsTheRotationWithACondition(t *testing.T) {
 	c, _ := StartTestEnv(t)
 	ctx := context.Background()
 	chain := newConfigChain(t)
-	cluster := newCluster("v0.1.0")
+	cluster := newCluster()
 	cluster.Spec.Encryption.Action = v1alpha1.EncryptionActionRotate
 	createValid(t, c, cluster)
 	createEncryptionSecret(t, c, chain.one)
@@ -187,7 +187,7 @@ func TestAFailedHostSetsTheStalledCondition(t *testing.T) {
 	c, _ := StartTestEnv(t)
 	ctx := context.Background()
 	chain := newConfigChain(t)
-	cluster := newCluster("v0.1.0")
+	cluster := newCluster()
 	cluster.Spec.Encryption.Action = v1alpha1.EncryptionActionRotate
 	createValid(t, c, cluster)
 	createEncryptionSecret(t, c, chain.one)
