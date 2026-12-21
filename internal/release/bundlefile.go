@@ -3,6 +3,7 @@ package release
 import (
 	"archive/tar"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -314,7 +315,8 @@ func extractAll(tr *tar.Reader, dest string) error {
 			if err != nil {
 				return err
 			}
-			if _, err := PacedCopy(out, tr); err != nil {
+			_, err = PacedCopy(out, tr)
+			if err := errors.Join(err, pacedSync(out)); err != nil {
 				out.Close()
 				return err
 			}
