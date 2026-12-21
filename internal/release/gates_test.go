@@ -2,10 +2,15 @@ package release
 
 import (
 	"context"
+	"strings"
 	"testing"
+	"time"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 )
 
 func obj(apiVersion, kind string, spec, status map[string]any, generation int64) *unstructured.Unstructured {
@@ -118,6 +123,27 @@ func TestWaitGroupRejectsNonPositiveInterval(t *testing.T) {
 	err := WaitGroup(context.Background(), nil, Gates{}, Group{}, 0)
 	if err == nil || err.Error() != "interval must be positive" {
 		t.Fatalf("expected interval error, got %v", err)
+	}
+}
+
+func TestWaitGroupReportsWhatIsNotReadyWhenTheDeadlineCutsARead(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	reads := 0
+	c := fake.NewClientBuilder().WithInterceptorFuncs(interceptor.Funcs{Get: func(ctx context.Context, _ client.WithWatch, _ client.ObjectKey, _ client.Object, _ ...client.GetOption) error {
+		if reads++; reads > 1 {
+			cancel()
+			return ctx.Err()
+		}
+		return nil
+	}}).Build()
+	gates := Gates{schema.GroupKind{Kind: "ConfigMap"}: func(*unstructured.Unstructured) Readiness {
+		return Readiness{Message: "blocked by test"}
+	}}
+
+	err := WaitGroup(ctx, c, gates, Group{Name: "core", Objects: []*unstructured.Unstructured{obj("v1", "ConfigMap", nil, nil, 0)}}, time.Millisecond)
+	if err == nil || !strings.HasPrefix(err.Error(), "group core not ready: blocked by test") {
+		t.Fatalf("the error must say what is not ready, got %v", err)
 	}
 }
 

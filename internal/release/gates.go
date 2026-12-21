@@ -135,14 +135,21 @@ func WaitGroup(ctx context.Context, c client.Client, gates Gates, group Group, i
 	}
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
+	var waiting []string
 	for {
 		pending, err := notReady(ctx, c, gates, group)
 		if err != nil {
-			return err
+			if ctx.Err() == nil || len(waiting) == 0 {
+				return err
+			}
+			// The deadline cut this read short: report what the last
+			// complete one waited for, not the read.
+			pending = waiting
 		}
 		if len(pending) == 0 {
 			return nil
 		}
+		waiting = pending
 		select {
 		case <-ctx.Done():
 			return fmt.Errorf("group %s not ready: %s: %w", group.Name, strings.Join(pending, "; "), ctx.Err())
