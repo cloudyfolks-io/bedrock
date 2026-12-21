@@ -87,21 +87,26 @@ func TestAddonReconcilerAppliesProbesAndSkips(t *testing.T) {
 		{Name: "extra", Condition: "ExtraReady", Render: skipWithCondition},
 		{Name: "unknown", Condition: "UnknownReady", Render: renderUnknownKind},
 	}
-	if err := (&AddonReconciler{Client: mgr.GetClient(), Addons: addons, Interval: time.Second, ReadyInterval: time.Second}).SetupWithManager(mgr); err != nil {
+	if err := (&AddonReconciler{Client: mgr.GetClient(), Bundle: release.Bundle{Spec: v1alpha1.ReleaseSpec{Version: "v0.2.0"}}, Addons: addons, Interval: time.Second, ReadyInterval: time.Second}).SetupWithManager(mgr); err != nil {
 		t.Fatal(err)
 	}
 	go func() { _ = mgr.Start(ctx) }()
 
-	time.Sleep(2 * time.Second)
-	if clusterCondition(t, c, "ProbeReady") != nil {
-		t.Fatal("addons must wait for the release to be installed")
-	}
-	if err := c.Get(ctx, client.ObjectKey{Name: v1alpha1.ClusterName}, cluster); err != nil {
-		t.Fatal(err)
-	}
-	cluster.Status.Version = "dev"
-	if err := c.Status().Update(ctx, cluster); err != nil {
-		t.Fatal(err)
+	for _, recorded := range []string{"", "v0.1.0", "v0.3.0", "v0.2.0"} {
+		if err := c.Get(ctx, client.ObjectKey{Name: v1alpha1.ClusterName}, cluster); err != nil {
+			t.Fatal(err)
+		}
+		cluster.Status.Version = recorded
+		if err := c.Status().Update(ctx, cluster); err != nil {
+			t.Fatal(err)
+		}
+		if recorded == "v0.2.0" {
+			break
+		}
+		time.Sleep(2 * time.Second)
+		if clusterCondition(t, c, "ProbeReady") != nil {
+			t.Fatalf("addons of release v0.2.0 applied to a cluster that records %q", recorded)
+		}
 	}
 	waitFor(t, func() bool {
 		cond := clusterCondition(t, c, "ProbeReady")

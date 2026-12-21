@@ -17,6 +17,7 @@ import (
 
 func storageInput(hosts []v1alpha1.Host, replicas string) AddonInput {
 	bundle := release.Bundle{}
+	bundle.Spec.Version = "v0.1.0-test"
 	bundle.Spec.Components = []v1alpha1.ReleaseComponent{{Name: "rook", Version: "1.21.0", Image: "quay.io/ceph/ceph:v20.2.4"}}
 	return AddonInput{Hosts: hosts, Settings: map[string]string{"storage.replicas": replicas}, Bundle: bundle}
 }

@@ -171,7 +171,7 @@ func TestDeletedAddonWorkloadTurnsReadyFalseBeforeTheReadyInterval(t *testing.T)
 	c := newClient(t)
 	resetEnv(t, c)
 	t.Cleanup(func() { resetEnv(t, c) })
-	setClusterVersion(t, c, "v1")
+	setClusterVersion(t, c, testBundle.Spec.Version)
 	createAddon(t, c, "loki", true, "")
 	r := &Reconciler{Client: c, Bundle: testBundle, Interval: time.Hour, ReadyInterval: time.Hour}
 	runReconcile(t, r, "loki")

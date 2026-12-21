@@ -24,6 +24,8 @@ import (
 type HostReconciler struct {
 	Client    client.Client
 	APIReader client.Reader
+	// Release is the version of the release that the operator embeds.
+	Release string
 }
 
 func (r *HostReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {

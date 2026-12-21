@@ -15,9 +15,9 @@ The operator embeds one release. It compares the version of that release with `s
 | Empty | It installs: it applies every component group of its release, then records its version in `status.version` and in `status.release`. |
 | The version of the operator | It reconciles the cluster as usual. |
 | Another version, older than the operator | It applies the component groups of its release exactly as the install does, with the same hooks. The Cluster reconciler does nothing else until the groups are applied. Then it records its version and goes on. The condition `Progressing` has the reason `ApplyingRelease` while this runs, and the work resumes after an operator restart. |
-| Another version, newer than the operator | It changes nothing. The condition `Progressing` is `False` with the reason `OlderOperator`. |
+| Another version, newer than the operator | It applies no component group and no addon. The condition `Progressing` is `False` with the reason `OlderOperator`. The work that does not come from the release goes on, such as host maintenance and fencing. |
 
-While the condition `Progressing` has the reason `ApplyingRelease`, these wait and resume when the apply ends:
+From the start of a newer operator until its release is recorded, these wait:
 
 - Addon reconciliation and the operator's addon work.
 - The renewal of the OVN TLS certificates.
@@ -27,9 +27,13 @@ While the condition `Progressing` has the reason `ApplyingRelease`, these wait a
 
 Nothing else waits. Automatic fencing and the restarts that an agent does for its own host are not held back by an apply. A group that fails is applied again with the error backoff of the controller, and the Cluster shows the condition `Degraded` with the reason `GroupFailed`.
 
+There is no rollback. Putting the older operator back after a failed apply does not remove what the newer release already applied, and the Cluster stays `Degraded`. Run the newer operator again, or [restore the control plane](runbooks/restore-control-plane.md).
+
 The operator does not restart k0s, replace the agent, or touch a host. `status.release` holds the version, the k0s version, the k0s checksums and the supported operating systems of the release that the operator last applied. `bedrock token create` and `bedrock join` read it.
 
 ## Compatibility of the API
+
+This rule starts with the first release that has no managed upgrade. That release removes kinds and status fields, so it does not take over a cluster installed with an earlier pre-release: install the cluster again.
 
 The Bedrock API stays `v1alpha1`, with no conversion. A change of a CRD only adds optional fields. It does not remove or rename a field, change its type, add a required field, add a default to a field, or add a validation that an existing object fails.
 

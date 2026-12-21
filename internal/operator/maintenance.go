@@ -27,6 +27,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	"github.com/cloudyfolks-io/bedrock/internal/release"
 )
 
 const (
@@ -96,6 +97,8 @@ type MaintenanceReconciler struct {
 	Exec      execFunc
 	Recorder  record.EventRecorder
 	Now       func() time.Time
+	// Release is the version of the release that the operator embeds.
+	Release string
 }
 
 func (r *MaintenanceReconciler) now() time.Time {
@@ -476,7 +479,7 @@ func (r *MaintenanceReconciler) facts(ctx context.Context, host v1alpha1.Host) (
 	if err := r.Client.List(ctx, &clusters); err != nil && !meta.IsNoMatchError(err) {
 		return f, err
 	}
-	f.Applying = slices.ContainsFunc(clusters.Items, v1alpha1.Cluster.ReleaseBeingApplied)
+	f.Applying = slices.ContainsFunc(clusters.Items, func(c v1alpha1.Cluster) bool { return release.Pending(c, r.Release) })
 	var err error
 	if f.VMIs, err = vmisOn(ctx, r.Client, host.Name); err != nil {
 		return f, err

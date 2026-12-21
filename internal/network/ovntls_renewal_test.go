@@ -396,3 +396,22 @@ func TestAKeptCARenewsTheCertificateAndItsOwnCertificate(t *testing.T) {
 		t.Fatal("the renewed CA is still kept")
 	}
 }
+
+func TestOVNTLSRenewalWaitsForANewerRelease(t *testing.T) {
+	w := newOVNWorld(t)
+	var cluster v1alpha1.Cluster
+	if err := w.c.Get(context.Background(), client.ObjectKey{Name: v1alpha1.ClusterName}, &cluster); err != nil {
+		t.Fatal(err)
+	}
+	cluster.Status.Version = "v0.1.0"
+	if err := w.c.Update(context.Background(), &cluster); err != nil {
+		t.Fatal(err)
+	}
+	for embedded, want := range map[string]string{"v0.2.0": "the release is being applied", "v0.1.0": ""} {
+		r := w.renewer()
+		r.Release = embedded
+		if got, err := r.fabricProblem(context.Background()); err != nil || got != want {
+			t.Errorf("operator %s: problem %q, %v", embedded, got, err)
+		}
+	}
+}

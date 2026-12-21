@@ -96,7 +96,7 @@ func (r *AddonReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 	if err := r.Client.Get(ctx, req.NamespacedName, &cluster); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
-	if cluster.Status.Version == "" || cluster.ReleaseBeingApplied() {
+	if !release.Settled(cluster, r.Bundle.Spec.Version) {
 		return ctrl.Result{RequeueAfter: r.Interval}, nil
 	}
 	if err := ensureAuthnMaterial(ctx, r.Client, rand.Reader, time.Now()); err != nil {

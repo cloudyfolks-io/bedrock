@@ -210,7 +210,7 @@ func TestAddonReconcileEnsuresAuthnMaterial(t *testing.T) {
 	authnNamespaces(t, c)
 	ctx := context.Background()
 	createClusterWithStatus(t, ctx, c, v1alpha1.ClusterStatus{Version: "v1"})
-	r := &AddonReconciler{Client: c, Interval: time.Second, ReadyInterval: time.Second}
+	r := &AddonReconciler{Client: c, Bundle: release.Bundle{Spec: v1alpha1.ReleaseSpec{Version: "v1"}}, Interval: time.Second, ReadyInterval: time.Second}
 	if _, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKey{Name: v1alpha1.ClusterName}}); err != nil {
 		t.Fatal(err)
 	}

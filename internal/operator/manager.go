@@ -125,7 +125,7 @@ func setupControllers(mgr ctrl.Manager, cfg *rest.Config, bundle release.Bundle)
 	if err := (&SettingReconciler{Client: mgr.GetClient()}).SetupWithManager(mgr); err != nil {
 		return err
 	}
-	if err := (&HostReconciler{Client: mgr.GetClient(), APIReader: mgr.GetAPIReader()}).SetupWithManager(mgr); err != nil {
+	if err := (&HostReconciler{Client: mgr.GetClient(), APIReader: mgr.GetAPIReader(), Release: bundle.Spec.Version}).SetupWithManager(mgr); err != nil {
 		return err
 	}
 	exec, err := podExec(cfg)
@@ -138,13 +138,13 @@ func setupControllers(mgr ctrl.Manager, cfg *rest.Config, bundle release.Bundle)
 	if err := (&FencingReconciler{Client: mgr.GetClient(), APIReader: mgr.GetAPIReader(), Exec: exec, Recorder: mgr.GetEventRecorderFor(fenceEventComponent)}).SetupWithManager(mgr); err != nil {
 		return err
 	}
-	if err := (&MaintenanceReconciler{Client: mgr.GetClient(), APIReader: mgr.GetAPIReader(), Exec: exec, Recorder: mgr.GetEventRecorderFor(maintenanceEventComponent)}).SetupWithManager(mgr); err != nil {
+	if err := (&MaintenanceReconciler{Client: mgr.GetClient(), APIReader: mgr.GetAPIReader(), Exec: exec, Recorder: mgr.GetEventRecorderFor(maintenanceEventComponent), Release: bundle.Spec.Version}).SetupWithManager(mgr); err != nil {
 		return err
 	}
 	if err := (&StorageTopologyReconciler{Client: mgr.GetClient()}).SetupWithManager(mgr); err != nil {
 		return err
 	}
-	if err := mgr.Add(&network.OVNTLSRenewer{Client: mgr.GetClient(), Reader: mgr.GetAPIReader(), Exec: network.ExecFunc(exec), Now: time.Now}); err != nil {
+	if err := mgr.Add(&network.OVNTLSRenewer{Client: mgr.GetClient(), Reader: mgr.GetAPIReader(), Exec: network.ExecFunc(exec), Now: time.Now, Release: bundle.Spec.Version}); err != nil {
 		return err
 	}
 	if err := mgr.Add(&ShutdownPodCollector{Client: mgr.GetClient(), Reader: mgr.GetAPIReader()}); err != nil {

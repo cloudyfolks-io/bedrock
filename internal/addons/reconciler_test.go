@@ -54,7 +54,7 @@ func newFixture(t *testing.T) (*Reconciler, client.Client) {
 	c := newClient(t)
 	resetEnv(t, c)
 	t.Cleanup(func() { resetEnv(t, c) })
-	setClusterVersion(t, c, "v1")
+	setClusterVersion(t, c, testBundle.Spec.Version)
 	return &Reconciler{Client: c, Bundle: testBundle, Interval: time.Second, ReadyInterval: time.Minute}, c
 }
 

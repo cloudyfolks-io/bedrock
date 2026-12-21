@@ -15,6 +15,7 @@ import (
 
 	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/maintenance"
+	"github.com/cloudyfolks-io/bedrock/internal/release"
 	"github.com/cloudyfolks-io/bedrock/internal/settings"
 )
 
@@ -231,7 +232,7 @@ func (r *HostReconciler) certRenewalInput(ctx context.Context, hosts []v1alpha1.
 		return in, err
 	}
 	in.Nodes, in.Leases = nodes.Items, leases.Items
-	in.Applying = slices.ContainsFunc(clusters.Items, v1alpha1.Cluster.ReleaseBeingApplied)
+	in.Applying = slices.ContainsFunc(clusters.Items, func(c v1alpha1.Cluster) bool { return release.Pending(c, r.Release) })
 	in.Enabled = values[settings.CertificatesAutoRenew] != "false"
 	return in, nil
 }
