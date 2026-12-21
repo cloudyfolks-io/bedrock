@@ -114,7 +114,9 @@ func TestNonAdminCannotChangeTheDatabaseSecurityGroup(t *testing.T) {
 	}}
 	mustCreate(t, admin, group)
 	group.Spec.Ingress = []v1alpha1.SecurityGroupRule{{CIDR: "0.0.0.0/0", Port: 5432, Protocol: "tcp"}}
-	if err := alice.Update(ctx, group); !apierrors.IsForbidden(err) {
+	// databaseAdoptWorld waits for the adopt policy only, and each policy of the file starts on its own.
+	change := func() error { return alice.Update(ctx, group.DeepCopy(), client.DryRunAll) }
+	if err := eventuallyForbidden(t, change); !apierrors.IsForbidden(err) {
 		t.Fatalf("the tenant could change database ingress: %v", err)
 	}
 	if err := alice.Delete(ctx, group); !apierrors.IsForbidden(err) {
