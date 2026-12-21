@@ -108,14 +108,14 @@ func TestRunUpgradeFailsAndResumes(t *testing.T) {
 	var calls atomic.Int32
 	phases := map[string]phaseFunc{v1alpha1.PhaseWorkers: func(context.Context, upgradeEnv, v1alpha1.Cluster) (phaseResult, error) {
 		if calls.Add(1) == 1 {
-			return phaseResult{Failure: "node-b: reboot failed"}, nil
+			return phaseResult{Failure: "node-b: agent update failed"}, nil
 		}
 		return phaseResult{Done: true}, nil
 	}}
 
 	failed := reconcileUpgrade(t, ctx, c, phases)
 	progressing := meta.FindStatusCondition(failed.Status.Conditions, v1alpha1.ConditionProgressing)
-	if failed.Status.Phase != v1alpha1.PhaseFailed || failed.Status.Upgrade.FailedPhase != v1alpha1.PhaseWorkers || failed.Status.Upgrade.Message != "node-b: reboot failed" || progressing.Reason != v1alpha1.ReasonPhaseFailed {
+	if failed.Status.Phase != v1alpha1.PhaseFailed || failed.Status.Upgrade.FailedPhase != v1alpha1.PhaseWorkers || failed.Status.Upgrade.Message != "node-b: agent update failed" || progressing.Reason != v1alpha1.ReasonPhaseFailed {
 		t.Fatalf("status %+v upgrade %+v", failed.Status, failed.Status.Upgrade)
 	}
 	if again := reconcileUpgrade(t, ctx, c, phases); again.Status.Phase != v1alpha1.PhaseFailed || calls.Load() != 1 {

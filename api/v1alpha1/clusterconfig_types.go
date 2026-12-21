@@ -168,6 +168,8 @@ type EgressSpec struct {
 type HostDefaults struct {
 	// +optional
 	Management bool `json:"management,omitempty"`
+	// MaintenanceWindow sets the window for automatic k0s
+	// certificate renewal on the initial host (for example, "Sun 02:00-04:00").
 	// +optional
 	MaintenanceWindow string `json:"maintenanceWindow,omitempty"`
 }

@@ -40,9 +40,6 @@ var (
 	ovnNotAfterDesc = prometheus.NewDesc("bedrock_ovn_tls_certificate_not_after_timestamp_seconds", "Expiry of the OVN certificate (certificate leaf) and of the earliest OVN CA (certificate ca) in kube-system/fabric-tls. Bedrock renews the certificate 14 months before (Setting network.ovn-tls-auto-renew).", []string{"certificate"}, nil)
 	ovnRotationDesc = prometheus.NewDesc("bedrock_ovn_tls_rotation_phase_start_timestamp_seconds", "Start of the current step of the OVN CA rotation: TrustBoth, NewLeaf or NewCAOnly.", []string{"phase"}, nil)
 	maintenanceDesc = prometheus.NewDesc("bedrock_host_maintenance_phase_start_timestamp_seconds", "Start of the current maintenance phase of a Host: Entering, InMaintenance or Leaving (status.maintenance). Absent while the host is not in maintenance, also while the maintenance is refused (condition MaintenanceMode, reason MaintenanceRefused).", []string{"name", "phase"}, nil)
-	rebootDesc      = prometheus.NewDesc("bedrock_host_reboot_required", "1 while the agent of a managed Host reports /var/run/reboot-required.", []string{"name"}, nil)
-	rebootOKDesc    = prometheus.NewDesc("bedrock_host_reboot_precheck_allowed", "Result of the last pre-lock reboot check of a Host that needs a reboot: 1 when kured may take the lock and drain it, 0 while the reboot is held (status.rebootPrecheck.message says why).", []string{"name"}, nil)
-	rebootAtDesc    = prometheus.NewDesc("bedrock_host_reboot_precheck_timestamp_seconds", "Time of the last pre-lock reboot check of a Host that needs a reboot.", []string{"name"}, nil)
 	uplinkDownDesc  = prometheus.NewDesc("bedrock_fabric_provider_uplink_down", "1 while Fabric marks the provider uplink of a gateway node down (Node label <provider>.provider-network.cloudyfolks.io/uplink_down=true): the interface of the provider network has no carrier. Fabric then moves the external gateways off the node.", []string{"node", "provider"}, nil)
 	notAfterDesc    = prometheus.NewDesc("bedrock_certificate_not_after_timestamp_seconds", "Expiry of a certificate that cert-manager does not renew: the earliest k0s and kubelet certificate of a Host (kind Host), or a platform CA Secret (kind Secret).", []string{"kind", "name"}, nil)
 )
@@ -148,16 +145,6 @@ func hostSamples(hosts []v1alpha1.Host) []sample {
 		if status := host.Status.Maintenance; status != nil {
 			samples = append(samples, sample{maintenanceDesc, float64(maintenancePhaseStart(*status).Unix()), []string{host.Name, status.Phase}})
 		}
-		if host.Status.RebootRequired {
-			samples = append(samples, sample{rebootDesc, 1, []string{host.Name}})
-		}
-		if check := host.Status.RebootPrecheck; check != nil {
-			allowed := 0.0
-			if check.Allowed {
-				allowed = 1
-			}
-			samples = append(samples, sample{rebootOKDesc, allowed, []string{host.Name}}, sample{rebootAtDesc, float64(check.CheckedAt.Unix()), []string{host.Name}})
-		}
 		if host.Status.Checks != nil && host.Status.Checks.CertificatesNotAfter != nil {
 			samples = append(samples, sample{notAfterDesc, float64(host.Status.Checks.CertificatesNotAfter.Unix()), []string{"Host", host.Name}})
 		}
@@ -210,7 +197,7 @@ func (c statusCollector) leading() bool {
 }
 
 func (statusCollector) Describe(ch chan<- *prometheus.Desc) {
-	for _, desc := range []*prometheus.Desc{conditionDesc, transitionDesc, phaseDesc, phaseStartDesc, stepFailedDesc, stepAttemptDesc, controllersDesc, etcdHealthyDesc, fencePhaseDesc, fenceFailDesc, maintenanceDesc, rebootDesc, rebootOKDesc, rebootAtDesc, notAfterDesc, renewableDesc, childCertDesc, childRenewDesc, ovnKeptDesc, ovnNotAfterDesc, ovnRotationDesc, uplinkDownDesc} {
+	for _, desc := range []*prometheus.Desc{conditionDesc, transitionDesc, phaseDesc, phaseStartDesc, stepFailedDesc, stepAttemptDesc, controllersDesc, etcdHealthyDesc, fencePhaseDesc, fenceFailDesc, maintenanceDesc, notAfterDesc, renewableDesc, childCertDesc, childRenewDesc, ovnKeptDesc, ovnNotAfterDesc, ovnRotationDesc, uplinkDownDesc} {
 		ch <- desc
 	}
 }

@@ -142,12 +142,6 @@ components:
     dirs: [manifests/71-kube-prometheus-stack]
     extraImages:
       - quay.io/prometheus-operator/prometheus-config-reloader:v0.94.1
-  - name: kured
-    order: 80
-    chart: charts/kured
-    version: 6.1.0
-    namespace: kube-system
-    values: release/values/kured.yaml
   - name: velero
     order: 55
     chart: charts/velero

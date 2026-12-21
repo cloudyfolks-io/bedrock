@@ -94,6 +94,9 @@ spec:
               host:
                 properties:
                   maintenanceWindow:
+                    description: |-
+                      MaintenanceWindow sets the window for automatic k0s
+                      certificate renewal on the initial host (for example, "Sun 02:00-04:00").
                     type: string
                   management:
                     type: boolean

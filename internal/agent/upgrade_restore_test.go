@@ -23,7 +23,7 @@ func TestRunUpgradesKeepsTheRestoredStatusAfterARestore(t *testing.T) {
 			createUpgrade(t, "node-a", v1alpha1.StepK0sUpdate, v1alpha1.StepRestore)
 			recordStatus(t, "node-a", v1alpha1.NodeUpgradeStatus{Steps: []v1alpha1.NodeUpgradeStepStatus{{Name: v1alpha1.StepK0sUpdate, State: v1alpha1.StepFailed, Attempt: 1, Message: "k0s is not ready"}}})
 			steps := map[string]Step{v1alpha1.StepRestore: restoringStep(t, stepErr)}
-			err := RunUpgrades(context.Background(), k8sClient, upgradeDeps(t, &host.FakeExec{}, "boot-1"), steps)
+			err := RunUpgrades(context.Background(), k8sClient, upgradeDeps(t, &host.FakeExec{}), steps)
 			if stepErr != nil && (err == nil || err.Error() == "") {
 				t.Fatalf("the restart failure must reach the agent log, got %v", err)
 			}
@@ -40,7 +40,7 @@ func TestRunUpgradesReportsARestoreThatFailedBeforeEtcdChanged(t *testing.T) {
 	failed := func(ctx context.Context, env StepEnv) (Outcome, error) {
 		return Outcome{}, errors.New("no backup to restore")
 	}
-	if err := RunUpgrades(context.Background(), k8sClient, upgradeDeps(t, &host.FakeExec{}, "boot-1"), map[string]Step{v1alpha1.StepRestore: failed}); err != nil {
+	if err := RunUpgrades(context.Background(), k8sClient, upgradeDeps(t, &host.FakeExec{}), map[string]Step{v1alpha1.StepRestore: failed}); err != nil {
 		t.Fatal(err)
 	}
 	if status := stepStatus(getUpgrade(t, "node-a"), v1alpha1.StepRestore); status.State != v1alpha1.StepFailed || status.Message != "no backup to restore" {
@@ -51,8 +51,8 @@ func TestRunUpgradesReportsARestoreThatFailedBeforeEtcdChanged(t *testing.T) {
 func TestRunUpgradeStopsThePassAfterARestore(t *testing.T) {
 	createReleases(t)
 	createUpgrade(t, "node-a", v1alpha1.StepRestore)
-	deps := upgradeDeps(t, &host.FakeExec{}, "boot-1")
-	stopped, err := runUpgrade(context.Background(), k8sClient, deps, map[string]Step{v1alpha1.StepRestore: restoringStep(t, nil)}, getUpgrade(t, "node-a"), "boot-1", nil)
+	deps := upgradeDeps(t, &host.FakeExec{})
+	stopped, err := runUpgrade(context.Background(), k8sClient, deps, map[string]Step{v1alpha1.StepRestore: restoringStep(t, nil)}, getUpgrade(t, "node-a"), nil)
 	if err != nil || !stopped {
 		t.Fatalf("after a restore the pass must stop, so the next loop reads the restored objects: stopped %v err %v", stopped, err)
 	}

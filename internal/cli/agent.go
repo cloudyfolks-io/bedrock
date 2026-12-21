@@ -101,7 +101,7 @@ func runAgent(ctx context.Context, o agentOptions, deps agentDeps, stderr io.Wri
 		Inventory:       inventory.Gather,
 		Apply:           hostconfig.Apply,
 		Guard:           hostconfig.GuardLegs,
-		Packages:        pkgmgr.Manager{Exec: deps.Exec, Family: family, Root: o.root},
+		Packages:        pkgmgr.Manager{Exec: deps.Exec, Family: family},
 		Version:         Version,
 		Hostname:        os.Hostname,
 		DiskSpace:       host.DiskSpace,

@@ -25,7 +25,7 @@ import { OperatorSection as Section, OperatorTable } from "./OperatorSection";
 
 const HostMetrics = lazy(() => import("../../charts/HostMetrics"));
 
-const conditionTypes = ["Ready", "ManagementApplied", "MaintenanceMode", "RebootPending"];
+const conditionTypes = ["Ready", "ManagementApplied", "MaintenanceMode"];
 
 interface Disk { path: string; model?: string; serial?: string; sizeBytes: number; inUseBy?: string }
 interface Nic { name: string; mac: string; speedMbps?: number; link: boolean; pciAddress?: string }

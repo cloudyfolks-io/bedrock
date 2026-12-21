@@ -9,7 +9,7 @@ import (
 )
 
 func TestTickReportsWhenItReportedAndWritesNoMoreOftenThanHalfAnInterval(t *testing.T) {
-	createHost(t, "node-reported", false, "")
+	createHost(t, "node-reported", false)
 	start := time.Date(2026, 10, 19, 12, 0, 0, 0, time.UTC)
 	deps := newDeps(&host.FakeExec{}, start)
 	deps.Root = t.TempDir()

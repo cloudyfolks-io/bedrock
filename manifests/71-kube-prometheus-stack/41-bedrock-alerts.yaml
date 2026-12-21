@@ -164,12 +164,3 @@ spec:
             summary: 'The maintenance of a host has been refused for an hour.'
             description: 'The host {{ $labels.name }} has spec.maintenance true, but the checks have refused the maintenance for an hour. The operator starts it by itself as soon as the checks pass. The message of the condition MaintenanceMode lists the reasons.'
             runbook_url: https://github.com/cloudyfolks-io/bedrock/blob/main/docs/alerts.md#bedrockhostmaintenancerefused
-        - alert: BedrockHostRebootHeld
-          expr: 'bedrock_host_reboot_required == 1 unless on(name) bedrock_host_reboot_precheck_allowed == 1'
-          for: 2h
-          labels:
-            severity: warning
-          annotations:
-            summary: 'A host that needs a reboot has been held for 2 hours.'
-            description: 'The host {{ $labels.name }} needs a reboot (/var/run/reboot-required), but the reboot check before the kured lock has not allowed it for 2 hours, so kured does not drain or reboot it. status.rebootPrecheck.message of the Host says why: another host down, cordoned or fenced, or Ceph not HEALTH_OK.'
-            runbook_url: https://github.com/cloudyfolks-io/bedrock/blob/main/docs/alerts.md#bedrockhostrebootheld

@@ -328,7 +328,6 @@ printf 'server = "https://127.0.0.1:1"\n' > /etc/k0s/containerd.d/certs.d/_defau
 rm -f "dist/bedrock-$VERSION_A-bundle-$arch.tar.zst"
 df -h / /var/lib
 /usr/local/bin/k0s version | grep -qx "$K0S_A"
-rm -f /var/run/reboot-required /var/run/reboot-required.pkgs
 
 (umask 077 && "$cli_b" backup keygen >"$workdir/admin.key")
 admin_recipient=$(sed -n 's/^# public key: //p' "$workdir/admin.key")

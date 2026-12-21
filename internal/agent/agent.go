@@ -22,7 +22,6 @@ import (
 	"github.com/cloudyfolks-io/bedrock/internal/authn/apiserver"
 	"github.com/cloudyfolks-io/bedrock/internal/host"
 	"github.com/cloudyfolks-io/bedrock/internal/hostconfig"
-	"github.com/cloudyfolks-io/bedrock/internal/maintenance"
 	"github.com/cloudyfolks-io/bedrock/internal/pkgmgr"
 )
 
@@ -210,13 +209,11 @@ func watchOwn(ctx context.Context, c client.WithWatch, name string) (<-chan stru
 
 // onlyReportsChanged is true when a Host changed in nothing but what
 // the agent measures and reports itself (inventory, checks, device probes,
-// report time, the reboot sentinel) or the reboot checks of the operator.
+// report time).
 // The agent never acts on these: its own status write must not wake it
 // again, or a value that changes on every read (the free space of /var/lib
 // on a busy controller) runs the whole loop back to back (round 5: e2e-0
-// wrote its Host every 1.4 s and its agent used more than one core). The
-// operator writes the reboot checks every 10 seconds while the host needs
-// a reboot, which can last as long as another host stays cordoned.
+// wrote its Host every 1.4 s and its agent used more than one core).
 func onlyReportsChanged(previous, next *v1alpha1.Host) bool {
 	if previous == nil || next == nil {
 		return false
@@ -229,9 +226,6 @@ func onlyReportsChanged(previous, next *v1alpha1.Host) bool {
 		host.Status.Checks = nil
 		host.Status.Storage = nil
 		host.Status.ReportedAt = nil
-		host.Status.RebootRequired = false
-		host.Status.RebootGate = nil
-		host.Status.RebootPrecheck = nil
 	}
 	return equality.Semantic.DeepEqual(a, b)
 }
@@ -287,12 +281,9 @@ func tick(ctx context.Context, c client.Client, deps Deps) (inventoryErr, writeE
 	}
 	var conditions []metav1.Condition
 	if current.Spec.Management.Enabled {
-		// kured runs on managed hosts only; the operator checks whether the
-		// reboot is safe while this is true (status.rebootPrecheck).
-		next.RebootRequired = rebootRequired(deps)
 		applied, managed, legs := manage(ctx, c, deps, current)
 		next.Applied = applied
-		conditions = append(conditions, managed, maintain(ctx, deps, current))
+		conditions = append(conditions, managed)
 		conditions = append(conditions, legsPresence(deps, legs, current.Generation)...)
 		conditions = append(conditions, nmstateAvailable(next.Inventory, current))
 	} else {
@@ -367,53 +358,6 @@ func legsPresence(deps Deps, legs []v1alpha1.TenantLegSpec, generation int64) []
 		return []metav1.Condition{condition(v1alpha1.ConditionTenantLegsPresent, metav1.ConditionFalse, "LegInterfaceMissing", strings.Join(missing, ","), generation)}
 	}
 	return []metav1.Condition{condition(v1alpha1.ConditionTenantLegsPresent, metav1.ConditionTrue, "Present", "", generation)}
-}
-
-func maintain(ctx context.Context, deps Deps, current v1alpha1.Host) metav1.Condition {
-	if current.Spec.MaintenanceWindow == "" {
-		return condition(v1alpha1.ConditionRebootPending, metav1.ConditionFalse, "NoWindow", "", current.Generation)
-	}
-	window, err := maintenance.Parse(current.Spec.MaintenanceWindow)
-	if err != nil {
-		return condition(v1alpha1.ConditionRebootPending, metav1.ConditionFalse, "InvalidWindow", err.Error(), current.Generation)
-	}
-	if !window.Open(deps.Now()) {
-		return keepOrFalse(current, v1alpha1.ConditionRebootPending, "WindowClosed")
-	}
-	if err := deps.Packages.SecurityUpdate(ctx); err != nil {
-		return condition(v1alpha1.ConditionRebootPending, metav1.ConditionFalse, "UpdateFailed", err.Error(), current.Generation)
-	}
-	reboot, err := deps.Packages.RebootRequired(ctx)
-	if err != nil {
-		return condition(v1alpha1.ConditionRebootPending, metav1.ConditionFalse, "ProbeFailed", err.Error(), current.Generation)
-	}
-	if !reboot {
-		return condition(v1alpha1.ConditionRebootPending, metav1.ConditionFalse, "None", "", current.Generation)
-	}
-	if err := pkgmgr.TouchSentinel(deps.Root); err != nil {
-		return condition(v1alpha1.ConditionRebootPending, metav1.ConditionTrue, "SentinelFailed", err.Error(), current.Generation)
-	}
-	return condition(v1alpha1.ConditionRebootPending, metav1.ConditionTrue, "SecurityUpdate", "reboot handed to kured", current.Generation)
-}
-
-// rebootRequired tells whether the sentinel of kured exists. A read error
-// counts as no reboot: the operator then makes no reboot check, and kured's
-// sentinel command reports no reboot without a check.
-func rebootRequired(deps Deps) bool {
-	required, err := pkgmgr.SentinelExists(deps.Root)
-	if err != nil {
-		logLine(fmt.Sprintf("reboot sentinel: %v", err))
-	}
-	return required
-}
-
-func keepOrFalse(current v1alpha1.Host, conditionType, reason string) metav1.Condition {
-	for _, c := range current.Status.Conditions {
-		if c.Type == conditionType && c.Status == metav1.ConditionTrue {
-			return c
-		}
-	}
-	return condition(conditionType, metav1.ConditionFalse, reason, "", current.Generation)
 }
 
 func stable(existing, next []metav1.Condition) []metav1.Condition {

@@ -85,14 +85,12 @@ spec:
                   - K0sUpdate
                   - K0sReconfigure
                   - AgentUpdate
-                  - OSUpdate
-                  - Reboot
                   - Prune
                   - Cleanup
                   - Restore
                   maxLength: 16
                   type: string
-                maxItems: 9
+                maxItems: 8
                 type: array
                 x-kubernetes-list-type: set
               version:
@@ -114,8 +112,6 @@ spec:
                 s in self.steps))'
           status:
             properties:
-              bootID:
-                type: string
               observedGeneration:
                 format: int64
                 type: integer

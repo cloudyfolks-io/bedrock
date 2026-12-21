@@ -539,8 +539,7 @@ func TestMaintenanceProblems(t *testing.T) {
 		"the host itself fenced": {func(f *maintenanceFacts) {
 			f.Host.Status.Fencing = &v1alpha1.HostFencingStatus{Phase: v1alpha1.FencePhaseSuspected}
 		}, []string{"the host itself is Suspected"}},
-		"kured reboots a host": {func(f *maintenanceFacts) { f.KuredLocks = []string{"n1"} }, []string{"kured holds its reboot lock for n1"}},
-		"upgrade":              {func(f *maintenanceFacts) { f.Upgrades = []string{"the upgrade to v2 runs"} }, []string{"the upgrade to v2 runs"}},
+		"upgrade": {func(f *maintenanceFacts) { f.Upgrades = []string{"the upgrade to v2 runs"} }, []string{"the upgrade to v2 runs"}},
 		"etcd would lose its quorum": {func(f *maintenanceFacts) {
 			f.Hosts[0].Status.Checks.EtcdHealthy = false
 		}, []string{"etcd: without the host only 1 of 3 controllers is healthy (n2), etcd needs 2 for its quorum"}},
@@ -904,20 +903,18 @@ func TestParseNoOutOSDs(t *testing.T) {
 	}
 }
 
-// The agent and the reboot gate write the Host status every few seconds: a
-// step decided on a Host whose other status fields changed meanwhile is
-// still written, and keeps their values. A step decided on a stale
-// status.maintenance is not.
+// A maintenance step must preserve any Host status fields the agent wrote
+// in the meantime. It must fail if status.maintenance itself changed.
 func TestMaintenanceStatusSurvivesOtherWriters(t *testing.T) {
 	w := newMaintWorld(t)
 	stale := w.host("n3")
 	other := w.host("n3")
-	other.Status.RebootRequired = true
+	other.Status.AgentVersion = "v2"
 	must(t, w.c.Status().Update(w.ctx, &other))
 	entering := &v1alpha1.HostMaintenanceStatus{Phase: v1alpha1.MaintenancePhaseEntering, StartedAt: metav1.NewTime(w.now)}
 	must(t, w.r.setStatus(w.ctx, &stale, entering, metav1.ConditionFalse, v1alpha1.ReasonEnteringMaintenance, "the checks passed"))
 	got := w.host("n3")
-	if !got.Status.RebootRequired || got.Status.Maintenance == nil || w.condition("n3").Reason != v1alpha1.ReasonEnteringMaintenance {
+	if got.Status.AgentVersion != "v2" || got.Status.Maintenance == nil || w.condition("n3").Reason != v1alpha1.ReasonEnteringMaintenance {
 		t.Fatalf("status %+v", got.Status)
 	}
 

@@ -120,7 +120,7 @@ func TestControlPlanePhaseRestartsTheHolderWhenNoOtherKubeVIPIsReady(t *testing.
 
 func TestWorkersPhaseMovesTheAPIVIPOffAController(t *testing.T) {
 	if !workersFlow().HandOffAPIVIP || !controlPlaneFlow().HandOffAPIVIP {
-		t.Fatal("both flows restart k0s on controllers (K0sUpdate, K0sReconfigure, Reboot) and must move the API VIP first")
+		t.Fatal("both flows restart k0s on controllers (K0sUpdate, K0sReconfigure) and must move the API VIP first")
 	}
 }
 

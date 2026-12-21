@@ -474,7 +474,7 @@ func TestRunMakesTheHostKeyAtStart(t *testing.T) {
 }
 
 func TestRunGoesOnWhenTheHostKeyCannotBeMade(t *testing.T) {
-	createHost(t, "node-a", false, "")
+	createHost(t, "node-a", false)
 	deps := newDeps(&host.FakeExec{}, time.Now())
 	deps.Root = t.TempDir()
 	writeFixtureFile(t, filepath.Join(deps.Root, "etc"), "a file where the key directory must go")

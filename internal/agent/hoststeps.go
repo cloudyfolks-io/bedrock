@@ -68,24 +68,6 @@ func replaceBinary(src, dest string) error {
 	return os.Rename(next, dest)
 }
 
-func osUpdate(ctx context.Context, env StepEnv) (Outcome, error) {
-	if err := env.Deps.Packages.SecurityUpdate(ctx); err != nil {
-		return Outcome{}, err
-	}
-	return Outcome{Message: "security updates applied"}, nil
-}
-
-func reboot(ctx context.Context, env StepEnv) (Outcome, error) {
-	required, err := env.Deps.Packages.RebootRequired(ctx)
-	if err != nil {
-		return Outcome{}, err
-	}
-	if !required {
-		return Outcome{Message: "no reboot pending"}, nil
-	}
-	return Outcome{Message: "reboot pending", Reboot: true}, nil
-}
-
 const (
 	k0sStatusReads = 6
 	k0sConfigFile  = "etc/k0s/k0s.yaml"

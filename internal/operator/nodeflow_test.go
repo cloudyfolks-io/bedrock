@@ -103,7 +103,7 @@ func TestEtcdGate(t *testing.T) {
 }
 
 func stepsIn(states ...string) []v1alpha1.NodeUpgradeStepStatus {
-	names := []string{v1alpha1.StepPreload, v1alpha1.StepAgentUpdate, v1alpha1.StepReboot}
+	names := []string{v1alpha1.StepPreload, v1alpha1.StepK0sUpdate, v1alpha1.StepAgentUpdate}
 	steps := make([]v1alpha1.NodeUpgradeStepStatus, 0, len(states))
 	for i, state := range states {
 		steps = append(steps, v1alpha1.NodeUpgradeStepStatus{Name: names[i], State: state, Message: "exit status 1"})
@@ -175,7 +175,7 @@ func TestReadySince(t *testing.T) {
 	steps := []v1alpha1.NodeUpgradeStepStatus{
 		{Name: v1alpha1.StepPreload, FinishedAt: &metav1.Time{Time: finished.Add(-time.Hour)}},
 		{Name: v1alpha1.StepK0sUpdate, FinishedAt: &metav1.Time{Time: finished}},
-		{Name: v1alpha1.StepReboot},
+		{Name: v1alpha1.StepAgentUpdate},
 	}
 	if got := lastFinished(steps); !got.Equal(finished) {
 		t.Fatalf("last finished %v, want %v", got, finished)
@@ -244,11 +244,11 @@ func TestNextNodeMove(t *testing.T) {
 		"a drained controller reports a failed step before etcd": {with(func(f nodeFacts) nodeFacts {
 			f.Progress, f.Controller, f.Etcd, f.Steps = nodeDraining, true, "etcd: w-a reports 0 of 3 members", stepsIn(v1alpha1.StepSucceeded, v1alpha1.StepSucceeded, v1alpha1.StepFailed)
 			return f
-		}), nodeMove{Failure: "w-a Reboot failed: exit status 1"}},
+		}), nodeMove{Failure: "w-a AgentUpdate failed: exit status 1"}},
 		"a controller with a skipped drain reports a failed step before etcd": {with(func(f nodeFacts) nodeFacts {
 			f.SingleNode, f.Controller, f.Etcd, f.Steps = true, true, "etcd: w-a reports 0 of 1 members", stepsIn(v1alpha1.StepSucceeded, v1alpha1.StepFailed)
 			return f
-		}), nodeMove{Failure: "w-a AgentUpdate failed: exit status 1"}},
+		}), nodeMove{Failure: "w-a K0sUpdate failed: exit status 1"}},
 		"worker gets its steps while etcd is unhealthy": {with(func(f nodeFacts) nodeFacts {
 			f.Progress, f.Etcd = nodeDraining, "etcd: cp-b is not healthy"
 			return f
@@ -256,11 +256,11 @@ func TestNextNodeMove(t *testing.T) {
 		"step failed": {with(func(f nodeFacts) nodeFacts {
 			f.Progress, f.Steps = nodeUpdating, stepsIn(v1alpha1.StepSucceeded, v1alpha1.StepSucceeded, v1alpha1.StepFailed)
 			return f
-		}), nodeMove{Failure: "w-a Reboot failed: exit status 1"}},
+		}), nodeMove{Failure: "w-a AgentUpdate failed: exit status 1"}},
 		"steps running": {with(func(f nodeFacts) nodeFacts {
 			f.Progress, f.Steps = nodeUpdating, stepsIn(v1alpha1.StepSucceeded, v1alpha1.StepRunning, v1alpha1.StepPending)
 			return f
-		}), nodeMove{Message: "updating w-a: Preload Succeeded, AgentUpdate Running, Reboot Pending"}},
+		}), nodeMove{Message: "updating w-a: Preload Succeeded, K0sUpdate Running, AgentUpdate Pending"}},
 		"node not ready": {with(func(f nodeFacts) nodeFacts {
 			f.Progress, f.Steps, f.NodeReady = nodeUpdating, done, false
 			return f

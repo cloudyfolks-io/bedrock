@@ -35,8 +35,6 @@ Bedrock has two kinds of receivers. You can use both together.
 
 Test the route: `kubectl -n monitoring port-forward svc/kube-prometheus-stack-alertmanager 9093` and post a test alert with `amtool alert add BedrockTest severity=warning --alertmanager.url=http://127.0.0.1:9093`.
 
-Alerts with the label `purpose="reboot-gate"` go to `null` on purpose: they only hold kured back (see [Maintenance](maintenance.md)).
-
 ## Ceph
 
 The rules are in the PrometheusRule `bedrock-ceph`. Bedrock turns on the monitoring of the CephCluster, so Rook creates the ServiceMonitor for the mgr. The OSD usage limit of 40 percent keeps the loss of one OSD survivable with two OSDs on each host: the data of the lost OSD goes to the other OSD of the host, which then has about twice the usage.
@@ -410,32 +408,6 @@ The interface of a provider network on a gateway node has no carrier for 1 minut
 1. Find the interface: `kubectl get provider-networks <provider> -o jsonpath='{.spec.defaultInterface}'`, then on the node `ip link show <interface>` and, for a bond, `cat /proc/net/bonding/<bond>`.
 2. A bond loses carrier only when all members are down. The label only follows carrier: a link that keeps carrier and drops traffic is not seen. Bonds need `miimon 100` (LACP with `lacp_rate fast` also takes out a member that keeps carrier but stops forwarding) so a failed member is taken out; see [Bonds](network-reference.md#bonds).
 3. Check the switch ports, the cables and the VLAN trunk of the node. The gateways move back by themselves 10 s after the carrier returns.
-
-## Reboot gate
-
-Before kured locks a host for a reboot, its sentinel command `bedrock reboot-gate --check` asks the operator (`status.rebootPrecheck` of the Host), and kured asks Prometheus: it reboots no host while an alert whose name starts with `BedrockRebootBlocked` fires. These alerts have the label `purpose="reboot-gate"` and go to the receiver `null`. See [Maintenance](maintenance.md#reboots-with-kured).
-
-### BedrockRebootBlockedByCeph
-
-Ceph was not `HEALTH_OK` in the last 2 minutes, or the Ceph metrics are missing while monitors run. kured waits. The rule is evaluated every 10 seconds, but it still lags Ceph by a scrape; the pre-lock check of the operator and the reboot command `bedrock reboot-gate` read Ceph without Prometheus (see [Reboots with kured](maintenance.md#reboots-with-kured)). Fix the Ceph health (`ceph health detail`); the reboots continue by themselves. A reboot also waits for its own recovery: after a host comes back, the next host waits until its OSDs caught up. While one host is in maintenance (phase `InMaintenance`, the series `bedrock_host_maintenance_phase_start_timestamp_seconds`) and every Ceph check of the last 2 minutes is one that a host down explains (`OSD_DOWN`, `OSD_HOST_DOWN`, `PG_DEGRADED`, `MON_DOWN`, `OSD_FLAGS`, no `HEALTH_ERR`), the alert does not fire: the maintenance keeps Ceph `HEALTH_WARN` on purpose, and kured must be able to reboot that host. The checks of the operator still hold every other host while one is in maintenance, and allow the host in maintenance only when it alone degrades Ceph.
-
-### BedrockHostRebootHeld
-
-A managed host needs a reboot (`/var/run/reboot-required`, usually after a security update), but for 2 hours the operator's check before the kured lock has not allowed it (`bedrock_host_reboot_precheck_allowed` is 0 or missing). kured does not drain or reboot the host while it is held, so the update is not active. See why:
-
-```
-kubectl get host <host> -o jsonpath='{.status.rebootPrecheck}'
-```
-
-- `the Node <other> is cordoned` or `is not Ready`, `the host <other> is <phase>`, `the host <other> is in maintenance (<phase>)`: another host is in maintenance, down or fenced. Uncordon it or end its maintenance.
-- `the host itself is cordoned and runs Ceph mon.<id>, osd.<id>, ...`: you cordoned this host, and it runs a Ceph monitor or OSD. After kured's drain and the reboot these pods would not start again on the cordoned Node, so Ceph would stay degraded until the uncordon. Uncordon the host (`kubectl uncordon <host>`) and it reboots like any other; or, if it must stay out of service, put it in maintenance (`kubectl patch host <host> --type merge -p '{"spec":{"maintenance":true}}'`): the operator moves its VMs and pods away and sets noout on its OSDs, and once the condition `MaintenanceMode` is `True` the host reboots and stays cordoned, with its monitor and OSDs down, until you end the maintenance (`spec.maintenance: false`). A cordoned host without a Ceph monitor or OSD reboots by itself. See [Reboots with kured](maintenance.md#reboots-with-kured) and [Host maintenance](maintenance.md#host-maintenance).
-- `the host is entering maintenance` or `its maintenance is not complete`: the maintenance of this host is asked for but not complete, or refused. The reboot waits for it; read the condition `MaintenanceMode` of the Host.
-- `the host itself is cordoned and its Ceph daemons cannot be listed: ...`: the operator cannot list the Rook Deployments and pods in `rook-ceph`; see its logs.
-- `the host itself is <phase>`: the host is fenced or recovers from a fence. See [Fencing](#fencing).
-- `ceph: ...`: Ceph is not `HEALTH_OK` with every PG `active+clean`. Fix it (`ceph health detail`).
-- no `rebootPrecheck` at all: the operator makes no check. Check `status.rebootRequired` (the agent of the host reports the sentinel; an older agent does not, during an upgrade) and the operator logs.
-
-The reboot continues by itself once the check allows it.
 
 ## Fencing
 

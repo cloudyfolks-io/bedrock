@@ -40,14 +40,7 @@ func workerOrder(hosts []v1alpha1.Host) []string {
 
 func updateSteps(host v1alpha1.Host) []string {
 	if v1alpha1.HostHasRole(host, v1alpha1.RoleControlPlane) {
-		return slices.Concat([]string{v1alpha1.StepPreload, v1alpha1.StepAgentUpdate, v1alpha1.StepK0sReconfigure}, osSteps(host), []string{v1alpha1.StepReboot})
+		return []string{v1alpha1.StepPreload, v1alpha1.StepAgentUpdate, v1alpha1.StepK0sReconfigure}
 	}
-	return slices.Concat([]string{v1alpha1.StepPreload, v1alpha1.StepK0sUpdate, v1alpha1.StepAgentUpdate}, osSteps(host), []string{v1alpha1.StepReboot})
-}
-
-func osSteps(host v1alpha1.Host) []string {
-	if host.Spec.MaintenanceWindow == "" {
-		return nil
-	}
-	return []string{v1alpha1.StepOSUpdate}
+	return []string{v1alpha1.StepPreload, v1alpha1.StepK0sUpdate, v1alpha1.StepAgentUpdate}
 }

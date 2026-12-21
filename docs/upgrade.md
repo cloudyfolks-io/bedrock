@@ -3,6 +3,9 @@
 This page describes how the agent keeps images on a host, what an upgrade changes in cluster DNS, and what `bedrock upgrade abort` leaves behind.
 The steps of an upgrade to this release are in the section "Cluster DNS" of `docs/network.md`.
 
+Bedrock upgrades the cluster components, k0s and the Bedrock agent. It does not update or reboot the host OS.
+The administrator handles OS updates and reboots separately. Drain each host first with [Host maintenance](maintenance.md#host-maintenance).
+
 `bedrock bundle pull` and automatic upgrade downloads require Cosign v3.0.0 or newer to verify the release signature.
 For an offline upgrade, verify the downloaded bundle on a connected host, then pass the verified file with `--bundle`.
 
@@ -39,7 +42,7 @@ The tests `upgrade_future_test.go` of the operator and `future_release_test.go` 
 - **CRDs.** The Bedrock API stays `v1alpha1`, with no conversion. A change of a CRD only adds optional fields. It does not remove or rename a field, change its type, add a required field, add a default to a field, or add a validation that an existing object fails. Until the `Components` phase, the API server removes every field that the CRDs of N do not know, so the operator of N+1 does not rely on a new field of a Bedrock object other than `Release` before it applies its CRDs.
 - **Release.** The operator of N reads `spec.version`, `spec.image`, `spec.upgradeFrom` and the condition `Ready` of the Release of N+1. The agent of N reads `spec.k0sVersion`, `spec.k0sChecksums`, `spec.bedrockChecksums`, `spec.k0sAirgapChecksums`, `spec.image` and `spec.images`. These fields keep their meaning.
 - **Bundle and depot.** The format of the bundle only adds fields. The depot keeps the layout `<version>/<arch>/` with `bundle.yaml`, `k0s/k0s`, `bedrock/bedrock`, `fabric/kubectl-ko`, `images/k0s-airgap.tar` and `images/<file>`. `<file>` is the name that Bedrock derives from the image reference. In `bundle.yaml`, the fields `version`, `arch`, `images[].ref`, `images[].file`, `kubectlKo.image` and `kubectlKo.sha256` keep their meaning. Every image of `bundle.yaml` is in `spec.images` or `spec.image` of the Release.
-- **Steps.** Until `AgentUpdate` has run on a host, the operator of N+1 gives that host only the steps that the agent of N knows: `Preload`, `Backup`, `K0sUpdate`, `K0sReconfigure`, `AgentUpdate`, `OSUpdate`, `Reboot`, `Prune`, `Cleanup` and `Restore`. The agent of N fails any other step.
+- **Steps.** Until `AgentUpdate` has run on a host, the operator of N+1 gives that host only the steps that the agent of N knows: `Preload`, `Backup`, `K0sUpdate`, `K0sReconfigure`, `AgentUpdate`, `Prune`, `Cleanup` and `Restore`. The agent of N fails any other step.
 - **Operator and agent.** The switch changes only the image of the container `operator` of the Deployment `bedrock-system/bedrock-operator`. The operator of N+1 starts with the arguments, environment and RBAC of N. The agent of N+1 starts with the systemd unit and configuration of N. Release N+1 changes these itself, after it starts.
 - **k0s.** The agent of N replaces the k0s binary and restarts k0s. It does not check the version skew. Release N+1 names a k0s version that k0s supports as an upgrade from the k0s of every release in its `upgradeFrom`.
 
@@ -55,7 +58,6 @@ If a bug in the code of N that runs in an upgrade is found after N is tagged, th
 
 `Preflight` refuses to start the upgrade while another planned outage runs, because the upgrade drains every host and then uncordons it:
 
-- kured holds its reboot lock (the annotation `weave.works/kured-node-lock` on the DaemonSet `kube-system/kured`). Wait until kured has rebooted the host and released the lock.
 - A Node is cordoned. Finish the work that cordoned it, then run `kubectl uncordon <node>`.
 - A Host is in maintenance, or enters or leaves it. End the maintenance first (`spec.maintenance: false`), and wait until `status.maintenance` is gone.
 
@@ -63,7 +65,7 @@ The upgrade then has the condition `UpgradeBlocked` with a message that names ea
 
 ### What clients of the API see
 
-The `K0sUpdate` step restarts k0s on one control plane node at a time, and the Workers phase can restart it again (`K0sReconfigure`, `Reboot`). kube-vip on the node that holds the API VIP (the kube-vip lease `kube-system/plndr-cp-lock`) renews the lease through the API server of its own node, so a k0s restart there would take the VIP away until the lease expires (15 s). Before such a step on the holder, the upgrade names another control plane node with a Ready kube-vip as the holder of the lease. That kube-vip takes the VIP within about 2 s and sends gratuitous ARP; the old holder drops it at its renew deadline (10 s). Both answer for the API in between, so clients lose nothing. The step starts one lease duration after the move, with the message `moving the API VIP from <node> to <node>` and then `waiting for <node> to release the API VIP to <node>`. When no other kube-vip is Ready, the step runs without the move.
+The `K0sUpdate` step restarts k0s on one control plane node at a time, and `K0sReconfigure` can restart it again in the Workers phase. kube-vip on the node that holds the API VIP (the kube-vip lease `kube-system/plndr-cp-lock`) renews the lease through the API server of its own node, so a k0s restart there would take the VIP away until the lease expires (15 s). Before such a step on the holder, the upgrade names another control plane node with a Ready kube-vip as the holder of the lease. That kube-vip takes the VIP within about 2 s and sends gratuitous ARP; the old holder drops it at its renew deadline (10 s). Both answer for the API in between, so clients lose nothing. The step starts one lease duration after the move, with the message `moving the API VIP from <node> to <node>` and then `waiting for <node> to release the API VIP to <node>`. When no other kube-vip is Ready, the step runs without the move.
 
 The etcd member of the restarted node leaves and rejoins. When that member leads etcd, the agent first hands the leadership to a healthy voting member (`etcd leader moved to member <id> before the k0s restart` in the agent log; a transfer takes about 0.1 s), so the restart costs no election. It does the same before every k0s restart of a controller (certificate renewal, encryption, authn flags). Without it, the S1-C lab saw an election stall etcd writes and reads for several seconds on its slow nested disks (WAL fsync p99 16 ms, applies up to 1 s); the kube-vip that had just taken the VIP missed its renewal and the VIP was away for 18.8 s. The remaining effect of the restart can delay API requests for 1 to 2 s. Clients that retry, as `kubectl` and the controllers do, see only the delay. Elastic IPs and VM traffic do not depend on the API VIP. Before this move, the simulated fabric measured the API VIP away for 8.4 s once per upgrade, at the restart of the node that held it.
 

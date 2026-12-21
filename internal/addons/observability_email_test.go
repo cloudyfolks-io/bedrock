@@ -45,22 +45,6 @@ func TestAlertmanagerMailWithoutALoginSendsNoAuth(t *testing.T) {
 	}
 }
 
-func TestAlertmanagerSendsTheRebootGateToNull(t *testing.T) {
-	for _, targets := range []AlertmanagerTargets{{}, {Default: "https://hooks.example.test/alert", Email: &EmailTarget{To: "a@example.test", Smarthost: "s:25", From: "b@example.test"}}} {
-		config, _ := alertmanagerFor(t, targets)
-		gate := routeFor(config, `purpose = "reboot-gate"`)
-		if gate == nil || gate["receiver"] != "null" {
-			t.Fatalf("reboot gate route %v", gate)
-		}
-		routes := config["route"].(map[string]any)["routes"].([]any)
-		for i, item := range routes {
-			if item.(map[string]any)["receiver"] == emailReceiver && i < 3 {
-				t.Fatalf("the mail route must come after the null routes: %v", routes)
-			}
-		}
-	}
-}
-
 func TestAlertmanagerTargetsNeedACompleteMailRoute(t *testing.T) {
 	if targets := alertmanagerTargets(map[string]string{"alertmanager.email-to": "ops@example.test", "alertmanager.smtp-smarthost": "smtp.example.test:587"}); targets.Email != nil {
 		t.Fatalf("no sender: %+v", targets.Email)

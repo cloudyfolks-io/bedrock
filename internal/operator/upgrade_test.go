@@ -198,12 +198,12 @@ func TestAdvance(t *testing.T) {
 		}
 	})
 	t.Run("failure", func(t *testing.T) {
-		got := advance(inPhase(v1alpha1.PhaseWorkers), v1alpha1.PhaseWorkers, phaseResult{Failure: "node-b: reboot failed"}, now, 2)
+		got := advance(inPhase(v1alpha1.PhaseWorkers), v1alpha1.PhaseWorkers, phaseResult{Failure: "node-b: agent update failed"}, now, 2)
 		progressing := conditionOf(got, v1alpha1.ConditionProgressing)
-		if got.Phase != v1alpha1.PhaseFailed || got.Upgrade.FailedPhase != v1alpha1.PhaseWorkers || got.Upgrade.Message != "node-b: reboot failed" {
+		if got.Phase != v1alpha1.PhaseFailed || got.Upgrade.FailedPhase != v1alpha1.PhaseWorkers || got.Upgrade.Message != "node-b: agent update failed" {
 			t.Fatalf("status %+v upgrade %+v", got, got.Upgrade)
 		}
-		if progressing.Status != metav1.ConditionFalse || progressing.Reason != v1alpha1.ReasonPhaseFailed || progressing.Message != "node-b: reboot failed" {
+		if progressing.Status != metav1.ConditionFalse || progressing.Reason != v1alpha1.ReasonPhaseFailed || progressing.Message != "node-b: agent update failed" {
 			t.Fatalf("progressing %+v", progressing)
 		}
 	})

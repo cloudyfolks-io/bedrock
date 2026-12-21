@@ -10,6 +10,7 @@ import (
 	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/types"
+	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
@@ -205,6 +206,7 @@ func (r *HostReconciler) reconcileCertRenewal(ctx context.Context, now time.Time
 		return v1alpha1.CertificateRenewGrantLifetime, nil
 	}
 	if decision.Waiting != "" {
+		ctrl.LoggerFrom(ctx).Info("certificate renewal waits", "reason", decision.Waiting)
 		return 5 * time.Minute, nil
 	}
 	return 0, nil

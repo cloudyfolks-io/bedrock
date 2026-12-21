@@ -3,8 +3,6 @@ package agent
 import (
 	"context"
 	"fmt"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -20,7 +18,6 @@ import (
 type Outcome struct {
 	Message string
 	Restart bool
-	Reboot  bool
 }
 
 type StepEnv struct {
@@ -39,7 +36,6 @@ const (
 	decisionRun stepDecision = iota
 	decisionSkip
 	decisionBlock
-	decisionFinishReboot
 )
 
 func Steps() map[string]Step {
@@ -49,8 +45,6 @@ func Steps() map[string]Step {
 		v1alpha1.StepK0sUpdate:      k0sUpdate,
 		v1alpha1.StepK0sReconfigure: k0sReconfigure,
 		v1alpha1.StepAgentUpdate:    agentUpdate,
-		v1alpha1.StepOSUpdate:       osUpdate,
-		v1alpha1.StepReboot:         reboot,
 		v1alpha1.StepPrune:          prune,
 		v1alpha1.StepCleanup:        cleanup,
 		v1alpha1.StepRestore:        restore,
@@ -65,10 +59,9 @@ func RunUpgrades(ctx context.Context, c client.Client, deps Deps, steps map[stri
 	}
 	upgrades := slices.Clone(list.Items)
 	slices.SortFunc(upgrades, func(a, b v1alpha1.NodeUpgrade) int { return strings.Compare(a.Name, b.Name) })
-	bootID := readBootID(deps.Root)
 	restored := pastRestore(readRestoreMarker(deps.Root), deps.Now())
 	for _, upgrade := range upgrades {
-		stopped, err := runUpgrade(ctx, c, deps, steps, upgrade, bootID, restored)
+		stopped, err := runUpgrade(ctx, c, deps, steps, upgrade, restored)
 		if err != nil || stopped {
 			return err
 		}
@@ -76,7 +69,7 @@ func RunUpgrades(ctx context.Context, c client.Client, deps Deps, steps map[stri
 	return nil
 }
 
-func runUpgrade(ctx context.Context, c client.Client, deps Deps, steps map[string]Step, upgrade v1alpha1.NodeUpgrade, bootID string, restored *v1alpha1.RestoreStatus) (bool, error) {
+func runUpgrade(ctx context.Context, c client.Client, deps Deps, steps map[string]Step, upgrade v1alpha1.NodeUpgrade, restored *v1alpha1.RestoreStatus) (bool, error) {
 	env, envErr := stepEnv(ctx, c, deps, upgrade)
 	status := *upgrade.Status.DeepCopy()
 	status.ObservedGeneration = upgrade.Generation
@@ -84,20 +77,12 @@ func runUpgrade(ctx context.Context, c client.Client, deps Deps, steps map[strin
 	blocked := false
 	for _, name := range upgrade.Spec.Steps {
 		current := stepEntry(status, name)
-		decision := stepAction(current, name, attempt, status.BootID, bootID, restored)
+		decision := stepAction(current, attempt, restored)
 		if decision == decisionSkip {
 			continue
 		}
 		if decision == decisionBlock {
 			blocked = true
-			continue
-		}
-		if decision == decisionFinishReboot {
-			finished := metav1.NewTime(deps.Now())
-			status = withStep(status, v1alpha1.NodeUpgradeStepStatus{Name: name, State: v1alpha1.StepSucceeded, Attempt: current.Attempt, Message: "rebooted", StartedAt: current.StartedAt, FinishedAt: &finished})
-			if err := writeUpgradeStatus(ctx, c, upgrade.Name, status); err != nil {
-				return false, err
-			}
 			continue
 		}
 		if blocked && !alwaysRuns(name) {
@@ -121,15 +106,6 @@ func runUpgrade(ctx context.Context, c client.Client, deps Deps, steps map[strin
 			}
 			continue
 		}
-		if outcome.Reboot {
-			status.BootID = bootID
-			status = withStep(status, v1alpha1.NodeUpgradeStepStatus{Name: name, State: v1alpha1.StepRunning, Attempt: attempt, Message: "rebooting", StartedAt: &started})
-			if err := writeUpgradeStatus(ctx, c, upgrade.Name, status); err != nil {
-				return false, err
-			}
-			_, err := deps.Exec.Run(ctx, "systemctl", "reboot")
-			return true, err
-		}
 		status = withStep(status, v1alpha1.NodeUpgradeStepStatus{Name: name, State: v1alpha1.StepSucceeded, Attempt: attempt, Message: outcome.Message, StartedAt: &started, FinishedAt: &finished})
 		if err := writeUpgradeStatus(ctx, c, upgrade.Name, status); err != nil {
 			return false, err
@@ -147,14 +123,12 @@ func restoredSince(step, root string, started metav1.Time) bool {
 	return step == v1alpha1.StepRestore && marker != nil && !marker.CompletedAt.Time.Before(started.Time.Truncate(time.Second))
 }
 
-func stepAction(current v1alpha1.NodeUpgradeStepStatus, name string, attempt int32, recordedBoot, bootID string, restored *v1alpha1.RestoreStatus) stepDecision {
+func stepAction(current v1alpha1.NodeUpgradeStepStatus, attempt int32, restored *v1alpha1.RestoreStatus) stepDecision {
 	switch {
 	case current.State == v1alpha1.StepSucceeded:
 		return decisionSkip
 	case current.State == v1alpha1.StepRunning && startedBeforeRestore(current, restored):
 		return decisionBlock
-	case current.State == v1alpha1.StepRunning && name == v1alpha1.StepReboot && recordedBoot != "" && recordedBoot != bootID:
-		return decisionFinishReboot
 	case current.State == v1alpha1.StepFailed && current.Attempt >= attempt:
 		return decisionBlock
 	}
@@ -226,12 +200,4 @@ func writeUpgradeStatus(ctx context.Context, c client.Client, name string, statu
 		Status:     status,
 	}
 	return ssa.ApplyStatus(ctx, c, desired, v1alpha1.AgentFieldManager)
-}
-
-func readBootID(root string) string {
-	raw, err := os.ReadFile(filepath.Join(root, "proc", "sys", "kernel", "random", "boot_id"))
-	if err != nil {
-		return ""
-	}
-	return strings.TrimSpace(string(raw))
 }

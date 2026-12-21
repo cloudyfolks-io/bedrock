@@ -54,7 +54,7 @@ describe("HostDetailPage", () => {
     expect(screen.getByText("control-plane")).toBeTruthy();
     expect(screen.getByText("Sun 02:00-04:00")).toBeTruthy();
     expect(screen.getByText("v1.36.0")).toBeTruthy();
-    for (const type of ["Ready", "ManagementApplied", "MaintenanceMode", "RebootPending"]) {
+    for (const type of ["Ready", "ManagementApplied", "MaintenanceMode"]) {
       expect(screen.getAllByText(type).length).toBeGreaterThan(0);
     }
     expect(screen.getByText("bond0 up")).toBeTruthy();

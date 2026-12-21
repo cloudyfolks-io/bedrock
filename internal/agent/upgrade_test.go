@@ -3,7 +3,6 @@ package agent
 import (
 	"context"
 	"errors"
-	"os"
 	"path/filepath"
 	"slices"
 	"testing"
@@ -68,24 +67,11 @@ func stepStatus(upgrade v1alpha1.NodeUpgrade, name string) v1alpha1.NodeUpgradeS
 	return v1alpha1.NodeUpgradeStepStatus{}
 }
 
-func upgradeDeps(t *testing.T, exec *host.FakeExec, bootID string) Deps {
+func upgradeDeps(t *testing.T, exec *host.FakeExec) Deps {
 	t.Helper()
-	root := t.TempDir()
-	writeBootID(t, root, bootID)
 	deps := newDeps(exec, time.Date(2026, 10, 1, 10, 0, 0, 0, time.UTC))
-	deps.Root = root
+	deps.Root = t.TempDir()
 	return deps
-}
-
-func writeBootID(t *testing.T, root, bootID string) {
-	t.Helper()
-	path := filepath.Join(root, "proc", "sys", "kernel", "random", "boot_id")
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(path, []byte(bootID+"\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
 }
 
 func raiseAttempt(t *testing.T, node string) {
@@ -102,7 +88,7 @@ func TestRunUpgradesRunsStepsInOrder(t *testing.T) {
 	createUpgrade(t, "node-a", v1alpha1.StepPreload, v1alpha1.StepBackup)
 	recorder := &stepRecorder{}
 	steps := map[string]Step{v1alpha1.StepPreload: recorder.step(v1alpha1.StepPreload, Outcome{Message: "staged"}, nil), v1alpha1.StepBackup: recorder.step(v1alpha1.StepBackup, Outcome{Message: "/b.tar.gz sha256:x"}, nil)}
-	deps := upgradeDeps(t, &host.FakeExec{}, "boot-1")
+	deps := upgradeDeps(t, &host.FakeExec{})
 	if err := RunUpgrades(context.Background(), k8sClient, deps, steps); err != nil {
 		t.Fatal(err)
 	}
@@ -133,7 +119,7 @@ func TestRunUpgradesStopsAtFailureAndRetriesAtHigherAttempt(t *testing.T) {
 	createUpgrade(t, "node-a", v1alpha1.StepPreload, v1alpha1.StepBackup)
 	recorder := &stepRecorder{}
 	steps := map[string]Step{v1alpha1.StepPreload: recorder.step(v1alpha1.StepPreload, Outcome{}, errors.New("depot unreachable")), v1alpha1.StepBackup: recorder.step(v1alpha1.StepBackup, Outcome{}, nil)}
-	deps := upgradeDeps(t, &host.FakeExec{}, "boot-1")
+	deps := upgradeDeps(t, &host.FakeExec{})
 	for range 2 {
 		if err := RunUpgrades(context.Background(), k8sClient, deps, steps); err != nil {
 			t.Fatal(err)
@@ -168,7 +154,7 @@ func TestRunUpgradesRunsCleanupAfterFailure(t *testing.T) {
 		v1alpha1.StepBackup:  recorder.step(v1alpha1.StepBackup, Outcome{}, nil),
 		v1alpha1.StepCleanup: recorder.step(v1alpha1.StepCleanup, Outcome{}, nil),
 	}
-	if err := RunUpgrades(context.Background(), k8sClient, upgradeDeps(t, &host.FakeExec{}, "boot-1"), steps); err != nil {
+	if err := RunUpgrades(context.Background(), k8sClient, upgradeDeps(t, &host.FakeExec{}), steps); err != nil {
 		t.Fatal(err)
 	}
 	want := []string{"Preload@v0.3.0<-v0.2.0", "Cleanup@v0.3.0<-v0.2.0"}
@@ -198,7 +184,7 @@ func TestRunUpgradesRestoresAfterK0sUpdate(t *testing.T) {
 				v1alpha1.StepK0sUpdate: recorder.step(v1alpha1.StepK0sUpdate, Outcome{}, nil),
 				v1alpha1.StepRestore:   recorder.step(v1alpha1.StepRestore, Outcome{Message: "restored"}, nil),
 			}
-			if err := RunUpgrades(context.Background(), k8sClient, upgradeDeps(t, &host.FakeExec{}, "boot-1"), steps); err != nil {
+			if err := RunUpgrades(context.Background(), k8sClient, upgradeDeps(t, &host.FakeExec{}), steps); err != nil {
 				t.Fatal(err)
 			}
 			if !slices.Equal(recorder.calls, tc.want) {
@@ -213,11 +199,11 @@ func TestRunUpgradesRestoresAfterK0sUpdate(t *testing.T) {
 
 func TestRunUpgradesRestartsAfterAgentUpdate(t *testing.T) {
 	createReleases(t)
-	createUpgrade(t, "node-a", v1alpha1.StepAgentUpdate, v1alpha1.StepReboot)
+	createUpgrade(t, "node-a", v1alpha1.StepAgentUpdate, v1alpha1.StepK0sReconfigure)
 	recorder := &stepRecorder{}
-	steps := map[string]Step{v1alpha1.StepAgentUpdate: recorder.step(v1alpha1.StepAgentUpdate, Outcome{Restart: true}, nil), v1alpha1.StepReboot: recorder.step(v1alpha1.StepReboot, Outcome{}, nil)}
+	steps := map[string]Step{v1alpha1.StepAgentUpdate: recorder.step(v1alpha1.StepAgentUpdate, Outcome{Restart: true}, nil), v1alpha1.StepK0sReconfigure: recorder.step(v1alpha1.StepK0sReconfigure, Outcome{}, nil)}
 	exec := &host.FakeExec{Responses: map[string]string{"systemctl restart --no-block bedrock-agent.service": ""}}
-	if err := RunUpgrades(context.Background(), k8sClient, upgradeDeps(t, exec, "boot-1"), steps); err != nil {
+	if err := RunUpgrades(context.Background(), k8sClient, upgradeDeps(t, exec), steps); err != nil {
 		t.Fatal(err)
 	}
 	if len(recorder.calls) != 1 || stepStatus(getUpgrade(t, "node-a"), v1alpha1.StepAgentUpdate).State != v1alpha1.StepSucceeded {
@@ -225,36 +211,6 @@ func TestRunUpgradesRestartsAfterAgentUpdate(t *testing.T) {
 	}
 	if !slices.Equal(hostChanges(exec.Calls), []string{"systemctl restart --no-block bedrock-agent.service"}) {
 		t.Fatalf("calls %v", exec.Calls)
-	}
-}
-
-func TestRunUpgradesRebootsAndFinishesAfterBoot(t *testing.T) {
-	createReleases(t)
-	createUpgrade(t, "node-a", v1alpha1.StepReboot, v1alpha1.StepPrune)
-	recorder := &stepRecorder{}
-	steps := map[string]Step{v1alpha1.StepReboot: recorder.step(v1alpha1.StepReboot, Outcome{Reboot: true}, nil), v1alpha1.StepPrune: recorder.step(v1alpha1.StepPrune, Outcome{}, nil)}
-	exec := &host.FakeExec{Responses: map[string]string{"systemctl reboot": ""}}
-	deps := upgradeDeps(t, exec, "boot-1")
-	if err := RunUpgrades(context.Background(), k8sClient, deps, steps); err != nil {
-		t.Fatal(err)
-	}
-	upgrade := getUpgrade(t, "node-a")
-	if stepStatus(upgrade, v1alpha1.StepReboot).State != v1alpha1.StepRunning || upgrade.Status.BootID != "boot-1" {
-		t.Fatalf("before the reboot: %+v", upgrade.Status)
-	}
-	if !slices.Equal(hostChanges(exec.Calls), []string{"systemctl reboot"}) {
-		t.Fatalf("calls %v", exec.Calls)
-	}
-	writeBootID(t, deps.Root, "boot-2")
-	if err := RunUpgrades(context.Background(), k8sClient, deps, steps); err != nil {
-		t.Fatal(err)
-	}
-	upgrade = getUpgrade(t, "node-a")
-	if status := stepStatus(upgrade, v1alpha1.StepReboot); status.State != v1alpha1.StepSucceeded || status.Message != "rebooted" {
-		t.Fatalf("after the reboot: %+v", status)
-	}
-	if !slices.Equal(recorder.calls, []string{"Reboot@v0.3.0<-v0.2.0", "Prune@v0.3.0<-v0.2.0"}) {
-		t.Fatalf("calls %v", recorder.calls)
 	}
 }
 
@@ -283,7 +239,7 @@ func TestRunUpgradesDoesNotRerunAStepFromBeforeTheRestore(t *testing.T) {
 	createUpgrade(t, "node-a", v1alpha1.StepBackup, v1alpha1.StepCleanup)
 	started := time.Date(2026, 10, 1, 9, 0, 0, 0, time.UTC)
 	recordStatus(t, "node-a", v1alpha1.NodeUpgradeStatus{Steps: []v1alpha1.NodeUpgradeStepStatus{runningSince(v1alpha1.StepBackup, started)}})
-	deps := upgradeDeps(t, &host.FakeExec{}, "boot-1")
+	deps := upgradeDeps(t, &host.FakeExec{})
 	writeRestoreFixture(t, deps.Root, time.Date(2026, 10, 1, 9, 30, 0, 0, time.UTC))
 	recorder := &stepRecorder{}
 	steps := map[string]Step{v1alpha1.StepBackup: recorder.step(v1alpha1.StepBackup, Outcome{Message: "/b.tar.gz sha256:x"}, nil), v1alpha1.StepCleanup: recorder.step(v1alpha1.StepCleanup, Outcome{}, nil)}
@@ -306,7 +262,7 @@ func TestRunUpgradesRerunsAStepStartedAfterTheRestore(t *testing.T) {
 	createReleases(t)
 	createUpgrade(t, "node-a", v1alpha1.StepCleanup)
 	recordStatus(t, "node-a", v1alpha1.NodeUpgradeStatus{Steps: []v1alpha1.NodeUpgradeStepStatus{runningSince(v1alpha1.StepCleanup, time.Date(2026, 10, 1, 9, 45, 0, 0, time.UTC))}})
-	deps := upgradeDeps(t, &host.FakeExec{}, "boot-1")
+	deps := upgradeDeps(t, &host.FakeExec{})
 	writeRestoreFixture(t, deps.Root, time.Date(2026, 10, 1, 9, 30, 0, 0, time.UTC))
 	recorder := &stepRecorder{}
 	steps := map[string]Step{v1alpha1.StepCleanup: recorder.step(v1alpha1.StepCleanup, Outcome{}, nil)}
@@ -318,31 +274,11 @@ func TestRunUpgradesRerunsAStepStartedAfterTheRestore(t *testing.T) {
 	}
 }
 
-func TestRunUpgradesDoesNotFinishARebootFromBeforeTheRestore(t *testing.T) {
-	createReleases(t)
-	createUpgrade(t, "node-a", v1alpha1.StepReboot, v1alpha1.StepPrune)
-	recordStatus(t, "node-a", v1alpha1.NodeUpgradeStatus{BootID: "boot-0", Steps: []v1alpha1.NodeUpgradeStepStatus{runningSince(v1alpha1.StepReboot, time.Date(2026, 10, 1, 9, 0, 0, 0, time.UTC))}})
-	exec := &host.FakeExec{}
-	deps := upgradeDeps(t, exec, "boot-1")
-	writeRestoreFixture(t, deps.Root, time.Date(2026, 10, 1, 9, 30, 0, 0, time.UTC))
-	recorder := &stepRecorder{}
-	steps := map[string]Step{v1alpha1.StepReboot: recorder.step(v1alpha1.StepReboot, Outcome{Reboot: true}, nil), v1alpha1.StepPrune: recorder.step(v1alpha1.StepPrune, Outcome{}, nil)}
-	if err := RunUpgrades(context.Background(), k8sClient, deps, steps); err != nil {
-		t.Fatal(err)
-	}
-	if len(recorder.calls) != 0 || len(exec.Calls) != 0 {
-		t.Fatalf("a Reboot from before the restore must neither run nor finish: calls %v, host calls %v", recorder.calls, exec.Calls)
-	}
-	if status := stepStatus(getUpgrade(t, "node-a"), v1alpha1.StepReboot); status.State != v1alpha1.StepRunning {
-		t.Fatalf("reboot status %+v", status)
-	}
-}
-
 func TestRunUpgradesDoesNotRerunARestoreFromBeforeTheMarker(t *testing.T) {
 	createReleases(t)
 	createUpgrade(t, "node-a", v1alpha1.StepRestore, v1alpha1.StepCleanup)
 	recordStatus(t, "node-a", v1alpha1.NodeUpgradeStatus{Steps: []v1alpha1.NodeUpgradeStepStatus{runningSince(v1alpha1.StepRestore, time.Date(2026, 10, 1, 9, 0, 0, 0, time.UTC))}})
-	deps := upgradeDeps(t, &host.FakeExec{}, "boot-1")
+	deps := upgradeDeps(t, &host.FakeExec{})
 	writeRestoreFixture(t, deps.Root, time.Date(2026, 10, 1, 9, 30, 0, 0, time.UTC))
 	recorder := &stepRecorder{}
 	steps := map[string]Step{v1alpha1.StepRestore: recorder.step(v1alpha1.StepRestore, Outcome{}, nil), v1alpha1.StepCleanup: recorder.step(v1alpha1.StepCleanup, Outcome{}, nil)}
@@ -359,19 +295,19 @@ func TestRunUpgradesDoesNotRerunARestoreFromBeforeTheMarker(t *testing.T) {
 
 func TestRunUpgradesIgnoresARestoreMarkerFromTheFuture(t *testing.T) {
 	createReleases(t)
-	createUpgrade(t, "node-a", v1alpha1.StepReboot, v1alpha1.StepPrune)
-	recordStatus(t, "node-a", v1alpha1.NodeUpgradeStatus{BootID: "boot-0", Steps: []v1alpha1.NodeUpgradeStepStatus{runningSince(v1alpha1.StepReboot, time.Date(2026, 10, 1, 9, 0, 0, 0, time.UTC))}})
-	deps := upgradeDeps(t, &host.FakeExec{}, "boot-1")
+	createUpgrade(t, "node-a", v1alpha1.StepK0sReconfigure, v1alpha1.StepPrune)
+	recordStatus(t, "node-a", v1alpha1.NodeUpgradeStatus{Steps: []v1alpha1.NodeUpgradeStepStatus{runningSince(v1alpha1.StepK0sReconfigure, time.Date(2026, 10, 1, 9, 0, 0, 0, time.UTC))}})
+	deps := upgradeDeps(t, &host.FakeExec{})
 	writeRestoreFixture(t, deps.Root, time.Date(2026, 10, 1, 12, 0, 0, 0, time.UTC))
 	recorder := &stepRecorder{}
-	steps := map[string]Step{v1alpha1.StepReboot: recorder.step(v1alpha1.StepReboot, Outcome{Reboot: true}, nil), v1alpha1.StepPrune: recorder.step(v1alpha1.StepPrune, Outcome{}, nil)}
+	steps := map[string]Step{v1alpha1.StepK0sReconfigure: recorder.step(v1alpha1.StepK0sReconfigure, Outcome{}, nil), v1alpha1.StepPrune: recorder.step(v1alpha1.StepPrune, Outcome{}, nil)}
 	if err := RunUpgrades(context.Background(), k8sClient, deps, steps); err != nil {
 		t.Fatal(err)
 	}
-	if status := stepStatus(getUpgrade(t, "node-a"), v1alpha1.StepReboot); status.State != v1alpha1.StepSucceeded || status.Message != "rebooted" {
-		t.Fatalf("a marker after now must not block the Reboot: %+v", status)
+	if status := stepStatus(getUpgrade(t, "node-a"), v1alpha1.StepK0sReconfigure); status.State != v1alpha1.StepSucceeded {
+		t.Fatalf("a marker after now must not block K0sReconfigure: %+v", status)
 	}
-	if !slices.Equal(recorder.calls, []string{"Prune@v0.3.0<-v0.2.0"}) {
+	if !slices.Equal(recorder.calls, []string{"K0sReconfigure@v0.3.0<-v0.2.0", "Prune@v0.3.0<-v0.2.0"}) {
 		t.Fatalf("calls %v", recorder.calls)
 	}
 }
@@ -381,7 +317,7 @@ func TestRunUpgradesOnlyTouchesItsOwnNode(t *testing.T) {
 	createUpgrade(t, "node-b", v1alpha1.StepPreload)
 	recorder := &stepRecorder{}
 	steps := map[string]Step{v1alpha1.StepPreload: recorder.step(v1alpha1.StepPreload, Outcome{}, nil)}
-	if err := RunUpgrades(context.Background(), k8sClient, upgradeDeps(t, &host.FakeExec{}, "boot-1"), steps); err != nil {
+	if err := RunUpgrades(context.Background(), k8sClient, upgradeDeps(t, &host.FakeExec{}), steps); err != nil {
 		t.Fatal(err)
 	}
 	if len(recorder.calls) != 0 || len(getUpgrade(t, "node-b").Status.Steps) != 0 {
@@ -391,11 +327,11 @@ func TestRunUpgradesOnlyTouchesItsOwnNode(t *testing.T) {
 
 func TestRunUpgradesFailsAStepThisAgentLacks(t *testing.T) {
 	createReleases(t)
-	createUpgrade(t, "node-a", v1alpha1.StepOSUpdate)
-	if err := RunUpgrades(context.Background(), k8sClient, upgradeDeps(t, &host.FakeExec{}, "boot-1"), map[string]Step{}); err != nil {
+	createUpgrade(t, "node-a", v1alpha1.StepK0sReconfigure)
+	if err := RunUpgrades(context.Background(), k8sClient, upgradeDeps(t, &host.FakeExec{}), map[string]Step{}); err != nil {
 		t.Fatal(err)
 	}
-	if status := stepStatus(getUpgrade(t, "node-a"), v1alpha1.StepOSUpdate); status.State != v1alpha1.StepFailed || status.Message != "this agent has no step OSUpdate" {
+	if status := stepStatus(getUpgrade(t, "node-a"), v1alpha1.StepK0sReconfigure); status.State != v1alpha1.StepFailed || status.Message != "this agent has no step K0sReconfigure" {
 		t.Fatalf("status %+v", status)
 	}
 }

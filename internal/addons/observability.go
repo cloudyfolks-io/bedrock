@@ -97,7 +97,7 @@ func alertmanagerRoutes(targets AlertmanagerTargets) []map[string]any {
 	if targets.Heartbeat != "" {
 		watchdog = map[string]any{"receiver": "bedrock-heartbeat", "matchers": []string{`alertname = "Watchdog"`}, "group_wait": "0s", "group_interval": "1m", "repeat_interval": "1m"}
 	}
-	routes := []map[string]any{watchdog, {"receiver": "null", "matchers": []string{`alertname = "InfoInhibitor"`}}, {"receiver": "null", "matchers": []string{`purpose = "reboot-gate"`}}}
+	routes := []map[string]any{watchdog, {"receiver": "null", "matchers": []string{`alertname = "InfoInhibitor"`}}}
 	if targets.Email != nil {
 		routes = append(routes, map[string]any{"receiver": emailReceiver, "matchers": []string{`severity =~ "critical|warning"`}, "continue": true})
 	}

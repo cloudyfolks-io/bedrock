@@ -10,8 +10,6 @@ const (
 	StepK0sUpdate      = "K0sUpdate"
 	StepK0sReconfigure = "K0sReconfigure"
 	StepAgentUpdate    = "AgentUpdate"
-	StepOSUpdate       = "OSUpdate"
-	StepReboot         = "Reboot"
 	StepPrune          = "Prune"
 	StepCleanup        = "Cleanup"
 	StepRestore        = "Restore"
@@ -49,9 +47,9 @@ type NodeUpgradeSpec struct {
 	Attempt int32 `json:"attempt"`
 	// +optional
 	// +listType=set
-	// +kubebuilder:validation:MaxItems=9
+	// +kubebuilder:validation:MaxItems=8
 	// +kubebuilder:validation:items:MaxLength=16
-	// +kubebuilder:validation:items:Enum=Preload;Backup;K0sUpdate;K0sReconfigure;AgentUpdate;OSUpdate;Reboot;Prune;Cleanup;Restore
+	// +kubebuilder:validation:items:Enum=Preload;Backup;K0sUpdate;K0sReconfigure;AgentUpdate;Prune;Cleanup;Restore
 	Steps []string `json:"steps,omitempty"`
 }
 
@@ -72,8 +70,6 @@ type NodeUpgradeStepStatus struct {
 type NodeUpgradeStatus struct {
 	// +optional
 	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
-	// +optional
-	BootID string `json:"bootID,omitempty"`
 	// +optional
 	// +listType=map
 	// +listMapKey=name

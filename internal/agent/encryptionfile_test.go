@@ -74,7 +74,7 @@ func TestEncryptionStatusReportsTheFailedHash(t *testing.T) {
 }
 
 func TestTickReportsTheEncryptionFile(t *testing.T) {
-	createHost(t, "node-enc", false, "")
+	createHost(t, "node-enc", false)
 	own := getHost(t, "node-enc")
 	own.Spec.Roles = []string{v1alpha1.RoleControlPlane}
 	if err := k8sClient.Update(context.Background(), &own); err != nil {
