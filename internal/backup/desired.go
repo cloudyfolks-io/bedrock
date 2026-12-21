@@ -56,12 +56,12 @@ func ScheduleFor(vmb v1alpha1.VirtualMachineBackup, scope Scope, now time.Time) 
 	if err := checkSchedule(vmb.Spec.Schedule, now); err != nil {
 		return nil, err
 	}
-	return Schedule(scope, vmb.Name, vmb.Spec.VMRef, vmb.Spec.Schedule, ScheduleTTL), nil
+	return withOwner(Schedule(scope, vmb.Name, vmb.Spec.VMRef, vmb.Spec.Schedule, ScheduleTTL), vmb, scope), nil
 }
 
 func OneShotFor(vmb v1alpha1.VirtualMachineBackup, scope Scope) (*unstructured.Unstructured, error) {
 	if err := checkCommon(vmb); err != nil {
 		return nil, err
 	}
-	return Backup(scope, vmb.Name, vmb.Spec.VMRef, OneShotTTL), nil
+	return withOwner(Backup(scope, vmb.Name, vmb.Spec.VMRef, OneShotTTL), vmb, scope), nil
 }

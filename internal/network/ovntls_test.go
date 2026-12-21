@@ -52,6 +52,16 @@ func TestUnderlayReconcilerMakesTheOVNTLSSecretOnceWhenEnabled(t *testing.T) {
 	if err := c.Get(ctx, client.ObjectKey{Namespace: "kube-system", Name: "fabric-tls"}, &secret); err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() {
+		_ = c.Delete(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: OVNCASecretNamespace, Name: OVNCASecretName}})
+	})
+	var ca corev1.Secret
+	if err := c.Get(ctx, client.ObjectKey{Namespace: OVNCASecretNamespace, Name: OVNCASecretName}, &ca); err != nil {
+		t.Fatalf("the key of the OVN CA is kept: %v", err)
+	}
+	if state := readOVNTLSState(secret, &ca); !state.Kept {
+		t.Fatal("fabric-tls is signed by the kept CA")
+	}
 	first := string(secret.Data["key"])
 	reconcileUnderlay(t, c)
 	if err := c.Get(ctx, client.ObjectKey{Namespace: "kube-system", Name: "fabric-tls"}, &secret); err != nil || string(secret.Data["key"]) != first {

@@ -122,3 +122,72 @@ func TestApplyPlanWithoutBackupAndWithoutStepsChangesNothing(t *testing.T) {
 		t.Fatal("valkey got a backup")
 	}
 }
+
+func TestOldRequestedAndPreUpgradeMySQLBackupsArePruned(t *testing.T) {
+	now := time.Date(2026, 10, 19, 12, 0, 0, 0, time.UTC)
+	mysqlBackup := func(name, state string, age time.Duration) *unstructured.Unstructured {
+		return &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "ps.percona.com/v1", "kind": "PerconaServerMySQLBackup",
+			"metadata": map[string]any{"name": name, "namespace": PlatformNamespace, "creationTimestamp": now.Add(-age).Format(time.RFC3339)},
+			"spec":     map[string]any{"clusterName": "db-uid-1"},
+			"status":   map[string]any{"state": state, "completed": now.Add(-age).Format(time.RFC3339)},
+		}}
+	}
+	backups := []*unstructured.Unstructured{
+		mysqlBackup("db-uid-1-req-1", "Succeeded", 72*time.Hour),
+		mysqlBackup("db-uid-1-pre-2", "Failed", 72*time.Hour),
+		mysqlBackup("db-uid-1-pre-3", "Succeeded", 25*time.Hour),
+		mysqlBackup("db-uid-1-req-4", "Running", 72*time.Hour),
+		mysqlBackup("db-uid-1-daily-5", "Succeeded", 72*time.Hour),
+		mysqlBackup("db-uid-2-req-6", "Succeeded", 72*time.Hour),
+	}
+	builder := fake.NewClientBuilder().WithScheme(runtime.NewScheme())
+	for _, backup := range backups {
+		builder = builder.WithObjects(backup.DeepCopy())
+	}
+	c := builder.Build()
+	db := &v1alpha1.Database{Spec: v1alpha1.DatabaseSpec{Engine: v1alpha1.DatabaseEngineMySQL, Backup: v1alpha1.DatabaseBackupSpec{Enabled: true, RetentionDays: days(1)}}}
+	db.UID = "uid-1"
+	r := &Reconciler{Client: c, Now: func() time.Time { return now }}
+	stored := make([]*unstructured.Unstructured, 0, len(backups))
+	for _, backup := range backups {
+		got := backup.DeepCopy()
+		must(t, c.Get(context.Background(), client.ObjectKeyFromObject(backup), got))
+		stored = append(stored, got)
+	}
+	r.pruneMySQLBackups(context.Background(), &flow{cfg: Config{BackupMaxAge: 26 * time.Hour}, db: db}, stored)
+	for _, backup := range backups {
+		got := &unstructured.Unstructured{}
+		got.SetGroupVersionKind(backup.GroupVersionKind())
+		must(t, c.Get(context.Background(), client.ObjectKeyFromObject(backup), got))
+		deleting := got.GetDeletionTimestamp() != nil
+		if want := backup.GetName() == "db-uid-1-req-1" || backup.GetName() == "db-uid-1-pre-2"; deleting != want {
+			t.Errorf("%s deleting %v", backup.GetName(), deleting)
+		}
+		if deleting && (len(got.GetFinalizers()) != 1 || got.GetFinalizers()[0] != "percona.com/delete-backup") {
+			t.Errorf("%s finalizers %v", backup.GetName(), got.GetFinalizers())
+		}
+	}
+}
+
+func TestTheNewestSucceededMySQLBackupIsNeverPruned(t *testing.T) {
+	now := time.Date(2026, 10, 19, 12, 0, 0, 0, time.UTC)
+	backup := func(name, state string, age time.Duration) *unstructured.Unstructured {
+		return &unstructured.Unstructured{Object: map[string]any{
+			"metadata": map[string]any{"name": name, "creationTimestamp": now.Add(-age).Format(time.RFC3339)},
+			"status":   map[string]any{"state": state, "completed": now.Add(-age).Format(time.RFC3339)},
+		}}
+	}
+	// The schedule is stuck: the newest succeeded backup is an old requested one, which a restore resolves to.
+	newest := backup("db-uid-1-req-2", "Succeeded", 48*time.Hour)
+	older := backup("db-uid-1-req-1", "Succeeded", 96*time.Hour)
+	failed := backup("db-uid-1-pre-3", "Failed", 24*time.Hour)
+	expired := expiredMySQLBackups("db-uid-1", []*unstructured.Unstructured{failed, newest, older}, now.Add(-12*time.Hour))
+	names := []string{}
+	for _, b := range expired {
+		names = append(names, b.GetName())
+	}
+	if len(names) != 2 || names[0] != "db-uid-1-pre-3" || names[1] != "db-uid-1-req-1" {
+		t.Fatalf("expired %v, want the failed and the older requested backup only", names)
+	}
+}

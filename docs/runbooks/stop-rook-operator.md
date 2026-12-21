@@ -3,6 +3,13 @@
 Use this runbook before maintenance on one storage host, for example a reboot
 or a disk swap, when the Rook operator must not act while the host is away.
 
+For ordinary work on one host, use [Host maintenance](../maintenance.md#host-maintenance)
+instead (`spec.maintenance: true` on the Host): it checks the cluster first,
+sets `noout` on the OSDs of the host only, live-migrates the VMs and drains the
+host, and undoes it all at the end. This runbook is for the rare case where the
+Rook operator itself must not run. Do not mix the two: the cluster-wide `noout`
+below makes the maintenance checks refuse.
+
 Drain the node first. Stop the operator second. The Rook operator rewrites the
 PodDisruptionBudget `rook-ceph-osd` for the node that drains. If the operator is
 already stopped, the PodDisruptionBudget stays in its old state. The drain then

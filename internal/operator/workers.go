@@ -11,10 +11,11 @@ const workerProgressAnnotation = "bedrock.cloudyfolks.io/workers"
 
 func workersFlow() nodeFlow {
 	return nodeFlow{
-		Label:      "workers",
-		Annotation: workerProgressAnnotation,
-		Members:    func(hosts []v1alpha1.Host) []v1alpha1.Host { return hosts },
-		Steps:      updateSteps,
+		Label:         "workers",
+		Annotation:    workerProgressAnnotation,
+		HandOffAPIVIP: true,
+		Members:       func(hosts []v1alpha1.Host) []v1alpha1.Host { return hosts },
+		Steps:         updateSteps,
 	}
 }
 

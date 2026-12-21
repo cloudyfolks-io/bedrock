@@ -12,6 +12,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	"github.com/cloudyfolks-io/bedrock/internal/config"
 	"github.com/cloudyfolks-io/bedrock/internal/release"
 )
 
@@ -126,7 +127,7 @@ func createK0sCoreDNS(t *testing.T, c client.Client) {
 func releaseCoreDNSGroup(t *testing.T, dnsIP string) release.Group {
 	t.Helper()
 	bundle := release.Bundle{Groups: []release.Group{{Name: "coredns", Objects: corednsManifest(t)}}}
-	vars := release.SettingVars(map[string]string{"dns.upstreams": "217.218.127.127 217.218.155.155"}, "10.0.10.10")
+	vars := release.SettingVars(map[string]string{"dns.upstreams": "217.218.127.127 217.218.155.155"}, "10.0.10.10", config.DefaultNetworks())
 	vars[release.VarDNSIP] = dnsIP
 	substituted, err := release.Substitute(bundle, vars)
 	if err != nil {

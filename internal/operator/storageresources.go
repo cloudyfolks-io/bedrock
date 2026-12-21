@@ -5,6 +5,7 @@ import (
 	"strconv"
 
 	"k8s.io/apimachinery/pkg/api/resource"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	"github.com/cloudyfolks-io/bedrock/internal/settings"
 )
@@ -87,4 +88,37 @@ func (s cephSizing) cephConfig() map[string]any {
 		},
 		"mon": map[string]any{"mon_osd_blocklist_default_expire": "60"},
 	}
+}
+
+// cephConfigOverrideName is the ConfigMap that Rook mounts as
+// /etc/ceph/ceph.conf in every Ceph daemon. The daemons read it when they
+// start; Rook creates it empty when it is missing and never changes its data.
+const cephConfigOverrideName = "rook-config-override"
+
+// monIdleTimeoutSeconds closes a monitor connection that has read nothing
+// for this long. A monitor listens on the same address (its Service IP,
+// nonce 0) after a restart, so its peers cannot tell a new process from the
+// old one. After a hard stop of its host they keep the old session, whose
+// packets now go to a pod IP that no port answers, and they refuse every
+// connection of the new process as stale (its global_seq starts again at
+// 1). With the Ceph default of 900 s the session lives until TCP gives up
+// (about 15 minutes) and Rook replaces the monitor after 10. Monitors ping
+// each other every second and every client pings them at least every 10 s,
+// so a live connection is never idle for 60 s; a dead one is closed within
+// two periods and the new monitor joins as soon as it starts.
+const monIdleTimeoutSeconds = 60
+
+// cephConfigOverride sets the messenger options that must hold from the
+// first connection of a monitor. The value is read when the connection is
+// created and kept for its lifetime, even across reconnects, so the central
+// config (spec.cephConfig, which Rook sets only after the monitors formed a
+// quorum) is too late for the connections between the first monitors.
+func cephConfigOverride() *unstructured.Unstructured {
+	config := fmt.Sprintf("[mon]\nms_connection_idle_timeout = %d\n", monIdleTimeoutSeconds)
+	return &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "v1",
+		"kind":       "ConfigMap",
+		"metadata":   map[string]any{"name": cephConfigOverrideName, "namespace": storageNamespace},
+		"data":       map[string]any{"config": config},
+	}}
 }

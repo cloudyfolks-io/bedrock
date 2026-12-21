@@ -35,6 +35,11 @@ type RenderInput struct {
 	UserData           string
 	NetworkData        string
 	PreferenceTopology string
+	// PreferredDiskBus is spec.devices.preferredDiskBus of the preference.
+	PreferredDiskBus string
+	// LegacyDiskBus marks a KubeVirt VM rendered before the default bus
+	// became virtio: its root and cloud-init disks keep the bus they had.
+	LegacyDiskBus bool
 }
 
 type Rendered struct {
@@ -107,11 +112,18 @@ func kubeVirtVM(in RenderInput, affinity *corev1.Affinity) (*unstructured.Unstru
 	vm := in.VirtualMachine
 	podAnnotations, podLabels := network.PodNetworkMetadata(in.NICs)
 	templateLabels := mergeLabels(in.Labels, podLabels)
+	// The pod of a worker of a KubernetesCluster carries the cluster, so the
+	// anti-affinity of the workers can select all of them with one stable
+	// selector.
+	if cluster := vm.Labels[v1alpha1.LabelKubernetesCluster]; cluster != "" {
+		templateLabels[v1alpha1.LabelKubernetesCluster] = cluster
+	}
 	templateSpec := map[string]any{
 		"evictionStrategy": evictionStrategyOf(vm.Spec.EvictionStrategy, in.EvictionStrategy),
 		"domain":           domainOf(in),
 		"networks":         networksOf(in.NICs),
 		"volumes":          volumesOf(in),
+		"tolerations":      launcherTolerations(),
 	}
 	if len(in.DNSServers) > 0 {
 		templateSpec["dnsPolicy"] = "None"
@@ -147,8 +159,40 @@ func kubeVirtVM(in RenderInput, affinity *corev1.Affinity) (*unstructured.Unstru
 		"spec":       spec,
 	}}
 	obj.SetLabels(copyOf(in.Labels))
+	if !in.LegacyDiskBus {
+		obj.SetAnnotations(map[string]string{AnnotationDefaultDiskBus: v1alpha1.DiskBusVirtio})
+	}
 	obj.SetOwnerReferences([]metav1.OwnerReference{OwnerRef(vm)})
 	return obj, nil
+}
+
+// LauncherTolerationSeconds is how long the virt-launcher pod of a VM stays
+// on a Node that is not ready or unreachable. The API server default is 30 s
+// (internal/k0s), after which the pod is marked for deletion: the deletion
+// ends only when the kubelet answers again, and then it stops the VM, which
+// runStrategy Always starts again (S1-A F-tol: a 58 s and a 2 min partition
+// restarted healthy VMs).
+//
+// The eviction never moves a VM sooner: KubeVirt starts it elsewhere only
+// when the old pod is gone, and the pod of a host that does not answer is
+// gone only after fencing, which force-deletes the pods of a host it has
+// powered off whatever their tolerations. So the toleration only decides
+// when a cut-off host that comes back restarts its VMs. It equals the
+// default fencing grace period (fencing.grace-period, 5 minutes): a shorter
+// cut keeps its VMs; a host away longer than that is a fencing case.
+const LauncherTolerationSeconds = 300
+
+func launcherTolerations() []any {
+	out := make([]any, 0, 2)
+	for _, key := range []string{corev1.TaintNodeNotReady, corev1.TaintNodeUnreachable} {
+		out = append(out, map[string]any{
+			"key":               key,
+			"operator":          string(corev1.TolerationOpExists),
+			"effect":            string(corev1.TaintEffectNoExecute),
+			"tolerationSeconds": int64(LauncherTolerationSeconds),
+		})
+	}
+	return out
 }
 
 func runStrategyOf(running bool) string {
@@ -294,22 +338,49 @@ func disksOf(in RenderInput) []any {
 		}
 		disks = append(disks, map[string]any{"name": "vol-" + key, "disk": disk, "serial": serialOf(in.VirtualMachine.Spec.Disks, volume.Name, key)})
 	}
-	return append(disks, map[string]any{"name": "cloudinit", "disk": map[string]any{}})
+	return append(disks, map[string]any{"name": "cloudinit", "disk": busDevice(cloudInitDiskBus(in))})
 }
 
 func rootDiskEntry(in RenderInput) map[string]any {
-	entry := map[string]any{"name": "rootdisk", "disk": rootDiskDevice(in.RootVolume), "bootOrder": int64(1)}
+	entry := map[string]any{"name": "rootdisk", "disk": busDevice(rootDiskBus(in)), "bootOrder": int64(1)}
 	if serial := in.VirtualMachine.Spec.RootDisk.Serial; serial != "" {
 		entry["serial"] = serial
 	}
 	return entry
 }
 
-func rootDiskDevice(volume *ResolvedVolume) map[string]any {
-	if volume == nil || volume.Bus == "" {
+// rootDiskBus is rootDisk.bus, else the bus of the root Volume, else the
+// preferred bus of the preference (left to KubeVirt), else virtio. KubeVirt's
+// own default is sata: a Ceph stall of about 30 s makes the guest reset its
+// AHCI link, and QEMU freezes the whole VM until Ceph answers. virtio-blk
+// waits without a reset. An empty result leaves the bus to KubeVirt.
+func rootDiskBus(in RenderInput) string {
+	if bus := in.VirtualMachine.Spec.RootDisk.Bus; bus != "" {
+		return bus
+	}
+	if in.RootVolume != nil && in.RootVolume.Bus != "" {
+		return in.RootVolume.Bus
+	}
+	if in.LegacyDiskBus || in.PreferredDiskBus != "" {
+		return ""
+	}
+	return v1alpha1.DiskBusVirtio
+}
+
+// cloudInitDiskBus follows the root disk: a guest that boots from a bus has
+// its driver.
+func cloudInitDiskBus(in RenderInput) string {
+	if in.LegacyDiskBus && in.VirtualMachine.Spec.RootDisk.Bus == "" {
+		return ""
+	}
+	return rootDiskBus(in)
+}
+
+func busDevice(bus string) map[string]any {
+	if bus == "" {
 		return map[string]any{}
 	}
-	return map[string]any{"bus": volume.Bus}
+	return map[string]any{"bus": bus}
 }
 
 func serialOf(declared []v1alpha1.VMDisk, volume, fallback string) string {

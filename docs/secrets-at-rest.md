@@ -24,7 +24,12 @@ is `kube-apiserver`. The file is an `EncryptionConfiguration` with one
 Secret too. Etcd data alone does not give the key.
 
 `bedrock init` makes a key only on a fresh node. A fresh node has no running
-k0s and no `<data-dir>/etcd`. On an installed node, `bedrock init` never
+k0s and no `<data-dir>/etcd`. A key that is already on a fresh node stays
+the key of the new cluster: `bedrock init` prints a `WARNING` when no
+`/etc/bedrock/cluster-identity.json` says that this init made it, and stops
+when that record names another cluster. `bedrock reset` copies the key to
+`/var/lib/bedrock/reset-backup` and removes it (see
+[What reset does](storage.md#what-reset-does-with-etcbedrock-and-varlibbedrock)). On an installed node, `bedrock init` never
 changes the encryption. The API server argument `encryption-provider-config`
 in `/etc/k0s/k0s.yaml` shows if the cluster is encrypted. It must name
 `/etc/bedrock/encryption/encryption.yaml`. On an installed node,

@@ -42,7 +42,7 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 			return obj.GetName() == addons.Clusters
 		}))).
 		Watches(&v1alpha1.Setting{}, handler.EnqueueRequestsFromMapFunc(r.allClusters), builder.WithPredicates(predicate.NewPredicateFuncs(func(obj client.Object) bool {
-			return obj.GetName() == VersionsSetting || strings.HasPrefix(obj.GetName(), "network.") || obj.GetName() == "container.runtime-class"
+			return obj.GetName() == VersionsSetting || strings.HasPrefix(obj.GetName(), "network.") || obj.GetName() == "container.runtime-class" || obj.GetName() == certificateSettingKey
 		}))).
 		Watches(&v1alpha1.Cluster{}, handler.EnqueueRequestsFromMapFunc(r.allClusters)).
 		Watches(&nodev1.RuntimeClass{}, handler.EnqueueRequestsFromMapFunc(r.allClusters)).
@@ -53,7 +53,8 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 func clusterOfPod(_ context.Context, obj client.Object) []reconcile.Request {
 	labels := obj.GetLabels()
 	owner := metav1.GetControllerOf(obj)
-	if labels["app"] != "k0smotron" || labels["cluster"] == "" || owner == nil || owner.Kind != "StatefulSet" || owner.Name != StatefulSetName(labels["cluster"]) {
+	if labels["app"] != "k0smotron" || labels["cluster"] == "" || owner == nil || owner.Kind != "StatefulSet" ||
+		(owner.Name != StatefulSetName(labels["cluster"]) && owner.Name != EtcdStatefulSetName(labels["cluster"])) {
 		return nil
 	}
 	return []reconcile.Request{{NamespacedName: client.ObjectKey{Namespace: obj.GetNamespace(), Name: labels["cluster"]}}}

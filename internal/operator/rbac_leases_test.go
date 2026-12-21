@@ -21,9 +21,19 @@ func TestOperatorClusterRoleReadsLeasesOnly(t *testing.T) {
 			t.Errorf("the cluster role must allow %s on leases", verb)
 		}
 	}
-	for _, verb := range []string{"create", "update", "patch", "delete"} {
-		if allows(role, "coordination.k8s.io", "leases", verb) {
-			t.Errorf("the cluster role must not allow %s on leases", verb)
+	// The one exception: patch on the kube-vip lease, to move the API VIP
+	// off a controller before the upgrade restarts its k0s.
+	for _, rule := range role.Rules {
+		if !slices.Contains(rule.APIGroups, "coordination.k8s.io") || !slices.Contains(rule.Resources, "leases") {
+			continue
+		}
+		for _, verb := range []string{"create", "update", "patch", "delete"} {
+			if !slices.Contains(rule.Verbs, verb) {
+				continue
+			}
+			if verb != "patch" || !slices.Equal(rule.ResourceNames, []string{apiVIPLeaseName}) {
+				t.Errorf("the cluster role must not allow %s on leases: %+v", verb, rule)
+			}
 		}
 	}
 }
@@ -51,8 +61,14 @@ func TestOperatorHasANamespacedRoleForItsLeaderElectionLease(t *testing.T) {
 			}
 		}
 	}
-	if role.Namespace != "bedrock-system" || len(role.Rules) != 1 {
+	// The second rule lets the fencing controller watch the metadata of
+	// the BMC Secrets in bedrock-system, and nothing else.
+	if role.Namespace != "bedrock-system" || len(role.Rules) != 2 {
 		t.Fatalf("role %+v", role)
+	}
+	secrets := role.Rules[1]
+	if !slices.Equal(secrets.APIGroups, []string{""}) || !slices.Equal(secrets.Resources, []string{"secrets"}) || !slices.Equal(secrets.Verbs, []string{"list", "watch"}) {
+		t.Fatalf("secret rule %+v", secrets)
 	}
 	rule := role.Rules[0]
 	for _, verb := range []string{"create", "get", "list", "patch", "update", "watch", "delete"} {

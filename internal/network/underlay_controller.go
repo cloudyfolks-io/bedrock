@@ -55,6 +55,13 @@ func (r *UnderlayReconciler) Reconcile(ctx context.Context, _ reconcile.Request)
 	if err != nil {
 		return reconcile.Result{}, warn(ctx, r.Client, settingReference(keyProviderNetwork), "InvalidSettings", err.Error())
 	}
+	if name := cfg.BGP.PasswordSecret; name != "" && cfg.EIPMode == EIPModeBGP {
+		password, err := bgpPassword(ctx, r.Client, name)
+		if err != nil {
+			cfg.BGP.PasswordProblem = err.Error()
+		}
+		cfg.BGP.Password = password
+	}
 	existing, err := r.existingCarriers(ctx)
 	if err != nil {
 		return reconcile.Result{}, err
@@ -67,6 +74,12 @@ func (r *UnderlayReconciler) Reconcile(ctx context.Context, _ reconcile.Request)
 		if err := warn(ctx, r.Client, settingReference(keyProviderNetwork), ReasonBGPNotConfigured, message); err != nil {
 			return reconcile.Result{}, err
 		}
+	}
+	wanted := map[string]bool{}
+	if cfg.BGP.PasswordProblem != "" {
+		// A Secret that cannot be read must not drop every session: the
+		// BgpConf keeps its last password until the Secret is fixed.
+		wanted[fabric.BgpConfGVK.Kind+"/"+bgpConfName] = true
 	}
 	ranges, err := r.clusterRanges(ctx)
 	if err != nil {
@@ -92,10 +105,9 @@ func (r *UnderlayReconciler) Reconcile(ctx context.Context, _ reconcile.Request)
 		return reconcile.Result{}, err
 	}
 	objects = append(objects, egress...)
-	wanted := map[string]bool{}
 	for _, object := range objects {
 		if err := ssa.Apply(ctx, r.Client, object, v1alpha1.NetworkFieldManager); err != nil {
-			return reconcile.Result{}, err
+			return reconcile.Result{}, withoutPassword(object, err)
 		}
 		wanted[identity(object)] = true
 	}
@@ -121,6 +133,11 @@ func (r *UnderlayReconciler) Reconcile(ctx context.Context, _ reconcile.Request)
 	}
 	if !servicesReady {
 		return reconcile.Result{RequeueAfter: underlayRetry}, nil
+	}
+	if cfg.BGP.PasswordSecret != "" && cfg.EIPMode == EIPModeBGP {
+		// Secrets are not watched: read the password again, so a changed
+		// Secret reaches the BgpConf.
+		return reconcile.Result{RequeueAfter: bgpPasswordRecheck * time.Second}, nil
 	}
 	return reconcile.Result{}, nil
 }
@@ -247,11 +264,8 @@ func (r *UnderlayReconciler) ensureOVNTLS(ctx context.Context, enabled bool) err
 	if !enabled {
 		return nil
 	}
-	secret, err := OVNTLSSecret(time.Now())
-	if err != nil {
-		return err
-	}
-	return client.IgnoreAlreadyExists(r.Client.Create(ctx, secret))
+	_, err := ensureOVNTLS(ctx, r.Client, time.Now())
+	return err
 }
 
 func (r *UnderlayReconciler) existingCarriers(ctx context.Context) ([]*unstructured.Unstructured, error) {
@@ -264,6 +278,15 @@ func (r *UnderlayReconciler) existingCarriers(ctx context.Context) ([]*unstructu
 		existing = append(existing, objects...)
 	}
 	return existing, nil
+}
+
+// withoutPassword keeps the BGP password out of an apply error: an API
+// server or webhook message can quote the values of the object.
+func withoutPassword(object *unstructured.Unstructured, err error) error {
+	if _, found, _ := unstructured.NestedString(object.Object, "spec", "password"); !found {
+		return err
+	}
+	return fmt.Errorf("apply the %s %s: %s", object.GetKind(), object.GetName(), apierrors.ReasonForError(err))
 }
 
 func identity(u *unstructured.Unstructured) string {

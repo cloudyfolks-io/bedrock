@@ -1,6 +1,7 @@
 package container
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -167,6 +168,13 @@ func (r *BuildReconciler) observe(ctx context.Context, b v1alpha1.Build, job *ba
 	}
 	now := r.now()
 	decision := DecideBuild(BuildObservation{Job: job, Pods: pods, Now: now, JobMissingSince: JobMissingSince(b)})
+	if decision.Phase == v1alpha1.BuildPhaseSucceeded && decision.Digest == "" && r.Secrets != nil {
+		// The status of a finished Build is final, so read the pods once
+		// more without the cache before the digest is given up.
+		if live, err := r.podsFrom(ctx, r.Secrets, b, job); err == nil {
+			decision.Digest, decision.Commit = ReportedDigest(live), cmp.Or(decision.Commit, ReportedCommit(live))
+		}
+	}
 	if err := r.writeStatus(ctx, b, nil, decision, b.Name, jobExists, problems); err != nil {
 		return ctrl.Result{}, fmt.Errorf("write the build status: %w", err)
 	}
@@ -187,8 +195,12 @@ func (r *BuildReconciler) podsOf(ctx context.Context, b v1alpha1.Build, job *bat
 	if job == nil {
 		return nil, nil
 	}
+	return r.podsFrom(ctx, r.Client, b, job)
+}
+
+func (r *BuildReconciler) podsFrom(ctx context.Context, reader client.Reader, b v1alpha1.Build, job *batchv1.Job) ([]corev1.Pod, error) {
 	var list corev1.PodList
-	if err := r.Client.List(ctx, &list, client.InNamespace(b.Namespace), client.MatchingLabels(BuildSelectorLabels(b.Name))); err != nil {
+	if err := reader.List(ctx, &list, client.InNamespace(b.Namespace), client.MatchingLabels(BuildSelectorLabels(b.Name))); err != nil {
 		return nil, err
 	}
 	return slices.DeleteFunc(list.Items, func(pod corev1.Pod) bool { return !metav1.IsControlledBy(&pod, job) }), nil

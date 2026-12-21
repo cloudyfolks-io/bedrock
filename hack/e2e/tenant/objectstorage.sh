@@ -80,6 +80,7 @@ objectstorage_user_and_bucket() {
   wait_jsonpath 600 Ready -n rook-ceph get cephobjectstore bedrock-rgw -o jsonpath='{.status.phase}'
   kubectl -n rook-ceph get svc rook-ceph-rgw-bedrock-rgw
   expect_equal rook-ceph.ceph.rook.io/bucket "$(kubectl get storageclass bucket -o jsonpath='{.provisioner}')" "bucket provisioner"
+  record_namespace objectstorage-e2e
   kubectl create namespace objectstorage-e2e --dry-run=client -o yaml | kubectl apply -f -
   object_user reader read '[data]'
   object_user writer readWrite '[data]'

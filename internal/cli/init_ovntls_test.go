@@ -127,3 +127,28 @@ func TestRecordInstalledOVNTLSKeepsASettingForAnUpgrade(t *testing.T) {
 		})
 	}
 }
+
+func TestInitTurnsOVNTLSOnForANewFabric(t *testing.T) {
+	ctx := context.Background()
+	c := tlsTestClient(t)
+	mode, err := initOVNTLSMode(ctx, c, "", time.Now())
+	if err != nil || mode != "true" {
+		t.Fatalf("a fresh install without ovnTLS gets TLS: mode %q err %v", mode, err)
+	}
+	var secret corev1.Secret
+	if err := c.Get(ctx, client.ObjectKey{Namespace: network.OVNTLSSecretNamespace, Name: network.OVNTLSSecretName}, &secret); err != nil {
+		t.Fatalf("init must create the TLS Secret before Fabric: %v", err)
+	}
+	if mode, err := initOVNTLSMode(ctx, tlsTestClient(t), "false", time.Now()); err != nil || mode != "false" {
+		t.Fatalf("an explicit ovnTLS false is kept: mode %q err %v", mode, err)
+	}
+	plain := &appsv1.DaemonSet{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "kube-system", Name: "ovs-ovn"},
+		Spec: appsv1.DaemonSetSpec{Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{
+			Containers: []corev1.Container{{Name: "openvswitch", Env: []corev1.EnvVar{{Name: "ENABLE_SSL", Value: "false"}}}},
+		}}},
+	}
+	if mode, err := initOVNTLSMode(ctx, tlsTestClient(t, plain), "", time.Now()); err != nil || mode != "false" {
+		t.Fatalf("a retry on an installed plain Fabric keeps it: mode %q err %v", mode, err)
+	}
+}

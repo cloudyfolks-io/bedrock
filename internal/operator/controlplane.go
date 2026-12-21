@@ -11,14 +11,18 @@ const controlPlaneProgressAnnotation = "bedrock.cloudyfolks.io/controlplane"
 
 func controlPlaneFlow() nodeFlow {
 	return nodeFlow{
-		Label:      "controlplane",
-		Annotation: controlPlaneProgressAnnotation,
-		Members:    func(hosts []v1alpha1.Host) []v1alpha1.Host { return hostsWithRole(hosts, v1alpha1.RoleControlPlane) },
-		Steps:      func(v1alpha1.Host) []string { return []string{v1alpha1.StepK0sUpdate} },
+		Label:         "controlplane",
+		Annotation:    controlPlaneProgressAnnotation,
+		HandOffAPIVIP: true,
+		Members:       func(hosts []v1alpha1.Host) []v1alpha1.Host { return hostsWithRole(hosts, v1alpha1.RoleControlPlane) },
+		Steps:         func(v1alpha1.Host) []string { return []string{v1alpha1.StepK0sUpdate} },
 	}
 }
 
 func controlPlane(ctx context.Context, env upgradeEnv, cluster v1alpha1.Cluster) (phaseResult, error) {
+	if err := recheckRetiredProducts(ctx, env, cluster); err != nil {
+		return phaseResult{Failure: err.Error()}, nil
+	}
 	return walkNodes(ctx, env, cluster, controlPlaneFlow())
 }
 

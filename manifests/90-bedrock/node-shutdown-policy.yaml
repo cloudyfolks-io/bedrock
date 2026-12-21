@@ -1,0 +1,51 @@
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: bedrock-node-shutdown
+  labels:
+    bedrock.cloudyfolks.io/component: bedrock
+spec:
+  # No pod is bound to a Node whose host is shutting down. When logind
+  # announces a shutdown, the Bedrock agent of the host sets the label
+  # bedrock.cloudyfolks.io/shutting-down to the boot ID that the kubelet
+  # reports (status.nodeInfo.bootID); the kubelet refuses every new pod from
+  # then on (NodeShutdown). Without this policy the controllers of the pods
+  # that tolerate the cordon (DaemonSets, ovn-central, fabric-controller) got
+  # their next pod on the host at once, again and again, until the host was
+  # down: hundreds of Failed pods per reboot. Refused, the pod stays Pending
+  # and the scheduler tries again. The next boot reports a new boot ID, so a
+  # label that stayed behind refuses nothing; the agent takes it off at boot.
+  # Each labelled Node is a parameter; with none, nothing is evaluated.
+  failurePolicy: Ignore
+  paramKind:
+    apiVersion: v1
+    kind: Node
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: [v1]
+        operations: [CREATE]
+        resources: [pods/binding]
+  validations:
+    - expression: >-
+        object.target.name != params.metadata.name ||
+        params.metadata.labels['bedrock.cloudyfolks.io/shutting-down'] != params.status.nodeInfo.bootID
+      messageExpression: >-
+        'node ' + params.metadata.name + ' is shutting down (label bedrock.cloudyfolks.io/shutting-down): its kubelet admits no pod until the host is back'
+      reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: bedrock-node-shutdown
+  labels:
+    bedrock.cloudyfolks.io/component: bedrock
+spec:
+  policyName: bedrock-node-shutdown
+  validationActions: [Deny]
+  paramRef:
+    selector:
+      matchExpressions:
+        - key: bedrock.cloudyfolks.io/shutting-down
+          operator: Exists
+    parameterNotFoundAction: Allow

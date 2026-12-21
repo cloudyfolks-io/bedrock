@@ -1,0 +1,252 @@
+# Native registry
+
+## What you get
+
+The addon `registry-native` runs an OCI image registry without Harbor.
+It is optional and off by default. The published release ships it: the release workflow adds `release/optional/registry-native.yaml`, so the release and the offline bundle carry the addon and its images.
+
+The registry is CNCF Distribution 3.1.2.
+The image blobs are in one bucket of the Bedrock object store.
+Bedrock issues the tokens that the registry accepts. No anonymous request passes.
+
+The addon serves the kinds `Registry` and `RegistryCredential`.
+The Harbor addon `registry` serves the same kinds.
+A release holds only one of the two addons. The operator refuses to start with both.
+
+The addon runs in the namespace `bedrock-oci-registry`.
+A project member cannot read this namespace.
+
+| Part | What it does |
+|---|---|
+| `registry` | The hosted registry. It holds the images of projects and the seeded images. It never drops an image by itself. |
+| `registry-token` | The token service. It checks a login and signs a token for the repositories that the login may use. |
+| `registry-cache` | The pull-through cache of one upstream registry. Only with the Setting `registry-native.cache-upstream`. |
+
+## Build a release with the addon
+
+The component is in `release/optional/registry-native.yaml`, not in `release/components.yaml`. The release workflow adds it; add it to a local build the same way:
+
+```sh
+make release RELEASE_OPTIONAL=release/optional/registry-native.yaml
+```
+
+`bedrock release build --with <file>` does the same. A bundle without this file has no `registry-native` Addon object.
+
+## Turn it on
+
+```sh
+kubectl patch setting registry-native.host --type merge -p '{"spec":{"value":"registry.example.com"}}'
+kubectl patch addon registry-native --type merge -p '{"spec":{"enabled":true}}'
+```
+
+The preflight of the addon waits for these:
+
+| Reason | Meaning |
+|---|---|
+| `HostNotSet` | The Setting `registry-native.host` is empty. |
+| `HarborEnabled` | The addon `registry` is on. Turn it off first. |
+| `CertManagerNotReady` | cert-manager is not ready. |
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `registry-native.enabled` | `false` | First state of the addon. Change the Addon object after install. |
+| `registry-native.host` | empty | DNS name of the registry. |
+| `registry-native.replicas` | `2` | Replicas of the registry, the token service and the cache. From 1 to 5. |
+| `registry-native.bucket` | `bedrock-oci-registry` | Bucket of the image blobs. |
+| `registry-native.cache-upstream` | empty | `https` URL of the one upstream registry of the cache. Empty means no cache. |
+| `registry-native.cache-host` | empty | DNS name of the cache. Empty keeps the cache inside the cluster. |
+| `registry-native.cache-ttl` | `168h` | Time after which the cache drops a cached image. At least `1h`. |
+
+Bedrock makes the namespace, the object store user `bedrock-oci-registry`, the bucket, the token keys and the HTTP secret of the registry.
+The condition `RuntimeReady` of the Addon shows this work:
+
+| Reason | Meaning |
+|---|---|
+| `Ready` | The keys, the bucket and its user exist. |
+| `StorePending` | The object store user or the bucket is not ready yet. |
+| `BucketNotOwned` | The bucket exists and another identity owns it. Bedrock never changes the owner. |
+| `MissingCRD` | Rook is not installed. |
+| `InvalidSettings` | A Setting of the addon has a wrong value. |
+| `RotationPending` | A key rotation waits for the registries to load the new keys. |
+
+The registry reaches the object store at its address inside the cluster, over plain HTTP.
+The S3 key is in a Secret of the namespace `bedrock-oci-registry` and reaches the registry as environment variables.
+
+## Create a registry and a login
+
+```yaml
+apiVersion: bedrock.cloudyfolks.io/v1alpha1
+kind: Registry
+metadata:
+  name: images
+  namespace: acme-prod
+spec: {}
+---
+apiVersion: bedrock.cloudyfolks.io/v1alpha1
+kind: RegistryCredential
+metadata:
+  name: ci
+  namespace: acme-prod
+spec:
+  registryRef:
+    name: images
+  permission: pushPull
+```
+
+Each `Registry` owns one repository namespace. Its name is `br-` and 40 hex characters.
+Bedrock derives it from the UID of the Namespace and the UID of the Registry. Nobody can choose it or take it over.
+`status.host` and `status.projectName` show the two parts of the address:
+
+```sh
+kubectl -n acme-prod get registry images -o jsonpath='{.status.host}/{.status.projectName}{"\n"}'
+# registry.example.com/br-b8e5b42ee393073aff29fda188144267b7c84e60
+```
+
+A repository is `<host>/<namespace>/<any path>`.
+
+The native registry does not enforce `name`, `quotaGB`, `retention`, `webhook` or `forceDestroy`.
+A Registry that sets one of them gets the condition `SpecSupported` with the status `False` and the reason `NotEnforced`.
+Deleting a Registry does not delete its images.
+
+A `RegistryCredential` is a robot login for one Registry.
+
+| Permission | Actions |
+|---|---|
+| `pull` | Pull. |
+| `pushPull` | Pull and push. |
+| `manage` | Pull, push and delete. |
+
+Bedrock writes the Secret `<name>-docker` in the namespace of the credential.
+Its type is `kubernetes.io/dockerconfigjson`, so a Pod can use it as an `imagePullSecret`.
+It also has the keys `host`, `username` and `password`.
+The user name is `robot+<namespace>+<credential>`.
+Bedrock keeps only a SHA-256 digest of the password. The password itself is only in this Secret.
+
+```sh
+kubectl -n acme-prod get secret ci-docker -o jsonpath='{.data.password}' | base64 -d |
+  docker login registry.example.com -u 'robot+acme-prod+ci' --password-stdin
+```
+
+To get a new password, change the annotation `bedrock.cloudyfolks.io/reset-secret` of the credential to a new value.
+Deleting the credential ends the login. A token that was issued before lives for at most one minute.
+
+| Reason of `Ready` | Meaning |
+|---|---|
+| `RegistryNotAvailable` | The addon is off or `registry-native.host` is empty. |
+| `RegistryNotFound` | The Registry of `registryRef` does not exist. |
+| `SecretNameTaken` | A Secret `<name>-docker` exists and the credential does not own it. |
+
+A user or a ServiceAccount can also log in. The user name is free. The password is a token that the Kubernetes API accepts.
+The project role decides the access to each Registry of a project:
+
+| The identity may | Access |
+|---|---|
+| `get` the Registry | Pull. |
+| `update` the Registry | Pull and push. |
+| `delete` the Registry | Pull, push and delete. |
+
+One token covers at most 4 repository namespaces and 16 scopes.
+
+## Seed images without upstream access
+
+A cluster without upstream access gets its images from an OCI layout that an operator carries in.
+`bedrock registry seed` copies one image from the layout into the registry.
+The target names the image by digest. A tag is refused.
+
+```sh
+export BEDROCK_REGISTRY_PASSWORD=...
+bedrock registry seed \
+  --layout ./images \
+  --target registry.example.com/seed/library/nginx@sha256:<digest> \
+  --username admin
+```
+
+The command reads the whole graph in the layout first: an image index, each image, its config and its layers.
+It checks the size and the digest of each object before the first request.
+It refuses an object with a foreign URL, a `subject` or inline data.
+It uploads only what the registry does not have, and then reads each object back.
+A second run uploads nothing. Run the command again after an interruption.
+
+| Flag | Meaning |
+|---|---|
+| `--password-file` | File with the password. The default is the variable `BEDROCK_REGISTRY_PASSWORD`. There is no password argument. |
+| `--ca-file` | CA certificate of the registry. |
+| `--token-realm` | Address of the token service, when it is not on the registry host. By default the command sends the password only to the registry host. |
+| `--plain-http` | Allow a registry without TLS. For tests only. |
+| `--max-bytes` | Largest total size of the image. The default is 16 GiB. |
+
+The repository namespace `seed` is shared.
+Every login can pull from it.
+Only an identity that may `update` the Addon `registry-native` can push to it or delete from it.
+A project seeds its own images into its own namespace with a `pushPull` credential.
+
+The command does not move tags. Pull a seeded image by digest.
+
+## Pull-through cache
+
+Set the upstream to turn the cache on:
+
+```sh
+kubectl patch setting registry-native.cache-upstream --type merge -p '{"spec":{"value":"https://registry-1.docker.io"}}'
+kubectl patch setting registry-native.cache-host --type merge -p '{"spec":{"value":"mirror.example.com"}}'
+```
+
+The cache serves `mirror.example.com/<upstream repository>`.
+It fetches an image from the upstream on the first pull and drops it after `registry-native.cache-ttl`.
+Every login can pull from the cache. Nobody can push to it.
+The `<name>-docker` Secret also holds the login for the cache host.
+
+One cache has one upstream. This is a limit of Distribution.
+For an upstream that needs a login, create the Secret `registry-cache-upstream` in `bedrock-oci-registry` with the keys `username` and `password`.
+
+Leave `registry-native.cache-upstream` empty in a cluster without upstream access. Bedrock then makes no cache at all.
+
+## Why seeded images are never evicted
+
+The hosted registry and the cache are two Distribution processes.
+They share the bucket and use different roots: `hosted/` and `cache/`.
+
+Distribution evicts only in proxy mode, and only what its own scheduler recorded under its own root.
+The hosted registry does not run in proxy mode. It has no scheduler and no TTL.
+So an image that was pushed or seeded stays until someone with the `manage` permission deletes it.
+The cache cannot reach it, and no cache Setting can change this.
+
+Bedrock does not use one registry with a list of pinned images.
+Distribution has no such list. An eviction that depends on a list fails open when the list is wrong.
+Two roots fail closed: the cache has no path to hosted data.
+
+The two registries also have different token services, `bedrock-registry` and `bedrock-registry-cache`.
+A token for one is not valid for the other.
+
+## Rotate the token key
+
+The Secret `registry-token-keys` holds the keys `current`, `next` and `previous`.
+The registries trust all three, so a rotation rejects no valid token.
+
+```sh
+kubectl annotate addon registry-native bedrock.cloudyfolks.io/rotate-registry-token-key="$(date +%s)" --overwrite
+```
+
+Each new value of the annotation rotates once: `next` becomes `current`, and Bedrock makes a new `next`.
+Bedrock waits until every registry Pod runs with the published keys. Until then the reason is `RotationPending`.
+The token service reads the new key without a restart.
+
+## Limits
+
+- No quota, retention or webhook. See `SpecSupported`.
+- No garbage collection. A deleted manifest frees no space. Run `registry garbage-collect` by hand, with the registry stopped or read-only.
+- No limit on failed logins in the token service. Limit them at the edge.
+- No NetworkPolicy for the namespace `bedrock-oci-registry`.
+- One upstream per cache.
+- No migration of images from Harbor.
+
+## Test against a real registry
+
+The integration test starts Distribution containers and an S3 server. It uses the manifests of the addon. It needs Docker.
+
+```sh
+REGTEST_REGISTRY_IMAGE=registry:3.1.2 REGTEST_S3_IMAGE=chrislusf/seaweedfs:latest \
+  go test -tags registryintegration -run Integration ./internal/registry/native -count=1
+```
+
+`REGTEST_DOCKER` sets the Docker command, for example `sudo -n docker`. The test removes its containers and its network.

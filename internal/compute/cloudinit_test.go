@@ -194,3 +194,17 @@ func TestOwnerLabelsNeedTenantAndProject(t *testing.T) {
 		t.Fatal("a missing project label must be refused")
 	}
 }
+
+// KubeVirt refuses an empty NoCloud source: "userDataBase64, userData,
+// networkDataBase64 or networkData is required", and the VM crash loops.
+func TestCloudInitSecretOfAVMWithoutCloudInitIsNotEmpty(t *testing.T) {
+	vm := v1alpha1.VirtualMachine{ObjectMeta: metav1.ObjectMeta{Name: "web-1", Namespace: "p"}}
+	for _, userData := range []string{"", " \n"} {
+		if got := string(CloudInitSecret(vm, nil, userData, "").Data["userdata"]); got != "#cloud-config\n" {
+			t.Fatalf("user data %q: %q", userData, got)
+		}
+	}
+	if got := string(CloudInitSecret(vm, nil, "", "network").Data["userdata"]); got != "" {
+		t.Fatalf("with network data the user data stays empty: %q", got)
+	}
+}

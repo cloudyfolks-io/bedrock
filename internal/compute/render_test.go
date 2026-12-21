@@ -4,6 +4,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/network"
+	"github.com/cloudyfolks-io/bedrock/internal/settings"
 )
 
 func renderFixture() RenderInput {
@@ -79,10 +81,10 @@ func TestRenderDisksAndVolumes(t *testing.T) {
 	spec := templateSpec(t, mustRender(t, renderFixture()))
 	disks := list(t, spec, "domain", "devices", "disks")
 	wantDisks := []any{
-		map[string]any{"name": "rootdisk", "disk": map[string]any{}, "bootOrder": int64(1)},
+		map[string]any{"name": "rootdisk", "disk": map[string]any{"bus": "virtio"}, "bootOrder": int64(1)},
 		map[string]any{"name": "cdrom-0", "cdrom": map[string]any{"readonly": true}, "bootOrder": int64(2)},
 		map[string]any{"name": "vol-5b41362bc82b7f3d56ed", "disk": map[string]any{"bus": "scsi"}, "serial": "5b41362bc82b7f3d56ed"},
-		map[string]any{"name": "cloudinit", "disk": map[string]any{}},
+		map[string]any{"name": "cloudinit", "disk": map[string]any{"bus": "virtio"}},
 	}
 	if !reflect.DeepEqual(disks, wantDisks) {
 		t.Fatalf("disks %+v", disks)
@@ -99,10 +101,14 @@ func TestRenderDisksAndVolumes(t *testing.T) {
 }
 
 func TestRenderLeavesBusAndModelToThePreference(t *testing.T) {
-	spec := templateSpec(t, mustRender(t, renderFixture()))
-	root := list(t, spec, "domain", "devices", "disks")[0].(map[string]any)
-	if _, found := root["disk"].(map[string]any)["bus"]; found {
-		t.Fatalf("root disk %+v", root)
+	in := renderFixture()
+	in.PreferredDiskBus = v1alpha1.DiskBusSATA
+	spec := templateSpec(t, mustRender(t, in))
+	disks := list(t, spec, "domain", "devices", "disks")
+	for _, disk := range []map[string]any{disks[0].(map[string]any), disks[len(disks)-1].(map[string]any)} {
+		if _, found := disk["disk"].(map[string]any)["bus"]; found {
+			t.Fatalf("disk %+v", disk)
+		}
 	}
 	iface := list(t, spec, "domain", "devices", "interfaces")[0].(map[string]any)
 	if _, found := iface["model"]; found {
@@ -350,6 +356,24 @@ func TestRenderLabelsAndOwner(t *testing.T) {
 	}
 }
 
+func TestRenderGivesTheClusterOfAWorkerToItsPod(t *testing.T) {
+	in := renderFixture()
+	out := mustRender(t, in)
+	templateLabels, _, _ := unstructured.NestedStringMap(out.VirtualMachine.Object, "spec", "template", "metadata", "labels")
+	if _, found := templateLabels[v1alpha1.LabelKubernetesCluster]; found {
+		t.Fatalf("a VM of no cluster: %v", templateLabels)
+	}
+	in.VirtualMachine.Labels = map[string]string{v1alpha1.LabelKubernetesCluster: "prod", "other": "x"}
+	out = mustRender(t, in)
+	templateLabels, _, _ = unstructured.NestedStringMap(out.VirtualMachine.Object, "spec", "template", "metadata", "labels")
+	if templateLabels[v1alpha1.LabelKubernetesCluster] != "prod" || templateLabels["other"] != "" {
+		t.Fatalf("template labels %v", templateLabels)
+	}
+	if out.VirtualMachine.GetLabels()[v1alpha1.LabelKubernetesCluster] != "" {
+		t.Fatalf("the KubeVirt VM keeps its owner labels: %v", out.VirtualMachine.GetLabels())
+	}
+}
+
 func TestRenderIsPure(t *testing.T) {
 	first := mustRender(t, renderFixture())
 	if !reflect.DeepEqual(first, mustRender(t, renderFixture())) {
@@ -498,7 +522,7 @@ func TestRenderRootDiskFromAVolume(t *testing.T) {
 		t.Fatalf("root volume %+v", root)
 	}
 	disk := list(t, spec, "domain", "devices", "disks")[0]
-	if want := map[string]any{"name": "rootdisk", "disk": map[string]any{}, "bootOrder": int64(1)}; !reflect.DeepEqual(disk, want) {
+	if want := map[string]any{"name": "rootdisk", "disk": map[string]any{"bus": "virtio"}, "bootOrder": int64(1)}; !reflect.DeepEqual(disk, want) {
 		t.Fatalf("root disk %+v", disk)
 	}
 }
@@ -510,6 +534,98 @@ func TestRenderRootVolumeKeepsItsBus(t *testing.T) {
 	disk := list(t, templateSpec(t, mustRender(t, in)), "domain", "devices", "disks")[0]
 	if want := map[string]any{"name": "rootdisk", "disk": map[string]any{"bus": "sata"}, "bootOrder": int64(1)}; !reflect.DeepEqual(disk, want) {
 		t.Fatalf("root disk %+v", disk)
+	}
+}
+
+func diskBuses(t *testing.T, out Rendered) (root, cloudInit any) {
+	t.Helper()
+	disks := list(t, templateSpec(t, out), "domain", "devices", "disks")
+	first, last := disks[0].(map[string]any), disks[len(disks)-1].(map[string]any)
+	if first["name"] != "rootdisk" || last["name"] != "cloudinit" {
+		t.Fatalf("disks %+v", disks)
+	}
+	return first["disk"].(map[string]any)["bus"], last["disk"].(map[string]any)["bus"]
+}
+
+// A SATA root on Ceph froze the whole guest during a Ceph stall (S1-16).
+func TestRenderRootAndCloudInitDisksDefaultToVirtio(t *testing.T) {
+	out := mustRender(t, renderFixture())
+	if root, cloudInit := diskBuses(t, out); root != "virtio" || cloudInit != "virtio" {
+		t.Fatalf("root bus %v, cloud-init bus %v", root, cloudInit)
+	}
+	if got := out.VirtualMachine.GetAnnotations()[AnnotationDefaultDiskBus]; got != "virtio" {
+		t.Fatalf("annotations %v", out.VirtualMachine.GetAnnotations())
+	}
+}
+
+func TestRenderRootDiskBusFromTheSpecWins(t *testing.T) {
+	for name, mutate := range map[string]func(*RenderInput){
+		"image root":      func(*RenderInput) {},
+		"over the volume": func(in *RenderInput) { in.RootVolume = &ResolvedVolume{Name: "boot1", Bus: "virtio"} },
+		"over the preference": func(in *RenderInput) {
+			in.PreferredDiskBus = "virtio"
+		},
+		"over a legacy VM": func(in *RenderInput) { in.LegacyDiskBus = true },
+	} {
+		t.Run(name, func(t *testing.T) {
+			in := renderFixture()
+			in.VirtualMachine.Spec.RootDisk.Bus = v1alpha1.DiskBusSATA
+			mutate(&in)
+			if root, cloudInit := diskBuses(t, mustRender(t, in)); root != "sata" || cloudInit != "sata" {
+				t.Fatalf("root bus %v, cloud-init bus %v", root, cloudInit)
+			}
+		})
+	}
+}
+
+func TestRenderCloudInitFollowsTheRootVolumeBus(t *testing.T) {
+	in := renderFixture()
+	in.VirtualMachine.Spec.RootDisk = v1alpha1.VMRootDisk{VolumeRef: "boot1"}
+	in.RootVolume = &ResolvedVolume{Name: "boot1", Bus: "scsi"}
+	if root, cloudInit := diskBuses(t, mustRender(t, in)); root != "scsi" || cloudInit != "scsi" {
+		t.Fatalf("root bus %v, cloud-init bus %v", root, cloudInit)
+	}
+}
+
+func TestRenderKeepsTheDiskBusOfALegacyVM(t *testing.T) {
+	in := renderFixture()
+	in.LegacyDiskBus = true
+	out := mustRender(t, in)
+	if root, cloudInit := diskBuses(t, out); root != nil || cloudInit != nil {
+		t.Fatalf("root bus %v, cloud-init bus %v", root, cloudInit)
+	}
+	if _, found := out.VirtualMachine.GetAnnotations()[AnnotationDefaultDiskBus]; found {
+		t.Fatalf("annotations %v", out.VirtualMachine.GetAnnotations())
+	}
+	in.VirtualMachine.Spec.RootDisk = v1alpha1.VMRootDisk{VolumeRef: "boot1"}
+	in.RootVolume = &ResolvedVolume{Name: "boot1", Bus: "scsi"}
+	if root, cloudInit := diskBuses(t, mustRender(t, in)); root != "scsi" || cloudInit != nil {
+		t.Fatalf("root bus %v, cloud-init bus %v", root, cloudInit)
+	}
+}
+
+// S1-A F-tol: with the API server default of 30 s, a host cut off for 58 s
+// or 2 min restarted its healthy VMs when it came back.
+func TestRenderGivesTheLauncherALongNodeFailureToleration(t *testing.T) {
+	got := list(t, templateSpec(t, mustRender(t, renderFixture())), "tolerations")
+	want := []any{
+		map[string]any{"key": "node.kubernetes.io/not-ready", "operator": "Exists", "effect": "NoExecute", "tolerationSeconds": int64(300)},
+		map[string]any{"key": "node.kubernetes.io/unreachable", "operator": "Exists", "effect": "NoExecute", "tolerationSeconds": int64(300)},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("tolerations %+v", got)
+	}
+}
+
+// An eviction cannot move a VM before fencing does, so a shorter toleration
+// only restarts the VMs of a host that comes back.
+func TestLauncherTolerationMatchesTheDefaultFencingGrace(t *testing.T) {
+	grace, err := time.ParseDuration(settings.OrDefault("", settings.FencingGracePeriod))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if time.Duration(LauncherTolerationSeconds)*time.Second != grace {
+		t.Fatalf("toleration %d s, fencing grace %s: keep them equal, see docs/compute.md", LauncherTolerationSeconds, grace)
 	}
 }
 

@@ -145,7 +145,7 @@ func writePart(part string, body io.Reader) error {
 	if err != nil {
 		return err
 	}
-	if _, err := io.Copy(file, body); err != nil {
+	if _, err := release.PacedCopy(file, body); err != nil {
 		file.Close()
 		return err
 	}

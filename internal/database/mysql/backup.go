@@ -8,11 +8,17 @@ import (
 	"github.com/cloudyfolks-io/bedrock/internal/database/engine"
 )
 
+// FinalizerDeleteBackup makes the Percona operator delete the backup data in the object store when the backup object goes.
+const FinalizerDeleteBackup = "percona.com/delete-backup"
+
 func PreUpgradeBackup(s engine.Spec, name string) *unstructured.Unstructured {
 	return &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": "ps.percona.com/v1", "kind": BackupGVK.Kind,
-		"metadata": map[string]any{"name": name, "namespace": s.Namespace, "labels": engine.Labels(s.Labels)},
-		"spec":     map[string]any{"clusterName": s.Name, "storageName": StorageName},
+		"metadata": map[string]any{
+			"name": name, "namespace": s.Namespace, "labels": engine.Labels(s.Labels),
+			"finalizers": []any{FinalizerDeleteBackup},
+		},
+		"spec": map[string]any{"clusterName": s.Name, "storageName": StorageName},
 	}}
 }
 

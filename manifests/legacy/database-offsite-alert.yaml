@@ -1,0 +1,18 @@
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: bedrock-database-offsite
+  namespace: monitoring
+spec:
+  groups:
+    - name: bedrock.database-offsite
+      rules:
+        - alert: BedrockDatabaseOffClusterCopyStale
+          expr: 'time() - kube_cronjob_status_last_successful_time{cronjob="database-offsite"} > 10800'
+          for: 15m
+          labels:
+            severity: critical
+          annotations:
+            summary: 'The newest off-cluster database copy is older than 3 hours.'
+            description: 'The CronJob database-offsite in {{ $labels.namespace }} has no successful run for more than 3 hours. The series exists only when backup.target is set.'
+            runbook_url: https://github.com/cloudyfolks-io/bedrock/blob/main/docs/alerts.md#bedrockdatabaseoffclustercopystale

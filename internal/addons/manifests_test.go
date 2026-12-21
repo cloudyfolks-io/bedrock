@@ -17,9 +17,9 @@ import (
 	"github.com/cloudyfolks-io/bedrock/internal/release"
 )
 
-func buildAddon(t *testing.T, names ...string) (release.Bundle, string) {
+func buildAddon(t *testing.T, configPath string, names ...string) (release.Bundle, string) {
 	t.Helper()
-	cfg, err := release.LoadBuildConfig(filepath.Join("..", "..", "release", "components.yaml"))
+	cfg, err := release.LoadBuildConfig(configPath)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -297,7 +297,7 @@ func TestLokiDatasourceIsLabelled(t *testing.T) {
 }
 
 func TestLokiImagesArePinnedAndListed(t *testing.T) {
-	bundle, out := buildAddon(t, "loki")
+	bundle, out := buildAddon(t, filepath.Join("..", "..", "release", "components.yaml"), "loki")
 	raw, err := os.ReadFile(filepath.Join(out, "images.txt"))
 	if err != nil {
 		t.Fatal(err)

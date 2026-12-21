@@ -77,7 +77,7 @@ VM
   expect_equal "" "$(kubectl -n "$NS" get virtualmachines.kubevirt.io vm1 -o jsonpath='{.spec.template.spec.nodeName}')" "no node name"
   expect_equal true "$(kubectl -n "$NS" get virtualmachines.kubevirt.io vm1 -o jsonpath='{.spec.template.spec.domain.devices.logSerialConsole}')" "serial console log"
   wait_jsonpath 600 Running -n "$NS" get virtualmachine vm1 -o jsonpath='{.status.phase}'
-  expect_equal "$(hostname | tr '[:upper:]' '[:lower:]')" "$(kubectl -n "$NS" get virtualmachine vm1 -o jsonpath='{.status.node}')" "vm node"
+  expect_equal "$(kubectl -n "$NS" get virtualmachineinstances.kubevirt.io vm1 -o jsonpath='{.status.nodeName}')" "$(kubectl -n "$NS" get virtualmachine vm1 -o jsonpath='{.status.node}')" "vm node"
   expect_equal default "$(kubectl -n "$NS" get virtualmachine vm1 -o jsonpath='{.status.addresses[0].subnet}')" "vm address subnet"
   wait_not_empty 60 -n "$NS" get virtualmachine vm1 -o jsonpath='{.status.addresses[0].ip}'
   wait_not_empty 60 -n "$NS" get virtualmachine vm1 -o jsonpath='{.status.addresses[0].mac}'

@@ -1,5 +1,6 @@
 import { useId, useState, type FormEvent } from "react";
 import { msg } from "@lingui/core/macro";
+import type { MessageDescriptor } from "@lingui/core";
 import { useInfiniteQuery } from "@tanstack/react-query";
 import { Link, useSearchParams } from "react-router";
 import { useLingui } from "@lingui/react/macro";
@@ -22,10 +23,16 @@ import { textAt } from "../../resources/path";
 import { definitionsFor, refOf, type ResourceDef } from "../../resources/registry";
 import styles from "./inventory.module.css";
 
-const restorePlural = "virtualmachinerestores";
-const inventoryKinds = definitionsFor("project").map((def) => def.plural === restorePlural
-  ? { ...def, path: "restores", title: msg({ id: "inventory.vmRestores", message: "Virtual machine restores" }) }
-  : def);
+// Kinds that share a project page with another kind get their own inventory
+// key and title, and link to that shared page instead of a detail page.
+const sharedPageKinds: Record<string, { path: string; title: MessageDescriptor; page: string }> = {
+  virtualmachinerestores: { path: "restores", title: msg({ id: "inventory.vmRestores", message: "Virtual machine restores" }), page: "backups" },
+  buildconfigs: { path: "build-configs", title: msg({ id: "inventory.buildConfigs", message: "Build configs" }), page: "builds" },
+};
+const inventoryKinds = definitionsFor("project").map((def) => {
+  const shared = sharedPageKinds[def.plural];
+  return shared ? { ...def, path: shared.path, title: shared.title } : def;
+});
 const allProjects = "__all__";
 const pageSize = "50";
 
@@ -122,7 +129,8 @@ function InventoryList({ def, projects, project, name }: { def: ResourceDef; pro
     const resource = object.metadata;
     const owner = byNamespace.get(resource.namespace ?? "");
     const tenant = textAt(object, "spec.tenantRef");
-    const detail = owner && (def.plural === restorePlural ? `/p/${owner.name}/backups` : `/p/${owner.name}/${def.path}/${resource.name}`);
+    const shared = sharedPageKinds[def.plural];
+    const detail = owner && (shared ? `/p/${owner.name}/${shared.page}` : `/p/${owner.name}/${def.path}/${resource.name}`);
     const name = detail ? <Link to={detail}><Ltr>{resource.name}</Ltr></Link> : <Ltr>{resource.name}</Ltr>;
     const status = <StatusBadge obj={object} />;
     const fields = def.scope === "Namespaced" ? [

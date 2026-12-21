@@ -3,8 +3,11 @@ package addons
 import (
 	"testing"
 
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	"sigs.k8s.io/controller-runtime/pkg/event"
 
 	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
 )
@@ -74,5 +77,31 @@ func TestNodeEventsPassOnlyForTheKVMLabel(t *testing.T) {
 	}
 	if !nodeKVMLabelChanged(node(nil), node(map[string]string{LabelKVM: "true"})) {
 		t.Error("an added kvm label was ignored")
+	}
+}
+
+func TestAddonWorkloadEventsReachTheirAddon(t *testing.T) {
+	owned := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Namespace: "monitoring", Name: "loki", ResourceVersion: "1", Labels: map[string]string{v1alpha1.LabelKind: "Addon", v1alpha1.LabelName: "loki"}}}
+	other := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Namespace: "monitoring", Name: "grafana", ResourceVersion: "1"}}
+	p := addonWorkloadPredicate()
+	if !p.Delete(event.DeleteEvent{Object: owned}) {
+		t.Fatal("deleting an addon workload must reconcile its addon")
+	}
+	if p.Delete(event.DeleteEvent{Object: other}) {
+		t.Fatal("a workload of no addon is ignored")
+	}
+	changed := owned.DeepCopy()
+	changed.ResourceVersion = "2"
+	if !p.Update(event.UpdateEvent{ObjectOld: owned, ObjectNew: changed}) {
+		t.Fatal("a status change of an addon workload must reconcile its addon")
+	}
+	if p.Update(event.UpdateEvent{ObjectOld: owned, ObjectNew: owned.DeepCopy()}) {
+		t.Fatal("a resync without change is ignored")
+	}
+	if p.Create(event.CreateEvent{Object: owned}) {
+		t.Fatal("the addon itself creates its workloads; a create event adds nothing")
+	}
+	if name, ok := addonOf(owned); !ok || name != "loki" {
+		t.Fatalf("owner %q %v", name, ok)
 	}
 }

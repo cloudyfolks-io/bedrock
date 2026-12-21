@@ -113,8 +113,13 @@ func newAdoptionChain(t *testing.T) *adoptionChain {
 	if err := c.Create(ctx, secret); err != nil {
 		t.Fatal(err)
 	}
-	for _, host := range adoptHosts() {
-		if err := c.Create(ctx, &host); err != nil {
+	for _, want := range adoptHosts() {
+		host := want.DeepCopy()
+		if err := c.Create(ctx, host); err != nil {
+			t.Fatal(err)
+		}
+		host.Status = want.Status
+		if err := c.Status().Update(ctx, host); err != nil {
 			t.Fatal(err)
 		}
 	}

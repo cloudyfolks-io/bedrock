@@ -1,7 +1,7 @@
 import { lazy, Suspense, useState, type ReactNode } from "react";
 import { useParams, useSearchParams } from "react-router";
 import { useLingui } from "@lingui/react/macro";
-import { Badge, Button, Switch, Tab, TabList, TabPanel, TableBody, TableCell, TableHead, TableHeaderCell, TableRow, Tabs, useToast } from "@bedrock/design";
+import { Alert, Badge, Button, Switch, Tab, TabList, TabPanel, TableBody, TableCell, TableHead, TableHeaderCell, TableRow, Tabs, useToast } from "@bedrock/design";
 import { useHttp } from "../../api/HttpProvider";
 import { conditionOf, kubeClient } from "../../api/kube";
 import type { KubeObject } from "../../api/types";
@@ -229,8 +229,30 @@ export default function HostDetailPage() {
     return <EmptyState title={t({ id: "detail.deleted.title", message: "This object was deleted" })} />;
   }
   const maintenanceOn = host.spec?.maintenance === true;
-  const pending = maintenanceOn !== (conditionOf(host, "MaintenanceMode")?.status === "True");
+  const maintenance = conditionOf(host, "MaintenanceMode");
+  // Leaving ends by itself once Ceph has recovered: the switch waits for it.
+  // While the host enters, or the operator refuses the maintenance, the
+  // switch stays usable to cancel.
+  const leaving = !maintenanceOn && maintenance?.status === "True";
+  const notice = maintenanceNotice(maintenanceOn, maintenance?.reason, maintenance?.message);
   const ready = conditionOf(host, "Ready");
+
+  function maintenanceNotice(on: boolean, reason?: string, message?: string): ReactNode {
+    const detail = message ? <> <bdi>{message}</bdi></> : null;
+    if (on && reason === "MaintenanceRefused") {
+      return <Alert tone="error">{t({ id: "hostDetail.maintenance.refused", message: "Maintenance refused. The operator checks again every 30 seconds and starts it when the checks pass; turn the switch off to cancel." })}{detail}</Alert>;
+    }
+    if (on && reason === "InMaintenance") {
+      return <Alert tone="info">{t({ id: "hostDetail.maintenance.active", message: "In maintenance." })}{detail}</Alert>;
+    }
+    if (on) {
+      return <Alert tone="info">{t({ id: "hostDetail.maintenance.entering", message: "Entering maintenance." })}{reason === "EnteringMaintenance" ? detail : null}</Alert>;
+    }
+    if (reason === "LeavingMaintenance") {
+      return <Alert tone="info">{t({ id: "hostDetail.maintenance.leaving", message: "Leaving maintenance." })}{detail}</Alert>;
+    }
+    return null;
+  }
 
   async function setMaintenance(enabled: boolean) {
     try {
@@ -259,7 +281,7 @@ export default function HostDetailPage() {
                 <Switch
                   label={t({ id: "hostDetail.maintenance", message: "Maintenance mode" })}
                   checked={maintenanceOn}
-                  disabled={pending}
+                  disabled={leaving}
                   onCheckedChange={(next) => (next ? setConfirming(true) : void setMaintenance(false))}
                 />
               ) : null}
@@ -272,6 +294,7 @@ export default function HostDetailPage() {
           </>
         )}
       />
+      {notice}
       <Tabs value={tab} onValueChange={(next) => {
         const updated = new URLSearchParams(params);
         updated.set("tab", next);
@@ -297,7 +320,7 @@ export default function HostDetailPage() {
       <ConfirmSimpleDialog
         open={confirming}
         title={t({ id: "hostDetail.maintenance.title", message: "Enter maintenance mode" })}
-        description={t({ id: "hostDetail.maintenance.description", message: "Virtual machines on this host migrate away. Ceph sets noout for its disks. The host stays out of scheduling until you turn the mode off." })}
+        description={t({ id: "hostDetail.maintenance.description", message: "Bedrock first checks that the cluster can spare this host: no other host in maintenance or down, etcd and Ceph keep their quorum, Ceph is healthy, and every virtual machine can live-migrate. Then it cordons the host, sets Ceph noout on its disks, live-migrates its virtual machines and drains its other pods. The host stays out of scheduling until you turn the mode off." })}
         confirmLabel={t({ id: "hostDetail.maintenance.confirm", message: "Enter maintenance" })}
         onConfirm={() => void setMaintenance(true)}
         onCancel={() => setConfirming(false)}

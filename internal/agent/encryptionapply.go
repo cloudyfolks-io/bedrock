@@ -203,6 +203,7 @@ func recordEncryptionFailure(root, grant string) error {
 }
 
 func restartForEncryption(ctx context.Context, deps Deps) error {
+	handOffEtcdLeader(ctx, deps)
 	if _, err := deps.Exec.Run(ctx, "systemctl", "restart", "--no-block", k0sControllerUnit); err != nil {
 		return err
 	}

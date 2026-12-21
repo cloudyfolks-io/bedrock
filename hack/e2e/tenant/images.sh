@@ -1,10 +1,10 @@
 cirros_reference() {
-  grep '^quay.io/kubevirt/cirros-container-disk-demo:v1.9.0@sha256:' dist/release/images.txt
+  grep -E '^quay\.io/kubevirt/cirros-container-disk-demo:v1\.9\.0@sha256:[0-9a-f]{64}$' "${1:-dist/release/images.txt}"
 }
 
 images_cluster_image() {
   local reference
-  reference=$(cirros_reference)
+  reference=$(cirros_reference "$@")
   test -n "$reference"
   kubectl apply -f - <<IMAGE
 apiVersion: bedrock.cloudyfolks.io/v1alpha1

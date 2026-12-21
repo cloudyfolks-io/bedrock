@@ -11,13 +11,17 @@ arch=${ARCH:-$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')}
 emulation=${EMULATION:-true}
 ovn_tls=${E2E_OVN_TLS:-false}
 platform_host=${PLATFORM_HOST:-e2e.bedrock.test}
-workdir=$(mktemp -d)
 admin_password_file=${ADMIN_PASSWORD_FILE:-/var/lib/bedrock/e2e-admin-password}
 export KUBECONFIG=/var/lib/k0s/pki/admin.conf
 
 dump() {
   local status=$?
   if [ "$status" -ne 0 ]; then
+    dump_scheduling_failure || true
+    if [ -n "${E2E_SCHEDULING_DIAGNOSTICS_MARKER:-}" ]; then
+      mkdir -- "$E2E_SCHEDULING_DIAGNOSTICS_MARKER" 2>/dev/null || true
+    fi
+    kubectl() { timeout --kill-after=1s 8s kubectl --request-timeout=5s "$@"; }
     echo "--- k0s status"
     /usr/local/bin/k0s status || true
     echo "--- k0scontroller journal"
@@ -33,13 +37,17 @@ dump() {
     grep server: /var/lib/k0s/pki/admin.conf || true
     ip -4 addr show || true
     ss -ltnp | grep 6443 || true
-    curl -sk -m 5 "https://$vip:6443/healthz" || echo "vip healthz failed"
-    curl -sk -m 5 https://10.96.0.1/healthz || echo "service ip healthz failed"
+    if [ -n "${vip:-}" ]; then
+      curl -sk -m 5 "https://$vip:6443/healthz" || echo "vip healthz failed"
+    fi
+    service_ip=$(kubectl -n default get service kubernetes -o jsonpath='{.spec.clusterIP}' 2>/dev/null || true)
+    service_ip=${service_ip:-10.96.0.1}
+    curl -sk -m 5 "https://$service_ip/healthz" || echo "service ip healthz failed"
     kubectl get endpoints,endpointslices kubernetes -o yaml || true
     kubectl -n kube-system get configmap kube-proxy -o yaml || true
     echo "--- nat rules"
-    iptables-save -t nat 2>/dev/null | grep -E 'KUBE-SERVICES|10.96.0.1' | head -20 || true
-    nft list ruleset 2>/dev/null | grep -E '10.96.0.1' | head -20 || true
+    iptables-save -t nat 2>/dev/null | grep -E "KUBE-SERVICES|$service_ip" | head -20 || true
+    nft list ruleset 2>/dev/null | grep -E "$service_ip" | head -20 || true
     echo "--- kube-proxy log"
     kubectl -n kube-system logs daemonset/kube-proxy --tail=100 || true
     echo "--- kube-vip log"
@@ -80,21 +88,32 @@ dump() {
       for container in $(kubectl -n "$ns" get pod "$pod" -o jsonpath='{.spec.containers[*].name}' 2>/dev/null); do
         kubectl -n "$ns" logs "$pod" -c "$container" --previous --tail=80 || true
       done
-    done
+    done || true
     echo "--- events"
     kubectl get events -A --sort-by=.lastTimestamp 2>/dev/null | tail -80 || true
     echo "--- kernel oom"
     dmesg 2>/dev/null | grep -iE 'oom|killed process' | tail -20 || true
     journalctl -u k0scontroller --no-pager -n 200 || true
     if [ -n "${E2E_OSD_DEVICE:-}${E2E_PROVIDER_NETWORK:-}" ]; then
-      e2e_cleanup
+      e2e_cleanup || true
     fi
   fi
-  rm -rf "$workdir"
+  if [ -n "${workdir:-}" ]; then
+    rm -rf -- "$workdir" || { [ "$status" -ne 0 ] || status=1; }
+  fi
+  exit "$status"
 }
 trap dump EXIT
 
+workdir=$(mktemp -d)
 test "$(id -u)" -eq 0
+
+# A fresh host has no kubectl: use the one that k0s embeds. The wrapper calls
+# k0s at run time, so it works once bedrock init has installed k0s.
+if ! command -v kubectl >/dev/null 2>&1; then
+  printf '#!/bin/sh\nexec /usr/local/bin/k0s kubectl "$@"\n' >/usr/local/bin/kubectl
+  chmod 0755 /usr/local/bin/kubectl
+fi
 
 if ! modinfo openvswitch >/dev/null 2>&1; then
   apt-get update -qq
@@ -118,8 +137,8 @@ fi
 provider_entry=""
 eip_mode=${E2E_EIP_MODE:-l2}
 if [ -n "${E2E_PROVIDER_NETWORK:-}" ]; then
-  provider_underlay_up "$eip_mode"
-  provider_entry="$(provider_network_entry "$E2E_PROVIDER_NETWORK"), $(services_network_entry)"
+  provider_underlay_up "$iface" "$eip_mode"
+  provider_entry="$(provider_network_entry "$E2E_PROVIDER_NETWORK"), $(services_network_entry "$eip_mode")"
   if [ "$eip_mode" = bgp ]; then
     provider_entry="$provider_entry, $(transit_network_entry "$E2E_PROVIDER_NETWORK")"
   fi
@@ -167,10 +186,6 @@ assert_k0s_binary_matches_release() {
   return 1
 }
 
-run_init() {
-  "$@" | (umask 077 && tee "$workdir/init.log") | grep --line-buffered -v '^admin password: '
-}
-
 if [ -n "${BUNDLE:-}" ]; then
   mkdir -p /etc/k0s/containerd.d/certs.d/_default
   printf '[plugins."io.containerd.cri.v1.images".registry]\nconfig_path = "/etc/k0s/containerd.d/certs.d"\n' > /etc/k0s/containerd.d/cri-registry.toml
@@ -198,17 +213,12 @@ egress_vrf_id() {
       first(range(900; 65536) | select(. as $id | $used | index($id) == null))'
 }
 
-if [ -n "${E2E_PROVIDER_NETWORK:-}" ]; then
-  if [ "$eip_mode" = bgp ]; then
-    apply_settings network.bgp.local-asn=64512 network.bgp.peers=198.18.0.1@64513 network.bgp.transit-network=transit
-  fi
-  transit=$(shared_egress_transit)
-  if [ -n "$transit" ]; then
-    vrf_id=$(egress_vrf_id)
-    services_settings
-    apply_settings "network.egress.provider-network=$E2E_PROVIDER_NETWORK" "network.egress.router-address=$shared_egress_router" \
-      "network.egress.vrf-id=$vrf_id" network.egress.block-prefix=29 network.egress.blocked-ports=25 "network.egress.addresses=$shared_egress_address"
-  fi
+if [ -n "${E2E_PROVIDER_NETWORK:-}" ] && [ "$eip_mode" = bgp ]; then
+  apply_settings network.bgp.local-asn=64512 network.bgp.peers=198.18.0.1@64513 network.bgp.transit-network=transit
+  vrf_id=$(egress_vrf_id)
+  apply_settings network.services.provider-network=services network.services.identity-range=203.0.115.240/29 network.services.resolver=203.0.112.10
+  apply_settings "network.egress.provider-network=$E2E_PROVIDER_NETWORK" "network.egress.router-address=$shared_egress_router" \
+    "network.egress.vrf-id=$vrf_id" network.egress.block-prefix=29 network.egress.blocked-ports=25 "network.egress.addresses=$shared_egress_address"
 fi
 
 install -m 0600 /dev/null "$admin_password_file"
@@ -220,6 +230,7 @@ export ADMIN_PASSWORD_FILE="$admin_password_file"
 
 kubectl get nodes -o wide
 kubectl wait --for=condition=Ready node --all --timeout=300s
+assert_hosted_cpu
 ip -4 addr show dev "$iface" | grep -q "$vip"
 kubectl -n kube-system rollout status daemonset/kube-vip --timeout=120s
 kubectl get cluster cluster -o jsonpath='{.status.version}' | grep -qx "$version"
@@ -238,7 +249,13 @@ ovn_tls_ready() {
 }
 if [ "$ovn_tls" = true ]; then
   expect_equal true "$(kubectl get setting network.ovn-tls -o jsonpath='{.spec.value}')" "OVN TLS setting"
-  retry_until 120 ovn_tls_ready
+  # bedrock init has returned 0 here. The check goes through the API (kubectl exec), which a
+  # nested 3-host lab answered slowly for more than 120 s while Ceph came up.
+  if ! retry_until 600 ovn_tls_ready; then
+    echo "ovn_tls_ready: ovn-central did not answer list-dbs on ssl:$nodeip:6641 and :6642 within 600 s; last try:" >&2
+    ovn_tls_ready >&2 || true
+    exit 1
+  fi
 fi
 expect_equal '600 kube-apiserver' "$(stat -c '%a %U' /etc/bedrock/encryption/encryption.yaml)" "encryption file mode and owner"
 expect_equal '700 kube-apiserver' "$(stat -c '%a %U' /etc/bedrock/encryption)" "encryption directory mode and owner"
@@ -309,12 +326,28 @@ fi
 grep -q 'a node may only update the status of its own Host' "$workdir/impersonate.err"
 kubectl patch host "$node" --type=merge -p '{"spec":{"management":{"enabled":true}}}'
 kubectl wait --for=condition=ManagementApplied host/"$node" --timeout=180s
+# The nmstate handler runs only where NetworkManager is active; without it
+# the Host says so in NMStateAvailable instead of a crash-looping handler.
+if systemctl is-active --quiet NetworkManager.service; then
+  want_handler=1
+  want_nmstate=True
+else
+  want_handler=0
+  want_nmstate=False
+fi
 for _ in $(seq 1 30); do
-  desired=$(kubectl -n nmstate get ds nmstate-handler -o jsonpath='{.status.desiredNumberScheduled}' 2>/dev/null || true)
-  if [ "${desired:-0}" = "1" ]; then break; fi
+  nmstate=$(kubectl get host "$node" -o jsonpath='{.status.conditions[?(@.type=="NMStateAvailable")].status}' 2>/dev/null || true)
+  if [ "$nmstate" = "$want_nmstate" ]; then break; fi
   sleep 5
 done
-test "${desired:-0}" = "1"
+test "$nmstate" = "$want_nmstate"
+kubectl get node "$node" -o jsonpath='{.metadata.labels.bedrock\.cloudyfolks\.io/network-manager}' | grep -qx "$(test "$want_handler" = 1 && echo true || echo false)"
+for _ in $(seq 1 30); do
+  desired=$(kubectl -n nmstate get ds nmstate-handler -o jsonpath='{.status.desiredNumberScheduled}' 2>/dev/null || true)
+  if [ "${desired:-0}" = "$want_handler" ]; then break; fi
+  sleep 5
+done
+test "${desired:-0}" = "$want_handler"
 test -f /etc/sysctl.d/90-bedrock.conf
 grep -q 'net.ipv4.ip_forward = 1' /etc/sysctl.d/90-bedrock.conf
 kubectl get node "$node" -o jsonpath='{.metadata.labels.bedrock\.cloudyfolks\.io/managed}' | grep -qx true

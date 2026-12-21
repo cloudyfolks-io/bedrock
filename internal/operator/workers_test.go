@@ -94,6 +94,12 @@ func TestWorkersPhase(t *testing.T) {
 	web := podOn("web", "node-a")
 	web.Status = corev1.PodStatus{Phase: corev1.PodRunning}
 	createPod(t, ctx, c, web)
+	// Like ovn-central: it tolerates the cordon, an eviction would put it
+	// straight back, and the drain must not wait for it.
+	tolerant := podOn("ovn-central-1", "node-a")
+	tolerant.Spec.Tolerations = []corev1.Toleration{{Operator: corev1.TolerationOpExists, Effect: corev1.TaintEffectNoSchedule}}
+	tolerant.Status = corev1.PodStatus{Phase: corev1.PodRunning}
+	createPod(t, ctx, c, tolerant)
 	createClusterWithStatus(t, ctx, c, "v2", upgradeStatusIn(v1alpha1.PhaseWorkers))
 	env := upgradeEnv{Client: c}
 	run := func(want phaseResult) {
@@ -125,6 +131,10 @@ func TestWorkersPhase(t *testing.T) {
 		t.Fatal(err)
 	}
 	run(phaseResult{Message: "workers: node-a drained"})
+	var stays corev1.Pod
+	if err := c.Get(ctx, client.ObjectKey{Namespace: "tenant-a", Name: "ovn-central-1"}, &stays); err != nil || stays.DeletionTimestamp != nil {
+		t.Fatalf("a pod that tolerates the cordon stays: %v", err)
+	}
 	if steps := getNodeUpgrade(t, ctx, c, "node-a").Spec.Steps; !slices.Equal(steps, []string{v1alpha1.StepPreload, v1alpha1.StepAgentUpdate, v1alpha1.StepK0sReconfigure, v1alpha1.StepReboot}) {
 		t.Fatalf("node-a steps %v", steps)
 	}

@@ -8,7 +8,8 @@ import (
 	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
 )
 
-const maxListedBackups = 50
+// Every backup that keep can hold stays listed, so a restore can name any of them.
+const maxListedBackups = MaxKeep
 
 type Summary struct {
 	Phase     string

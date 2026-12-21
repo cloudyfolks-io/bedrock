@@ -6,7 +6,9 @@ import (
 	"testing"
 	"time"
 
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -163,4 +165,33 @@ func updateSettingValue(t *testing.T, c client.Client, name, value string) {
 	if err := c.Update(context.Background(), &setting); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func TestDeletedAddonWorkloadTurnsReadyFalseBeforeTheReadyInterval(t *testing.T) {
+	c := newClient(t)
+	resetEnv(t, c)
+	t.Cleanup(func() { resetEnv(t, c) })
+	setClusterVersion(t, c, "v1")
+	createAddon(t, c, "loki", true, "")
+	r := &Reconciler{Client: c, Bundle: testBundle, Interval: time.Hour, ReadyInterval: time.Hour}
+	runReconcile(t, r, "loki")
+	markWorkloadsReady(t, c, "loki")
+	runReconcile(t, r, "loki")
+	if got := condition(t, c, "loki", "Ready"); got.Status != metav1.ConditionTrue {
+		t.Fatalf("before: %+v", got)
+	}
+	startManager(t, func(mgr ctrl.Manager) error {
+		return (&Reconciler{Client: mgr.GetClient(), Bundle: testBundle, Interval: time.Hour, ReadyInterval: time.Hour}).SetupWithManager(mgr)
+	})
+	if err := c.Delete(context.Background(), &appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{Namespace: "monitoring", Name: "loki"}}); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(15 * time.Second)
+	for time.Now().Before(deadline) {
+		if got := condition(t, c, "loki", "Ready"); got.Status == metav1.ConditionFalse {
+			return
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	t.Fatalf("Ready stayed %+v after its StatefulSet was deleted", condition(t, c, "loki", "Ready"))
 }

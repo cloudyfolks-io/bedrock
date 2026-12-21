@@ -1,6 +1,7 @@
 package network
 
 import (
+	"cmp"
 	"context"
 	"slices"
 
@@ -48,7 +49,17 @@ func (r *NetworkPeeringReconciler) Reconcile(ctx context.Context, req reconcile.
 	if err := r.live().List(ctx, &all); err != nil {
 		return reconcile.Result{}, err
 	}
+	var networks v1alpha1.NetworkList
+	if err := r.Client.List(ctx, &networks); err != nil {
+		return reconcile.Result{}, err
+	}
 	cidr, violation := ResolvePeering(peering, all.Items, cfg.PeeringRange)
+	// A peering with a connect network already has its routes; an overlap only warns, so it is not torn down.
+	policy := PeeringOverlap(peering, all.Items, networks.Items)
+	if peering.Status.ConnectCIDR == "" {
+		violation, policy = cmp.Or(violation, policy), nil
+	}
+	peering.Status.Conditions = withRangePolicy(peering.Status.Conditions, peering.Generation, policy)
 	if violation != nil {
 		return r.publish(ctx, peering, "", violationCondition(v1alpha1.ConditionReady, peering.Generation, violation))
 	}

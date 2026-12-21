@@ -16,7 +16,47 @@ if [[ ${E2E_ONLY:-} == database_backup_egress ]]; then
   exec python3 "$steps_dir/database-backup-egress-run.py" --run
 fi
 
-source "$steps_dir/database-backup-evidence.sh"
+legacy_steps=()
+case "${E2E_ONLY:-${E2E_FROM:-}}" in
+  database_*|registry_*) legacy_services=1 ;;
+  *) legacy_services=${E2E_LEGACY_SERVICES:-0} ;;
+esac
+if [ "$legacy_services" = 1 ]; then
+  source "$steps_dir/database-backup-evidence.sh"
+  source "$steps_dir/database.sh"
+  source "$steps_dir/database-import.sh"
+  source "$steps_dir/registry.sh"
+  legacy_steps=(
+    database_prepare
+    database_import_frontend
+    database_create
+    database_sslrequest
+    database_access
+    database_backup_restore
+    database_isolation
+    database_cleanup
+    database_extras_prepare
+    database_mysql_create
+    database_valkey_create
+    database_vm_greetings
+    database_mysql_access
+    database_valkey_access
+    database_valkey_suspend_resume_logs
+    database_mysql_backup_and_restore
+    database_mysql_restore_from_deleted
+    database_mysql_resize
+    database_postgres_upgrade
+    database_extras_cleanup
+    registry_enable
+    registry_project_and_names
+    registry_login
+    registry_spikes
+    registry_quota_and_retention
+    registry_force_destroy
+    registry_disable
+  )
+fi
+
 workdir=$(mktemp -d)
 export BEDROCK_CA=$workdir/platform-ca.crt
 export TOKEN_DIR=$workdir/tokens
@@ -77,8 +117,8 @@ dump_workloads() {
   kubectl -n kube-system logs deployment/fabric-controller --tail=300 --all-containers || true
   kubectl -n kube-system logs daemonset/fabric-cni --tail=100 --all-containers || true
   echo "--- ovn nat and load balancers"
-  kubectl -n kube-system exec deployment/ovn-central -- ovn-nbctl lr-nat-list "$TENANT" 2>&1 || true
-  kubectl -n kube-system exec deployment/ovn-central -- ovn-nbctl list Load_Balancer 2>&1 || true
+  ovn_nbctl lr-nat-list "$TENANT" 2>&1 || true
+  ovn_nbctl list Load_Balancer 2>&1 || true
   echo "--- underlay"
   ip -br addr show bdrpub0 2>&1 || true
   ip -n bdrext -br addr show 2>&1 || true
@@ -91,23 +131,24 @@ dump_workloads() {
   kubectl -n "$S3_NS" get pods,jobs -o wide || true
   kubectl -n "$S3_NS" logs deploy/seaweedfs --tail=200 || true
   kubectl -n "$S3_NS" logs job/make-bucket --tail=50 || true
-  echo "--- databases"
-  kubectl -n bedrock-dbaas get all,perconaservermysqls.ps.percona.com,perconaservermysqlbackups.ps.percona.com,clusters.postgresql.cnpg.io,scheduledbackups.postgresql.cnpg.io,backups.postgresql.cnpg.io,objectstores.barmancloud.cnpg.io,certificates.cert-manager.io,networkpolicies,configmaps -o wide || true
-  kubectl -n ps-operator get pods -o wide || true
-  kubectl -n ps-operator logs deploy/percona-ps-ps-operator --tail=150 || true
-  kubectl -n cnpg get pods -o wide || true
-  kubectl -n cnpg logs deploy/cnpg-cloudnative-pg --tail=150 || true
-  kubectl -n cnpg logs deploy/barman-cloud --tail=100 || true
+  if [ "$legacy_services" = 1 ]; then
+    echo "--- databases"
+    kubectl -n bedrock-dbaas get all,perconaservermysqls.ps.percona.com,perconaservermysqlbackups.ps.percona.com,clusters.postgresql.cnpg.io,scheduledbackups.postgresql.cnpg.io,backups.postgresql.cnpg.io,objectstores.barmancloud.cnpg.io,certificates.cert-manager.io,networkpolicies,configmaps -o wide || true
+    kubectl -n ps-operator get pods -o wide || true
+    kubectl -n ps-operator logs deploy/percona-ps-ps-operator --tail=150 || true
+    kubectl -n cnpg get pods -o wide || true
+    kubectl -n cnpg logs deploy/cnpg-cloudnative-pg --tail=150 || true
+    kubectl -n cnpg logs deploy/barman-cloud --tail=100 || true
+    echo "--- registry"
+    kubectl -n bedrock-registry get pods,pvc,cluster.postgresql.cnpg.io,certificate,ingressroute -o wide || true
+    kubectl -n bedrock-registry logs deploy/harbor-core --tail=150 || true
+    kubectl get addon registry -o yaml || true
+  fi
   echo "--- object storage"
   kubectl -n rook-ceph get pods,cephobjectstore,cephobjectstoreaccount,cephobjectstoreuser -o wide || true
   kubectl -n rook-ceph logs deploy/rook-ceph-operator --tail=150 || true
   kubectl -n objectstorage-e2e get jobs,pods -o wide || true
   kubectl -n objectstorage-e2e logs -l job-name --tail=50 --prefix || true
-  echo "--- registry"
-  kubectl -n bedrock-registry get pods,pvc,cluster.postgresql.cnpg.io,certificate,ingressroute -o wide || true
-  kubectl -n bedrock-registry logs deploy/harbor-core --tail=150 || true
-  kubectl -n cnpg logs deploy/cnpg-cloudnative-pg --tail=100 || true
-  kubectl get addon registry -o yaml || true
   dump_nmstate
   echo "--- monitoring and logging"
   kubectl -n monitoring get pods,pvc,addons -o wide || true
@@ -121,14 +162,24 @@ dump() {
   local status=$?
   trap - EXIT
   if [ "$status" -ne 0 ]; then
-    database_backup_failure "$status" || printf '%s\n' 'Could not write database backup failure evidence' >&2
+    if [ "$legacy_services" = 1 ]; then
+      database_backup_failure "$status" || printf '%s\n' 'Could not write database backup failure evidence' >&2
+    fi
     (dump_cluster) || true
     (dump_workloads) || true
+    (backup_target_restore) || printf '%s\n' 'Could not restore backup.target; check the Settings backup.target and backup.credentials-secret' >&2
+    (restore_run) || printf '%s\n' 'Could not restore all that the suite changed; the records that failed are above' >&2
     if [ -z "${E2E_FROM:-}${E2E_ONLY:-}" ]; then
       (e2e_cleanup) || true
     fi
     rm -rf "$workdir" || true
     exit "$status"
+  fi
+  if declare -F backup_target_restore >/dev/null; then
+    backup_target_restore
+  fi
+  if declare -F restore_run >/dev/null; then
+    restore_run
   fi
   if [ -z "${E2E_FROM:-}${E2E_ONLY:-}" ]; then
     e2e_cleanup
@@ -155,16 +206,36 @@ k0s ctr --namespace k8s.io images import "$cache/seaweedfs.tar"
 k0s ctr --namespace k8s.io images import "$cache/aws-cli.tar"
 k0s ctr --namespace k8s.io images import "$cache/busybox.tar"
 
-for step_file in encryption addons tenancy images compute network container build clusters objectstorage objectstorage-iam database database-import registry backup panel metering cascade; do
+for step_file in restore node-images encryption addons tenancy images compute network container build clusters objectstorage objectstorage-iam backup panel metering storage cascade; do
   source "$steps_dir/$step_file.sh"
 done
 
+# The pods of the steps start on every host, not only on this one.
+if declare -F node_images_import >/dev/null; then
+  node_images_import "$cache/seaweedfs.tar" "$cache/aws-cli.tar" "$cache/busybox.tar"
+fi
+
+# e2e/tenant/clusters.sh is pinned by the release smoke harness, which sources
+# it without restore.sh, so the suite records the clusters addon here, before
+# clusters_proof turns it on.
+if declare -F clusters_proof_enable_addon >/dev/null; then
+  eval "unrecorded_$(declare -f clusters_proof_enable_addon)"
+  clusters_proof_enable_addon() {
+    record_addon clusters
+    unrecorded_clusters_proof_enable_addon
+  }
+fi
+
 run_step() {
   local started=$SECONDS
-  database_backup_begin "$1"
+  if [ "$legacy_services" = 1 ]; then
+    database_backup_begin "$1"
+  fi
   echo "=== $1"
   "$1"
-  database_backup_begin ""
+  if [ "$legacy_services" = 1 ]; then
+    database_backup_begin ""
+  fi
   echo "=== $1 passed in $((SECONDS - started))s"
 }
 
@@ -245,6 +316,7 @@ steps=(
   clusters_duplicate_address
   clusters_suspend
   clusters_delete
+  clusters_ha
   objectstorage_iam_spike
   objectstorage_user_and_bucket
   objectstorage_roundtrip
@@ -254,33 +326,7 @@ steps=(
   objectstorage_suspend
   objectstorage_force_destroy
   objectstorage_public_host
-  database_prepare
-  database_import_frontend
-  database_create
-  database_sslrequest
-  database_access
-  database_backup_restore
-  database_isolation
-  database_extras_prepare
-  database_mysql_create
-  database_valkey_create
-  database_vm_greetings
-  database_mysql_access
-  database_valkey_access
-  database_mysql_backup_and_restore
-  database_mysql_restore_from_deleted
-  database_mysql_resize
-  database_postgres_upgrade
-  database_valkey_suspend_resume_logs
-  database_extras_cleanup
-  database_cleanup
-  registry_enable
-  registry_project_and_names
-  registry_login
-  registry_spikes
-  registry_quota_and_retention
-  registry_force_destroy
-  registry_disable
+  "${legacy_steps[@]}"
   backup_target
   backup_once
   backup_restore_replace
@@ -294,7 +340,9 @@ steps=(
   metering_logs
   metering_reader_policy
   addons_grafana_and_alerts
+  addons_no_legacy_runtime
   network_host_guard
+  storage_parallel_delete
   cascade_project
   cascade_tenant
 )

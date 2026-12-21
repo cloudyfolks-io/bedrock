@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -26,14 +27,15 @@ var kubeletCertificates = []string{"var/lib/kubelet/pki/kubelet-client-current.p
 func hostChecks(ctx context.Context, deps Deps) *v1alpha1.HostChecks {
 	space, _ := deps.DiskSpace(filepath.Join(deps.Root, "var", "lib"))
 	return &v1alpha1.HostChecks{
-		TimeSynced:           bounded(ctx, deps.ProbeTimeout, func(c context.Context) bool { return timeSynced(c, deps.Exec) }),
-		VarLibFreeBytes:      int64(space.FreeBytes),
-		VarLibSizeBytes:      int64(space.SizeBytes),
-		CertificatesNotAfter: certificatesNotAfter(deps.Root),
-		EtcdMembers:          bounded(ctx, deps.ProbeTimeout, func(c context.Context) int32 { return etcdMembers(c, deps.Exec, deps.Root) }),
-		EtcdHealthy:          bounded(ctx, deps.ProbeTimeout, func(c context.Context) bool { return etcdHealthy(c, deps.Exec, deps.Root) }),
-		ImagesBytes:          imagesBytes(deps.Root),
-		KVM:                  kvmPresent(deps.Root),
+		TimeSynced:                    bounded(ctx, deps.ProbeTimeout, func(c context.Context) bool { return timeSynced(c, deps.Exec) }),
+		VarLibFreeBytes:               int64(space.FreeBytes),
+		VarLibSizeBytes:               int64(space.SizeBytes),
+		CertificatesNotAfter:          certificatesNotAfter(deps.Root),
+		RenewableCertificatesNotAfter: renewableCertificatesNotAfter(deps.Root),
+		EtcdMembers:                   bounded(ctx, deps.ProbeTimeout, func(c context.Context) int32 { return etcdMembers(c, deps.Exec, deps.Root) }),
+		EtcdHealthy:                   bounded(ctx, deps.ProbeTimeout, func(c context.Context) bool { return etcdHealthy(c, deps.Exec, deps.Root) }),
+		ImagesBytes:                   imagesBytes(deps.Root),
+		KVM:                           kvmPresent(deps.Root),
 	}
 }
 
@@ -147,6 +149,55 @@ func certificatesNotAfter(root string) *metav1.Time {
 		}
 	}
 	return earliest
+}
+
+// k0sCAs are the issuers whose certificates k0s creates again at every start
+// of the controller (pkg/certificate/manager.go isManagedByK0s in k0s).
+var k0sCAs = []string{"kubernetes-ca", "kubernetes-front-proxy-ca", "etcd-ca"}
+
+// renewableCertificatesNotAfter is the earliest expiry among the leaf
+// certificates in the k0s PKI that a k0s CA signed, the ones a restart of
+// k0s renews. A worker has only the CA there and gets nil.
+func renewableCertificatesNotAfter(root string) *metav1.Time {
+	var earliest *metav1.Time
+	for _, dir := range certificateDirs {
+		entries, err := os.ReadDir(filepath.Join(root, dir))
+		if err != nil {
+			continue
+		}
+		for _, entry := range entries {
+			if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".crt") {
+				continue
+			}
+			for _, cert := range pemCertificates(filepath.Join(root, dir, entry.Name())) {
+				if cert.IsCA || !slices.Contains(k0sCAs, cert.Issuer.CommonName) {
+					continue
+				}
+				if earliest == nil || cert.NotAfter.Before(earliest.Time) {
+					found := metav1.NewTime(cert.NotAfter)
+					earliest = &found
+				}
+			}
+		}
+	}
+	return earliest
+}
+
+func pemCertificates(path string) []*x509.Certificate {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil
+	}
+	var certs []*x509.Certificate
+	for block, rest := pem.Decode(raw); block != nil; block, rest = pem.Decode(rest) {
+		if block.Type != "CERTIFICATE" {
+			continue
+		}
+		if cert, err := x509.ParseCertificate(block.Bytes); err == nil {
+			certs = append(certs, cert)
+		}
+	}
+	return certs
 }
 
 func dirNotAfters(dir string) []time.Time {

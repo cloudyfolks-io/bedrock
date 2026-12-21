@@ -8,7 +8,6 @@ import (
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
-	"k8s.io/apimachinery/pkg/runtime/schema"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -23,10 +22,22 @@ import (
 	"github.com/cloudyfolks-io/bedrock/internal/network/fabric"
 )
 
+// SetupBuildsWithManager registers the controllers of the optional Build
+// product. The operator calls it only for a release that includes the product.
 func SetupBuildsWithManager(mgr ctrl.Manager) error {
+	required := append(requiredKinds,
+		fabric.SubnetGVK, fabric.VpcGVK, fabric.OvnEipGVK, fabric.OvnSnatRuleGVK,
+		network.VPCAttachment().GroupVersionKind(),
+	)
+	return kinds.SetupWhenServed(mgr, "build", required, setupBuildControllers)
+}
+
+func setupBuildControllers(mgr ctrl.Manager) error {
 	r := &BuildReconciler{Client: mgr.GetClient(), Secrets: mgr.GetAPIReader(), Scheme: mgr.GetScheme(), Now: time.Now}
-	required := []schema.GroupVersionKind{fabric.SubnetGVK, fabric.VpcGVK, fabric.OvnEipGVK, fabric.OvnSnatRuleGVK, network.VPCAttachment().GroupVersionKind()}
-	return kinds.SetupWhenServed(mgr, "build", required, r.SetupWithManager)
+	if err := r.SetupWithManager(mgr); err != nil {
+		return err
+	}
+	return (&BuildConfigReconciler{Client: mgr.GetClient()}).SetupWithManager(mgr)
 }
 
 func (r *BuildReconciler) SetupWithManager(mgr ctrl.Manager) error {
@@ -47,7 +58,7 @@ func (r *BuildReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		}))).
 		Watches(&v1alpha1.Cluster{}, pending).
 		Watches(&v1alpha1.Setting{}, pending, builder.WithPredicates(predicate.NewPredicateFuncs(func(obj client.Object) bool {
-			return strings.HasPrefix(obj.GetName(), "network.")
+			return strings.HasPrefix(obj.GetName(), "network.") || obj.GetName() == SettingBuildEnabled
 		}))).
 		Complete(r)
 }

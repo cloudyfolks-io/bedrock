@@ -14,7 +14,7 @@ spec:
       eipMode: l2
       providerNetworks:
         - name: public
-          interface: bond0
+          interface: bond1
           vlan: 100
           cidr: 91.246.31.0/24
           gateway: 91.246.31.1

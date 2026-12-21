@@ -111,3 +111,57 @@ func TestRenderConfigLeavesKubeProxyAloneWithoutNodePortAddresses(t *testing.T) 
 		t.Fatalf("raw %s", raw)
 	}
 }
+
+func TestRenderConfigAdvertisesTheManagementAddress(t *testing.T) {
+	raw, err := RenderConfig(Config{VIP: "10.0.10.10", Address: "10.0.10.11", SANs: []string{"10.0.10.10"}, PodCIDR: "10.16.0.0/16", ServiceCIDR: "10.96.0.0/12"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		Spec struct {
+			API struct {
+				Address         string `json:"address"`
+				ExternalAddress string `json:"externalAddress"`
+			} `json:"api"`
+			Storage struct {
+				Type string `json:"type"`
+				Etcd struct {
+					PeerAddress string `json:"peerAddress"`
+				} `json:"etcd"`
+			} `json:"storage"`
+		} `json:"spec"`
+	}
+	if err := sigyaml.Unmarshal(raw, &doc); err != nil {
+		t.Fatal(err)
+	}
+	if doc.Spec.API.Address != "10.0.10.11" || doc.Spec.API.ExternalAddress != "10.0.10.10" || doc.Spec.Storage.Type != "etcd" || doc.Spec.Storage.Etcd.PeerAddress != "10.0.10.11" {
+		t.Fatalf("the API server and etcd must advertise the management address:\n%s", raw)
+	}
+}
+
+func TestWithNodeAddressKeepsTheClusterConfig(t *testing.T) {
+	cluster, err := RenderConfig(Config{VIP: "10.0.10.10", Address: "10.0.10.11", SANs: []string{"10.0.10.10"}, PodCIDR: "10.16.0.0/16", ServiceCIDR: "10.96.0.0/12", APIExtraArgs: map[string]string{"encryption-provider-config": "/etc/bedrock/encryption/encryption.yaml"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := WithNodeAddress(cluster, "10.0.10.12")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc map[string]any
+	if err := sigyaml.Unmarshal(raw, &doc); err != nil {
+		t.Fatal(err)
+	}
+	spec := doc["spec"].(map[string]any)
+	api := spec["api"].(map[string]any)
+	etcd := spec["storage"].(map[string]any)["etcd"].(map[string]any)
+	if api["address"] != "10.0.10.12" || etcd["peerAddress"] != "10.0.10.12" || api["externalAddress"] != "10.0.10.10" {
+		t.Fatalf("a joining controller advertises its own address:\n%s", raw)
+	}
+	if named, _ := APIExtraArg(raw, "encryption-provider-config"); named != "/etc/bedrock/encryption/encryption.yaml" {
+		t.Fatalf("the cluster config must stay:\n%s", raw)
+	}
+	if _, err := WithNodeAddress([]byte("apiVersion: k0s.k0sproject.io/v1beta1\nkind: ClusterConfig\n"), "10.0.10.12"); err != nil {
+		t.Fatalf("a config without spec: %v", err)
+	}
+}

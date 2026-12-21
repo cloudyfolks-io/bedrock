@@ -23,6 +23,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	"github.com/cloudyfolks-io/bedrock/internal/authn/account"
 	"github.com/cloudyfolks-io/bedrock/internal/authn/apiserver"
 	"github.com/cloudyfolks-io/bedrock/internal/authn/housekeeping"
 	"github.com/cloudyfolks-io/bedrock/internal/authn/methods"
@@ -333,7 +334,7 @@ func resetPassword(ctx context.Context, c client.Client, random io.Reader, usern
 	}); err != nil {
 		return "", err
 	}
-	if err := revokeLogins(ctx, c, user.Name); err != nil {
+	if err := account.RevokeLogins(ctx, c, user.Name, ""); err != nil {
 		return "", err
 	}
 	return password, nil
@@ -346,27 +347,4 @@ func unlocked(status v1alpha1.UserStatus) v1alpha1.UserStatus {
 	next.FailedAttempts = 0
 	next.Locks = 0
 	return next
-}
-
-func revokeLogins(ctx context.Context, c client.Client, user string) error {
-	byUser := []client.ListOption{client.InNamespace(release.SystemNamespace), client.MatchingFields{"spec.userRef": user}}
-	var tokens v1alpha1.RefreshTokenList
-	if err := c.List(ctx, &tokens, byUser...); err != nil {
-		return err
-	}
-	for i := range tokens.Items {
-		if err := client.IgnoreNotFound(c.Delete(ctx, &tokens.Items[i])); err != nil {
-			return err
-		}
-	}
-	var sessions v1alpha1.SessionList
-	if err := c.List(ctx, &sessions, byUser...); err != nil {
-		return err
-	}
-	for i := range sessions.Items {
-		if err := client.IgnoreNotFound(c.Delete(ctx, &sessions.Items[i])); err != nil {
-			return err
-		}
-	}
-	return nil
 }

@@ -47,7 +47,7 @@ func TestApplyRunsEveryStep(t *testing.T) {
 			t.Fatalf("%s: %+v", name, stateOf(steps, name))
 		}
 	}
-	if stateOf(steps, "kernelCmdline").State != "Skipped" || stateOf(steps, "nmstate").State != "Skipped" {
+	if stateOf(steps, "kernelCmdline").State != "Skipped" || stateOf(steps, "nmstate").State != "Skipped" || stateOf(steps, "containerdAppArmor").State != "Skipped" {
 		t.Fatalf("skipped steps %+v", steps)
 	}
 	modules, _ := os.ReadFile(filepath.Join(root, "etc", "modules-load.d", "bedrock.conf"))
@@ -154,12 +154,20 @@ func TestApplyRestartsChangedEnabledUnits(t *testing.T) {
 
 func TestApplyRemovesMirrorsNoLongerWanted(t *testing.T) {
 	root := t.TempDir()
-	stale := filepath.Join(root, "etc", "k0s", "containerd.d", "certs.d", "_default", "hosts.toml")
-	if err := os.MkdirAll(filepath.Dir(stale), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(stale, []byte("[host.\"https://old.example\"]\n"), 0o644); err != nil {
-		t.Fatal(err)
+	certs := filepath.Join(root, "etc", "k0s", "containerd.d", "certs.d")
+	stale := filepath.Join(certs, "quay.io", "hosts.toml")
+	handWritten := filepath.Join(certs, "_default", "hosts.toml")
+	for path, content := range map[string]string{
+		stale: "[host.\"https://old.example\"]\n",
+		filepath.Join(certs, "quay.io", host.RegistryMarker): "registry = \"quay.io\"\n",
+		handWritten: "server = \"https://127.0.0.1:1\"\n",
+	} {
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
 	}
 	exec := &host.FakeExec{ResponsePrefixes: map[string]string{"sysctl -p ": ""}}
 	steps := Apply(context.Background(), Deps{Exec: exec, Root: root, Packages: pkgmgr.Manager{Exec: exec, Family: "apt", Root: root}}, v1alpha1.HostConfigSpec{})
@@ -167,6 +175,73 @@ func TestApplyRemovesMirrorsNoLongerWanted(t *testing.T) {
 		t.Fatalf("containerdMirrors %+v", stateOf(steps, "containerdMirrors"))
 	}
 	if _, err := os.Stat(filepath.Dir(stale)); !os.IsNotExist(err) {
-		t.Fatalf("a mirror no longer in the HostConfig must be removed, stat error %v", err)
+		t.Fatalf("a mirror Bedrock wrote and no longer in the HostConfig must be removed, stat error %v", err)
+	}
+	if got, err := os.ReadFile(handWritten); err != nil || string(got) != "server = \"https://127.0.0.1:1\"\n" {
+		t.Fatalf("a hand-written registry dir must stay: %q %v", got, err)
+	}
+}
+
+func TestApplyReportsAHandWrittenMirrorDir(t *testing.T) {
+	root := t.TempDir()
+	handWritten := filepath.Join(root, "etc", "k0s", "containerd.d", "certs.d", "_default", "hosts.toml")
+	if err := os.MkdirAll(filepath.Dir(handWritten), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(handWritten, []byte("server = \"https://127.0.0.1:1\"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	exec := &host.FakeExec{ResponsePrefixes: map[string]string{"sysctl -p ": ""}}
+	spec := v1alpha1.HostConfigSpec{ContainerdMirrors: []v1alpha1.MirrorSpec{{Registry: "_default", Endpoint: "https://mirror.example"}}}
+	steps := Apply(context.Background(), Deps{Exec: exec, Root: root, Packages: pkgmgr.Manager{Exec: exec, Family: "apt", Root: root}}, spec)
+	got := stateOf(steps, "containerdMirrors")
+	if got.State != StateFailed || !strings.Contains(got.Message, filepath.Dir(handWritten)) || !strings.Contains(got.Message, "hand-written") {
+		t.Fatalf("containerdMirrors %+v", got)
+	}
+	if b, _ := os.ReadFile(handWritten); string(b) != "server = \"https://127.0.0.1:1\"\n" {
+		t.Fatalf("hand-written hosts.toml changed: %q", b)
+	}
+}
+
+func TestApplyLoadsTheContainerdAppArmorProfile(t *testing.T) {
+	root := t.TempDir()
+	for _, path := range []string{"sys/kernel/security/apparmor/profiles", "sbin/apparmor_parser", "sys/module/apparmor/parameters/enabled"} {
+		if err := os.MkdirAll(filepath.Join(root, filepath.Dir(path)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(root, path), []byte("Y\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	profile := filepath.Join(root, host.ContainerdAppArmorFile)
+	exec := &host.FakeExec{ResponsePrefixes: map[string]string{"sysctl -p ": ""}, Responses: map[string]string{"apparmor_parser -r " + profile: ""}}
+	steps := Apply(context.Background(), Deps{Exec: exec, Root: root, Packages: pkgmgr.Manager{Exec: exec, Family: "apt", Root: root}}, v1alpha1.HostConfigSpec{})
+	if stateOf(steps, "containerdAppArmor").State != "Applied" {
+		t.Fatalf("containerdAppArmor %+v", stateOf(steps, "containerdAppArmor"))
+	}
+	if content, err := os.ReadFile(profile); err != nil || !strings.Contains(string(content), "peer=cri-containerd.apparmor.d//&unconfined,") {
+		t.Fatalf("profile %q %v", content, err)
+	}
+}
+
+func TestApplyKeepsLVMOffTheGuestVolumes(t *testing.T) {
+	root := t.TempDir()
+	exec := &host.FakeExec{ResponsePrefixes: map[string]string{"sysctl -p ": ""}}
+	deps := Deps{Exec: exec, Root: root, Packages: pkgmgr.Manager{Exec: exec, Family: "apt", Root: root}}
+	if got := stateOf(Apply(context.Background(), deps, v1alpha1.HostConfigSpec{}), "lvmFilter"); got.State != "Skipped" || got.Message != "lvm2 is not installed" {
+		t.Fatalf("lvmFilter without lvm2 %+v", got)
+	}
+	if err := os.MkdirAll(filepath.Join(root, "etc", "lvm"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "etc", "lvm", "lvm.conf"), []byte("devices {\n}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := stateOf(Apply(context.Background(), deps, v1alpha1.HostConfigSpec{}), "lvmFilter"); got.State != "Applied" {
+		t.Fatalf("lvmFilter %+v", got)
+	}
+	local, _ := os.ReadFile(filepath.Join(root, "etc", "lvm", "lvmlocal.conf"))
+	if !strings.Contains(string(local), `global_filter = [ "r|^/dev/rbd|", "r|^/dev/nbd|" ]`) {
+		t.Fatalf("lvmlocal.conf %q", local)
 	}
 }

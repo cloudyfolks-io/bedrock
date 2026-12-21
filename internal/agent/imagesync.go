@@ -279,7 +279,7 @@ func importBackoff(attempts int) time.Duration {
 func importsCondition(deps Deps, generation int64) []metav1.Condition {
 	state := readImportState(deps.Root)
 	if state.LastError == "" {
-		return nil
+		return joinImagesCondition(deps, generation)
 	}
 	return []metav1.Condition{condition(v1alpha1.ConditionImagesImported, metav1.ConditionFalse, "ImportFailed", state.LastError, generation)}
 }
@@ -488,6 +488,9 @@ func namesByFile(dir string) map[string][]string {
 	return byFile
 }
 
+// maxIndexBytes bounds the index.json and manifest.json that the agent reads from a tarball.
+const maxIndexBytes = 1 << 20
+
 func tarballImageNames(file string) ([]string, error) {
 	in, err := os.Open(file)
 	if err != nil {
@@ -504,23 +507,28 @@ func tarballImageNames(file string) ([]string, error) {
 		if err != nil {
 			return nil, err
 		}
+		var found []string
 		switch path.Clean(header.Name) {
 		case "index.json":
-			names = append(names, indexNames(reader)...)
+			found, err = indexNames(io.LimitReader(reader, maxIndexBytes))
 		case "manifest.json":
-			names = append(names, manifestNames(reader)...)
+			found, err = manifestNames(io.LimitReader(reader, maxIndexBytes))
 		}
+		if err != nil {
+			return nil, fmt.Errorf("%s: %s: %w", file, header.Name, err)
+		}
+		names = append(names, found...)
 	}
 }
 
-func indexNames(in io.Reader) []string {
+func indexNames(in io.Reader) ([]string, error) {
 	var index struct {
 		Manifests []struct {
 			Annotations map[string]string `json:"annotations"`
 		} `json:"manifests"`
 	}
-	if json.NewDecoder(in).Decode(&index) != nil {
-		return nil
+	if err := json.NewDecoder(in).Decode(&index); err != nil {
+		return nil, err
 	}
 	var names []string
 	for _, manifest := range index.Manifests {
@@ -528,7 +536,7 @@ func indexNames(in io.Reader) []string {
 			names = append(names, name)
 		}
 	}
-	return names
+	return names, nil
 }
 
 func annotatedName(annotations map[string]string) string {
@@ -538,20 +546,22 @@ func annotatedName(annotations map[string]string) string {
 	return annotations[ociRefName]
 }
 
-func manifestNames(in io.Reader) []string {
+func manifestNames(in io.Reader) ([]string, error) {
 	var manifests []struct {
 		RepoTags []string `json:"RepoTags"`
 	}
-	if json.NewDecoder(in).Decode(&manifests) != nil {
-		return nil
+	if err := json.NewDecoder(in).Decode(&manifests); err != nil {
+		return nil, err
 	}
 	var names []string
 	for _, manifest := range manifests {
 		for _, tag := range manifest.RepoTags {
-			if normalized, err := release.ContainerdNames(tag); err == nil {
-				names = append(names, normalized...)
+			normalized, err := release.ContainerdNames(tag)
+			if err != nil {
+				return nil, err
 			}
+			names = append(names, normalized...)
 		}
 	}
-	return names
+	return names, nil
 }

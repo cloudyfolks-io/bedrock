@@ -13,7 +13,10 @@ import (
 const (
 	AnnotationRestoreHold = v1alpha1.AnnotationRestoreHold
 	AnnotationExpiresAt   = "bedrock.cloudyfolks.io/expires-at"
-	DefaultSubnetName     = "default"
+	// AnnotationDefaultDiskBus marks a KubeVirt VM rendered with virtio as
+	// the default disk bus. A VM without it predates that default.
+	AnnotationDefaultDiskBus = "bedrock.cloudyfolks.io/default-disk-bus"
+	DefaultSubnetName        = "default"
 )
 
 const (

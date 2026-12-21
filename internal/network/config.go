@@ -12,6 +12,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	"github.com/cloudyfolks-io/bedrock/internal/network/fabric"
 	"github.com/cloudyfolks-io/bedrock/internal/settings"
 )
 
@@ -24,7 +25,6 @@ const (
 	keyEIPMode         = "network.eip-mode"
 	keyProviderNetwork = SettingProviderNetworks
 	keyBGPLocalASN     = "network.bgp.local-asn"
-	keyBGPRouterID     = "network.bgp.router-id"
 	keyBGPPeers        = "network.bgp.peers"
 	keyBGPTransit      = "network.bgp.transit-network"
 	keyDNSServers      = "network.dns-servers"
@@ -53,6 +53,9 @@ const (
 	keyTenantManagementWorkloadCIDR = "network.tenant-management.workload-cidr"
 	keyTenantManagementManagedCIDR  = "network.tenant-management.managed-cidr"
 	keyOVNTLS                       = "network.ovn-tls"
+	keyTunnelBFDMultiplier          = "network.tunnel-bfd-detect-multiplier"
+	keyTunnelBFDReceive             = "network.tunnel-bfd-receive-interval-ms"
+	keyTunnelBFDTransmit            = "network.tunnel-bfd-transmit-interval-ms"
 
 	keyReservedCIDRs       = "network.reserved-cidrs"
 	keySubnetAllowedRanges = "network.subnet-allowed-ranges"
@@ -63,13 +66,16 @@ const (
 	keyBGPGracefulRestart    = "network.bgp.graceful-restart"
 	keyBGPAdvertiseFilter    = "network.bgp.advertise-filter"
 	keyBGPRedistributeTables = "network.bgp.redistribute-tables"
+	keyBGPBFDMultiplier      = "network.bgp.bfd-detect-multiplier"
+	keyBGPBFDReceive         = "network.bgp.bfd-receive-interval-ms"
+	keyBGPBFDTransmit        = "network.bgp.bfd-transmit-interval-ms"
+	keyBGPPasswordSecret     = "network.bgp.password-secret"
 )
 
 type Peer = settings.BGPPeer
 
 type BGP struct {
 	LocalASN           uint32
-	RouterID           string
 	Peers              []Peer
 	Transit            string
 	BFD                bool
@@ -78,6 +84,17 @@ type BGP struct {
 	GracefulRestart    bool
 	AdvertiseFilter    []string
 	RedistributeTables []uint32
+	// BFDTimers are the BFD timers of the peers; a zero field keeps the
+	// FRR default.
+	BFDTimers fabric.BFDTimers
+	// PasswordSecret names the Secret in bedrock-system with the TCP-MD5
+	// password of the peers. The reconciler reads it into Password; it is
+	// never a Setting value.
+	PasswordSecret string
+	Password       Password
+	// PasswordProblem says why the password could not be read; the
+	// BgpConf is then left as it is.
+	PasswordProblem string
 }
 
 type LoadBalancerPlane struct {
@@ -229,20 +246,28 @@ func parseBGP(effective map[string]string) (BGP, error) {
 	graceful, _ := strconv.ParseBool(effective[keyBGPGracefulRestart])
 	hold, _ := time.ParseDuration(effective[keyBGPHoldTime])
 	keepalive, _ := time.ParseDuration(effective[keyBGPKeepaliveTime])
+	number := func(key string) uint32 {
+		n, _ := strconv.ParseUint(effective[key], 10, 32)
+		return uint32(n)
+	}
 	return BGP{
-		LocalASN: uint32(asn), RouterID: effective[keyBGPRouterID], Peers: peers, Transit: effective[keyBGPTransit],
+		LocalASN: uint32(asn), Peers: peers, Transit: effective[keyBGPTransit],
 		BFD: bfd, HoldTime: hold, KeepaliveTime: keepalive, GracefulRestart: graceful, AdvertiseFilter: filter, RedistributeTables: tables,
+		PasswordSecret: effective[keyBGPPasswordSecret],
+		BFDTimers:      fabric.BFDTimers{DetectMultiplier: number(keyBGPBFDMultiplier), ReceiveIntervalMs: number(keyBGPBFDReceive), TransmitIntervalMs: number(keyBGPBFDTransmit)},
 	}, nil
 }
 
 var networkKeys = []string{
-	keyEIPMode, keyProviderNetwork, keyBGPLocalASN, keyBGPRouterID, keyBGPPeers, keyBGPTransit, keyDNSServers, keyMTU,
+	keyEIPMode, keyProviderNetwork, keyBGPLocalASN, keyBGPPeers, keyBGPTransit, keyDNSServers, keyMTU,
 	keyBGPBFD, keyBGPHoldTime, keyBGPKeepaliveTime, keyBGPGracefulRestart, keyBGPAdvertiseFilter, keyBGPRedistributeTables,
+	keyBGPBFDMultiplier, keyBGPBFDReceive, keyBGPBFDTransmit, keyBGPPasswordSecret,
 	keyReservedCIDRs, keySubnetAllowedRanges, keyPeeringRange, keyLBCIDR, keyLBGateway,
-	keyServicesProviderNetwork, keyServicesIdentityRange, keyServicesResolver,
+	keyServicesProviderNetwork, keyServicesIdentityRange, keyServicesResolver, SettingDefaultHealthCheck,
 	keyEgressAddresses, keyEgressProviderNetwork, keyEgressRouterAddress, keyEgressBlockPrefix,
 	keyEgressVrfID, keyEgressManagedCIDR, keyEgressManagedAddress, keyEgressBlockedPorts,
 	keyTenantManagementEnabled, keyTenantManagementWorkloadCIDR, keyTenantManagementManagedCIDR, keyOVNTLS,
+	keyTunnelBFDMultiplier, keyTunnelBFDReceive, keyTunnelBFDTransmit,
 }
 
 func defaultDNSServers(effective map[string]string) []string {

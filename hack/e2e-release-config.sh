@@ -10,3 +10,11 @@ awk '
   /^[^ ]/ { skipping = 0 }
   !skipping { print }
 ' "$source" >"$target"
+
+if [ "${E2E_HOSTED_TENANT:-}" = 1 ]; then
+  cat >>"$target" <<'YAML'
+  - name: e2e-tenant-cpu
+    order: 1
+    dirs: [hack/e2e/hosted-tenant]
+YAML
+fi

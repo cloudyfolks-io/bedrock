@@ -62,7 +62,11 @@ func leaderElectionAccess() (rbacv1.Role, rbacv1.RoleBinding) {
 	role := rbacv1.Role{
 		TypeMeta:   metav1.TypeMeta{APIVersion: rbacv1.SchemeGroupVersion.String(), Kind: "Role"},
 		ObjectMeta: meta,
-		Rules:      []rbacv1.PolicyRule{{APIGroups: []string{"coordination.k8s.io"}, Resources: []string{"leases"}, Verbs: standardVerbs()}},
+		Rules: []rbacv1.PolicyRule{
+			{APIGroups: []string{"coordination.k8s.io"}, Resources: []string{"leases"}, Verbs: standardVerbs()},
+			// The fencing controller watches the BMC Secrets of the Hosts.
+			{APIGroups: []string{""}, Resources: []string{"secrets"}, Verbs: []string{"list", "watch"}},
+		},
 	}
 	binding := rbacv1.RoleBinding{
 		TypeMeta:   metav1.TypeMeta{APIVersion: rbacv1.SchemeGroupVersion.String(), Kind: "RoleBinding"},
@@ -127,11 +131,21 @@ func fixedRules() []rbacv1.PolicyRule {
 		{APIGroups: []string{""}, Resources: []string{"pods/exec"}, Verbs: []string{"create", "get"}},
 		{APIGroups: []string{""}, Resources: []string{"events"}, Verbs: []string{"create", "patch"}},
 		{APIGroups: []string{"coordination.k8s.io"}, Resources: []string{"leases"}, Verbs: read},
+		// The upgrade moves the API VIP off a controller before it restarts
+		// k0s there: it names another holder in the kube-vip lease.
+		{APIGroups: []string{"coordination.k8s.io"}, Resources: []string{"leases"}, ResourceNames: []string{apiVIPLeaseName}, Verbs: []string{"patch"}},
+		{APIGroups: []string{"storage.k8s.io"}, Resources: []string{"volumeattachments"}, Verbs: []string{"delete", "list"}},
+		// The KubernetesCluster controller keeps a PodDisruptionBudget per
+		// highly available control plane and per etcd of one.
+		{APIGroups: []string{"policy"}, Resources: []string{"poddisruptionbudgets"}, Verbs: []string{"create", "delete", "get", "patch"}},
 		{APIGroups: []string{"apps"}, Resources: []string{"controllerrevisions"}, Verbs: read},
 		{APIGroups: []string{"apps"}, Resources: []string{"deployments"}, Verbs: []string{"get", "patch"}},
 		{APIGroups: []string{"k0s.k0sproject.io"}, Resources: []string{"clusterconfigs"}, Verbs: []string{"get", "patch"}},
 		{APIGroups: []string{vmGVK.Group}, Resources: []string{"virtualmachineinstances"}, Verbs: []string{"get", "list"}},
 		{APIGroups: []string{vmGVK.Group}, Resources: []string{"virtualmachines"}, Verbs: []string{"create", "delete", "get", "list", "patch"}},
+		// The maintenance of a host live-migrates its VMs, and stops the
+		// migrations again when the maintenance is cancelled.
+		{APIGroups: []string{vmGVK.Group}, Resources: []string{"virtualmachineinstancemigrations"}, Verbs: []string{"create", "delete", "list", "watch"}},
 		{APIGroups: []string{rbacv1.GroupName}, Resources: []string{"clusterrolebindings", "clusterroles", "rolebindings", "roles"}, Verbs: []string{"bind", "escalate"}},
 		{APIGroups: []string{rbacv1.GroupName}, Resources: []string{"clusterroles"}, Verbs: []string{"patch"}},
 	}
@@ -143,6 +157,7 @@ func bedrockResources() []string {
 		"apitokens", "apitokens/status",
 		"authcodes", "authcodes/status",
 		"authrequests", "authrequests/status",
+		"buildconfigs",
 		"builds", "builds/status",
 		"clusterconfigs",
 		"clusterimages", "clusterimages/status",
@@ -227,7 +242,11 @@ func renderedAddonKinds(bundle release.Bundle) ([]schema.GroupVersionKind, error
 
 func sampleAddonInputs(bundle release.Bundle) []AddonInput {
 	cluster := v1alpha1.Cluster{Spec: v1alpha1.ClusterSpec{API: v1alpha1.APISpec{VIP: "10.0.0.10"}}}
-	hosts := []v1alpha1.Host{{ObjectMeta: metav1.ObjectMeta{Name: "sample"}, Spec: v1alpha1.HostSpec{Roles: []string{v1alpha1.RoleCephOSD}, Storage: v1alpha1.HostStorageSpec{Devices: []string{"/dev/sample"}}}}}
+	hosts := []v1alpha1.Host{{
+		ObjectMeta: metav1.ObjectMeta{Name: "sample"},
+		Spec:       v1alpha1.HostSpec{Roles: []string{v1alpha1.RoleCephOSD}, Storage: v1alpha1.HostStorageSpec{Devices: []string{"/dev/sample"}}},
+		Status:     v1alpha1.HostStatus{Storage: &v1alpha1.HostStorageStatus{Devices: []v1alpha1.DeviceProbe{{Path: "/dev/sample", Block: true}}}},
+	}}
 	secret := &corev1.Secret{Data: map[string][]byte{"tls.crt": []byte("crt"), "tls.key": []byte("key")}}
 	ca := &corev1.Secret{Data: map[string][]byte{"ca.crt": []byte("ca"), "tls.crt": []byte("ca"), "tls.key": []byte("key")}}
 	letsEncrypt := withSettings(sampleSettings(), map[string]string{"platform.tls-mode": "LetsEncrypt", "letsencrypt.email": "ops@example.com"})
@@ -289,7 +308,16 @@ func resourceOf(kind schema.GroupKind, plurals map[schema.GroupKind]string) stri
 func mergeRules(rules []rbacv1.PolicyRule) []rbacv1.PolicyRule {
 	resources := map[string][]string{}
 	keys := map[string]rbacv1.PolicyRule{}
+	var named []rbacv1.PolicyRule
 	for _, rule := range rules {
+		if len(rule.ResourceNames) > 0 {
+			// A rule for named objects stays apart: merged, it would grant
+			// its verbs on every object of the resource.
+			copied := *rule.DeepCopy()
+			copied.Verbs = slices.Sorted(slices.Values(copied.Verbs))
+			named = append(named, copied)
+			continue
+		}
 		verbs := slices.Sorted(slices.Values(rule.Verbs))
 		for _, group := range rule.APIGroups {
 			key := group + "|" + strings.Join(verbs, ",")
@@ -310,5 +338,5 @@ func mergeRules(rules []rbacv1.PolicyRule) []rbacv1.PolicyRule {
 		rule.Resources = slices.Sorted(slices.Values(resources[key]))
 		merged = append(merged, rule)
 	}
-	return merged
+	return append(merged, named...)
 }

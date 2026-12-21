@@ -39,7 +39,9 @@ grep -q 'name: kubevirts.kubevirt.io' "$dir/manifests/00-crds/kubevirt-crds.yaml
 grep -q 'name: cdis.cdi.kubevirt.io' "$dir/manifests/00-crds/kubevirt-crds.yaml"
 grep -q 'quay.io/kubevirt/virt-launcher:v1.9.0' "$dir/images.txt"
 grep -q 'quay.io/ceph/ceph:v20.2.4' "$dir/images.txt"
-grep -q 'quay.io/cephcsi/cephcsi:v3.18.1' "$dir/images.txt"
+grep -q 'quay.io/cephcsi/cephcsi:v3.18.2' "$dir/images.txt"
+grep -q '^  plugin: quay.io/cephcsi/cephcsi:v3.18.2$' "$dir/manifests/40-rook/rook.yaml"
+grep -q 'bedrock.cloudyfolks.io/cephcsi-image: quay.io/cephcsi/cephcsi:v3.18.2' "$dir/manifests/41-rook-csi/rook-csi.yaml"
 grep -q 'image: quay.io/ceph/ceph:v20.2.4' "$dir/release.yaml"
 grep -q 'name: cert-manager' "$dir/manifests/60-cert-manager/cert-manager.yaml"
 grep -q 'kind: Service' "$dir/manifests/65-traefik/traefik.yaml"
@@ -81,6 +83,7 @@ grep -q 'name: k0smotron-controller-manager' "$dir/manifests/addons/clusters/clu
 grep -q 'name: clusters.k0smotron.io' "$dir/manifests/00-crds/clusters-crds.yaml"
 grep -q 'quay.io/k0sproject/k0smotron:v2.1.0' "$dir/images.txt"
 grep -q 'quay.io/k0sproject/k0s:v1.36.3-k0s.1' "$dir/images.txt"
+grep -q 'quay.io/k0sproject/etcd:v3.7.1' "$dir/images.txt"
 grep -q 'name: kata-deploy' "$dir/manifests/addons/kata/kata.yaml"
 grep -q 'name: alloy' "$dir/manifests/addons/loki/"*.yaml
 grep -q 'name: prometheuses.monitoring.coreos.com' "$dir/manifests/00-crds/kube-prometheus-stack-crds.yaml"

@@ -16,20 +16,35 @@ import (
 const (
 	k0sControllerUnitFile = "etc/systemd/system/k0scontroller.service"
 	k0sCoreDNSComponent   = "coredns"
+	// k0sEndpointReconcilerComponent writes the API VIP into the kubernetes
+	// Service. Without it each kube-apiserver writes its own address.
+	k0sEndpointReconcilerComponent = "endpoint-reconciler"
 )
 
 var disabledComponentsFlag = regexp.MustCompile(`(--disable-components[= ])([A-Za-z0-9,-]+)`)
 
 func withCoreDNSDisabled(unit string) (string, bool) {
+	return withComponentDisabled(unit, k0sCoreDNSComponent)
+}
+
+func withComponentDisabled(unit, component string) (string, bool) {
 	match := disabledComponentsFlag.FindStringSubmatchIndex(unit)
 	if match == nil {
 		return unit, false
 	}
 	components := unit[match[4]:match[5]]
-	if slices.Contains(strings.Split(components, ","), k0sCoreDNSComponent) {
+	if slices.Contains(strings.Split(components, ","), component) {
 		return unit, false
 	}
-	return unit[:match[5]] + "," + k0sCoreDNSComponent + unit[match[5]:], true
+	return unit[:match[5]] + "," + component + unit[match[5]:], true
+}
+
+// withDisabledComponents adds coredns and endpoint-reconciler to the
+// --disable-components flag of the k0s controller unit.
+func withDisabledComponents(unit string) (string, bool) {
+	next, dns := withComponentDisabled(unit, k0sCoreDNSComponent)
+	next, endpoints := withComponentDisabled(next, k0sEndpointReconcilerComponent)
+	return next, dns || endpoints
 }
 
 func ensureCoreDNSDisabled(ctx context.Context, env StepEnv, service k0sService) (bool, error) {
@@ -44,7 +59,7 @@ func ensureCoreDNSDisabled(ctx context.Context, env StepEnv, service k0sService)
 	if err != nil {
 		return false, err
 	}
-	next, changed := withCoreDNSDisabled(string(current))
+	next, changed := withDisabledComponents(string(current))
 	if !changed {
 		return false, nil
 	}

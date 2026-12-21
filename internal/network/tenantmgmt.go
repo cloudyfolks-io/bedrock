@@ -47,11 +47,12 @@ type ClusterRanges struct {
 }
 
 func ClusterRangesOf(cluster v1alpha1.Cluster) ClusterRanges {
+	networks := config.ClusterNetworksOf(cluster.Spec)
 	return ClusterRanges{
 		Management: cluster.Spec.ManagementCIDR,
-		Join:       cmp.Or(cluster.Spec.JoinCIDR, config.DefaultJoinCIDR),
-		Pod:        config.DefaultPodCIDR,
-		Service:    config.DefaultServiceCIDR,
+		Join:       networks.Join,
+		Pod:        networks.Pod,
+		Service:    networks.Service,
 	}
 }
 

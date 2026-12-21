@@ -17,7 +17,7 @@ func setupAreas(mgr ctrl.Manager, bundle release.Bundle) error {
 
 func setupEachArea(mgr ctrl.Manager, bundle release.Bundle) error {
 	for _, setup := range []func(ctrl.Manager, release.Bundle) error{
-		setupTenancy, setupImages, setupCompute, setupContainer, setupClusters, setupNetwork, setupBackup, setupObjectStorage, setupDatabase, setupAddons, setupRegistry,
+		setupTenancy, setupImages, setupCompute, setupContainer, setupClusters, setupNetwork, setupBackup, setupObjectStorage, setupDatabase, setupAddons, setupRegistry, setupBuild,
 	} {
 		if err := setup(mgr, bundle); err != nil {
 			return err

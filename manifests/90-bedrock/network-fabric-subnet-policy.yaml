@@ -1,0 +1,61 @@
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: bedrock-fabric-subnets
+  labels:
+    bedrock.cloudyfolks.io/component: network
+spec:
+  # The Fabric Subnets that Bedrock owns keep their cidrBlock: ovn-default and
+  # join hold the pod and join networks of the Cluster (spec.podCIDR and
+  # spec.joinCIDR, immutable), and the Subnets with the label
+  # network.bedrock.cloudyfolks.io/managed hold the immutable cidr of a
+  # Bedrock Subnet, a provider network or a plane range. Other updates pass,
+  # and the status subresource, which the Fabric controllers write, is not
+  # matched. The Bedrock operator may still write its own managed Subnets.
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [fabric.cloudyfolks.io]
+        apiVersions: ["*"]
+        operations: [UPDATE]
+        resources: [subnets]
+  matchConditions:
+    - name: bedrock-owned
+      expression: >-
+        oldObject.metadata.name in ['ovn-default', 'join'] ||
+        (has(oldObject.metadata.labels) && 'network.bedrock.cloudyfolks.io/managed' in oldObject.metadata.labels &&
+        oldObject.metadata.labels['network.bedrock.cloudyfolks.io/managed'] == 'true')
+  variables:
+    - name: operator
+      expression: >-
+        request.userInfo.username == 'system:serviceaccount:bedrock-system:bedrock-operator' &&
+        !(oldObject.metadata.name in ['ovn-default', 'join'])
+    - name: oldCIDR
+      expression: "has(oldObject.spec.cidrBlock) ? oldObject.spec.cidrBlock : ''"
+    - name: newCIDR
+      expression: "has(object.spec.cidrBlock) ? object.spec.cidrBlock : ''"
+  validations:
+    - expression: >-
+        variables.operator || variables.newCIDR == variables.oldCIDR ||
+        (isCIDR(variables.newCIDR) && isCIDR(variables.oldCIDR) &&
+        string(cidr(variables.newCIDR).masked()) == string(cidr(variables.oldCIDR).masked()))
+      messageExpression: >-
+        'the cidrBlock of the Fabric Subnet ' + oldObject.metadata.name + ' is ' + variables.oldCIDR +
+        ' and cannot change: Bedrock owns this Subnet and the network it holds is immutable'
+      reason: Forbidden
+    - expression: >-
+        variables.operator || oldObject.metadata.name in ['ovn-default', 'join'] ||
+        (has(object.metadata.labels) && 'network.bedrock.cloudyfolks.io/managed' in object.metadata.labels &&
+        object.metadata.labels['network.bedrock.cloudyfolks.io/managed'] == 'true')
+      message: "the label network.bedrock.cloudyfolks.io/managed of a Fabric Subnet of Bedrock stays: without it the Subnet would leave the protection of its cidrBlock"
+      reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: bedrock-fabric-subnets
+  labels:
+    bedrock.cloudyfolks.io/component: network
+spec:
+  policyName: bedrock-fabric-subnets
+  validationActions: [Deny]

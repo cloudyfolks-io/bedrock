@@ -99,6 +99,7 @@ func buildWorkloadSubnet(t *testing.T, c client.Client) *unstructured.Unstructur
 func seedBuildWithoutNetwork(t *testing.T, c client.Client) string {
 	t.Helper()
 	ns := uniqueNamespace(t, c)
+	setSetting(t, c, SettingBuildEnabled, "true")
 	ensureRuntimeClass(t, c, "kata")
 	setKataAddon(t, c, metav1.ConditionTrue)
 	createBuildSecrets(t, c, ns)
@@ -169,6 +170,9 @@ func TestBuildWithoutSubnetWaitsForEgress(t *testing.T) {
 	setBuildEgressSettings(t, c)
 	createBuild(t, c, ns, "shop", withoutSubnet)
 	r := newBuildReconciler(c)
+	setSetting(t, c, SettingBuildEnabled, "false")
+	requireBuildGate(t, r, ns, "shop", ReasonBuildDisabled, SettingBuildEnabled)
+	setSetting(t, c, SettingBuildEnabled, "true")
 	requireBuildGate(t, r, ns, "shop", ReasonManagedEgressNotConfigured, "bedrock-egress-managed")
 	createObject(t, c, managedBuildSubnet())
 	requireBuildGate(t, r, ns, "shop", ReasonManagedEgressNotConfigured, "not ready")

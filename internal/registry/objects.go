@@ -216,10 +216,18 @@ func RouteObjects(config Config) []*unstructured.Unstructured {
 	return objects
 }
 
-func JobserviceEgressPolicy(config Config, nodeAddresses []string) *unstructured.Unstructured {
-	except := make([]any, 0, len(config.BlockedCIDRs)+len(nodeAddresses))
+// JobserviceEgressPolicy lets the Harbor jobservice reach anything but the
+// blocked networks, the cluster networks and the nodes. A cluster network
+// inside a blocked network is not listed again.
+func JobserviceEgressPolicy(config Config, clusterNetworks, nodeAddresses []string) *unstructured.Unstructured {
+	except := make([]any, 0, len(config.BlockedCIDRs)+len(clusterNetworks)+len(nodeAddresses))
 	for _, cidr := range config.BlockedCIDRs {
 		except = append(except, cidr)
+	}
+	for _, cidr := range clusterNetworks {
+		if network, err := netip.ParsePrefix(cidr); err == nil && !blockedAlready(network, config.BlockedCIDRs) {
+			except = append(except, network.Masked().String())
+		}
 	}
 	for _, address := range nodeAddresses {
 		if parsed, err := netip.ParseAddr(address); err == nil && parsed.Is4() {
@@ -266,4 +274,13 @@ func OperatorRoleBinding() *unstructured.Unstructured {
 	binding.Object["roleRef"] = map[string]any{"apiGroup": "rbac.authorization.k8s.io", "kind": "Role", "name": operatorRoleName}
 	binding.Object["subjects"] = []any{map[string]any{"kind": "ServiceAccount", "name": "bedrock-operator", "namespace": "bedrock-system"}}
 	return binding
+}
+
+func blockedAlready(network netip.Prefix, blocked []string) bool {
+	for _, cidr := range blocked {
+		if outer, err := netip.ParsePrefix(cidr); err == nil && outer.Bits() <= network.Bits() && outer.Contains(network.Addr()) {
+			return true
+		}
+	}
+	return false
 }

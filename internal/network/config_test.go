@@ -252,8 +252,10 @@ func TestParseConfigBGP(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := BGP{LocalASN: 65001, RouterID: "10.0.0.9", Peers: []Peer{{Address: "10.0.0.1", ASN: 65000}, {Address: "10.0.0.2", ASN: 65001}}, Transit: "transit"}
-	if cfg.EIPMode != "bgp" || !slices.Equal(cfg.BGP.Peers, want.Peers) || cfg.BGP.LocalASN != want.LocalASN || cfg.BGP.RouterID != want.RouterID || cfg.BGP.Transit != want.Transit {
+	// network.bgp.router-id is refused as a Setting (P5); a value left from
+	// before is ignored and does not break the rest of the configuration.
+	want := BGP{LocalASN: 65001, Peers: []Peer{{Address: "10.0.0.1", ASN: 65000}, {Address: "10.0.0.2", ASN: 65001}}, Transit: "transit"}
+	if cfg.EIPMode != "bgp" || !slices.Equal(cfg.BGP.Peers, want.Peers) || cfg.BGP.LocalASN != want.LocalASN || cfg.BGP.Transit != want.Transit {
 		t.Fatalf("unexpected bgp %+v", cfg.BGP)
 	}
 }

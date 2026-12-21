@@ -39,9 +39,9 @@ func TestRegistryValidation(t *testing.T) {
 		t.Fatalf("status must be writable through the status subresource: %v", err)
 	}
 	createValid(t, c, registryObject("unnamed", ""))
-	unlimited := registryObject("unlimited", "")
-	unlimited.Spec.QuotaGB = ptr.To(int64(0))
-	createValid(t, c, unlimited)
+	zero := registryObject("zero", "")
+	zero.Spec.QuotaGB = ptr.To(int64(0))
+	createInvalid(t, c, zero, "spec.quotaGB")
 
 	long := strings.Repeat("a", 31)
 	for _, bad := range []string{"ab", "Upper-case", "-leading", "trailing-", "under_score", long} {
@@ -78,15 +78,15 @@ func TestRegistryRetentionRanges(t *testing.T) {
 	}
 }
 
-func TestRegistryWebhookNeedsAnHTTPURL(t *testing.T) {
+func TestRegistryWebhookNeedsAnHTTPSURL(t *testing.T) {
 	c, _ := StartTestEnv(t)
-	for name, url := range map[string]string{"ftp": "ftp://example.test/x", "empty": "", "space": "https://a b"} {
+	for name, url := range map[string]string{"ftp": "ftp://example.test/x", "empty": "", "space": "https://a b", "http": "http://hooks.example.test/x"} {
 		registry := registryObject("hook-"+name, "")
 		registry.Spec.Webhook = &v1alpha1.RegistryWebhook{URL: url}
 		createInvalid(t, c, registry, "url")
 	}
 	registry := registryObject("hook-ok", "")
-	registry.Spec.Webhook = &v1alpha1.RegistryWebhook{URL: "http://hooks.example.test/x"}
+	registry.Spec.Webhook = &v1alpha1.RegistryWebhook{URL: "https://hooks.example.test/x"}
 	createValid(t, c, registry)
 }
 

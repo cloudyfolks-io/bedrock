@@ -114,6 +114,12 @@ func createVMB(t *testing.T, name string, spec v1alpha1.VirtualMachineBackupSpec
 	return vmb
 }
 
+// oneShotOf is the name of the Velero Backup of the one-shot VMB name.
+func oneShotOf(t *testing.T, name string) string {
+	t.Helper()
+	return oneShotName(projectNamespace, name, string(getVMB(t, name).UID))
+}
+
 func newBackupReconciler(now time.Time) *BackupReconciler {
 	return &BackupReconciler{Client: k8sClient, Now: func() time.Time { return now }, Recorder: record.NewFakeRecorder(20)}
 }
@@ -173,7 +179,7 @@ func TestBackupOneShotCreatesOneVeleroBackup(t *testing.T) {
 	reconcileVMB(t, r, "once")
 	reconcileVMB(t, r, "once")
 	backups := listVelero(t, "Backup", vmbVeleroLabels("once"))
-	if len(backups) != 1 || backups[0].GetName() != VeleroName("vmb", projectNamespace, "once") {
+	if len(backups) != 1 || backups[0].GetName() != oneShotOf(t, "once") {
 		t.Fatalf("backups %v", backups)
 	}
 	selectors, _, _ := unstructured.NestedSlice(backups[0].Object, "spec", "orLabelSelectors")
@@ -334,7 +340,7 @@ func TestBackupFailedOneShotIsNotRetried(t *testing.T) {
 	createVMB(t, "fail", v1alpha1.VirtualMachineBackupSpec{VMRef: "fail-vm"})
 	r := newBackupReconciler(testNow)
 	reconcileVMB(t, r, "fail")
-	name := VeleroName("vmb", projectNamespace, "fail")
+	name := oneShotOf(t, "fail")
 	backup, err := getVelero(t, "Backup", name)
 	if err != nil {
 		t.Fatal(err)
@@ -400,7 +406,7 @@ func TestBackupPruneIgnoresOneShots(t *testing.T) {
 	createVMB(t, "keep1", v1alpha1.VirtualMachineBackupSpec{VMRef: "keep1-vm", Keep: 1})
 	r := newBackupReconciler(testNow)
 	reconcileVMB(t, r, "keep1")
-	created, err := getVelero(t, "Backup", VeleroName("vmb", projectNamespace, "keep1"))
+	created, err := getVelero(t, "Backup", oneShotOf(t, "keep1"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -655,5 +661,89 @@ func TestBackupKeepsTheLabelWhileAnInstanceMountsTheVolume(t *testing.T) {
 	}
 	if _, labeled := got.Labels[BackupVMLabel]; labeled {
 		t.Fatalf("labels after stop %v", got.Labels)
+	}
+}
+
+// S1-A O-backup: with the backup target gone every DeleteBackupRequest
+// failed ("backup storage location default not found") and the deletion of
+// the VirtualMachineBackup, its project and its namespace retried forever.
+func TestBackupDeletionLetsGoOfTheBackupsOfAGoneTarget(t *testing.T) {
+	setLocation(t, "Available")
+	createVM(t, "gone-vm")
+	createVMB(t, "gone", v1alpha1.VirtualMachineBackupSpec{VMRef: "gone-vm", Schedule: "0 2 * * *"})
+	createFixtureBackup(t, "gone-20261007", "gone", "Completed", "2026-10-07T02:05:00Z")
+	createFixtureBackup(t, "gone-20261008", "gone", "Completed", "2026-10-08T02:05:00Z")
+	r := newBackupReconciler(testNow)
+	reconcileVMB(t, r, "gone")
+	failed := DeleteBackupRequest(fixtureScope, "gone-20261007")
+	failed.Object["status"] = map[string]any{"phase": "Processed", "errors": []any{"backup storage location default not found"}}
+	if err := k8sClient.Create(context.Background(), failed); err != nil {
+		t.Fatal(err)
+	}
+	removeLocation(t)
+	if err := k8sClient.Delete(context.Background(), getVMB(t, "gone")); err != nil {
+		t.Fatal(err)
+	}
+	recorder := record.NewFakeRecorder(10)
+	r.Recorder = recorder
+	reconcileVMB(t, r, "gone")
+	requireGone(t, k8sClient.Get(context.Background(), types.NamespacedName{Namespace: projectNamespace, Name: "gone"}, &v1alpha1.VirtualMachineBackup{}))
+	for _, id := range []string{"gone-20261007", "gone-20261008"} {
+		// The operator may not delete Velero backups; they stay.
+		if _, err := getVelero(t, "Backup", id); err != nil {
+			t.Fatalf("backup %s: %v", id, err)
+		}
+		requireGone(t, deleteRequestFor(t, id))
+	}
+	var gone []string
+	for _, event := range drainEvents(recorder) {
+		if strings.Contains(event, ReasonTargetGone) {
+			gone = append(gone, event)
+		}
+	}
+	if len(gone) != 1 || !strings.Contains(gone[0], "gone-20261007, gone-20261008") {
+		t.Fatalf("events %v", gone)
+	}
+}
+
+// A Velero deletion that keeps failing is asked again, but it does not hold
+// the VirtualMachineBackup past the deletion timeout.
+func TestBackupDeletionThatKeepsFailingEndsAtTheTimeout(t *testing.T) {
+	setLocation(t, "Available")
+	createVM(t, "stuck-vm")
+	createVMB(t, "stuck", v1alpha1.VirtualMachineBackupSpec{VMRef: "stuck-vm", Schedule: "0 2 * * *"})
+	createFixtureBackup(t, "stuck-20261008", "stuck", "Completed", "2026-10-08T02:05:00Z")
+	r := newBackupReconciler(testNow)
+	reconcileVMB(t, r, "stuck")
+	if err := k8sClient.Delete(context.Background(), getVMB(t, "stuck")); err != nil {
+		t.Fatal(err)
+	}
+	failNextRequest := func() {
+		t.Helper()
+		_ = k8sClient.Delete(context.Background(), DeleteBackupRequest(fixtureScope, "stuck-20261008"))
+		failed := DeleteBackupRequest(fixtureScope, "stuck-20261008")
+		failed.Object["status"] = map[string]any{"phase": "Processed", "errors": []any{"object store unreachable"}}
+		if err := k8sClient.Create(context.Background(), failed); err != nil {
+			t.Fatal(err)
+		}
+	}
+	recorder := record.NewFakeRecorder(10)
+	soon := &BackupReconciler{Client: k8sClient, Now: func() time.Time { return time.Now() }, Recorder: recorder}
+	failNextRequest()
+	if result := reconcileVMB(t, soon, "stuck"); result.RequeueAfter != requeueDeleting {
+		t.Fatalf("requeue %v", result.RequeueAfter)
+	}
+	if err := deleteRequestFor(t, "stuck-20261008"); err != nil {
+		t.Fatalf("the deletion must be asked again: %v", err)
+	}
+	failNextRequest()
+	late := &BackupReconciler{Client: k8sClient, Now: func() time.Time { return time.Now().Add(11 * time.Minute) }, Recorder: recorder}
+	reconcileVMB(t, late, "stuck")
+	requireGone(t, k8sClient.Get(context.Background(), types.NamespacedName{Namespace: projectNamespace, Name: "stuck"}, &v1alpha1.VirtualMachineBackup{}))
+	events := strings.Join(drainEvents(recorder), "\n")
+	for _, want := range []string{ReasonDeletionFailed, "object store unreachable", ReasonLeftBehind} {
+		if !strings.Contains(events, want) {
+			t.Fatalf("events lack %q:\n%s", want, events)
+		}
 	}
 }

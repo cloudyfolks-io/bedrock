@@ -2,6 +2,7 @@ package clusters
 
 import (
 	"fmt"
+	"strings"
 	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -18,13 +19,80 @@ const (
 )
 
 type ControlPlaneView struct {
-	Ready bool
+	Ready         bool
+	Replicas      int32
+	ReadyReplicas int32
 }
 
 type WorkerView struct {
 	Name   string
 	Exists bool
 	Phase  string
+	// Reason and Message are the Ready condition of the VM, or why the
+	// worker has no VM of the cluster.
+	Reason  string
+	Message string
+}
+
+// workerDetailLimit is the count of workers whose problem the Ready message
+// names; workerMessageLimit cuts the message of one VM.
+const (
+	workerDetailLimit  = 3
+	workerMessageLimit = 240
+)
+
+// workerDetails names why the workers that fail the test are not there yet,
+// such as "worker a: VM Starting: NameConflict: ...".
+func workerDetails(workers []WorkerView, test func(WorkerView) bool) string {
+	var parts []string
+	more := 0
+	for _, worker := range workers {
+		if !test(worker) {
+			continue
+		}
+		if len(parts) == workerDetailLimit {
+			more++
+			continue
+		}
+		parts = append(parts, workerDetail(worker))
+	}
+	if more > 0 {
+		parts = append(parts, fmt.Sprintf("%d more", more))
+	}
+	return strings.Join(parts, "; ")
+}
+
+func workerDetail(worker WorkerView) string {
+	detail := "worker " + worker.Name + ": "
+	switch {
+	case !worker.Exists && worker.Message != "":
+		detail += "no VM: " + worker.Message
+	case !worker.Exists:
+		detail += "no VM yet"
+	default:
+		phase := worker.Phase
+		if phase == "" {
+			phase = "without a phase"
+		}
+		detail += "VM " + phase
+		if worker.Reason != "" && worker.Reason != phase {
+			detail += ": " + worker.Reason
+		}
+		if worker.Message != "" {
+			detail += ": " + worker.Message
+		}
+	}
+	if len(detail) > workerMessageLimit {
+		detail = strings.ToValidUTF8(detail[:workerMessageLimit-3], "") + "..."
+	}
+	return detail
+}
+
+func withDetails(message, details string) string {
+	if details == "" {
+		return message
+	}
+	return message + ": " + details
 }
 
 type Status struct {
@@ -53,16 +121,24 @@ func count(workers []WorkerView, test func(WorkerView) bool) int {
 
 func DecideCluster(controlPlane ControlPlaneView, workers []WorkerView, suspended bool) Status {
 	if !controlPlane.Ready {
+		if controlPlane.Replicas > 1 {
+			return Status{v1alpha1.KubernetesClusterPhaseProvisioning, ReasonControlPlaneNotReady, fmt.Sprintf("%d of %d control plane pods are ready, or etcd or the kubeconfig is not ready: the control plane needs %d", controlPlane.ReadyReplicas, controlPlane.Replicas, Quorum(controlPlane.Replicas))}
+		}
 		return Status{v1alpha1.KubernetesClusterPhaseProvisioning, ReasonControlPlaneNotReady, "the control plane pod is not ready"}
 	}
-	if failed := count(workers, func(w WorkerView) bool { return w.Exists && w.Phase == vmPhaseFailed }); failed > 0 {
-		return Status{v1alpha1.KubernetesClusterPhaseFailed, ReasonWorkerFailed, fmt.Sprintf("%d of %d workers failed", failed, len(workers))}
+	isFailed := func(w WorkerView) bool { return w.Exists && w.Phase == vmPhaseFailed }
+	if failed := count(workers, isFailed); failed > 0 {
+		return Status{v1alpha1.KubernetesClusterPhaseFailed, ReasonWorkerFailed, withDetails(fmt.Sprintf("%d of %d workers failed", failed, len(workers)), workerDetails(workers, isFailed))}
 	}
 	if suspended {
 		return decideSuspended(workers)
 	}
 	if up := count(workers, isUp); up < len(workers) {
-		return Status{v1alpha1.KubernetesClusterPhaseProvisioning, ReasonWorkersNotReady, fmt.Sprintf("%d of %d workers are running", up, len(workers))}
+		notUp := func(w WorkerView) bool { return !isUp(w) }
+		return Status{v1alpha1.KubernetesClusterPhaseProvisioning, ReasonWorkersNotReady, withDetails(fmt.Sprintf("%d of %d workers are running", up, len(workers)), workerDetails(workers, notUp))}
+	}
+	if controlPlane.ReadyReplicas < controlPlane.Replicas {
+		return Status{v1alpha1.KubernetesClusterPhaseReady, ReasonReady, fmt.Sprintf("the control plane (%d of %d pods) and %d workers are ready", controlPlane.ReadyReplicas, controlPlane.Replicas, len(workers))}
 	}
 	return Status{v1alpha1.KubernetesClusterPhaseReady, ReasonReady, fmt.Sprintf("the control plane and %d workers are ready", len(workers))}
 }
@@ -90,6 +166,7 @@ type Observed struct {
 	KubeconfigSecret string
 	Workers          []WorkerView
 	VMNames          map[string]string
+	Certificates     CertificatesObserved
 }
 
 func StatusOf(cluster v1alpha1.KubernetesCluster, gate *Gate, observed Observed, address string, now time.Time) v1alpha1.KubernetesClusterStatus {
@@ -109,8 +186,11 @@ func StatusOf(cluster v1alpha1.KubernetesCluster, gate *Gate, observed Observed,
 	status := v1alpha1.KubernetesClusterStatus{
 		CommonStatus: v1alpha1.CommonStatus{ObservedGeneration: cluster.Generation, Conditions: []metav1.Condition{condition}},
 		Phase:        phase,
-		ControlPlane: v1alpha1.KubernetesControlPlaneStatus{Address: address, Ready: observed.ControlPlane.Ready},
-		Workers:      workerStatuses(observed),
+		ControlPlane: v1alpha1.KubernetesControlPlaneStatus{
+			Address: address, PodAddresses: cluster.Status.ControlPlane.PodAddresses,
+			Ready: observed.ControlPlane.Ready, ReadyReplicas: observed.ControlPlane.ReadyReplicas,
+		},
+		Workers: workerStatuses(observed),
 	}
 	if address != "" {
 		status.Endpoint = fmt.Sprintf("https://%s:%d", address, APIPort)
@@ -118,7 +198,36 @@ func StatusOf(cluster v1alpha1.KubernetesCluster, gate *Gate, observed Observed,
 	if observed.ControlPlane.Ready {
 		status.KubeconfigSecret = observed.KubeconfigSecret
 	}
+	certificateStatus(&status, cluster, observed.Certificates, now)
 	return status
+}
+
+// certificateStatus writes the certificates and the renewal. Without a new
+// observation it keeps what the status holds.
+func certificateStatus(status *v1alpha1.KubernetesClusterStatus, cluster v1alpha1.KubernetesCluster, observed CertificatesObserved, now time.Time) {
+	previous := cluster.Status
+	if !observed.Observed {
+		status.Certificates, status.CertificateRenewal, status.CertificatesRenewedAt = previous.Certificates, previous.CertificateRenewal, previous.CertificatesRenewedAt
+		for _, condition := range previous.Conditions {
+			if condition.Type == v1alpha1.ConditionCertificatesRenewing {
+				status.Conditions = append(status.Conditions, condition)
+			}
+		}
+		return
+	}
+	status.Certificates, status.CertificateRenewal, status.CertificatesRenewedAt = observed.Certificates, observed.Renewal, observed.RenewedAt
+	if observed.Condition == nil {
+		return
+	}
+	condition := *observed.Condition
+	condition.ObservedGeneration = cluster.Generation
+	condition.LastTransitionTime = metav1.NewTime(now)
+	for _, old := range previous.Conditions {
+		if old.Type == condition.Type && old.Status == condition.Status {
+			condition.LastTransitionTime = old.LastTransitionTime
+		}
+	}
+	status.Conditions = append(status.Conditions, condition)
 }
 
 func workerStatuses(observed Observed) []v1alpha1.KubernetesWorkerStatus {

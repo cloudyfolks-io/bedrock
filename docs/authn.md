@@ -47,6 +47,12 @@ request returns HTTP `401`, check the kube-apiserver logs. Check that the
 affected controller can resolve the issuer and reach both URLs with the CA
 used by its authentication configuration.
 
+kube-apiserver accepts only access tokens with the audience `bedrock`.
+Only the first-party clients `bedrock-cli` and `bedrock-console` get
+that audience. Any other `OAuthClient` gets access tokens for its own
+client ID only, so a sign-in to a third-party service never hands that
+service a Kubernetes credential.
+
 After startup, kube-apiserver tries discovery in the background. The authn
 service can accept sign-ins before kube-apiserver can verify the access
 tokens. A failed discovery is retried.
@@ -268,11 +274,14 @@ approval pass end-to-end with the intended mobile release and a real card.
 ## Network exposure
 
 The `bedrock-authn` pods carry a `NetworkPolicy`. This policy allows
-HTTPS traffic from two sources only. The first source is the Traefik
+HTTPS traffic from three sources only. The first source is the Traefik
 pods, which carry the public `sso.<platform.host>` route. The second
-source is nodes in the cluster's own join CIDR: control-plane nodes use
-this path for the token-review webhook call. Nothing else can reach
-`bedrock-authn` directly.
+source is the hosts of the cluster: the cluster's own join CIDR, the
+source of a host call to the Service address such as the token-review
+webhook call of the API server, and the InternalIP of each node, the
+source of a host call straight to a pod on another node. The third source
+is the `bedrock-proxy` pods. Nothing else can reach `bedrock-authn`
+directly.
 
 The public route also excludes `/healthz` and `/readyz`. These health
 endpoints answer only inside the cluster, never on the public route.
@@ -282,7 +291,10 @@ endpoints answer only inside the cluster, never on the public route.
 Create an API token from the account page, `/login/account`. A token
 has the form `brk_` plus 40 base62 characters. `bedrock-authn` stores
 only the token's SHA-256 hash. You cannot recover a lost token. Create
-a new one instead. A token can carry an expiry, or none. Use a token
+a new one instead. A token can carry an expiry, or none. A token acts
+with all of the user's rights. Bedrock does not enforce token scopes, so
+a create request with a non-empty `scopes` list fails with
+`invalid_request`. Use a token
 with `kubectl` like any other bearer token:
 
 ```sh
@@ -295,6 +307,10 @@ all at once. An access token already issued keeps working until it
 expires, in one hour. A JWT access token carries its own signature and
 expiry. kube-apiserver checks only that signature and expiry. It never
 reads the `User` object to check `disabled`.
+
+A password change on the account page revokes all of the user's API
+tokens, their other sessions and those sessions' refresh tokens. The browser
+session that made the change and its refresh tokens stay signed in.
 
 ## `bedrock login` and kubeconfig
 
@@ -356,7 +372,8 @@ with its own client credentials, to `/oauth/v2/token`. Bedrock returns
 a new access token for the service's own audience. The new token
 carries the same subject and groups, plus an `act` claim naming the
 calling client. The new token lives no longer than the original and
-carries no refresh token.
+carries no refresh token. The `subject_token` must carry the audience `bedrock`, so
+it must come from `bedrock-cli` or `bedrock-console`.
 
 ## `bedrock authn reset-password`
 
@@ -367,7 +384,7 @@ bedrock authn reset-password <username>
 ```
 
 This command prints a new password once, clears any lock on the user,
-and revokes the user's refresh tokens and sessions. It refuses LDAP and
+and revokes the user's API tokens, refresh tokens and sessions. It refuses LDAP and
 OIDC users, because their password lives upstream, not in Bedrock.
 
 ## Upgrade from an earlier release

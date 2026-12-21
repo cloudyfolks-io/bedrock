@@ -177,10 +177,19 @@ func bgpConf(cfg Config) *unstructured.Unstructured {
 		peers[i] = fabric.BgpPeer{Address: p.Address, ASN: p.ASN, BFD: cfg.BGP.BFD}
 	}
 	return fabric.BgpConf(underlayMeta("BgpConf", bgpConfName), fabric.BgpConfSpec{
-		LocalASN: cfg.BGP.LocalASN, RouterID: cfg.BGP.RouterID, Peers: peers, NodeSelector: gatewayNodes(),
+		LocalASN: cfg.BGP.LocalASN, Peers: peers, NodeSelector: gatewayNodes(),
 		HoldTime: cfg.BGP.HoldTime, KeepaliveTime: cfg.BGP.KeepaliveTime, GracefulRestart: cfg.BGP.GracefulRestart,
 		AdvertiseFilter: FilterWithout(cfg.BGP.AdvertiseFilter, cfg.LoadBalancer.CIDR), RedistributeTables: cfg.BGP.RedistributeTables,
+		BFD: bfdTimers(cfg.BGP), Password: string(cfg.BGP.Password),
 	})
+}
+
+// bfdTimers are rendered only when the peers have BFD.
+func bfdTimers(bgp BGP) fabric.BFDTimers {
+	if !bgp.BFD {
+		return fabric.BFDTimers{}
+	}
+	return bgp.BFDTimers
 }
 
 func RenderUnderlay(cfg Config) ([]*unstructured.Unstructured, []string) {
@@ -221,5 +230,26 @@ func renderBGP(cfg Config, existing []*unstructured.Unstructured) ([]*unstructur
 	if missing := MissingBGPSettings(cfg); len(missing) > 0 {
 		return objects, []string{fmt.Sprintf("BGP mode needs these settings before the BgpConf is rendered: %s", strings.Join(missing, ", "))}, nil
 	}
-	return append(objects, bgpConf(cfg)), nil, nil
+	if cfg.BGP.PasswordProblem != "" {
+		return objects, []string{cfg.BGP.PasswordProblem + "; the BgpConf stays as it is"}, nil
+	}
+	return append(objects, bgpConf(cfg)), transitGatewayWarnings(cfg), nil
+}
+
+// transitGatewayWarnings warns when the gateway of the transit network is
+// the address of one BGP peer. The VPCs learn no route from the peers: their
+// default route goes to that gateway, so the loss of that one ToR cuts the
+// traffic of every elastic IP until it returns, while BGP and BFD move the
+// inbound routes to the other ToR.
+func transitGatewayWarnings(cfg Config) []string {
+	transit, ok := ProviderOf(cfg, cfg.BGP.Transit)
+	if !ok || len(cfg.BGP.Peers) < 2 {
+		return nil
+	}
+	for _, peer := range cfg.BGP.Peers {
+		if peer.Address == transit.Gateway {
+			return []string{fmt.Sprintf("the gateway %s of the transit network %s is the BGP peer %s: the default route of every VPC goes through that one switch and its loss cuts the elastic IPs; set the gateway to the redundant gateway (VRRP or anycast) of the switch pair", transit.Gateway, transit.Name, peer.Address)}
+		}
+	}
+	return nil
 }
