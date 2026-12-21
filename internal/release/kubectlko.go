@@ -242,8 +242,12 @@ func InstallKubectlKo(bundleDir string, spec BundleSpec, root string) (bool, err
 }
 
 // InstallVerified copies src to dest, executable, when its SHA-256 is want.
-// The copy replaces dest atomically.
+// The copy replaces dest atomically, and a dest that already has the
+// checksum is left alone.
 func InstallVerified(src, dest, want string) error {
+	if got, err := FileSHA256(dest); err == nil && got == want {
+		return os.Chmod(dest, 0o755)
+	}
 	got, err := FileSHA256(src)
 	if err != nil {
 		return err
@@ -255,12 +259,36 @@ func InstallVerified(src, dest, want string) error {
 		return err
 	}
 	next := dest + ".new"
-	if err := CopyFile(src, next); err != nil {
-		return err
-	}
-	if err := os.Chmod(next, 0o755); err != nil {
+	if err := writeExecutable(src, next, want); err != nil {
 		os.Remove(next)
 		return err
 	}
-	return os.Rename(next, dest)
+	if err := os.Rename(next, dest); err != nil {
+		return err
+	}
+	return SyncPath(filepath.Dir(dest))
+}
+
+func writeExecutable(src, dest, want string) error {
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	out, err := os.OpenFile(dest, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o755)
+	if err != nil {
+		return err
+	}
+	_, err = PacedCopy(out, in)
+	if err := errors.Join(err, out.Chmod(0o755), out.Sync(), out.Close()); err != nil {
+		return err
+	}
+	got, err := FileSHA256(dest)
+	if err != nil {
+		return err
+	}
+	if got != want {
+		return fmt.Errorf("%s: checksum mismatch after the copy", dest)
+	}
+	return nil
 }
