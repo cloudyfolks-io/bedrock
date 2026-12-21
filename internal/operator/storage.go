@@ -203,9 +203,9 @@ func cephClusterSpec(image string, hosts []v1alpha1.Host, mons int64, replicas i
 }
 
 // disruptionManagement lets Rook manage the PodDisruptionBudgets of the OSDs
-// and the monitors. Without it a drain or a kured reboot of a second host can
-// start while the PGs of the first are still degraded, and take the PGs under
-// min_size or the monitors out of quorum. One host has nothing to protect.
+// and the monitors. Without it a second host can drain while the PGs of the
+// first are still degraded, taking the PGs under min_size or the monitors
+// out of quorum. One host has nothing to protect.
 func disruptionManagement(hosts int) map[string]any {
 	return map[string]any{"managePodBudgets": hosts > 1}
 }

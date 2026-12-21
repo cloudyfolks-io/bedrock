@@ -26,10 +26,10 @@ func TestWorkerOrderAndSteps(t *testing.T) {
 		host v1alpha1.Host
 		want []string
 	}{
-		"worker":                 {hostWithRoles("w-a", v1alpha1.RoleWorkload), []string{v1alpha1.StepPreload, v1alpha1.StepK0sUpdate, v1alpha1.StepAgentUpdate, v1alpha1.StepReboot}},
-		"worker in a window":     {windowed(hostWithRoles("w-a", v1alpha1.RoleCephOSD)), []string{v1alpha1.StepPreload, v1alpha1.StepK0sUpdate, v1alpha1.StepAgentUpdate, v1alpha1.StepOSUpdate, v1alpha1.StepReboot}},
-		"controller":             {hostWithRoles("cp-a", v1alpha1.RoleControlPlane, v1alpha1.RoleWorkload), []string{v1alpha1.StepPreload, v1alpha1.StepAgentUpdate, v1alpha1.StepK0sReconfigure, v1alpha1.StepReboot}},
-		"controller in a window": {windowed(hostWithRoles("cp-a", v1alpha1.RoleControlPlane)), []string{v1alpha1.StepPreload, v1alpha1.StepAgentUpdate, v1alpha1.StepK0sReconfigure, v1alpha1.StepOSUpdate, v1alpha1.StepReboot}},
+		"worker":                 {hostWithRoles("w-a", v1alpha1.RoleWorkload), []string{v1alpha1.StepPreload, v1alpha1.StepK0sUpdate, v1alpha1.StepAgentUpdate}},
+		"worker in a window":     {windowed(hostWithRoles("w-a", v1alpha1.RoleCephOSD)), []string{v1alpha1.StepPreload, v1alpha1.StepK0sUpdate, v1alpha1.StepAgentUpdate}},
+		"controller":             {hostWithRoles("cp-a", v1alpha1.RoleControlPlane, v1alpha1.RoleWorkload), []string{v1alpha1.StepPreload, v1alpha1.StepAgentUpdate, v1alpha1.StepK0sReconfigure}},
+		"controller in a window": {windowed(hostWithRoles("cp-a", v1alpha1.RoleControlPlane)), []string{v1alpha1.StepPreload, v1alpha1.StepAgentUpdate, v1alpha1.StepK0sReconfigure}},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -77,14 +77,6 @@ func TestWorkersPhase(t *testing.T) {
 	}
 	createDepotHost(t, ctx, c, "node-a", v1alpha1.RoleControlPlane)
 	createDepotHost(t, ctx, c, "node-b", v1alpha1.RoleWorkload)
-	var nodeB v1alpha1.Host
-	if err := c.Get(ctx, client.ObjectKey{Name: "node-b"}, &nodeB); err != nil {
-		t.Fatal(err)
-	}
-	nodeB.Spec.MaintenanceWindow = "Sun 02:00-04:00"
-	if err := c.Update(ctx, &nodeB); err != nil {
-		t.Fatal(err)
-	}
 	preloadedNodeUpgrade(t, ctx, c, "node-a")
 	preloadedNodeUpgrade(t, ctx, c, "node-b")
 	target := targetRelease()
@@ -135,12 +127,12 @@ func TestWorkersPhase(t *testing.T) {
 	if err := c.Get(ctx, client.ObjectKey{Namespace: "tenant-a", Name: "ovn-central-1"}, &stays); err != nil || stays.DeletionTimestamp != nil {
 		t.Fatalf("a pod that tolerates the cordon stays: %v", err)
 	}
-	if steps := getNodeUpgrade(t, ctx, c, "node-a").Spec.Steps; !slices.Equal(steps, []string{v1alpha1.StepPreload, v1alpha1.StepAgentUpdate, v1alpha1.StepK0sReconfigure, v1alpha1.StepReboot}) {
+	if steps := getNodeUpgrade(t, ctx, c, "node-a").Spec.Steps; !slices.Equal(steps, []string{v1alpha1.StepPreload, v1alpha1.StepAgentUpdate, v1alpha1.StepK0sReconfigure}) {
 		t.Fatalf("node-a steps %v", steps)
 	}
-	finishSteps(t, ctx, c, "node-a", v1alpha1.StepAgentUpdate, v1alpha1.StepK0sReconfigure)
-	run(phaseResult{Message: "workers: updating node-a: Preload Succeeded, AgentUpdate Succeeded, K0sReconfigure Succeeded, Reboot Pending"})
-	finishSteps(t, ctx, c, "node-a", v1alpha1.StepReboot)
+	finishSteps(t, ctx, c, "node-a", v1alpha1.StepAgentUpdate)
+	run(phaseResult{Message: "workers: updating node-a: Preload Succeeded, AgentUpdate Succeeded, K0sReconfigure Pending"})
+	finishSteps(t, ctx, c, "node-a", v1alpha1.StepK0sReconfigure)
 	run(phaseResult{Message: "workers: waiting for k0s v1.36.3+k0s.0 on node-a"})
 	setK0sVersion(t, ctx, c, "node-a", targetK0s)
 	run(phaseResult{Message: "workers: node-a uncordoned"})
@@ -154,15 +146,15 @@ func TestWorkersPhase(t *testing.T) {
 
 	run(phaseResult{Message: "workers: node-b cordoned"})
 	run(phaseResult{Message: "workers: node-b drained"})
-	if steps := getNodeUpgrade(t, ctx, c, "node-b").Spec.Steps; !slices.Equal(steps, []string{v1alpha1.StepPreload, v1alpha1.StepK0sUpdate, v1alpha1.StepAgentUpdate, v1alpha1.StepOSUpdate, v1alpha1.StepReboot}) {
+	if steps := getNodeUpgrade(t, ctx, c, "node-b").Spec.Steps; !slices.Equal(steps, []string{v1alpha1.StepPreload, v1alpha1.StepK0sUpdate, v1alpha1.StepAgentUpdate}) {
 		t.Fatalf("node-b steps %v", steps)
 	}
 	reportStep(t, ctx, c, "node-b", v1alpha1.NodeUpgradeStepStatus{Name: v1alpha1.StepK0sUpdate, State: v1alpha1.StepRunning, Attempt: 1})
-	run(phaseResult{Message: "workers: updating node-b: Preload Succeeded, K0sUpdate Running, AgentUpdate Pending, OSUpdate Pending, Reboot Pending"})
-	finishSteps(t, ctx, c, "node-b", v1alpha1.StepK0sUpdate, v1alpha1.StepAgentUpdate, v1alpha1.StepOSUpdate)
-	reportStep(t, ctx, c, "node-b", v1alpha1.NodeUpgradeStepStatus{Name: v1alpha1.StepReboot, State: v1alpha1.StepFailed, Attempt: 1, Message: "systemctl reboot: exit status 1"})
-	run(phaseResult{Failure: "workers: node-b Reboot failed: systemctl reboot: exit status 1"})
-	finishSteps(t, ctx, c, "node-b", v1alpha1.StepReboot)
+	run(phaseResult{Message: "workers: updating node-b: Preload Succeeded, K0sUpdate Running, AgentUpdate Pending"})
+	finishSteps(t, ctx, c, "node-b", v1alpha1.StepK0sUpdate)
+	reportStep(t, ctx, c, "node-b", v1alpha1.NodeUpgradeStepStatus{Name: v1alpha1.StepAgentUpdate, State: v1alpha1.StepFailed, Attempt: 1, Message: "exit status 1"})
+	run(phaseResult{Failure: "workers: node-b AgentUpdate failed: exit status 1"})
+	finishSteps(t, ctx, c, "node-b", v1alpha1.StepAgentUpdate)
 	setK0sVersion(t, ctx, c, "node-b", targetK0s)
 	run(phaseResult{Message: "workers: node-b uncordoned"})
 	run(phaseResult{Message: "workers: node-b done"})
@@ -187,7 +179,7 @@ func TestWorkersPhaseOnASingleNode(t *testing.T) {
 	createPod(t, ctx, c, web)
 	createClusterWithStatus(t, ctx, c, "v2", upgradeStatusIn(v1alpha1.PhaseWorkers))
 	env := upgradeEnv{Client: c}
-	for _, want := range []string{"workers: node-a drain skipped", "workers: updating node-a: Preload Succeeded, AgentUpdate Pending, K0sReconfigure Pending, Reboot Pending"} {
+	for _, want := range []string{"workers: node-a drain skipped", "workers: updating node-a: Preload Succeeded, AgentUpdate Pending, K0sReconfigure Pending"} {
 		got, err := workers(ctx, env, getCluster(t, ctx, c))
 		if err != nil || got != (phaseResult{Message: want}) {
 			t.Fatalf("result %+v err %v, want %q", got, err, want)
@@ -247,7 +239,7 @@ func TestControllerReconfigureStepSurvivesTheMergeWithItsControlPlaneStep(t *tes
 	current := v1alpha1.NodeUpgradeSpec{Steps: []string{v1alpha1.StepPreload, v1alpha1.StepK0sUpdate}}
 	want := v1alpha1.NodeUpgradeSpec{Steps: updateSteps(hostWithRoles("cp-a", v1alpha1.RoleControlPlane))}
 	got := mergeNodeUpgradeSpec(current, want).Steps
-	expected := []string{v1alpha1.StepPreload, v1alpha1.StepK0sUpdate, v1alpha1.StepAgentUpdate, v1alpha1.StepK0sReconfigure, v1alpha1.StepReboot}
+	expected := []string{v1alpha1.StepPreload, v1alpha1.StepK0sUpdate, v1alpha1.StepAgentUpdate, v1alpha1.StepK0sReconfigure}
 	if !slices.Equal(got, expected) {
 		t.Fatalf("steps %v, want %v", got, expected)
 	}

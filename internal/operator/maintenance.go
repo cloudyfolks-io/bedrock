@@ -161,11 +161,10 @@ func (r *MaintenanceReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 // setStatus writes status.maintenance and the condition MaintenanceMode
 // together, with an optimistic lock.
 //
-// The agent and the reboot gate write other fields of the Host status every
-// few seconds, so a conflict is common: the write is retried on the latest
-// Host as long as its spec and status.maintenance are still those the step
-// was decided on. Otherwise the conflict is returned and the next reconcile
-// decides again.
+// The agent writes other fields of the Host status every few seconds.
+// On conflict, retry the write on the latest Host as long as its spec and
+// status.maintenance are still those the step was decided on. Otherwise
+// return the conflict and decide again on the next reconcile.
 func (r *MaintenanceReconciler) setStatus(ctx context.Context, host *v1alpha1.Host, status *v1alpha1.HostMaintenanceStatus, conditionStatus metav1.ConditionStatus, reason, message string) error {
 	if len(message) > 32768 {
 		message = message[:32768]
@@ -222,8 +221,6 @@ type maintenanceFacts struct {
 	Nodes []corev1.Node
 	// Upgrades says which upgrade runs, empty when none.
 	Upgrades []string
-	// KuredLocks are the Nodes for which kured holds its reboot lock.
-	KuredLocks []string
 	// VMIs are the VirtualMachineInstances on the Node of the host.
 	VMIs []unstructured.Unstructured
 	VMs  []unstructured.Unstructured
@@ -308,9 +305,6 @@ func maintenanceOtherProblems(f maintenanceFacts) []string {
 	}
 	if f.Node != nil && others == 0 {
 		problems = append(problems, "no other Ready and schedulable Node can take the VMs and pods of the host")
-	}
-	for _, lock := range f.KuredLocks {
-		problems = append(problems, fmt.Sprintf("kured holds its reboot lock for %s", lock))
 	}
 	for _, upgrade := range f.Upgrades {
 		problems = append(problems, upgrade)
@@ -496,11 +490,7 @@ func (r *MaintenanceReconciler) facts(ctx context.Context, host v1alpha1.Host) (
 			f.Upgrades = append(f.Upgrades, fmt.Sprintf("a NodeUpgrade step runs on %s", upgrade.Spec.Node))
 		}
 	}
-	locks, err := kuredLocks(ctx, r.reader())
-	if err != nil {
-		return f, err
-	}
-	f.KuredLocks = locks
+	var err error
 	if f.VMIs, err = vmisOn(ctx, r.Client, host.Name); err != nil {
 		return f, err
 	}
@@ -529,7 +519,11 @@ func (r *MaintenanceReconciler) cephFacts(ctx context.Context, host v1alpha1.Hos
 	if err != nil {
 		return nil, err
 	}
-	var status cephDrainStatus
+	var status struct {
+		Health struct {
+			Checks map[string]json.RawMessage `json:"checks"`
+		} `json:"health"`
+	}
 	if err := json.Unmarshal(raw, &status); err != nil {
 		return nil, fmt.Errorf("parse ceph status: %w", err)
 	}

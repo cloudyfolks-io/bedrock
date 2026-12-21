@@ -6,7 +6,7 @@ dir=${1:-dist/release}
 test -f "$dir/release.yaml"
 test -f "$dir/images.txt"
 "$(dirname "$0")/check-release-pins.sh" "$dir"
-for group in 00-crds 10-kube-vip 20-fabric 22-coredns 25-multus 30-nmstate 40-rook 41-rook-csi 50-kubevirt 52-aaq 55-velero 60-cert-manager 65-traefik 70-monitoring 71-kube-prometheus-stack 80-kured 86-tenancy 88-proxy 90-bedrock 92-catalog; do
+for group in 00-crds 10-kube-vip 20-fabric 22-coredns 25-multus 30-nmstate 40-rook 41-rook-csi 50-kubevirt 52-aaq 55-velero 60-cert-manager 65-traefik 70-monitoring 71-kube-prometheus-stack 86-tenancy 88-proxy 90-bedrock 92-catalog; do
   test -d "$dir/manifests/$group"
 done
 grep -q 'kind: CustomResourceDefinition' "$dir/manifests/00-crds/cert-manager-crds.yaml"
@@ -50,7 +50,6 @@ grep -q 'kind: TLSStore' "$dir/manifests/65-traefik/traefik.yaml"
 grep -q 'name: ingressroutes.traefik.io' "$dir/manifests/00-crds/traefik-crds.yaml"
 grep -q 'endpointslices' "$dir/manifests/10-kube-vip/kube-vip.yaml"
 grep -q 'metrics-server' "$dir/manifests/70-monitoring/monitoring.yaml"
-grep -q 'kind: DaemonSet' "$dir/manifests/80-kured/kured.yaml"
 grep -q 'name: bedrock-operator' "$dir/manifests/90-bedrock/bedrock.yaml"
 grep -q 'kind: ValidatingAdmissionPolicy' "$dir/manifests/90-bedrock/bedrock.yaml"
 grep -q 'name: bedrock-authn' "$dir/manifests/85-authn/authn.yaml"

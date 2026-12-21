@@ -47,13 +47,6 @@
             "reason": "NotInMaintenance",
             "message": "",
             "lastTransitionTime": "2026-10-01T10:00:00Z"
-          },
-          {
-            "type": "RebootPending",
-            "status": "False",
-            "reason": "NoReboot",
-            "message": "",
-            "lastTransitionTime": "2026-10-01T10:00:00Z"
           }
         ],
         "inventory": {

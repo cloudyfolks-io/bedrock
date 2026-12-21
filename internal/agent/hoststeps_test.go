@@ -21,7 +21,6 @@ import (
 	"github.com/cloudyfolks-io/bedrock/internal/audit"
 	"github.com/cloudyfolks-io/bedrock/internal/authn/apiserver"
 	"github.com/cloudyfolks-io/bedrock/internal/host"
-	"github.com/cloudyfolks-io/bedrock/internal/pkgmgr"
 	"github.com/cloudyfolks-io/bedrock/internal/release"
 )
 
@@ -31,7 +30,6 @@ func hostStepEnv(t *testing.T, exec *host.FakeExec, running string) StepEnv {
 	deps := newDeps(exec, time.Now())
 	deps.Root = root
 	deps.Version = running
-	deps.Packages = pkgmgr.Manager{Exec: exec, Family: "apt", Root: root}
 	writeFixtureFile(t, filepath.Join(root, "var/lib/bedrock/staged/v0.3.0/bedrock"), "new bedrock")
 	writeFixtureFile(t, filepath.Join(root, "usr/local/bin/bedrock"), "old bedrock")
 	sum, err := release.FileSHA256(filepath.Join(root, "var/lib/bedrock/staged/v0.3.0/bedrock"))
@@ -85,38 +83,8 @@ func TestAgentUpdateRejectsATamperedBinary(t *testing.T) {
 	}
 }
 
-func TestOSUpdateRunsTheSecurityUpdate(t *testing.T) {
-	exec := &host.FakeExec{Responses: map[string]string{"apt-get update": "", "unattended-upgrade -v": ""}}
-	outcome, err := osUpdate(context.Background(), hostStepEnv(t, exec, "v0.2.0"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !slices.Equal(exec.Calls, []string{"apt-get update", "unattended-upgrade -v"}) || outcome.Message != "security updates applied" {
-		t.Fatalf("calls %v outcome %+v", exec.Calls, outcome)
-	}
-}
-
-func TestRebootOnlyWhenPending(t *testing.T) {
-	env := hostStepEnv(t, &host.FakeExec{}, "v0.2.0")
-	outcome, err := reboot(context.Background(), env)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if outcome.Reboot || outcome.Message != "no reboot pending" {
-		t.Fatalf("outcome %+v", outcome)
-	}
-	writeFixtureFile(t, filepath.Join(env.Deps.Root, "var/run/reboot-required"), "")
-	outcome, err = reboot(context.Background(), env)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !outcome.Reboot {
-		t.Fatalf("a pending reboot must be requested: %+v", outcome)
-	}
-}
-
 func TestHostStepsAreRegistered(t *testing.T) {
-	for _, name := range []string{v1alpha1.StepK0sUpdate, v1alpha1.StepAgentUpdate, v1alpha1.StepOSUpdate, v1alpha1.StepReboot} {
+	for _, name := range []string{v1alpha1.StepK0sUpdate, v1alpha1.StepAgentUpdate, v1alpha1.StepK0sReconfigure} {
 		if _, ok := Steps()[name]; !ok {
 			t.Fatalf("Steps must include %s", name)
 		}

@@ -351,7 +351,6 @@ test "${desired:-0}" = "$want_handler"
 test -f /etc/sysctl.d/90-bedrock.conf
 grep -q 'net.ipv4.ip_forward = 1' /etc/sysctl.d/90-bedrock.conf
 kubectl get node "$node" -o jsonpath='{.metadata.labels.bedrock\.cloudyfolks\.io/managed}' | grep -qx true
-kubectl -n kube-system rollout status daemonset/kured --timeout=180s
 kubectl patch host "$node" --type=merge -p '{"spec":{"management":{"enabled":false}}}'
 kubectl get host "$(hostname | tr '[:upper:]' '[:lower:]')" -o jsonpath='{.spec.roles}' | grep -q ceph-osd
 kubectl get setting storage.replicas -o jsonpath='{.spec.value}' | grep -qx 1

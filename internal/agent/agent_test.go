@@ -25,7 +25,6 @@ import (
 	"github.com/cloudyfolks-io/bedrock/internal/authn/apiserver"
 	"github.com/cloudyfolks-io/bedrock/internal/host"
 	"github.com/cloudyfolks-io/bedrock/internal/hostconfig"
-	"github.com/cloudyfolks-io/bedrock/internal/maintenance"
 	"github.com/cloudyfolks-io/bedrock/internal/pkgmgr"
 )
 
@@ -34,12 +33,12 @@ func fakeInventory(ctx context.Context, _ host.Exec, _ string) (v1alpha1.Invento
 }
 
 func newDeps(exec *host.FakeExec, now time.Time) Deps {
-	return Deps{Exec: exec, Root: "/nonexistent", Node: "node-a", Now: func() time.Time { return now }, Interval: time.Hour, Inventory: fakeInventory, Apply: hostconfig.Apply, Guard: hostconfig.GuardLegs, Packages: pkgmgr.Manager{Exec: exec, Family: "apt", Root: "/nonexistent"}, Version: "test", Hostname: func() (string, error) { return "node-a", nil }, DiskSpace: func(string) (host.Space, error) { return host.Space{}, nil }, HTTP: &http.Client{}, ProbeTimeout: time.Minute, AuthnOwner: apiserver.KeepOwner}
+	return Deps{Exec: exec, Root: "/nonexistent", Node: "node-a", Now: func() time.Time { return now }, Interval: time.Hour, Inventory: fakeInventory, Apply: hostconfig.Apply, Guard: hostconfig.GuardLegs, Packages: pkgmgr.Manager{Exec: exec, Family: "apt"}, Version: "test", Hostname: func() (string, error) { return "node-a", nil }, DiskSpace: func(string) (host.Space, error) { return host.Space{}, nil }, HTTP: &http.Client{}, ProbeTimeout: time.Minute, AuthnOwner: apiserver.KeepOwner}
 }
 
-func createHost(t *testing.T, name string, managed bool, window string) {
+func createHost(t *testing.T, name string, managed bool) {
 	t.Helper()
-	h := &v1alpha1.Host{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: v1alpha1.HostSpec{Roles: []string{"workload"}, Management: v1alpha1.ManagementSpec{Enabled: managed}, MaintenanceWindow: window}}
+	h := &v1alpha1.Host{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: v1alpha1.HostSpec{Roles: []string{"workload"}, Management: v1alpha1.ManagementSpec{Enabled: managed}}}
 	if err := k8sClient.Create(context.Background(), h); err != nil {
 		t.Fatal(err)
 	}
@@ -56,7 +55,7 @@ func getHost(t *testing.T, name string) v1alpha1.Host {
 }
 
 func TestTickReportsEtcdHealth(t *testing.T) {
-	createHost(t, "node-etcd", false, "")
+	createHost(t, "node-etcd", false)
 	deps := newDeps(&host.FakeExec{}, time.Now())
 	deps.Root = t.TempDir()
 	deps.Node = "node-etcd"
@@ -105,7 +104,7 @@ func hungNodeReads(t *testing.T) client.Client {
 }
 
 func TestTickBoundsHungProbes(t *testing.T) {
-	createHost(t, "node-hung", false, "")
+	createHost(t, "node-hung", false)
 	createNode(t, "node-hung", "10.0.0.13")
 	deps := newDeps(&host.FakeExec{}, time.Now())
 	deps.Root = t.TempDir()
@@ -150,7 +149,7 @@ func TestTickBoundsHungProbes(t *testing.T) {
 }
 
 func TestTickWritesInventoryOnly(t *testing.T) {
-	createHost(t, "node-a", false, "")
+	createHost(t, "node-a", false)
 	exec := &host.FakeExec{}
 	if err := Tick(context.Background(), k8sClient, newDeps(exec, time.Now())); err != nil {
 		t.Fatal(err)
@@ -180,7 +179,7 @@ func hostChanges(calls []string) []string {
 }
 
 func TestTickReportsHostFacts(t *testing.T) {
-	createHost(t, "node-a", false, "")
+	createHost(t, "node-a", false)
 	exec := &host.FakeExec{Responses: map[string]string{"/usr/local/bin/k0s status -o json": `{"Version":"v1.36.3+k0s.0"}`, "/usr/local/bin/k0s version": "v1.36.2+k0s.0\n", "timedatectl show -p NTPSynchronized --value": "yes\n"}}
 	deps := newDeps(exec, time.Now())
 	deps.Version = "v0.3.0"
@@ -223,7 +222,7 @@ func TestNodeInternalIP(t *testing.T) {
 }
 
 func TestTickReportsDepotOnlyWithBundles(t *testing.T) {
-	createHost(t, "node-a", false, "")
+	createHost(t, "node-a", false)
 	createNode(t, "node-a", "10.0.0.11")
 	root := t.TempDir()
 	deps := newDeps(&host.FakeExec{}, time.Now())
@@ -251,7 +250,7 @@ func TestTickReportsDepotOnlyWithBundles(t *testing.T) {
 }
 
 func TestTickReportsTheRestoreMarker(t *testing.T) {
-	createHost(t, "node-a", false, "")
+	createHost(t, "node-a", false)
 	root := t.TempDir()
 	deps := newDeps(&host.FakeExec{}, time.Now())
 	deps.Root = root
@@ -278,7 +277,7 @@ func TestTickReportsTheRestoreMarker(t *testing.T) {
 }
 
 func TestTickOmitsAppliedWhenUnmanaged(t *testing.T) {
-	createHost(t, "node-a", false, "")
+	createHost(t, "node-a", false)
 	if err := Tick(context.Background(), k8sClient, newDeps(&host.FakeExec{}, time.Now())); err != nil {
 		t.Fatal(err)
 	}
@@ -293,7 +292,7 @@ func TestTickOmitsAppliedWhenUnmanaged(t *testing.T) {
 }
 
 func TestTickAppliesHostConfigWhenManaged(t *testing.T) {
-	createHost(t, "node-a", true, "")
+	createHost(t, "node-a", true)
 	hc := &v1alpha1.HostConfig{ObjectMeta: metav1.ObjectMeta{Name: "node-a"}, Spec: v1alpha1.HostConfigSpec{Sysctls: map[string]string{"net.ipv4.ip_forward": "1"}}}
 	if err := k8sClient.Create(context.Background(), hc); err != nil {
 		t.Fatal(err)
@@ -331,7 +330,7 @@ func TestTickAppliesHostConfigWhenManaged(t *testing.T) {
 }
 
 func TestTickReportsMissingHostConfig(t *testing.T) {
-	createHost(t, "node-a", true, "")
+	createHost(t, "node-a", true)
 	if err := Tick(context.Background(), k8sClient, newDeps(&host.FakeExec{}, time.Now())); err != nil {
 		t.Fatal(err)
 	}
@@ -349,7 +348,7 @@ func TestTickReportsMissingHostConfig(t *testing.T) {
 // NetworkManager in the inventory and a managed host without it gets a
 // clear condition.
 func TestTickReportsWhetherNMStateCanRunOnAManagedHost(t *testing.T) {
-	createHost(t, "node-a", true, "")
+	createHost(t, "node-a", true)
 	deps := newDeps(&host.FakeExec{}, time.Now())
 	if err := Tick(context.Background(), k8sClient, deps); err != nil {
 		t.Fatal(err)
@@ -374,7 +373,7 @@ func TestTickReportsWhetherNMStateCanRunOnAManagedHost(t *testing.T) {
 }
 
 func TestTickReportsNoNMStateConditionWhenUnmanaged(t *testing.T) {
-	createHost(t, "node-a", false, "")
+	createHost(t, "node-a", false)
 	if err := Tick(context.Background(), k8sClient, newDeps(&host.FakeExec{}, time.Now())); err != nil {
 		t.Fatal(err)
 	}
@@ -383,89 +382,8 @@ func TestTickReportsNoNMStateConditionWhenUnmanaged(t *testing.T) {
 	}
 }
 
-func TestTickRunsSecurityUpdateInWindow(t *testing.T) {
-	createHost(t, "node-a", true, "Sat 02:00-05:00")
-	root := t.TempDir()
-	exec := &host.FakeExec{Responses: map[string]string{"apt-get update": "", "unattended-upgrade -v": ""}}
-	saturday := time.Date(2026, time.September, 12, 3, 0, 0, 0, time.Local)
-	deps := newDeps(exec, saturday)
-	deps.Root = root
-	deps.Packages = pkgmgr.Manager{Exec: exec, Family: "apt", Root: root}
-	if err := Tick(context.Background(), k8sClient, deps); err != nil {
-		t.Fatal(err)
-	}
-	if changes := hostChanges(exec.Calls); len(changes) != 2 {
-		t.Fatalf("calls %v", changes)
-	}
-	h := getHost(t, "node-a")
-	if v1alpha1.IsConditionTrue(h.Status.Conditions, v1alpha1.ConditionRebootPending) {
-		t.Fatal("no reboot pending without the marker file")
-	}
-	pkgmgr.TouchSentinel(root)
-	if err := Tick(context.Background(), k8sClient, deps); err != nil {
-		t.Fatal(err)
-	}
-	h = getHost(t, "node-a")
-	if !v1alpha1.IsConditionTrue(h.Status.Conditions, v1alpha1.ConditionRebootPending) {
-		t.Fatalf("conditions %+v", h.Status.Conditions)
-	}
-}
-
-func TestTickReportsUpdateFailure(t *testing.T) {
-	createHost(t, "node-update", true, "Sat 02:00-05:00")
-	root := t.TempDir()
-	updateErr := errors.New("apt lock held")
-	exec := &host.FakeExec{Responses: map[string]string{"apt-get update": ""}, Errors: map[string]error{"apt-get update": updateErr}}
-	saturday := time.Date(2026, time.September, 12, 3, 0, 0, 0, time.Local)
-	deps := newDeps(exec, saturday)
-	deps.Node = "node-update"
-	deps.Root = root
-	deps.Packages = pkgmgr.Manager{Exec: exec, Family: "apt", Root: root}
-	if err := Tick(context.Background(), k8sClient, deps); err != nil {
-		t.Fatal(err)
-	}
-	cond := requireCondition(t, "node-update", v1alpha1.ConditionRebootPending)
-	if cond.Status != metav1.ConditionFalse || cond.Reason != "UpdateFailed" || cond.Message != updateErr.Error() {
-		t.Fatalf("condition %+v", cond)
-	}
-}
-
-func TestTickReportsRebootProbeFailure(t *testing.T) {
-	createHost(t, "node-probe", true, "Sat 02:00-05:00")
-	root := t.TempDir()
-	probeErr := &host.ExitError{Code: 3}
-	exec := &host.FakeExec{
-		Responses: map[string]string{"dnf upgrade -y --security": "", "needs-restarting -r": ""},
-		Errors:    map[string]error{"needs-restarting -r": probeErr},
-	}
-	saturday := time.Date(2026, time.September, 12, 3, 0, 0, 0, time.Local)
-	deps := newDeps(exec, saturday)
-	deps.Node = "node-probe"
-	deps.Root = root
-	deps.Packages = pkgmgr.Manager{Exec: exec, Family: "dnf", Root: root}
-	if err := Tick(context.Background(), k8sClient, deps); err != nil {
-		t.Fatal(err)
-	}
-	cond := requireCondition(t, "node-probe", v1alpha1.ConditionRebootPending)
-	if cond.Status != metav1.ConditionFalse || cond.Reason != "ProbeFailed" || cond.Message != probeErr.Error() {
-		t.Fatalf("condition %+v", cond)
-	}
-}
-
-func TestTickSkipsUpdateOutsideWindow(t *testing.T) {
-	createHost(t, "node-a", true, "Sat 02:00-05:00")
-	exec := &host.FakeExec{}
-	monday := time.Date(2026, time.September, 14, 3, 0, 0, 0, time.Local)
-	if err := Tick(context.Background(), k8sClient, newDeps(exec, monday)); err != nil {
-		t.Fatal(err)
-	}
-	if changes := hostChanges(exec.Calls); len(changes) != 0 {
-		t.Fatalf("calls %v", changes)
-	}
-}
-
 func TestApplyStatusKeepsOtherManagersFields(t *testing.T) {
-	createHost(t, "node-a", false, "")
+	createHost(t, "node-a", false)
 	h := getHost(t, "node-a")
 	h.Status.KubernetesVersion = "v1.36.3"
 	if err := k8sClient.Status().Update(context.Background(), &h); err != nil {
@@ -523,7 +441,7 @@ func backdateConditions(t *testing.T, name string, at time.Time) {
 }
 
 func TestTickKeepsTransitionTimeUntilStatusChanges(t *testing.T) {
-	createHost(t, "node-stable", false, "")
+	createHost(t, "node-stable", false)
 	exec := &host.FakeExec{ResponsePrefixes: map[string]string{"sysctl -p ": ""}}
 	deps := newDeps(exec, time.Now())
 	deps.Node = "node-stable"
@@ -551,63 +469,8 @@ func TestTickKeepsTransitionTimeUntilStatusChanges(t *testing.T) {
 	}
 }
 
-func TestTickKeepsRebootPendingOutsideWindow(t *testing.T) {
-	createHost(t, "node-carry", true, "Sat 02:00-05:00")
-	root := t.TempDir()
-	exec := &host.FakeExec{Responses: map[string]string{"apt-get update": "", "unattended-upgrade -v": ""}}
-	deps := newDeps(exec, time.Date(2026, time.September, 12, 3, 0, 0, 0, time.Local))
-	deps.Node = "node-carry"
-	deps.Root = root
-	deps.Packages = pkgmgr.Manager{Exec: exec, Family: "apt", Root: root}
-	if err := pkgmgr.TouchSentinel(root); err != nil {
-		t.Fatal(err)
-	}
-	if err := Tick(context.Background(), k8sClient, deps); err != nil {
-		t.Fatal(err)
-	}
-	cond := requireCondition(t, "node-carry", v1alpha1.ConditionRebootPending)
-	if cond.Status != metav1.ConditionTrue || cond.Reason != "SecurityUpdate" {
-		t.Fatalf("condition %+v", cond)
-	}
-	calls := len(hostChanges(exec.Calls))
-	monday := time.Date(2026, time.September, 14, 3, 0, 0, 0, time.Local)
-	deps.Now = func() time.Time { return monday }
-	if err := Tick(context.Background(), k8sClient, deps); err != nil {
-		t.Fatal(err)
-	}
-	if len(hostChanges(exec.Calls)) != calls {
-		t.Fatalf("a closed window must run nothing: %v", hostChanges(exec.Calls))
-	}
-	cond = requireCondition(t, "node-carry", v1alpha1.ConditionRebootPending)
-	if cond.Status != metav1.ConditionTrue || cond.Reason != "SecurityUpdate" {
-		t.Fatalf("a pending reboot must survive a closed window: %+v", cond)
-	}
-}
-
-func TestTickReportsInvalidWindow(t *testing.T) {
-	window := "Someday 02:00-05:00"
-	createHost(t, "node-badwindow", true, window)
-	exec := &host.FakeExec{}
-	deps := newDeps(exec, time.Now())
-	deps.Node = "node-badwindow"
-	if err := Tick(context.Background(), k8sClient, deps); err != nil {
-		t.Fatal(err)
-	}
-	if changes := hostChanges(exec.Calls); len(changes) != 0 {
-		t.Fatalf("calls %v", changes)
-	}
-	_, parseErr := maintenance.Parse(window)
-	if parseErr == nil {
-		t.Fatal("the window must not parse")
-	}
-	cond := requireCondition(t, "node-badwindow", v1alpha1.ConditionRebootPending)
-	if cond.Status != metav1.ConditionFalse || cond.Reason != "InvalidWindow" || cond.Message != parseErr.Error() {
-		t.Fatalf("condition %+v", cond)
-	}
-}
-
 func TestTickReportsFirstFailedStep(t *testing.T) {
-	createHost(t, "node-failing", true, "")
+	createHost(t, "node-failing", true)
 	createHostConfig(t, "node-failing", v1alpha1.HostConfigSpec{Modules: []string{"dummy"}})
 	exec := &host.FakeExec{
 		Responses:        map[string]string{"modprobe dummy": ""},
@@ -627,7 +490,7 @@ func TestTickReportsFirstFailedStep(t *testing.T) {
 }
 
 func TestTickReturnsInventoryErrorAndStillWritesStatus(t *testing.T) {
-	createHost(t, "node-noinv", false, "")
+	createHost(t, "node-noinv", false)
 	gather := errors.New("gather failed")
 	deps := newDeps(&host.FakeExec{}, time.Now())
 	deps.Node = "node-noinv"
@@ -661,7 +524,7 @@ func (f flakyWatchClient) Watch(ctx context.Context, list client.ObjectList, opt
 }
 
 func TestRunRetriesTheWatchUntilItSucceeds(t *testing.T) {
-	createHost(t, "node-a", false, "")
+	createHost(t, "node-a", false)
 	watching, err := client.NewWithWatch(cfg, client.Options{Scheme: k8sClient.Scheme()})
 	if err != nil {
 		t.Fatal(err)
@@ -714,7 +577,7 @@ func (c closingWatchClient) Watch(context.Context, client.ObjectList, ...client.
 }
 
 func TestRunWaitsATickBeforeRewatching(t *testing.T) {
-	createHost(t, "node-a", false, "")
+	createHost(t, "node-a", false)
 	watching, err := client.NewWithWatch(cfg, client.Options{Scheme: k8sClient.Scheme()})
 	if err != nil {
 		t.Fatal(err)
@@ -741,7 +604,7 @@ func TestRunWaitsATickBeforeRewatching(t *testing.T) {
 }
 
 func TestRunWakesForOwnNodeUpgrades(t *testing.T) {
-	createHost(t, "node-a", false, "")
+	createHost(t, "node-a", false)
 	createReleases(t)
 	watching, err := client.NewWithWatch(cfg, client.Options{Scheme: k8sClient.Scheme()})
 	if err != nil {
@@ -770,7 +633,7 @@ func TestRunWakesForOwnNodeUpgrades(t *testing.T) {
 
 func legsGuardEnv(t *testing.T, node string) (Deps, *host.FakeExec) {
 	t.Helper()
-	createHost(t, node, true, "")
+	createHost(t, node, true)
 	createHostConfig(t, node, v1alpha1.HostConfigSpec{TenantLegs: []v1alpha1.TenantLegSpec{{Interface: "br-public.30", AllowSources: []string{"100.65.0.1/32"}}}})
 	exec := &host.FakeExec{
 		Responses:        map[string]string{"nft list table inet bedrock_legs": "table inet bedrock_legs {\n}\n"},
@@ -831,72 +694,16 @@ func TestTickReportsAGuardThatCannotBeRepaired(t *testing.T) {
 	}
 }
 
-// kured's sentinel command asks the operator whether a reboot is safe
-// before kured takes its lock. The operator checks the hosts whose agent
-// reports the sentinel; the field must also go when the sentinel goes.
-func TestTickReportsTheRebootSentinelOfAManagedHost(t *testing.T) {
-	createHost(t, "node-a", true, "")
-	deps := newDeps(&host.FakeExec{ResponsePrefixes: map[string]string{"sysctl -p ": ""}}, time.Now())
-	deps.Root = t.TempDir()
-	tick := func() bool {
-		t.Helper()
-		if err := Tick(context.Background(), k8sClient, deps); err != nil {
-			t.Fatal(err)
-		}
-		return getHost(t, "node-a").Status.RebootRequired
-	}
-	if tick() {
-		t.Fatal("no sentinel, no reboot")
-	}
-	if err := pkgmgr.TouchSentinel(deps.Root); err != nil {
-		t.Fatal(err)
-	}
-	if !tick() {
-		t.Fatal("the sentinel must be reported")
-	}
-	if err := os.Remove(filepath.Join(deps.Root, pkgmgr.Sentinel)); err != nil {
-		t.Fatal(err)
-	}
-	if tick() {
-		t.Fatal("the report must go with the sentinel")
-	}
-}
-
-func TestTickReportsNoRebootOfAnUnmanagedHost(t *testing.T) {
-	createHost(t, "node-a", false, "")
-	deps := newDeps(&host.FakeExec{}, time.Now())
-	deps.Root = t.TempDir()
-	if err := pkgmgr.TouchSentinel(deps.Root); err != nil {
-		t.Fatal(err)
-	}
-	if err := Tick(context.Background(), k8sClient, deps); err != nil {
-		t.Fatal(err)
-	}
-	if getHost(t, "node-a").Status.RebootRequired {
-		t.Fatal("kured does not run on an unmanaged host; the operator must not check it")
-	}
-}
-
-// The operator rewrites the reboot checks every 10 seconds while a host
-// needs a reboot; that must not run the whole agent loop (inventory,
-// package updates) each time. Any other change still wakes it.
-func TestOnlyReportsChangedIgnoresTheChecksOfTheOperator(t *testing.T) {
-	before := &v1alpha1.Host{ObjectMeta: metav1.ObjectMeta{Name: "node-a", ResourceVersion: "1"}, Status: v1alpha1.HostStatus{RebootRequired: true}}
-	checked := before.DeepCopy()
-	checked.ResourceVersion = "2"
-	checked.Status.RebootPrecheck = &v1alpha1.RebootGateStatus{Allowed: false, CheckedAt: metav1.Now(), Message: "the Node n1 is cordoned"}
-	checked.Status.RebootGate = &v1alpha1.RebootGateStatus{CheckedAt: metav1.Now()}
-	if !onlyReportsChanged(before, checked) {
-		t.Fatal("a new reboot check alone must not wake the agent")
-	}
-	changed := checked.DeepCopy()
+func TestOnlyReportsChangedWakesForSpecAndFencingChanges(t *testing.T) {
+	before := &v1alpha1.Host{ObjectMeta: metav1.ObjectMeta{Name: "node-a"}}
+	changed := before.DeepCopy()
 	changed.Spec.Management.Enabled = true
-	if onlyReportsChanged(checked, changed) {
+	if onlyReportsChanged(before, changed) {
 		t.Fatal("a spec change must wake the agent")
 	}
-	fenced := checked.DeepCopy()
+	fenced := before.DeepCopy()
 	fenced.Status.Fencing = &v1alpha1.HostFencingStatus{Phase: v1alpha1.FencePhaseSuspected}
-	if onlyReportsChanged(checked, fenced) || onlyReportsChanged(nil, checked) {
+	if onlyReportsChanged(before, fenced) || onlyReportsChanged(nil, before) {
 		t.Fatal("other status changes and the first event must wake the agent")
 	}
 }
@@ -916,7 +723,6 @@ func TestOnlyReportsChangedIgnoresTheOwnReportsOfTheAgent(t *testing.T) {
 	written.Status.Checks.VarLibFreeBytes -= 4096
 	written.Status.Inventory.MemoryBytes = 16 << 30
 	written.Status.ReportedAt = &reported
-	written.Status.RebootRequired = true
 	if !onlyReportsChanged(before, written) {
 		t.Fatal("the own status write of the agent must not wake it")
 	}
@@ -932,7 +738,7 @@ func TestOnlyReportsChangedIgnoresTheOwnReportsOfTheAgent(t *testing.T) {
 // F-shutdown-linger: a worker gets the new agent after K0sUpdate and has no
 // K0sReconfigure step, so the agent writes the k0s drop-in when it starts.
 func TestRunAddsTheK0sShutdownDropIn(t *testing.T) {
-	createHost(t, "node-a", false, "")
+	createHost(t, "node-a", false)
 	watching, err := client.NewWithWatch(cfg, client.Options{Scheme: k8sClient.Scheme()})
 	if err != nil {
 		t.Fatal(err)

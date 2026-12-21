@@ -38,7 +38,7 @@ func TestApplyRunsEveryStep(t *testing.T) {
 		Units:             []v1alpha1.UnitSpec{{Name: "demo.service", Content: "[Unit]\nDescription=demo\n", Enabled: true}},
 		ContainerdMirrors: []v1alpha1.MirrorSpec{{Registry: "_default", Endpoint: "https://mirror.example"}, {Registry: "quay.io", Endpoint: "https://quay-mirror.example"}},
 	}
-	steps := Apply(context.Background(), Deps{Exec: exec, Root: root, Packages: pkgmgr.Manager{Exec: exec, Family: "dnf", Root: root}}, spec)
+	steps := Apply(context.Background(), Deps{Exec: exec, Root: root, Packages: pkgmgr.Manager{Exec: exec, Family: "dnf"}}, spec)
 	if Failed(steps) {
 		t.Fatalf("steps %+v", steps)
 	}
@@ -79,7 +79,7 @@ func TestApplyContinuesAfterFailure(t *testing.T) {
 		Errors:           map[string]error{"modprobe missing": &host.ExitError{Code: 1}},
 	}
 	spec := v1alpha1.HostConfigSpec{Modules: []string{"missing"}, Sysctls: map[string]string{"a": "1"}}
-	steps := Apply(context.Background(), Deps{Exec: exec, Root: root, Packages: pkgmgr.Manager{Exec: exec, Family: "apt", Root: root}}, spec)
+	steps := Apply(context.Background(), Deps{Exec: exec, Root: root, Packages: pkgmgr.Manager{Exec: exec, Family: "apt"}}, spec)
 	if !Failed(steps) {
 		t.Fatal("expected failure")
 	}
@@ -99,7 +99,7 @@ func TestApplyTriesEveryModule(t *testing.T) {
 		Errors:           map[string]error{"modprobe kvm": &host.ExitError{Code: 1}, "modprobe vhost_net": &host.ExitError{Code: 1}},
 	}
 	spec := v1alpha1.HostConfigSpec{Modules: []string{"kvm", "vhost_net"}, Sysctls: map[string]string{"a": "1"}}
-	steps := Apply(context.Background(), Deps{Exec: exec, Root: root, Packages: pkgmgr.Manager{Exec: exec, Family: "apt", Root: root}}, spec)
+	steps := Apply(context.Background(), Deps{Exec: exec, Root: root, Packages: pkgmgr.Manager{Exec: exec, Family: "apt"}}, spec)
 	modules := stateOf(steps, "modules")
 	if modules.State != "Failed" {
 		t.Fatalf("modules %+v", modules)
@@ -118,7 +118,7 @@ func TestApplyTriesEveryModule(t *testing.T) {
 func TestApplyDisablesUnits(t *testing.T) {
 	root := t.TempDir()
 	exec := &host.FakeExec{Responses: map[string]string{"systemctl daemon-reload": "", "systemctl disable --now old.service": ""}, ResponsePrefixes: map[string]string{"sysctl -p ": ""}}
-	steps := Apply(context.Background(), Deps{Exec: exec, Root: root, Packages: pkgmgr.Manager{Exec: exec, Family: "apt", Root: root}}, v1alpha1.HostConfigSpec{Units: []v1alpha1.UnitSpec{{Name: "old.service", Content: "[Unit]\n", Enabled: false}}})
+	steps := Apply(context.Background(), Deps{Exec: exec, Root: root, Packages: pkgmgr.Manager{Exec: exec, Family: "apt"}}, v1alpha1.HostConfigSpec{Units: []v1alpha1.UnitSpec{{Name: "old.service", Content: "[Unit]\n", Enabled: false}}})
 	if stateOf(steps, "units").State != "Applied" {
 		t.Fatalf("units %+v", stateOf(steps, "units"))
 	}
@@ -137,7 +137,7 @@ func TestApplyRestartsChangedEnabledUnits(t *testing.T) {
 	}
 	exec := &host.FakeExec{ResponsePrefixes: map[string]string{"systemctl ": "", "sysctl -p ": ""}}
 	units := []v1alpha1.UnitSpec{{Name: "app.service", Content: "new", Enabled: true}, {Name: "same.service", Content: "same", Enabled: true}, {Name: "off.service", Content: "new", Enabled: false}}
-	steps := Apply(context.Background(), Deps{Exec: exec, Root: root, Packages: pkgmgr.Manager{Exec: exec, Family: "apt", Root: root}}, v1alpha1.HostConfigSpec{Units: units})
+	steps := Apply(context.Background(), Deps{Exec: exec, Root: root, Packages: pkgmgr.Manager{Exec: exec, Family: "apt"}}, v1alpha1.HostConfigSpec{Units: units})
 	if stateOf(steps, "units").State != "Applied" {
 		t.Fatalf("units %+v", stateOf(steps, "units"))
 	}
@@ -170,7 +170,7 @@ func TestApplyRemovesMirrorsNoLongerWanted(t *testing.T) {
 		}
 	}
 	exec := &host.FakeExec{ResponsePrefixes: map[string]string{"sysctl -p ": ""}}
-	steps := Apply(context.Background(), Deps{Exec: exec, Root: root, Packages: pkgmgr.Manager{Exec: exec, Family: "apt", Root: root}}, v1alpha1.HostConfigSpec{})
+	steps := Apply(context.Background(), Deps{Exec: exec, Root: root, Packages: pkgmgr.Manager{Exec: exec, Family: "apt"}}, v1alpha1.HostConfigSpec{})
 	if stateOf(steps, "containerdMirrors").State != "Applied" {
 		t.Fatalf("containerdMirrors %+v", stateOf(steps, "containerdMirrors"))
 	}
@@ -193,7 +193,7 @@ func TestApplyReportsAHandWrittenMirrorDir(t *testing.T) {
 	}
 	exec := &host.FakeExec{ResponsePrefixes: map[string]string{"sysctl -p ": ""}}
 	spec := v1alpha1.HostConfigSpec{ContainerdMirrors: []v1alpha1.MirrorSpec{{Registry: "_default", Endpoint: "https://mirror.example"}}}
-	steps := Apply(context.Background(), Deps{Exec: exec, Root: root, Packages: pkgmgr.Manager{Exec: exec, Family: "apt", Root: root}}, spec)
+	steps := Apply(context.Background(), Deps{Exec: exec, Root: root, Packages: pkgmgr.Manager{Exec: exec, Family: "apt"}}, spec)
 	got := stateOf(steps, "containerdMirrors")
 	if got.State != StateFailed || !strings.Contains(got.Message, filepath.Dir(handWritten)) || !strings.Contains(got.Message, "hand-written") {
 		t.Fatalf("containerdMirrors %+v", got)
@@ -215,7 +215,7 @@ func TestApplyLoadsTheContainerdAppArmorProfile(t *testing.T) {
 	}
 	profile := filepath.Join(root, host.ContainerdAppArmorFile)
 	exec := &host.FakeExec{ResponsePrefixes: map[string]string{"sysctl -p ": ""}, Responses: map[string]string{"apparmor_parser -r " + profile: ""}}
-	steps := Apply(context.Background(), Deps{Exec: exec, Root: root, Packages: pkgmgr.Manager{Exec: exec, Family: "apt", Root: root}}, v1alpha1.HostConfigSpec{})
+	steps := Apply(context.Background(), Deps{Exec: exec, Root: root, Packages: pkgmgr.Manager{Exec: exec, Family: "apt"}}, v1alpha1.HostConfigSpec{})
 	if stateOf(steps, "containerdAppArmor").State != "Applied" {
 		t.Fatalf("containerdAppArmor %+v", stateOf(steps, "containerdAppArmor"))
 	}
@@ -227,7 +227,7 @@ func TestApplyLoadsTheContainerdAppArmorProfile(t *testing.T) {
 func TestApplyKeepsLVMOffTheGuestVolumes(t *testing.T) {
 	root := t.TempDir()
 	exec := &host.FakeExec{ResponsePrefixes: map[string]string{"sysctl -p ": ""}}
-	deps := Deps{Exec: exec, Root: root, Packages: pkgmgr.Manager{Exec: exec, Family: "apt", Root: root}}
+	deps := Deps{Exec: exec, Root: root, Packages: pkgmgr.Manager{Exec: exec, Family: "apt"}}
 	if got := stateOf(Apply(context.Background(), deps, v1alpha1.HostConfigSpec{}), "lvmFilter"); got.State != "Skipped" || got.Message != "lvm2 is not installed" {
 		t.Fatalf("lvmFilter without lvm2 %+v", got)
 	}

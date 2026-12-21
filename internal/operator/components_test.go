@@ -98,7 +98,7 @@ func TestReportComponent(t *testing.T) {
 func TestComponentWritesOnlyInTheComponentsPhase(t *testing.T) {
 	status := inPhase(v1alpha1.PhaseWorkers)
 	status.Components = []v1alpha1.ComponentStatus{{Name: "old", Available: true}}
-	status.Upgrade.Message = "workers: node-a rebooting"
+	status.Upgrade.Message = "workers: node-a drained"
 	if got := resetComponents(status); !reflect.DeepEqual(got, status) {
 		t.Fatalf("resetComponents changed a status outside PhaseComponents: %+v", got)
 	}

@@ -2,16 +2,11 @@ package pkgmgr
 
 import (
 	"context"
-	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
 	"strings"
 
 	"github.com/cloudyfolks-io/bedrock/internal/host"
 )
-
-const Sentinel = "var/run/reboot-required"
 
 var families = map[string]string{
 	"ubuntu": "apt", "debian": "apt",
@@ -22,7 +17,6 @@ var families = map[string]string{
 type Manager struct {
 	Exec   host.Exec
 	Family string
-	Root   string
 }
 
 func Detect(osID string) (string, error) {
@@ -75,75 +69,4 @@ func (m Manager) missing(ctx context.Context, packages []string) []string {
 		}
 	}
 	return missing
-}
-
-func (m Manager) SecurityUpdate(ctx context.Context) error {
-	var commands [][]string
-	switch m.Family {
-	case "apt":
-		commands = [][]string{{"apt-get", "update"}, {"unattended-upgrade", "-v"}}
-	case "dnf":
-		commands = [][]string{{"dnf", "upgrade", "-y", "--security"}}
-	case "zypper":
-		commands = [][]string{{"zypper", "--non-interactive", "patch", "--category", "security"}}
-	default:
-		return fmt.Errorf("unknown package family %q", m.Family)
-	}
-	for _, command := range commands {
-		if _, err := m.Exec.Run(ctx, command[0], command[1:]...); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func (m Manager) RebootRequired(ctx context.Context) (bool, error) {
-	switch m.Family {
-	case "apt":
-		return SentinelExists(m.Root)
-	case "dnf":
-		_, err := m.Exec.Run(ctx, "needs-restarting", "-r")
-		return exitMeansReboot(err, 1)
-	case "zypper":
-		_, err := m.Exec.Run(ctx, "zypper", "needs-rebooting")
-		return exitMeansReboot(err, 102)
-	default:
-		return false, fmt.Errorf("unknown package family %q", m.Family)
-	}
-}
-
-func exitMeansReboot(err error, code int) (bool, error) {
-	if err == nil {
-		return false, nil
-	}
-	var exit *host.ExitError
-	if errors.As(err, &exit) && exit.Code == code {
-		return true, nil
-	}
-	return false, err
-}
-
-// SentinelExists tells whether the reboot sentinel of kured exists under
-// root.
-func SentinelExists(root string) (bool, error) {
-	_, err := os.Stat(filepath.Join(root, Sentinel))
-	if err == nil {
-		return true, nil
-	}
-	if os.IsNotExist(err) {
-		return false, nil
-	}
-	return false, err
-}
-
-func TouchSentinel(root string) error {
-	path := filepath.Join(root, Sentinel)
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return err
-	}
-	file, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY, 0o644)
-	if err != nil {
-		return err
-	}
-	return file.Close()
 }

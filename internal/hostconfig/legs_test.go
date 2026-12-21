@@ -68,7 +68,7 @@ func TestRenderLegsRulesetRejectsUnsafeInput(t *testing.T) {
 }
 
 func legsDeps(root string, exec *host.FakeExec) Deps {
-	return Deps{Exec: exec, Root: root, Packages: pkgmgr.Manager{Exec: exec, Family: "apt", Root: root}}
+	return Deps{Exec: exec, Root: root, Packages: pkgmgr.Manager{Exec: exec, Family: "apt"}}
 }
 
 const (
@@ -229,7 +229,7 @@ func TestLegsStepRepairsAMissingTable(t *testing.T) {
 	root, fake := installedLegs(t)
 	fake.Calls = nil
 	exec := &flushedRuleset{FakeExec: fake, flushed: true}
-	deps := Deps{Exec: exec, Root: root, Packages: pkgmgr.Manager{Exec: fake, Family: "apt", Root: root}}
+	deps := Deps{Exec: exec, Root: root, Packages: pkgmgr.Manager{Exec: fake, Family: "apt"}}
 	if _, err := legsStep(context.Background(), deps, v1alpha1.HostConfigSpec{TenantLegs: productionLegs}); err != nil {
 		t.Fatal(err)
 	}

@@ -17,7 +17,6 @@ const (
 	ConditionImagesImported     = "ImagesImported"
 	ConditionEtcdOffClusterCopy = "EtcdOffClusterCopy"
 	ConditionMaintenanceMode    = "MaintenanceMode"
-	ConditionRebootPending      = "RebootPending"
 	ConditionTenantLegsPresent  = "TenantLegsPresent"
 	ConditionFenced             = "Fenced"
 	ConditionBMCVerified        = "BMCVerified"
@@ -154,6 +153,8 @@ type HostSpec struct {
 	Roles []string `json:"roles"`
 	// +optional
 	Management ManagementSpec `json:"management,omitempty"`
+	// MaintenanceWindow limits automatic k0s certificate renewal to the
+	// given days and times (for example, "Sun 02:00-04:00").
 	// +optional
 	MaintenanceWindow string `json:"maintenanceWindow,omitempty"`
 	// Maintenance asks the operator to take the host out of service: it
@@ -470,35 +471,6 @@ type HostStatus struct {
 	// BMCCheckedAt is the last identity check of the BMC.
 	// +optional
 	BMCCheckedAt *metav1.Time `json:"bmcCheckedAt,omitempty"`
-	// RebootGate is the check of the operator, right before kured reboots
-	// the host: Ceph HEALTH_OK now (or degraded only by the drain of this
-	// host) and no other host down, cordoned or fenced. bedrock reboot-gate
-	// waits for a check made after it started.
-	// +optional
-	RebootGate *RebootGateStatus `json:"rebootGate,omitempty"`
-	// RebootRequired is true while /var/run/reboot-required exists on a
-	// managed host, as its agent reports.
-	// +optional
-	RebootRequired bool `json:"rebootRequired,omitempty"`
-	// RebootPrecheck is the check of the operator while the host needs a
-	// reboot, before kured takes its lock and drains the host: Ceph
-	// HEALTH_OK with every PG active+clean, no other host down, cordoned or
-	// fenced, and the host itself not fenced. kured's sentinel command,
-	// bedrock reboot-gate --check, reports a pending reboot only after a
-	// check made after it started allows it.
-	// +optional
-	RebootPrecheck *RebootGateStatus `json:"rebootPrecheck,omitempty"`
-}
-
-// RebootGateStatus is one check of the reboot gate of a host.
-type RebootGateStatus struct {
-	// Allowed is true when the host may reboot now.
-	Allowed bool `json:"allowed"`
-	// CheckedAt is the time of the check.
-	CheckedAt metav1.Time `json:"checkedAt"`
-	// Message says why the reboot waits.
-	// +optional
-	Message string `json:"message,omitempty"`
 }
 
 // +kubebuilder:object:root=true

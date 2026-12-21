@@ -305,10 +305,11 @@ The old strategy stays in force until then.
 Set the Setting before the first VM exists.
 The installer sets `LiveMigrate` on ir-central-1 before any VM exists, so no VM there has a restart pending.
 
-A kured reboot starts a drain.
-With `LiveMigrate`, one VM that cannot migrate blocks the reboot of its node.
-With `LiveMigrateIfPossible`, the reboot stops this VM.
-Check the condition `LiveMigratable` of a VM before you plan a reboot.
+Before you update or reboot a host, check the `LiveMigratable` condition of each VM and drain the host with [Host maintenance](maintenance.md#host-maintenance).
+Maintenance mode live-migrates each VM that can migrate.
+If a VM cannot migrate, the operator refuses maintenance unless its KubeVirt VirtualMachine has the annotation `bedrock.cloudyfolks.io/allow-shutdown=true`, regardless of its eviction strategy:
+`kubectl -n <namespace> annotate virtualmachines.kubevirt.io <vm> bedrock.cloudyfolks.io/allow-shutdown=true`.
+With that annotation the operator can stop the VM, and KubeVirt starts it on another host that can take it.
 
 ## Host failure
 

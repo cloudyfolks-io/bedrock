@@ -111,9 +111,9 @@ kubectl -n bedrock-system get lease bedrock-operator -o jsonpath='{.spec.holderI
   claim of the second replica stays when the cluster shrinks below 3
   controllers; delete it by hand if you need the space.
 - **Data.** The replicas scrape the same targets on their own. A replica
-  that was down has a gap for that time; the other one has not. The panel
-  and kured query `prometheus-operated`, which resolves to both replicas, and
-  the `kube-prometheus-stack-prometheus` Service keeps a client on one replica
+  that was down has a gap for that time. The panel queries
+  `prometheus-operated`, which resolves to both replicas. The
+  `kube-prometheus-stack-prometheus` Service keeps a client on one replica
   (`sessionAffinity: ClientIP`).
 - **Alerts.** Both replicas evaluate every rule. The Prometheus operator
   drops the `prometheus_replica` label before it sends an alert, and the
@@ -193,17 +193,30 @@ kubectl get host <host> -o jsonpath='{.status.conditions[?(@.type=="NMStateAvail
 kubectl get nodes -L bedrock.cloudyfolks.io/managed,bedrock.cloudyfolks.io/network-manager
 ```
 
-Management works without NetworkManager (packages, sysctls, units, reboots);
-only the nmstate policies and `spec.network.nmstate` need it. To use them,
-install NetworkManager, move the host network to it, and enable it
-(`systemctl enable --now NetworkManager`). The agent reports it at its next
-report and the handler starts on the host.
+The agent can install missing packages and apply sysctls and systemd units
+without NetworkManager. Only the nmstate policies and `spec.network.nmstate`
+need it. To use them, install NetworkManager, move the host network to it
+and enable it (`systemctl enable --now NetworkManager`). The agent reports
+it at its next report and the handler starts on the host.
 
 ## Host maintenance
 
-Maintenance mode takes one host out of service for work on it (hardware,
-firmware, a reboot, a power-off) and brings it back. Turn it on with the
-switch on the host page of the panel, or on a controller:
+Bedrock does not update or reboot the host OS. The administrator is
+responsible for package and security updates and any required reboots.
+
+Use maintenance mode to drain one host at a time before you update or
+reboot it, power it off or work on its hardware or firmware. Wait for the
+phase `InMaintenance` before you start work. When its Kubernetes Node is
+Ready again (`kubectl wait --for=condition=Ready node/<host> --timeout=10m`),
+end maintenance and wait for `NotInMaintenance` before moving to the next
+host. The `Ready` condition of the Host object does not show this.
+
+The operator refuses maintenance on a cluster with one host, and for a
+controller when etcd would lose its quorum (two controllers). Plan an
+outage for work on those hosts.
+
+Use the switch on the host page of the panel or run these commands on a
+controller.
 
 ```
 sudo bedrock node maintenance on <host> [--wait] [--timeout 30m]    # enter
@@ -281,8 +294,8 @@ outage. It refuses when:
 - the Node of the host itself is not `Ready` (its VMs cannot migrate and its
   pods cannot be drained), or the host itself is fenced;
 - no other `Ready` and schedulable Node can take the VMs and pods;
-- kured holds its reboot lock for any host, an upgrade runs
-  (`status.upgrade` of the Cluster) or a NodeUpgrade step runs;
+- an upgrade runs (`status.upgrade` of the Cluster) or a NodeUpgrade step
+  runs;
 - the host is a controller and the other controllers would not hold an
   etcd majority: the controllers that count are `Ready`, report a healthy
   etcd member and reported in the last minutes, and are not in maintenance
@@ -373,13 +386,10 @@ is undone (event `Recordoned`), and the pods that the scheduler put on the
 host meanwhile (its monitor and OSDs wait for it, `Pending`, and start
 within a second) are drained again; end the maintenance instead.
 
-- **Reboots.** A plain reboot or power-off is fine. kured reboots a managed
-  host in maintenance too (see [Reboots with kured](#reboots-with-kured)):
-  its check accepts the Ceph warnings that come from this host only. The
-  host stays cordoned after the reboot, so its monitor and OSD pods stay
-  `Pending` until the maintenance ends; with `noout` nothing rebalances.
-- **Other hosts** do not reboot through kured and cannot enter maintenance
-  while one is in maintenance. Automatic fencing holds for the host.
+- **Reboots.** If you reboot the host, it stays cordoned. Its monitor and
+  OSD pods stay `Pending` until you end maintenance. With `noout` nothing
+  rebalances.
+- **Other hosts** cannot enter maintenance while this host is in maintenance.
 - **The Ceph monitor of the host** is out of quorum. Rook replaces a
   monitor that is out of quorum for about 20 minutes (its 10-minute timeout,
   once more because the pod is not scheduled) when another host without a
@@ -438,12 +448,8 @@ VM):
 | Leaving, to `NotInMaintenance` | 47 s to 3 min, mostly the OSD start (BlueFS expansion) |
 | Leaving to `HEALTH_OK` | 5 to 20 s more, for Rook to clear its host flag |
 
-### With kured, fencing and node removal
+### Fencing and node removal
 
-- **kured.** A maintenance waits while kured holds its lock for any host,
-  and kured's checks hold every other host while one is in maintenance.
-  kured keeps a Node cordoned after its reboot when it was cordoned at its
-  lock, as a host in maintenance is.
 - **Fencing.** Automatic fencing holds for a host with `spec.maintenance`
   and while it leaves. A manual `bedrock node fence` still works.
 - **`bedrock node remove`.** The operator leaves a host that is removed
@@ -475,158 +481,12 @@ VM):
   maintenance: Bedrock sets the flag per OSD itself, and a cluster flag
   makes the checks refuse every maintenance (`OSDMAP_FLAGS`).
 
-## Reboots with kured
-
-On a Host with `spec.management.enabled: true`, the agent writes
-`/var/run/reboot-required` when the host needs a reboot, inside the
-maintenance window of the Host (apt also writes it after an update). kured
-then drains and reboots the host, if the operator finds the reboot safe.
-
-- kured reboots one host at a time (`--concurrency=1`) and keeps the lock
-  for 5 minutes after the host is back (`--lock-release-delay=5m`).
-- **Before the lock.** kured takes its lock and drains the host before it
-  runs its reboot command, so the decision must come first. kured's
-  sentinel command (`--reboot-sentinel-command`) is
-  `nsenter -t 1 -n -u -- bedrock reboot-gate --check`. It reports a reboot
-  (exit 0) only when `/var/run/reboot-required` exists **and** a check of the
-  operator made after the command started allows it; otherwise kured sees no
-  pending reboot: it does not take the lock, annotate, cordon or drain the
-  host. The agent reports the sentinel in `status.rebootRequired` of the
-  Host (managed hosts only). While it is set, the operator checks every 10
-  seconds and writes `status.rebootPrecheck`:
-  - `ceph status`, read directly (not a scrape), is `HEALTH_OK` with every PG
-    `active+clean`. Before the drain no Ceph warning is accepted. The hosts
-    that wait share one `ceph status` per interval (a check is dated by the
-    status it used, at most 5 seconds old);
-  - no other Node is `NotReady` or cordoned, no other Host is fenced
-    (any phase of `status.fencing`) or in maintenance (any phase of
-    `status.maintenance`);
-  - the host itself is not fenced;
-  - **its own cordon.** A host that you cordoned (`kubectl cordon`) and that
-    runs a Ceph monitor or OSD does not reboot itself. kured would drain
-    it, and the monitor and OSD pods of the host do not start again on a
-    cordoned Node: Ceph would stay `HEALTH_WARN` (a monitor and the OSDs of
-    the host down, every PG with one copy less) until you uncordon it, one
-    more host failure would leave the PGs below `min_size`, and the
-    warning would hold the reboots of all other hosts. The check holds the
-    reboot with the message `the host itself is cordoned and runs Ceph
-    mon.<id>, osd.<id>, which would not start again after the reboot until
-    the host is uncordoned (uncordon it, or set spec.maintenance: true on
-    the Host to reboot it anyway)`. Either uncordon the host
-    (`kubectl uncordon <host>`; it then reboots like any other), or put
-    the Host in maintenance
-    (`kubectl patch host <host> --type merge -p '{"spec":{"maintenance":true}}'`,
-    see [Host maintenance](#host-maintenance)). Once the maintenance is
-    complete (condition `MaintenanceMode` `True`) the host reboots while
-    cordoned: in maintenance you expect the outage, and its OSDs carry
-    noout. While the maintenance is asked for but not complete (entering,
-    or refused), the check holds the reboot with `the host is entering
-    maintenance` or `its maintenance is not complete`. kured keeps a host
-    that was cordoned before its lock cordoned after the reboot, so its
-    monitor and OSDs stay down until the maintenance ends:
-    `spec.maintenance: false` uncordons the host, and Ceph is `HEALTH_OK`
-    again one or two minutes later. A cordoned host without a Ceph monitor
-    or OSD reboots itself (kured keeps it cordoned afterwards). In every
-    case the other hosts wait while it is cordoned or in maintenance.
-
-    The operator finds the monitors and OSDs of a host in the Rook objects
-    of `rook-ceph`: a `rook-ceph-mon` or `rook-ceph-osd` Deployment that is
-    pinned to the host (a node selector or a required node affinity on its
-    hostname, or the OSD label `topology-location-host`) and not scaled to
-    0, or a pod of them that runs on the Node or waits `Pending` pinned to
-    it. Rook keeps these Deployments while the daemon exists, also while
-    its pod is `Pending`. The roles of the Host do not count: a `ceph-osd`
-    host whose disks Rook has not taken runs no OSD, and Rook places its
-    monitors on any host.
-
-    A host in maintenance is drained already, so Ceph is `HEALTH_WARN`
-    before the lock (its monitor and OSDs are down and carry noout). For
-    such a host the check before the lock judges Ceph like the check after
-    the drain (below): the reboot may go when only this host degrades Ceph.
-    Outside a maintenance, do not set `noout` yourself before the reboot:
-    the check wants `HEALTH_OK`, and Rook sets `noout` on the host by
-    itself during kured's drain.
-
-  The command waits up to 45 seconds for a check made after it started and
-  compares no clocks. Without one (an operator, CRD or agent older than this
-  check, for example during an upgrade), when the Host cannot be read, or
-  when the check holds the reboot, it exits 2: kured logs
-  `sentinel command ended with unexpected exit code: 2` with the reason and
-  reboots nothing. Without the sentinel it exits 1 at once and reads nothing
-  from the API server. kured runs it before each lock attempt (every
-  `--period`, 5 minutes) and once a minute for its metric
-  `kured_reboot_required`, which therefore means "required and allowed".
-- kured also asks Prometheus (`prometheus-operated.monitoring.svc:9090`)
-  before it takes the lock. It waits while the alert
-  `BedrockRebootBlockedByCeph` fires: Ceph was not `HEALTH_OK` in the last 2
-  minutes, or the Ceph metrics are missing while monitors run. While one
-  host is in maintenance and only a host down explains the Ceph checks, the
-  alert does not fire, so that host can reboot; the checks of the operator
-  hold the other hosts. kured also waits when it cannot reach Prometheus.
-- **After the drain.** Things can change between the check and the lock
-  (another host cordoned, Ceph degraded). kured's reboot command is
-  `nsenter -t 1 -n -u -- bedrock reboot-gate -- /bin/systemctl reboot`: it
-  waits for a second check of the operator made after it started. The
-  operator makes it every 10 seconds while a Node carries kured's annotation
-  `weave.works/kured-reboot-in-progress` (set right before the lock) and
-  writes `status.rebootGate`: the same rules (kured cordons the host
-  itself when it takes the lock; for the own cordon the check reads kured's
-  lock, which records whether the Node was already cordoned then), except that the drain itself
-  stops the monitor and the OSDs of the host, so Ceph is `HEALTH_WARN`; this
-  check accepts that when it comes from this host only: the only checks are
-  `MON_DOWN`, `OSD_DOWN`, `OSD_HOST_DOWN`, `OSD_FLAGS` (the `noout` of the
-  host) and `PG_DEGRADED`, every PG is active, and every OSD that is down and
-  every monitor out of quorum is on this host. The host reboots only when
-  this check allows it. After 15 minutes without that, the command fails:
-  kured restarts, uncordons the Node, releases the lock and tries again in
-  its next period. With the check before the lock this happens only on a
-  race.
-- kured enters only the mount namespace of the host for both commands.
-  `nsenter -n -u` runs them in the network and the hostname of the host
-  too: they read the Host with the kubelet identity of
-  `/var/lib/k0s/kubelet.conf`, whose server is `https://localhost:6443` on a
-  controller and is not reachable from the network of the kured pod, and
-  they name the Host after the hostname, which is the pod name in the pod.
-- The Rook PodDisruptionBudgets block the drain of a second host while PGs
-  are degraded.
-- The alert `BedrockHostRebootHeld` fires when a host has needed a reboot
-  for 2 hours without an allowing check (see [alerts](alerts.md#bedrockhostrebootheld)).
-
-See which host holds the lock and why a reboot waits:
-
-```
-kubectl -n kube-system get ds kured -o jsonpath='{.metadata.annotations.weave\.works/kured-node-lock}'
-kubectl -n kube-system logs ds/kured | grep -i "blocked\|reboot gate"
-kubectl get host -o custom-columns=NAME:.metadata.name,REQUIRED:.status.rebootRequired,ALLOWED:.status.rebootPrecheck.allowed,CHECKED:.status.rebootPrecheck.checkedAt,WHY:.status.rebootPrecheck.message
-kubectl get host -o custom-columns=NAME:.metadata.name,ALLOWED:.status.rebootGate.allowed,CHECKED:.status.rebootGate.checkedAt,WHY:.status.rebootGate.message
-```
-
-### Upgrading to the check before the lock
-
-The release changes the arguments of the kured DaemonSet (the sentinel
-command; the sentinel is no longer mounted from the host). Until every part
-is new, reboots are held, not forced:
-
-- kured new, `bedrock` on the host old: the old binary does not know
-  `--check` and exits 2; no reboot.
-- kured new, operator or Host CRD old: no `status.rebootPrecheck` is
-  written (an old CRD drops the field); the command finds no fresh check and
-  exits 2; no reboot.
-- kured new, agent old: no `status.rebootRequired`, so the operator makes no
-  check; no reboot.
-- kured old, the rest new: kured works as before (sentinel file, Prometheus
-  gate, then the reboot command after the drain), and the operator still
-  makes the check after the drain.
-
-Reboots continue once the operator, the CRD, the agents and kured are new.
-A kured pod that the DaemonSet update restarts while it holds the lock
-uncordons its Node and releases the lock, as after any restart.
-
 ## A plain reboot or power-off
 
-Use host maintenance for planned work: it moves the VMs away first. A plain
-`reboot`, `shutdown` or a short press of the power button on a host outside
-maintenance is safe too, and it does not hang:
+For planned work, drain the host with [Host maintenance](#host-maintenance)
+first. If you run `reboot` or `shutdown` or press the power button briefly
+outside maintenance, the host shuts down gracefully but its VMs do not
+live-migrate.
 
 1. The kubelet has the graceful node shutdown on (`shutdownGracePeriod` 60 s,
    `shutdownGracePeriodCriticalPods` 20 s, in
@@ -831,9 +691,13 @@ configuration. The addon needs the KubeVirt eviction strategy `LiveMigrate` or
 k0s signs the certificates of the API server, etcd and the other control
 components for one year, and signs them again only when the controller
 starts. 60 days before they expire, the operator restarts k0s on one
-controller at a time, while etcd has all its members healthy, no upgrade runs
-and the maintenance window of the host is open. The kubelets rotate their own
-certificates. The CAs (10 years) and `bedrock-ca` do not renew on their own:
+controller at a time, while etcd has all its members healthy and no upgrade
+runs. If you set `Host.spec.maintenanceWindow`, the operator waits for that
+window to renew the certificates. For the first host, `bedrock init` takes
+the window from `ClusterConfig.spec.host.maintenanceWindow`.
+
+The kubelets rotate their own certificates. The CAs (10 years) and
+`bedrock-ca` do not renew on their own:
 `bedrock cert renew-ca` renews the k0s CAs and `bedrock-ca` with their keys,
 so no client breaks. See [Renew certificates](runbooks/renew-certificates.md).
 
