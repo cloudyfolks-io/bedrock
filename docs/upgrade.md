@@ -15,7 +15,7 @@ The operator embeds one release. It compares the version of that release with `s
 | Empty | It installs: it applies every component group of its release, then records its version in `status.version` and in `status.release`. |
 | The version of the operator | It reconciles the cluster as usual. |
 | Another version, older than the operator | It applies the component groups of its release exactly as the install does, with the same hooks. The Cluster reconciler does nothing else until the groups are applied. Then it records its version and goes on. The condition `Progressing` has the reason `ApplyingRelease` while this runs, and the work resumes after an operator restart. |
-| Another version, newer than the operator | It applies no component group and no addon. The condition `Progressing` is `False` with the reason `OlderOperator`. The work that does not come from the release goes on, such as host maintenance and fencing. |
+| Another version, newer than the operator | It applies no component group and no addon. The condition `Progressing` is `False` with the reason `OlderOperator`. The Cluster reconciler does nothing else: for example, it does not add a new controller to the Fabric masters, and an encryption rotation does not advance. The other controllers go on, such as host maintenance and fencing. |
 
 From the start of a newer operator until its release is recorded, these wait:
 
@@ -23,11 +23,11 @@ From the start of a newer operator until its release is recorded, these wait:
 - The renewal of the OVN TLS certificates.
 - The automatic grant of a k0s certificate renewal.
 - A Host that asks for maintenance: the request is refused with the message "a release is being applied" and is checked again.
-- The start of an encryption-at-rest rotation (refused with the same message) and the next step of a rotation that already runs (it pauses).
+- An encryption-at-rest rotation: one that is requested starts after the release is recorded, and one that already runs does not advance until then.
 
 Nothing else waits. Automatic fencing and the restarts that an agent does for its own host are not held back by an apply. A group that fails is applied again with the error backoff of the controller, and the Cluster shows the condition `Degraded` with the reason `GroupFailed`.
 
-There is no rollback. Putting the older operator back after a failed apply does not remove what the newer release already applied, and the Cluster stays `Degraded`. Run the newer operator again, or [restore the control plane](runbooks/restore-control-plane.md).
+There is no rollback. Putting the older operator back after a failed apply does not remove what the newer release already applied, and the Cluster stays `Degraded`. The older operator does not apply its component groups again, except the Fabric group when a controller joins or leaves. Run the newer operator again, or [restore the control plane](runbooks/restore-control-plane.md).
 
 The operator does not restart k0s, replace the agent, or touch a host. `status.release` holds the version, the k0s version, the k0s checksums and the supported operating systems of the release that the operator last applied. `bedrock token create` and `bedrock join` read it.
 
