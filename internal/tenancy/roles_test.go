@@ -134,4 +134,17 @@ func TestProjectRolesWorkThroughRoleBindings(t *testing.T) {
 			t.Errorf("%s %s %s/%s %s in %q: got %v, want %v", c2.user, c2.attributes.Verb, c2.attributes.Group, c2.attributes.Resource, c2.attributes.Subresource, c2.attributes.Namespace, got, c2.want)
 		}
 	}
+	for _, user := range []string{"bedrock:vera", "bedrock:eddie", "bedrock:olga"} {
+		for _, verb := range []string{"create", "patch", "update"} {
+			for _, target := range []authorizationv1.ResourceAttributes{
+				in("batch", "jobs", "", verb, "acme-shop"),
+				in("batch", "cronjobs", "", verb, "acme-shop"),
+				in("fabric.cloudyfolks.io", "subnets", "", verb, ""),
+			} {
+				if allowed(t, c, user, target) {
+					t.Errorf("%s may %s %s/%s", user, verb, target.Group, target.Resource)
+				}
+			}
+		}
+	}
 }

@@ -310,8 +310,7 @@ The Subnet must name a Network of its own tenant.
 The Subnet reconciler makes the same checks, and it also checks the reserved ranges and the allowed ranges.
 When two Subnets overlap, the older Subnet wins.
 
-A Network does not give a VM access to the internet.
-A VM without an ElasticIP has no route to the internet, unless the Network has an InternetGateway.
+A VM without an ElasticIP can reach the internet through [shared egress](#internet-access-of-a-network) or an InternetGateway that covers its Subnet.
 
 ## Peering and static routes
 
@@ -460,6 +459,99 @@ The DaemonSet sets these values itself, so they win over the ConfigMap `kube-vip
 
 In-cluster clients do not use the API VIP. The `kubernetes` Service in `default` lists the management address of each controller (port 6443): Bedrock disables the k0s component `endpoint-reconciler`, which would write the VIP there, so each kube-apiserver adds its own `--advertise-address` and removes it when it stops (the kube-apiserver lease reconciler). Pods, operators and Velero keep the API while the VIP moves. A controller that stops stays in the list until its lease ends (about 15 seconds), and a client that picks it retries on another one. Upgrades add the component to `--disable-components` of `k0scontroller.service` on each controller at its K0sUpdate or K0sReconfigure step.
 In the S1-C round, the API VIP was unreachable for 20 seconds while the `kubernetes` Service (10.201.0.1) answered every request.
+
+## Shared egress
+
+Shared egress is off until you set `network.egress.addresses`.
+It requires `network.eip-mode` set to `bgp` and a configured [services plane](#services-plane).
+Use a separate transit provider network for `network.bgp.transit-network`.
+Set `network.egress.vrf-id` to an unused routing table ID.
+While shared egress is enabled, automatic Network VRF allocation skips this ID even before the router exists.
+Choose a provider network with the `tenant` role for `network.egress.provider-network`.
+Reserve each shared address and the optional `network.egress.managed-address` in its `excludeIPs`.
+The managed address must be distinct from every shared address.
+Choose an unused `network.egress.router-address` in the first /24 of the services provider network, distinct from the gateway and resolver.
+
+The underlay controller creates one Fabric `Vpc` named `bedrock-egress`.
+Before applying the Vpc, it pins the services router port to `network.egress.router-address` with the `lrp` OvnEip `bedrock-egress-provider-<services>`, where `<services>` is the services provider network name.
+The router attaches only to `provider-<services>` and `provider-<transit>`.
+It routes `0.0.0.0/0` to the transit gateway and redistributes local NAT addresses over BGP on transit.
+Bedrock enables BFD on the Vpc. Fabric follows its default external switch for BFD, regardless of the dynamic routing subnet.
+Because of this Fabric limitation, BFD on the transit leg is not established.
+The tenant provider network supplies the addresses and stays unattached so Fabric uses the transit port for NAT.
+
+Each shared address has a NAT OvnEip named `bedrock-egress-<a-b-c-d>`, with hyphens in place of dots.
+Bedrock splits `network.services.identity-range` into at most 4096 equal blocks in ascending address order, starting at block zero.
+Block `n` uses address `n % len(addresses)` in round-robin order.
+The OvnSnatRule name includes the source CIDR and the address, with hyphens in place of dots and the slash.
+For example, the rule for `100.67.0.0/26` and `192.0.2.240` is `bedrock-egress-snat-100-67-0-0-26-192-0-2-240`.
+When the range, block prefix or address list changes, Bedrock creates the new mappings before removing obsolete rules and addresses.
+For an identity range of `100.67.0.0/17`, the default `network.egress.block-prefix` of `26` gives 512 blocks of 64 addresses.
+With two addresses, `100.67.0.65` falls in block 1 and uses the second address.
+The mapping stays stable across reconciles and restarts while the range, block prefix and ordered address list stay the same.
+
+The Vpc always owns the Fabric Subnet `bedrock-egress-managed` because Fabric needs an internal subnet for BGP redistribution.
+Bedrock reserves `network.egress.managed-cidr` while shared egress is enabled, even if `network.reserved-cidrs` does not cover it.
+The first host is the gateway. The workload ACLs block traffic between workloads and new connections to platform ranges.
+A higher-priority ACL allows new connections from the managed CIDR to the first /24 of the services provider network and to `network.services.resolver`.
+This lets managed workloads reach the resolver, image cache and SNI proxy.
+The OvnSnatRule `bedrock-egress-managed-services-snat` translates the managed CIDR to the services router port address on that leg.
+
+[Builds without a Subnet reference](builds.md#network) use this Subnet for their default route.
+With `network.tenant-management.enabled` set to `true`, the pod uses `tenant-workload` on `eth0` for management routes and the NetworkAttachmentDefinition `kube-system/vpc` on `net1` for the default route through `bedrock-egress-managed`.
+With tenant management disabled, the pod has a single interface. It selects `kube-system/egress-managed` with `v1.multus-cni.io/default-network` and uses the provider `egress-managed.kube-system.fabric`.
+Both modes enable port security without project security groups.
+
+For internet traffic the OvnSnatRule `bedrock-egress-managed-snat-<a-b-c-d>` uses the OvnEip `bedrock-egress-managed-<a-b-c-d>` when you set `network.egress.managed-address`.
+Otherwise the rule uses the first shared OvnEip and takes its address as the suffix.
+
+Before source NAT, a priority 31000 drop rule in the router's `spec.policyRoutes` blocks the TCP destination ports in `network.egress.blocked-ports` for both the services identity range and the managed subnet.
+The default blocks TCP port 25. Set the value to `none` to remove the rule.
+
+Only clearing `network.egress.addresses` removes the router and its egress objects.
+The underlay controller waits for each group to disappear before deleting the next. It removes SNAT rules, NAT addresses, the managed attachment and Subnet, then the Vpc.
+Fabric disconnects the external ports when it deletes the Vpc. Bedrock removes any remaining services port OvnEip only after the Vpc is gone.
+Bedrock records the teardown on the services port OvnEip with the annotation `network.bedrock.cloudyfolks.io/egress-teardown=true`.
+If you re-enable shared egress during teardown, Bedrock finishes deleting the old objects before provisioning the router again.
+To change `network.egress.router-address`, disable shared egress, wait for the router and its port addresses to disappear, set the new address and restore `network.egress.addresses`.
+Fabric cannot change an allocated OvnEip address in place.
+
+If settings are incomplete or the controller refuses a change, it keeps the existing router, rules, addresses, managed Subnet and attachment and retries after a minute.
+If the egress configuration fails the router checks, the controller reports `InvalidSettings` on `network.egress.addresses` and lists the affected keys.
+An attempt to change the pinned address produces an `InvalidSettings` warning on `network.egress.router-address`.
+If a Network or another Fabric Vpc holds the VRF ID, the controller reports `VRFInUse` on `network.egress.vrf-id`.
+It refuses to create a router with a conflicting ID. If the underlay already owns `bedrock-egress` with that ID, the controller keeps the router running and reports the conflict.
+If an object Bedrock needs to manage already exists without the underlay component label, the controller reports `FabricConflict` and leaves the object alone.
+The transit port OvnEip `bedrock-egress-provider-<transit>` also causes a conflict if it exists before the Vpc. Once Bedrock owns the Vpc, Fabric creates and manages that port.
+
+### Internet access of a Network
+
+Tenants can set `spec.internetAccess` to `Shared` (the default) or `Private`.
+The `Egress` column of the Network shows `status.egress`.
+
+| `status.egress` | When it applies |
+|---|---|
+| `None` | The Network has `enableExternal: false`, or shared egress was requested but is unavailable. Check the BGP and shared egress settings and the Network's services identity. |
+| `Dedicated` | The oldest InternetGateway of the tenant for this external Network has `Ready=True`. Its ElasticIP takes precedence over either value of `spec.internetAccess`. |
+| `Private` | The external Network opts out of shared egress and has no serving InternetGateway. Individual ElasticIPs and public LoadBalancers still work. |
+| `Shared` | The external Network requests shared egress, has a services identity and at least one eligible IPv4 range, and has no serving InternetGateway. BGP and shared egress must both be configured and the egress router must be ready. |
+
+For an eligible Network, `status.egress` stays `None` until Fabric reports `status.standby: true` on the underlay's `bedrock-egress` Vpc.
+The services port OvnEip must also be ready with `status.v4Ip` equal to `network.egress.router-address`, and every egress OvnSnatRule must be present and ready.
+If any of these checks fails, Bedrock removes the shared policies and returns the Network to `None`.
+
+Only `Shared` sets `status.egressAddress`. It gives the public address for the block containing `status.servicesIdentity`.
+When an InternetGateway becomes ready, Bedrock removes the shared policies for the **whole Network**, even if the gateway names a `subnetRef`.
+In that case only the named Subnet gets the gateway's source address. Other Subnets have no shared fallback.
+Deleting the gateway restores the Network's configured choice. Clearing `network.egress.addresses` removes the shared policies and address without changing Network readiness.
+
+The services identity SNAT covers only `10.0.0.0/8`, `172.16.0.0/12` and `192.168.0.0/16`.
+Only Network ranges entirely within one of these three ranges qualify for shared egress. If none qualify, Bedrock installs no reroute policy and reports `None` for a Network requesting shared egress without a serving gateway.
+The default route stays on transit. In shared mode a router policy sends traffic from eligible ranges to the shared router only when it would leave through the transit port and its destination is outside the private IPv4 ranges and `100.64.0.0/10`.
+OVN evaluates this policy before it restores public source addresses on replies.
+Higher-priority rules keep the original route for logical IPv4 addresses on Fabric OvnFips in this Vpc.
+For a public LoadBalancer, Bedrock reads the Vpc's Fabric RouterLBRule endpoints and ports. The same exception applies when the source is a backend address, the protocol matches the listener and the source port is the target port.
+These exceptions also cover new connections with matching sources. Verify reply traffic for both ElasticIPs and public LoadBalancers end to end before production use.
 
 ## Elastic IPs
 
@@ -973,6 +1065,7 @@ No Network range and no Subnet can overlap them, even when you set `network.rese
 The two ranges must not overlap each other.
 They must not overlap the other ranges of Bedrock.
 These are the ranges of the settings `network.load-balancer.cidr`, `network.services.identity-range` and `database.vip-range`, the provider networks, the peering range, and the management, join, pod and service ranges of the cluster.
+When shared egress is enabled, the tenant management ranges must also avoid `network.egress.managed-cidr`.
 Bedrock refuses an overlap with the event reason `InvalidSettings`.
 The prefix of each range must be 30 or shorter.
 
@@ -1163,7 +1256,15 @@ The Traefik of Bedrock reads IngressRoutes, Middlewares, ServersTransports and I
 | `network.services.provider-network` | empty | Name of the provider network with the role `services`. Every external Network attaches to it. Empty turns the services plane off. |
 | `network.services.identity-range` | empty | IPv4 network inside the services provider network. Each Network gets one address from it for source NAT. The prefix must be 30 or shorter. |
 | `network.services.resolver` | empty | IPv4 address of the resolver on the services plane. DHCP gives it to guests when `network.dns-servers` is empty. |
-| `network.reserved-cidrs` | `100.64.0.0/10` | Comma list of IPv4 networks. No Network range and no Subnet can overlap them. They belong to the platform planes. The tenant management ranges, the load balancer plane and the join range of the cluster are reserved also when they are not in this list. |
+| `network.egress.addresses` | empty | Ordered comma list of up to 16 distinct IPv4 addresses for [shared egress](#shared-egress). Empty turns it off. |
+| `network.egress.provider-network` | empty | DNS label of the tenant provider network. Its CIDR and `excludeIPs` must contain all shared addresses. |
+| `network.egress.router-address` | empty | IPv4 address in the first /24 of the services provider network, distinct from its gateway and the resolver. |
+| `network.egress.block-prefix` | `26` | Prefix length for blocks of services identities, from 20 to 30. It must be at least the prefix length of `network.services.identity-range` and at most 12 bits longer (4096 blocks). |
+| `network.egress.vrf-id` | empty | VRF ID for the shared egress router. Required whenever `network.egress.addresses` is nonempty. Choose an unused ID from 1 to 65535, excluding 253 to 255 and all IDs in `network.bgp.redistribute-tables`. |
+| `network.egress.managed-cidr` | `100.88.0.0/16` | IPv4 range of the managed subnet. The prefix must be 30 or shorter. No Network range or Subnet may overlap it while shared egress is enabled. |
+| `network.egress.managed-address` | empty | Optional IPv4 address for source NAT of the managed subnet. It must be in the tenant provider network's `excludeIPs` and distinct from all addresses in `network.egress.addresses`. |
+| `network.egress.blocked-ports` | `25` | Comma list of distinct TCP destination ports from 1 to 65535 to block on shared egress. `none` blocks no ports. |
+| `network.reserved-cidrs` | `100.64.0.0/10` | Comma list of IPv4 networks. No Network range and no Subnet can overlap them. They belong to the platform planes. The load balancer plane and the managed subnet of enabled shared egress are also reserved. Subnets must also avoid the cluster join range and enabled tenant management ranges. |
 | `network.subnet-allowed-ranges` | `10.0.0.0/8,172.16.0.0/12,192.168.0.0/16` | Comma list of IPv4 networks. Every Subnet must be inside one of them. Use `0.0.0.0/0` to allow every address. |
 | `network.mtu` | empty | MTU in bytes, from 576 to 9000, of every Subnet that sets no `mtu`. Empty lets Fabric choose. A running guest learns a new value at its next DHCP lease, and the pod interface of a VM keeps its MTU until the VM restarts. |
 
@@ -1186,7 +1287,7 @@ Then take the action in the table.
 | `Applied` | The Subnet is programmed. No action. |
 | `Attached` | The ElasticIP is attached to its target. No action. |
 | `BGPNotConfigured` | Bgp mode misses a Setting. Set the keys that the message names. |
-| `CIDRReserved` | The Subnet CIDR overlaps a provider network, the join subnet, a management range or a range of `network.reserved-cidrs`. A Network gets this reason when one of its ranges overlaps a range of `network.reserved-cidrs`. Use another CIDR. A provisioned Subnet or Network shows the same text in the condition `RangePolicy`, and it stays `Ready`. |
+| `CIDRReserved` | The Network or Subnet overlaps a range in `network.reserved-cidrs`, the load balancer plane or the managed subnet of shared egress when enabled. A Subnet can also overlap a provider network, the join subnet or a management range. Use another CIDR. A provisioned Subnet or Network shows the same text in the condition `RangePolicy`, and it stays `Ready`. |
 | `CIDROutsideNetwork` | The Subnet CIDR is not inside any range of the Network. Use another CIDR, or add a range to `cidrs` of the Network. |
 | `CIDROutsideAllowedRanges` | The Subnet CIDR is not inside a range of `network.subnet-allowed-ranges`. Use another CIDR, or ask an administrator to change the Setting. A provisioned Subnet shows the same text in the condition `RangePolicy`, and it stays `Ready`. |
 | `CIDROverlap` | An older Subnet overlaps this one, or a NetworkPeering joins Networks whose ranges overlap or repeat a route. Use another CIDR, or do not peer these Networks. |
@@ -1239,10 +1340,10 @@ Then take the action in the table.
 ## Limits
 
 - Only IPv4 works.
-- A Network range is checked only against `network.reserved-cidrs`. A wide range can hold a provider network or the join subnet, and the Subnet check refuses the Subnets that overlap them.
-- A Subnet CIDR must not overlap a provider network, the join subnet, a range of `network.reserved-cidrs`, the API address or a node address. The operator does not check the pod and service ranges, because tenant VPCs are isolated. The management range is known only as single addresses.
-- A VM without an ElasticIP has no route to the internet, unless the Network has an InternetGateway.
-- A Network has one InternetGateway.
+- Network ranges and Subnet CIDRs must avoid `network.reserved-cidrs`, the load balancer plane (`network.load-balancer.cidr`) and, while shared egress is enabled, the managed subnet (`network.egress.managed-cidr`).
+- A wide Network range can include a provider network or the join subnet. Individual Subnets must also avoid provider networks, the join subnet, enabled tenant management ranges, the API address and node addresses. The operator does not check the pod and service ranges, because tenant VPCs are isolated. The management range is known only as single addresses.
+- A VM without an ElasticIP needs shared egress or an InternetGateway that covers its Subnet for outbound internet access.
+- At most one InternetGateway serves a Network. A ready gateway scoped to one Subnet disables shared egress for all Subnets of the Network.
 - A health check is on or off. The timing fields of `healthCheck` are not used.
 - L2 mode has one default route, to the first `tenant` provider network by name.
 - You cannot change the elastic IP mode on a cluster that has ElasticIPs.

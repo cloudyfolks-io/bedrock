@@ -39,6 +39,8 @@ const (
 	ReasonBuildFailed            = "BuildFailed"
 	ReasonPushFailed             = "PushFailed"
 	ReasonInvalidMirrors         = "InvalidEntries"
+
+	ReasonManagedEgressNotConfigured = "ManagedEgressNotConfigured"
 )
 
 func Reasons() []string {
@@ -54,7 +56,8 @@ func Reasons() []string {
 
 func BuildReasons() []string {
 	return []string{
-		ReasonNotInProject, ReasonBuildDisabled, ReasonInvalidSpec, ReasonSubnetNotFound, ReasonSubnetNotReady, ReasonNoDNSServers, ReasonWaitingForDefaultGroup,
+		ReasonNotInProject, ReasonBuildDisabled, ReasonInvalidSpec, ReasonSubnetNotFound, ReasonSubnetNotReady,
+		ReasonManagedEgressNotConfigured, ReasonNoDNSServers, ReasonWaitingForDefaultGroup,
 		ReasonSecretNotFound, ReasonSecretTypeInvalid, ReasonKataUnavailable, ReasonApplyFailed, ReasonNameConflict,
 		ReasonStarting, ReasonRunning, ReasonSucceeded, ReasonFailed, ReasonCloneFailed, ReasonBuildFailed, ReasonPushFailed, ReasonTimeout,
 		ReasonImagePullFailed, ReasonContainerConfigError, ReasonJobMissing,

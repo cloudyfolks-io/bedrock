@@ -471,6 +471,7 @@ underlay_remove() {
   done
   state_clear netns
   state_clear services-mtu
+  state_clear bgp-transit
 }
 
 link_mtu() {
@@ -485,7 +486,7 @@ underlay_is_ready() {
 }
 
 provider_underlay_up() {
-  local uplink=$1 services_mtu
+  local uplink=$1 mode=${2:-l2} services_mtu
   local -a mtu_args=()
   underlay_remove || return 1
   if ip link show bdrpub0 >/dev/null 2>&1 || ip link show bdrsvc0 >/dev/null 2>&1 || ip netns list | grep -qw bdrext; then
@@ -500,7 +501,13 @@ provider_underlay_up() {
   ip link set bdrpub0p netns bdrext
   ip -n bdrext link set lo up
   ip -n bdrext link set bdrpub0p up
-  ip -n bdrext addr add 192.0.2.250/24 dev bdrpub0p
+  if [ "$mode" = bgp ]; then
+    ip -n bdrext addr add 192.0.2.250/24 dev bdrpub0p noprefixroute
+    ip -n bdrext addr add 198.18.0.1/24 dev bdrpub0p
+    state_write bgp-transit transit
+  else
+    ip -n bdrext addr add 192.0.2.250/24 dev bdrpub0p
+  fi
   if [ "${E2E_HOSTED_TENANT:-}" = 1 ]; then
     # Fabric takes the services bridge MTU from its carrier and sizes the overlay from the uplink.
     services_mtu=$(link_mtu "$uplink") || return 1
@@ -524,15 +531,36 @@ e2e_cleanup() {
   return "$status"
 }
 
+shared_egress_address=192.0.2.240
+shared_egress_router=203.0.112.240
+
 provider_network_entry() {
-  echo "{name: $1, interface: bdrpub0, cidr: 192.0.2.0/24, gateway: 192.0.2.1}"
+  echo "{name: $1, interface: bdrpub0, cidr: 192.0.2.0/24, gateway: 192.0.2.1, excludeIPs: [\"192.0.2.1\", \"$shared_egress_address\", \"192.0.2.249..192.0.2.250\"]}"
+}
+
+transit_network_entry() {
+  echo "{name: transit, interface: bdrpub0, providerName: $1, cidr: 198.18.0.0/24, gateway: 198.18.0.1, excludeIPs: [\"198.18.0.1\", \"198.18.0.249\"], role: transit}"
 }
 
 services_network_entry() {
-  local gateway=203.0.112.1
+  local gateway=203.0.112.1 router=
+  if [ "${1:-l2}" = bgp ]; then
+    router=", \"$shared_egress_router\""
+  fi
   # Match Fabric's canonical exclusions so Bedrock and Fabric apply the same list.
-  printf '{name: services, interface: bdrsvc0, cidr: 203.0.112.0/22, gateway: %s, excludeIPs: ["%s", "%s", "%s", "203.0.115.240..203.0.115.254"], role: services}\n' \
-    "$gateway" "$gateway" "$e2e_services_host_exclusion" "$e2e_database_vip_exclusion"
+  printf '{name: services, interface: bdrsvc0, cidr: 203.0.112.0/22, gateway: %s, excludeIPs: ["%s"%s, "%s", "%s", "203.0.115.240..203.0.115.254"], role: services}\n' \
+    "$gateway" "$gateway" "$router" "$e2e_services_host_exclusion" "$e2e_database_vip_exclusion"
+}
+
+shared_egress_transit() {
+  kubectl get setting network.eip-mode network.bgp.transit-network network.bgp.local-asn network.bgp.peers network.provider-networks network.egress.addresses --ignore-not-found -o json |
+    jq -r '
+      .items | map({key: .metadata.name, value: .spec.value}) | from_entries |
+      select(."network.eip-mode" == "bgp" and (."network.egress.addresses" | length) > 0) |
+      select((."network.bgp.local-asn" | length) > 0 and (."network.bgp.peers" | length) > 0) |
+      ."network.bgp.transit-network" as $transit |
+      select(($transit | length) > 0 and $transit != "public" and $transit != "services") |
+      ."network.provider-networks" | fromjson? | .[] | select(.name == $transit) | .name'
 }
 
 docs_restore_script() {

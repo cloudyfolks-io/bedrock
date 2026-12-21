@@ -143,6 +143,10 @@ func ServicesPlane(network v1alpha1.Network, cfg Config, identity string) Servic
 	}
 }
 
+func servicesVIPRange(pool netip.Prefix) netip.Prefix {
+	return netip.PrefixFrom(pool.Masked().Addr(), max(pool.Bits(), servicesVIPPrefixBits))
+}
+
 func servicesACLs(cfg Config, pn v1alpha1.ProviderNetworkSpec) ([]fabric.ACL, error) {
 	if !isServicesPool(pn) {
 		return nil, nil
@@ -151,11 +155,7 @@ func servicesACLs(cfg Config, pn v1alpha1.ProviderNetworkSpec) ([]fabric.ACL, er
 	if err != nil {
 		return nil, fmt.Errorf("services provider network %s: cidr %q: %w", pn.Name, pn.CIDR, err)
 	}
-	vips := pool
-	if pool.Bits() < servicesVIPPrefixBits {
-		vips = netip.PrefixFrom(pool.Addr(), servicesVIPPrefixBits)
-	}
-	exempt := []string{vips.String()}
+	exempt := []string{servicesVIPRange(pool).String()}
 	if cfg.DatabaseVIPRange != "" && insidePool(cfg.DatabaseVIPRange, pn) {
 		exempt = append(exempt, cfg.DatabaseVIPRange)
 	}

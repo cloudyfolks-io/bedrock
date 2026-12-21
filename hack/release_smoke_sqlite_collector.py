@@ -32,7 +32,7 @@ DEPLOY_FRAME = Path("core-runtime-inputs-deployed.json")
 DEPLOY_LIMITS = {DEPLOY_LOG: RUNTIME_LIMIT, DEPLOY_EXIT: FORWARD_EXIT_LIMIT}
 COMMON = ("schema", "stage", "nonce", "binding_sha256", "guest", "lima_home", "guest_uid")
 
-# Git modes and SHA-256 from the reviewed signed c6685466 source.
+# Git modes and SHA-256 of the harness at the release source.
 SQLITE_HARNESS = {
     "hack/e2e-grouped-sqlite-fixture.sh": ("100644", "0497955be51cc9f1870e118458281c4fe635e05eafe726ebb5c6a46537e7cbd1"),
     "hack/e2e-managed-sqlite-source.sh": ("100644", "b16b20fefa93cc7ee1385dee6020d126235167f90598399b836faf4255b55d19"),
@@ -42,7 +42,7 @@ SQLITE_HARNESS = {
     "hack/e2e-managed-sqlite-copy.sh": ("100644", "a6d14355f71704d76ac1c06e18bea4087252cc5d9803e104ae6f19cdce0642e7"),
     "hack/e2e/grouped-sqlite-boot.sh": ("100644", "01517cee519e3c907f8c4b1b502234fdd58da2a47c37355c89ebfe19ca8e02e1"),
     "hack/e2e/grouped-sqlite-custody.sh": ("100644", "b5e88bab75e9caf2ebc7538b8f12878b1fa0cbb0b9643aed4e0d80f9932ea91a"),
-    "hack/e2e/lib.sh": ("100644", "1f3ef09530b50a995c5a9eb28104dd16f462121ab7d9c9e26bb6ec1a3ee708b9"),
+    "hack/e2e/lib.sh": ("100644", "66398a877a951371cd4d6a72466815d651c7f5dc4c19db04409dabd2cda10ba1"),
     "hack/e2e/tenant/clusters.sh": ("100644", "fd3446c22090533806351e5914d2c6f0fc6b1fd408aac27a21e178acebfedfa7"),
 }
 STATIC_PINS = {

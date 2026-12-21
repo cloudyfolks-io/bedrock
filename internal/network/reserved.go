@@ -28,17 +28,25 @@ func SettingReserved(cfg Config) []ReservedRange {
 }
 
 func PlaneReserved(cfg Config) []ReservedRange {
-	if !cfg.LoadBalancer.CIDR.IsValid() {
-		return nil
+	var ranges []ReservedRange
+	if cfg.LoadBalancer.CIDR.IsValid() {
+		ranges = append(ranges, ReservedRange{Name: "load balancer plane", CIDR: cfg.LoadBalancer.CIDR.String()})
 	}
-	return []ReservedRange{{Name: "load balancer plane", CIDR: cfg.LoadBalancer.CIDR.String()}}
+	if cfg.Egress.Enabled() && cfg.Egress.ManagedCIDR.IsValid() {
+		ranges = append(ranges, ReservedRange{Name: "managed egress", CIDR: cfg.Egress.ManagedCIDR.String()})
+	}
+	return ranges
 }
 
 func TenantManagementReserved(cfg Config) []ReservedRange {
-	var ranges []ReservedRange
 	if !cfg.TenantManagement.Enabled {
 		return nil
 	}
+	return tenantManagementRanges(cfg)
+}
+
+func tenantManagementRanges(cfg Config) []ReservedRange {
+	var ranges []ReservedRange
 	if cfg.TenantManagement.WorkloadCIDR.IsValid() {
 		ranges = append(ranges, ReservedRange{Name: "tenant management workload", CIDR: cfg.TenantManagement.WorkloadCIDR.String()})
 	}

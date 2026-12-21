@@ -68,6 +68,10 @@ func TestBuildAcceptsEveryChoice(t *testing.T) {
 	public.Spec.Source.Git.Revision = "refs/heads/main"
 	createValid(t, c, public)
 
+	managed := validBuild("no-subnet")
+	managed.Spec.Network.SubnetRef = ""
+	createValid(t, c, managed)
+
 	byAddress := validBuild("by-address")
 	byAddress.Spec.Source.Git.URL = "https://10.100.0.221/dockerfile.git"
 	byAddress.Spec.Output.Image = "10.100.0.220:5000/lab/docker:1"
@@ -110,7 +114,7 @@ func TestBuildRefusesWrongValues(t *testing.T) {
 		{"image-without-registry", func(x *v1alpha1.Build) { x.Spec.Output.Image = "shop" }, "spec.output.image"},
 		{"image-with-space", func(x *v1alpha1.Build) { x.Spec.Output.Image = "registry.test/a b" }, "spec.output.image"},
 		{"no-push-secret", func(x *v1alpha1.Build) { x.Spec.Output.PushSecretRef = "" }, "spec.output.pushSecretRef"},
-		{"no-subnet", func(x *v1alpha1.Build) { x.Spec.Network.SubnetRef = "" }, "spec.network.subnetRef"},
+		{"bad-subnet", func(x *v1alpha1.Build) { x.Spec.Network.SubnetRef = "Bad_Name" }, "spec.network.subnetRef"},
 		{"bad-git-secret", func(x *v1alpha1.Build) { x.Spec.Source.Git.SecretRef = "Bad_Name" }, "spec.source.git.secretRef"},
 		{"name-too-long", func(x *v1alpha1.Build) { x.Name = strings.Repeat("a", 53) }, "the name must have at most 52 characters"},
 		{"name-uppercase", func(x *v1alpha1.Build) { x.Name = "Shop" }, "the name must be a DNS label"},
@@ -149,6 +153,9 @@ func TestBuildSpecIsImmutable(t *testing.T) {
 	timeout := get()
 	timeout.Spec.Timeout = &metav1.Duration{Duration: time.Hour}
 	updateInvalid(t, c, timeout, "a build is immutable")
+	managed := get()
+	managed.Spec.Network.SubnetRef = ""
+	updateInvalid(t, c, managed, "a build is immutable")
 
 	labeled := get()
 	labeled.Labels = map[string]string{"app": "shop"}

@@ -42,6 +42,16 @@ func MarkVpcStandby(ctx context.Context, c client.Client, name string) error {
 	})
 }
 
+func SetVpcSubnets(ctx context.Context, c client.Client, name string, subnets ...string) error {
+	return updateStatus(ctx, c, fabric.VpcGVK, name, func(status, _ map[string]any) {
+		names := make([]any, len(subnets))
+		for i, subnet := range subnets {
+			names[i] = subnet
+		}
+		status["subnets"] = names
+	})
+}
+
 func MarkVpcPeered(ctx context.Context, c client.Client, name string, remotes ...string) error {
 	return updateStatus(ctx, c, fabric.VpcGVK, name, func(status, _ map[string]any) {
 		peered, _ := status["vpcPeerings"].([]any)

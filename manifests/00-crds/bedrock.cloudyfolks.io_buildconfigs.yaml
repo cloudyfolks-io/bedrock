@@ -75,11 +75,8 @@ spec:
                 properties:
                   subnetRef:
                     maxLength: 63
-                    minLength: 1
                     pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
                     type: string
-                required:
-                - subnetRef
                 type: object
               output:
                 properties:
@@ -146,7 +143,6 @@ spec:
                 - buildpacks
                 type: string
             required:
-            - network
             - output
             - source
             type: object

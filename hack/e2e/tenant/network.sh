@@ -22,18 +22,30 @@ fabric_by_label() {
   kubectl get "$resource.fabric.cloudyfolks.io" -l "bedrock.cloudyfolks.io/kind=$kind,bedrock.cloudyfolks.io/name=$name,bedrock.cloudyfolks.io/project=$PROJECT" "${@:4}"
 }
 
+transit_router_address() {
+  local port=$1-provider-$2
+  wait_not_empty 180 get ovn-eips.fabric.cloudyfolks.io "$port" -o jsonpath='{.status.v4Ip}' || return 1
+  kubectl get ovn-eips.fabric.cloudyfolks.io "$port" -o jsonpath='{.status.v4Ip}'
+}
+
+flat_transit=$(state_read bgp-transit)
+
 # E2E_EIP_MODE: the network.eip-mode of the cluster under test. l2 (default): the tenant provider network
 # is a Vlan and the external peer bdrext reaches an elastic IP by ARP on it. bgp (the simulated switch
 # fabric, hack/lab/simnet): the tenant provider network is an overlay subnet, the router ports of the
 # Vpcs are on the transit network (Vlan E2E_TRANSIT_VLAN), and the ToRs learn each elastic IP as a /32
 # by BGP, so bdrext reaches it through its gateway (the ToR) instead of by ARP.
-eip_mode() { echo "${E2E_EIP_MODE:-l2}"; }
+eip_mode() {
+  if [ -n "$flat_transit" ]; then echo bgp; else echo "${E2E_EIP_MODE:-l2}"; fi
+}
 
 network_underlay() {
+  local transit_vlan=30
   underlay_is_ready
   wait_jsonpath 180 true get provider-networks.fabric.cloudyfolks.io public -o jsonpath='{.status.ready}'
   if [ "$(eip_mode)" = bgp ]; then
-    expect_equal "${E2E_TRANSIT_VLAN:-30}" "$(kubectl get vlans.fabric.cloudyfolks.io transit -o jsonpath='{.spec.id}')" "transit vlan id"
+    if [ -n "$flat_transit" ]; then transit_vlan=0; fi
+    expect_equal "${E2E_TRANSIT_VLAN:-$transit_vlan}" "$(kubectl get vlans.fabric.cloudyfolks.io transit -o jsonpath='{.spec.id}')" "transit vlan id"
     expect_equal "192.0.2.0/24 " "$(kubectl get subnets.fabric.cloudyfolks.io provider-public -o jsonpath='{.spec.cidrBlock} {.spec.vlan}')" "provider subnet"
     expect_equal bedrock "$(kubectl get bgp-confs.fabric.cloudyfolks.io bedrock -o jsonpath='{.metadata.name}')" "bgp conf"
   else
@@ -47,7 +59,13 @@ network_underlay() {
   wait_reason 180 network "$TENANT" ExternalReady Connected
   expect_equal "$TENANT" "$(kubectl get network "$TENANT" -o jsonpath='{.status.vpc}')" "network vpc"
   expect_contains "$(kubectl get network "$TENANT" -o jsonpath='{range .status.subnets[*]}{.namespace}/{.name}{"\n"}{end}')" "$NS/default" "network subnets"
-  expect_equal "true true [\"$(router_port_subnet)\"]" "$(kubectl get vpcs.fabric.cloudyfolks.io "$TENANT" -o jsonpath='{.status.standby} {.spec.enableExternal} {.spec.extraExternalSubnets}')" "vpc external"
+  if [ -n "$flat_transit" ]; then
+    expect_equal "198.18.0.0/24 $flat_transit" "$(kubectl get subnets.fabric.cloudyfolks.io "provider-$flat_transit" -o jsonpath='{.spec.cidrBlock} {.spec.vlan}')" "transit subnet"
+    expect_equal "true true provider-$flat_transit" "$(kubectl get vpcs.fabric.cloudyfolks.io "$TENANT" -o jsonpath='{.status.standby} {.spec.enableExternal} {.spec.dynamicRouting.externalSubnet}')" "vpc transit"
+    expect_equal '["provider-transit","provider-services"]' "$(kubectl get vpcs.fabric.cloudyfolks.io "$TENANT" -o jsonpath='{.spec.extraExternalSubnets}')" "vpc external"
+  else
+    expect_equal "true true [\"$(router_port_subnet)\"]" "$(kubectl get vpcs.fabric.cloudyfolks.io "$TENANT" -o jsonpath='{.status.standby} {.spec.enableExternal} {.spec.extraExternalSubnets}')" "vpc external"
+  fi
   wait_reason 120 subnet default Ready Applied -n "$NS"
   expect_equal '{"cniVersion":"0.3.0","type":"fabric","server_socket":"/run/openvswitch/fabric-daemon.sock","provider":"default.'"$NS"'.fabric"}' "$(kubectl -n "$NS" get net-attach-def default -o jsonpath='{.spec.config}')" "network attachment"
   expect_equal "default.$NS.fabric $TENANT" "$(fabric_by_label subnets Subnet default -o jsonpath='{.items[0].spec.provider} {.items[0].spec.vpc}')" "fabric subnet"
@@ -61,7 +79,7 @@ network_frr_agent() {
   expect_equal true "$(kubectl get node "$node" -o jsonpath='{.metadata.labels.fabric\.cloudyfolks\.io/external-gw}')" "gateway node label"
   expect_equal true "$(kubectl -n kube-system get daemonset fabric-frr -o jsonpath='{.spec.template.spec.nodeSelector.fabric\.cloudyfolks\.io/external-gw}')" "fabric-frr node selector"
   gateways=$(gateway_nodes)
-  wait_jsonpath 300 "$(wc -w <<<"$gateways")" -n kube-system get daemonset fabric-frr -o jsonpath='{.status.numberReady}'
+  wait_jsonpath 300 "$(wc -w <<<"$gateways" | tr -d ' ')" -n kube-system get daemonset fabric-frr -o jsonpath='{.status.numberReady}'
   for node in $gateways; do
     retry_until 120 frr_pod_running_on "$node"
   done
@@ -225,8 +243,19 @@ fabric_equals() {
 }
 
 provider_pool_address() {
+  local transit
   case "$1" in
-  192.0.2.1 | 192.0.2.250) return 1 ;;
+  192.0.2.1 | 192.0.2.249 | 192.0.2.250) return 1 ;;
+  "$shared_egress_address")
+    transit=$(shared_egress_transit) || return 1
+    [ -z "$transit" ] || return 1
+    kubectl get setting network.provider-networks -o jsonpath='{.spec.value}' |
+      jq -e --arg address "$1" '
+        def ip: split(".") | map(tonumber);
+        ($address | ip) as $target |
+        all(.[] | select(.name == "public") | .excludeIPs[]?;
+          split("..") | map(ip) | $target < .[0] or $target > .[-1])' >/dev/null
+    ;;
   192.0.2.[0-9]*) return 0 ;;
   *) return 1 ;;
   esac
@@ -250,6 +279,11 @@ provider_peer_route() {
   [ "$(eip_mode)" = bgp ] || return 0
   if [ "${2:-}" = del ]; then
     ip -n bdrext route del "$1/32" 2>/dev/null || true
+  elif [ -n "$flat_transit" ]; then
+    local vpc=$TENANT router
+    if [ "$1" = "$shared_egress_address" ]; then vpc=bedrock-egress; fi
+    router=$(transit_router_address "$vpc" "$flat_transit") || return 1
+    ip -n bdrext route replace "$1/32" via "$router" dev bdrpub0p src 192.0.2.250
   else
     ip -n bdrext route replace "$1/32" via 192.0.2.1 dev bdrpub0p
   fi
@@ -264,7 +298,11 @@ provider_host_route() {
   if [ "${3:-}" = del ]; then
     ip route del "$1/32" dev "$2" 2>/dev/null || true
   else
-    ip route replace "$1/32" via "$guard_leg_gateway" dev "$2" onlink
+    local gateway=$guard_leg_gateway
+    if [ -n "$flat_transit" ] && [ -z "${E2E_GUARD_LEG_GATEWAY:-}" ]; then
+      gateway=$(transit_router_address "$TENANT" "$flat_transit") || return 1
+    fi
+    ip route replace "$1/32" via "$gateway" dev "$2" onlink
   fi
 }
 
@@ -482,7 +520,8 @@ SCRIPT
 }
 
 probe_vm_manifest() {
-  local name=$1 subnet=$2 tag=$3 address=$4
+  local name=$1 subnet=$2 script=$3
+  shift 3
   cat <<VM
 apiVersion: bedrock.cloudyfolks.io/v1alpha1
 kind: VirtualMachine
@@ -501,7 +540,7 @@ spec:
       securityGroups: [web]
   cloudInit:
     userData: |
-$(probe_script "$tag" "$address" | sed 's/^/      /')
+$("$script" "$@" | sed 's/^/      /')
   running: true
 VM
 }
@@ -516,7 +555,7 @@ probe_reported() {
 
 probe_vm_succeeds() {
   local name=$1 subnet=$2 tag=$3 address=$4
-  probe_vm_manifest "$name" "$subnet" "$tag" "$address" | kubectl -n "$NS" apply -f -
+  probe_vm_manifest "$name" "$subnet" probe_script "$tag" "$address" | kubectl -n "$NS" apply -f -
   wait_jsonpath 600 Running -n "$NS" get virtualmachine "$name" -o jsonpath='{.status.phase}'
   retry_until 300 probe_reported "$name" "$tag"
   expect_equal ok "$(probe_value "$name" "$tag")" "guest ping $tag to $address"
@@ -566,8 +605,11 @@ internet_gateway_manifest() {
   internet_gateway_route_manifest
 }
 
-internet_gateway_cleanup() {
-  probe_vm_cleanup igw-probe "$1"
+delete_internet_gateway() {
+  if [ -n "$gateway_address" ]; then
+    provider_peer_route "$gateway_address" del
+    gateway_address=
+  fi
   kubectl -n "$NS" delete internetgateway igw1 --ignore-not-found
   wait_gone 180 internetgateway igw1 -n "$NS"
   kubectl -n "$NS" delete elasticip igw-ip --ignore-not-found
@@ -576,24 +618,28 @@ internet_gateway_cleanup() {
   wait_empty 180 get ovn-eips.fabric.cloudyfolks.io -l bedrock.cloudyfolks.io/name=igw-ip
 }
 
-internet_gateway_checks() {
-  local address
+internet_gateway_cleanup() {
+  probe_vm_cleanup igw-probe "$1"
+  delete_internet_gateway
+}
+
+create_internet_gateway() {
   internet_gateway_manifest | kubectl -n "$NS" apply -f -
   wait_reason 120 elasticip igw-ip Ready Attached -n "$NS"
   wait_reason 180 internetgateway igw1 Ready Programmed -n "$NS"
-  address=$(elastic_ip_address igw-ip)
-  provider_pool_address "$address"
-  expect_equal 1 "$(fabric_by_label ovn-snat-rules InternetGateway igw1 -o name | wc -l)" "one snat rule for the one range of the Network"
-  expect_contains "$(ovn_nbctl lr-nat-list "$TENANT")" "$address" "snat row of the gateway address"
-  provider_peer_route "$address"
-  probe_vm_succeeds igw-probe default igw 192.0.2.250
-  provider_peer_route "$address" del
+  gateway_address=$(elastic_ip_address igw-ip)
+  provider_pool_address "$gateway_address"
+  expect_equal 1 "$(fabric_by_label ovn-snat-rules InternetGateway igw1 -o json | jq '.items | length')" "one snat rule for the one range of the Network"
+  expect_contains "$(ovn_nbctl lr-nat-list "$TENANT")" "$gateway_address" "snat row of the gateway address"
+  provider_peer_route "$gateway_address"
 }
 
 network_internet_gateway() {
+  local gateway_address=
   (
     trap 'internet_gateway_cleanup "$?"' EXIT
-    internet_gateway_checks
+    create_internet_gateway
+    probe_vm_succeeds igw-probe default igw 192.0.2.250
   )
 }
 
@@ -748,11 +794,140 @@ network_services_identity() {
   services_checks
 }
 
+egress_echo() {
+  exec ip netns exec bdrext python3 - <<'PY'
+import select
+import socket
+
+listeners = [socket.create_server(("192.0.2.250", port)) for port in (8080, 25)]
+while True:
+    for listener in select.select(listeners, [], [])[0]:
+        conn, peer = listener.accept()
+        with conn:
+            conn.sendall((peer[0] + "\n").encode())
+PY
+}
+
+egress_probe_script() {
+  cat <<'SCRIPT'
+#!/bin/sh
+round=0
+while [ $round -lt 600 ]; do
+  round=$((round + 1))
+  web=$(nc -w 3 192.0.2.250 8080 </dev/null 2>/dev/null)
+  smtp=$(nc -w 3 192.0.2.250 25 </dev/null 2>/dev/null)
+  echo "PROBE-egress $round ${web:-fail} ${smtp:-fail}" > /dev/console
+  sleep 2
+done
+SCRIPT
+}
+
+egress_probe_is() {
+  local line
+  line=$(probe_value "$1" egress) || return 1
+  [ "${line%% *}" -ge "$2" ] && [ "${line#* }" = "$3 $4" ]
+}
+
+wait_egress_probe() {
+  local name=$1 web=$2 smtp=$3 before
+  retry_until 300 probe_reported "$name" egress
+  before=$(probe_value "$name" egress)
+  before=${before%% *}
+  [[ "$before" =~ ^[0-9]+$ ]]
+  retry_until 300 egress_probe_is "$name" "$((before + 2))" "$web" "$smtp" || {
+    echo "$name: want '$web $smtp' on ports 8080 and 25, got '$(probe_value "$name" egress)'" >&2
+    return 1
+  }
+}
+
+tenant_vpc_has_no_policy_routes() {
+  local vpc
+  vpc=$(kubectl get vpcs.fabric.cloudyfolks.io "$TENANT" -o json) || return 1
+  jq -e '(.spec.policyRoutes // []) | length == 0' <<<"$vpc"
+}
+
+wait_network_egress() {
+  local mode=$1
+  wait_jsonpath 180 "$mode" get network "$TENANT" -o jsonpath='{.status.egress}'
+  if [ "$mode" = Shared ]; then
+    wait_jsonpath 180 "$shared_egress_address" get network "$TENANT" -o jsonpath='{.status.egressAddress}'
+    wait_jsonpath 180 "$shared_egress_router" get vpcs.fabric.cloudyfolks.io "$TENANT" -o jsonpath='{.spec.policyRoutes[?(@.action=="reroute")].nextHopIP}'
+  else
+    expect_equal "" "$(kubectl get network "$TENANT" -o jsonpath='{.status.egressAddress}')" "shared address in $mode mode"
+    retry_until 180 tenant_vpc_has_no_policy_routes
+  fi
+}
+
+shared_egress_cleanup() {
+  local status=$1 pid=$2
+  kill "$pid" 2>/dev/null || true
+  wait "$pid" 2>/dev/null || true
+  provider_peer_route "$shared_egress_address" del
+  if [ -n "$fip_address" ]; then provider_peer_route "$fip_address" del; fi
+  kubectl patch network "$TENANT" --type merge -p '{"spec":{"internetAccess":"Shared"}}'
+  kubectl -n "$NS" delete elasticip egress-ip --ignore-not-found
+  wait_empty 180 get ovn-fips.fabric.cloudyfolks.io -l bedrock.cloudyfolks.io/name=egress-ip
+  probe_vm_cleanup egress-fip "$status"
+  probe_vm_cleanup egress-probe "$status"
+  delete_internet_gateway
+  wait_network_egress Shared
+}
+
+shared_egress_checks() {
+  local name shared
+  shared=$(kubectl get network "$TENANT" -o jsonpath='{.status.egressAddress}')
+  provider_peer_route "$shared"
+  wait_jsonpath 180 true get ovn-snat-rules.fabric.cloudyfolks.io "bedrock-egress-snat-203-0-115-240-29-${shared_egress_address//./-}" -o jsonpath='{.status.ready}'
+  expect_contains "$(kubectl get vpcs.fabric.cloudyfolks.io bedrock-egress -o jsonpath='{.spec.policyRoutes[?(@.action=="drop")].match}')" "tcp.dst == {25}" "blocked port in the egress router policy"
+  expect_contains "$(ovn_nbctl lr-nat-list bedrock-egress)" "$shared" "shared snat address"
+  for name in egress-probe egress-fip; do
+    probe_vm_manifest "$name" default egress_probe_script | kubectl -n "$NS" apply -f -
+    wait_jsonpath 600 Running -n "$NS" get virtualmachine "$name" -o jsonpath='{.status.phase}'
+  done
+  elastic_ip_manifest egress-ip | kubectl -n "$NS" apply -f -
+  kubectl -n "$NS" patch elasticip egress-ip --type merge -p '{"spec":{"target":{"kind":"VirtualMachine","name":"egress-fip"}}}'
+  wait_reason 180 elasticip egress-ip Ready Attached -n "$NS"
+  retry_until 120 fabric_equals true ovn-fips ElasticIP egress-ip '{.items[0].status.ready}'
+  fip_address=$(elastic_ip_address egress-ip)
+  provider_pool_address "$fip_address"
+  provider_peer_route "$fip_address"
+  wait_egress_probe egress-fip "$fip_address" "$fip_address"
+  wait_egress_probe egress-probe "$shared" fail
+  create_internet_gateway
+  wait_network_egress Dedicated
+  wait_egress_probe egress-probe "$gateway_address" "$gateway_address"
+  delete_internet_gateway
+  wait_network_egress Shared
+  wait_egress_probe egress-probe "$shared" fail
+  kubectl patch network "$TENANT" --type merge -p '{"spec":{"internetAccess":"Private"}}'
+  wait_network_egress Private
+  wait_egress_probe egress-probe fail fail
+  wait_egress_probe egress-fip "$fip_address" "$fip_address"
+}
+
+network_shared_egress() {
+  local transit pid fip_address= gateway_address=
+  transit=$(shared_egress_transit)
+  if [ -z "$transit" ]; then
+    echo "shared egress needs BGP and a separate transit provider network: skipping the shared egress check"
+    return 0
+  fi
+  wait_empty 120 -n "$NS" get internetgateways
+  wait_network_egress Shared
+  (
+    egress_echo &
+    pid=$!
+    trap 'shared_egress_cleanup "$?" "$pid"' EXIT
+    shared_egress_checks
+  )
+}
+
 guard_namespace=guard-e2e
 # In bgp mode the tenant VLAN of the flat lab does not reach the host: the guard leg is the transit leg
 # (E2E_GUARD_LEG_INTERFACE, an address of the transit network in E2E_GUARD_LEG_ADDRESS, its gateway in
 # E2E_GUARD_LEG_GATEWAY), and E2E_GUARD_LEG_ALLOW_SOURCES (a comma list) keeps the BGP peers allowed.
 guard_leg_address=${E2E_GUARD_LEG_ADDRESS:-192.0.2.249}
+if [ -n "$flat_transit" ]; then guard_leg_address=${E2E_GUARD_LEG_ADDRESS:-198.18.0.249}; fi
 guard_leg_gateway=${E2E_GUARD_LEG_GATEWAY:-192.0.2.1}
 # The legs are the provider bridges on the flat lab. With a tagged provider network (the simulated
 # switch fabric) they are VLAN interfaces of the bridge, for example br-public.100 and br-public.200.

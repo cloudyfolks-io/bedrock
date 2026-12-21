@@ -23,6 +23,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	"github.com/cloudyfolks-io/bedrock/internal/network"
 	"github.com/cloudyfolks-io/bedrock/internal/network/fabric"
 )
 
@@ -33,6 +34,7 @@ const (
 	podNetworkGroup    = "acme-web-0123456789ab"
 	foreignGroup       = "other-web-ba9876543210"
 	podNetworkReplicas = "system:serviceaccount:kube-system:replicaset-controller"
+	podNetworkJobs     = "system:serviceaccount:kube-system:job-controller"
 	podNetworkPlatform = "system:serviceaccount:kubevirt:kubevirt-controller"
 	netOneDomain       = "vpc.kube-system.fabric.cloudyfolks.io/"
 	ethZeroDomain      = "fabric.cloudyfolks.io/"
@@ -125,6 +127,7 @@ func newPodNetworkWorld(t *testing.T) podNetworkWorld {
 			Subjects: []rbacv1.Subject{
 				{APIGroup: rbacv1.GroupName, Kind: "User", Name: podNetworkUser},
 				{APIGroup: rbacv1.GroupName, Kind: "User", Name: podNetworkReplicas},
+				{APIGroup: rbacv1.GroupName, Kind: "User", Name: podNetworkJobs},
 				{APIGroup: rbacv1.GroupName, Kind: "User", Name: podNetworkPlatform},
 			},
 		},
@@ -395,4 +398,44 @@ func TestPodNetworkAdmitsAPodWhenNoSecurityGroupOrSubnetExists(t *testing.T) {
 	w.setMode(t, "deny")
 	w.waitDenying(t)
 	mustCreate(t, w.user, tenantPod("bare", "managed", withoutAnnotation(netOneDomain+"security_groups")))
+}
+
+func TestPodNetworkDenyAllowsOnlyBuildJobsOnManagedEgress(t *testing.T) {
+	w := newPodNetworkWorld(t)
+	jobs := actingAs(t, w.cfg, podNetworkJobs)
+	subnet := fabric.Subnet(fabric.Meta{
+		Name: network.EgressManagedSubnetName, Labels: map[string]string{network.LabelComponent: network.ComponentUnderlay},
+	}, fabric.SubnetSpec{Vpc: network.EgressVpcName, CIDR: "100.88.0.0/16", Gateway: "100.88.0.1"})
+	other := fabric.Subnet(fabric.Meta{
+		Name: network.TenantWorkloadSubnet, Labels: map[string]string{network.LabelComponent: network.ComponentUnderlay},
+	}, fabric.SubnetSpec{CIDR: "100.72.0.0/13", Gateway: "100.72.0.1"})
+	mustCreate(t, w.admin, subnet, other)
+	w.setMode(t, "deny")
+	w.waitDenying(t)
+	buildPod := func(name string, changes ...podChange) *corev1.Pod {
+		defaults := []podChange{
+			withLabel(v1alpha1.LabelKind, "Build"),
+			withAnnotation(netOneDomain+"logical_switch", network.EgressManagedSubnetName),
+			withoutAnnotation(netOneDomain + "security_groups"),
+		}
+		return tenantPod(name, "workload", append(defaults, changes...)...)
+	}
+	const message = "net1 logical_switch must name a subnet of the project"
+	ctx := t.Context()
+	requireDenied(t, eventuallyForbidden(t, func() error {
+		return w.user.Create(ctx, buildPod("tenant"), client.DryRunAll)
+	}), message)
+	mustCreate(t, jobs, buildPod("build"), buildPod("empty-groups", withAnnotation(netOneDomain+"security_groups", "")))
+	requireDenied(t, w.replicaset.Create(ctx, buildPod("replicaset")), message)
+	requireDenied(t, jobs.Create(ctx, buildPod("no-kind", func(p *corev1.Pod) { delete(p.Labels, v1alpha1.LabelKind) })), message)
+	requireDenied(t, jobs.Create(ctx, buildPod("other-kind", withLabel(v1alpha1.LabelKind, "Container"))), message)
+	requireDenied(t, jobs.Create(ctx, buildPod("groups", withAnnotation(netOneDomain+"security_groups", podNetworkGroup))), message)
+	requireDenied(t, jobs.Create(ctx, buildPod("other-underlay", withAnnotation(netOneDomain+"logical_switch", other.GetName()))), message)
+	subnet.SetLabels(nil)
+	if err := w.admin.Update(ctx, subnet); err != nil {
+		t.Fatal(err)
+	}
+	requireDenied(t, eventuallyForbidden(t, func() error {
+		return jobs.Create(ctx, buildPod("unlabelled"), client.DryRunAll)
+	}), message)
 }

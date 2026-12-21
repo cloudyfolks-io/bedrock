@@ -1,6 +1,7 @@
 package settings
 
 import (
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -35,6 +36,42 @@ func validates(t *testing.T, key, value string) error {
 		t.Fatalf("missing %s", key)
 	}
 	return def.Validate(value)
+}
+
+func TestEgressSettingsDefaultsAndValidation(t *testing.T) {
+	addresses := make([]string, 17)
+	for i := range addresses {
+		addresses[i] = "192.0.2." + strconv.Itoa(i+1)
+	}
+	cases := map[string]struct {
+		defaultValue   string
+		valid, invalid []string
+	}{
+		"network.egress.addresses":        {"", []string{"192.0.2.1", strings.Join(addresses[:16], ",")}, []string{"192.0.2.1,", "192.0.2.1,192.0.2.1", "fd00::1", strings.Join(addresses, ",")}},
+		"network.egress.provider-network": {"", []string{"public-1"}, []string{"Not_A_Label", "public.example"}},
+		"network.egress.router-address":   {"", []string{"100.66.0.2"}, []string{"fd00::1", "router"}},
+		"network.egress.block-prefix":     {"26", []string{"20", "30"}, []string{"19", "31", "24.5"}},
+		"network.egress.vrf-id":           {"", []string{"1", "252", "256", "65535"}, []string{"0", "253", "254", "255", "65536", "1,2"}},
+		"network.egress.managed-cidr":     {"100.88.0.0/16", []string{"100.88.0.0/30"}, []string{"100.88.0.0/31", "100.88.0.1/16", "fd00::/16"}},
+		"network.egress.managed-address":  {"", []string{"192.0.2.5"}, []string{"fd00::1", "192.0.2.256"}},
+		"network.egress.blocked-ports":    {"25", []string{"none", "1,25,65535"}, []string{"0", "70000", "25,25", "25,025", "none,25", "25,65536", "25,", ",25", "smtp", "-1"}},
+	}
+	for key, tc := range cases {
+		def, ok := Lookup(key)
+		if !ok || def.Default != tc.defaultValue || def.Description == "" {
+			t.Fatalf("setting %q: %+v", key, def)
+		}
+		for _, value := range append(tc.valid, "", def.Default) {
+			if err := def.Validate(value); err != nil {
+				t.Errorf("%s=%q: %v", key, value, err)
+			}
+		}
+		for _, value := range tc.invalid {
+			if err := def.Validate(value); err == nil {
+				t.Errorf("%s accepted %q", key, value)
+			}
+		}
+	}
 }
 
 func TestSubnetRangeSettingsValidation(t *testing.T) {

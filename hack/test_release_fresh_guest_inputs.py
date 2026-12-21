@@ -27,6 +27,8 @@ SOURCE = "c6685466a1159650162ec2982460c26d9852e1c1"
 SOURCE_HARNESS = MappingProxyType({
     **HARNESS,
     "hack/e2e-init.sh": ("100755", "509e3ca321bbb1d35effb3405ee5e71c6bb31de8141b2e5ad19806c381f4047c"),
+    "hack/e2e/cluster.yaml.tmpl": ("100644", "2a0f89807c94f9346f1cdaf2566af875de2701e2c7d21854999e7020410a1664"),
+    "hack/e2e/lib.sh": ("100644", "1f3ef09530b50a995c5a9eb28104dd16f462121ab7d9c9e26bb6ec1a3ee708b9"),
 })
 
 

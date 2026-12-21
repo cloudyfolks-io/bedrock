@@ -38,6 +38,24 @@ func TestRangeConflictTenantManagementSwitch(t *testing.T) {
 	}
 }
 
+func TestRangeConflictEgressManagedCIDR(t *testing.T) {
+	values := map[string]string{"database.vip-range": "100.88.1.0/24"}
+	if err := RangeConflict(values); err != nil {
+		t.Fatal(err)
+	}
+	values["network.egress.addresses"] = "192.0.2.2"
+	for _, key := range []string{"network.egress.addresses", "network.egress.managed-cidr", "database.vip-range"} {
+		if err := Conflict(key, values); err == nil {
+			t.Errorf("%s missed the default managed egress range", key)
+		}
+	}
+	values["network.egress.managed-cidr"] = "100.80.1.0/24"
+	values["network.tenant-management.enabled"] = "true"
+	if err := RangeConflict(values); err == nil {
+		t.Fatal("an overlap with tenant management was accepted")
+	}
+}
+
 func TestBucketConflict(t *testing.T) {
 	if err := BucketConflict(map[string]string{}); err != nil {
 		t.Fatal(err)

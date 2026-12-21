@@ -29,15 +29,15 @@ GUEST_FILES = {
 CRICTL = Path("crictl")
 CRICTL_LIMIT = 128 * 1024**2
 HARNESS_ROOT = Path("source-harness")
-# Git modes and SHA-256 of the harness at the release source. hack/e2e-init.sh
-# changed after the reviewed signed c6685466 source: it installs a k0s kubectl
-# wrapper on a host without kubectl, and it expects the nmstate handler only
-# on a host with an active NetworkManager. The other files keep their c6685466
-# bytes.
+# Git modes and SHA-256 of the harness at the release source. All three files
+# changed after the reviewed signed c6685466 source: hack/e2e-init.sh installs a
+# k0s kubectl wrapper and expects the nmstate handler only with NetworkManager,
+# and the shared egress e2e fixtures changed hack/e2e-init.sh, hack/e2e/lib.sh
+# and hack/e2e/cluster.yaml.tmpl. The test of c6685466 pins its own bytes.
 HARNESS = {
-    "hack/e2e-init.sh": ("100755", "a6615bfb5bf268a1004b0b150dd8d70006244a03f5d2b4d07037998c95088b6f"),
-    "hack/e2e/cluster.yaml.tmpl": ("100644", "2a0f89807c94f9346f1cdaf2566af875de2701e2c7d21854999e7020410a1664"),
-    "hack/e2e/lib.sh": ("100644", "1f3ef09530b50a995c5a9eb28104dd16f462121ab7d9c9e26bb6ec1a3ee708b9"),
+    "hack/e2e-init.sh": ("100755", "2bae992182257e759d3aad10eb31bba974c61a126dfa8fca18d96d77a96afdf0"),
+    "hack/e2e/cluster.yaml.tmpl": ("100644", "908d47885f619f88013f7ba03d49cfe9254e1039152d5f2bb3f1886476ac16c2"),
+    "hack/e2e/lib.sh": ("100644", "66398a877a951371cd4d6a72466815d651c7f5dc4c19db04409dabd2cda10ba1"),
 }
 LOG = "work-fresh-install.log"
 EXIT = "work-fresh-install-exit.json"
