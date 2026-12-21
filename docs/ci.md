@@ -10,15 +10,13 @@ Code pull requests run the kind smoke test. Documentation-only pull requests
 run validation and envtest.
 
 Scheduled, manual and tagged release runs also test offline installation and
-sign-in, tenant workloads, upgrade and upgrade rollback. The sign-in job runs
+sign-in, and tenant workloads. The sign-in job runs
 the offline installation smoke test on the same host and bundle. The release
 workflow waits for all qualification jobs before it publishes artifacts.
 
 UI outputs are tested/built once and shared only inside the same workflow run,
 named for its exact SHA. Versioned binaries and release manifests are not reused
-across incompatible release configs or versions. Both upgrade variants consume
-one exact-source archive containing the identical version A/B inputs; their
-independent installation, upgrade, recovery and abort assertions are unchanged.
+across incompatible release configs or versions.
 `release-from-build` and
 `bundle-from-release` are explicit CI steps, not incremental build caches:
 callers must build the matching binaries first and render after publishing the

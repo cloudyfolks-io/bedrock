@@ -19,7 +19,6 @@ Bedrock checks the rule in these places:
   Set `spec.storage.cephxCipher` in the cluster config to choose it yourself.
 - An adopted cluster keeps its live mode. The mode is `aes256k` when `adopt.cephx.csi.keyType` is `aes256k`.
 - `bedrock join` refuses a host with a kernel older than 7.0 when the cluster uses `aes256k`.
-- The upgrade preflight refuses to start when a host kernel is older than 7.0 and the cluster uses `aes256k`.
 - When you change the setting from `aes` to `aes256k` and one host reports an older kernel, Bedrock keeps `aes`.
   The condition `StorageCephxRestricted` names the host.
 
@@ -131,10 +130,9 @@ Before this, `bedrock init` took over the authn CA and the Secrets key that it f
 | `/etc/bedrock/audit` | The audit policy. | Copied, removed |
 | `/var/lib/bedrock/ca-backup` | The copies that `bedrock cert` made of the old k0s CAs. | Copied, removed |
 | `/etc/bedrock/cluster-identity.json` | The cluster that the PKI above belongs to (see below). | Copied, removed |
-| `restore.json`, `certificate-renew`, `etcd-ship.json`, `etcd-defrag`, `ovn-backup-ok`, `image-sync.json`, `image-unnamed`, `image-links` in `/var/lib/bedrock` | Records of the agent about the old cluster. | Removed |
-| `/var/lib/bedrock/staged`, `/var/lib/bedrock/previous` | The staged bundle and the previous k0s binary of an upgrade of the old cluster. | Removed |
+| `certificate-renew`, `etcd-ship.json`, `etcd-defrag`, `ovn-backup-ok`, `image-sync.json`, `image-unnamed`, `image-links` in `/var/lib/bedrock` | Records of the agent about the old cluster. | Removed |
 | `/var/lib/bedrock/backups` | The etcd snapshots. | Kept. They are sealed to the host key and the admin recipients: open them with the admin identity or with the copy of `host.key` in the reset backup. |
-| `/var/lib/bedrock/depot` | The bundles that the host serves. They belong to a release, not to a cluster. | Kept |
+| `/var/lib/bedrock/depot` | A directory of older releases. | Removed |
 | `/etc/bedrock/tenant-legs.nft`, `tenant-legs.applied` and `bedrock-tenant-legs.service` | The firewall that drops host-bound traffic from the tenant legs. | Kept, so the legs stay closed. The agent of the next cluster rewrites or removes it. |
 | `/var/lib/bedrock/reset-backup` | The copies of earlier resets. | Kept. Delete a copy when you no longer need the keys in it. |
 

@@ -43,23 +43,21 @@ type ComponentConfig struct {
 type BuildConfig struct {
 	K0sVersion  string            `json:"k0sVersion"`
 	SupportedOS []string          `json:"supportedOS"`
-	UpgradeFrom []string          `json:"upgradeFrom"`
 	Components  []ComponentConfig `json:"components"`
 }
 
 type BuildOptions struct {
-	Version     string
-	Image       string
-	Out         string
-	Helm        string
-	Root        string
-	K0sBaseURL  string
-	CacheDir    string
-	PinDigests  bool
-	Resolve     Resolver
-	K0sVersion  string
-	UpgradeFrom []string
-	Binaries    string
+	Version    string
+	Image      string
+	Out        string
+	Helm       string
+	Root       string
+	K0sBaseURL string
+	CacheDir   string
+	PinDigests bool
+	Resolve    Resolver
+	K0sVersion string
+	Binaries   string
 }
 
 var releaseArches = []string{"amd64", "arm64"}
@@ -222,7 +220,6 @@ func Build(cfg BuildConfig, opts BuildOptions) error {
 		Version:     opts.Version,
 		Image:       opts.Image,
 		K0sVersion:  cfg.K0sVersion,
-		UpgradeFrom: cfg.UpgradeFrom,
 		SupportedOS: cfg.SupportedOS,
 		Components:  components,
 		Images:      images,
@@ -253,9 +250,6 @@ func withOverrides(cfg BuildConfig, opts BuildOptions) BuildConfig {
 	out := cfg
 	if opts.K0sVersion != "" {
 		out.K0sVersion = opts.K0sVersion
-	}
-	if opts.UpgradeFrom != nil {
-		out.UpgradeFrom = append([]string(nil), opts.UpgradeFrom...)
 	}
 	return out
 }

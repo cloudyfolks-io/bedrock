@@ -82,7 +82,7 @@ When the checks pass, the command marks the Host with the annotation
 10. Kicks the host from the OVN Northbound and Southbound raft clusters
     (`ovn-appctl cluster/kick`) when it was a Fabric master. The operator then
     shrinks `ovn-central` to the remaining masters.
-11. Deletes the Node, then the NodeUpgrades and the Host of the host.
+11. Deletes the Node, then the Host of the host.
 
 A refusal prints `refusing to remove <host>:` and one line per problem, each
 with what to do about it, then `Nothing was changed.` There is nothing to

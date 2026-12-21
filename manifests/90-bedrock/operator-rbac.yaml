@@ -224,8 +224,6 @@ rules:
   - networkpeerings/status
   - networks
   - networks/status
-  - nodeupgrades
-  - nodeupgrades/status
   - oauthclients
   - oauthclients/status
   - objectstoragebuckets
@@ -242,8 +240,6 @@ rules:
   - registrycredentials
   - registrycredentials/finalizers
   - registrycredentials/status
-  - releases
-  - releases/status
   - securitygroups
   - securitygroups/status
   - sessions
@@ -987,11 +983,3 @@ rules:
   verbs:
   - list
   - watch
-- apiGroups:
-  - coordination.k8s.io
-  resourceNames:
-  - plndr-cp-lock
-  resources:
-  - leases
-  verbs:
-  - patch

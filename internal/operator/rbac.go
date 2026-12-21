@@ -131,9 +131,6 @@ func fixedRules() []rbacv1.PolicyRule {
 		{APIGroups: []string{""}, Resources: []string{"pods/exec"}, Verbs: []string{"create", "get"}},
 		{APIGroups: []string{""}, Resources: []string{"events"}, Verbs: []string{"create", "patch"}},
 		{APIGroups: []string{"coordination.k8s.io"}, Resources: []string{"leases"}, Verbs: read},
-		// The upgrade moves the API VIP off a controller before it restarts
-		// k0s there: it names another holder in the kube-vip lease.
-		{APIGroups: []string{"coordination.k8s.io"}, Resources: []string{"leases"}, ResourceNames: []string{apiVIPLeaseName}, Verbs: []string{"patch"}},
 		{APIGroups: []string{"storage.k8s.io"}, Resources: []string{"volumeattachments"}, Verbs: []string{"delete", "list"}},
 		// The KubernetesCluster controller keeps a PodDisruptionBudget per
 		// highly available control plane and per etcd of one.
@@ -182,7 +179,6 @@ func bedrockResources() []string {
 		"loadbalancers", "loadbalancers/status",
 		"networkpeerings", "networkpeerings/status",
 		"networks", "networks/status",
-		"nodeupgrades", "nodeupgrades/status",
 		"oauthclients", "oauthclients/status",
 		"objectstoragebuckets", "objectstoragebuckets/status",
 		"objectstorageusers", "objectstorageusers/status",
@@ -190,7 +186,6 @@ func bedrockResources() []string {
 		"refreshtokens", "refreshtokens/status",
 		"registries", "registries/status",
 		"registrycredentials", "registrycredentials/status",
-		"releases", "releases/status",
 		"securitygroups", "securitygroups/status",
 		"sessions", "sessions/status",
 		"settings", "settings/status",

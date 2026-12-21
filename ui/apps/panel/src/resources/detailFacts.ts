@@ -27,7 +27,6 @@ const L = {
   database: msg({ id: "col.database", message: "Database" }),
   databaseName: msg({ id: "col.databaseName", message: "Database name" }),
   default: msg({ id: "col.default", message: "Default" }),
-  desiredVersion: msg({ id: "col.desiredVersion", message: "Desired version" }),
   dhcp: msg({ id: "col.dhcp", message: "DHCP" }),
   digest: msg({ id: "col.digest", message: "Digest" }),
   displayName: msg({ id: "col.displayName", message: "Display name" }),
@@ -47,12 +46,10 @@ const L = {
   ingress: msg({ id: "col.ingress", message: "Ingress rules" }),
   instances: msg({ id: "detail.field.instances", message: "Instances" }),
   instanceType: msg({ id: "col.instanceType", message: "Instance type" }),
-  k0sVersion: msg({ id: "col.k0sVersion", message: "k0s version" }),
   keep: msg({ id: "col.keep", message: "Keep" }),
   keyType: msg({ id: "col.keyType", message: "Key type" }),
   lastBackup: msg({ id: "detail.field.lastBackup", message: "Last backup" }),
   listeners: msg({ id: "col.listeners", message: "Listeners" }),
-  maintenance: msg({ id: "col.maintenance", message: "Maintenance" }),
   maxStorage: msg({ id: "col.maxStorage", message: "Maximum storage" }),
   members: msg({ id: "col.members", message: "Members" }),
   memory: msg({ id: "col.memory", message: "Memory" }),
@@ -211,10 +208,6 @@ export function detailFacts(plural: string, obj: KubeObject, locale: Locale): De
   switch (plural) {
     case "hosts":
       return [field(L.host, "status.hostname", copy), list(L.roles, "spec.roles"), field(L.version, "status.kubernetesVersion")];
-    case "clusters":
-      return [field(L.version, "status.version"), field(L.desiredVersion, "spec.desiredVersion"), field(L.address, "spec.api.vip", copy), field(L.maintenance, "spec.maintenanceWindow")];
-    case "releases":
-      return [field(L.version, "spec.version"), field(L.k0sVersion, "spec.k0sVersion"), field(L.image, "spec.image", copy), list(L.versions, "spec.upgradeFrom")];
     case "settings":
       return [field(L.applied, "status.applied"), field(L.requested, "spec.value"), field(L.default, "status.default")];
     case "addons":

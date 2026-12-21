@@ -1016,10 +1016,8 @@ func checkInitVersion(ctx context.Context, c client.Client, version string) erro
 	if err := client.IgnoreNotFound(err); err != nil && !meta.IsNoMatchError(err) {
 		return err
 	}
-	for _, current := range []string{cluster.Status.Version, cluster.Spec.DesiredVersion} {
-		if current != "" && current != version {
-			return fmt.Errorf("init cannot apply release %s to a cluster at %s; use bedrock upgrade", version, current)
-		}
+	if current := cluster.Status.Version; current != "" && current != version {
+		return fmt.Errorf("init cannot apply release %s to a cluster at %s", version, current)
 	}
 	return nil
 }

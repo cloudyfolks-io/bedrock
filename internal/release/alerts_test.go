@@ -109,7 +109,7 @@ func TestBedrockAlertsCoverTheBlockerList(t *testing.T) {
 	}
 	for _, want := range []string{
 		"CephOSDNearFull", "CephOSDFull", "CephOSDUsageAboveOneLossLimit", "CephPoolNearQuota", "CephPGsNotClean", "CephPGsNotActive", "CephOSDDown", "CephMonQuorumLost", "CephSlowOps",
-		"BedrockUpgradeStuck", "BedrockUpgradeFailed", "BedrockNodeUpgradeStepFailed", "BedrockOperatorNoLeader", "BedrockTenantLegsUnguarded", "BedrockNodePortsUnscoped", "BedrockEncryptionRotationStalled",
+		"BedrockOperatorNoLeader", "BedrockTenantLegsUnguarded", "BedrockNodePortsUnscoped", "BedrockEncryptionRotationStalled",
 		"BedrockEtcdSnapshotStale", "BedrockEtcdSnapshotFailing", "CertManagerCertificateExpiringSoon", "BedrockHostMaintenanceStuck", "BedrockHostInMaintenance",
 	} {
 		if !slices.Contains(names, want) {

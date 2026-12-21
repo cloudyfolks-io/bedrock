@@ -3,7 +3,7 @@ apiVersion: apiextensions.k8s.io/v1
 kind: CustomResourceDefinition
 metadata:
   annotations:
-    controller-gen.kubebuilder.io/version: v0.20.1
+    controller-gen.kubebuilder.io/version: v0.20.0
   name: clusters.bedrock.cloudyfolks.io
 spec:
   group: bedrock.cloudyfolks.io
@@ -15,14 +15,8 @@ spec:
   scope: Cluster
   versions:
   - additionalPrinterColumns:
-    - jsonPath: .spec.desiredVersion
-      name: Desired
-      type: string
     - jsonPath: .status.version
       name: Version
-      type: string
-    - jsonPath: .status.phase
-      name: Phase
       type: string
     name: v1alpha1
     schema:
@@ -60,8 +54,6 @@ spec:
                 required:
                 - vip
                 type: object
-              desiredVersion:
-                type: string
               encryption:
                 properties:
                   action:
@@ -88,19 +80,12 @@ spec:
                 x-kubernetes-validations:
                 - message: joinCIDR is immutable
                   rule: self == oldSelf
-              maintenanceWindow:
-                type: string
               managementCIDR:
                 maxLength: 43
                 type: string
                 x-kubernetes-validations:
                 - message: managementCIDR must be a CIDR
                   rule: isCIDR(self)
-              nodeConcurrency:
-                default: 1
-                format: int32
-                minimum: 1
-                type: integer
               podCIDR:
                 default: 10.16.0.0/16
                 description: |-
@@ -217,18 +202,8 @@ spec:
                 x-kubernetes-list-map-keys:
                 - interface
                 x-kubernetes-list-type: map
-              upgrade:
-                properties:
-                  action:
-                    enum:
-                    - ""
-                    - resume
-                    - abort
-                    type: string
-                type: object
             required:
             - api
-            - desiredVersion
             type: object
             x-kubernetes-validations:
             - message: encryption.kms is set at install and is immutable
@@ -242,22 +217,6 @@ spec:
                 || self.storage.adopt.fsid == oldSelf.storage.adopt.fsid)
           status:
             properties:
-              backups:
-                items:
-                  properties:
-                    digest:
-                      type: string
-                    location:
-                      type: string
-                    time:
-                      format: date-time
-                      type: string
-                  required:
-                  - digest
-                  - location
-                  - time
-                  type: object
-                type: array
               components:
                 items:
                   properties:
@@ -355,36 +314,27 @@ spec:
               observedGeneration:
                 format: int64
                 type: integer
-              phase:
-                type: string
-              upgrade:
+              release:
+                description: |-
+                  ClusterRelease is what the operator publishes about the release it applied,
+                  for readers that run before any node has the bundle: bedrock token create
+                  and bedrock join.
                 properties:
-                  attempt:
-                    format: int32
-                    minimum: 1
-                    type: integer
-                  backup:
+                  k0sChecksums:
+                    additionalProperties:
+                      type: string
+                    type: object
+                  k0sVersion:
                     type: string
-                  failedPhase:
-                    type: string
-                  from:
-                    type: string
-                  message:
-                    type: string
-                  phaseStartedAt:
-                    format: date-time
-                    type: string
-                  startedAt:
-                    format: date-time
-                    type: string
-                  to:
+                  supportedOS:
+                    items:
+                      type: string
+                    type: array
+                  version:
                     type: string
                 required:
-                - attempt
-                - from
-                - phaseStartedAt
-                - startedAt
-                - to
+                - k0sVersion
+                - version
                 type: object
               version:
                 type: string

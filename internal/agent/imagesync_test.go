@@ -499,18 +499,6 @@ func TestCtrStoreBoundsEveryCall(t *testing.T) {
 	}
 }
 
-func TestUnpinStaleUnpinsOnlyImagesOfDroppedTarballs(t *testing.T) {
-	store := &fakeStore{held: map[string]bool{"gone:1": true, "kept:1": true, "foreign:1": true}, pinned: map[string]bool{"gone:1": true, "kept:1": true, "foreign:1": true}}
-	before := []archivedTarball{{Names: []string{"gone:1"}}, {Names: []string{"kept:1"}}}
-	after := []archivedTarball{{Names: []string{"kept:1"}}}
-	if err := unpinStale(context.Background(), store, before, after); err != nil {
-		t.Fatal(err)
-	}
-	if !slices.Equal(store.unpinCalls, []string{"gone:1"}) {
-		t.Fatalf("unpinned %v", store.unpinCalls)
-	}
-}
-
 func TestImportBackoffNeverOverflows(t *testing.T) {
 	for _, attempts := range []int{1, 2, 7, 30, 64, 1000} {
 		got := importBackoff(attempts)

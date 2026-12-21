@@ -41,7 +41,7 @@ spec:
             severity: warning
           annotations:
             summary: 'A certificate that cert-manager does not renew expires in less than 30 days.'
-            description: 'The earliest certificate of the {{ $labels.kind }} {{ $labels.name }} expires in less than 30 days. Upgrades refuse the host at 7 days.'
+            description: 'The earliest certificate of the {{ $labels.kind }} {{ $labels.name }} expires in less than 30 days. At 7 days the critical alert BedrockCertificateExpiresInSevenDays fires.'
             runbook_url: https://github.com/cloudyfolks-io/bedrock/blob/main/docs/alerts.md#bedrockcertificateexpiringsoon
         - alert: BedrockCertificateExpiresInSevenDays
           expr: 'bedrock_certificate_not_after_timestamp_seconds - time() < 7 * 24 * 3600'

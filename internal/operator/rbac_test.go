@@ -55,7 +55,6 @@ func TestOperatorRole(t *testing.T) {
 		{"bedrock.cloudyfolks.io", "clusters/status", "update"},
 		{"bedrock.cloudyfolks.io", "users", "patch"},
 		{"bedrock.cloudyfolks.io", "credentials/status", "update"},
-		{"bedrock.cloudyfolks.io", "nodeupgrades", "create"},
 		{"bedrock.cloudyfolks.io", "settings/status", "patch"},
 		{"", "nodes", "patch"},
 		{"", "pods", "delete"},

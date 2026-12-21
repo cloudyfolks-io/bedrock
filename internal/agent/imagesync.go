@@ -115,17 +115,6 @@ func allMatch(names []string, images []storedImage, ok func(storedImage) bool) b
 	return true
 }
 
-func linkArchiveWhenStoreIsEmpty(root, version string) error {
-	if _, err := os.Stat(filepath.Join(root, containerdStore)); err == nil {
-		return nil
-	}
-	tarballs, err := archivedTarballs(root)
-	if err != nil {
-		return err
-	}
-	return linkTarballs(root, slices.DeleteFunc(tarballs, func(t archivedTarball) bool { return t.Version != version }))
-}
-
 func syncHostImages(ctx context.Context, deps Deps) error {
 	if !runsContainers(deps.Root) {
 		return nil
@@ -201,31 +190,6 @@ func pinUnsettled(ctx context.Context, store imageStore, tarballs []archivedTarb
 		}
 	}
 	return nil
-}
-
-func unpinStale(ctx context.Context, store imageStore, before, after []archivedTarball) error {
-	stale := namesOfTarballs(before)
-	kept := namesOfTarballs(after)
-	images, err := store.List(ctx)
-	if err != nil {
-		return err
-	}
-	for _, image := range images {
-		if image.Pinned && slices.Contains(stale, image.Name) && !slices.Contains(kept, image.Name) {
-			if err := store.Unpin(ctx, image.Name); err != nil {
-				return fmt.Errorf("unpin %s: %w", image.Name, err)
-			}
-		}
-	}
-	return nil
-}
-
-func namesOfTarballs(tarballs []archivedTarball) []string {
-	var names []string
-	for _, tarball := range tarballs {
-		names = append(names, tarball.Names...)
-	}
-	return names
 }
 
 type importState struct {
@@ -564,4 +528,9 @@ func manifestNames(in io.Reader) ([]string, error) {
 		}
 	}
 	return names, nil
+}
+
+func runsContainers(root string) bool {
+	_, err := os.Stat(filepath.Join(root, containerdSocket))
+	return err == nil
 }

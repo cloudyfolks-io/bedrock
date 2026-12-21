@@ -38,7 +38,7 @@ func exists(path string) bool {
 func TestPruneRetiredKeepsFilesWhileAnOlderArchiveExists(t *testing.T) {
 	archives := map[string]string{
 		"sealed etcd snapshot": "etcd-" + olderStamp + ".tar.gz.age",
-		"upgrade backup":       "bedrock-v0.2.0-" + olderStamp + ".tar.gz.age",
+		"upgrade backup":       "etcd-" + olderStamp + ".tar.gz.age",
 		"plain snapshot":       "etcd-" + olderStamp + ".tar.gz",
 		"partial snapshot":     "etcd-" + olderStamp + ".tar.gz.age.partial",
 		"archive at the stamp": "etcd-" + retiredStamp + ".tar.gz.age",
@@ -60,7 +60,7 @@ func TestPruneRetiredKeepsFilesWhileAnOlderArchiveExists(t *testing.T) {
 func TestPruneRetiredDeletesFilesWhenOnlyNewerArchivesRemain(t *testing.T) {
 	root := newRetiredRoot(t)
 	writeFixtureFile(t, filepath.Join(root, backupDir, "etcd-"+newerStamp+".tar.gz.age"), "x")
-	writeFixtureFile(t, filepath.Join(root, backupDir, "bedrock-v0.2.0-"+newerStamp+".tar.gz.age"), "x")
+	writeFixtureFile(t, filepath.Join(root, backupDir, "etcd-"+newerStamp+".tar.gz.age"), "x")
 	if err := pruneRetired(root, afterRetirement); err != nil {
 		t.Fatal(err)
 	}

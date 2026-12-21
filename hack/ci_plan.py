@@ -3,7 +3,7 @@ import argparse
 import json
 from pathlib import Path
 
-ALL = {"kind", "authn", "tenant", "upgrade"}
+ALL = {"kind", "authn", "tenant"}
 
 
 def select(paths, full=False):

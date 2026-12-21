@@ -294,18 +294,6 @@ type AppliedConfig struct {
 	Steps []StepResult `json:"steps,omitempty"`
 }
 
-type DepotBundle struct {
-	Version string `json:"version"`
-	Arch    string `json:"arch"`
-	Bytes   int64  `json:"bytes"`
-}
-
-type DepotStatus struct {
-	URL string `json:"url"`
-	// +optional
-	Bundles []DepotBundle `json:"bundles,omitempty"`
-}
-
 type HostChecks struct {
 	// +optional
 	TimeSynced bool `json:"timeSynced,omitempty"`
@@ -330,11 +318,6 @@ type HostChecks struct {
 	KVM *bool `json:"kvm,omitempty"`
 	// +optional
 	ImagesBytes int64 `json:"imagesBytes,omitempty"`
-}
-
-type RestoreStatus struct {
-	Backup      string      `json:"backup"`
-	CompletedAt metav1.Time `json:"completedAt"`
 }
 
 type AuthnFilesStatus struct {
@@ -451,11 +434,7 @@ type HostStatus struct {
 	// +optional
 	Hostname string `json:"hostname,omitempty"`
 	// +optional
-	Depot *DepotStatus `json:"depot,omitempty"`
-	// +optional
 	Checks *HostChecks `json:"checks,omitempty"`
-	// +optional
-	Restore *RestoreStatus `json:"restore,omitempty"`
 	// +optional
 	Authn *AuthnFilesStatus `json:"authn,omitempty"`
 	// +optional

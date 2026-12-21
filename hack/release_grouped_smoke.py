@@ -15,7 +15,7 @@ from pathlib import Path
 from types import MappingProxyType
 from uuid import uuid4
 
-from release_smoke_forward import FORWARD_NATIVE_TEARDOWN, native_teardown_proof
+from release_smoke_support import FORWARD_NATIVE_TEARDOWN, native_teardown_proof
 from release_smoke_inputs import check_smoke_inputs
 from release_smoke_receipt import SHA256, STAGES, _check_binding, _matches, _require_fields, _unique, parse_receipt
 from release_stage_assets import private_scratch

@@ -35,15 +35,15 @@ const (
 	ovsDone   = "done"
 
 	// gatewayHoldLabel lowers the external gateway priority of a node in
-	// Fabric while it is set. gatewayHoldUpgrade is the value of the
-	// upgrade; gatewayHoldNotReady hands the hold to fabric-daemon, which
+	// Fabric while it is set. gatewayHoldRollout is the value of a release
+	// rollout; gatewayHoldNotReady hands the hold to fabric-daemon, which
 	// lifts it once the node has been ready for its hold time.
 	gatewayHoldLabel    = "fabric.cloudyfolks.io/gateway-hold"
-	gatewayHoldUpgrade  = "bedrock-upgrade"
+	gatewayHoldRollout  = "bedrock-rollout"
 	gatewayHoldNotReady = "not-ready"
 )
 
-// gatewayMoveWait is how long the upgrade lets OVN move the external
+// gatewayMoveWait is how long a rollout lets OVN move the external
 // gateways off a node before it restarts the node's ovs-ovn.
 var gatewayMoveWait = 5 * time.Second
 
@@ -51,60 +51,15 @@ var gatewayMoveWait = 5 * time.Second
 // hold of a node after its ovs-ovn was replaced (its hold time is 30 s).
 var gatewayReturnWait = 90 * time.Second
 
-func components(ctx context.Context, env upgradeEnv, cluster v1alpha1.Cluster) (phaseResult, error) {
-	if err := recheckRetiredProducts(ctx, env, cluster); err != nil {
-		return phaseResult{Failure: err.Error()}, nil
-	}
-	vars, err := release.Vars(ctx, env.Client, cluster.Spec.API.VIP)
-	if err != nil {
-		return phaseResult{}, err
-	}
-	vars = release.WithPodMTU(vars, cluster.Spec.PodMTU)
-	if err := writeClusterStatus(ctx, env.Client, func(s *v1alpha1.ClusterStatus) {
-		*s = resetComponents(*s)
-	}); err != nil {
-		return phaseResult{}, err
-	}
-	report := func(group release.Group, groupErr error) {
-		if err := writeClusterStatus(ctx, env.Client, func(s *v1alpha1.ClusterStatus) {
-			*s = reportComponent(*s, componentStatus(env.Bundle, group, groupErr))
-		}); err != nil {
-			ctrl.LoggerFrom(ctx).Error(err, "write component status", "component", group.Name)
-		}
-	}
-	err = release.UpgradeGroups(ctx, env.Client, env.Bundle, vars, env.Gates, env.PollInterval, env.GroupTimeout, report, beforeGroupHooks(env.Client), prepareComponentRollout(env), componentHook(env, cluster))
-	switch {
-	case err != nil && ctx.Err() != nil:
-		return phaseResult{}, err
-	case err != nil:
-		return phaseResult{Failure: "components: " + err.Error()}, nil
-	}
-	return phaseResult{Done: true}, nil
+// rolloutEnv is what the rollout hooks of a release need from the reconciler.
+type rolloutEnv struct {
+	Client       client.Client
+	Bundle       release.Bundle
+	Gates        release.Gates
+	PollInterval time.Duration
 }
 
-func resetComponents(status v1alpha1.ClusterStatus) v1alpha1.ClusterStatus {
-	if status.Phase != v1alpha1.PhaseComponents {
-		return status
-	}
-	next := *status.DeepCopy()
-	next.Components = nil
-	return next
-}
-
-func reportComponent(status v1alpha1.ClusterStatus, component v1alpha1.ComponentStatus) v1alpha1.ClusterStatus {
-	if status.Phase != v1alpha1.PhaseComponents {
-		return status
-	}
-	next := *status.DeepCopy()
-	next.Components = append(next.Components, component)
-	state := "ready"
-	if !component.Available {
-		state = "failed"
-	}
-	return withMessage(next, fmt.Sprintf("components: %s %s", component.Name, state))
-}
-
-func prepareComponentRollout(env upgradeEnv) func(context.Context, release.Group) error {
+func prepareComponentRollout(env rolloutEnv) func(context.Context, release.Group) error {
 	return func(ctx context.Context, group release.Group) error {
 		if group.Name != fabricGroupName {
 			return nil
@@ -133,7 +88,7 @@ func prepareComponentRollout(env upgradeEnv) func(context.Context, release.Group
 	}
 }
 
-func componentHook(env upgradeEnv, cluster v1alpha1.Cluster) func(context.Context, release.Group) error {
+func componentHook(env rolloutEnv, cluster v1alpha1.Cluster) func(context.Context, release.Group) error {
 	return func(ctx context.Context, group release.Group) error {
 		switch group.Name {
 		case "rook-csi":
@@ -186,7 +141,7 @@ func cycleOVS(ctx context.Context, c client.Client, interval time.Duration) erro
 // awaitGatewayReturn waits, for at most gatewayReturnWait, until fabric-daemon
 // lifts the gateway hold of a node whose ovs-ovn was replaced, so the next
 // node gives its gateways to a node that is ready again and not to the one
-// that just restarted. A Fabric without the hold never lifts it; the upgrade
+// that just restarted. A Fabric without the hold never lifts it; the rollout
 // then goes on after the wait.
 func awaitGatewayReturn(ctx context.Context, c client.Client, name string, interval time.Duration) error {
 	wait, cancel := context.WithTimeout(ctx, gatewayReturnWait)
@@ -197,9 +152,9 @@ func awaitGatewayReturn(ctx context.Context, c client.Client, name string, inter
 			return apierrors.IsNotFound(err), "", nil
 		}
 		// The cached Node may not show the hand-over to fabric-daemon yet:
-		// the hold of the upgrade counts as held too.
+		// the hold of the rollout counts as held too.
 		hold := node.Labels[gatewayHoldLabel]
-		return hold != gatewayHoldNotReady && hold != gatewayHoldUpgrade, "", nil
+		return hold != gatewayHoldNotReady && hold != gatewayHoldRollout, "", nil
 	})
 	if ctx.Err() != nil {
 		return ctx.Err()
@@ -266,7 +221,7 @@ func holdGateways(ctx context.Context, c client.Client, name string) error {
 	if node.Labels[roles.FabricGWLabel] != "true" || node.Labels[gatewayHoldLabel] != "" {
 		return nil
 	}
-	if err := patchGatewayHold(ctx, c, &node, gatewayHoldUpgrade); err != nil {
+	if err := patchGatewayHold(ctx, c, &node, gatewayHoldRollout); err != nil {
 		return err
 	}
 	select {
@@ -277,7 +232,7 @@ func holdGateways(ctx context.Context, c client.Client, name string) error {
 	return nil
 }
 
-// releaseGatewayHold hands the hold of the upgrade to fabric-daemon once the
+// releaseGatewayHold hands the hold of the rollout to fabric-daemon once the
 // new ovs-ovn pod is ready, so the gateways come back after the node has
 // been ready for the hold time of Fabric.
 func releaseGatewayHold(ctx context.Context, c client.Client, name string) error {
@@ -285,7 +240,7 @@ func releaseGatewayHold(ctx context.Context, c client.Client, name string) error
 	if err := c.Get(ctx, client.ObjectKey{Name: name}, &node); err != nil {
 		return client.IgnoreNotFound(err)
 	}
-	if node.Labels[gatewayHoldLabel] != gatewayHoldUpgrade {
+	if node.Labels[gatewayHoldLabel] != gatewayHoldRollout {
 		return nil
 	}
 	return patchGatewayHold(ctx, c, &node, gatewayHoldNotReady)
@@ -368,7 +323,7 @@ func podReady(pod corev1.Pod) bool {
 	return false
 }
 
-func waitForAddon(ctx context.Context, env upgradeEnv, cluster v1alpha1.Cluster, addon Addon) error {
+func waitForAddon(ctx context.Context, env rolloutEnv, cluster v1alpha1.Cluster, addon Addon) error {
 	reconciler := &AddonReconciler{Client: env.Client, Bundle: env.Bundle}
 	err := waitUntil(ctx, env.PollInterval, func(ctx context.Context) (bool, string, error) {
 		input, err := reconciler.input(ctx, cluster)

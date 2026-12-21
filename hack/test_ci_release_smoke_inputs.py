@@ -13,7 +13,7 @@ from unittest.mock import patch
 
 import release_offline_staging as staging
 import release_smoke_inputs as inputs
-from release_smoke_forward import checked_sums
+from release_smoke_support import checked_sums
 from release_stage_assets import SIGNATURE, SUMS
 from test_ci_release_promotion import image_layout
 from test_ci_smoke_receipt import fixture

@@ -34,11 +34,11 @@ var BedrockPKIPaths = []string{
 	"var/lib/bedrock/ca-backup",
 }
 
-// BedrockClusterStatePaths are the records of the agent and of the upgrades
-// of the old cluster, relative to the root. They name objects, versions and
-// times of that cluster only, so bedrock reset removes them without a copy.
+// BedrockClusterStatePaths are the records of the agent of the old cluster
+// and the depot that older releases served, relative to the root. The records
+// name objects, versions and times of that cluster only, so bedrock reset
+// removes them without a copy.
 var BedrockClusterStatePaths = []string{
-	"var/lib/bedrock/restore.json",
 	"var/lib/bedrock/certificate-renew",
 	"var/lib/bedrock/etcd-ship.json",
 	"var/lib/bedrock/etcd-defrag",
@@ -46,10 +46,7 @@ var BedrockClusterStatePaths = []string{
 	"var/lib/bedrock/image-sync.json",
 	"var/lib/bedrock/image-unnamed",
 	"var/lib/bedrock/image-links",
-	"var/lib/bedrock/staged",
-	"var/lib/bedrock/previous",
-	// k0s.HostKubeletSettingsFile: the bedrock join --kubelet-setting values.
-	"etc/bedrock/kubelet-settings.json",
+	"var/lib/bedrock/depot",
 }
 
 // PresentPaths returns the paths of the list that exist under the root.

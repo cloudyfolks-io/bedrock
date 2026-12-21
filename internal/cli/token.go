@@ -68,12 +68,9 @@ func buildToken(ctx context.Context, c client.Client, k0sClient k0s.Client, node
 	if err := c.Get(ctx, client.ObjectKey{Name: v1alpha1.ClusterName}, &cluster); err != nil {
 		return k0s.Token{}, err
 	}
-	if cluster.Status.Version == "" {
-		return k0s.Token{}, fmt.Errorf("cluster has no installed version yet")
-	}
-	var rel v1alpha1.Release
-	if err := c.Get(ctx, client.ObjectKey{Name: cluster.Status.Version}, &rel); err != nil {
-		return k0s.Token{}, err
+	rel := cluster.Status.Release
+	if cluster.Status.Version == "" || rel == nil {
+		return k0s.Token{}, fmt.Errorf("cluster has no installed release yet")
 	}
 	effective, err := settings.Effective(ctx, c)
 	if err != nil {
@@ -110,7 +107,7 @@ func buildToken(ctx context.Context, c client.Client, k0sClient k0s.Client, node
 		return k0s.Token{}, err
 	}
 	networks := config.ClusterNetworksOf(cluster.Spec)
-	return k0s.Token{Version: rel.Spec.Version, Roles: nodeRoles, K0sToken: k0sToken, K0sConfig: k0sConfig, AuthnFiles: authnFiles, VIP: cluster.Spec.API.VIP, Image: rel.Spec.Image, K0sVersion: rel.Spec.K0sVersion, K0sChecksums: rel.Spec.K0sChecksums, SupportedOS: rel.Spec.SupportedOS, Mirror: cluster.Spec.Registry.Mirror, CephxCipher: cipher, ManagementInterface: vipInterface, ManagementCIDR: cluster.Spec.ManagementCIDR, PodCIDR: networks.Pod, ServiceCIDR: networks.Service, JoinCIDR: networks.Join}, nil
+	return k0s.Token{Version: rel.Version, Roles: nodeRoles, K0sToken: k0sToken, K0sConfig: k0sConfig, AuthnFiles: authnFiles, VIP: cluster.Spec.API.VIP, K0sVersion: rel.K0sVersion, K0sChecksums: rel.K0sChecksums, SupportedOS: rel.SupportedOS, Mirror: cluster.Spec.Registry.Mirror, CephxCipher: cipher, ManagementInterface: vipInterface, ManagementCIDR: cluster.Spec.ManagementCIDR, PodCIDR: networks.Pod, ServiceCIDR: networks.Service, JoinCIDR: networks.Join}, nil
 }
 
 func kubeVIPInterface(ctx context.Context, c client.Client) (string, error) {

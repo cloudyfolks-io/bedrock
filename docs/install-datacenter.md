@@ -2,9 +2,8 @@
 
 This page installs Bedrock on three or more physical hosts. The first host runs
 `bedrock init`. Every other host runs `bedrock join`. The first release is a
-fresh install only: it has no upgrade path from an older release. The upgrade
-from this release to the next one follows the
-[compatibility contract](upgrade.md#upgrade-to-the-next-release).
+fresh install only: it has no upgrade path from an older release. Bedrock does
+not upgrade itself: see [Upgrade](upgrade.md).
 
 Read the whole page before you start. The preflight of `bedrock init` and
 `bedrock join` checks the host and stops at the first fatal problem. A
@@ -17,9 +16,9 @@ Read the whole page before you start. The preflight of `bedrock init` and
 | Hosts | 3 or more. Three hosts with the `control-plane` role give an etcd quorum that survives one lost host. | Not checked. |
 | CPU | `amd64` or `arm64`, with hardware virtualization on in the firmware (Intel VT-x or AMD-V). | `arch` is fatal. `kvm` warns when `/dev/kvm` is missing: VMs do not start on that host. |
 | IOMMU | Not required. Turn it on only for device passthrough. | `iommu` warns. |
-| Memory | Size each host for Ceph and the kubelet reservations. Two OSDs, one mon, one mgr, one mds and one rgw request 16 GiB on a host (see `docs/storage.md`). The kubelet keeps 6 GiB plus 1 GiB for eviction (see `docs/upgrade.md`). The defaults fit hosts with 128 GiB. | Not checked. |
+| Memory | Size each host for Ceph and the kubelet reservations. Two OSDs, one mon, one mgr, one mds and one rgw request 16 GiB on a host (see `docs/storage.md`). The kubelet keeps 6 GiB plus 1 GiB for eviction (see `docs/upgrade.md#kubelet-reservations-and-eviction`). The defaults fit hosts with 128 GiB. | Not checked. |
 | System disk | At least 20 GiB free on `/var/lib`, 100 GiB when you adopt a Ceph cluster. | `disk` warns. |
-| etcd disk | `/var/lib/k0s/etcd` of each controller on a low-latency disk: fsync p99 below 10 ms (NVMe, or a dedicated SSD). A slow disk delays the lease renewals of the API VIP and the controllers, and an upgrade writes a bundle of several GB onto each host. Check it with `fio --name=etcd --directory=/var/lib/k0s --rw=write --ioengine=sync --fdatasync=1 --size=22m --bs=2300`: the 99th percentile of `fsync/fdatasync/sync_file_range` `sync` must be below 10000 usec. | Not checked. The alert of frequent etcd leader changes names slow fdatasync (`docs/alerts.md`). |
+| etcd disk | `/var/lib/k0s/etcd` of each controller on a low-latency disk: fsync p99 below 10 ms (NVMe, or a dedicated SSD). A slow disk delays the lease renewals of the API VIP and the controllers, and a bundle copy writes several GB onto each host. Check it with `fio --name=etcd --directory=/var/lib/k0s --rw=write --ioengine=sync --fdatasync=1 --size=22m --bs=2300`: the 99th percentile of `fsync/fdatasync/sync_file_range` `sync` must be below 10000 usec. | Not checked. The alert of frequent etcd leader changes names slow fdatasync (`docs/alerts.md`). |
 | OSD disks | Whole, empty disks. Name them by `/dev/disk/by-id/...`, because `/dev/sdX` names can change after a reboot. | `bedrock init` refuses a device of the first host that is not a block device or that has a signature (a file system, a partition table, LVM). The agent of each host probes the devices of its Host the same way, and the operator leaves such a device out of Ceph: see Step 5. |
 | Swap | Off. | `swap` is fatal. |
 | OS | A release in `supportedOS` of `release/components.yaml`, with systemd and cgroup v2. | `os`, `systemd` and `cgroup-v2` are fatal. |
@@ -50,12 +49,12 @@ Plan these before you write `cluster.yaml`.
 - **Bulk traffic off the management network.** etcd and the API ride on the
   management network, and etcd stops writing when its peers cannot reach
   each other for a few seconds. Give bulk transfers (the bundle copy of an
-  install or an upgrade, image pulls from an outside registry, other
+  install or a node upgrade, image pulls from an outside registry, other
   copies of several GB) a separate link, or a QoS class below the
   management VLAN, so that they cannot fill the links that etcd uses. In
   the lab, a 7.7 GB bundle download to one controller over the shared links
   made the in-cluster API fail for about 28 s, and the etcd peers lost each
-  other during the image preload of an upgrade. Check it on the site with
+  other during an image preload. Check it on the site with
   the go-live checklist of
   [the network reference](network-reference.md#go-live-checklist) (step 13).
 - **API VIP.** A free IPv4 address in the management network, in
@@ -332,7 +331,7 @@ the disk name twice before you wipe it.
 
 A disk that the CephCluster has already stays there: the agent probes a
 clean disk once, and Rook writes on it afterwards. The disks of a cluster
-that you upgrade from a release without this probe also stay.
+installed from a release without this probe also stay.
 
 ## Step 6: Wait for the storage
 
@@ -412,5 +411,4 @@ this file. Bedrock also writes `/etc/k0s/containerd.d/cri-registry.toml`
   `fabric-tls` (10 years) need a person: `bedrock cert renew-ca` and
   `docs/runbooks/renew-certificates.md`. The alerts
   `BedrockCertificateExpiringSoon` (30 days) and
-  `BedrockCertificateExpiresInSevenDays` warn, and the upgrade preflight
-  refuses a host at 7 days.
+  `BedrockCertificateExpiresInSevenDays` warn.

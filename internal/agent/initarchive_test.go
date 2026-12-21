@@ -25,7 +25,7 @@ func TestInitBundleSpecLetsTheAgentArchiveEveryPreloadedTarball(t *testing.T) {
 	if err := ArchiveInitBundle(root, bundleDir); err != nil {
 		t.Fatal(err)
 	}
-	if err := adoptK0sImages(root, releaseLists(t.Context(), nil, root), ""); err != nil {
+	if err := adoptK0sImages(root, releaseLists(root)); err != nil {
 		t.Fatal(err)
 	}
 	for _, name := range []string{airgapFile, "a.tar", "b.tar", release.BundleFileName} {

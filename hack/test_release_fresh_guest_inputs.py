@@ -18,7 +18,8 @@ from release_core_runtime import prepare_core_release_identity
 from release_grouped_smoke import StageGuest, StageRun
 from release_smoke_guest import SQLITE_CRI_UUID_FILE, input_tree, sqlite_cri_uuid_bytes
 from release_smoke_inputs import PreparedSmokeInputs, _snapshot, check_smoke_inputs
-from test_release_smoke_forward import TARGET_VERSION, binding_for, forward, make_bundle, put, sha
+import release_smoke_support as support
+from release_smoke_testlib import TARGET_VERSION, binding_for, make_bundle, put, sha
 
 
 SOURCE = "c6685466a1159650162ec2982460c26d9852e1c1"
@@ -52,13 +53,13 @@ class FreshGuestInputTest(unittest.TestCase):
         assets = artifact / "bedrock-assets.fixture"
         assets.mkdir(parents=True)
         name, binary_sha, bundle_sha, sums_sha, images = make_bundle(
-            assets, TARGET_VERSION, forward.TARGET_K0S, target=True, upgrade_sources=(),
+            assets, TARGET_VERSION, support.TARGET_K0S, target=True,
         )
         self.binding = binding_for(images, bundle_sha, sums_sha) | {"source_sha": SOURCE}
         self.expiry = datetime.now(timezone.utc) + timedelta(minutes=5)
-        _, binaries = forward.names(TARGET_VERSION)
+        _, binaries = support.names(TARGET_VERSION)
         relative = assets.relative_to(artifact)
-        digests = {relative / name: bundle_sha, relative / binaries[0]: binary_sha, relative / forward.SUMS: sums_sha}
+        digests = {relative / name: bundle_sha, relative / binaries[0]: binary_sha, relative / support.SUMS: sums_sha}
         paths = {
             "asset_directory": relative, "bundle": relative / name,
             "amd64": relative / binaries[0], "arm64": relative / binaries[1],
@@ -77,9 +78,9 @@ class FreshGuestInputTest(unittest.TestCase):
         nonce = "1" * 32
         self.run_state = StageRun(nonce, _attempt_identity(self.binding, nonce)["binding_sha256"], STAGE,
                                   self.root / "evidence", (0, 0), CORE_STAGE_CHECKS[STAGE], (), self.expiry, guest, None)
-        with patch.object(forward, "yaml_mapping", forward.json_mapping):
+        with patch.object(support, "yaml_mapping", support.json_mapping):
             prepare_frames, _ = prepare_core_release_identity(
-                self.inputs["bundle"], expected_binding=self.binding, expected_k0s=forward.TARGET_K0S,
+                self.inputs["bundle"], expected_binding=self.binding, expected_k0s=support.TARGET_K0S,
             )
         self.frames = prepare_frames(self.run_state)
 
@@ -222,5 +223,5 @@ class FreshGuestInputTest(unittest.TestCase):
             changed = json.dumps(json.loads(raw) | identity).encode()
             frames[name] = (changed, sha(changed))
         with assembly.own_fresh_guest_source(self.root, lambda _: True) as source:
-            with self.assertRaisesRegex(ValueError, "forward harness digest mismatch"):
+            with self.assertRaisesRegex(ValueError, "harness digest mismatch"):
                 self.assemble(source, run=run, inputs=self.inputs | {"binding": binding}, frames=frames)

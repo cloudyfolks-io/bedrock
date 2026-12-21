@@ -155,3 +155,31 @@ func awaitAPI(ctx context.Context, deps Deps) error {
 	}
 	return err
 }
+
+func waitClear(ctx context.Context, timeout, poll time.Duration, problem func(context.Context) string) (string, error) {
+	waitCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	observed := ""
+	for {
+		current := problem(waitCtx)
+		if current == "" {
+			return "", nil
+		}
+		observed = lastObservation(observed, current, waitCtx.Err())
+		select {
+		case <-waitCtx.Done():
+			if err := ctx.Err(); err != nil {
+				return observed, err
+			}
+			return observed, waitCtx.Err()
+		case <-time.After(poll):
+		}
+	}
+}
+
+func lastObservation(previous, current string, deadline error) string {
+	if deadline != nil && previous != "" {
+		return previous
+	}
+	return current
+}

@@ -63,7 +63,7 @@ func startTestOP(t *testing.T) testOP {
 	if err := c.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "bedrock-system"}}); err != nil {
 		t.Fatal(err)
 	}
-	if err := c.Create(ctx, &v1alpha1.Cluster{ObjectMeta: metav1.ObjectMeta{Name: v1alpha1.ClusterName}, Spec: v1alpha1.ClusterSpec{DesiredVersion: "0.0.0-test", API: v1alpha1.APISpec{VIP: "203.0.113.10"}}}); err != nil {
+	if err := c.Create(ctx, &v1alpha1.Cluster{ObjectMeta: metav1.ObjectMeta{Name: v1alpha1.ClusterName}, Spec: v1alpha1.ClusterSpec{API: v1alpha1.APISpec{VIP: "203.0.113.10"}}}); err != nil {
 		t.Fatal(err)
 	}
 	if err := c.Create(ctx, &v1alpha1.Setting{ObjectMeta: metav1.ObjectMeta{Name: "platform.host"}, Spec: v1alpha1.SettingSpec{Value: "test"}}); err != nil {

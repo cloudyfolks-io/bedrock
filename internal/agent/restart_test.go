@@ -62,16 +62,14 @@ func adminKubectlKey(root string, args ...string) string {
 
 func restoredClusterExec(root, workloads string) *host.FakeExec {
 	responses := map[string]string{
-		"systemctl stop k0scontroller.service":                                    "",
-		"systemctl start k0scontroller.service":                                   "",
-		adminKubectlKey(root, "--request-timeout=10s", "get", "--raw", "/readyz"): "ok",
+		adminKubectlKey(root, "--request-timeout=10s", "get", "--raw", "/readyz"):                                                                                         "ok",
 		adminKubectlKey(root, "--request-timeout=30s", "get", "namespaces", "--selector", "bedrock.cloudyfolks.io/component", "-o", "jsonpath={.items[*].metadata.name}"): platformNamespaceList,
 		adminKubectlKey(root, "--request-timeout=30s", "get", "deployments,daemonsets,statefulsets", "--all-namespaces", "-o", "json"):                                    workloads,
 	}
 	for _, restart := range expectedRestarts {
 		responses[adminKubectlKey(root, append([]string{"--request-timeout=30s"}, strings.Fields(restart)...)...)] = ""
 	}
-	return &host.FakeExec{Responses: responses, ResponsePrefixes: map[string]string{"/usr/local/bin/k0s restore --config-out ": ""}}
+	return &host.FakeExec{Responses: responses}
 }
 
 func restartCalls(calls []string) []string {
@@ -93,27 +91,27 @@ func restartDeps(t *testing.T) Deps {
 	return deps
 }
 
-func TestRestoreRestartsThePlatformWorkloads(t *testing.T) {
-	env := restoreEnv(t, &host.FakeExec{})
-	exec := restoredClusterExec(env.Deps.Root, workloadsJSON)
-	env.Deps.Exec = exec
-	outcome, err := restore(context.Background(), env)
+func TestRestartRestartsThePlatformWorkloads(t *testing.T) {
+	deps := restartDeps(t)
+	exec := restoredClusterExec(deps.Root, workloadsJSON)
+	deps.Exec = exec
+	restarted, err := RestartPlatformWorkloads(context.Background(), deps)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if got := restartCalls(exec.Calls); !slices.Equal(got, expectedRestarts) {
 		t.Fatalf("restarts\n%v\nwant the kube-system DaemonSets first, no data plane and no tenant workload:\n%v", got, expectedRestarts)
 	}
-	if outcome.Message != "restored "+env.Upgrade.Spec.Backup+", workloads restarted: 6" {
-		t.Fatalf("message %q", outcome.Message)
+	if restarted != len(expectedRestarts) {
+		t.Fatalf("restarted %d, want %d", restarted, len(expectedRestarts))
 	}
 }
 
-func TestRestoreWaitsForTheAPIBeforeItRestarts(t *testing.T) {
-	env := restoreEnv(t, &host.FakeExec{})
-	exec := &scriptedExec{fake: restoredClusterExec(env.Deps.Root, workloadsJSON), readyAfter: 2}
-	env.Deps.Exec = exec
-	if _, err := restore(context.Background(), env); err != nil {
+func TestRestartWaitsForTheAPIBeforeItRestarts(t *testing.T) {
+	deps := restartDeps(t)
+	exec := &scriptedExec{fake: restoredClusterExec(deps.Root, workloadsJSON), readyAfter: 2}
+	deps.Exec = exec
+	if _, err := RestartPlatformWorkloads(context.Background(), deps); err != nil {
 		t.Fatal(err)
 	}
 	if exec.readyzCalls < 3 {
@@ -124,12 +122,12 @@ func TestRestoreWaitsForTheAPIBeforeItRestarts(t *testing.T) {
 	}
 }
 
-func TestRestoreFailsWhenTheAPIStaysDown(t *testing.T) {
-	env := restoreEnv(t, &host.FakeExec{})
-	exec := &scriptedExec{fake: restoredClusterExec(env.Deps.Root, workloadsJSON), readyAfter: 1 << 30}
-	env.Deps.Exec = exec
-	env.Deps.K0sTimeout = 30 * time.Millisecond
-	_, err := restore(context.Background(), env)
+func TestRestartFailsWhenTheAPIStaysDown(t *testing.T) {
+	deps := restartDeps(t)
+	exec := &scriptedExec{fake: restoredClusterExec(deps.Root, workloadsJSON), readyAfter: 1 << 30}
+	deps.Exec = exec
+	deps.K0sTimeout = 30 * time.Millisecond
+	_, err := RestartPlatformWorkloads(context.Background(), deps)
 	if err == nil || !strings.Contains(err.Error(), "the API did not answer within 30ms") || !strings.Contains(err.Error(), "connection refused") {
 		t.Fatalf("error %v", err)
 	}

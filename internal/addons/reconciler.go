@@ -143,8 +143,7 @@ func clusterSettled(cluster v1alpha1.Cluster) bool {
 	if cluster.Status.Version == "" {
 		return false
 	}
-	upgrade := cluster.Status.Upgrade
-	return upgrade == nil || upgrade.To == "" || upgrade.To == cluster.Status.Version
+	return !cluster.ReleaseBeingApplied()
 }
 
 func (r *Reconciler) act(ctx context.Context, addon v1alpha1.Addon, def Definition, input gathered, decision Decision) outcome {

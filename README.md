@@ -3,7 +3,7 @@
 A private cloud platform that installs on your existing GNU/Linux hosts.
 Bedrock runs virtual machines, containers and managed Kubernetes.
 It provides tenant networks, distributed storage and identity with one
-binary and one upgrade path.
+binary.
 
 Status: pre-release. Follow the milestones in the GitHub project.
 

@@ -1324,18 +1324,6 @@ func deleteNode(ctx context.Context, env RemoveEnv, target removalTarget) error 
 }
 
 func deleteHostObjects(ctx context.Context, env RemoveEnv, target removalTarget) error {
-	var upgrades v1alpha1.NodeUpgradeList
-	if err := env.Client.List(ctx, &upgrades); err != nil {
-		return err
-	}
-	for _, upgrade := range upgrades.Items {
-		if upgrade.Spec.Node != target.Name {
-			continue
-		}
-		if err := client.IgnoreNotFound(env.Client.Delete(ctx, &upgrade)); err != nil {
-			return err
-		}
-	}
 	// The removal owns the host: its Node is deleted and its OSDs purged, so
 	// of a maintenance only the migrations are left to undo. The removal
 	// does it and drops the maintenance finalizer itself, so that the Host

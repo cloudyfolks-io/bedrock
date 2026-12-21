@@ -359,7 +359,7 @@ func TestTunnelBFDSettingsValidation(t *testing.T) {
 		"network.tunnel-bfd-transmit-interval-ms": {"": true, "100": true, "1000": true, "0": false, "99": false},
 	} {
 		def, ok := Lookup(key)
-		if !ok || def.Default != "" || !strings.Contains(def.Description, "next upgrade run") {
+		if !ok || def.Default != "" || !strings.Contains(def.Description, "applies its component set") {
 			t.Fatalf("setting %q: %+v", key, def)
 		}
 		for value, valid := range cases {

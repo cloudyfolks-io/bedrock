@@ -73,12 +73,12 @@ func TestSealPlaintextArchivesSealsEveryArchive(t *testing.T) {
 	root := t.TempDir()
 	dir := backupDirOf(root)
 	identity := newRecipient(t)
-	writeFixtureFile(t, filepath.Join(dir, "bedrock-v0.1.0-20260901T100000Z.tar.gz"), "upgrade backup")
+	writeFixtureFile(t, filepath.Join(dir, "etcd-20260901T100000Z.tar.gz"), "upgrade backup")
 	writeFixtureFile(t, filepath.Join(dir, "etcd-20260902T100000Z.tar.gz"), "etcd snapshot")
 	if err := sealPlaintextArchives(root, []age.Recipient{identity.Recipient()}); err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"bedrock-v0.1.0-20260901T100000Z.tar.gz.age", "etcd-20260902T100000Z.tar.gz.age"}
+	want := []string{"etcd-20260901T100000Z.tar.gz.age", "etcd-20260902T100000Z.tar.gz.age"}
 	if got := listNames(t, dir); !slices.Equal(got, want) {
 		t.Fatalf("files %v, want %v", got, want)
 	}
@@ -152,12 +152,12 @@ func TestSealPlaintextArchivesGoesOnAfterAFailedArchive(t *testing.T) {
 	root := t.TempDir()
 	dir := backupDirOf(root)
 	identity := newRecipient(t)
-	writeFixtureFile(t, filepath.Join(dir, "bedrock-v0.1.0-20260901T100000Z.tar.gz"), "upgrade backup")
+	writeFixtureFile(t, filepath.Join(dir, "etcd-20260901T100000Z.tar.gz"), "upgrade backup")
 	writeFixtureFile(t, filepath.Join(dir, "etcd-20260902T100000Z.tar.gz"), "etcd snapshot")
-	if err := os.Mkdir(filepath.Join(dir, "bedrock-v0.1.0-20260901T100000Z.tar.gz.age.partial"), 0o700); err != nil {
+	if err := os.Mkdir(filepath.Join(dir, "etcd-20260901T100000Z.tar.gz.age.partial"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	writeFixtureFile(t, filepath.Join(dir, "bedrock-v0.1.0-20260901T100000Z.tar.gz.age.partial", "keep"), "a directory cannot be removed with Remove")
+	writeFixtureFile(t, filepath.Join(dir, "etcd-20260901T100000Z.tar.gz.age.partial", "keep"), "a directory cannot be removed with Remove")
 	if err := sealPlaintextArchives(root, []age.Recipient{identity.Recipient()}); err == nil {
 		t.Fatal("the failed archive must be reported")
 	}
@@ -186,13 +186,13 @@ func TestSealPlaintextArchivesLeavesOtherFilesAlone(t *testing.T) {
 	dir := backupDirOf(root)
 	identity := newRecipient(t)
 	untouched := map[string]string{
-		".restore-abc/k0s_backup.tar.gz":                "restore work",
-		".work-abc/k0s_backup.tar.gz":                   "backup work",
-		"notes.txt":                                     "notes",
-		"other-20260901T100000Z.tar.gz":                 "other archive",
-		"bedrock-v0.1.0-20260801T100000Z.tar.gz.age":    "already sealed",
-		".etcd-snapshot-failure":                        "1 1",
-		"bedrock-v0.1.0-20260802T100000Z.tar.gz.sha256": "digest",
+		".restore-abc/k0s_backup.tar.gz":      "restore work",
+		".work-abc/k0s_backup.tar.gz":         "backup work",
+		"notes.txt":                           "notes",
+		"other-20260901T100000Z.tar.gz":       "other archive",
+		"etcd-20260801T100000Z.tar.gz.age":    "already sealed",
+		".etcd-snapshot-failure":              "1 1",
+		"etcd-20260802T100000Z.tar.gz.sha256": "digest",
 	}
 	for name, content := range untouched {
 		writeFixtureFile(t, filepath.Join(dir, name), content)
@@ -247,11 +247,11 @@ func TestRemoveStaleLeftoversRemovesPlaintextPartialsBeforeTheCutoff(t *testing.
 	dir := backupDirOf(root)
 	cutoff := at("2026-10-08T01:30:00Z")
 	for name, modified := range map[string]time.Time{
-		"bedrock-v0.1.0-20260901T100000Z.tar.gz.partial": cutoff.Add(-time.Minute),
-		"etcd-20260902T100000Z.tar.gz.partial":           cutoff.Add(-time.Hour),
-		"etcd-20260903T100000Z.tar.gz.partial":           cutoff.Add(time.Minute),
-		"etcd-20260904T100000Z.tar.gz.age.partial":       cutoff.Add(-time.Hour),
-		"other-20260905T100000Z.tar.gz.partial":          cutoff.Add(-time.Hour),
+		"etcd-20260901T100000Z.tar.gz.partial":     cutoff.Add(-time.Minute),
+		"etcd-20260902T100000Z.tar.gz.partial":     cutoff.Add(-time.Hour),
+		"etcd-20260903T100000Z.tar.gz.partial":     cutoff.Add(time.Minute),
+		"etcd-20260904T100000Z.tar.gz.age.partial": cutoff.Add(-time.Hour),
+		"other-20260905T100000Z.tar.gz.partial":    cutoff.Add(-time.Hour),
 	} {
 		writeFixtureFile(t, filepath.Join(dir, name), "partial")
 		setModTime(t, filepath.Join(dir, name), modified)
@@ -269,10 +269,10 @@ func TestTidyBackupDirKeepsThePartialFilesOfARunningBackup(t *testing.T) {
 	deps := snapshotDeps(t, &fakeK0sBackup{}, at("2026-10-08T02:30:00Z"))
 	dir := backupDirOf(deps.Root)
 	for name, modified := range map[string]time.Time{
-		"etcd-20261008T023000Z.tar.gz.age.partial":       deps.Now(),
-		"etcd-20261007T023000Z.tar.gz.age.partial":       deps.Now().Add(-2 * time.Hour),
-		"bedrock-v0.1.0-20260901T100000Z.tar.gz.partial": deps.Now().Add(-2 * time.Hour),
-		"etcd-20260902T100000Z.tar.gz.partial":           deps.Now().Add(-10 * time.Minute),
+		"etcd-20261008T023000Z.tar.gz.age.partial": deps.Now(),
+		"etcd-20261007T023000Z.tar.gz.age.partial": deps.Now().Add(-2 * time.Hour),
+		"etcd-20260901T100000Z.tar.gz.partial":     deps.Now().Add(-2 * time.Hour),
+		"etcd-20260902T100000Z.tar.gz.partial":     deps.Now().Add(-10 * time.Minute),
 	} {
 		writeFixtureFile(t, filepath.Join(dir, name), "partial")
 		setModTime(t, filepath.Join(dir, name), modified)
@@ -315,7 +315,7 @@ func TestTidyBackupDirSealsToTheHostAndTheAdmins(t *testing.T) {
 	admin := newRecipient(t)
 	createSetting(t, archiveRecipientsKey, admin.Recipient().String())
 	deps := snapshotDeps(t, &fakeK0sBackup{}, at("2026-10-08T02:30:00Z"))
-	plaintext := filepath.Join(backupDirOf(deps.Root), "bedrock-v0.1.0-20260901T100000Z.tar.gz")
+	plaintext := filepath.Join(backupDirOf(deps.Root), "etcd-20260901T100000Z.tar.gz")
 	writeFixtureFile(t, plaintext, "upgrade backup")
 	if err := tidyBackupDir(context.Background(), k8sClient, deps); err != nil {
 		t.Fatal(err)
@@ -333,12 +333,12 @@ func TestTidyBackupDirSealsToTheHostAndTheAdmins(t *testing.T) {
 
 func TestTidyBackupDirKeepsThePlaintextWhenTheRecipientsCannotBeRead(t *testing.T) {
 	deps := snapshotDeps(t, &fakeK0sBackup{}, at("2026-10-08T02:30:00Z"))
-	plaintext := filepath.Join(backupDirOf(deps.Root), "bedrock-v0.1.0-20260901T100000Z.tar.gz")
+	plaintext := filepath.Join(backupDirOf(deps.Root), "etcd-20260901T100000Z.tar.gz")
 	writeFixtureFile(t, plaintext, "upgrade backup")
 	if err := tidyBackupDir(context.Background(), clientFailingOnRecipients(t, settingReadFailures["timeout"]), deps); err == nil {
 		t.Fatal("an unreadable recipients Setting must be reported")
 	}
-	if got := listNames(t, backupDirOf(deps.Root)); !slices.Equal(got, []string{"bedrock-v0.1.0-20260901T100000Z.tar.gz"}) {
+	if got := listNames(t, backupDirOf(deps.Root)); !slices.Equal(got, []string{"etcd-20260901T100000Z.tar.gz"}) {
 		t.Fatalf("files %v", got)
 	}
 }
@@ -442,9 +442,9 @@ func TestRunSealsOlderArchivesAndRemovesStaleLeftoversAtStart(t *testing.T) {
 	writeFixtureFile(t, plaintext, "etcd snapshot")
 	writeFixtureFile(t, filepath.Join(dir, ".work-crashed", "k0s_backup.tar.gz"), "cluster keys")
 	writeFixtureFile(t, filepath.Join(dir, ".restore-crashed", "k0s_backup.tar.gz"), "cluster keys")
-	writeFixtureFile(t, filepath.Join(dir, "bedrock-v0.1.0-20260901T100000Z.tar.gz.partial"), "half of a plaintext archive")
+	writeFixtureFile(t, filepath.Join(dir, "etcd-20260901T100000Z.tar.gz.partial"), "half of a plaintext archive")
 	started := time.Now()
-	for _, name := range []string{".work-crashed", ".restore-crashed", "bedrock-v0.1.0-20260901T100000Z.tar.gz.partial"} {
+	for _, name := range []string{".work-crashed", ".restore-crashed", "etcd-20260901T100000Z.tar.gz.partial"} {
 		setModTime(t, filepath.Join(dir, name), started.Add(-time.Minute))
 	}
 	deps := newDeps(&host.FakeExec{}, started)

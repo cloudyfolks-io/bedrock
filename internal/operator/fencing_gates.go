@@ -67,14 +67,13 @@ func parseFenceSettings(values map[string]string) fenceSettings {
 
 // fenceInput is what the fencing decisions read about one host.
 type fenceInput struct {
-	Now       time.Time
-	Host      v1alpha1.Host
-	Node      *corev1.Node
-	Lease     *coordinationv1.Lease
-	Hosts     []v1alpha1.Host
-	Nodes     []corev1.Node
-	Settings  fenceSettings
-	Upgrading bool
+	Now      time.Time
+	Host     v1alpha1.Host
+	Node     *corev1.Node
+	Lease    *coordinationv1.Lease
+	Hosts    []v1alpha1.Host
+	Nodes    []corev1.Node
+	Settings fenceSettings
 }
 
 // storageLiveness is what Ceph says about the target host. A nil value
@@ -280,7 +279,7 @@ func automaticProblems(in fenceInput) []string {
 }
 
 // plannedHolds are the reasons for a planned outage: maintenance, a drain
-// or reboot, an upgrade. Automatic fencing holds for them without an alert.
+// or reboot. Automatic fencing holds for them without an alert.
 func plannedHolds(in fenceInput) []string {
 	var holds []string
 	switch {
@@ -291,9 +290,6 @@ func plannedHolds(in fenceInput) []string {
 	}
 	if in.Node != nil && in.Node.Spec.Unschedulable {
 		holds = append(holds, "the Node is cordoned (a drain or a reboot)")
-	}
-	if in.Upgrading {
-		holds = append(holds, "a NodeUpgrade step runs on the host")
 	}
 	return holds
 }

@@ -43,7 +43,7 @@ func TestBackupOVNFailureKeepsTheSnapshotAndReportsIt(t *testing.T) {
 	if _, err := backup(context.Background(), env); err != nil {
 		t.Fatalf("an OVN backup failure must not fail the archive: %v", err)
 	}
-	archive := filepath.Join(env.Deps.Root, "/var/lib/bedrock/backups/bedrock-v0.2.0-20261001T100000Z.tar.gz.age")
+	archive := filepath.Join(env.Deps.Root, "/var/lib/bedrock/backups/etcd-20261001T100000Z.tar.gz.age")
 	entries := archiveEntries(t, archive, hostIdentity(t, env.Deps.Root))
 	if !slices.Contains(entries, "ovn/"+ovnBackupErrorFile) || !slices.Contains(entries, "ovn/ovnsb_db.db") {
 		t.Fatalf("entries %v", entries)

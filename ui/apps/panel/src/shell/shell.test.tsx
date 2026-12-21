@@ -71,7 +71,7 @@ describe("shell", () => {
     for (const name of ["Platform", "Tenancy", "Catalog"]) {
       await openGroup(user, nav, name);
     }
-    expect(hrefs(nav).filter((href) => href.startsWith("/admin/"))).toEqual(["/admin/overview", "/admin/inventory", "/admin/hosts", "/admin/upgrades", "/admin/network-peerings", "/admin/settings", "/admin/addons", "/admin/tenants", "/admin/cluster-images", "/admin/database-versions", "/admin/database-classes"]);
+    expect(hrefs(nav).filter((href) => href.startsWith("/admin/"))).toEqual(["/admin/overview", "/admin/inventory", "/admin/hosts", "/admin/network-peerings", "/admin/settings", "/admin/addons", "/admin/tenants", "/admin/cluster-images", "/admin/database-versions", "/admin/database-classes"]);
   });
 
   it("toggles a group using the keyboard and removes collapsed links from navigation", async () => {

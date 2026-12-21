@@ -12,7 +12,6 @@ type Token struct {
 	K0sToken     string            `json:"k0sToken"`
 	K0sConfig    []byte            `json:"k0sConfig,omitempty"`
 	VIP          string            `json:"vip"`
-	Image        string            `json:"image"`
 	K0sVersion   string            `json:"k0sVersion"`
 	K0sChecksums map[string]string `json:"k0sChecksums"`
 	SupportedOS  []string          `json:"supportedOS"`

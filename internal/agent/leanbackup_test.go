@@ -184,7 +184,7 @@ func TestUpgradeBackupKeepsImages(t *testing.T) {
 	if _, err := backup(context.Background(), env); err != nil {
 		t.Fatal(err)
 	}
-	files := sealedFiles(t, filepath.Join(env.Deps.Root, backupDir, "bedrock-v0.2.0-20261001T100000Z.tar.gz.age"), hostIdentity(t, env.Deps.Root))
+	files := sealedFiles(t, filepath.Join(env.Deps.Root, backupDir, "etcd-20261001T100000Z.tar.gz.age"), hostIdentity(t, env.Deps.Root))
 	want, err := gzipTar(k0sFixture)
 	if err != nil {
 		t.Fatal(err)

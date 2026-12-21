@@ -7,7 +7,7 @@ from types import MappingProxyType
 from release_core_evidence import CORE_STAGE_CHECKS, NONCE, _json_bytes
 from release_core_tenant_storage import UID
 from release_grouped_smoke import StageGuest, StageRun
-from release_smoke_forward import FORWARD_EXIT_LIMIT, clean_guest_command_exit
+from release_smoke_support import FORWARD_EXIT_LIMIT, clean_guest_command_exit
 from release_smoke_guest import GuestRunner, checked_file
 from release_smoke_receipt import SHA256, _matches, _require_fields
 

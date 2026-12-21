@@ -14,7 +14,8 @@ from release_core_evidence import CORE_STAGE_CHECKS, _attempt_identity
 from release_grouped_smoke import StageGuest, StageRun
 from release_smoke_guest import GuestRunner, PATH
 from release_smoke_inputs import FABRIC_REF
-from test_release_smoke_forward import TARGET_VERSION, binding_for, forward
+import release_smoke_support as support
+from release_smoke_testlib import TARGET_VERSION, binding_for
 
 
 LOG_UUID = "4ac3a985-04e4-4a43-9c2d-b5de52d014bb"
@@ -30,9 +31,9 @@ class FreshInstallTest(unittest.TestCase):
         mount = root / "inputs"
         assets = mount / "assets"
         assets.mkdir(parents=True)
-        archive, binaries = forward.names(TARGET_VERSION)
+        archive, binaries = support.names(TARGET_VERSION)
         sums = f"{'1' * 64}  {archive}\n{'2' * 64}  {binaries[0]}\n{'3' * 64}  {binaries[1]}\n".encode()
-        sums_path = assets / forward.SUMS
+        sums_path = assets / support.SUMS
         sums_path.write_bytes(sums)
         sums_path.chmod(0o400)
         binding = binding_for({"bedrock": {"digest": f"sha256:{'4' * 64}"},

@@ -202,18 +202,18 @@ When it is set, the installer adds `--mtu=<value>` to the `cni-server` container
 This is the `networking.pods.mtu` key of the Fabric chart.
 The release render does not change, so an empty value gives the same manifests as before.
 The value is part of the `Cluster` object (`spec.podMTU`).
-The operator applies a changed value at the next release install or upgrade.
+The operator applies a changed value when it applies its component set: at the install, and when an operator of another release starts.
 A running pod keeps its MTU until the pod is created again.
 Set `podMTU` to 1500 on a cluster whose guests use `network.mtu` 1500, such as ir-central-1, and use node NICs with an MTU of 1600 or more.
 
-To set the pod MTU on a cluster that runs already, patch the `Cluster` object before the next upgrade:
+To set the pod MTU on a cluster that runs already, patch the `Cluster` object:
 
 ```
 kubectl patch cluster cluster --type merge -p '{"spec":{"podMTU":1500}}'
 ```
 
-The operator renders the value into the Fabric agent when the `components` phase of the next upgrade runs.
-To apply it without an upgrade, run `bedrock release apply --dir <release dir> --pod-mtu 1500`.
+The operator renders the value into the Fabric agent the next time it applies its component set.
+To apply it at once, run `bedrock release apply --dir <release dir> --pod-mtu 1500`.
 The Fabric agent restarts on each node.
 Create the pods again, and restart the VMs, so that they take the new MTU.
 The flag accepts 576 to 9000 only.
@@ -728,7 +728,7 @@ The field `healthCheck` of a listener turns the Fabric health check on or off:
 | UDP, no `healthCheck` | Off. A UDP check takes a backend out on an ICMP port unreachable, which some appliances send on purpose. |
 
 `bedrock init` sets `network.load-balancer.default-health-check` to `true` on a new cluster, so an omitted TCP check is on.
-A cluster installed before the Setting existed has no Setting, and its default `false` keeps an omitted check off, so an upgrade changes no listener.
+A cluster installed before the Setting existed has no Setting, and its default `false` keeps an omitted check off, so the operator changes no listener.
 A change of the Setting applies to every TCP listener without `healthCheck`.
 Bedrock writes the annotation `fabric.cloudyfolks.io/service_health_check` on every rule, `true` or `false`, so the Fabric default never decides.
 The choice applies to both public and internal rules for the listener.
@@ -859,21 +859,20 @@ If `/etc/resolv.conf` has other servers next to the stub, the kubelet reads that
 Make `/etc/resolv.conf` a link to the stub file in that case.
 
 A cluster that Bedrock installed before this release runs the CoreDNS of k0s.
-The upgrade moves it to the CoreDNS of the release in this order:
+The operator moves it to the CoreDNS of the release in this order:
 
-1. The `K0sUpdate` step adds `coredns` to `--disable-components` in `/etc/systemd/system/k0scontroller.service` of each control plane node and restarts k0s.
-   The objects of k0s stay in the cluster, so cluster DNS keeps working.
-2. The `Components` phase takes over the objects of k0s before it applies the group `coredns`.
+1. On each control plane node, add `coredns` to `--disable-components` in `/etc/systemd/system/k0scontroller.service` and restart k0s, one node at a time.
+   The objects of k0s stay in the cluster, so cluster DNS keeps working. `bedrock init` and `bedrock join` write this flag on a new host.
+2. The operator takes over the objects of k0s before it applies the group `coredns`.
    The objects have the same names (`coredns`, `kube-dns`, `system-coredns`), the same selector and the same Service address.
    Bedrock replaces each object in place, so nothing is deleted and the Service keeps its address.
    The only gap is the restart of the CoreDNS pods.
 3. Bedrock removes the label `k0s.k0sproject.io/stack` from the objects, so k0s cannot prune them.
    It keeps the checksum annotation of k0s, so k0s does not write its own version back when it restarts.
 4. The operator marks the Cluster with the annotation `bedrock.cloudyfolks.io/k0s-coredns-takeover: done`.
-   Then the `Prune` step on each control plane node removes the old k0s manifest directory `/var/lib/k0s/manifests/coredns`.
-   The step fails and keeps the directory if an object of the old k0s stack still has the stack label, because k0s would delete that object.
+   Remove the old k0s manifest directory `/var/lib/k0s/manifests/coredns` by hand, and only when no object of the old k0s stack still has the label `k0s.k0sproject.io/stack=coredns`, because k0s would delete that object.
 
-The upgrade ends with one CoreDNS Deployment, owned by Bedrock.
+The result is one CoreDNS Deployment, owned by Bedrock.
 
 Bedrock does not delete a CoreDNS that it did not create.
 A cluster that runs another CoreDNS on the same Service address must remove it first.
@@ -997,7 +996,7 @@ Then it reads the object again, and the condition `NodePortsScoped` of the `Clus
 The condition is `False` with the reason `NoManagementCIDR`, `K0sConfigUnavailable`, `PatchFailed` or `NotApplied` when the setting is not in place.
 k0s applies the change to kube-proxy by itself, and no restart is needed.
 For a cluster that you made before this setting existed, set `spec.managementCIDR` of the `Cluster`.
-`bedrock upgrade` prints a warning, and does not stop, if `spec.managementCIDR` or `spec.tenantLegs` is empty and a provider network has the role `transit` or `services`.
+Set it also when `spec.tenantLegs` is empty and a provider network has the role `transit` or `services`.
 For an adopted cluster, use the value of the old `k0s_kube_proxy_node_port_addresses`.
 
 ### Switch rules
@@ -1139,7 +1138,7 @@ Look at `kubectl get networkpolicies -A` before you change the value.
 The setting `network.ovn-tls` sets `networking.enableSsl` of the Fabric chart.
 A new cluster starts with TLS: when the cluster configuration omits `spec.network.fabric.ovnTLS`, `bedrock init` turns it on for a Fabric that is not installed yet and records `true` in `network.ovn-tls`.
 Set `spec.network.fabric.ovnTLS: false` to start a new cluster with plain TCP.
-The Setting default stays `false`, so a cluster that has no `network.ovn-tls` Setting keeps plain TCP after an upgrade.
+The Setting default stays `false`, so a cluster that has no `network.ovn-tls` Setting keeps plain TCP when the operator applies a new release.
 `bedrock init` creates the Secret `kube-system/fabric-tls` before it applies the Fabric manifests.
 A new Secret holds a CA (10 years) and a client and server certificate (2 years).
 Init keeps the key of the CA in the Secret `bedrock-pki/fabric-tls-ca`, and the operator renews the certificate from it 14 months before it expires (see [fabric-tls](runbooks/renew-certificates.md#fabric-tls)).
@@ -1148,18 +1147,18 @@ If the Secret already exists, init checks its key and certificates and keeps the
 Init records the configured mode in `network.ovn-tls`.
 On a retry with the field omitted, init keeps the mode of the installed Fabric workloads.
 If TLS is on and the setting is empty, init records `true`.
-Init keeps a setting value that an administrator already set for a later upgrade.
-Use the upgrade procedure to change the mode of an installed Fabric cluster.
+Init keeps a setting value that an administrator already set.
+Change the mode of an installed Fabric cluster with the Setting `network.ovn-tls`.
 
 ### How a change reaches the cluster
 
 `network.policy-enforcement`, `network.ovn-tls` and the tunnel BFD timers `network.tunnel-bfd-detect-multiplier`, `network.tunnel-bfd-receive-interval-ms` and `network.tunnel-bfd-transmit-interval-ms` are values of the Fabric release.
 Bedrock reads them when it renders the release, as for the other values of Fabric.
-A change reaches the cluster at the next upgrade run, or at the next `bedrock release`.
+A change reaches the cluster the next time the operator applies its component set, or at the next `bedrock release apply`.
 A change of `network.policy-enforcement` restarts the Fabric controller.
 A change of `network.ovn-tls` restarts ovn-central, the controller, the monitor, the pinger and every ovs-ovn pod.
 A change of a tunnel BFD timer restarts the Fabric controller; the hosts apply it to their tunnels without a restart.
-The ovs-ovn update strategy is `OnDelete`, so the operator restarts the ovs-ovn pods node by node in the upgrade run.
+The ovs-ovn update strategy is `OnDelete`, so the operator restarts the ovs-ovn pods node by node when it applies the component set.
 Plan a window for `network.ovn-tls`.
 
 ### OVN database members
@@ -1174,7 +1173,7 @@ When they differ, the operator renders the `fabric` group of the release again a
 This happens when a control-plane node joins, and when a node object is deleted.
 It does not happen when the list is the same.
 The operator records the applied list in the annotation `bedrock.cloudyfolks.io/fabric-masters-applied` of the Cluster, so each list is applied once.
-This apply has no Helm hooks: the version of Fabric stays, so the `pre-upgrade` and `post-upgrade` Jobs of the chart run only on an upgrade.
+This apply has no Helm hooks: the version of Fabric stays, so the `pre-upgrade` and `post-upgrade` Jobs of the chart run only when the operator applies a new release.
 
 When the cluster grows from one node to three nodes, the new pods join the raft cluster through the address of the first node.
 The pod on the first node keeps its database file and stays up until the two new members are ready.
@@ -1191,7 +1190,7 @@ The output of `cluster/status` must list three servers for each database.
 ### kubectl ko
 
 Bedrock installs `kubectl-ko`, the kubectl plugin of Fabric, to `/usr/local/bin/kubectl-ko` on every host.
-`bedrock init` and `bedrock join` take it from the bundle, and an upgrade installs the one of the new release in its agent update step.
+`bedrock init` and `bedrock join` take it from the bundle, and `bedrock bundle install` installs the one of a new release.
 The bundle build reads it out of the Fabric image of the release, pinned by digest, so it has the version of the Fabric that runs.
 `bundle.yaml` records the image and the SHA-256 of the script (`kubectlKo`); every install checks it.
 An install without a bundle (`--bundle` not set) installs no `kubectl-ko`.
@@ -1247,8 +1246,8 @@ The Traefik of Bedrock reads IngressRoutes, Middlewares, ServersTransports and I
 | `network.tenant-management.enabled` | `false` | Create the Subnets `tenant-workload` and `tenant-managed` in the default VPC, with their switch ACLs, and the NetworkAttachmentDefinition `kube-system/vpc`. `false` removes them. See [Tenant management subnets](#tenant-management-subnets). |
 | `network.tenant-management.workload-cidr` | `100.72.0.0/13` | IPv4 network of `tenant-workload`. The gateway is its first host address. Bedrock reserves it. |
 | `network.tenant-management.managed-cidr` | `100.80.0.0/13` | IPv4 network of `tenant-managed`. The gateway is its first host address. Bedrock reserves it. |
-| `network.policy-enforcement` | `standard` | NetworkPolicy enforcement of Fabric: `standard` blocks all traffic that no policy allows, `lax` also lets ARP, DHCP and ICMP through. A change reaches the cluster at the next upgrade run. |
-| `network.ovn-tls` | `false` (`bedrock init` records `true` on a new cluster) | Encrypt the OVN database connections of Fabric with TLS. A change reaches the cluster at the next upgrade run and restarts all OVN components. See [OVN database TLS](#ovn-database-tls). |
+| `network.policy-enforcement` | `standard` | NetworkPolicy enforcement of Fabric: `standard` blocks all traffic that no policy allows, `lax` also lets ARP, DHCP and ICMP through. A change reaches the cluster when the operator applies its component set. |
+| `network.ovn-tls` | `false` (`bedrock init` records `true` on a new cluster) | Encrypt the OVN database connections of Fabric with TLS. A change reaches the cluster when the operator applies its component set and restarts all OVN components. See [OVN database TLS](#ovn-database-tls). |
 | `network.tunnel-bfd-detect-multiplier` | empty | BFD packets on the Geneve tunnels that may be lost before a host counts as dead and another gateway host takes over its gateway ports, from 2 to 255. Empty keeps the OVS default 3. See [gateway failover](network-reference.md#gateway-failover). |
 | `network.tunnel-bfd-receive-interval-ms` | empty | Shortest interval in ms, from 100 to 60000, at which a host wants BFD packets on the tunnels. Empty keeps the OVS default 1000. Detection takes about the multiplier times the larger interval. |
 | `network.tunnel-bfd-transmit-interval-ms` | empty | Shortest interval in ms, from 100 to 60000, at which a host sends BFD packets on the tunnels. Empty keeps the OVS default 100. |

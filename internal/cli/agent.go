@@ -19,7 +19,6 @@ import (
 	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/agent"
 	"github.com/cloudyfolks-io/bedrock/internal/authn/apiserver"
-	"github.com/cloudyfolks-io/bedrock/internal/depot"
 	"github.com/cloudyfolks-io/bedrock/internal/host"
 	"github.com/cloudyfolks-io/bedrock/internal/hostconfig"
 	"github.com/cloudyfolks-io/bedrock/internal/inventory"
@@ -80,7 +79,6 @@ func agentCommand(args []string, _, stderr io.Writer) int {
 		Load: load,
 		Run:  agent.Run,
 	}
-	go serveDepot(ctx, load, depot.Serve, o, stderr)
 	if err := runAgent(ctx, o, deps, stderr); err != nil {
 		return fail(stderr, err)
 	}
@@ -169,29 +167,4 @@ func reportExit(stderr io.Writer, err error) {
 	if err != nil {
 		fmt.Fprintf(stderr, "agent: %v\n", err)
 	}
-}
-
-func serveDepot(ctx context.Context, load func(string) (client.WithWatch, time.Time, error), serve func(ctx context.Context, ip, root string) error, o agentOptions, stderr io.Writer) {
-	ticker := time.NewTicker(o.interval)
-	defer ticker.Stop()
-	for {
-		if ip, err := depotIP(ctx, load, o); err == nil {
-			if err := serve(ctx, ip, o.root); err != nil {
-				fmt.Fprintf(stderr, "agent: depot: %v\n", err)
-			}
-		}
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-		}
-	}
-}
-
-func depotIP(ctx context.Context, load func(string) (client.WithWatch, time.Time, error), o agentOptions) (string, error) {
-	c, _, err := load(o.kubeconfig)
-	if err != nil {
-		return "", err
-	}
-	return agent.NodeInternalIP(ctx, c, o.node)
 }

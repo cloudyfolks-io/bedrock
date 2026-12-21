@@ -294,8 +294,6 @@ outage. It refuses when:
 - the Node of the host itself is not `Ready` (its VMs cannot migrate and its
   pods cannot be drained), or the host itself is fenced;
 - no other `Ready` and schedulable Node can take the VMs and pods;
-- an upgrade runs (`status.upgrade` of the Cluster) or a NodeUpgrade step
-  runs;
 - the host is a controller and the other controllers would not hold an
   etcd majority: the controllers that count are `Ready`, report a healthy
   etcd member and reported in the last minutes, and are not in maintenance
@@ -322,7 +320,7 @@ outage. It refuses when:
 - a VM on the host cannot live-migrate (its `LiveMigratable` condition is
   not `True`: a local disk, a host device, a ReadWriteOnce volume) and its
   VirtualMachine lacks the annotation `bedrock.cloudyfolks.io/allow-shutdown=true`.
-  This is the rule of the upgrades: the maintenance never stops a VM
+  This is the rule of the maintenance: it never stops a VM
   without that consent, whatever its KubeVirt eviction strategy. The
   message lists each such VM.
 
@@ -402,7 +400,6 @@ within a second) are drained again; end the maintenance instead.
   with a new ID and Service IP), so leaving can wait up to those 4 minutes.
   On larger clusters a long maintenance can end with the monitor on
   another host; that is normal.
-- **Upgrades** refuse to start while a host is in maintenance.
 
 ### Leaving
 
@@ -461,7 +458,7 @@ VM):
 - **Deleting a Host.** While a Host has `status.maintenance`, it carries
   the finalizer `bedrock.cloudyfolks.io/maintenance`. A Host out of
   maintenance has none, so Hosts that never enter maintenance, and the
-  Hosts of an existing cluster after an upgrade, are deleted as before; a
+  Hosts of an existing cluster, are deleted as before; a
   Host that entered maintenance under an older operator gets the finalizer
   from the new one. When such a Host is deleted, the operator deletes the
   `VirtualMachineInstanceMigrations` of the maintenance (KubeVirt cancels a
@@ -550,8 +547,7 @@ live-migrate.
    `/etc/systemd/system.conf.d/bedrock-shutdown-watchdog.conf`). Without a
    watchdog device this does nothing.
 
-`bedrock init` and `bedrock join` set this up; an upgrade sets it up on hosts
-of an older release in its `K0sReconfigure` step, which restarts k0s. The k0s
+`bedrock init` and `bedrock join` set this up. The k0s
 drop-in alone needs only a `systemctl daemon-reload`, no restart.
 
 Without it, the kubelet left the mounts, k0s stopped the network and the
@@ -606,8 +602,7 @@ The operator powers off a host by itself only when all of these hold:
   MAC address matches the host inventory; checked every hour).
 - At most `fencing.max-unhealthy-hosts` (1) hosts are not Ready. Several hosts
   down at once can be a network partition; an admin decides then.
-- The host is not in maintenance, its Node is not cordoned, no NodeUpgrade
-  step runs on it, and `bedrock node remove` does not remove it.
+- The host is not in maintenance, its Node is not cordoned, and `bedrock node remove` does not remove it.
 - Ceph does not see the host alive: its OSDs are down and its monitor is out
   of quorum.
 - For a controller: the other controllers that are healthy hold an etcd
@@ -691,8 +686,7 @@ configuration. The addon needs the KubeVirt eviction strategy `LiveMigrate` or
 k0s signs the certificates of the API server, etcd and the other control
 components for one year, and signs them again only when the controller
 starts. 60 days before they expire, the operator restarts k0s on one
-controller at a time, while etcd has all its members healthy and no upgrade
-runs. If you set `Host.spec.maintenanceWindow`, the operator waits for that
+controller at a time, while etcd has all its members healthy. If you set `Host.spec.maintenanceWindow`, the operator waits for that
 window to renew the certificates. For the first host, `bedrock init` takes
 the window from `ClusterConfig.spec.host.maintenanceWindow`.
 
@@ -782,9 +776,7 @@ Recovery:
      `/var/lib/bedrock/backups/etcd-<stamp>.tar.gz.age`. The Setting
      `backup.etcd-schedule` sets the time, daily at 02:00 by default; the
      host keeps the newest 7. With `backup.target` set, the agent also
-     uploads each file to `<prefix>/etcd/<host>/` in the bucket. An upgrade
-     writes its own backup, `bedrock-<...>.tar.gz.age`, in the same
-     directory. See [Etcd snapshots](backup.md#etcd-snapshots).
+     uploads each file to `<prefix>/etcd/<host>/` in the bucket. See [Etcd snapshots](backup.md#etcd-snapshots).
    - Every change after the snapshot is lost (up to a day with the default
      schedule). The restore also brings back the Nodes and Hosts of that
      time.
@@ -819,6 +811,6 @@ pools with 2 copies. See
 - [Remove a host](runbooks/remove-host.md) (`bedrock node remove`)
 - [Replace a dead host in a 3-host cluster](runbooks/remove-host.md#replace-a-dead-host-in-a-3-host-cluster) (`bedrock node remove --dead --confirm-powered-off`)
 - [Fence a host](runbooks/fence-host.md) (`bedrock node fence`)
-- [Restore the control plane after an aborted upgrade](runbooks/restore-control-plane.md)
+- [Restore the control plane from a backup](runbooks/restore-control-plane.md)
 - [Restore the OVN databases](runbooks/restore-ovn.md)
 - [Renew certificates](runbooks/renew-certificates.md)

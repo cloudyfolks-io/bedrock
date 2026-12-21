@@ -23,29 +23,14 @@ import (
 )
 
 const (
-	keptBackups         = 3
-	stampLayout         = "20060102T150405Z"
-	upgradeBackupPrefix = "bedrock-"
-	archiveSuffix       = ".tar.gz"
-	sealedSuffix        = archiveSuffix + seal.Suffix
-	partialSuffix       = ".partial"
-	newHostKeyLine      = "host backup key " + seal.HostKeyFile + " is new; older sealed archives open only with an admin identity"
+	stampLayout    = "20060102T150405Z"
+	archiveSuffix  = ".tar.gz"
+	sealedSuffix   = archiveSuffix + seal.Suffix
+	partialSuffix  = ".partial"
+	newHostKeyLine = "host backup key " + seal.HostKeyFile + " is new; older sealed archives open only with an admin identity"
 )
 
 var ovnDatabases = []string{"ovnnb_db.db", "ovnsb_db.db"}
-
-func backup(ctx context.Context, env StepEnv) (Outcome, error) {
-	name := fmt.Sprintf("bedrock-%s-%s%s", env.Upgrade.Spec.From, env.Deps.Now().UTC().Format(stampLayout), sealedSuffix)
-	recipients, err := sealRecipients(ctx, env.Client, env.Deps, name)
-	if err != nil {
-		return Outcome{}, err
-	}
-	path, sum, err := writeBackup(ctx, env.Deps, name, upgradeBackupPrefix, keptBackups, recipients, plainK0sBackup)
-	if err != nil {
-		return Outcome{}, err
-	}
-	return Outcome{Message: path + " " + sum}, nil
-}
 
 func sealRecipients(ctx context.Context, c client.Client, deps Deps, name string) ([]age.Recipient, error) {
 	identity, err := ensureHostKey(deps.Root, logLine)

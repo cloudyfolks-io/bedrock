@@ -17,12 +17,12 @@ import (
 func TestResetBacksUpAndRemovesTheBedrockPKI(t *testing.T) {
 	root := t.TempDir()
 	for rel, content := range map[string]string{
-		"var/lib/bedrock/authn/ca.key":           "old authn CA key",
-		"etc/bedrock/encryption/encryption.yaml": "old Secrets key",
-		"etc/bedrock/authn/webhook.kubeconfig":   "old bearer",
-		"var/lib/bedrock/restore.json":           "{}",
-		"var/lib/bedrock/backups/etcd-1.tar.age": "snapshot",
-		host.ClusterIdentityFile:                 `{"k0sCA":"sha256:old"}`,
+		"var/lib/bedrock/authn/ca.key":               "old authn CA key",
+		"etc/bedrock/encryption/encryption.yaml":     "old Secrets key",
+		"etc/bedrock/authn/webhook.kubeconfig":       "old bearer",
+		"var/lib/bedrock/depot/v1/amd64/bundle.yaml": "version: v1",
+		"var/lib/bedrock/backups/etcd-1.tar.age":     "snapshot",
+		host.ClusterIdentityFile:                     `{"k0sCA":"sha256:old"}`,
 	} {
 		writePKIFile(t, root, rel, content)
 	}
@@ -45,8 +45,8 @@ func TestResetBacksUpAndRemovesTheBedrockPKI(t *testing.T) {
 			t.Fatalf("%s must be in the backup: %v", rel, err)
 		}
 	}
-	if _, err := os.Stat(filepath.Join(root, "var/lib/bedrock/restore.json")); !os.IsNotExist(err) {
-		t.Fatalf("the restore record of the old cluster must be removed: %v", err)
+	if _, err := os.Stat(filepath.Join(root, "var/lib/bedrock/depot")); !os.IsNotExist(err) {
+		t.Fatalf("the depot of older releases must be removed: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(root, "var/lib/bedrock/backups/etcd-1.tar.age")); err != nil {
 		t.Fatalf("the etcd snapshots must stay: %v", err)

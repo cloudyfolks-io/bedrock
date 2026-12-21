@@ -10,12 +10,6 @@ Each job starts a real single-node cluster and checks the product from the outsi
 | `e2e-kind` | The operator and the CRDs work in a kind cluster. |
 | `e2e-authn` | Offline bundle installation, local, LDAP and OIDC login, tokens and the Kubernetes API webhook. |
 | `e2e-tenant` | Tenants, projects, images, VMs, networks, backups, object storage, the panel and the metering, all together. |
-| `e2e-upgrade`, `e2e-upgrade-abort`, `e2e-upgrade-from-release` | The cluster upgrade and its rollback. The backup archives stay sealed. |
-
-The job `e2e-upgrade-from-release` starts from a build of a released Git tag.
-Run it explicitly with `CI_RELEASE_REF` for a developer comparison.
-The job overrides the target's upgrade list for that test.
-It does not qualify an in-place upgrade to the first lean release.
 
 ## Run a job
 
@@ -28,19 +22,17 @@ hack/local-ci.sh e2e-tenant
 The runner builds the release and the bundle, starts a Lima VM, runs `hack/e2e-init.sh` and then the job script.
 The runner deletes the VM at the end.
 
-Without an argument, the runner runs seven jobs in this order.
+Without an argument, the runner runs five jobs in this order.
 The full run takes about 6 hours.
 
 1. `test`
 2. `e2e-kind`
 3. `e2e-bundle`
-4. `e2e-upgrade`
-5. `e2e-upgrade-abort`
-6. `e2e-authn`
-7. `e2e-tenant`
+4. `e2e-authn`
+5. `e2e-tenant`
 
 GitHub runs the kind smoke test for code pull requests. Scheduled, manual and
-tagged release runs add sign-in, tenant workloads, upgrade and rollback.
+tagged release runs add sign-in and tenant workloads.
 The `make e2e-tenant` target runs the tenant job on a host that you prepared.
 
 ## Shared files
@@ -93,90 +85,16 @@ The release sets `allowLoopDevices` for the Rook operator, so Rook accepts a loo
 ## Secrets encryption
 
 A new cluster encrypts Secrets at rest from its first start.
-The jobs check this in three places.
+The jobs check this in two places.
 
 | Job | Check |
 | --- | --- |
 | `hack/e2e-init.sh` | The file `/etc/bedrock/encryption/encryption.yaml` has mode `600` and owner `kube-apiserver`. The directory `/etc/bedrock/encryption` has mode `700` and owner `kube-apiserver`. The Secret `kube-system/bedrock-secrets-encryption` is encrypted in etcd. |
-| `hack/e2e-upgrade.sh` | The script opens the upgrade backup. The opened copy holds no entry that ends in `encryption.yaml`, no entry named `host.key`, and no file with the text `AGE-SECRET-KEY-`, in the outer archive and in the k0s backup inside it. After the upgrade, the script creates the Secret `default/e2e-encryption` and checks that etcd holds it encrypted. The script deletes the Secret. |
 | `hack/e2e-tenant.sh` | The step `encryption_join_fetch` creates a control-plane token. The test `TestJoinFetchesEncryption` fetches the encryption file with the same function as `bedrock join`. The test compares it with the file on the node. |
 
 The function `assert_secret_encrypted` in `hack/e2e/lib.sh` reads the stored value of the Secret from etcd.
 It uses the JSON gateway `https://127.0.0.1:2379/v3/kv/range` and the client certificate of the API server.
 It requires the prefix `k8s:enc:aesgcm:v1:key1:` on the stored value.
-
-The upgrade script checks the encrypted Secret after the upgrade only when `/etc/bedrock/encryption/encryption.yaml` exists.
-The check of the opened backup always runs.
-The job `e2e-upgrade-from-release` starts from the tag in `CI_RELEASE_REF`.
-It has no default tag. With a tag that already has encryption, such as `v0.5.0`, the job runs this check.
-The job `e2e-upgrade-abort` ends at the rollback, before this check.
-
-## Sealed backup archives
-
-`hack/e2e-upgrade.sh` proves that the agent seals every backup archive with age.
-Before the upgrade starts, the script does these steps.
-
-1. It makes an admin identity with `bedrock backup keygen`. The script uses the CLI of the new version, because the old version can lack this command.
-2. It sets the Setting `backup.archive-recipients` to the public key of this identity.
-
-The old version can be a release that does not know this Setting.
-The operator of such a release only sets `Ready=False` with the reason `UnknownKey` on the Setting.
-It does not delete the Setting and does not change its value.
-The operator of the new version sets `Ready=True` after the upgrade.
-
-After the upgrade, the script checks these items.
-
-| Check | Why |
-| --- | --- |
-| The newest `bedrock-<version A>-*` archive ends in `.tar.gz.age`, and no plain `bedrock-*.tar.gz` or `etcd-*.tar.gz` file stays in `/var/lib/bedrock/backups`. The script waits up to 10 minutes for this. | The agent seals older plain archives in its snapshot loop, so the seal is not instant. In `e2e-upgrade-from-release`, version A writes a plain archive, and the new agent must seal it. |
-| The file starts with `age-encryption.org/v1`. | The file is an age file. |
-| `bedrock backup decrypt` opens the file with the admin identity, and opens it with the host key. The two copies are equal. | The file is sealed to the recipients of the Setting and to the host key. |
-| `tar -tzf` lists the opened copy, and the leak check of the section "Secrets encryption" runs on it. The script then deletes the copy. | The opened copy is a valid archive. |
-| The script sets `backup.etcd-schedule` to `* * * * *` and waits up to 30 minutes for a new `etcd-*.tar.gz.age` file. It opens this file with the admin identity. It sets the schedule back to the default when the file exists. The restore of the section [Lean etcd snapshots](#lean-etcd-snapshots) brings the value `* * * * *` back, so the script sets the schedule back to the default again after the restore. | The new agent writes a sealed etcd snapshot, not only seals the old files. |
-
-The job `e2e-upgrade-abort` checks that the archive that stays after the rollback ends in `.tar.gz.age`.
-The agent of version A restores from this sealed archive with the host key.
-
-## Lean etcd snapshots
-
-A scheduled etcd snapshot (`etcd-*`) holds no image tarballs.
-An upgrade backup (`bedrock-*`) keeps them.
-`hack/e2e-upgrade.sh` checks a snapshot of the schedule `* * * * *`, and then restores it.
-
-| Check | Why |
-| --- | --- |
-| The snapshot file is smaller than 512 MiB. The script prints the size in bytes and the seconds between its marker and the file. | The image tarballs are most of the size of a full k0s backup. The printed seconds show how long a snapshot takes. The script waits up to 30 minutes for the file. `k0s backup` still writes the image tarballs to a work directory before the agent removes them, so a snapshot takes several minutes. |
-| The opened snapshot holds exactly one `k0s_backup_*.tar.gz` file. This k0s archive has no entry `images` and no entry under `images/`. | The agent drops the entries of the images from the k0s archive. |
-
-Before the snapshot, the script makes the ConfigMap `default/e2e-etcd-restore` with the value `state=before-snapshot`.
-It also starts the Pod `default/e2e-etcd-restore`.
-The Pod uses the host network, the local pause image and `imagePullPolicy: IfNotPresent`.
-It needs no CNI and no image pull.
-
-After the checks of the upgrade, the script restores the snapshot.
-It takes the sealed restore script from the section "Etcd snapshots" of `docs/backup.md`.
-If the section has no such script, the job fails.
-The script does these steps.
-
-1. It saves the list of the files in the image archive `/var/lib/bedrock/images`, with their sizes.
-2. It deletes the ConfigMap and the Pod. It waits until containerd has no container of the Pod.
-3. It runs the restore script of the documentation with the snapshot.
-4. It waits up to 10 minutes for `/readyz`.
-5. It sets `backup.etcd-schedule` to the default. The restored etcd holds `* * * * *` again. Without this step, the agent takes snapshots one after the other.
-
-Then the script checks these items.
-
-| Check | Why |
-| --- | --- |
-| The Lease of the node is renewed within 120 seconds after k0s starts. The job fails when it is not. | The kubelet starts at once, because `/var/lib/k0s/images` is empty and k0s imports nothing. |
-| The images of k0s (pause, kube-proxy) and of Bedrock are pinned and have no k0s source label, after the upgrade and after the restore. The images of the k0s airgap tarball are held. | The agent pins the images itself. The kubelet garbage collection keeps them. |
-| Before the upgrade, a tarball that the script puts in `/var/lib/k0s/images` as an older agent does is filed in the archive and not deleted. | The agent files legacy tarballs by the release image lists. |
-| The Pod starts after the restore starts, and the ConfigMap has the value `before-snapshot`. | The restore brings back the objects of the snapshot. The kubelet starts the Pod again. |
-| No Pod waits with the reason `ImagePullBackOff` or `ErrImagePull`. | The Pod starts from the images on the host. |
-| Each file of the saved list is still in `/var/lib/bedrock/images`, with the same size. | The restore keeps the archive of the images. |
-| The directory `/var/lib/k0s/images` is empty. | k0s does not import the tarballs again at a start. |
-
-The script then deletes the ConfigMap, the Pod, `/root/restore` and the directories `/var/lib/k0s/.pre-restore-*`.
 
 ## Adoption lab
 

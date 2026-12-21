@@ -12,8 +12,8 @@ import (
 // resetBedrockState copies the Bedrock PKI and configuration of the host to
 // host.ResetBackupDir and removes them, and removes the records of the agent
 // of the old cluster, so that a new cluster on the host starts with its own
-// authn CA, Secrets key and backup key. The etcd snapshots, the bundle depot
-// and the tenant leg firewall stay; docs/storage.md lists each item.
+// authn CA, Secrets key and backup key. The etcd snapshots and the tenant leg
+// firewall stay; docs/storage.md lists each item.
 func resetBedrockState(root string, now time.Time, stdout io.Writer) error {
 	backup, moved, err := host.BackUpBedrockPKI(root, now)
 	if backup != "" {

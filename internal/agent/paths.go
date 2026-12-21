@@ -1,8 +1,6 @@
 package agent
 
 const (
-	stagedDir         = "var/lib/bedrock/staged"
-	previousK0s       = "var/lib/bedrock/previous/k0s"
 	backupDir         = "var/lib/bedrock/backups"
 	ovnDir            = "etc/origin/ovn"
 	containerdSocket  = "run/k0s/containerd.sock"
@@ -16,4 +14,8 @@ const (
 	bundleImagesDir   = "images"
 	adminKubeconfig   = "var/lib/k0s/pki/admin.conf"
 	authnDir          = "etc/bedrock/authn"
+
+	k0sDataDir        = "var/lib/k0s"
+	k0sControllerUnit = "k0scontroller.service"
+	k0sWorkerUnit     = "k0sworker.service"
 )

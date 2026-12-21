@@ -209,7 +209,7 @@ func TestAddonReconcileEnsuresAuthnMaterial(t *testing.T) {
 	c, _ := StartTestEnv(t)
 	authnNamespaces(t, c)
 	ctx := context.Background()
-	createClusterWithStatus(t, ctx, c, "v1", v1alpha1.ClusterStatus{Version: "v1"})
+	createClusterWithStatus(t, ctx, c, v1alpha1.ClusterStatus{Version: "v1"})
 	r := &AddonReconciler{Client: c, Interval: time.Second, ReadyInterval: time.Second}
 	if _, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKey{Name: v1alpha1.ClusterName}}); err != nil {
 		t.Fatal(err)
@@ -241,7 +241,7 @@ func TestInstallEnsuresAuthnMaterialBeforeTheAuthnGroup(t *testing.T) {
 	c, _ := StartTestEnv(t)
 	authnNamespaces(t, c)
 	ctx := context.Background()
-	createClusterWithStatus(t, ctx, c, "dev", v1alpha1.ClusterStatus{})
+	createClusterWithStatus(t, ctx, c, v1alpha1.ClusterStatus{})
 	bundle := testBundle(t)
 	bundle.Groups[len(bundle.Groups)-1].Name = authnGroup
 	r := &ClusterReconciler{Client: c, Bundle: bundle, Gates: release.Gates{}, Interval: 100 * time.Millisecond, GroupTimeout: 10 * time.Second}
@@ -249,7 +249,7 @@ func TestInstallEnsuresAuthnMaterialBeforeTheAuthnGroup(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := r.install(ctx, 1, vars); err != nil {
+	if _, err := r.applyRelease(ctx, v1alpha1.Cluster{}, "", vars); err != nil {
 		t.Fatal(err)
 	}
 	readSecret(t, c, caKey)

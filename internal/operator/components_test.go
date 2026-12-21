@@ -2,8 +2,6 @@ package operator
 
 import (
 	"context"
-	"errors"
-	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -75,35 +73,6 @@ func TestLatestRevision(t *testing.T) {
 	}
 	if _, ok := latestRevision(revisions, "none"); ok {
 		t.Fatal("no revision belongs to none")
-	}
-}
-
-func TestReportComponent(t *testing.T) {
-	status := inPhase(v1alpha1.PhaseComponents)
-	status.Components = []v1alpha1.ComponentStatus{{Name: "old", Available: true}}
-	cleared := resetComponents(status)
-	got := reportComponent(cleared, v1alpha1.ComponentStatus{Name: "fabric", Version: "1.2.1", Available: true})
-	if len(got.Components) != 1 || got.Components[0].Name != "fabric" || got.Upgrade.Message != "components: fabric ready" {
-		t.Fatalf("components %+v message %q", got.Components, got.Upgrade.Message)
-	}
-	failed := reportComponent(got, v1alpha1.ComponentStatus{Name: "rook", Degraded: true, Message: "timeout"})
-	if len(failed.Components) != 2 || failed.Upgrade.Message != "components: rook failed" {
-		t.Fatalf("components %+v message %q", failed.Components, failed.Upgrade.Message)
-	}
-	if len(status.Components) != 1 || len(got.Components) != 1 {
-		t.Fatal("input changed")
-	}
-}
-
-func TestComponentWritesOnlyInTheComponentsPhase(t *testing.T) {
-	status := inPhase(v1alpha1.PhaseWorkers)
-	status.Components = []v1alpha1.ComponentStatus{{Name: "old", Available: true}}
-	status.Upgrade.Message = "workers: node-a drained"
-	if got := resetComponents(status); !reflect.DeepEqual(got, status) {
-		t.Fatalf("resetComponents changed a status outside PhaseComponents: %+v", got)
-	}
-	if got := reportComponent(status, v1alpha1.ComponentStatus{Name: "fabric", Available: true}); !reflect.DeepEqual(got, status) {
-		t.Fatalf("reportComponent changed a status outside PhaseComponents: %+v", got)
 	}
 }
 
@@ -238,14 +207,14 @@ func TestCycleOVS(t *testing.T) {
 	}
 }
 
-func TestComponentsReplaceOVSBeforeWaitingForFabricPinger(t *testing.T) {
+func TestApplyReplacesOVSBeforeWaitingForFabricPinger(t *testing.T) {
 	c, _ := StartTestEnv(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
 	if err := c.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: release.SystemNamespace}}); err != nil {
 		t.Fatal(err)
 	}
-	createClusterWithStatus(t, ctx, c, "v2", upgradeStatusIn(v1alpha1.PhaseComponents))
+	createClusterWithStatus(t, ctx, c, v1alpha1.ClusterStatus{Version: "v0.0.9"})
 	addMasterNode(t, c, "node-a", "10.0.10.11")
 	ovs := createOVSDaemonSet(t, ctx, c)
 	createPod(t, ctx, c, ovsPod("ovs-ovn-a", "node-a", "old", true))
@@ -287,10 +256,9 @@ func TestComponentsReplaceOVSBeforeWaitingForFabricPinger(t *testing.T) {
 			return release.Readiness{Ready: pingerReady, Message: "fabric-pinger requires the current OVS revision"}
 		},
 	}
-	env := upgradeEnv{Client: c, Bundle: bundle, Gates: gates, PollInterval: 50 * time.Millisecond, GroupTimeout: 5 * time.Second}
-	result, err := components(ctx, env, getCluster(t, ctx, c))
-	if err != nil || result != (phaseResult{Done: true}) || !pingerReady {
-		t.Fatalf("Fabric rollout returned %+v, pinger ready %t, error %v", result, pingerReady, err)
+	r := &ClusterReconciler{Client: c, APIReader: c, Bundle: bundle, Gates: gates, Interval: 50 * time.Millisecond, GroupTimeout: 5 * time.Second}
+	if _, err := r.reconcileRelease(ctx, getCluster(t, ctx, c), "v0.0.9"); err != nil || !pingerReady {
+		t.Fatalf("Fabric rollout: pinger ready %t, error %v", pingerReady, err)
 	}
 }
 
@@ -366,9 +334,9 @@ func TestWaitForAddon(t *testing.T) {
 	if err := c.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: release.SystemNamespace}}); err != nil {
 		t.Fatal(err)
 	}
-	createClusterWithStatus(t, ctx, c, "v2", upgradeStatusIn(v1alpha1.PhaseComponents))
+	createClusterWithStatus(t, ctx, c, v1alpha1.ClusterStatus{Version: "v0.0.9"})
 	cluster := getCluster(t, ctx, c)
-	env := upgradeEnv{Client: c, PollInterval: 50 * time.Millisecond}
+	env := rolloutEnv{Client: c, PollInterval: 50 * time.Millisecond}
 
 	if err := waitForAddon(ctx, env, cluster, Addon{Name: "skip", Condition: "SkipReady", Render: skipAlways}); err != nil {
 		t.Fatalf("a skipped addon passes: %v", err)
@@ -416,54 +384,13 @@ func TestWaitForLaunchers(t *testing.T) {
 	}
 }
 
-func TestComponentsPhase(t *testing.T) {
+func TestApplyReleaseUsesThePodMTUOfTheCluster(t *testing.T) {
 	c, _ := StartTestEnv(t)
 	ctx := context.Background()
 	if err := c.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: release.SystemNamespace}}); err != nil {
 		t.Fatal(err)
 	}
-	createClusterWithStatus(t, ctx, c, "v2", upgradeStatusIn(v1alpha1.PhaseComponents))
-	env := upgradeEnv{Client: c, Bundle: testBundle(t), Gates: release.Gates{}, PollInterval: 100 * time.Millisecond, GroupTimeout: 10 * time.Second}
-	result, err := components(ctx, env, getCluster(t, ctx, c))
-	if err != nil || result != (phaseResult{Done: true}) {
-		t.Fatalf("result %+v err %v", result, err)
-	}
-	got := getCluster(t, ctx, c)
-	if len(got.Status.Components) != 2 || !got.Status.Components[0].Available || got.Status.Upgrade.Message != "components: bedrock ready" {
-		t.Fatalf("components %+v message %q", got.Status.Components, got.Status.Upgrade.Message)
-	}
-	var alpha corev1.ConfigMap
-	if err := c.Get(ctx, client.ObjectKey{Namespace: "release-test", Name: "alpha"}, &alpha); err != nil {
-		t.Fatalf("release objects not applied: %v", err)
-	}
-
-	blocked := func(*unstructured.Unstructured) release.Readiness {
-		return release.Readiness{Message: "blocked by test"}
-	}
-	env.Gates = release.Gates{schema.GroupKind{Kind: "ConfigMap"}: blocked}
-	env.GroupTimeout = time.Second
-	result, err = components(ctx, env, getCluster(t, ctx, c))
-	if err != nil || !strings.HasPrefix(result.Failure, "components: group bedrock: ") {
-		t.Fatalf("result %+v err %v", result, err)
-	}
-	if again := getCluster(t, ctx, c); len(again.Status.Components) != 2 || !again.Status.Components[1].Degraded {
-		t.Fatalf("a new run starts the component list again: %+v", again.Status.Components)
-	}
-
-	cancelled, cancel := context.WithCancel(ctx)
-	cancel()
-	if _, err := components(cancelled, env, getCluster(t, ctx, c)); !errors.Is(err, context.Canceled) {
-		t.Fatalf("a cancelled reconcile returns its error, not a failure: %v", err)
-	}
-}
-
-func TestComponentsPhaseAppliesThePodMTUOfTheCluster(t *testing.T) {
-	c, _ := StartTestEnv(t)
-	ctx := context.Background()
-	if err := c.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: release.SystemNamespace}}); err != nil {
-		t.Fatal(err)
-	}
-	createClusterWithStatus(t, ctx, c, "v2", upgradeStatusIn(v1alpha1.PhaseComponents))
+	createClusterWithStatus(t, ctx, c, v1alpha1.ClusterStatus{Version: "v0.0.9"})
 	cluster := getCluster(t, ctx, c)
 	cluster.Spec.PodMTU = 1500
 	if err := c.Update(ctx, &cluster); err != nil {
@@ -471,10 +398,9 @@ func TestComponentsPhaseAppliesThePodMTUOfTheCluster(t *testing.T) {
 	}
 	ready := func(*unstructured.Unstructured) release.Readiness { return release.Readiness{Ready: true} }
 	gates := release.Gates{schema.GroupKind{Group: "apps", Kind: "DaemonSet"}: ready}
-	env := upgradeEnv{Client: c, Bundle: fabricAgentBundle(t), Gates: gates, PollInterval: 100 * time.Millisecond, GroupTimeout: 10 * time.Second}
-	result, err := components(ctx, env, getCluster(t, ctx, c))
-	if err != nil || result != (phaseResult{Done: true}) {
-		t.Fatalf("result %+v err %v", result, err)
+	r := &ClusterReconciler{Client: c, APIReader: c, Bundle: fabricAgentBundle(t), Gates: gates, Interval: 100 * time.Millisecond, GroupTimeout: 10 * time.Second}
+	if _, err := r.reconcileRelease(ctx, getCluster(t, ctx, c), "v0.0.9"); err != nil {
+		t.Fatal(err)
 	}
 	var agent appsv1.DaemonSet
 	if err := c.Get(ctx, client.ObjectKey{Namespace: "kube-system", Name: "fabric-cni"}, &agent); err != nil {
@@ -483,12 +409,6 @@ func TestComponentsPhaseAppliesThePodMTUOfTheCluster(t *testing.T) {
 	want := []string{"--service-cluster-ip-range=10.96.0.0/12", "--mtu=1500", "--iface=eth0"}
 	if got := agent.Spec.Template.Spec.Containers[0].Args; !slices.Equal(got, want) {
 		t.Fatalf("agent args %v, want %v", got, want)
-	}
-}
-
-func TestComponentsPhaseTable(t *testing.T) {
-	if newPhases()[v1alpha1.PhaseComponents] == nil || oldPhases()[v1alpha1.PhaseComponents] != nil {
-		t.Fatal("only the new operator runs Components")
 	}
 }
 
@@ -534,7 +454,7 @@ func TestCycleOVSHoldsTheGatewaysOfTheNode(t *testing.T) {
 	if err != nil || done {
 		t.Fatalf("the first pass replaces the pod: %t %v", done, err)
 	}
-	if got := nodeLabel(t, ctx, c, "node-a", gatewayHoldLabel); got != gatewayHoldUpgrade {
+	if got := nodeLabel(t, ctx, c, "node-a", gatewayHoldLabel); got != gatewayHoldRollout {
 		t.Fatalf("gateway hold of node-a when its ovs-ovn pod is deleted: %q", got)
 	}
 	var pod corev1.Pod
@@ -568,7 +488,7 @@ func TestAwaitGatewayReturn(t *testing.T) {
 	t.Cleanup(func() { gatewayReturnWait = saved })
 	// The Node still shows the hold of the upgrade, as a cached read right
 	// after the hand-over does: that counts as held.
-	createNode(t, ctx, c, "node-a", map[string]string{roles.FabricGWLabel: "true", gatewayHoldLabel: gatewayHoldUpgrade})
+	createNode(t, ctx, c, "node-a", map[string]string{roles.FabricGWLabel: "true", gatewayHoldLabel: gatewayHoldRollout})
 	go func() {
 		time.Sleep(time.Second)
 		var node corev1.Node

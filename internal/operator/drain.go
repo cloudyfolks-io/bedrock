@@ -103,8 +103,7 @@ func setUnschedulable(ctx context.Context, c client.Client, name string, unsched
 
 // drainNode evicts (or, for a VM that allows a shutdown and cannot
 // live-migrate, deletes) the pods of drainPods and returns those still on
-// the node. The maintenance, the upgrade and bedrock node remove all drain
-// with it.
+// the node. The maintenance and bedrock node remove drain with it.
 func drainNode(ctx context.Context, c client.Client, node string) ([]string, error) {
 	var pods corev1.PodList
 	if err := c.List(ctx, &pods); err != nil {

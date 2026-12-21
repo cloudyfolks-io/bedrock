@@ -9,11 +9,10 @@ from time import time_ns
 from release_core_fresh_install import HARNESS_ROOT
 from release_core_runtime import FRAME_SCHEMA, SCHEMA as RUNTIME_SCHEMA
 from release_grouped_smoke import evidence_bytes, pinned_evidence
-from release_smoke_forward import (
-    FORWARD_EXIT_LIMIT, MAX_ARCHIVE_SIZE, RUNTIME_LIMIT, check_runtime_images, checked_file,
-    clean_guest_command_exit, private_bytes,
+from release_smoke_support import (
+    FORWARD_EXIT_LIMIT, GUEST_SCRIPT_SHA256, MAX_ARCHIVE_SIZE, RUNTIME_LIMIT, check_runtime_images, checked_file,
+    clean_guest_command_exit, harness_files, private_bytes,
 )
-from release_smoke_forward_stage import GUEST_SCRIPT_SHA256, harness_files
 from release_smoke_receipt import MAX_JSON_BYTES, SHA256, _matches, _require_fields
 from release_smoke_sqlite import (
     ENROLLMENT_FIELDS, LIMIT, OBSERVER, RUNTIME_CAPTURE_SECONDS, RUNTIME_SCRIPT, check_copy,
@@ -42,7 +41,7 @@ SQLITE_HARNESS = {
     "hack/e2e-managed-sqlite-copy.sh": ("100644", "a6d14355f71704d76ac1c06e18bea4087252cc5d9803e104ae6f19cdce0642e7"),
     "hack/e2e/grouped-sqlite-boot.sh": ("100644", "01517cee519e3c907f8c4b1b502234fdd58da2a47c37355c89ebfe19ca8e02e1"),
     "hack/e2e/grouped-sqlite-custody.sh": ("100644", "b5e88bab75e9caf2ebc7538b8f12878b1fa0cbb0b9643aed4e0d80f9932ea91a"),
-    "hack/e2e/lib.sh": ("100644", "66398a877a951371cd4d6a72466815d651c7f5dc4c19db04409dabd2cda10ba1"),
+    "hack/e2e/lib.sh": ("100644", "72b47d14d9fb60181d43ebf4b50a97fc0cd78995c65d3affa8e2d275ebe2f210"),
     "hack/e2e/tenant/clusters.sh": ("100644", "fd3446c22090533806351e5914d2c6f0fc6b1fd408aac27a21e178acebfedfa7"),
 }
 STATIC_PINS = {

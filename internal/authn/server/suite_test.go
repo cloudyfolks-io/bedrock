@@ -85,7 +85,7 @@ func seedCluster(t *testing.T, c client.Client) {
 		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: release.SystemNamespace}},
 		&v1alpha1.Cluster{
 			ObjectMeta: metav1.ObjectMeta{Name: v1alpha1.ClusterName},
-			Spec:       v1alpha1.ClusterSpec{DesiredVersion: "v0.2.0", API: v1alpha1.APISpec{VIP: "10.0.0.10"}},
+			Spec:       v1alpha1.ClusterSpec{API: v1alpha1.APISpec{VIP: "10.0.0.10"}},
 		},
 		&corev1.ConfigMap{
 			ObjectMeta: metav1.ObjectMeta{Name: "kube-root-ca.crt", Namespace: release.SystemNamespace},

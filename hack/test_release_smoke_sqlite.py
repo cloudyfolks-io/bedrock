@@ -17,7 +17,7 @@ from unittest.mock import patch
 import release_core_runtime as runtime
 from release_grouped_smoke import CHECKS, StageGuest, StageRun, write_record
 from release_smoke_guest import GuestRunner
-from release_smoke_forward import runtime_pod_image_ids
+from release_smoke_support import runtime_pod_image_ids
 import release_smoke_sqlite as sqlite
 import release_smoke_sqlite_collector as collector
 import release_smoke_sqlite_runtime_guest as runtime_guest

@@ -21,7 +21,7 @@ from release_bundle_contents import (
 )
 from release_core_evidence import CORE_STAGE_CHECKS, _attempt_identity, _json_bytes
 from release_grouped_smoke import StageGuest, StageRun, evidence_bytes, pinned_evidence
-from release_smoke_forward import (
+from release_smoke_support import (
     FORWARD_EXIT_LIMIT, MAX_ARCHIVE_SIZE, OBJECT_ID, RUNTIME_LIMIT, bundle_metadata, bundle_products, check_runtime_task,
     checked_file, clean_guest_command_exit, private_bytes, runtime_pod_image_ids, stable_file,
 )

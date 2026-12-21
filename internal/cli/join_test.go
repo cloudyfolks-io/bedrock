@@ -992,28 +992,6 @@ func TestRunJoinRecordsTheKubeletSettingsOfTheHost(t *testing.T) {
 	if !slices.Contains(e.Calls, install) {
 		t.Fatalf("k0s install did not get the join kubelet flags: %v", e.Calls)
 	}
-	got, err := k0s.ReadHostKubeletSettings(root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if fmt.Sprint(got) != fmt.Sprint(values) {
-		t.Fatalf("the join kubelet settings were not recorded for the upgrades: %v", got)
-	}
-}
-
-func TestRunJoinWithoutKubeletSettingsRecordsNone(t *testing.T) {
-	root, e := fakeHost(t)
-	dataDir := filepath.Join(root, "var", "lib", "k0s")
-	installArgs := k0s.InstallArgs(k0s.InstallOptions{Role: "worker", Force: true, TokenFile: filepath.Join(root, "etc", "k0s", "join-token"), Labels: roles.Labels([]string{"workload"}), KubeletExtraArgs: defaultKubeletArgs, DataDir: dataDir, KubeletRootDir: k0s.DefaultKubeletRootDir})
-	e.Responses["/usr/local/bin/k0s "+strings.Join(installArgs, " ")] = ""
-	deps := InitDeps{Exec: e, Uid: 0, FreeBytes: func(string) (uint64, error) { return 100 << 30, nil }, Root: root, Executable: fakeExecutable(t)}
-	var out, errOut bytes.Buffer
-	if code := RunJoin(context.Background(), []string{"--token", joinToken(t), "--data-dir", dataDir, "--k0s-bin", "/usr/local/bin/k0s"}, deps, &out, &errOut); code != 0 {
-		t.Fatalf("exit %d\nstderr %s", code, errOut.String())
-	}
-	if _, err := os.Stat(filepath.Join(root, k0s.HostKubeletSettingsFile)); !os.IsNotExist(err) {
-		t.Fatalf("a join without --kubelet-setting wrote %s: %v", k0s.HostKubeletSettingsFile, err)
-	}
 }
 
 // F-reboot-hang of S1-C: the kubelet reads --config-dir, so the drop-in of the

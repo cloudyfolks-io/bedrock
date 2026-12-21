@@ -13,7 +13,6 @@ supportedOS:
   - centos-stream-9
   - sles-16
   - sles-15
-upgradeFrom: []
 components:
   - name: crds
     order: 0

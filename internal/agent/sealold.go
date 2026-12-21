@@ -88,15 +88,7 @@ func sealCopy(plaintext, sealed string, recipients []age.Recipient) error {
 }
 
 func plaintextArchives(dir, tail string) ([]string, error) {
-	var paths []string
-	for _, prefix := range []string{upgradeBackupPrefix, etcdSnapshotPrefix} {
-		matches, err := filepath.Glob(filepath.Join(dir, prefix+"*"+archiveSuffix+tail))
-		if err != nil {
-			return nil, err
-		}
-		paths = append(paths, matches...)
-	}
-	return paths, nil
+	return filepath.Glob(filepath.Join(dir, etcdSnapshotPrefix+"*"+archiveSuffix+tail))
 }
 
 func removeStaleWorkDirs(root string, cutoff time.Time) error {

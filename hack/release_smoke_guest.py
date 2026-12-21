@@ -24,7 +24,7 @@ from uuid import uuid4
 from release_bundle_contents import json_mapping
 from release_core_runtime import PHASES
 from release_grouped_smoke import STOP_SIGNALS, write_record, write_record_at
-from release_smoke_forward import (
+from release_smoke_support import (
     FORWARD_NATIVE_TEARDOWN, MAX_ARCHIVE_SIZE, checked_file, native_teardown_proof,
     private_bytes, private_path,
 )

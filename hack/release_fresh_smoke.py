@@ -21,7 +21,7 @@ from release_grouped_smoke import (
     SLOT_COMPLETION, SLOT_MARKER, StageGuest, StageRun, check_held_slot, evidence_bytes, hold_slot,
     pinned_evidence, run_owned_stage, write_record, write_record_at,
 )
-from release_smoke_forward import (
+from release_smoke_support import (
     FORWARD_EXIT_LIMIT, MAX_ARCHIVE_SIZE, OBJECT_ID, RUNTIME_LIMIT, SUMS, checked_file, checked_sums, names,
 )
 from release_smoke_guest import GuestRunner, LIMA_ROOT, SQLITE_CRI_UUID_FILE, defer_signals, sqlite_cri_uuid_bytes

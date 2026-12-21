@@ -19,6 +19,8 @@ const (
 	k0sImagesEntry    = "images"
 )
 
+var errNoK0sBackup = errors.New("no k0s backup in the archive")
+
 type k0sBackupStep func(ctx context.Context, deps Deps, work string) error
 
 func plainK0sBackup(ctx context.Context, deps Deps, work string) error {

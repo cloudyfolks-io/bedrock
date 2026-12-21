@@ -22,7 +22,7 @@ cleanup() {
   if [ "$status" -ne 0 ]; then
     kubectl -n bedrock-system logs deploy/bedrock-operator --tail=200 || true
     kubectl get setting,host -o yaml || true
-    kubectl get cluster,release -o yaml || true
+    kubectl get cluster -o yaml || true
   fi
   rm -rf "$tmpdir"
   kind delete cluster --name "$cluster" >/dev/null 2>&1 || true
@@ -70,11 +70,9 @@ kind: Cluster
 metadata:
   name: cluster
 spec:
-  desiredVersion: dev
   api:
     vip: 10.0.0.10
     vipMode: arp
-  nodeConcurrency: 1
 EOF2
 wait_for_resource cluster/cluster 60
 kubectl wait --for=jsonpath='{.status.version}'=dev cluster/cluster --timeout=900s
@@ -84,7 +82,7 @@ kubectl -n cert-manager rollout status deployment/cert-manager-webhook --timeout
 kubectl -n kube-system rollout status deployment/monitoring-metrics-server --timeout=120s
 inventory=$(kubectl -n bedrock-system get configmap bedrock-release-inventory -o jsonpath='{.data.objects}')
 grep -q cert-manager <<<"$inventory"
-kubectl get release dev -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}' | grep -q True
+kubectl get cluster cluster -o jsonpath='{.status.release.version}' | grep -qx dev
 
 node=$(kubectl get nodes -o jsonpath='{.items[0].metadata.name}')
 kubectl apply -f - <<EOF2

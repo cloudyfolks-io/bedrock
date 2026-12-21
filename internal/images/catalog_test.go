@@ -185,7 +185,7 @@ func TestReleaseBuildPinsTheCatalog(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	config := "k0sVersion: v1.36.3+k0s.0\nsupportedOS: [ubuntu-24.04]\nupgradeFrom: []\ncomponents:\n  - name: catalog\n    order: 92\n    dirs: [manifests/92-catalog]\n"
+	config := "k0sVersion: v1.36.3+k0s.0\nsupportedOS: [ubuntu-24.04]\ncomponents:\n  - name: catalog\n    order: 92\n    dirs: [manifests/92-catalog]\n"
 	if err := os.WriteFile(filepath.Join(root, "components.yaml"), []byte(config), 0o600); err != nil {
 		t.Fatal(err)
 	}

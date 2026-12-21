@@ -30,13 +30,3 @@ func TestCephxKernelProblemsIgnoreTheAesMode(t *testing.T) {
 		t.Fatalf("problems %v", problems)
 	}
 }
-
-func TestUpgradePreflightRefusesAnOldKernelInAes256kMode(t *testing.T) {
-	in := preflightInput{CephxCipher: "aes256k", Hosts: []v1alpha1.Host{hostWithKernel("b", "6.8.0")}}
-	if problem := cephxKernelProblems(in.CephxCipher, in.Hosts); len(problem) == 0 {
-		t.Fatal("expected a problem")
-	}
-	if !strings.Contains(strings.Join(cephxProblems(in), ";"), "b runs kernel") {
-		t.Fatal("the preflight check must report the host")
-	}
-}

@@ -130,7 +130,10 @@ func centralNodeIPs(obj *unstructured.Unstructured) string {
 
 func fabricMastersReconciler(t *testing.T, c client.Client) *ClusterReconciler {
 	t.Helper()
-	if err := c.Create(context.Background(), newCluster("v0.1.0-test")); err != nil {
+	if err := c.Create(context.Background(), &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: release.SystemNamespace}}); client.IgnoreAlreadyExists(err) != nil {
+		t.Fatal(err)
+	}
+	if err := c.Create(context.Background(), newCluster()); err != nil {
 		t.Fatal(err)
 	}
 	gateSeen.reset()
@@ -151,7 +154,7 @@ func TestFabricMastersFollowTheControlPlaneNodes(t *testing.T) {
 	ctx := context.Background()
 	r := fabricMastersReconciler(t, c)
 	addMasterNode(t, c, "host-1", "10.0.10.11")
-	if err := r.install(ctx, 1, map[string]string{release.VarVIP: "10.0.0.10", release.VarMasterIPs: "10.0.10.11"}); err != nil {
+	if _, err := r.applyRelease(ctx, v1alpha1.Cluster{}, "", map[string]string{release.VarVIP: "10.0.0.10", release.VarMasterIPs: "10.0.10.11"}); err != nil {
 		t.Fatal(err)
 	}
 	reconcile := func() {
@@ -207,7 +210,7 @@ func TestFabricMastersRetryTheWaitUntilItSucceeds(t *testing.T) {
 	gateFails.Store(false)
 	r := fabricMastersReconciler(t, c)
 	addMasterNode(t, c, "host-1", "10.0.10.11")
-	if err := r.install(ctx, 1, map[string]string{release.VarVIP: "10.0.0.10", release.VarMasterIPs: "10.0.10.11"}); err != nil {
+	if _, err := r.applyRelease(ctx, v1alpha1.Cluster{}, "", map[string]string{release.VarVIP: "10.0.0.10", release.VarMasterIPs: "10.0.10.11"}); err != nil {
 		t.Fatal(err)
 	}
 	addMasterNode(t, c, "host-2", "10.0.10.12")
@@ -249,7 +252,7 @@ func TestFabricMastersRecordWithoutApplyWhenTheLiveSetMatches(t *testing.T) {
 	gateFails.Store(false)
 	r := fabricMastersReconciler(t, c)
 	addMasterNode(t, c, "host-1", "10.0.10.11")
-	if err := r.install(ctx, 1, map[string]string{release.VarVIP: "10.0.0.10", release.VarMasterIPs: "10.0.10.11"}); err != nil {
+	if _, err := r.applyRelease(ctx, v1alpha1.Cluster{}, "", map[string]string{release.VarVIP: "10.0.0.10", release.VarMasterIPs: "10.0.10.11"}); err != nil {
 		t.Fatal(err)
 	}
 	var deployment appsv1.Deployment
@@ -287,7 +290,7 @@ func TestFabricMastersRecordWithoutApplyWhenTheLiveSetMatches(t *testing.T) {
 func installedOneMasterThenJoined(t *testing.T, c client.Client, r *ClusterReconciler, joined ...string) {
 	t.Helper()
 	addMasterNode(t, c, "host-1", "10.0.10.11")
-	if err := r.install(context.Background(), 1, map[string]string{release.VarVIP: "10.0.0.10", release.VarMasterIPs: "10.0.10.11"}); err != nil {
+	if _, err := r.applyRelease(context.Background(), v1alpha1.Cluster{}, "", map[string]string{release.VarVIP: "10.0.0.10", release.VarMasterIPs: "10.0.10.11"}); err != nil {
 		t.Fatal(err)
 	}
 	for i, ip := range joined {
@@ -314,7 +317,7 @@ func TestFabricMastersLeaveTheUpgradeHooksAlone(t *testing.T) {
 	}
 
 	vars := map[string]string{release.VarVIP: "10.0.0.10", release.VarMasterIPs: "10.0.10.11,10.0.10.12"}
-	if err := release.UpgradeGroup(ctx, c, r.Bundle, vars, r.Gates, r.Interval, r.GroupTimeout, fabricGroupName, release.SkipHook, release.SkipHook, release.SkipHook); err != nil {
+	if err := release.UpgradeGroups(ctx, c, r.Bundle, vars, r.Gates, r.Interval, r.GroupTimeout, func(release.Group, error) {}, release.SkipHook, release.SkipHook, release.SkipHook); err != nil {
 		t.Fatal(err)
 	}
 	var upgraded batchv1.Job

@@ -279,7 +279,7 @@ func (r *OVNTLSRenewer) renew(ctx context.Context, fabric, caSecret corev1.Secre
 }
 
 // startRotation keeps a new CA with the phase TrustBoth, once Fabric runs
-// fully and no upgrade runs.
+// fully and no release is being applied.
 func (r *OVNTLSRenewer) startRotation(ctx context.Context, ca *corev1.Secret, now time.Time) (time.Duration, error) {
 	if problem, err := r.fabricProblem(ctx); err != nil || problem != "" {
 		if problem != "" {
@@ -429,8 +429,8 @@ func (r *OVNTLSRenewer) fabricProblem(ctx context.Context) (string, error) {
 	if err != nil && !apierrors.IsNotFound(err) {
 		return "", err
 	}
-	if cluster.Status.Upgrade != nil {
-		return "an upgrade runs", nil
+	if cluster.ReleaseBeingApplied() {
+		return "the release is being applied", nil
 	}
 	for _, member := range ovnMembers {
 		problem, err := r.workloadProblem(ctx, member)

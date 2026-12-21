@@ -37,7 +37,7 @@ func TestVarsTakeTheNetworksOfTheCluster(t *testing.T) {
 		t.Fatalf("without a Cluster the networks are the defaults: %v", before)
 	}
 	cluster := &v1alpha1.Cluster{ObjectMeta: metav1.ObjectMeta{Name: v1alpha1.ClusterName}, Spec: v1alpha1.ClusterSpec{
-		DesiredVersion: "v1.0.0", API: v1alpha1.APISpec{VIP: "10.0.10.10"},
+		API:     v1alpha1.APISpec{VIP: "10.0.10.10"},
 		PodCIDR: "172.20.0.0/16", ServiceCIDR: "172.21.0.0/16", JoinCIDR: "172.22.0.0/16",
 	}}
 	if err := c.Create(ctx, cluster); err != nil {
@@ -55,7 +55,7 @@ func TestVarsTakeTheNetworksOfTheCluster(t *testing.T) {
 func TestClusterNetworksAreImmutable(t *testing.T) {
 	c, _ := startTestEnv(t)
 	ctx := context.Background()
-	cluster := &v1alpha1.Cluster{ObjectMeta: metav1.ObjectMeta{Name: v1alpha1.ClusterName}, Spec: v1alpha1.ClusterSpec{DesiredVersion: "v1.0.0", API: v1alpha1.APISpec{VIP: "10.0.10.10"}}}
+	cluster := &v1alpha1.Cluster{ObjectMeta: metav1.ObjectMeta{Name: v1alpha1.ClusterName}, Spec: v1alpha1.ClusterSpec{API: v1alpha1.APISpec{VIP: "10.0.10.10"}}}
 	if err := c.Create(ctx, cluster); err != nil {
 		t.Fatal(err)
 	}

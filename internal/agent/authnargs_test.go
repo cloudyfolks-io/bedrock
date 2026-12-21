@@ -10,7 +10,6 @@ import (
 	"testing"
 	"time"
 
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -202,22 +201,6 @@ func TestEnableAuthnArgsWaitsForTheOperatorGrant(t *testing.T) {
 				t.Fatalf("a fresh grant allows the restart: %v", f.exec.Calls)
 			}
 		})
-	}
-}
-
-func TestEnableAuthnArgsWaitsForTheNodeUpgrade(t *testing.T) {
-	f := newAuthnArgsFixture(t, "cp-args-upgrade", v1alpha1.RoleControlPlane)
-	ctx := context.Background()
-	upgrade := &v1alpha1.NodeUpgrade{ObjectMeta: metav1.ObjectMeta{Name: v1alpha1.NodeUpgradeName("v2", "cp-args-upgrade")}, Spec: v1alpha1.NodeUpgradeSpec{Node: "cp-args-upgrade", Version: "v2", From: "v1", Attempt: 1, Steps: []string{v1alpha1.StepK0sUpdate}}}
-	if err := k8sClient.Create(ctx, upgrade); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { k8sClient.Delete(context.Background(), upgrade) })
-	if err := EnableAuthnArgs(ctx, k8sClient, f.restartsWithFlags(t)); err != nil {
-		t.Fatal(err)
-	}
-	if f.restarts() != 0 || readFixtureFile(t, filepath.Join(f.deps.Root, "etc/k0s/k0s.yaml")) != plainConfig {
-		t.Fatalf("the K0sUpdate step owns the node during an upgrade: %v", f.exec.Calls)
 	}
 }
 

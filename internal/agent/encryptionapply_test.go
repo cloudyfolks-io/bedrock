@@ -217,22 +217,6 @@ func TestApplyEncryptionFinishesTheRestartOfAWrittenFile(t *testing.T) {
 	}
 }
 
-func TestApplyEncryptionWaitsForTheNodeUpgrade(t *testing.T) {
-	cfg := newApplyConfigs(t)
-	f := newApplyFixture(t, "cp-enc-upgrade", cfg.one, cfg.added, encryption.Hash(cfg.added))
-	upgrade := &v1alpha1.NodeUpgrade{ObjectMeta: metav1.ObjectMeta{Name: v1alpha1.NodeUpgradeName("v2", "cp-enc-upgrade")}, Spec: v1alpha1.NodeUpgradeSpec{Node: "cp-enc-upgrade", Version: "v2", From: "v1", Attempt: 1, Steps: []string{v1alpha1.StepK0sUpdate}}}
-	if err := k8sClient.Create(context.Background(), upgrade); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { k8sClient.Delete(context.Background(), upgrade) })
-	if err := ApplyEncryption(context.Background(), k8sClient, f.deps, noReport); err != nil {
-		t.Fatal(err)
-	}
-	if *f.restart != 0 || f.file(t) != string(cfg.one) {
-		t.Fatalf("an upgrade owns the node: %v", f.exec.Calls)
-	}
-}
-
 func TestApplyEncryptionIgnoresWorkers(t *testing.T) {
 	cfg := newApplyConfigs(t)
 	h := hostWithRole("worker-enc", v1alpha1.RoleWorkload)

@@ -72,19 +72,19 @@ func TestBackUpBedrockPKICopiesWithPrivateModesAndRemoves(t *testing.T) {
 	}
 }
 
-func TestRemoveBedrockClusterStateKeepsTheSnapshotsAndTheDepot(t *testing.T) {
+func TestRemoveBedrockClusterStateKeepsTheSnapshotsAndRemovesTheDepot(t *testing.T) {
 	root := t.TempDir()
-	for _, rel := range []string{"var/lib/bedrock/restore.json", "var/lib/bedrock/etcd-ship.json", "var/lib/bedrock/staged/v1/bundle.tar", "var/lib/bedrock/previous/k0s", "var/lib/bedrock/image-unnamed", "var/lib/bedrock/backups/etcd-1.tar.gz.age", "var/lib/bedrock/depot/v1/amd64/bundle.json"} {
+	for _, rel := range []string{"var/lib/bedrock/etcd-ship.json", "var/lib/bedrock/depot/v1/amd64/bundle.json", "var/lib/bedrock/image-unnamed", "var/lib/bedrock/backups/etcd-1.tar.gz.age"} {
 		writeHostFile(t, root, rel, "x", 0o600)
 	}
 	removed, err := RemoveBedrockClusterState(root)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := []string{"var/lib/bedrock/restore.json", "var/lib/bedrock/etcd-ship.json", "var/lib/bedrock/image-unnamed", "var/lib/bedrock/staged", "var/lib/bedrock/previous"}; !slices.Equal(removed, want) {
+	if want := []string{"var/lib/bedrock/etcd-ship.json", "var/lib/bedrock/image-unnamed", "var/lib/bedrock/depot"}; !slices.Equal(removed, want) {
 		t.Fatalf("removed %v, want %v", removed, want)
 	}
-	for _, kept := range []string{"var/lib/bedrock/backups/etcd-1.tar.gz.age", "var/lib/bedrock/depot/v1/amd64/bundle.json"} {
+	for _, kept := range []string{"var/lib/bedrock/backups/etcd-1.tar.gz.age"} {
 		if _, err := os.Stat(filepath.Join(root, kept)); err != nil {
 			t.Fatalf("%s must stay: %v", kept, err)
 		}

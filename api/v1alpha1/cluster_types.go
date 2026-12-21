@@ -1,6 +1,7 @@
 package v1alpha1
 
 import (
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
@@ -9,26 +10,12 @@ const (
 
 	AnnotationK0sCoreDNSTakeover = "bedrock.cloudyfolks.io/k0s-coredns-takeover"
 
-	PhaseIdle         = "Idle"
-	PhasePreflight    = "Preflight"
-	PhaseBackup       = "Backup"
-	PhasePreload      = "Preload"
-	PhaseControlPlane = "ControlPlane"
-	PhaseComponents   = "Components"
-	PhaseWorkers      = "Workers"
-	PhaseVerify       = "Verify"
-	PhaseFailed       = "Failed"
-
-	UpgradeActionResume = "resume"
-	UpgradeActionAbort  = "abort"
-
-	ReasonUpgrading     = "Upgrading"
-	ReasonBlocked       = "Blocked"
-	ReasonAborted       = "Aborted"
-	ReasonRestoring     = "Restoring"
-	ReasonRestoreManual = "RestoreManual"
-	ReasonPhaseFailed   = "PhaseFailed"
-	ReasonUpgraded      = "Upgraded"
+	// ReasonApplyingRelease is the Progressing reason while the operator
+	// applies its embedded release to a cluster that records another version.
+	ReasonApplyingRelease = "ApplyingRelease"
+	// ReasonOlderOperator is the Progressing reason of an operator whose
+	// embedded release is older than the recorded cluster version.
+	ReasonOlderOperator = "OlderOperator"
 
 	ReasonWaitingForIdentity = "WaitingForIdentity"
 	ReasonWaitingForHosts    = "WaitingForHosts"
@@ -40,7 +27,6 @@ const (
 	ReasonRenameFailed       = "RenameFailed"
 
 	ConditionAvailable              = "Available"
-	ConditionUpgradeBlocked         = "UpgradeBlocked"
 	ConditionStorageReady           = "StorageReady"
 	ConditionStorageAdopted         = "StorageAdopted"
 	ConditionStorageCephxRestricted = "StorageCephxRestricted"
@@ -60,6 +46,13 @@ const (
 	// the bucket (gone, wrong credentials, unreachable).
 	ConditionBackupTargetAvailable = "BackupTargetAvailable"
 )
+
+// ReleaseBeingApplied reports whether the operator is applying its embedded
+// release to the cluster.
+func (c Cluster) ReleaseBeingApplied() bool {
+	progressing := meta.FindStatusCondition(c.Status.Conditions, ConditionProgressing)
+	return progressing != nil && progressing.Status == metav1.ConditionTrue && progressing.Reason == ReasonApplyingRelease
+}
 
 type APISpec struct {
 	VIP string `json:"vip"`
@@ -86,28 +79,14 @@ type EncryptionSpec struct {
 	Action string `json:"action,omitempty"`
 }
 
-type UpgradeSpec struct {
-	// +kubebuilder:validation:Enum="";resume;abort
-	// +optional
-	Action string `json:"action,omitempty"`
-}
-
 // +kubebuilder:validation:XValidation:rule="(has(self.encryption) && has(self.encryption.kms)) == (has(oldSelf.encryption) && has(oldSelf.encryption.kms)) && (!(has(self.encryption) && has(self.encryption.kms)) || self.encryption.kms == oldSelf.encryption.kms)",message="encryption.kms is set at install and is immutable"
 // +kubebuilder:validation:XValidation:rule="(has(self.storage) && has(self.storage.adopt)) == (has(oldSelf.storage) && has(oldSelf.storage.adopt)) && (!(has(self.storage) && has(self.storage.adopt)) || self.storage.adopt.fsid == oldSelf.storage.adopt.fsid)",message="storage.adopt cannot be added or removed after install and its fsid is immutable"
 type ClusterSpec struct {
-	DesiredVersion string  `json:"desiredVersion"`
-	API            APISpec `json:"api"`
-	// +optional
-	MaintenanceWindow string `json:"maintenanceWindow,omitempty"`
-	// +kubebuilder:default=1
-	// +kubebuilder:validation:Minimum=1
-	NodeConcurrency int32 `json:"nodeConcurrency,omitempty"`
+	API APISpec `json:"api"`
 	// +optional
 	Registry RegistrySpec `json:"registry,omitempty"`
 	// +optional
 	Encryption EncryptionSpec `json:"encryption,omitempty"`
-	// +optional
-	Upgrade UpgradeSpec `json:"upgrade,omitempty"`
 	// +optional
 	Storage ClusterStorageSpec `json:"storage,omitempty"`
 	// PodCIDR is the pod network of the cluster, set at install from
@@ -157,25 +136,16 @@ type ComponentStatus struct {
 	Message   string `json:"message,omitempty"`
 }
 
-type BackupRecord struct {
-	Time     metav1.Time `json:"time"`
-	Location string      `json:"location"`
-	Digest   string      `json:"digest"`
-}
-
-type UpgradeStatus struct {
-	From           string      `json:"from"`
-	To             string      `json:"to"`
-	StartedAt      metav1.Time `json:"startedAt"`
-	PhaseStartedAt metav1.Time `json:"phaseStartedAt"`
-	// +kubebuilder:validation:Minimum=1
-	Attempt int32 `json:"attempt"`
+// ClusterRelease is what the operator publishes about the release it applied,
+// for readers that run before any node has the bundle: bedrock token create
+// and bedrock join.
+type ClusterRelease struct {
+	Version    string `json:"version"`
+	K0sVersion string `json:"k0sVersion"`
 	// +optional
-	Backup string `json:"backup,omitempty"`
+	K0sChecksums map[string]string `json:"k0sChecksums,omitempty"`
 	// +optional
-	FailedPhase string `json:"failedPhase,omitempty"`
-	// +optional
-	Message string `json:"message,omitempty"`
+	SupportedOS []string `json:"supportedOS,omitempty"`
 }
 
 type EncryptionRotationStatus struct {
@@ -201,15 +171,11 @@ type ClusterStatus struct {
 	// +optional
 	Version string `json:"version,omitempty"`
 	// +optional
-	Phase string `json:"phase,omitempty"`
+	Release *ClusterRelease `json:"release,omitempty"`
 	// +optional
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
 	// +optional
 	Components []ComponentStatus `json:"components,omitempty"`
-	// +optional
-	Backups []BackupRecord `json:"backups,omitempty"`
-	// +optional
-	Upgrade *UpgradeStatus `json:"upgrade,omitempty"`
 	// +optional
 	Encryption *EncryptionRotationStatus `json:"encryption,omitempty"`
 }
@@ -217,9 +183,7 @@ type ClusterStatus struct {
 // +kubebuilder:object:root=true
 // +kubebuilder:resource:scope=Cluster
 // +kubebuilder:subresource:status
-// +kubebuilder:printcolumn:name="Desired",type=string,JSONPath=`.spec.desiredVersion`
 // +kubebuilder:printcolumn:name="Version",type=string,JSONPath=`.status.version`
-// +kubebuilder:printcolumn:name="Phase",type=string,JSONPath=`.status.phase`
 type Cluster struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`

@@ -144,19 +144,6 @@ func cephStableProblem(report cephReport) string {
 	return ""
 }
 
-func cephHealthProblem(report cephReport) string {
-	if report.Skipped {
-		return ""
-	}
-	if report.Health != cephHealthOK {
-		return fmt.Sprintf("ceph: health is %s", report.Health)
-	}
-	if report.UpOSDs == 0 {
-		return "ceph: no OSD is up"
-	}
-	return cephPGProblem(report)
-}
-
 func podExec(config *rest.Config) (execFunc, error) {
 	clientset, err := kubernetes.NewForConfig(config)
 	if err != nil {

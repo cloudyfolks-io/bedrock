@@ -125,7 +125,7 @@ func TestRotationRefusals(t *testing.T) {
 		message string
 	}{
 		{"kms", rotationInput{Action: v1alpha1.EncryptionActionRotate, KMS: true, Secret: chain.one}, "KMS"},
-		{"upgrade", rotationInput{Action: v1alpha1.EncryptionActionRotate, Upgrading: true, Secret: chain.one}, "upgrade"},
+		{"release being applied", rotationInput{Action: v1alpha1.EncryptionActionRotate, Applying: true, Secret: chain.one}, "release is being applied"},
 		{"no secret", rotationInput{Action: v1alpha1.EncryptionActionRotate}, "not encrypted"},
 		{"in progress", rotationInput{Action: v1alpha1.EncryptionActionRotate, Secret: chain.added, Status: phaseStatus(v1alpha1.RotationAddingKey)}, "in progress"},
 		{"two keys already", rotationInput{Action: v1alpha1.EncryptionActionRotate, Secret: chain.added}, "unfinished"},
@@ -341,14 +341,6 @@ func TestSecondRevertIsIgnored(t *testing.T) {
 	}
 }
 
-func TestAnUpgradePausesARunningRotation(t *testing.T) {
-	chain := newConfigChain(t)
-	got := decideRotation(rotationInput{Upgrading: true, Status: phaseStatus(v1alpha1.RotationAddingKey), Secret: chain.added, Hosts: []v1alpha1.Host{controlPlaneHost("a", "old")}, Now: rotationNow, Random: rand.Reader})
-	if got.Grant != "" || got.Secret != nil || got.Rewrite || !strings.Contains(got.Status.Message, "upgrade") || got.Status.Phase != v1alpha1.RotationAddingKey {
-		t.Fatalf("decision %+v", got)
-	}
-}
-
 func TestAMissingSecretStallsARunningRotation(t *testing.T) {
 	got := decideRotation(rotationInput{Status: phaseStatus(v1alpha1.RotationAddingKey), Now: rotationNow, Random: rand.Reader})
 	if got.Secret != nil || got.Grant != "" || !strings.Contains(got.Status.Message, "missing") {
@@ -380,5 +372,19 @@ func TestNoGrantWhenTheEtcdMemberCountIsShort(t *testing.T) {
 	got := decideRotation(rotationInput{Status: phaseStatus(v1alpha1.RotationAddingKey), Secret: chain.added, Hosts: hosts, Now: rotationNow, Random: rand.Reader})
 	if got.Grant != "" || got.Stalled != "WaitingForEtcd" || !strings.Contains(got.Status.Message, "2 of 3") {
 		t.Fatalf("decision %+v", got)
+	}
+}
+
+func TestARunningRotationPausesWhileAReleaseIsApplied(t *testing.T) {
+	hosts, nodes := threeFresh(t)
+	in := gateInput(t, hosts, nodes)
+	in.Applying = true
+	got := nextRotation(in)
+	if got.Grant != "" || got.Secret != nil || got.Rewrite || !strings.Contains(got.Status.Message, "release is being applied") {
+		t.Fatalf("decision %+v", got)
+	}
+	in.Applying = false
+	if got := nextRotation(in); got.Grant != "a" {
+		t.Fatalf("the rotation resumes once the apply ends: %+v", got)
 	}
 }

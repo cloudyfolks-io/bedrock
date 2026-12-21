@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -18,8 +19,8 @@ import (
 	"time"
 
 	"filippo.io/age"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/backup/seal"
 )
 
@@ -62,12 +63,29 @@ func (f *fakeK0sBackup) Run(_ context.Context, name string, args ...string) (str
 	return "", errors.New("unexpected command")
 }
 
-func backupEnv(t *testing.T, exec *fakeK0sBackup) StepEnv {
+type backupFixture struct {
+	Deps   Deps
+	Client client.Client
+}
+
+func backupEnv(t *testing.T, exec *fakeK0sBackup) backupFixture {
 	t.Helper()
 	deps := newDeps(nil, time.Date(2026, 10, 1, 10, 0, 0, 0, time.UTC))
 	deps.Exec = exec
 	deps.Root = t.TempDir()
-	return StepEnv{Deps: deps, Client: k8sClient, Upgrade: v1alpha1.NodeUpgrade{Spec: v1alpha1.NodeUpgradeSpec{Node: "node-a", Version: "v0.3.0", From: "v0.2.0", Attempt: 1}}}
+	return backupFixture{Deps: deps, Client: k8sClient}
+}
+
+// backup writes the full k0s backup the way the scheduled snapshot does, with
+// the k0s archive left whole.
+func backup(ctx context.Context, env backupFixture) (string, error) {
+	name := etcdSnapshotPrefix + env.Deps.Now().UTC().Format(stampLayout) + sealedSuffix
+	recipients, err := sealRecipients(ctx, env.Client, env.Deps, name)
+	if err != nil {
+		return "", err
+	}
+	path, sum, err := writeBackup(ctx, env.Deps, name, etcdSnapshotPrefix, keptEtcdSnapshots, recipients, plainK0sBackup)
+	return path + " " + sum, err
 }
 
 func hostIdentity(t *testing.T, root string) *age.X25519Identity {
@@ -113,11 +131,11 @@ func TestBackupArchivesK0sAndOVN(t *testing.T) {
 	for _, name := range []string{"ovnnb_db.db", "ovnsb_db.db"} {
 		writeFixtureFile(t, filepath.Join(env.Deps.Root, "etc/origin/ovn", name), name)
 	}
-	outcome, err := backup(context.Background(), env)
+	message, err := backup(context.Background(), env)
 	if err != nil {
 		t.Fatal(err)
 	}
-	hostPath := "/var/lib/bedrock/backups/bedrock-v0.2.0-20261001T100000Z.tar.gz.age"
+	hostPath := "/var/lib/bedrock/backups/etcd-20261001T100000Z.tar.gz.age"
 	archive := filepath.Join(env.Deps.Root, hostPath)
 	sealed, err := os.ReadFile(archive)
 	if err != nil {
@@ -125,8 +143,8 @@ func TestBackupArchivesK0sAndOVN(t *testing.T) {
 	}
 	digest := sha256.Sum256(sealed)
 	want := hostPath + " sha256:" + hex.EncodeToString(digest[:])
-	if outcome.Message != want {
-		t.Fatalf("message %q, want %q", outcome.Message, want)
+	if message != want {
+		t.Fatalf("message %q, want %q", message, want)
 	}
 	entries := archiveEntries(t, archive, hostIdentity(t, env.Deps.Root))
 	wantEntries := []string{"k0s_backup_2026-10-01T10_00_00Z.tar.gz", "ovn/ovnnb_db.backup", "ovn/ovnnb_db.db", "ovn/ovnsb_db.backup", "ovn/ovnsb_db.db"}
@@ -145,7 +163,7 @@ func TestBackupWritesOnlyTheSealedFile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(entries) != 1 || entries[0].Name() != "bedrock-v0.2.0-20261001T100000Z.tar.gz.age" {
+	if len(entries) != 1 || entries[0].Name() != "etcd-20261001T100000Z.tar.gz.age" {
 		t.Fatalf("backup dir %v", entries)
 	}
 	raw, err := os.ReadFile(filepath.Join(dir, entries[0].Name()))
@@ -167,7 +185,7 @@ func TestBackupSealsToAdminRecipients(t *testing.T) {
 	if _, err := backup(context.Background(), env); err != nil {
 		t.Fatal(err)
 	}
-	archive := filepath.Join(env.Deps.Root, backupDir, "bedrock-v0.2.0-20261001T100000Z.tar.gz.age")
+	archive := filepath.Join(env.Deps.Root, backupDir, "etcd-20261001T100000Z.tar.gz.age")
 	want := []string{"k0s_backup_2026-10-01T10_00_00Z.tar.gz"}
 	if got := archiveEntries(t, archive, admin); !slices.Equal(got, want) {
 		t.Fatalf("admin entries %v, want %v", got, want)
@@ -183,7 +201,7 @@ func TestBackupWithAnInvalidRecipientStaysOpenToTheHost(t *testing.T) {
 	if _, err := backup(context.Background(), env); err != nil {
 		t.Fatal(err)
 	}
-	archive := filepath.Join(env.Deps.Root, backupDir, "bedrock-v0.2.0-20261001T100000Z.tar.gz.age")
+	archive := filepath.Join(env.Deps.Root, backupDir, "etcd-20261001T100000Z.tar.gz.age")
 	if got := archiveEntries(t, archive, hostIdentity(t, env.Deps.Root)); len(got) != 1 {
 		t.Fatalf("entries %v", got)
 	}
@@ -205,33 +223,9 @@ func TestBackupWithoutOVN(t *testing.T) {
 	if _, err := backup(context.Background(), env); err != nil {
 		t.Fatal(err)
 	}
-	entries := archiveEntries(t, filepath.Join(env.Deps.Root, "/var/lib/bedrock/backups/bedrock-v0.2.0-20261001T100000Z.tar.gz.age"), hostIdentity(t, env.Deps.Root))
+	entries := archiveEntries(t, filepath.Join(env.Deps.Root, "/var/lib/bedrock/backups/etcd-20261001T100000Z.tar.gz.age"), hostIdentity(t, env.Deps.Root))
 	if !slices.Equal(entries, []string{"k0s_backup_2026-10-01T10_00_00Z.tar.gz"}) {
 		t.Fatalf("entries %v", entries)
-	}
-}
-
-func TestBackupKeepsTheNewestThree(t *testing.T) {
-	env := backupEnv(t, &fakeK0sBackup{})
-	dir := filepath.Join(env.Deps.Root, "var/lib/bedrock/backups")
-	for stamp, suffix := range map[string]string{"20260901T100000Z": ".tar.gz", "20260902T100000Z": ".tar.gz.age", "20260903T100000Z": ".tar.gz", "20260904T100000Z": ".tar.gz.age"} {
-		writeFixtureFile(t, filepath.Join(dir, "bedrock-v0.1.9-"+stamp+suffix), "old")
-	}
-	writeFixtureFile(t, filepath.Join(dir, "notes.txt"), "not a backup")
-	if _, err := backup(context.Background(), env); err != nil {
-		t.Fatal(err)
-	}
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var names []string
-	for _, entry := range entries {
-		names = append(names, entry.Name())
-	}
-	want := []string{"bedrock-v0.1.9-20260903T100000Z.tar.gz", "bedrock-v0.1.9-20260904T100000Z.tar.gz.age", "bedrock-v0.2.0-20261001T100000Z.tar.gz.age", "notes.txt"}
-	if !slices.Equal(names, want) {
-		t.Fatalf("backups %v, want %v", names, want)
 	}
 }
 
@@ -261,20 +255,20 @@ func TestRemoveFilesSkipsAFileThatIsAlreadyGone(t *testing.T) {
 func TestKeepNewestCountsASealedAndAPlainCopyOnce(t *testing.T) {
 	dir := t.TempDir()
 	writeArchiveFiles(t, dir,
-		"bedrock-v0.1.9-20260901T100000Z.tar.gz.age",
-		"bedrock-v0.1.9-20260902T100000Z.tar.gz",
-		"bedrock-v0.1.9-20260902T100000Z.tar.gz.age",
-		"bedrock-v0.1.9-20260903T100000Z.tar.gz.age",
-		"bedrock-v0.1.9-20260904T100000Z.tar.gz.age",
+		"etcd-v0.1.9-20260901T100000Z.tar.gz.age",
+		"etcd-v0.1.9-20260902T100000Z.tar.gz",
+		"etcd-v0.1.9-20260902T100000Z.tar.gz.age",
+		"etcd-v0.1.9-20260903T100000Z.tar.gz.age",
+		"etcd-v0.1.9-20260904T100000Z.tar.gz.age",
 	)
-	if err := keepNewest(dir, upgradeBackupPrefix, 3); err != nil {
+	if err := keepNewest(dir, etcdSnapshotPrefix, 3); err != nil {
 		t.Fatal(err)
 	}
 	want := []string{
-		"bedrock-v0.1.9-20260902T100000Z.tar.gz",
-		"bedrock-v0.1.9-20260902T100000Z.tar.gz.age",
-		"bedrock-v0.1.9-20260903T100000Z.tar.gz.age",
-		"bedrock-v0.1.9-20260904T100000Z.tar.gz.age",
+		"etcd-v0.1.9-20260902T100000Z.tar.gz",
+		"etcd-v0.1.9-20260902T100000Z.tar.gz.age",
+		"etcd-v0.1.9-20260903T100000Z.tar.gz.age",
+		"etcd-v0.1.9-20260904T100000Z.tar.gz.age",
 	}
 	if got := listNames(t, dir); !slices.Equal(got, want) {
 		t.Fatalf("files %v, want %v", got, want)
@@ -301,14 +295,14 @@ func TestKeepNewestRemovesEveryFileOfAnOldStamp(t *testing.T) {
 func TestKeepNewestRemovesTheLowerNameOfTheSameStamp(t *testing.T) {
 	dir := t.TempDir()
 	writeArchiveFiles(t, dir,
-		"bedrock-v0.2.0-20260901T100000Z.tar.gz.age",
-		"bedrock-v0.1.0-20260901T100000Z.tar.gz.age",
-		"bedrock-v0.3.0-20260901T100000Z.tar.gz",
+		"etcd-v0.2.0-20260901T100000Z.tar.gz.age",
+		"etcd-v0.1.0-20260901T100000Z.tar.gz.age",
+		"etcd-v0.3.0-20260901T100000Z.tar.gz",
 	)
-	if err := keepNewest(dir, upgradeBackupPrefix, 2); err != nil {
+	if err := keepNewest(dir, etcdSnapshotPrefix, 2); err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"bedrock-v0.2.0-20260901T100000Z.tar.gz.age", "bedrock-v0.3.0-20260901T100000Z.tar.gz"}
+	want := []string{"etcd-v0.2.0-20260901T100000Z.tar.gz.age", "etcd-v0.3.0-20260901T100000Z.tar.gz"}
 	if got := listNames(t, dir); !slices.Equal(got, want) {
 		t.Fatalf("files %v, want %v", got, want)
 	}
@@ -440,12 +434,6 @@ func TestWriteAtomicLeavesNoFileWhenTheWriterFails(t *testing.T) {
 	requireNoGoroutineLeak(t, before)
 }
 
-func TestBackupIsRegistered(t *testing.T) {
-	if _, ok := Steps()[v1alpha1.StepBackup]; !ok {
-		t.Fatal("Steps must include Backup")
-	}
-}
-
 func TestSealTarGzUsesTheFastestGzipLevel(t *testing.T) {
 	identity := newRecipient(t)
 	var sealed bytes.Buffer
@@ -464,4 +452,19 @@ func TestSealTarGzUsesTheFastestGzipLevel(t *testing.T) {
 	if header[8] != fastestFlag {
 		t.Fatalf("gzip extra flags %d, want %d", header[8], fastestFlag)
 	}
+}
+
+func restoreWork(t *testing.T, extra ...string) string {
+	t.Helper()
+	work := t.TempDir()
+	writeFixtureFile(t, filepath.Join(work, "k0s_backup_2026-10-01T10_00_00Z.tar.gz"), "etcd snapshot")
+	writeFixtureFile(t, filepath.Join(work, "ovn", "ovnnb_db.db"), "nb")
+	for _, name := range extra {
+		noise := make([]byte, 256<<10)
+		if _, err := rand.Read(noise); err != nil {
+			t.Fatal(err)
+		}
+		writeFixtureFile(t, filepath.Join(work, name), string(noise))
+	}
+	return work
 }

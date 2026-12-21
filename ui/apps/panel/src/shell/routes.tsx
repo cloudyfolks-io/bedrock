@@ -20,7 +20,6 @@ const OverviewPage = lazy(() => import("../pages/admin/OverviewPage"));
 const ResourceDetailPage = lazy(() => import("../resources/ResourceDetailPage").then((page) => ({ default: page.ResourceDetailPage })));
 const ResourceListPage = lazy(() => import("../resources/ResourceListPage").then((page) => ({ default: page.ResourceListPage })));
 const HostDetailPage = lazy(() => import("../pages/admin/HostDetailPage"));
-const UpgradesPage = lazy(() => import("../pages/admin/UpgradesPage"));
 const AddonsPage = lazy(() => import("../pages/admin/AddonsPage"));
 const TenantDetailPage = lazy(() => import("../pages/admin/TenantDetailPage"));
 const VmsPage = lazy(() => import("../pages/project/VmsPage"));
@@ -44,7 +43,6 @@ const SettingsPage = lazy(() => import("../pages/admin/SettingsPage"));
 const listPages: Record<string, (def: ResourceDef) => ReactElement> = {
   "admin/hosts": () => <HostsPage />,
   "admin/settings": () => <SettingsPage />,
-  "admin/upgrades": () => <UpgradesPage />,
   "admin/addons": () => <AddonsPage />,
   "project/vms": () => <VmsPage />,
   "project/volumes": () => <VolumesPage />,

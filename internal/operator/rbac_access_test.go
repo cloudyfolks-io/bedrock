@@ -5,12 +5,14 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/rest"
+	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	sigyaml "sigs.k8s.io/yaml"
 
@@ -52,19 +54,19 @@ func operatorAs(t *testing.T, ctx context.Context, admin client.Client, cfg *res
 	return c
 }
 
-func TestOperatorRBACCoversTheUpgrade(t *testing.T) {
-	w := newUpgradeWorldAs(t, operatorAs)
-	end := runFlow(t, w, 0, upgraded, func(v1alpha1.Cluster) {})
-	assertUpgraded(t, w, end)
-}
-
-func TestOperatorRBACCoversAbortAndRestore(t *testing.T) {
-	w := newUpgradeWorldAs(t, operatorAs)
-	removeNode(t, w.ctx, w.client, "node-b")
-	end := runFlow(t, w, 0, func(cluster v1alpha1.Cluster) bool {
-		return aborted(cluster) || cluster.Status.Phase == v1alpha1.PhaseFailed || upgraded(cluster)
-	}, abortIn(t, w, v1alpha1.PhaseControlPlane, true))
-	if !aborted(end.cluster) {
-		t.Fatalf("phases %v status %+v", end.phases, end.cluster.Status.Upgrade)
+func TestOperatorRBACCoversApplyingARelease(t *testing.T) {
+	admin, cfg := StartTestEnv(t)
+	ctx := context.Background()
+	if err := admin.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: release.SystemNamespace}}); err != nil {
+		t.Fatal(err)
+	}
+	createClusterWithStatus(t, ctx, admin, v1alpha1.ClusterStatus{Version: "v0.0.9"})
+	operator := operatorAs(t, ctx, admin, cfg)
+	r := &ClusterReconciler{Client: operator, APIReader: operator, Bundle: rbacBundle(t), Gates: release.Gates{}, Interval: 100 * time.Millisecond, GroupTimeout: 10 * time.Second}
+	if _, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKey{Name: v1alpha1.ClusterName}}); err != nil {
+		t.Fatalf("the operator role does not cover applying a release: %v", err)
+	}
+	if got := getCluster(t, ctx, admin).Status.Version; got != "v0.1.0-test" {
+		t.Fatalf("recorded version %q", got)
 	}
 }
