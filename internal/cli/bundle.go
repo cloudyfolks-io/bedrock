@@ -64,7 +64,7 @@ type bundlePullOptions struct {
 
 func bundleCommand(args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
-		fmt.Fprintln(stderr, "usage: bedrock bundle build|pull ...")
+		fmt.Fprintln(stderr, "usage: bedrock bundle build|pull|install ...")
 		return 2
 	}
 	switch args[0] {
@@ -72,6 +72,8 @@ func bundleCommand(args []string, stdout, stderr io.Writer) int {
 		return bundleBuild(args[1:], stdout, stderr)
 	case "pull":
 		return bundlePull(args[1:], stdout, stderr)
+	case "install":
+		return bundleInstall(args[1:], stdout, stderr)
 	default:
 		fmt.Fprintf(stderr, "unknown bundle command %q\n", args[0])
 		return 2

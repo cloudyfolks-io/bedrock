@@ -46,7 +46,7 @@ func kvmPresent(root string) *bool {
 }
 
 func probedK0sVersion(ctx context.Context, deps Deps) string {
-	return bounded(ctx, deps.ProbeTimeout, func(probeCtx context.Context) string { return runningK0sVersion(probeCtx, deps.Exec) })
+	return bounded(ctx, deps.ProbeTimeout, func(probeCtx context.Context) string { return RunningK0sVersion(probeCtx, deps.Exec) })
 }
 
 func bounded[T any](ctx context.Context, limit time.Duration, read func(context.Context) T) T {
@@ -77,7 +77,7 @@ func hostname(deps Deps) string {
 	return strings.ToLower(name)
 }
 
-func runningK0sVersion(ctx context.Context, e host.Exec) string {
+func RunningK0sVersion(ctx context.Context, e host.Exec) string {
 	out, err := e.Run(ctx, k0s.DefaultBinary, "status", "-o", "json")
 	if err != nil {
 		return ""
