@@ -139,35 +139,100 @@ func legsStep(ctx context.Context, deps Deps, config Config) (string, error) {
 	if err := requireNft(ctx, deps); err != nil {
 		return "", err
 	}
-	rulesetReplaced, err := host.ReplaceFile(filepath.Join(deps.Root, legsRulesetPath), ruleset, 0o644)
-	if err != nil {
-		return "", err
-	}
-	unitReplaced, err := host.ReplaceFile(filepath.Join(deps.Root, legsUnitPath), legsUnit, 0o644)
-	if err != nil {
+	if err := replaceLegsFiles(deps, ruleset); err != nil {
 		return "", err
 	}
 	if _, err := deps.Exec.Run(ctx, "systemctl", "daemon-reload"); err != nil {
 		return "", err
 	}
-	if err := enableLegsUnit(ctx, deps, rulesetReplaced || unitReplaced); err != nil {
+	if err := enableLegsUnit(ctx, deps); err != nil {
 		return "", err
 	}
 	return fmt.Sprintf("guarding %d tenant legs", len(config.TenantLegs)), nil
 }
 
-func enableLegsUnit(ctx context.Context, deps Deps, replaced bool) error {
+// replaceLegsFiles writes the ruleset and the unit. The record of the loaded
+// table goes first: only a reload that succeeds makes the table intact again,
+// also when this one fails and a later pass finds the files unchanged.
+func replaceLegsFiles(deps Deps, ruleset string) error {
+	current, err := legsFilesCurrent(deps, ruleset)
+	if err != nil || current {
+		return err
+	}
+	if err := os.Remove(filepath.Join(deps.Root, legsAppliedPath)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	if _, err := host.ReplaceFile(filepath.Join(deps.Root, legsRulesetPath), ruleset, 0o644); err != nil {
+		return err
+	}
+	_, err = host.ReplaceFile(filepath.Join(deps.Root, legsUnitPath), legsUnit, 0o644)
+	return err
+}
+
+func legsFilesCurrent(deps Deps, ruleset string) (bool, error) {
+	for path, want := range map[string]string{legsRulesetPath: ruleset, legsUnitPath: legsUnit} {
+		got, err := os.ReadFile(filepath.Join(deps.Root, path))
+		if errors.Is(err, fs.ErrNotExist) {
+			return false, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		if string(got) != want {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
+func enableLegsUnit(ctx context.Context, deps Deps) error {
 	if _, err := deps.Exec.Run(ctx, "systemctl", "enable", "--now", legsUnitName); err != nil {
 		return err
 	}
-	if !replaced && tableIntact(ctx, deps) {
+	if tableIntact(ctx, deps) {
 		return nil
 	}
 	return reloadTable(ctx, deps)
 }
 
+// GuardLegs keeps the guard that config asks for: it runs the whole step when
+// a file of the guard is missing or differs, and loads the table again when
+// only the table differs.
 func GuardLegs(ctx context.Context, deps Deps, config Config) error {
-	if len(config.TenantLegs) == 0 || tableIntact(ctx, deps) {
+	if len(config.TenantLegs) == 0 {
+		return nil
+	}
+	ruleset, err := RenderLegsRuleset(config.TenantLegs)
+	if err != nil {
+		return err
+	}
+	current, err := legsFilesCurrent(deps, ruleset)
+	if err != nil {
+		return err
+	}
+	if !current {
+		_, err := legsStep(ctx, deps, config)
+		return err
+	}
+	return reloadChangedTable(ctx, deps)
+}
+
+// KeepGuard keeps the guard of the ruleset that the host holds, for an agent
+// that does not know what the Cluster asks. It loads that ruleset again when
+// the table differs, and writes and removes no rules.
+func KeepGuard(ctx context.Context, deps Deps) error {
+	_, err := os.Stat(filepath.Join(deps.Root, legsRulesetPath))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return reloadChangedTable(ctx, deps)
+}
+
+func reloadChangedTable(ctx context.Context, deps Deps) error {
+	if tableIntact(ctx, deps) {
 		return nil
 	}
 	if err := requireNft(ctx, deps); err != nil {

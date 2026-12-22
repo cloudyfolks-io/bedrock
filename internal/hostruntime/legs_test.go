@@ -292,3 +292,58 @@ func TestGuardLegsSaysThatNftIsMissing(t *testing.T) {
 		t.Fatalf("error %v", err)
 	}
 }
+
+// The restart fails once: the retry sees unchanged files and the table of
+// the old rules, and must not take that for success.
+func TestLegsStepLoadsAgainAfterAFailedReload(t *testing.T) {
+	root := t.TempDir()
+	exec := legsExec()
+	if _, err := legsStep(context.Background(), legsDeps(root, exec), Config{TenantLegs: productionLegs[:1]}); err != nil {
+		t.Fatal(err)
+	}
+	exec.Errors = map[string]error{"systemctl restart bedrock-tenant-legs.service": errors.New("unit failed")}
+	if _, err := legsStep(context.Background(), legsDeps(root, exec), Config{TenantLegs: productionLegs}); err == nil {
+		t.Fatal("expected the failed restart")
+	}
+	exec.Errors, exec.Calls = nil, nil
+	if _, err := legsStep(context.Background(), legsDeps(root, exec), Config{TenantLegs: productionLegs}); err != nil {
+		t.Fatal(err)
+	}
+	if restarts(exec) != 1 {
+		t.Fatalf("the new rules are not loaded: %v", exec.Calls)
+	}
+}
+
+func TestGuardLegsRestoresItsFiles(t *testing.T) {
+	want, err := RenderLegsRuleset(productionLegs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, damage := range map[string]func(root string) error{
+		"missing unit":    func(root string) error { return os.Remove(filepath.Join(root, legsUnitPath)) },
+		"missing ruleset": func(root string) error { return os.Remove(filepath.Join(root, legsRulesetPath)) },
+		"other ruleset": func(root string) error {
+			return os.WriteFile(filepath.Join(root, legsRulesetPath), []byte("table inet bedrock_legs\n"), 0o644)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			root, exec := installedLegs(t)
+			if err := damage(root); err != nil {
+				t.Fatal(err)
+			}
+			exec.Calls = nil
+			if err := GuardLegs(context.Background(), legsDeps(root, exec), Config{TenantLegs: productionLegs}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := os.Stat(filepath.Join(root, legsUnitPath)); err != nil {
+				t.Fatal(err)
+			}
+			if got, err := os.ReadFile(filepath.Join(root, legsRulesetPath)); err != nil || string(got) != want {
+				t.Fatalf("ruleset %q %v", got, err)
+			}
+			if restarts(exec) != 1 {
+				t.Fatalf("calls %v", exec.Calls)
+			}
+		})
+	}
+}
