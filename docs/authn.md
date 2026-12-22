@@ -286,7 +286,9 @@ Bedrock membership, for LDAP and for OIDC alike.
 
 A provider can remove or disable an account at any time. Every ten
 minutes, `bedrock-authn` asks the provider about each LDAP and OIDC user
-that has a session, a refresh token or an API token.
+that has a session, a refresh token or an API token. It asks each provider
+about one user at a time, so a check of many users takes longer. Keep
+`maxUnverified` well above the time of one check.
 
 - For LDAP it searches the user with `userSearch`. It updates the groups
   of the user.
