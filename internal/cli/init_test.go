@@ -21,7 +21,6 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
-	"k8s.io/client-go/tools/clientcmd"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
@@ -1064,11 +1063,7 @@ func TestInitOnAnUpgradedClusterTakesTheClusterMaterial(t *testing.T) {
 	if saved["ca.key"] != string(keyPEM) || saved["ca.crt"] != string(certPEM) || saved["webhook-token"] != bearer {
 		t.Fatal("init must take the material the operator created")
 	}
-	config, err := clientcmd.Load([]byte(readInitFile(t, authnPaths(run.root)[1])))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if config.AuthInfos["kube-apiserver"].Token != bearer {
+	if readInitFile(t, authnPaths(run.root)[2]) != bearer {
 		t.Fatal("the webhook file must carry the cluster bearer")
 	}
 }
@@ -1094,6 +1089,27 @@ func TestInitRefusesOtherBootstrapOnARunningCluster(t *testing.T) {
 	}
 }
 
+func TestInitRerunTakesAChangedWebhookBearer(t *testing.T) {
+	run := prepareInit(t)
+	runPreparedInit(t, run)
+	ctx := context.Background()
+	var token corev1.Secret
+	if err := run.c.Get(ctx, client.ObjectKey{Namespace: "bedrock-system", Name: "bedrock-authn-webhook-token"}, &token); err != nil {
+		t.Fatal(err)
+	}
+	changed := "changed-by-the-operator-01234567"
+	token.Data["token"] = []byte(changed)
+	if err := run.c.Update(ctx, &token); err != nil {
+		t.Fatal(err)
+	}
+	markRunning(run)
+	runPreparedInit(t, run)
+	saved := bootstrapFilesIn(t, filepath.Join(run.root, "var", "lib", "bedrock", "authn"))
+	if saved["webhook-token"] != changed || readInitFile(t, authnPaths(run.root)[2]) != changed {
+		t.Fatal("init must keep the bearer of the cluster")
+	}
+}
+
 func TestInitCreatesAuthnSecrets(t *testing.T) {
 	run := prepareInit(t)
 	stdout := runPreparedInit(t, run)
@@ -1113,11 +1129,7 @@ func TestInitCreatesAuthnSecrets(t *testing.T) {
 	if token.Labels["bedrock.cloudyfolks.io/authn"] != "true" || len(token.Data["token"]) != 32 {
 		t.Fatalf("token secret labels %v length %d", token.Labels, len(token.Data["token"]))
 	}
-	config, err := clientcmd.Load([]byte(readInitFile(t, authnPaths(run.root)[1])))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if config.AuthInfos["kube-apiserver"].Token != string(token.Data["token"]) {
+	if readInitFile(t, authnPaths(run.root)[2]) != string(token.Data["token"]) {
 		t.Fatal("the webhook file and the Secret must hold the same bearer")
 	}
 	for _, written := range []corev1.Secret{ca, token} {

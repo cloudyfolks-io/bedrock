@@ -15,19 +15,26 @@ const (
 	Dir                = "/etc/bedrock/authn"
 	AuthenticationFile = "authentication.yaml"
 	WebhookFile        = "webhook.kubeconfig"
-	ConfigMapName      = "bedrock-authn-apiserver"
-	SecretName         = "bedrock-authn-webhook"
-	TokenSecretName    = "bedrock-authn-webhook-token"
-	audience           = "bedrock"
-	webhookCluster     = "bedrock-authn"
-	webhookUser        = "kube-apiserver"
-	webhookPath        = "/webhook/v1/tokenreview"
+	// TokenFile sorts before WebhookFile, so WriteFiles never leaves a
+	// kubeconfig that names a missing file.
+	TokenFile       = "webhook-token"
+	ConfigMapName   = "bedrock-authn-apiserver"
+	SecretName      = "bedrock-authn-webhook"
+	TokenSecretName = "bedrock-authn-webhook-token"
+	audience        = "bedrock"
+	webhookCluster  = "bedrock-authn"
+	webhookUser     = "kube-apiserver"
+	webhookPath     = "/webhook/v1/tokenreview"
 )
 
 type Inputs struct {
 	Host   string
 	CA     []byte
 	Bearer string
+}
+
+func FileNames() []string {
+	return []string{AuthenticationFile, TokenFile, WebhookFile}
 }
 
 func AuthenticationConfig(in Inputs) ([]byte, error) {
@@ -57,12 +64,14 @@ func ssoURL(host string) string {
 	return "https://sso." + host
 }
 
+// WebhookKubeconfig names the bearer file instead of holding the bearer:
+// kube-apiserver reads the kubeconfig once and the file every minute.
 func WebhookKubeconfig(in Inputs) ([]byte, error) {
 	return sigyaml.Marshal(clientcmdv1.Config{
 		APIVersion:     "v1",
 		Kind:           "Config",
 		Clusters:       []clientcmdv1.NamedCluster{{Name: webhookCluster, Cluster: clientcmdv1.Cluster{Server: ssoURL(in.Host) + webhookPath, CertificateAuthorityData: in.CA}}},
-		AuthInfos:      []clientcmdv1.NamedAuthInfo{{Name: webhookUser, AuthInfo: clientcmdv1.AuthInfo{Token: in.Bearer}}},
+		AuthInfos:      []clientcmdv1.NamedAuthInfo{{Name: webhookUser, AuthInfo: clientcmdv1.AuthInfo{TokenFile: path.Join(Dir, TokenFile)}}},
 		Contexts:       []clientcmdv1.NamedContext{{Name: webhookCluster, Context: clientcmdv1.Context{Cluster: webhookCluster, AuthInfo: webhookUser}}},
 		CurrentContext: webhookCluster,
 	})
@@ -77,10 +86,11 @@ func Args() map[string]string {
 	}
 }
 
-func Hash(authentication, webhook []byte) string {
+func Hash(files map[string][]byte) string {
 	sum := sha256.New()
-	sum.Write(authentication)
-	sum.Write([]byte{0})
-	sum.Write(webhook)
+	for _, name := range FileNames() {
+		sum.Write(files[name])
+		sum.Write([]byte{0})
+	}
 	return "sha256:" + hex.EncodeToString(sum.Sum(nil))
 }

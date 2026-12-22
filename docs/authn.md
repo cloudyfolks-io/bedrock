@@ -147,7 +147,10 @@ sets the login session cookie lifetime. The default is `12h`.
 
 An access token lives 10 minutes. `kubectl bedrock login` and the panel renew
 it with the refresh token. Each renewal checks that the user exists and
-is not disabled, and reads the groups again.
+is not disabled, and reads the groups again. It reads them from the
+`User` and `Group` objects and does not ask an LDAP or OIDC provider. A
+change at the provider takes effect at the next sign-in, not at a
+renewal. To end a user's access, set `spec.disabled` on the `User`.
 
 A new password has these rules. They hold for the account page,
 `bedrock authn create-admin`, `bedrock authn reset-password` and
@@ -367,10 +370,14 @@ user config runs
 `kubectl` call, plus `--ca-file <path>` when the login used one. This
 way, `kubectl` always uses a fresh access token, and nothing long-lived
 sits in the kubeconfig file itself. Parallel calls wait for each other,
-so they spend each refresh token once. When the sign-in cannot be
-renewed, `kubectl` on a terminal shows the device code. Without a
-terminal, as in a script or a CI job, the call fails at once and says to
-run `kubectl bedrock login`.
+so they spend each refresh token once.
+
+A call needs a new sign-in only when there is no refresh token or
+`bedrock-authn` refuses it. On a terminal it then shows the device code.
+Without a terminal, as in a script or a CI job, it fails at once and says
+to run `kubectl bedrock login`. When a renewal fails for another reason,
+the call fails and the next call tries again. `kubectl bedrock login`
+without `--exec-credential` starts a new sign-in after any failed renewal.
 
 `--write-kubeconfig=false` skips this write. This is also the default
 when you leave the flag out and give no `--kubeconfig`. When the target
@@ -474,7 +481,40 @@ restarts one at a time, and the agent on each controller restarts
 controllers, and `brk_` API tokens on those controllers keep using the
 previous webhook URL.
 
-Known limit: the webhook bearer token never rotates after `bedrock init`
-creates it. Changing `platform.host` changes only the webhook URL, not
-the bearer. Bedrock does not yet support rotating the bearer token
-itself.
+## The webhook bearer
+
+kube-apiserver sends a bearer with each token review. The Secret
+`bedrock-authn-webhook-token` in `bedrock-system` holds it under `token`.
+While it changes, the Secret also holds the old one under `previous`, and
+`bedrock-authn` accepts both.
+
+The agent on each controller writes the bearer to
+`/etc/bedrock/authn/webhook-token`. `webhook.kubeconfig` names that file,
+and kube-apiserver reads it again within a minute. A new bearer needs no
+restart of k0s. The operator removes `previous` when every controller has
+had the new file for 5 minutes. A controller that is down or waits for a
+restart keeps `previous` in place.
+
+The operator changes the bearer when it grants a
+[certificate renewal](runbooks/renew-certificates.md), at most once in 30
+days. With `certificates.auto-renew` `false`, it does not.
+
+To change the bearer at once, check that the Secret holds no `previous`,
+then run this on a controller:
+
+```sh
+old=$(kubectl -n bedrock-system get secret bedrock-authn-webhook-token -o jsonpath='{.data.token}')
+new=$(LC_ALL=C tr -dc 'a-zA-Z0-9' </dev/urandom | head -c 32 | base64)
+kubectl -n bedrock-system patch secret bedrock-authn-webhook-token --type merge \
+  -p "{\"data\":{\"previous\":\"$old\",\"token\":\"$new\"}}"
+```
+
+The change is complete when this command prints nothing:
+
+```sh
+kubectl -n bedrock-system get secret bedrock-authn-webhook-token -o jsonpath='{.data.previous}'
+```
+
+A controller join token carries the bearer. A controller that joins with a
+token from before a change uses the old bearer until its agent writes the
+new one.

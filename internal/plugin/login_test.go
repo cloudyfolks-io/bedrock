@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -459,5 +460,109 @@ func TestExecCredentialSignsInOnATerminal(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	if code := RunLogin(context.Background(), []string{"--server", op.URL, "--exec-credential"}, deps, &stdout, &stderr); code != 0 || !strings.Contains(stderr.String(), "ABCD-EFGH") {
 		t.Fatalf("exit %d stderr %q", code, stderr.String())
+	}
+}
+
+// refreshAnswers answers every refresh with one response and leaves the other
+// requests to the provider.
+type refreshAnswers struct {
+	next   http.RoundTripper
+	status int
+	body   string
+}
+
+func (r refreshAnswers) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req.URL.Path != "/token" {
+		return r.next.RoundTrip(req)
+	}
+	raw, err := io.ReadAll(req.Body)
+	if err != nil {
+		return nil, err
+	}
+	req.Body = io.NopCloser(bytes.NewReader(raw))
+	if !strings.Contains(string(raw), "grant_type=refresh_token") {
+		return r.next.RoundTrip(req)
+	}
+	return &http.Response{StatusCode: r.status, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(r.body)), Request: req}, nil
+}
+
+func staleLogin(t *testing.T, status int, body string) (LoginDeps, string) {
+	t.Helper()
+	op := newFakeOP(t, successTokens("alice"))
+	home := t.TempDir()
+	stale := cliauth.Tokens{AccessToken: "old", RefreshToken: "r", Expiry: time.Now().Add(-time.Minute)}
+	if err := cliauth.WriteCache(cliauth.CachePath(home, op.URL), stale); err != nil {
+		t.Fatal(err)
+	}
+	client := &http.Client{Transport: refreshAnswers{next: op.Client().Transport, status: status, body: body}}
+	return LoginDeps{Home: home, HTTP: func(string) (*http.Client, error) { return client, nil }, Now: time.Now}, op.URL
+}
+
+func TestExecCredentialDoesNotSignInWhenARenewalFails(t *testing.T) {
+	deps, issuer := staleLogin(t, http.StatusServiceUnavailable, "")
+	var stdout, stderr bytes.Buffer
+	code := RunLogin(context.Background(), []string{"--server", issuer, "--exec-credential"}, deps, &stdout, &stderr)
+	if code != 1 || !strings.Contains(stderr.String(), "renew the token") || strings.Contains(stderr.String(), "ABCD-EFGH") || stdout.Len() != 0 {
+		t.Fatalf("exit %d stdout %q stderr %q", code, stdout.String(), stderr.String())
+	}
+	cached, err := cliauth.ReadCache(cliauth.CachePath(deps.Home, issuer))
+	if err != nil || cached.RefreshToken != "r" {
+		t.Fatalf("the refresh token must stay: %+v %v", cached, err)
+	}
+}
+
+func TestExecCredentialSignsInWhenTheRefreshTokenIsRefused(t *testing.T) {
+	deps, issuer := staleLogin(t, http.StatusBadRequest, `{"error":"invalid_grant"}`)
+	var stdout, stderr bytes.Buffer
+	code := RunLogin(context.Background(), []string{"--server", issuer, "--exec-credential"}, deps, &stdout, &stderr)
+	if code != 0 || !strings.Contains(stderr.String(), "ABCD-EFGH") || !strings.Contains(stdout.String(), "access-alice") {
+		t.Fatalf("exit %d stdout %q stderr %q", code, stdout.String(), stderr.String())
+	}
+}
+
+func TestSignInDoesNotHoldTheCacheLock(t *testing.T) {
+	deps, issuer := staleLogin(t, http.StatusServiceUnavailable, "")
+	deps.Open = func(string) error {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		unlock, err := cliauth.LockCache(ctx, cliauth.CachePath(deps.Home, issuer), func() {})
+		if err != nil {
+			t.Error(err)
+		} else {
+			unlock()
+		}
+		return errors.New("no browser")
+	}
+	var stdout, stderr bytes.Buffer
+	if code := RunLogin(context.Background(), []string{"--server", issuer, "--browser"}, deps, &stdout, &stderr); code != 1 || !strings.Contains(stderr.String(), "no browser") {
+		t.Fatalf("exit %d stderr %q", code, stderr.String())
+	}
+}
+
+func TestFreshTokenDoesNotWaitForTheCacheLock(t *testing.T) {
+	home := t.TempDir()
+	path := cliauth.CachePath(home, "https://sso.test")
+	if err := cliauth.WriteCache(path, cliauth.Tokens{AccessToken: "still-good", Expiry: time.Now().Add(time.Hour)}); err != nil {
+		t.Fatal(err)
+	}
+	unlock, err := cliauth.LockCache(context.Background(), path, func() {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlock()
+	deps := LoginDeps{Home: home, HTTP: func(string) (*http.Client, error) { return &http.Client{Transport: failingTransport{}}, nil }, Now: time.Now}
+	done := make(chan string, 1)
+	go func() {
+		var stdout, stderr bytes.Buffer
+		RunLogin(context.Background(), []string{"--server", "https://sso.test", "--exec-credential"}, deps, &stdout, &stderr)
+		done <- stdout.String()
+	}()
+	select {
+	case out := <-done:
+		if !strings.Contains(out, "still-good") {
+			t.Fatalf("stdout %q", out)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("a fresh token waited for the lock")
 	}
 }

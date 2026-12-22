@@ -81,11 +81,11 @@ func startTestOP(t *testing.T) testOP {
 		t.Fatal(err)
 	}
 	handler, err := server.New(ctx, server.Config{
-		RestConfig:    cfg,
-		Random:        rand.Reader,
-		Clock:         time.Now,
-		UI:            os.DirFS(uiDir),
-		WebhookSecret: func(context.Context) (string, error) { return "test-bearer", nil },
+		RestConfig:     cfg,
+		Random:         rand.Reader,
+		Clock:          time.Now,
+		UI:             os.DirFS(uiDir),
+		WebhookBearers: func(context.Context) ([]string, error) { return []string{"test-bearer"}, nil },
 	})
 	if err != nil {
 		t.Fatal(err)

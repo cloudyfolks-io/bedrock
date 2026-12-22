@@ -31,9 +31,12 @@ var (
 	legNamePattern  = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,15}$`)
 )
 
+// systemd refuses the sixth start in 10 seconds by default. A refused repair
+// leaves the legs open, so the unit has no limit.
 const legsUnit = `[Unit]
 Description=drop host-bound traffic from the tenant-facing legs
 DefaultDependencies=no
+StartLimitIntervalSec=0
 After=local-fs.target nftables.service
 Before=network-pre.target
 Wants=network-pre.target

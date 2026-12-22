@@ -1,17 +1,25 @@
 package apiserver
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
+	"encoding/pem"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 	sigyaml "sigs.k8s.io/yaml"
@@ -84,7 +92,7 @@ func TestWebhookKubeconfig(t *testing.T) {
 	if cluster == nil || cluster.Server != "https://sso.lab.example/webhook/v1/tokenreview" || string(cluster.CertificateAuthorityData) != testCA {
 		t.Fatalf("cluster %+v", cluster)
 	}
-	if user := config.AuthInfos["kube-apiserver"]; user == nil || user.Token != "secret-bearer" {
+	if user := config.AuthInfos["kube-apiserver"]; user == nil || user.Token != "" || user.TokenFile != "/etc/bedrock/authn/webhook-token" {
 		t.Fatalf("user %+v", user)
 	}
 	raw, err = WebhookKubeconfig(Inputs{Host: "cloud.example.com", Bearer: "b"})
@@ -100,20 +108,23 @@ func TestWebhookKubeconfig(t *testing.T) {
 	}
 }
 
-func TestHashChangesWithEitherFile(t *testing.T) {
-	base := Hash([]byte("a"), []byte("b"))
+func TestHashChangesWithEveryFile(t *testing.T) {
+	hash := func(authentication, token, webhook string) string {
+		return Hash(map[string][]byte{AuthenticationFile: []byte(authentication), TokenFile: []byte(token), WebhookFile: []byte(webhook)})
+	}
+	base := hash("a", "t", "b")
 	if !strings.HasPrefix(base, "sha256:") || len(base) != len("sha256:")+64 {
 		t.Fatalf("hash %q", base)
 	}
-	if base != Hash([]byte("a"), []byte("b")) {
+	if base != hash("a", "t", "b") {
 		t.Fatal("the hash must be stable")
 	}
-	for _, other := range []string{Hash([]byte("x"), []byte("b")), Hash([]byte("a"), []byte("x")), Hash([]byte("ab"), nil), Hash(nil, []byte("ab"))} {
+	for _, other := range []string{hash("x", "t", "b"), hash("a", "x", "b"), hash("a", "t", "x")} {
 		if other == base {
 			t.Fatalf("hash %q must differ", other)
 		}
 	}
-	if Hash([]byte("ab"), nil) == Hash([]byte("a"), []byte("b")) {
+	if hash("ab", "", "") == hash("a", "b", "") {
 		t.Fatal("the separator must keep the files apart")
 	}
 }
@@ -130,22 +141,42 @@ func TestArgs(t *testing.T) {
 	}
 }
 
+// A real kube-apiserver must start with the files and send a changed bearer
+// without a restart.
 func TestKubeAPIServerAcceptsTheConfig(t *testing.T) {
 	ca, _, err := NewCA(rand.Reader, time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
-	in := Inputs{Host: "lab.example", CA: ca, Bearer: "bearer"}
+	var bearer atomic.Value
+	bearer.Store("")
+	review := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		bearer.Store(r.Header.Get("Authorization"))
+		w.Header().Set("Content-Type", "application/json")
+		io.WriteString(w, `{"apiVersion":"authentication.k8s.io/v1","kind":"TokenReview","status":{"authenticated":false}}`)
+	}))
+	t.Cleanup(review.Close)
+	in := Inputs{Host: "lab.example", CA: ca, Bearer: "first"}
 	authentication, err := AuthenticationConfig(in)
 	if err != nil {
 		t.Fatal(err)
 	}
-	webhook, err := WebhookKubeconfig(in)
+	rendered, err := WebhookKubeconfig(in)
 	if err != nil {
 		t.Fatal(err)
 	}
 	dir := t.TempDir()
-	for name, content := range map[string][]byte{AuthenticationFile: authentication, WebhookFile: webhook} {
+	config, err := clientcmd.Load(bytes.ReplaceAll(rendered, []byte(Dir), []byte(dir)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	config.Clusters[webhookCluster].Server = review.URL
+	config.Clusters[webhookCluster].CertificateAuthorityData = pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: review.Certificate().Raw})
+	webhook, err := clientcmd.Write(*config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, content := range map[string][]byte{AuthenticationFile: authentication, TokenFile: []byte("first"), WebhookFile: webhook} {
 		if err := os.WriteFile(filepath.Join(dir, name), content, 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -168,5 +199,29 @@ func TestKubeAPIServerAcceptsTheConfig(t *testing.T) {
 	}
 	if _, err := clientset.CoreV1().Namespaces().List(context.Background(), metav1.ListOptions{}); err != nil {
 		t.Fatal(err)
+	}
+	// A new token each time passes the review cache of kube-apiserver.
+	asked := 0
+	sends := func(want string) bool {
+		asked++
+		anonymous := rest.AnonymousClientConfig(cfg)
+		anonymous.BearerToken = fmt.Sprintf("brk_%d", asked)
+		client, err := kubernetes.NewForConfig(anonymous)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _ = client.CoreV1().Namespaces().List(context.Background(), metav1.ListOptions{})
+		return bearer.Load() == "Bearer "+want
+	}
+	if !sends("first") {
+		t.Fatalf("authorization %q", bearer.Load())
+	}
+	if err := os.WriteFile(filepath.Join(dir, TokenFile), []byte("second"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for deadline := time.Now().Add(2 * time.Minute); !sends("second"); time.Sleep(5 * time.Second) {
+		if time.Now().After(deadline) {
+			t.Fatalf("kube-apiserver did not read the bearer file again: %q", bearer.Load())
+		}
 	}
 }

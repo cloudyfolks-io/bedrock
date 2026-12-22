@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/cloudyfolks-io/bedrock/internal/cliauth"
+	"golang.org/x/oauth2"
 	clientauthenticationv1 "k8s.io/client-go/pkg/apis/clientauthentication/v1"
 	"k8s.io/client-go/tools/clientcmd"
 	clientcmdapi "k8s.io/client-go/tools/clientcmd/api"
@@ -92,40 +93,73 @@ func interactive(execInfo string) bool {
 	return info.Spec.Interactive
 }
 
-// loadTokens signs in with flow when the cache cannot be renewed. A nil flow
-// fails instead.
-func loadTokens(ctx context.Context, c *http.Client, deps LoginDeps, issuer, clientID string, flow flowFunc) (cliauth.Tokens, error) {
-	path := cliauth.CachePath(deps.Home, issuer)
-	now := deps.Now()
-	cached, err := cliauth.ReadCache(path)
-	if err == nil && cliauth.Fresh(cached, now) {
-		return cached, nil
-	}
-	var renewal error
-	if err == nil && cached.RefreshToken != "" {
-		refreshed, rerr := cliauth.Refresh(ctx, c, issuer, clientID, cached.RefreshToken)
-		if rerr == nil {
-			return refreshed, nil
-		}
-		renewal = rerr
-	}
-	if flow == nil {
-		return cliauth.Tokens{}, errors.Join(errSignInExpired, renewal)
-	}
-	return flow(ctx, c, issuer, clientID)
+// renewTimeout bounds the wait for the cache lock and the refresh under it.
+const renewTimeout = time.Minute
+
+var errSignInNeeded = errors.New("sign-in needed")
+
+func lockTokens(ctx context.Context, path string, stderr io.Writer) (func(), error) {
+	return cliauth.LockCache(ctx, path, func() {
+		fmt.Fprintln(stderr, "waiting for another command that renews the token")
+	})
 }
 
-func renewTokens(ctx context.Context, c *http.Client, deps LoginDeps, issuer, clientID string, flow flowFunc) (cliauth.Tokens, error) {
+// refreshCached holds the lock from the read of the cache to its write. It
+// returns errSignInNeeded when only a new sign-in gives a token. With
+// execCredential that is only so without a usable refresh token: a server that
+// fails for a moment must not start a sign-in under kubectl.
+func refreshCached(ctx context.Context, c *http.Client, deps LoginDeps, issuer, clientID string, execCredential bool, stderr io.Writer) (cliauth.Tokens, error) {
+	ctx, cancel := context.WithTimeout(ctx, renewTimeout)
+	defer cancel()
 	path := cliauth.CachePath(deps.Home, issuer)
-	unlock, err := cliauth.LockCache(path)
+	unlock, err := lockTokens(ctx, path, stderr)
 	if err != nil {
 		return cliauth.Tokens{}, err
 	}
 	defer unlock()
-	tokens, err := loadTokens(ctx, c, deps, issuer, clientID, flow)
+	cached, err := cliauth.ReadCache(path)
+	if err == nil && cliauth.Fresh(cached, deps.Now()) {
+		return cached, nil
+	}
+	if err != nil || cached.RefreshToken == "" {
+		return cliauth.Tokens{}, errSignInNeeded
+	}
+	refreshed, err := cliauth.Refresh(ctx, c, issuer, clientID, cached.RefreshToken)
+	var refused *oauth2.RetrieveError
+	if err != nil && (!execCredential || errors.As(err, &refused) && refused.ErrorCode == "invalid_grant") {
+		return cliauth.Tokens{}, errSignInNeeded
+	}
+	if err != nil {
+		return cliauth.Tokens{}, fmt.Errorf("renew the token: %w", err)
+	}
+	return refreshed, cliauth.WriteCache(path, refreshed)
+}
+
+// renewTokens returns a fresh cached token without the lock. The sign-in flow
+// waits for a person, so it runs without the lock too. A nil flow fails instead.
+func renewTokens(ctx context.Context, c *http.Client, deps LoginDeps, issuer, clientID string, flow flowFunc, execCredential bool, stderr io.Writer) (cliauth.Tokens, error) {
+	path := cliauth.CachePath(deps.Home, issuer)
+	if cached, err := cliauth.ReadCache(path); err == nil && cliauth.Fresh(cached, deps.Now()) {
+		return cached, nil
+	}
+	tokens, err := refreshCached(ctx, c, deps, issuer, clientID, execCredential, stderr)
+	if !errors.Is(err, errSignInNeeded) {
+		return tokens, err
+	}
+	if flow == nil {
+		return cliauth.Tokens{}, errSignInExpired
+	}
+	tokens, err = flow(ctx, c, issuer, clientID)
 	if err != nil {
 		return cliauth.Tokens{}, err
 	}
+	ctx, cancel := context.WithTimeout(ctx, renewTimeout)
+	defer cancel()
+	unlock, err := lockTokens(ctx, path, stderr)
+	if err != nil {
+		return cliauth.Tokens{}, err
+	}
+	defer unlock()
 	return tokens, cliauth.WriteCache(path, tokens)
 }
 
@@ -278,7 +312,7 @@ func RunLogin(ctx context.Context, args []string, deps LoginDeps, stdout, stderr
 	if *execCredential && !interactive(deps.ExecInfo) {
 		flow = nil
 	}
-	tokens, err := renewTokens(ctx, client, deps, *server, *clientID, flow)
+	tokens, err := renewTokens(ctx, client, deps, *server, *clientID, flow, *execCredential, stderr)
 	if err != nil {
 		fmt.Fprintln(stderr, err)
 		if errors.Is(err, errSignInExpired) {

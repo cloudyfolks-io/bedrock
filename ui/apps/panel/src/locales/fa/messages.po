@@ -1000,6 +1000,9 @@ msgstr "هیچ میزبانی ثبت نشده است."
 msgid "overview.readiness"
 msgstr "آمادگی میزبان‌ها"
 
+msgid "nav.item.overview"
+msgstr "نمای کلی"
+
 msgid "nav.item.inventory"
 msgstr "موجودی منابع"
 
@@ -2166,3 +2169,9 @@ msgstr "در حال بارگذاری حجم‌های پروژه…"
 
 msgid "metrics.stale"
 msgstr "به‌روزرسانی سنجه‌ها ممکن نبود. نمونه‌های قبلی نمایش داده می‌شوند."
+
+msgid "registry.quota.default"
+msgstr "پیش‌فرض پلتفرم"
+
+msgid "registry.quota.gib"
+msgstr "{size} GiB"

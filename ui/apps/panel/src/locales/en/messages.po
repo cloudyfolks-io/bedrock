@@ -979,6 +979,9 @@ msgstr "Internet gateways"
 msgid "nav.item.kubernetesClusters"
 msgstr "Kubernetes clusters"
 
+msgid "nav.item.overview"
+msgstr "Overview"
+
 msgid "nav.item.inventory"
 msgstr "Resource inventory"
 
