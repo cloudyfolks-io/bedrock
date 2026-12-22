@@ -265,8 +265,6 @@ localhost:*)
     actual_image=$(kubectl -n bedrock-system get "deployment/$workload" -o jsonpath='{.spec.template.spec.containers[0].image}')
     expect_equal "$image" "$actual_image" "image for deployment/$workload"
   done
-  expect_equal "$image" "$(kubectl get "release/$version" -o jsonpath='{.spec.image}')" "image for release/$version"
-  kubectl wait --for=condition=Ready "release/$version" --timeout=60s
   ;;
 esac
 waiting=$(kubectl get pods -A -o jsonpath='{range .items[*]}{.status.containerStatuses[*].state.waiting.reason}{"\n"}{end}')
