@@ -51,7 +51,7 @@ func testScheme(t testing.TB) *runtime.Scheme {
 func startEnv(t testing.TB) client.Client {
 	t.Helper()
 	sharedOnce.Do(func() {
-		sharedEnv = &envtest.Environment{CRDDirectoryPaths: testenv.CRDPaths(), ErrorIfCRDPathMissing: true}
+		sharedEnv = testenv.New(testenv.Options{CRDPaths: testenv.CRDPaths()})
 		sharedConfig, sharedErr = sharedEnv.Start()
 		if sharedErr == nil {
 			sharedConfig.RateLimiter = flowcontrol.NewFakeAlwaysRateLimiter()

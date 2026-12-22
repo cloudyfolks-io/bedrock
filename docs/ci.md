@@ -1,10 +1,24 @@
 # CI coverage
 
-PRs cancel superseded runs. Fast validation and the complete envtest package
-partition run independently; E2E no longer waits for envtest. Both partitions
-together test every Go package once (including unit tests in envtest packages).
-Envtest runs at most two packages concurrently: each starts its own etcd and
-API server. This limits runner contention, not coverage, and adds no retries.
+PRs cancel superseded runs. `ui`, `ui-tests`, `fast-checks`, `tooling-tests` and
+`envtest` start at once. `release-check` and the E2E jobs wait only for `ui`, which builds
+the login and panel pages that they embed.
+
+`fast-checks` and the three `envtest` partitions together test every Go package
+once (including unit tests in envtest packages).
+
+The tests of an envtest package share a control plane. `testenv.Start` takes
+back what the last test did, which costs a few hundredths of a second, where a
+new etcd and API server cost five seconds. A package that calls it needs
+`func TestMain(m *testing.M) { testenv.Main(m) }`. If a test changes something
+that cannot be taken back, such as an existing custom resource definition, the
+next test gets a new control plane.
+
+`tooling-tests` runs the Python tests with `hack/ci_unittest.py`, one test per CPU.
+
+Only `go-cache.yml` saves Go caches, on main. Pull requests restore them. Caches
+that pull requests save are of no use to other pull requests, and they push the
+useful ones out of the 10 GB that GitHub gives a repository.
 
 Code pull requests run the kind smoke test. Documentation-only pull requests
 run validation and envtest.
@@ -14,7 +28,10 @@ sign-in, and tenant workloads. The sign-in job runs
 the offline installation smoke test on the same host and bundle. The release
 workflow waits for all qualification jobs before it publishes artifacts.
 
-UI outputs are tested/built once and shared only inside the same workflow run,
+`release-check` builds the `Containerfile` as a release does. The kind smoke test
+gives it the binary that it has built already in place of the build stage.
+
+UI outputs are built once and shared only inside the same workflow run,
 named for its exact SHA. Versioned binaries and release manifests are not reused
 across incompatible release configs or versions.
 `release-from-build` and

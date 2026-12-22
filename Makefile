@@ -24,10 +24,18 @@ ifeq ($(UI_PREBUILT),1)
 	test -f internal/authn/server/ui/dist/index.html
 	test -f internal/proxy/ui/dist/index.html
 else
-	cd ui && pnpm install --frozen-lockfile && pnpm -r test && pnpm -r typecheck && pnpm --filter login build && pnpm --filter panel build
+	$(MAKE) ui-test
+	$(MAKE) ui-build
+endif
+
+.PHONY: ui-test ui-build
+ui-test:
+	cd ui && pnpm install --frozen-lockfile && pnpm -r test && pnpm -r typecheck
+
+ui-build:
+	cd ui && pnpm install --frozen-lockfile && pnpm --filter login build && pnpm --filter panel build
 	touch internal/authn/server/ui/dist/.keep
 	touch internal/proxy/ui/dist/.keep
-endif
 
 build: ui
 	CGO_ENABLED=0 $(GO) build -trimpath -ldflags "-X github.com/cloudyfolks-io/bedrock/internal/cli.Version=$(VERSION)" -o $(BIN) ./cmd/bedrock

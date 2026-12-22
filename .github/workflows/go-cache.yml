@@ -1,0 +1,56 @@
+name: go-cache
+# The only writer of the Go caches. A cache that a pull request saves is invisible to other
+# pull requests, and a few of them push the useful ones out of the 10 GB that a repository has.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: go-cache
+  cancel-in-progress: true
+jobs:
+  save:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        cache: [build, test]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - id: saved
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: &paths |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+          key: go-${{ matrix.cache }}-${{ steps.go.outputs.go-version }}-${{ hashFiles('go.sum') }}
+          lookup-only: true
+      - name: Compile what the build jobs compile
+        if: matrix.cache == 'build' && steps.saved.outputs.cache-hit != 'true'
+        run: |
+          make binaries plugin-binaries UI_PREBUILT=1 -o ui
+          make crane controller-gen
+          CGO_ENABLED=0 go test -c -tags e2e -o /dev/null ./test/e2e/authn
+          CGO_ENABLED=0 go test -c -tags e2e -o /dev/null ./test/e2e/tenant
+      - name: Compile what the test jobs compile
+        if: matrix.cache == 'test' && steps.saved.outputs.cache-hit != 'true'
+        run: |
+          make controller-gen envtest-assets
+          go vet ./...
+          go test -run '^$' ./...
+          for module in hack/*/go.mod; do (cd "${module%/go.mod}" && go vet ./...); done
+          go build -trimpath -o /dev/null ./hack/testdata/release-fabric-verifier
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: steps.saved.outputs.cache-hit != 'true'
+        with:
+          path: *paths
+          key: ${{ steps.saved.outputs.cache-primary-key }}

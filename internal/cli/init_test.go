@@ -23,7 +23,6 @@ import (
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
-	"sigs.k8s.io/controller-runtime/pkg/envtest"
 	sigyaml "sigs.k8s.io/yaml"
 
 	bedrockapi "github.com/cloudyfolks-io/bedrock/api"
@@ -37,7 +36,12 @@ import (
 	"github.com/cloudyfolks-io/bedrock/internal/operator"
 	"github.com/cloudyfolks-io/bedrock/internal/release"
 	"github.com/cloudyfolks-io/bedrock/internal/roles"
+	"github.com/cloudyfolks-io/bedrock/internal/testenv"
 )
+
+func TestMain(m *testing.M) { testenv.Main(m) }
+
+const testPause = 20 * time.Millisecond
 
 const initConfig = `apiVersion: platform.cloudyfolks.io/v1alpha1
 kind: ClusterConfig
@@ -89,12 +93,7 @@ func startEnv(t *testing.T) (client.Client, func(string) (client.Client, error))
 	scheme := runtime.NewScheme()
 	_ = clientgoscheme.AddToScheme(scheme)
 	_ = bedrockapi.AddToScheme(scheme)
-	env := &envtest.Environment{CRDDirectoryPaths: []string{filepath.Join("..", "..", "manifests", "00-crds")}, ErrorIfCRDPathMissing: true}
-	cfg, err := env.Start()
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = env.Stop() })
+	cfg := testenv.Start(t, testenv.Options{CRDPaths: testenv.CRDPaths()[:1]})
 	c, err := client.New(cfg, client.Options{Scheme: scheme})
 	if err != nil {
 		t.Fatal(err)
@@ -225,6 +224,7 @@ func TestRunInitHappyPath(t *testing.T) {
 	e.Errors["/usr/local/bin/k0s status --data-dir "+dataDir] = &host.ExitError{Code: 1}
 	executable := fakeExecutable(t)
 	deps := InitDeps{
+		PollEvery:  testPause,
 		Exec:       e,
 		Uid:        0,
 		FreeBytes:  func(string) (uint64, error) { return 100 << 30, nil },
@@ -382,6 +382,7 @@ func TestRunInitSkipsInstallWhenAlreadyRunning(t *testing.T) {
 	e.Responses["/usr/local/bin/k0s status --data-dir "+dataDir] = ""
 	executable := fakeExecutable(t)
 	deps := InitDeps{
+		PollEvery:  testPause,
 		Exec:       e,
 		Uid:        0,
 		FreeBytes:  func(string) (uint64, error) { return 100 << 30, nil },
@@ -480,7 +481,7 @@ func TestRunInitBlockedByPreflight(t *testing.T) {
 	if err := os.WriteFile(configPath, []byte(initConfig), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	deps := InitDeps{Exec: e, Uid: 1000, FreeBytes: func(string) (uint64, error) { return 100 << 30, nil }, Stat: func(string) (fs.FileInfo, error) { return devInfo{fs.ModeDevice}, nil }, Root: root, NewClient: newClient}
+	deps := InitDeps{PollEvery: testPause, Exec: e, Uid: 1000, FreeBytes: func(string) (uint64, error) { return 100 << 30, nil }, Stat: func(string) (fs.FileInfo, error) { return devInfo{fs.ModeDevice}, nil }, Root: root, NewClient: newClient}
 	var out, errOut bytes.Buffer
 	code := RunInit(context.Background(), []string{"-f", configPath, "--release-dir", filepath.Join("..", "release", "testdata", "good"), "--data-dir", filepath.Join(root, "var", "lib", "k0s")}, deps, &out, &errOut)
 	if code != 1 {
@@ -607,6 +608,7 @@ func TestRunInitFromBundle(t *testing.T) {
 
 	executable := fakeExecutable(t)
 	deps := InitDeps{
+		PollEvery:  testPause,
 		Exec:       e,
 		Uid:        0,
 		FreeBytes:  func(string) (uint64, error) { return 100 << 30, nil },
@@ -704,6 +706,7 @@ func TestRunInitWritesMirror(t *testing.T) {
 	e.Errors["/usr/local/bin/k0s status --data-dir "+dataDir] = &host.ExitError{Code: 1}
 	executable := fakeExecutable(t)
 	deps := InitDeps{
+		PollEvery:  testPause,
 		Exec:       e,
 		Uid:        0,
 		FreeBytes:  func(string) (uint64, error) { return 100 << 30, nil },
@@ -820,6 +823,7 @@ func prepareInit(t *testing.T) initRun {
 	e.Responses["/usr/local/bin/k0s "+strings.Join(installArgs, " ")] = ""
 	e.Errors["/usr/local/bin/k0s status --data-dir "+dataDir] = &host.ExitError{Code: 1}
 	deps := InitDeps{
+		PollEvery:  testPause,
 		Exec:       e,
 		Uid:        0,
 		FreeBytes:  func(string) (uint64, error) { return 100 << 30, nil },
@@ -1628,7 +1632,7 @@ func TestRunInitRefusesAVIPOutsideTheManagementNetwork(t *testing.T) {
 	}
 	dataDir := filepath.Join(root, "var", "lib", "k0s")
 	e.Errors["/usr/local/bin/k0s status --data-dir "+dataDir] = &host.ExitError{Code: 1}
-	deps := InitDeps{Exec: e, Uid: 0, FreeBytes: func(string) (uint64, error) { return 100 << 30, nil }, Stat: func(string) (fs.FileInfo, error) { return devInfo{fs.ModeDevice}, nil }, Root: root, Executable: fakeExecutable(t)}
+	deps := InitDeps{PollEvery: testPause, Exec: e, Uid: 0, FreeBytes: func(string) (uint64, error) { return 100 << 30, nil }, Stat: func(string) (fs.FileInfo, error) { return devInfo{fs.ModeDevice}, nil }, Root: root, Executable: fakeExecutable(t)}
 	var out, errOut bytes.Buffer
 	code := RunInit(context.Background(), []string{"-f", configPath, "--release-dir", filepath.Join("..", "release", "testdata", "good"), "--k0s-bin", "/usr/local/bin/k0s", "--data-dir", dataDir, "--timeout", "30s"}, deps, &out, &errOut)
 	if code != 1 || !strings.Contains(out.String(), "[fail] vip-network: spec.api.vip 10.0.10.10 is outside the management network 192.168.7.0/24") || !strings.Contains(errOut.String(), "preflight failed") {

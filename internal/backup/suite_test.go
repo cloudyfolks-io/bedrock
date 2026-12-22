@@ -13,7 +13,6 @@ import (
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/envtest"
 
 	bedrockapi "github.com/cloudyfolks-io/bedrock/api"
 	"github.com/cloudyfolks-io/bedrock/internal/testenv"
@@ -42,8 +41,7 @@ func runSuite(m *testing.M) (int, error) {
 	if err := bedrockapi.AddToScheme(scheme); err != nil {
 		return 0, err
 	}
-	env := &envtest.Environment{CRDDirectoryPaths: testenv.CRDPaths(), ErrorIfCRDPathMissing: true}
-	env.ControlPlane.GetAPIServer().Configure().Append("disable-admission-plugins", "TaintNodesByCondition")
+	env := testenv.New(testenv.Options{CRDPaths: testenv.CRDPaths(), DisableAdmission: []string{"TaintNodesByCondition"}})
 	restConfig, err := env.Start()
 	if err != nil {
 		return 0, err
