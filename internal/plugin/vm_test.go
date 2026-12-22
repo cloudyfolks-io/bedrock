@@ -265,6 +265,58 @@ func TestVNCServesALocalPortAndOpensAViewerOnlyWithTheFlag(t *testing.T) {
 	}
 }
 
+// The port has no password, so it serves one viewer and then ends.
+func TestVNCServesOneViewer(t *testing.T) {
+	var paths []string
+	proxy := consoleProxy(t, 0, &paths)
+	deps := vmDeps(signedIn(t, proxy), vmClient(t, "Running", true, true), proxy, nil, &terminal{})
+	reader, writer := io.Pipe()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	done := make(chan int, 1)
+	var stderr bytes.Buffer
+	go func() {
+		done <- vnc(ctx, deps, []string{"web-1"}, writer, &stderr)
+		writer.Close()
+	}()
+	lines := bufio.NewReader(reader)
+	first, err := lines.ReadString('\n')
+	if err != nil {
+		t.Fatalf("%v: %q", err, stderr.String())
+	}
+	address := strings.TrimSpace(first[strings.LastIndex(first, " ")+1:])
+	warning := make(chan string, 1)
+	go func() {
+		rest, _ := io.ReadAll(lines)
+		warning <- string(rest)
+	}()
+	viewer, err := net.Dial("tcp", address)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := make([]byte, len("hello "))
+	if _, err := io.ReadFull(viewer, got); err != nil {
+		t.Fatal(err)
+	}
+	if second, err := net.Dial("tcp", address); err == nil {
+		_ = second.SetReadDeadline(time.Now().Add(5 * time.Second))
+		if n, _ := second.Read(got); n > 0 {
+			t.Fatalf("a second viewer got %q", got[:n])
+		}
+		_ = second.Close()
+	}
+	_ = viewer.Close()
+	if code := <-done; code != 0 || ctx.Err() != nil {
+		t.Fatalf("code %d, %v, stderr %q", code, ctx.Err(), stderr.String())
+	}
+	if text := <-warning; !strings.Contains(text, "no password") {
+		t.Fatalf("output %q", text)
+	}
+	if len(paths) != 1 {
+		t.Fatalf("requests %q", paths)
+	}
+}
+
 func TestVNCNeedsTheRightBeforeItOpensAPort(t *testing.T) {
 	var paths []string
 	proxy := consoleProxy(t, 0, &paths)

@@ -44,8 +44,9 @@ too.
 
 `vnc` listens on a free port of `127.0.0.1` and prints the address.
 Connect a VNC viewer to it. `--open` starts the viewer of your desktop.
-Ctrl-C ends. Other users of your machine can connect to that port while
-the command runs, and the port asks for no password.
+The port takes one viewer. The command ends when that viewer
+disconnects, or on Ctrl-C. The port asks for no password: until your
+viewer connects, other users of your machine can connect instead.
 
 Both commands work with the roles `editor` and `owner` of the project,
 not with `viewer`. The VM must be running.

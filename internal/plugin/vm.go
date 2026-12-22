@@ -11,7 +11,6 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
-	"sync"
 	"syscall"
 	"time"
 
@@ -289,38 +288,30 @@ func runVNC(ctx context.Context, deps VMDeps, name string, open bool, stdout, st
 	}
 	defer listener.Close()
 	address := listener.Addr().String()
-	fmt.Fprintf(stdout, "VNC of %s/%s on %s\nConnect a VNC viewer to it. Ctrl-C ends.\n", target.namespace, target.name, address)
+	fmt.Fprintf(stdout, "VNC of %s/%s on %s\nConnect one VNC viewer to it. The port asks for no password: until your viewer connects, other users of this machine can connect instead.\nThe command ends when the viewer disconnects. Ctrl-C ends it too.\n", target.namespace, target.name, address)
 	if open {
 		if err := deps.Open("vnc://" + address); err != nil {
 			fmt.Fprintf(stderr, "open the viewer: %v\nStart a viewer and connect it to %s\n", err, address)
 		}
 	}
-	var viewers sync.WaitGroup
-	defer viewers.Wait()
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	go func() {
-		<-ctx.Done()
-		_ = listener.Close()
-	}()
-	for {
-		viewer, err := listener.Accept()
-		if err != nil {
-			if ctx.Err() != nil {
-				return nil
-			}
-			return err
+	stop := context.AfterFunc(ctx, func() { _ = listener.Close() })
+	defer stop()
+	viewer, err := listener.Accept()
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil
 		}
-		viewers.Go(func() {
-			defer viewer.Close()
-			conn, err := target.dial(ctx, "vnc")
-			if err != nil {
-				fmt.Fprintln(stderr, err)
-				return
-			}
-			pipeVNC(ctx, conn, viewer)
-		})
+		return err
 	}
+	defer viewer.Close()
+	// The port has no password: it takes one viewer, as virtctl vnc does.
+	_ = listener.Close()
+	conn, err := target.dial(ctx, "vnc")
+	if err != nil {
+		return err
+	}
+	pipeVNC(ctx, conn, viewer)
+	return nil
 }
 
 // pipeVNC copies the RFB stream of one viewer until either side ends.
