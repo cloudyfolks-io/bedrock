@@ -7,8 +7,10 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"slices"
 	"strings"
 
+	oidcclient "github.com/zitadel/oidc/v3/pkg/client"
 	"github.com/zitadel/oidc/v3/pkg/client/rp"
 	"github.com/zitadel/oidc/v3/pkg/oidc"
 	"github.com/zitadel/oidc/v3/pkg/op"
@@ -53,6 +55,20 @@ func oidcScopes(spec iamv1.OIDCProvider) []string {
 		return spec.Scopes
 	}
 	return []string{"openid", "profile", "email", "groups"}
+}
+
+// askOfflineAccess adds the scope that brings a refresh token, which lets
+// Bedrock see later that the account is still there.
+func askOfflineAccess(ctx context.Context, party rp.RelyingParty) error {
+	discovered, err := oidcclient.Discover(ctx, party.Issuer(), party.HttpClient())
+	if err != nil {
+		return err
+	}
+	if slices.Contains(discovered.ScopesSupported, oidc.ScopeOfflineAccess) {
+		config := party.OAuthConfig()
+		config.Scopes = append(slices.Clone(config.Scopes), oidc.ScopeOfflineAccess)
+	}
+	return nil
 }
 
 func UpstreamRedirectURI(issuer, provider string) string {
@@ -186,9 +202,14 @@ func (m oidcMethod) setup(ctx context.Context, flow Flow) (context.Context, iamv
 }
 
 func (m oidcMethod) Begin(ctx context.Context, flow Flow, user iamv1.User) (Challenge, error) {
-	_, _, cookie, party, err := m.setup(ctx, flow)
+	_, provider, cookie, party, err := m.setup(ctx, flow)
 	if err != nil {
 		return Challenge{}, err
+	}
+	if len(provider.Spec.OIDC.Scopes) == 0 {
+		if err := askOfflineAccess(ctx, party); err != nil {
+			return Challenge{}, err
+		}
 	}
 	authURL := rp.AuthURL(cookie.State, party, rp.WithCodeChallenge(codeChallengeS256(cookie.Verifier)), withNonce(cookie.Nonce))
 	return Challenge{Type: ChallengeRedirect, Redirect: authURL}, nil
@@ -228,6 +249,15 @@ func (m oidcMethod) Complete(ctx context.Context, flow Flow, user iamv1.User, an
 	if err != nil {
 		return Result{}, err
 	}
+	// The grant comes first: a check that sees the new confirmation then also
+	// sees the new token.
+	if err := KeepUpstreamGrant(ctx, m.client, provisioned, *current.Spec.OIDC, tokens.RefreshToken); err != nil {
+		return Result{}, err
+	}
+	provisioned, err = confirmUpstream(ctx, m.client, provisioned.Name, identity.Subject, flow.Now)
+	if err != nil {
+		return Result{}, err
+	}
 	amr := append(UpstreamAMR(claims), "fed")
 	return Result{Subject: &Subject{User: provisioned, AMR: amr}}, nil
 }
@@ -241,7 +271,7 @@ func (m oidcMethod) provision(ctx context.Context, existing *iamv1.User, provide
 			return iamv1.User{}, err
 		}
 		if !existed {
-			return m.setSubject(ctx, result, identity.Subject)
+			return result, nil
 		}
 		existing = &result
 	}
@@ -249,14 +279,6 @@ func (m oidcMethod) provision(ctx context.Context, existing *iamv1.User, provide
 		return iamv1.User{}, errUserConflict
 	}
 	return m.updateUser(ctx, existing.Name, providerName, identity)
-}
-
-func (m oidcMethod) setSubject(ctx context.Context, user iamv1.User, subject string) (iamv1.User, error) {
-	user.Status.UpstreamSubject = subject
-	if err := m.client.Status().Update(ctx, &user, client.FieldOwner(iamv1.AuthnFieldManager)); err != nil {
-		return iamv1.User{}, err
-	}
-	return user, nil
 }
 
 func (m oidcMethod) updateUser(ctx context.Context, name, providerName string, identity ExternalIdentity) (iamv1.User, error) {
@@ -272,21 +294,6 @@ func (m oidcMethod) updateUser(ctx context.Context, name, providerName string, i
 			return err
 		}
 		updated = next
-		return nil
-	})
-	if err != nil {
-		return iamv1.User{}, err
-	}
-	err = retry.RetryOnConflict(conflictRetryBackoff, func() error {
-		var fresh iamv1.User
-		if err := m.client.Get(ctx, client.ObjectKey{Namespace: release.SystemNamespace, Name: name}, &fresh); err != nil {
-			return err
-		}
-		fresh.Status.UpstreamSubject = identity.Subject
-		if err := m.client.Status().Update(ctx, &fresh, client.FieldOwner(iamv1.AuthnFieldManager)); err != nil {
-			return err
-		}
-		updated = fresh
 		return nil
 	})
 	if err != nil {

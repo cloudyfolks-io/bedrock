@@ -286,6 +286,11 @@ func TestUpstreamCallbackChecksState(t *testing.T) {
 			SecretRef:   "dex-client",
 		},
 	})
+	// A real sign-in through the provider records that it has the user.
+	carol.Status = methods.UpstreamConfirmed(carol.Status, time.Now())
+	if err := h.client.Status().Update(context.Background(), carol); err != nil {
+		t.Fatal(err)
+	}
 	h.upstream.respondWith(methods.Subject{User: *carol, AMR: []string{"fed"}})
 	browser := newBrowser(t, h.server)
 	id, first := startLogin(t, h, browser)

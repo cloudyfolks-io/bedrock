@@ -134,6 +134,8 @@ jobs:
           verifier="$RUNNER_TEMP/offline-fabric-verifier"
           go build -trimpath -o "$verifier" ./hack/testdata/release-fabric-verifier
           chmod 755 "$verifier"
+          # A test runs this package with a time limit. Compile it before the tests share the CPUs.
+          go test -run '^$' ./internal/release
           PROMOTION_TEST_FABRIC_VERIFIER="$verifier" /usr/bin/python3 hack/ci_unittest.py
       - name: Run offline release primitive tests outside the test_ci_ prefix
         run: |
@@ -187,7 +189,7 @@ jobs:
           ENVTEST_SHARD: ${{ matrix.shard }}
   test:
     runs-on: ubuntu-latest
-    needs: [source-tree, plan, ui, fast-checks, tooling-tests, release-check, envtest, e2e-kind, e2e-authn, e2e-tenant]
+    needs: [source-tree, plan, ui, fast-checks, tooling-tests, release-check, envtest, registry-integration, e2e-kind, e2e-authn, e2e-tenant]
     if: always()
     steps:
       - env:
@@ -211,8 +213,8 @@ jobs:
           allowed = ([], ["kind"], full) if pull_request else (full,)
           if selected not in allowed:
               raise SystemExit("Unexpected qualification plan")
-          for name in ("e2e-kind", "e2e-authn", "e2e-tenant"):
-              tier = name.removeprefix("e2e-")
+          tiers = {"registry-integration": "kind", "e2e-kind": "kind", "e2e-authn": "authn", "e2e-tenant": "tenant"}
+          for name, tier in tiers.items():
               expected = "success" if tier in selected else "skipped"
               result = jobs[name]["result"]
               if result != expected:
@@ -326,3 +328,18 @@ jobs:
       - run: sudo -E env "PATH=$PATH" BEDROCK_BIN=dist/bedrock-dev-linux-amd64 E2E_TEST=dist/e2e-tenant-amd64.test hack/e2e-tenant.sh
         env:
           E2E_HOSTED_TENANT: "1"
+  registry-integration:
+    runs-on: ubuntu-latest
+    needs: plan
+    if: contains(fromJSON(needs.plan.outputs.jobs), 'kind')
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+      - uses: ./.github/actions/setup-go
+        with:
+          cache: test
+      # The test starts the registry image that the addon ships, on this S3 store.
+      - run: go test -tags registryintegration -run Integration -count=1 -v ./internal/registry/native
+        env:
+          REGTEST_S3_IMAGE: docker.io/chrislusf/seaweedfs:4.48@sha256:4e61d15fd35994cb1e43e1e553dff106794841fd9a99ade2fc8c8bfce4d7872d

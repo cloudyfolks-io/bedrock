@@ -383,3 +383,51 @@ func TestWebhookAcceptsBothBearersDuringAChange(t *testing.T) {
 		}
 	}
 }
+
+func TestAPITokensOfAnUnconfirmedFederatedUserAreRefused(t *testing.T) {
+	c := startTestEnv(t)
+	ctx := context.Background()
+	now := time.Date(2026, 9, 28, 12, 0, 0, 0, time.UTC)
+	user := &iamv1.User{
+		ObjectMeta: metav1.ObjectMeta{Name: "dave", Namespace: release.SystemNamespace},
+		Spec:       iamv1.UserSpec{Username: "dave", Source: "corp-oidc"},
+	}
+	provider := &iamv1.IdentityProvider{
+		ObjectMeta: metav1.ObjectMeta{Name: "corp-oidc", Namespace: release.SystemNamespace},
+		Spec:       iamv1.IdentityProviderSpec{Type: iamv1.IdentityProviderTypeOIDC, OIDC: &iamv1.OIDCProvider{Issuer: "https://issuer.example.test", ClientID: "bedrock"}},
+	}
+	token, err := secret.NewAPIToken(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stored := &iamv1.APIToken{
+		ObjectMeta: metav1.ObjectMeta{Name: secret.SHA256Hex(token), Namespace: release.SystemNamespace},
+		Spec:       iamv1.APITokenSpec{UserRef: "dave"},
+	}
+	for _, obj := range []client.Object{user, provider, stored} {
+		if err := c.Create(ctx, obj); err != nil {
+			t.Fatal(err)
+		}
+	}
+	review := func(verifiedAt time.Time) bool {
+		t.Helper()
+		var fresh iamv1.User
+		if err := c.Get(ctx, client.ObjectKeyFromObject(user), &fresh); err != nil {
+			t.Fatal(err)
+		}
+		fresh.Status.UpstreamVerifiedAt = &metav1.Time{Time: verifiedAt}
+		if err := c.Status().Update(ctx, &fresh); err != nil {
+			t.Fatal(err)
+		}
+		return lookup(ctx, c, c, token, now).Authenticated
+	}
+	if !review(now.Add(-time.Hour)) {
+		t.Fatal("the token of a confirmed user must work")
+	}
+	if review(now.Add(-48 * time.Hour)) {
+		t.Fatal("the token of a user that nothing confirmed for 48h must be refused")
+	}
+	if !review(now) {
+		t.Fatal("the token must work again after a good check")
+	}
+}

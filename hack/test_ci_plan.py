@@ -63,7 +63,7 @@ class PlanTest(unittest.TestCase):
         self.assertIn("schedule:", workflow)
         self.assertIn("workflow_dispatch:", workflow)
         self.assertIn(
-            "needs: [source-tree, plan, ui, fast-checks, tooling-tests, release-check, envtest, e2e-kind, e2e-authn, e2e-tenant]",
+            "needs: [source-tree, plan, ui, fast-checks, tooling-tests, release-check, envtest, registry-integration, e2e-kind, e2e-authn, e2e-tenant]",
             workflow,
         )
         release = (Path(__file__).resolve().parents[1] / ".github/workflows/release.yml").read_text()
@@ -149,6 +149,15 @@ class PlanTest(unittest.TestCase):
         writer = (root / ".github/workflows/go-cache.yml").read_text()
         self.assertIn("on:\n  push:\n    branches: [main]\n  workflow_dispatch:\n", writer)
 
+    def test_registry_integration_runs_the_shipped_registry_when_code_changes(self):
+        workflow = (Path(__file__).resolve().parents[1] / ".github/workflows/ci.yml").read_text()
+        job = workflow.split("\n  registry-integration:\n", 1)[1]
+        job = re.split(r"\n  [a-z0-9-]+:\n", job, maxsplit=1)[0]
+        self.assertIn("    needs: plan\n", job)
+        self.assertIn("    if: contains(fromJSON(needs.plan.outputs.jobs), 'kind')\n", job)
+        self.assertIn("go test -tags registryintegration -run Integration -count=1 -v ./internal/registry/native", job)
+        self.assertRegex(job, r"REGTEST_S3_IMAGE: docker\.io/chrislusf/seaweedfs:[0-9.]+@sha256:[0-9a-f]{64}\n")
+
     def test_aggregate_requires_exact_selected_jobs(self):
         workflow = (Path(__file__).resolve().parents[1] / ".github/workflows/ci.yml").read_text()
         aggregate = workflow.split("  test:\n", 1)[1].split("  e2e-kind:\n", 1)[0]
@@ -165,6 +174,7 @@ class PlanTest(unittest.TestCase):
                 jobs.update({
                     name: {"result": "success" if key in tier else "skipped"}
                     for name, key in (
+                        ("registry-integration", "kind"),
                         ("e2e-kind", "kind"), ("e2e-authn", "authn"), ("e2e-tenant", "tenant"),
                     )
                 })
@@ -182,6 +192,7 @@ class PlanTest(unittest.TestCase):
                     self.assertNotEqual(run(jobs | {name: state | {"result": unexpected}}).returncode, 0)
                 if tier:
                     self.assertNotEqual(run(jobs | {"e2e-kind": {"result": "failure"}}).returncode, 0)
+                    self.assertNotEqual(run(jobs | {"registry-integration": {"result": "failure"}}).returncode, 0)
                 self.assertNotEqual(run(jobs | {"plan": {"result": "success", "outputs": {}}}).returncode, 0)
                 if event == "pull_request":
                     result = run(jobs | {"source-tree": {"result": "skipped"}}, "workflow_dispatch")
