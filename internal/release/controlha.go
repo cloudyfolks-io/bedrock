@@ -41,9 +41,8 @@ const (
 // controllers. Each has a PodDisruptionBudget of maxUnavailable 1 with the
 // eviction policy AlwaysAllow, so a single replica never blocks a drain.
 //
-// Not listed, on purpose: the Rook operator and the nmstate operator run
-// without leader election, so a second replica would reconcile at the same
-// time as the first. CDI scales its own Deployments from the CDI resource
+// Not listed, on purpose: the Rook operator runs without leader election, so
+// a second replica would reconcile at the same time as the first. CDI scales its own Deployments from the CDI resource
 // (see the operator's virtualization addon).
 var ControlComponents = []ControlComponent{
 	{KindDeployment, SystemNamespace, "bedrock-operator"},

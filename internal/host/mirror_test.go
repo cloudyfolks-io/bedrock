@@ -7,8 +7,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
 )
 
 func TestMirrorFiles(t *testing.T) {
@@ -45,7 +43,7 @@ func TestEnsureMirrorWritesFiles(t *testing.T) {
 }
 
 func TestMirrorFilesForWritesOnePerRegistry(t *testing.T) {
-	files := MirrorFilesFor([]v1alpha1.MirrorSpec{{Registry: "_default", Endpoint: "https://m.example"}, {Registry: "quay.io", Endpoint: "https://q.example"}})
+	files := MirrorFilesFor([]Mirror{{Registry: "_default", Endpoint: "https://m.example"}, {Registry: "quay.io", Endpoint: "https://q.example"}})
 	if len(files) != 3 {
 		t.Fatalf("files %v", files)
 	}
@@ -65,7 +63,7 @@ func TestMirrorFilesForNoMirrors(t *testing.T) {
 
 func TestEnsureMirrorsLeavesUnchangedFilesAlone(t *testing.T) {
 	root := t.TempDir()
-	mirrors := []v1alpha1.MirrorSpec{{Registry: "_default", Endpoint: "https://m.example"}}
+	mirrors := []Mirror{{Registry: "_default", Endpoint: "https://m.example"}}
 	if err := EnsureMirrors(root, mirrors); err != nil {
 		t.Fatal(err)
 	}
@@ -92,10 +90,10 @@ func TestEnsureMirrorsLeavesUnchangedFilesAlone(t *testing.T) {
 
 func TestEnsureMirrorsRemovesStaleRegistries(t *testing.T) {
 	root := t.TempDir()
-	if err := EnsureMirrors(root, []v1alpha1.MirrorSpec{{Registry: "_default", Endpoint: "https://m.example"}, {Registry: "quay.io", Endpoint: "https://q.example"}}); err != nil {
+	if err := EnsureMirrors(root, []Mirror{{Registry: "_default", Endpoint: "https://m.example"}, {Registry: "quay.io", Endpoint: "https://q.example"}}); err != nil {
 		t.Fatal(err)
 	}
-	if err := EnsureMirrors(root, []v1alpha1.MirrorSpec{{Registry: "_default", Endpoint: "https://m.example"}}); err != nil {
+	if err := EnsureMirrors(root, []Mirror{{Registry: "_default", Endpoint: "https://m.example"}}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(filepath.Join(root, "etc/k0s/containerd.d/certs.d/quay.io")); !os.IsNotExist(err) {
@@ -123,7 +121,7 @@ func readTestFile(t *testing.T, path string) string {
 
 func TestEnsureMirrorsMarksWhatItWrites(t *testing.T) {
 	root := t.TempDir()
-	if err := EnsureMirrors(root, []v1alpha1.MirrorSpec{{Registry: "_default", Endpoint: "https://m.example"}}); err != nil {
+	if err := EnsureMirrors(root, []Mirror{{Registry: "_default", Endpoint: "https://m.example"}}); err != nil {
 		t.Fatal(err)
 	}
 	marker := readTestFile(t, filepath.Join(certsDir(root), "_default", RegistryMarker))
@@ -135,7 +133,7 @@ func TestEnsureMirrorsMarksWhatItWrites(t *testing.T) {
 // Round 7 F1: with no mirror configured the agent deleted the admin's
 // air-gap _default block. Directories without the marker are never removed.
 func TestEnsureMirrorsLeavesHandWrittenDirsAlone(t *testing.T) {
-	for name, mirrors := range map[string][]v1alpha1.MirrorSpec{
+	for name, mirrors := range map[string][]Mirror{
 		"no mirror":    nil,
 		"other mirror": {{Registry: "quay.io", Endpoint: "https://q.example"}},
 	} {
@@ -164,7 +162,7 @@ func TestEnsureMirrorsLeavesHandWrittenDirsAlone(t *testing.T) {
 func TestEnsureMirrorsReportsHandWrittenConfiguredRegistry(t *testing.T) {
 	root := t.TempDir()
 	writeTestFile(t, filepath.Join(certsDir(root), "_default/hosts.toml"), labOfflineHosts)
-	mirrors := []v1alpha1.MirrorSpec{{Registry: "_default", Endpoint: "https://m.example"}, {Registry: "quay.io", Endpoint: "https://q.example"}}
+	mirrors := []Mirror{{Registry: "_default", Endpoint: "https://m.example"}, {Registry: "quay.io", Endpoint: "https://q.example"}}
 	err := EnsureMirrors(root, mirrors)
 	var handWritten *HandWrittenRegistriesError
 	if !errors.As(err, &handWritten) || len(handWritten.Registries) != 1 || handWritten.Registries[0] != "_default" {

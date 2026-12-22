@@ -1,4 +1,4 @@
-package hostconfig
+package hostruntime
 
 import (
 	"context"
@@ -11,12 +11,8 @@ var errSkipped = errors.New("skipped")
 
 func steps() []step {
 	return []step{
-		{name: "packages", run: packagesStep},
 		{name: "modules", run: modulesStep},
 		{name: "sysctls", run: sysctlsStep},
-		{name: "kernelCmdline", run: skipStep("applied by a later release")},
-		{name: "units", run: unitsStep},
-		{name: "nmstate", run: skipStep("applied by the nmstate handler")},
 		{name: "tenantLegs", run: legsStep},
 		{name: "containerdMirrors", run: mirrorsStep},
 		{name: "containerdDevices", run: devicesStep},
@@ -25,11 +21,11 @@ func steps() []step {
 	}
 }
 
-func Apply(ctx context.Context, deps Deps, spec v1alpha1.HostConfigSpec) []v1alpha1.StepResult {
+func Apply(ctx context.Context, deps Deps, config Config) []v1alpha1.StepResult {
 	all := steps()
 	results := make([]v1alpha1.StepResult, 0, len(all))
 	for _, s := range all {
-		message, err := s.run(ctx, deps, spec)
+		message, err := s.run(ctx, deps, config)
 		results = append(results, result(s.name, message, err))
 	}
 	return results

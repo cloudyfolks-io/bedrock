@@ -493,7 +493,7 @@ The rules allow `signal` and `ptrace` for the peer `cri-containerd.apparmor.d//&
 The file is `/etc/apparmor.d/bedrock-cri-containerd`.
 `apparmor.service` loads it at boot, before k0s.
 containerd does not generate its own profile when a profile of that name is loaded.
-The agent installs the profile again with the HostConfig step `containerdAppArmor`.
+The agent installs the profile again (step `containerdAppArmor`).
 On a host without AppArmor the step is `Skipped`.
 Bedrock does not change the sysctl, and pods stay confined.
 

@@ -748,7 +748,7 @@ script_key_leak() {
   cat <<'SCRIPT'
 dump=$(mktemp)
 {
-  kubectl get cluster,setting,host,hostconfig -o yaml
+  kubectl get cluster,setting,host -o yaml
   kubectl get events -A -o yaml
   kubectl -n bedrock-system logs deployment/bedrock-operator --tail=-1
   journalctl -u bedrock-agent --no-pager

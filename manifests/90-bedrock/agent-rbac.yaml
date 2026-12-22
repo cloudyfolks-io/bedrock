@@ -6,7 +6,11 @@ metadata:
     bedrock.cloudyfolks.io/component: bedrock
 rules:
   - apiGroups: [bedrock.cloudyfolks.io]
-    resources: [hosts, hostconfigs]
+    resources: [hosts]
+    verbs: [get, list, watch]
+  - apiGroups: [bedrock.cloudyfolks.io]
+    resources: [clusters]
+    resourceNames: [cluster]
     verbs: [get, list, watch]
   - apiGroups: [bedrock.cloudyfolks.io]
     resources: [hosts/status]

@@ -6,7 +6,7 @@ dir=${1:-dist/release}
 test -f "$dir/release.yaml"
 test -f "$dir/images.txt"
 "$(dirname "$0")/check-release-pins.sh" "$dir"
-for group in 00-crds 10-kube-vip 20-fabric 22-coredns 25-multus 30-nmstate 40-rook 41-rook-csi 50-kubevirt 52-aaq 55-velero 60-cert-manager 65-traefik 70-monitoring 71-kube-prometheus-stack 86-tenancy 88-proxy 90-bedrock 92-catalog; do
+for group in 00-crds 10-kube-vip 20-fabric 22-coredns 25-multus 40-rook 41-rook-csi 50-kubevirt 52-aaq 55-velero 60-cert-manager 65-traefik 70-monitoring 71-kube-prometheus-stack 86-tenancy 88-proxy 90-bedrock 92-catalog; do
   test -d "$dir/manifests/$group"
 done
 grep -q 'kind: CustomResourceDefinition' "$dir/manifests/00-crds/cert-manager-crds.yaml"
@@ -21,10 +21,6 @@ grep -q 'kind: DaemonSet' "$dir/manifests/25-multus/multus.yaml"
 grep -q 'multus-cni:v4.3.1-thick' "$dir/manifests/25-multus/multus.yaml"
 grep -q 'name: network-attachment-definitions.k8s.cni.cncf.io' "$dir/manifests/00-crds/multus-crds.yaml"
 if grep -q 'kind: CustomResourceDefinition' "$dir/manifests/25-multus/multus.yaml"; then exit 1; fi
-grep -q 'name: nmstate-operator' "$dir/manifests/30-nmstate/nmstate.yaml"
-grep -q 'kind: NMState' "$dir/manifests/30-nmstate/nmstate.yaml"
-grep -q 'name: nmstates.nmstate.io' "$dir/manifests/00-crds/nmstate-crds.yaml"
-grep -q 'kubernetes-nmstate-handler:v0.87.0' "$dir/images.txt"
 grep -q 'name: rook-ceph-operator' "$dir/manifests/40-rook/rook.yaml"
 grep -q 'name: snapshot-controller' "$dir/manifests/40-rook/rook.yaml"
 grep -q 'snapshot-controller:v8.6.0' "$dir/manifests/40-rook/rook.yaml"

@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"errors"
+	"io/fs"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -13,9 +14,11 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/watch"
 	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -24,8 +27,7 @@ import (
 	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/authn/apiserver"
 	"github.com/cloudyfolks-io/bedrock/internal/host"
-	"github.com/cloudyfolks-io/bedrock/internal/hostconfig"
-	"github.com/cloudyfolks-io/bedrock/internal/pkgmgr"
+	"github.com/cloudyfolks-io/bedrock/internal/hostruntime"
 )
 
 func fakeInventory(ctx context.Context, _ host.Exec, _ string) (v1alpha1.Inventory, error) {
@@ -33,7 +35,7 @@ func fakeInventory(ctx context.Context, _ host.Exec, _ string) (v1alpha1.Invento
 }
 
 func newDeps(exec *host.FakeExec, now time.Time) Deps {
-	return Deps{Exec: exec, Root: "/nonexistent", Node: "node-a", Now: func() time.Time { return now }, Interval: time.Hour, Inventory: fakeInventory, Apply: hostconfig.Apply, Guard: hostconfig.GuardLegs, Packages: pkgmgr.Manager{Exec: exec, Family: "apt"}, Version: "test", Hostname: func() (string, error) { return "node-a", nil }, DiskSpace: func(string) (host.Space, error) { return host.Space{}, nil }, HTTP: &http.Client{}, ProbeTimeout: time.Minute, AuthnOwner: apiserver.KeepOwner}
+	return Deps{Exec: exec, Root: "/nonexistent", Node: "node-a", Now: func() time.Time { return now }, Interval: time.Hour, Inventory: fakeInventory, Apply: hostruntime.Apply, Guard: hostruntime.GuardLegs, KeepGuard: hostruntime.KeepGuard, Version: "test", Hostname: func() (string, error) { return "node-a", nil }, DiskSpace: func(string) (host.Space, error) { return host.Space{}, nil }, HTTP: &http.Client{}, ProbeTimeout: time.Minute, AuthnOwner: apiserver.KeepOwner}
 }
 
 func createHost(t *testing.T, name string, managed bool) {
@@ -219,28 +221,63 @@ func TestTickOmitsAppliedWhenUnmanaged(t *testing.T) {
 	}
 }
 
-func TestTickAppliesHostConfigWhenManaged(t *testing.T) {
-	createHost(t, "node-a", true)
-	hc := &v1alpha1.HostConfig{ObjectMeta: metav1.ObjectMeta{Name: "node-a"}, Spec: v1alpha1.HostConfigSpec{Sysctls: map[string]string{"net.ipv4.ip_forward": "1"}}}
-	if err := k8sClient.Create(context.Background(), hc); err != nil {
+func createCluster(t *testing.T, spec v1alpha1.ClusterSpec) {
+	t.Helper()
+	spec.API = v1alpha1.APISpec{VIP: "10.0.0.10", VIPMode: "arp"}
+	cluster := &v1alpha1.Cluster{ObjectMeta: metav1.ObjectMeta{Name: v1alpha1.ClusterName}, Spec: spec}
+	if err := k8sClient.Create(context.Background(), cluster); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { k8sClient.Delete(context.Background(), hc) })
-	root := t.TempDir()
-	exec := &host.FakeExec{ResponsePrefixes: map[string]string{"sysctl -p ": ""}}
+	t.Cleanup(func() { k8sClient.Delete(context.Background(), cluster) })
+}
+
+func updateCluster(t *testing.T, change func(*v1alpha1.ClusterSpec)) {
+	t.Helper()
+	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		var cluster v1alpha1.Cluster
+		if err := k8sClient.Get(context.Background(), client.ObjectKey{Name: v1alpha1.ClusterName}, &cluster); err != nil {
+			return err
+		}
+		change(&cluster.Spec)
+		return k8sClient.Update(context.Background(), &cluster)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func managedEnv(t *testing.T, node string) (Deps, *host.FakeExec) {
+	t.Helper()
+	createHost(t, node, true)
+	exec := &host.FakeExec{ResponsePrefixes: map[string]string{"sysctl -p ": "", "modprobe ": ""}}
 	deps := newDeps(exec, time.Now())
-	deps.Root = root
+	deps.Node = node
+	deps.Root = t.TempDir()
+	return deps, exec
+}
+
+func tickHost(t *testing.T, deps Deps) v1alpha1.Host {
+	t.Helper()
 	if err := Tick(context.Background(), k8sClient, deps); err != nil {
 		t.Fatal(err)
 	}
-	h := getHost(t, "node-a")
+	return getHost(t, deps.Node)
+}
+
+func TestTickAppliesTheClusterConfigWhenManaged(t *testing.T) {
+	createCluster(t, v1alpha1.ClusterSpec{})
+	deps, exec := managedEnv(t, "node-apply")
+	h := tickHost(t, deps)
 	if !v1alpha1.IsConditionTrue(h.Status.Conditions, v1alpha1.ConditionManagementApplied) {
 		t.Fatalf("conditions %+v", h.Status.Conditions)
 	}
-	if h.Status.Applied == nil || h.Status.Applied.Generation != hc.Generation {
+	if h.Status.Applied == nil {
 		t.Fatalf("applied %+v", h.Status.Applied)
 	}
-	want := []string{"packages", "modules", "sysctls", "kernelCmdline", "units", "nmstate", "tenantLegs", "containerdMirrors", "containerdDevices", "containerdAppArmor", "lvmFilter"}
+	if info, err := os.Stat(filepath.Join(deps.Root, hostRuntimeRecord)); err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("record of the input %v %v", info, err)
+	}
+	want := []string{"modules", "sysctls", "tenantLegs", "containerdMirrors", "containerdDevices", "containerdAppArmor", "lvmFilter"}
 	var names []string
 	for _, step := range h.Status.Applied.Steps {
 		names = append(names, step.Name)
@@ -249,65 +286,311 @@ func TestTickAppliesHostConfigWhenManaged(t *testing.T) {
 		t.Fatalf("applied steps %v, want %v", names, want)
 	}
 	calls := len(hostChanges(exec.Calls))
-	if err := Tick(context.Background(), k8sClient, deps); err != nil {
-		t.Fatal(err)
-	}
+	restarted := deps
+	tickHost(t, restarted)
 	if len(hostChanges(exec.Calls)) != calls {
-		t.Fatalf("second tick at the same generation must not re-apply: %v", hostChanges(exec.Calls))
+		t.Fatalf("a second tick with the same input must not apply again: %v", hostChanges(exec.Calls))
 	}
 }
 
-func TestTickReportsMissingHostConfig(t *testing.T) {
-	createHost(t, "node-a", true)
-	if err := Tick(context.Background(), k8sClient, newDeps(&host.FakeExec{}, time.Now())); err != nil {
+func record(t *testing.T, deps Deps) string {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join(deps.Root, hostRuntimeRecord))
+	if errors.Is(err, fs.ErrNotExist) {
+		return ""
+	}
+	if err != nil {
 		t.Fatal(err)
 	}
-	h := getHost(t, "node-a")
-	for _, c := range h.Status.Conditions {
-		if c.Type == v1alpha1.ConditionManagementApplied && c.Reason == "NoHostConfig" && c.Status == metav1.ConditionFalse {
-			return
+	return string(raw)
+}
+
+func mirrorOf(t *testing.T, deps Deps) string {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join(deps.Root, "etc", "k0s", "containerd.d", "certs.d", "_default", "hosts.toml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(raw)
+}
+
+func setMirror(t *testing.T, endpoint string) {
+	t.Helper()
+	updateCluster(t, func(spec *v1alpha1.ClusterSpec) { spec.Registry.Mirror = endpoint })
+}
+
+// tickAndLoseTheStatus runs a tick whose status write fails.
+func tickAndLoseTheStatus(t *testing.T, deps Deps) {
+	t.Helper()
+	watching, err := client.NewWithWatch(cfg, client.Options{Scheme: k8sClient.Scheme()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	lossy := interceptor.NewClient(watching, interceptor.Funcs{SubResourceApply: func(context.Context, client.Client, string, runtime.ApplyConfiguration, ...client.SubResourceApplyOption) error {
+		return errors.New("the status write is lost")
+	}})
+	if err := Tick(context.Background(), lossy, deps); err == nil {
+		t.Fatal("the status write must fail")
+	}
+}
+
+func TestTickAppliesAgainWhenTheInputChanges(t *testing.T) {
+	createCluster(t, v1alpha1.ClusterSpec{})
+	deps, _ := managedEnv(t, "node-input")
+	tickHost(t, deps)
+	first := record(t, deps)
+	setMirror(t, "https://m.example")
+	tickHost(t, deps)
+	second := record(t, deps)
+	if first == second || !strings.Contains(mirrorOf(t, deps), "https://m.example") {
+		t.Fatalf("a new mirror must be applied: %q %q", first, second)
+	}
+	deps.Version = "next"
+	tickHost(t, deps)
+	if record(t, deps) == second {
+		t.Fatal("a new release of the agent must apply again")
+	}
+}
+
+func TestTickAppliesARevertedInputAfterALostStatusWrite(t *testing.T) {
+	createCluster(t, v1alpha1.ClusterSpec{Registry: v1alpha1.RegistrySpec{Mirror: "https://x.example"}})
+	deps, _ := managedEnv(t, "node-revert")
+	tickHost(t, deps)
+	setMirror(t, "https://y.example")
+	tickAndLoseTheStatus(t, deps)
+	setMirror(t, "https://x.example")
+	tickHost(t, deps)
+	if got := mirrorOf(t, deps); !strings.Contains(got, "https://x.example") {
+		t.Fatalf("the host keeps the reverted input: %s", got)
+	}
+}
+
+func TestTickRestoresTheGuardAfterALostStatusWrite(t *testing.T) {
+	deps, _ := legsGuardEnv(t, "node-revert-legs")
+	tickHost(t, deps)
+	var legs []v1alpha1.TenantLegSpec
+	updateCluster(t, func(spec *v1alpha1.ClusterSpec) { legs, spec.TenantLegs = spec.TenantLegs, nil })
+	tickAndLoseTheStatus(t, deps)
+	updateCluster(t, func(spec *v1alpha1.ClusterSpec) { spec.TenantLegs = legs })
+	tickHost(t, deps)
+	if _, err := os.Stat(filepath.Join(deps.Root, "etc/systemd/system/bedrock-tenant-legs.service")); err != nil {
+		t.Fatalf("the guard must be back: %v", err)
+	}
+}
+
+func TestTickKeepsNoRecordOfAFailedApply(t *testing.T) {
+	createCluster(t, v1alpha1.ClusterSpec{})
+	deps, exec := managedEnv(t, "node-record")
+	tickHost(t, deps)
+	exec.Errors = map[string]error{"modprobe kvm": errors.New("module not found")}
+	setMirror(t, "https://m.example")
+	tickHost(t, deps)
+	if got := record(t, deps); got != "" {
+		t.Fatalf("a failed apply leaves no record: %q", got)
+	}
+}
+
+// The guard is a firewall: an agent that cannot read the Cluster must not
+// take an empty Cluster for one without tenant legs.
+func TestTickKeepsTheHostWhenTheClusterCannotBeRead(t *testing.T) {
+	deps, exec := legsGuardEnv(t, "node-keep")
+	before := tickHost(t, deps).Status.Applied
+	var cluster v1alpha1.Cluster
+	if err := k8sClient.Get(context.Background(), client.ObjectKey{Name: v1alpha1.ClusterName}, &cluster); err != nil {
+		t.Fatal(err)
+	}
+	if err := k8sClient.Delete(context.Background(), &cluster); err != nil {
+		t.Fatal(err)
+	}
+	exec.Calls = nil
+	deps.Version = "next"
+	h := tickHost(t, deps)
+	cond := requireCondition(t, "node-keep", v1alpha1.ConditionManagementApplied)
+	if cond.Status != metav1.ConditionFalse || cond.Reason != "ClusterUnreadable" {
+		t.Fatalf("condition %+v", cond)
+	}
+	if h.Status.Applied == nil || !slices.Equal(h.Status.Applied.Steps, before.Steps) {
+		t.Fatalf("applied must stay: %+v", h.Status.Applied)
+	}
+	if changes := hostChanges(exec.Calls); !slices.Equal(changes, []string{"nft list table inet bedrock_legs"}) {
+		t.Fatalf("an intact guard is only read: %v", changes)
+	}
+	for _, path := range []string{"etc/bedrock/tenant-legs.nft", "etc/systemd/system/bedrock-tenant-legs.service"} {
+		if _, err := os.Stat(filepath.Join(deps.Root, path)); err != nil {
+			t.Fatalf("the guard must stay: %v", err)
 		}
 	}
-	t.Fatalf("conditions %+v", h.Status.Conditions)
 }
 
-// On the 3-node lab management was enabled on an Ubuntu host with
-// systemd-networkd and the nmstate handler crash-looped. The agent reports
-// NetworkManager in the inventory and a managed host without it gets a
-// clear condition.
-func TestTickReportsWhetherNMStateCanRunOnAManagedHost(t *testing.T) {
-	createHost(t, "node-a", true)
-	deps := newDeps(&host.FakeExec{}, time.Now())
-	if err := Tick(context.Background(), k8sClient, deps); err != nil {
-		t.Fatal(err)
-	}
-	h := getHost(t, "node-a")
-	c := apimeta.FindStatusCondition(h.Status.Conditions, v1alpha1.ConditionNMStateAvailable)
-	if c == nil || c.Status != metav1.ConditionFalse || c.Reason != "NetworkManagerInactive" || !strings.Contains(c.Message, "NetworkManager.service is not active") || h.Status.Inventory.NetworkManager {
-		t.Fatalf("condition %+v inventory %+v", c, h.Status.Inventory)
-	}
-	deps.Inventory = func(ctx context.Context, e host.Exec, root string) (v1alpha1.Inventory, error) {
-		inv, err := fakeInventory(ctx, e, root)
-		inv.NetworkManager = true
-		return inv, err
-	}
-	if err := Tick(context.Background(), k8sClient, deps); err != nil {
-		t.Fatal(err)
-	}
-	h = getHost(t, "node-a")
-	if c := apimeta.FindStatusCondition(h.Status.Conditions, v1alpha1.ConditionNMStateAvailable); c == nil || c.Status != metav1.ConditionTrue || !h.Status.Inventory.NetworkManager {
-		t.Fatalf("condition %+v inventory %+v", c, h.Status.Inventory)
+func TestTickRepairsTheGuardWhileTheClusterCannotBeRead(t *testing.T) {
+	restart := "systemctl restart bedrock-tenant-legs.service"
+	for name, lose := range map[string]func(t *testing.T) client.Client{
+		"missing": func(t *testing.T) client.Client {
+			cluster := &v1alpha1.Cluster{ObjectMeta: metav1.ObjectMeta{Name: v1alpha1.ClusterName}}
+			if err := k8sClient.Delete(context.Background(), cluster); err != nil {
+				t.Fatal(err)
+			}
+			return k8sClient
+		},
+		"forbidden": func(t *testing.T) client.Client {
+			watching, err := client.NewWithWatch(cfg, client.Options{Scheme: k8sClient.Scheme()})
+			if err != nil {
+				t.Fatal(err)
+			}
+			return interceptor.NewClient(watching, interceptor.Funcs{Get: func(ctx context.Context, inner client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+				if _, ok := obj.(*v1alpha1.Cluster); ok {
+					return apierrors.NewForbidden(v1alpha1.GroupVersion.WithResource("clusters").GroupResource(), key.Name, errors.New("no right"))
+				}
+				return inner.Get(ctx, key, obj, opts...)
+			}})
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			node := "node-unreadable-" + name
+			deps, exec := legsGuardEnv(t, node)
+			tickHost(t, deps)
+			rules, err := os.ReadFile(filepath.Join(deps.Root, "etc/bedrock/tenant-legs.nft"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			c := lose(t)
+			exec.Responses["nft list table inet bedrock_legs"] = "table inet bedrock_legs {\n\tchain other {\n\t}\n}\n"
+			exec.Calls = nil
+			if err := Tick(context.Background(), c, deps); err != nil {
+				t.Fatal(err)
+			}
+			if countCalls(exec, restart) != 1 {
+				t.Fatalf("a changed table must be loaded again: %v", exec.Calls)
+			}
+			for _, call := range exec.Calls {
+				if strings.HasPrefix(call, "systemctl disable") || strings.HasPrefix(call, "nft delete") {
+					t.Fatalf("the guard must stay: %v", exec.Calls)
+				}
+			}
+			if after, err := os.ReadFile(filepath.Join(deps.Root, "etc/bedrock/tenant-legs.nft")); err != nil || string(after) != string(rules) {
+				t.Fatalf("the rules must not change: %v", err)
+			}
+			exec.Responses["nft list table inet bedrock_legs"] = "table inet bedrock_legs {\n}\n"
+			exec.Errors = map[string]error{restart: errors.New("unit failed")}
+			if err := Tick(context.Background(), c, deps); err != nil {
+				t.Fatal(err)
+			}
+			cond := requireCondition(t, node, v1alpha1.ConditionManagementApplied)
+			if cond.Reason != "ClusterUnreadable" || !strings.Contains(cond.Message, "unit failed") {
+				t.Fatalf("condition %+v", cond)
+			}
+		})
 	}
 }
 
-func TestTickReportsNoNMStateConditionWhenUnmanaged(t *testing.T) {
-	createHost(t, "node-a", false)
-	if err := Tick(context.Background(), k8sClient, newDeps(&host.FakeExec{}, time.Now())); err != nil {
+// While the API server is away, nothing else puts the guard back.
+func TestTickKeepsTheGuardWhileTheHostCannotBeRead(t *testing.T) {
+	restart := "systemctl restart bedrock-tenant-legs.service"
+	deps, exec := legsGuardEnv(t, "node-api-away")
+	tickHost(t, deps)
+	watching, err := client.NewWithWatch(cfg, client.Options{Scheme: k8sClient.Scheme()})
+	if err != nil {
 		t.Fatal(err)
 	}
-	if c := apimeta.FindStatusCondition(getHost(t, "node-a").Status.Conditions, v1alpha1.ConditionNMStateAvailable); c != nil {
-		t.Fatalf("an unmanaged host runs no nmstate handler: %+v", c)
+	away := interceptor.NewClient(watching, interceptor.Funcs{Get: func(context.Context, client.WithWatch, client.ObjectKey, client.Object, ...client.GetOption) error {
+		return errors.New("connection refused")
+	}})
+	exec.Calls = nil
+	if err := Tick(context.Background(), away, deps); err == nil || !strings.Contains(err.Error(), "connection refused") {
+		t.Fatalf("error %v", err)
 	}
+	if countCalls(exec, restart) != 0 {
+		t.Fatalf("a guard that is whole needs no change: %v", exec.Calls)
+	}
+	exec.Responses["nft list table inet bedrock_legs"] = "table inet bedrock_legs {\n\tchain other {\n\t}\n}\n"
+	if err := Tick(context.Background(), away, deps); err == nil {
+		t.Fatal("expected the failed read")
+	}
+	if countCalls(exec, restart) != 1 {
+		t.Fatalf("a changed table must be loaded again: %v", exec.Calls)
+	}
+}
+
+// A new agent under the old access rules may not watch the Cluster.
+func TestWatchOwnKeepsTheHostWhenTheClusterWatchIsRefused(t *testing.T) {
+	retry := clusterWatchRetry
+	clusterWatchRetry = 50 * time.Millisecond
+	t.Cleanup(func() { clusterWatchRetry = retry })
+	createCluster(t, v1alpha1.ClusterSpec{})
+	createHost(t, "node-refused", false)
+	watching, err := client.NewWithWatch(cfg, client.Options{Scheme: k8sClient.Scheme()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var allowed atomic.Bool
+	refusing := interceptor.NewClient(watching, interceptor.Funcs{Watch: func(ctx context.Context, inner client.WithWatch, list client.ObjectList, opts ...client.ListOption) (watch.Interface, error) {
+		if _, ok := list.(*v1alpha1.ClusterList); ok && !allowed.Load() {
+			return nil, apierrors.NewForbidden(v1alpha1.GroupVersion.WithResource("clusters").GroupResource(), "", errors.New("no right"))
+		}
+		return inner.Watch(ctx, list, opts...)
+	}})
+	events, stop, err := watchOwn(context.Background(), refusing, "node-refused")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stop()
+	expect := func(what string) {
+		t.Helper()
+		select {
+		case _, open := <-events:
+			if !open {
+				t.Fatalf("%s: the watch ended", what)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatalf("no event for %s", what)
+		}
+	}
+	quiet := func() {
+		for {
+			select {
+			case <-events:
+			case <-time.After(500 * time.Millisecond):
+				return
+			}
+		}
+	}
+	expect("the Host that exists")
+	quiet()
+	enableManagement(t, "node-refused")
+	expect("a change of the Host")
+	quiet()
+	allowed.Store(true)
+	expect("the Cluster once it may be watched")
+}
+
+func TestRunAppliesAChangeOfTheClusterAtOnce(t *testing.T) {
+	createCluster(t, v1alpha1.ClusterSpec{})
+	deps, _ := managedEnv(t, "node-watch")
+	watching, err := client.NewWithWatch(cfg, client.Options{Scheme: k8sClient.Scheme()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- Run(ctx, watching, deps) }()
+	t.Cleanup(func() {
+		cancel()
+		<-done
+	})
+	waitFor := func(what string, ok func() bool) {
+		t.Helper()
+		for deadline := time.Now().Add(20 * time.Second); !ok(); time.Sleep(50 * time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatalf("timeout: %s", what)
+			}
+		}
+	}
+	waitFor("the first apply", func() bool { return getHost(t, "node-watch").Status.Applied != nil })
+	setMirror(t, "https://m.example")
+	waitFor("the apply of the new mirror, with an interval of one hour", func() bool {
+		_, err := os.Stat(filepath.Join(deps.Root, "etc", "k0s", "containerd.d", "certs.d", "_default", "hosts.toml"))
+		return err == nil
+	})
 }
 
 func TestApplyStatusKeepsOtherManagersFields(t *testing.T) {
@@ -324,15 +607,6 @@ func TestApplyStatusKeepsOtherManagersFields(t *testing.T) {
 	if h.Status.KubernetesVersion != "v1.36.3" || h.Status.Inventory.MemoryBytes != 42 {
 		t.Fatalf("status %+v", h.Status)
 	}
-}
-
-func createHostConfig(t *testing.T, name string, spec v1alpha1.HostConfigSpec) {
-	t.Helper()
-	hc := &v1alpha1.HostConfig{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: spec}
-	if err := k8sClient.Create(context.Background(), hc); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { k8sClient.Delete(context.Background(), hc) })
 }
 
 func enableManagement(t *testing.T, name string) {
@@ -370,7 +644,7 @@ func backdateConditions(t *testing.T, name string, at time.Time) {
 
 func TestTickKeepsTransitionTimeUntilStatusChanges(t *testing.T) {
 	createHost(t, "node-stable", false)
-	exec := &host.FakeExec{ResponsePrefixes: map[string]string{"sysctl -p ": ""}}
+	exec := &host.FakeExec{ResponsePrefixes: map[string]string{"sysctl -p ": "", "modprobe ": ""}}
 	deps := newDeps(exec, time.Now())
 	deps.Node = "node-stable"
 	deps.Root = t.TempDir()
@@ -387,7 +661,7 @@ func TestTickKeepsTransitionTimeUntilStatusChanges(t *testing.T) {
 		t.Fatalf("transition time must survive an unchanged condition: %+v", cond)
 	}
 	enableManagement(t, "node-stable")
-	createHostConfig(t, "node-stable", v1alpha1.HostConfigSpec{})
+	createCluster(t, v1alpha1.ClusterSpec{})
 	if err := Tick(context.Background(), k8sClient, deps); err != nil {
 		t.Fatal(err)
 	}
@@ -399,11 +673,11 @@ func TestTickKeepsTransitionTimeUntilStatusChanges(t *testing.T) {
 
 func TestTickReportsFirstFailedStep(t *testing.T) {
 	createHost(t, "node-failing", true)
-	createHostConfig(t, "node-failing", v1alpha1.HostConfigSpec{Modules: []string{"dummy"}})
+	createCluster(t, v1alpha1.ClusterSpec{})
 	exec := &host.FakeExec{
-		Responses:        map[string]string{"modprobe dummy": ""},
-		ResponsePrefixes: map[string]string{"sysctl -p ": ""},
-		Errors:           map[string]error{"modprobe dummy": errors.New("module not found")},
+		Responses:        map[string]string{"modprobe kvm": ""},
+		ResponsePrefixes: map[string]string{"sysctl -p ": "", "modprobe ": ""},
+		Errors:           map[string]error{"modprobe kvm": errors.New("module not found")},
 	}
 	deps := newDeps(exec, time.Now())
 	deps.Node = "node-failing"
@@ -412,7 +686,7 @@ func TestTickReportsFirstFailedStep(t *testing.T) {
 		t.Fatal(err)
 	}
 	cond := requireCondition(t, "node-failing", v1alpha1.ConditionManagementApplied)
-	if cond.Status != metav1.ConditionFalse || cond.Reason != "StepFailed" || cond.Message != "modules: dummy: module not found" {
+	if cond.Status != metav1.ConditionFalse || cond.Reason != "StepFailed" || cond.Message != "modules: kvm: module not found" {
 		t.Fatalf("condition %+v", cond)
 	}
 }
@@ -534,10 +808,10 @@ func TestRunWaitsATickBeforeRewatching(t *testing.T) {
 func legsGuardEnv(t *testing.T, node string) (Deps, *host.FakeExec) {
 	t.Helper()
 	createHost(t, node, true)
-	createHostConfig(t, node, v1alpha1.HostConfigSpec{TenantLegs: []v1alpha1.TenantLegSpec{{Interface: "br-public.30", AllowSources: []string{"100.65.0.1/32"}}}})
+	createCluster(t, v1alpha1.ClusterSpec{TenantLegs: []v1alpha1.TenantLegSpec{{Interface: "br-public.30", AllowSources: []string{"100.65.0.1/32"}}}})
 	exec := &host.FakeExec{
 		Responses:        map[string]string{"nft list table inet bedrock_legs": "table inet bedrock_legs {\n}\n"},
-		ResponsePrefixes: map[string]string{"systemctl ": "", "nft ": "", "sysctl -p ": ""},
+		ResponsePrefixes: map[string]string{"systemctl ": "", "nft ": "", "sysctl -p ": "", "modprobe ": ""},
 	}
 	deps := newDeps(exec, time.Now())
 	deps.Node = node
@@ -561,19 +835,19 @@ func TestTickRepairsTheLegsGuardAtTheSameGeneration(t *testing.T) {
 		t.Fatal(err)
 	}
 	restart := "systemctl restart bedrock-tenant-legs.service"
-	reload := "systemctl daemon-reload"
-	restarts, reloads := countCalls(exec, restart), countCalls(exec, reload)
+	apply := "modprobe overlay"
+	restarts, applies := countCalls(exec, restart), countCalls(exec, apply)
 	if err := Tick(context.Background(), k8sClient, deps); err != nil {
 		t.Fatal(err)
 	}
-	if countCalls(exec, restart) != restarts || countCalls(exec, reload) != reloads {
+	if countCalls(exec, restart) != restarts || countCalls(exec, apply) != applies {
 		t.Fatalf("an intact guard needs no action: %v", exec.Calls)
 	}
 	exec.Responses["nft list table inet bedrock_legs"] = "table inet bedrock_legs {\n\tchain other {\n\t}\n}\n"
 	if err := Tick(context.Background(), k8sClient, deps); err != nil {
 		t.Fatal(err)
 	}
-	if countCalls(exec, restart) != restarts+1 || countCalls(exec, reload) != reloads {
+	if countCalls(exec, restart) != restarts+1 || countCalls(exec, apply) != applies {
 		t.Fatalf("a changed table must be loaded again without a new apply: %v", exec.Calls)
 	}
 }

@@ -170,7 +170,6 @@ func bedrockResources() []string {
 		"dnszones", "dnszones/status",
 		"elasticips", "elasticips/status",
 		"groups", "groups/status",
-		"hostconfigs", "hostconfigs/status",
 		"hosts", "hosts/status",
 		"identityproviders", "identityproviders/status",
 		"images", "images/status",

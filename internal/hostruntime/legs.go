@@ -1,4 +1,4 @@
-package hostconfig
+package hostruntime
 
 import (
 	"context"
@@ -128,46 +128,143 @@ func sourceRules(leg v1alpha1.TenantLegSpec) (string, error) {
 	return b.String(), nil
 }
 
-func legsStep(ctx context.Context, deps Deps, spec v1alpha1.HostConfigSpec) (string, error) {
-	if len(spec.TenantLegs) == 0 {
+func legsStep(ctx context.Context, deps Deps, config Config) (string, error) {
+	if len(config.TenantLegs) == 0 {
 		return retireLegs(ctx, deps)
 	}
-	ruleset, err := RenderLegsRuleset(spec.TenantLegs)
+	ruleset, err := RenderLegsRuleset(config.TenantLegs)
 	if err != nil {
 		return "", err
 	}
-	rulesetReplaced, err := host.ReplaceFile(filepath.Join(deps.Root, legsRulesetPath), ruleset, 0o644)
-	if err != nil {
+	if err := requireNft(ctx, deps); err != nil {
 		return "", err
 	}
-	unitReplaced, err := host.ReplaceFile(filepath.Join(deps.Root, legsUnitPath), legsUnit, 0o644)
-	if err != nil {
+	if err := replaceLegsFiles(deps, ruleset); err != nil {
 		return "", err
 	}
 	if _, err := deps.Exec.Run(ctx, "systemctl", "daemon-reload"); err != nil {
 		return "", err
 	}
-	if err := enableLegsUnit(ctx, deps, rulesetReplaced || unitReplaced); err != nil {
+	if err := enableLegsUnit(ctx, deps); err != nil {
 		return "", err
 	}
-	return fmt.Sprintf("guarding %d tenant legs", len(spec.TenantLegs)), nil
+	return fmt.Sprintf("guarding %d tenant legs", len(config.TenantLegs)), nil
 }
 
-func enableLegsUnit(ctx context.Context, deps Deps, replaced bool) error {
+// replaceLegsFiles writes the ruleset and the unit. The record of the loaded
+// table goes first: only a reload that succeeds makes the table intact again,
+// also when this one fails and a later pass finds the files unchanged.
+func replaceLegsFiles(deps Deps, ruleset string) error {
+	current, err := legsFilesCurrent(deps, ruleset)
+	if err != nil || current {
+		return err
+	}
+	if err := os.Remove(filepath.Join(deps.Root, legsAppliedPath)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	if err := writeWhole(filepath.Join(deps.Root, legsRulesetPath), ruleset); err != nil {
+		return err
+	}
+	return writeWhole(filepath.Join(deps.Root, legsUnitPath), legsUnit)
+}
+
+// writeWhole never leaves half a file, on a full disk for example: the next
+// boot would load no rules, and the host would be open.
+func writeWhole(path, content string) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	part, err := os.OpenFile(path+".part", os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o644)
+	if err != nil {
+		return err
+	}
+	_, err = part.WriteString(content)
+	if err := errors.Join(err, part.Sync(), part.Close()); err != nil {
+		return errors.Join(err, os.Remove(part.Name()))
+	}
+	return os.Rename(part.Name(), path)
+}
+
+func legsFilesCurrent(deps Deps, ruleset string) (bool, error) {
+	for path, want := range map[string]string{legsRulesetPath: ruleset, legsUnitPath: legsUnit} {
+		got, err := os.ReadFile(filepath.Join(deps.Root, path))
+		if errors.Is(err, fs.ErrNotExist) {
+			return false, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		if string(got) != want {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
+func enableLegsUnit(ctx context.Context, deps Deps) error {
 	if _, err := deps.Exec.Run(ctx, "systemctl", "enable", "--now", legsUnitName); err != nil {
 		return err
 	}
-	if !replaced && tableIntact(ctx, deps) {
+	if tableIntact(ctx, deps) {
 		return nil
 	}
 	return reloadTable(ctx, deps)
 }
 
-func GuardLegs(ctx context.Context, deps Deps, spec v1alpha1.HostConfigSpec) error {
-	if len(spec.TenantLegs) == 0 || tableIntact(ctx, deps) {
+// GuardLegs keeps the guard that config asks for: it runs the whole step when
+// a file of the guard or the loaded table differs. A table alone is not enough:
+// a repair that was cut off may have left the unit disabled.
+func GuardLegs(ctx context.Context, deps Deps, config Config) error {
+	if len(config.TenantLegs) == 0 {
 		return nil
 	}
+	ruleset, err := RenderLegsRuleset(config.TenantLegs)
+	if err != nil {
+		return err
+	}
+	current, err := legsFilesCurrent(deps, ruleset)
+	if err != nil {
+		return err
+	}
+	if current && tableIntact(ctx, deps) {
+		return nil
+	}
+	if _, err := legsStep(ctx, deps, config); err != nil {
+		// Load the rules all the same. The table is not recorded, so the next
+		// pass runs the whole step again.
+		_, restartErr := deps.Exec.Run(ctx, "systemctl", "restart", legsUnitName)
+		return errors.Join(err, restartErr)
+	}
+	return nil
+}
+
+// KeepGuard keeps the guard of the ruleset that the host holds, for an agent
+// that does not know what the Cluster asks. It loads that ruleset again when
+// the table differs, and writes and removes no rules.
+func KeepGuard(ctx context.Context, deps Deps) error {
+	_, err := os.Stat(filepath.Join(deps.Root, legsRulesetPath))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if tableIntact(ctx, deps) {
+		return nil
+	}
+	if err := requireNft(ctx, deps); err != nil {
+		return err
+	}
 	return reloadTable(ctx, deps)
+}
+
+// requireNft names the package when the guard cannot work without it:
+// Bedrock installs no packages.
+func requireNft(ctx context.Context, deps Deps) error {
+	if _, err := deps.Exec.Run(ctx, "nft", "--version"); err != nil {
+		return fmt.Errorf("nft does not run (%w), so the tenant leg guard cannot work: install the package nftables", err)
+	}
+	return nil
 }
 
 func reloadTable(ctx context.Context, deps Deps) error {
@@ -211,7 +308,12 @@ func retireLegs(ctx context.Context, deps Deps) (string, error) {
 	if _, err := deps.Exec.Run(ctx, "systemctl", "disable", "--now", legsUnitName); err != nil {
 		return "", err
 	}
-	deps.Exec.Run(ctx, "nft", "delete", "table", "inet", legsTable)
+	if _, err := deps.Exec.Run(ctx, "nft", "delete", "table", "inet", legsTable); err != nil {
+		// The delete also fails when the table is already gone.
+		if _, listErr := loadedTable(ctx, deps); listErr == nil {
+			return "", err
+		}
+	}
 	for _, path := range []string{unit, filepath.Join(deps.Root, legsRulesetPath), filepath.Join(deps.Root, legsAppliedPath)} {
 		if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return "", err
