@@ -9,7 +9,7 @@ import { renderPanel } from "../../test/renderPanel";
 import VmDetailPage from "./VmDetailPage";
 
 const projects = { projects: [{ name: "web", displayName: "Web", tenant: "acme", namespace: "acme-web" }] };
-const base = "/apis/bedrock.cloudyfolks.io/v1alpha1/namespaces/acme-web/virtualmachines";
+const base = "/apis/compute.cloudyfolks.io/v1alpha1/namespaces/acme-web/virtualmachines";
 const hello = { type: "hello", expiresAt: "2026-10-09T00:00:00Z", limits: { maxSubscriptions: 64 } };
 
 function vm(name: string): KubeObject {

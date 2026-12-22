@@ -4,6 +4,8 @@ import (
 	"reflect"
 	"testing"
 
+	"net/netip"
+
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -11,25 +13,25 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/ptr"
-	"net/netip"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	iamv1 "github.com/cloudyfolks-io/bedrock/api/iam/v1alpha1"
 )
 
-func shopProject(members ...v1alpha1.ProjectMember) v1alpha1.Project {
-	return v1alpha1.Project{
+func shopProject(members ...iamv1.ProjectMember) iamv1.Project {
+	return iamv1.Project{
 		ObjectMeta: metav1.ObjectMeta{Name: "shop", UID: types.UID("uid-shop"), Generation: 2},
-		Spec:       v1alpha1.ProjectSpec{TenantRef: "acme", Members: members},
+		Spec:       iamv1.ProjectSpec{TenantRef: "acme", Members: members},
 	}
 }
 
-func member(kind, name, role string) v1alpha1.ProjectMember {
-	return v1alpha1.ProjectMember{Ref: v1alpha1.SubjectRef{Kind: kind, Name: name}, Role: role}
+func member(kind, name, role string) iamv1.ProjectMember {
+	return iamv1.ProjectMember{Ref: iamv1.SubjectRef{Kind: kind, Name: name}, Role: role}
 }
 
 func TestDesiredNamespace(t *testing.T) {
 	got := DesiredNamespace(shopProject())
-	want := v1alpha1.TenantLabels("Project", "shop", "acme", "shop")
+	want := commonv1.TenantLabels("Project", "shop", "acme", "shop")
 	want[GatingLabel] = ""
 	if got.APIVersion != "v1" || got.Kind != "Namespace" || got.Name != "acme-shop" || !reflect.DeepEqual(got.Labels, want) || len(got.OwnerReferences) != 0 {
 		t.Fatalf("got %+v", got)
@@ -56,23 +58,23 @@ func TestDesiredNetworkPolicy(t *testing.T) {
 		t.Fatalf("ingress = %+v", got.Spec.Ingress)
 	}
 	from := got.Spec.Ingress[0].From[0]
-	if from.PodSelector != nil || from.NamespaceSelector == nil || !reflect.DeepEqual(from.NamespaceSelector.MatchLabels, map[string]string{v1alpha1.LabelTenant: "acme"}) {
+	if from.PodSelector != nil || from.NamespaceSelector == nil || !reflect.DeepEqual(from.NamespaceSelector.MatchLabels, map[string]string{commonv1.LabelTenant: "acme"}) {
 		t.Fatalf("from = %+v", from)
 	}
-	if !reflect.DeepEqual(got.Labels, v1alpha1.TenantLabels("Project", "shop", "acme", "shop")) {
+	if !reflect.DeepEqual(got.Labels, commonv1.TenantLabels("Project", "shop", "acme", "shop")) {
 		t.Fatalf("labels = %v", got.Labels)
 	}
 }
 
 func TestDesiredSubnet(t *testing.T) {
 	got := DesiredSubnet(shopProject(), netip.MustParsePrefix("10.100.3.0/24"))
-	if got.APIVersion != "bedrock.cloudyfolks.io/v1alpha1" || got.Kind != "Subnet" || got.Name != "default" || got.Namespace != "acme-shop" {
+	if got.APIVersion != "network.cloudyfolks.io/v1alpha1" || got.Kind != "Subnet" || got.Name != "default" || got.Namespace != "acme-shop" {
 		t.Fatalf("got %+v", got.ObjectMeta)
 	}
 	if got.Spec.NetworkRef != "acme" || got.Spec.CIDR != "10.100.3.0/24" || !got.Spec.DHCP {
 		t.Fatalf("spec = %+v", got.Spec)
 	}
-	if !reflect.DeepEqual(got.Labels, v1alpha1.TenantLabels("Project", "shop", "acme", "shop")) {
+	if !reflect.DeepEqual(got.Labels, commonv1.TenantLabels("Project", "shop", "acme", "shop")) {
 		t.Fatalf("labels = %v", got.Labels)
 	}
 }
@@ -88,7 +90,7 @@ func TestDesiredRoleBindings(t *testing.T) {
 		member("User", "carol", "viewer"),
 		member("Group", "system:masters", "editor"),
 	)
-	got := DesiredRoleBindings(project, []v1alpha1.SubjectRef{{Kind: "User", Name: "alice"}})
+	got := DesiredRoleBindings(project, []iamv1.SubjectRef{{Kind: "User", Name: "alice"}})
 	wantSubjects := [][]rbacv1.Subject{
 		{subject("Group", "bedrock:ops"), subject("User", "bedrock:alice")},
 		{subject("Group", "bedrock:system:masters"), subject("User", "bedrock:bob")},
@@ -105,7 +107,7 @@ func TestDesiredRoleBindings(t *testing.T) {
 		if binding.RoleRef != (rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: wantNames[i]}) {
 			t.Fatalf("roleRef %d = %+v", i, binding.RoleRef)
 		}
-		if !reflect.DeepEqual(binding.Labels, v1alpha1.TenantLabels("Project", "shop", "acme", "shop")) {
+		if !reflect.DeepEqual(binding.Labels, commonv1.TenantLabels("Project", "shop", "acme", "shop")) {
 			t.Fatalf("labels %d = %v", i, binding.Labels)
 		}
 	}
@@ -119,7 +121,7 @@ func TestDesiredRoleBindingsOmitsEmptyRoles(t *testing.T) {
 }
 
 func TestDesiredRoleBindingsKeepsTenantOwners(t *testing.T) {
-	got := DesiredRoleBindings(shopProject(), []v1alpha1.SubjectRef{{Kind: "User", Name: "alice"}})
+	got := DesiredRoleBindings(shopProject(), []iamv1.SubjectRef{{Kind: "User", Name: "alice"}})
 	if len(got) != 1 || got[0].Name != "bedrock-project-owner" {
 		t.Fatalf("bindings = %+v", got)
 	}
@@ -133,12 +135,12 @@ func TestDesiredRoleBindingsDropsUnknownRoles(t *testing.T) {
 
 func TestDesiredQuota(t *testing.T) {
 	project := shopProject()
-	project.Spec.Quota = v1alpha1.ProjectQuota{CPU: quantity("8"), Memory: quantity("16Gi"), Storage: quantity("200Gi"), VMs: ptr.To(int32(5))}
+	project.Spec.Quota = iamv1.ProjectQuota{CPU: quantity("8"), Memory: quantity("16Gi"), Storage: quantity("200Gi"), VMs: ptr.To(int32(5))}
 	got := DesiredQuota(project)
 	if got.GroupVersionKind() != QuotaGVK || got.GetName() != "project-quota" || got.GetNamespace() != "acme-shop" {
 		t.Fatalf("got %v", got.Object)
 	}
-	if !reflect.DeepEqual(got.GetLabels(), v1alpha1.TenantLabels("Project", "shop", "acme", "shop")) {
+	if !reflect.DeepEqual(got.GetLabels(), commonv1.TenantLabels("Project", "shop", "acme", "shop")) {
 		t.Fatalf("labels = %v", got.GetLabels())
 	}
 	hard, _, _ := unstructured.NestedStringMap(got.Object, "spec", "hard")
@@ -146,7 +148,7 @@ func TestDesiredQuota(t *testing.T) {
 		"requests.cpu":     "8",
 		"requests.memory":  "16Gi",
 		"requests.storage": "200Gi",
-		"count/virtualmachines.bedrock.cloudyfolks.io": "5",
+		"count/virtualmachines.compute.cloudyfolks.io": "5",
 	}
 	if !reflect.DeepEqual(hard, want) {
 		t.Fatalf("hard = %v", hard)
@@ -176,11 +178,11 @@ func TestProjectStatusReady(t *testing.T) {
 	if got.Namespace != "acme-shop" || got.Subnet != "10.100.3.0/24" || got.Usage.CPU.String() != "2" || got.ObservedGeneration != 2 {
 		t.Fatalf("got %+v", got)
 	}
-	for _, name := range []string{ConditionAdmitted, ConditionNamespaceReady, ConditionSubnetReady, ConditionQuotaReady, ConditionAccessReady, v1alpha1.ConditionReady} {
+	for _, name := range []string{ConditionAdmitted, ConditionNamespaceReady, ConditionSubnetReady, ConditionQuotaReady, ConditionAccessReady, commonv1.ConditionReady} {
 		requireCondition(t, got.Conditions, name, metav1.ConditionTrue, "")
 	}
-	requireCondition(t, got.Conditions, v1alpha1.ConditionProgressing, metav1.ConditionFalse, "")
-	requireCondition(t, got.Conditions, v1alpha1.ConditionDegraded, metav1.ConditionFalse, "")
+	requireCondition(t, got.Conditions, commonv1.ConditionProgressing, metav1.ConditionFalse, "")
+	requireCondition(t, got.Conditions, commonv1.ConditionDegraded, metav1.ConditionFalse, "")
 	for _, condition := range got.Conditions {
 		if condition.ObservedGeneration != 2 {
 			t.Fatalf("%s observedGeneration = %d", condition.Type, condition.ObservedGeneration)
@@ -192,7 +194,7 @@ func TestProjectStatusNotAdmitted(t *testing.T) {
 	in := ProjectObservation{Project: shopProject(), TenantFound: true, Decision: Decision{Reason: ReasonProjectQuotaExceeded, Message: "tenant acme allows 1 projects"}}
 	got := ProjectStatus(in)
 	requireCondition(t, got.Conditions, ConditionAdmitted, metav1.ConditionFalse, ReasonProjectQuotaExceeded)
-	requireCondition(t, got.Conditions, v1alpha1.ConditionReady, metav1.ConditionFalse, ReasonProjectQuotaExceeded)
+	requireCondition(t, got.Conditions, commonv1.ConditionReady, metav1.ConditionFalse, ReasonProjectQuotaExceeded)
 	if got.Namespace != "" || got.Subnet != "" || len(got.Conditions) != 4 {
 		t.Fatalf("got %+v", got)
 	}
@@ -207,17 +209,17 @@ func TestProjectStatusProgressingAndDegraded(t *testing.T) {
 	waiting := readySteps()
 	waiting.Subnet = Step{Reason: ReasonWaitingForSubnet, Message: "waiting"}
 	got := ProjectStatus(waiting)
-	requireCondition(t, got.Conditions, v1alpha1.ConditionProgressing, metav1.ConditionTrue, "")
-	requireCondition(t, got.Conditions, v1alpha1.ConditionDegraded, metav1.ConditionFalse, "")
-	requireCondition(t, got.Conditions, v1alpha1.ConditionReady, metav1.ConditionFalse, ReasonWaitingForSubnet)
+	requireCondition(t, got.Conditions, commonv1.ConditionProgressing, metav1.ConditionTrue, "")
+	requireCondition(t, got.Conditions, commonv1.ConditionDegraded, metav1.ConditionFalse, "")
+	requireCondition(t, got.Conditions, commonv1.ConditionReady, metav1.ConditionFalse, ReasonWaitingForSubnet)
 
 	conflict := ProjectObservation{Project: shopProject(), TenantFound: true, Decision: Decision{Admitted: true, QuotaAllowed: true}, Namespace: Step{Reason: ReasonNamespaceConflict}}
-	requireCondition(t, ProjectStatus(conflict).Conditions, v1alpha1.ConditionDegraded, metav1.ConditionTrue, "")
+	requireCondition(t, ProjectStatus(conflict).Conditions, commonv1.ConditionDegraded, metav1.ConditionTrue, "")
 }
 
 func TestProjectStatusPendingSteps(t *testing.T) {
 	in := ProjectObservation{Project: shopProject(), TenantFound: true, Decision: Decision{Admitted: true, QuotaAllowed: true}, Namespace: Step{Ready: true, Reason: ReasonCreated}}
-	requireCondition(t, ProjectStatus(in).Conditions, v1alpha1.ConditionReady, metav1.ConditionFalse, ReasonPending)
+	requireCondition(t, ProjectStatus(in).Conditions, commonv1.ConditionReady, metav1.ConditionFalse, ReasonPending)
 }
 
 func TestProjectStatusKeepsTheNamespaceOfAProvisionedProject(t *testing.T) {
@@ -231,11 +233,11 @@ func TestProjectStatusKeepsTheNamespaceOfAProvisionedProject(t *testing.T) {
 		t.Fatalf("namespace = %q", got.Namespace)
 	}
 	requireCondition(t, got.Conditions, ConditionQuotaReady, metav1.ConditionFalse, ReasonTenantQuotaExceeded)
-	requireCondition(t, got.Conditions, v1alpha1.ConditionDegraded, metav1.ConditionTrue, "")
+	requireCondition(t, got.Conditions, commonv1.ConditionDegraded, metav1.ConditionTrue, "")
 }
 
 func TestDefaultNetworkPolicyLetsOnlyTheUploadProxyInFromOutside(t *testing.T) {
-	project := v1alpha1.Project{ObjectMeta: metav1.ObjectMeta{Name: "shop"}, Spec: v1alpha1.ProjectSpec{TenantRef: "acme"}}
+	project := iamv1.Project{ObjectMeta: metav1.ObjectMeta{Name: "shop"}, Spec: iamv1.ProjectSpec{TenantRef: "acme"}}
 	peers := DesiredNetworkPolicy(project).Spec.Ingress[0].From
 	if len(peers) != 2 {
 		t.Fatalf("peers = %+v", peers)

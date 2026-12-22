@@ -12,7 +12,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 )
 
 var tenantRanges = ClusterRanges{Management: "10.0.10.0/24", Join: "100.64.0.0/16", Pod: "10.16.0.0/16", Service: "10.96.0.0/12"}
@@ -216,7 +216,7 @@ func TestSweeperDoesNotSweepTenantManagementSubnets(t *testing.T) {
 func withManagementCIDR(t *testing.T, c client.Client) {
 	t.Helper()
 	ctx := context.Background()
-	cluster := &v1alpha1.Cluster{ObjectMeta: metav1.ObjectMeta{Name: v1alpha1.ClusterName}, Spec: v1alpha1.ClusterSpec{API: v1alpha1.APISpec{VIP: "10.0.10.10"}, ManagementCIDR: "10.0.10.0/24"}}
+	cluster := &platformv1.Cluster{ObjectMeta: metav1.ObjectMeta{Name: platformv1.ClusterName}, Spec: platformv1.ClusterSpec{API: platformv1.APISpec{VIP: "10.0.10.10"}, ManagementCIDR: "10.0.10.0/24"}}
 	if err := c.Create(ctx, cluster); err != nil {
 		t.Fatal(err)
 	}
@@ -252,7 +252,7 @@ func TestUnderlayReconcilerRendersNothingWithoutAManagementRange(t *testing.T) {
 }
 
 func TestClusterRangesTakeTheNetworksOfTheCluster(t *testing.T) {
-	cluster := v1alpha1.Cluster{Spec: v1alpha1.ClusterSpec{ManagementCIDR: "10.0.10.0/24", PodCIDR: "172.20.0.0/16", ServiceCIDR: "172.21.0.0/16", JoinCIDR: "172.22.0.0/16"}}
+	cluster := platformv1.Cluster{Spec: platformv1.ClusterSpec{ManagementCIDR: "10.0.10.0/24", PodCIDR: "172.20.0.0/16", ServiceCIDR: "172.21.0.0/16", JoinCIDR: "172.22.0.0/16"}}
 	got := ClusterRangesOf(cluster)
 	want := ClusterRanges{Management: "10.0.10.0/24", Pod: "172.20.0.0/16", Service: "172.21.0.0/16", Join: "172.22.0.0/16"}
 	if got != want {

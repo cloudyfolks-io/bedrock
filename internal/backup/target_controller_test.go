@@ -19,7 +19,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	bedrockapi "github.com/cloudyfolks-io/bedrock/api"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 )
 
 const (
@@ -30,7 +31,7 @@ const (
 func setSetting(t *testing.T, key, value string) {
 	t.Helper()
 	ctx := context.Background()
-	setting := &v1alpha1.Setting{ObjectMeta: metav1.ObjectMeta{Name: key}}
+	setting := &platformv1.Setting{ObjectMeta: metav1.ObjectMeta{Name: key}}
 	err := k8sClient.Get(ctx, client.ObjectKeyFromObject(setting), setting)
 	if errors.IsNotFound(err) {
 		setting.Spec.Value = value
@@ -295,12 +296,12 @@ func TestTargetWithoutVeleroCRDsRequeues(t *testing.T) {
 	if err := corev1.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
 	}
-	if err := v1alpha1.AddToScheme(scheme); err != nil {
+	if err := bedrockapi.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
 	}
 	objects := []client.Object{
-		&v1alpha1.Setting{ObjectMeta: metav1.ObjectMeta{Name: "backup.target"}, Spec: v1alpha1.SettingSpec{Value: e2eTarget}},
-		&v1alpha1.Setting{ObjectMeta: metav1.ObjectMeta{Name: "backup.credentials-secret"}, Spec: v1alpha1.SettingSpec{Value: e2eSecretName}},
+		&platformv1.Setting{ObjectMeta: metav1.ObjectMeta{Name: "backup.target"}, Spec: platformv1.SettingSpec{Value: e2eTarget}},
+		&platformv1.Setting{ObjectMeta: metav1.ObjectMeta{Name: "backup.credentials-secret"}, Spec: platformv1.SettingSpec{Value: e2eSecretName}},
 		&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: e2eSecretName, Namespace: SystemNamespace}, Data: map[string][]byte{"access-key-id": []byte(testAccessKey), "secret-access-key": []byte(testSecretKey), "repository-password": []byte(testRepoPasswd)}},
 	}
 	missing := func(context.Context, client.WithWatch, runtime.ApplyConfiguration, ...client.ApplyOption) error {
@@ -335,7 +336,7 @@ func TestTargetEventsHideCredentialsInTheURL(t *testing.T) {
 	if strings.Contains(events[0], testAccessKey) || strings.Contains(events[0], "wJalrXUtnFEMI") {
 		t.Fatalf("event leaks the URL: %s", events[0])
 	}
-	setting := &v1alpha1.Setting{}
+	setting := &platformv1.Setting{}
 	if err := k8sClient.Get(context.Background(), client.ObjectKey{Name: "backup.target"}, setting); err != nil {
 		t.Fatal(err)
 	}
@@ -374,7 +375,7 @@ func TestTargetReadsCredentialsThroughTheAPIReader(t *testing.T) {
 
 func ensureCluster(t *testing.T) {
 	t.Helper()
-	cluster := &v1alpha1.Cluster{ObjectMeta: metav1.ObjectMeta{Name: v1alpha1.ClusterName}, Spec: v1alpha1.ClusterSpec{API: v1alpha1.APISpec{VIP: "10.0.0.250"}}}
+	cluster := &platformv1.Cluster{ObjectMeta: metav1.ObjectMeta{Name: platformv1.ClusterName}, Spec: platformv1.ClusterSpec{API: platformv1.APISpec{VIP: "10.0.0.250"}}}
 	if err := k8sClient.Create(context.Background(), cluster); err != nil && !errors.IsAlreadyExists(err) {
 		t.Fatal(err)
 	}
@@ -382,11 +383,11 @@ func ensureCluster(t *testing.T) {
 
 func targetAvailable(t *testing.T) *metav1.Condition {
 	t.Helper()
-	var cluster v1alpha1.Cluster
-	if err := k8sClient.Get(context.Background(), client.ObjectKey{Name: v1alpha1.ClusterName}, &cluster); err != nil {
+	var cluster platformv1.Cluster
+	if err := k8sClient.Get(context.Background(), client.ObjectKey{Name: platformv1.ClusterName}, &cluster); err != nil {
 		t.Fatal(err)
 	}
-	return meta.FindStatusCondition(cluster.Status.Conditions, v1alpha1.ConditionBackupTargetAvailable)
+	return meta.FindStatusCondition(cluster.Status.Conditions, platformv1.ConditionBackupTargetAvailable)
 }
 
 func setLocationPhase(t *testing.T, phase, message string) {

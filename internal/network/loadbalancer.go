@@ -8,7 +8,7 @@ import (
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	networkv1 "github.com/cloudyfolks-io/bedrock/api/network/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/network/fabric"
 )
 
@@ -30,16 +30,16 @@ type ListenerInput struct {
 	Listeners   []Listener
 }
 
-func listenerProtocol(spec v1alpha1.LoadBalancerListener) string {
+func listenerProtocol(spec networkv1.LoadBalancerListener) string {
 	if spec.Protocol == "" {
-		return v1alpha1.LoadBalancerProtocolTCP
+		return networkv1.LoadBalancerProtocolTCP
 	}
 	return strings.ToUpper(spec.Protocol)
 }
 
 const containerTargetPrefix = "Container/"
 
-func TargetKey(target v1alpha1.LoadBalancerTarget) string {
+func TargetKey(target networkv1.LoadBalancerTarget) string {
 	if target.ContainerRef != "" {
 		return containerTargetPrefix + target.ContainerRef
 	}
@@ -51,14 +51,14 @@ func TargetKey(target v1alpha1.LoadBalancerTarget) string {
 // Without it a TCP listener follows the default of the cluster, and a UDP
 // listener is off: a UDP check takes a backend out on an ICMP port
 // unreachable, which some appliances send on purpose.
-func ListenerHealthCheck(spec v1alpha1.LoadBalancerListener, tcpDefault bool) bool {
+func ListenerHealthCheck(spec networkv1.LoadBalancerListener, tcpDefault bool) bool {
 	if spec.HealthCheck != nil {
 		return spec.HealthCheck.Enabled == nil || *spec.HealthCheck.Enabled
 	}
-	return tcpDefault && listenerProtocol(spec) == v1alpha1.LoadBalancerProtocolTCP
+	return tcpDefault && listenerProtocol(spec) == networkv1.LoadBalancerProtocolTCP
 }
 
-func BuildListeners(spec []v1alpha1.LoadBalancerListener, addresses map[string][]string, tcpHealthCheck bool) ([]Listener, []string, *Violation) {
+func BuildListeners(spec []networkv1.LoadBalancerListener, addresses map[string][]string, tcpHealthCheck bool) ([]Listener, []string, *Violation) {
 	listeners := make([]Listener, 0, len(spec))
 	var missing []string
 	for _, s := range spec {

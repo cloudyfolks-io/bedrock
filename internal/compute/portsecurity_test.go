@@ -3,7 +3,7 @@ package compute
 import (
 	"testing"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	computev1 "github.com/cloudyfolks-io/bedrock/api/compute/v1alpha1"
 )
 
 func TestPortSecurityIsOffOnlyWhenTheFieldIsFalse(t *testing.T) {
@@ -13,7 +13,7 @@ func TestPortSecurityIsOffOnlyWhenTheFieldIsFalse(t *testing.T) {
 		want  bool
 	}{"unset": {nil, false}, "true": {&on, false}, "false": {&off, true}}
 	for label, c := range cases {
-		if got := portSecurityOff(v1alpha1.VMNetwork{SubnetRef: "default", PortSecurity: c.field}); got != c.want {
+		if got := portSecurityOff(computev1.VMNetwork{SubnetRef: "default", PortSecurity: c.field}); got != c.want {
 			t.Errorf("%s: got %v, want %v", label, got, c.want)
 		}
 	}

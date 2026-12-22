@@ -11,22 +11,24 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	computev1 "github.com/cloudyfolks-io/bedrock/api/compute/v1alpha1"
+	databasev1 "github.com/cloudyfolks-io/bedrock/api/database/v1alpha1"
+	networkv1 "github.com/cloudyfolks-io/bedrock/api/network/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/network"
 )
 
-func pinned(address string) func(*v1alpha1.VirtualMachine) {
-	return func(vm *v1alpha1.VirtualMachine) { vm.Spec.Networks[0].Address = address }
+func pinned(address string) func(*computev1.VirtualMachine) {
+	return func(vm *computev1.VirtualMachine) { vm.Spec.Networks[0].Address = address }
 }
 
-func pinnedWithoutDisks(address string) func(*v1alpha1.VirtualMachine) {
-	return func(vm *v1alpha1.VirtualMachine) {
+func pinnedWithoutDisks(address string) func(*computev1.VirtualMachine) {
+	return func(vm *computev1.VirtualMachine) {
 		vm.Spec.Disks = nil
 		pinned(address)(vm)
 	}
 }
 
-func requireAddressGate(t *testing.T, vm v1alpha1.VirtualMachine, reason string) {
+func requireAddressGate(t *testing.T, vm computev1.VirtualMachine, reason string) {
 	t.Helper()
 	requireReason(t, vm, reason)
 	if cond := conditionOf(vm, ConditionNetworkReady); cond == nil || cond.Status != metav1.ConditionFalse || cond.Reason != reason {
@@ -90,7 +92,7 @@ func TestVMRefusesAnAddressThatAnotherVMPins(t *testing.T) {
 	reconcileVM(t, r, ns, "a")
 	requirePresent(t, c, kubeVirtVMGVK, ns, "a")
 	requireReason(t, getVM(t, c, ns, "a"), "Starting")
-	must(t, c.Delete(context.Background(), &v1alpha1.VirtualMachine{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "a"}}))
+	must(t, c.Delete(context.Background(), &computev1.VirtualMachine{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "a"}}))
 	reconcileVM(t, r, ns, "b")
 	requirePresent(t, c, kubeVirtVMGVK, ns, "b")
 	requireReason(t, getVM(t, c, ns, "b"), "Starting")
@@ -99,9 +101,9 @@ func TestVMRefusesAnAddressThatAnotherVMPins(t *testing.T) {
 func TestVMRefusesAnAddressThatADatabaseRecorded(t *testing.T) {
 	c, _ := startEnv(t)
 	ns := seedPlatform(t, c)
-	db := &v1alpha1.Database{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "orders"}, Spec: v1alpha1.DatabaseSpec{Engine: v1alpha1.DatabaseEnginePostgreSQL, Version: "17", Class: "small", StorageGi: 10, Backup: v1alpha1.DatabaseBackupSpec{Enabled: true}}}
+	db := &databasev1.Database{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "orders"}, Spec: databasev1.DatabaseSpec{Engine: databasev1.DatabaseEnginePostgreSQL, Version: "17", Class: "small", StorageGi: 10, Backup: databasev1.DatabaseBackupSpec{Enabled: true}}}
 	must(t, c.Create(context.Background(), db))
-	db.Status.Addresses = []v1alpha1.DatabaseAddress{{Subnet: "default", IP: "10.100.0.70", Port: 5432}}
+	db.Status.Addresses = []databasev1.DatabaseAddress{{Subnet: "default", IP: "10.100.0.70", Port: 5432}}
 	must(t, c.Status().Update(context.Background(), db))
 	createVM(t, c, ns, "web-1", pinnedWithoutDisks("10.100.0.70"))
 	reconcileVM(t, newVMReconciler(c), ns, "web-1")
@@ -114,9 +116,9 @@ func TestVMAcceptsTheSameAddressOnAnotherSubnet(t *testing.T) {
 	ns := seedPlatform(t, c)
 	createSubnet(t, c, ns, "backend", metav1.ConditionTrue)
 	createVM(t, c, ns, "a", pinnedWithoutDisks("10.100.0.50"))
-	createVM(t, c, ns, "b", func(vm *v1alpha1.VirtualMachine) {
+	createVM(t, c, ns, "b", func(vm *computev1.VirtualMachine) {
 		vm.Spec.Disks = nil
-		vm.Spec.Networks = []v1alpha1.VMNetwork{{SubnetRef: "backend", Address: "10.100.0.50", SecurityGroups: []string{"web"}}}
+		vm.Spec.Networks = []computev1.VMNetwork{{SubnetRef: "backend", Address: "10.100.0.50", SecurityGroups: []string{"web"}}}
 	})
 	r := newVMReconciler(c)
 	reconcileVM(t, r, ns, "a")
@@ -170,7 +172,7 @@ func TestVMRefusesTheGatewayAddress(t *testing.T) {
 func TestVMRefusesAnExcludedAddress(t *testing.T) {
 	c, _ := startEnv(t)
 	ns := seedPlatform(t, c)
-	var subnet v1alpha1.Subnet
+	var subnet networkv1.Subnet
 	must(t, c.Get(context.Background(), client.ObjectKey{Namespace: ns, Name: "default"}, &subnet))
 	subnet.Spec.ExcludeIPs = []string{"10.100.0.20..10.100.0.30"}
 	must(t, c.Update(context.Background(), &subnet))
@@ -196,13 +198,13 @@ func TestVMRefusesAnAddressOutsideTheSubnet(t *testing.T) {
 }
 
 func TestPinnedBy(t *testing.T) {
-	at := func(name string, created int64, subnet, address string) v1alpha1.VirtualMachine {
-		return v1alpha1.VirtualMachine{
+	at := func(name string, created int64, subnet, address string) computev1.VirtualMachine {
+		return computev1.VirtualMachine{
 			ObjectMeta: metav1.ObjectMeta{Name: name, CreationTimestamp: metav1.NewTime(time.Unix(created, 0))},
-			Spec:       v1alpha1.VirtualMachineSpec{Networks: []v1alpha1.VMNetwork{{SubnetRef: subnet, Address: address}}},
+			Spec:       computev1.VirtualMachineSpec{Networks: []computev1.VMNetwork{{SubnetRef: subnet, Address: address}}},
 		}
 	}
-	vms := []v1alpha1.VirtualMachine{
+	vms := []computev1.VirtualMachine{
 		at("old", 100, "default", "10.100.0.50"),
 		at("young", 300, "default", "10.100.0.51"),
 		at("tie-a", 200, "default", "10.100.0.52"),
@@ -211,7 +213,7 @@ func TestPinnedBy(t *testing.T) {
 		at("auto", 100, "default", ""),
 	}
 	cases := map[string]struct {
-		vm      v1alpha1.VirtualMachine
+		vm      computev1.VirtualMachine
 		subnet  string
 		address string
 		holder  string
@@ -284,7 +286,7 @@ func TestPinnedVMRequeuesUntilItsAddressIsAllocated(t *testing.T) {
 	c, _ := startEnv(t)
 	ns := seedPlatform(t, c)
 	createVM(t, c, ns, "web-1", pinned("10.100.0.50"))
-	createVM(t, c, ns, "halted", func(vm *v1alpha1.VirtualMachine) {
+	createVM(t, c, ns, "halted", func(vm *computev1.VirtualMachine) {
 		pinnedWithoutDisks("10.100.0.51")(vm)
 		vm.Spec.Running = false
 	})
@@ -315,22 +317,22 @@ func TestRunningPodKeepsItsAddressWhenTheNICIsAttachedAgain(t *testing.T) {
 	c, _ := startEnv(t)
 	ns := seedPlatform(t, c)
 	createSubnet(t, c, ns, "backend", metav1.ConditionTrue)
-	createVM(t, c, ns, "web-1", func(vm *v1alpha1.VirtualMachine) {
+	createVM(t, c, ns, "web-1", func(vm *computev1.VirtualMachine) {
 		vm.Spec.Disks = nil
-		vm.Spec.Networks = []v1alpha1.VMNetwork{{SubnetRef: "default", Address: "10.100.0.50", SecurityGroups: []string{"web"}}, {SubnetRef: "backend", SecurityGroups: []string{"web"}}}
+		vm.Spec.Networks = []computev1.VMNetwork{{SubnetRef: "default", Address: "10.100.0.50", SecurityGroups: []string{"web"}}, {SubnetRef: "backend", SecurityGroups: []string{"web"}}}
 	})
 	r := newVMReconciler(c)
 	launcherPodFor(t, c, ns, "launcher-web-1", "web-1", allocatedAnnotations(ns, "10.100.0.50"), map[string]string{})
 	reconcileVM(t, r, ns, "web-1")
 	reconcileVM(t, r, ns, "web-1")
-	setNetworks := func(networks []v1alpha1.VMNetwork) {
+	setNetworks := func(networks []computev1.VMNetwork) {
 		vm := getVM(t, c, ns, "web-1")
 		vm.Spec.Networks = networks
 		must(t, c.Update(context.Background(), &vm))
 		reconcileVM(t, r, ns, "web-1")
 	}
-	setNetworks([]v1alpha1.VMNetwork{{SubnetRef: "backend", SecurityGroups: []string{"web"}}})
-	setNetworks([]v1alpha1.VMNetwork{{SubnetRef: "backend", SecurityGroups: []string{"web"}}, {SubnetRef: "default", Address: "10.100.0.77", SecurityGroups: []string{"web"}}})
+	setNetworks([]computev1.VMNetwork{{SubnetRef: "backend", SecurityGroups: []string{"web"}}})
+	setNetworks([]computev1.VMNetwork{{SubnetRef: "backend", SecurityGroups: []string{"web"}}, {SubnetRef: "default", Address: "10.100.0.77", SecurityGroups: []string{"web"}}})
 	var pod corev1.Pod
 	must(t, c.Get(context.Background(), client.ObjectKey{Namespace: ns, Name: "launcher-web-1"}, &pod))
 	if got := pod.Annotations["default."+ns+".fabric.cloudyfolks.io/ip_address"]; got != "10.100.0.50" {

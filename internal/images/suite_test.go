@@ -18,7 +18,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	bedrockapi "github.com/cloudyfolks-io/bedrock/api"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/testenv"
 )
 
@@ -28,7 +29,7 @@ func testScheme(t *testing.T) *runtime.Scheme {
 	if err := clientgoscheme.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
 	}
-	if err := v1alpha1.AddToScheme(scheme); err != nil {
+	if err := bedrockapi.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
 	}
 	return scheme
@@ -67,7 +68,7 @@ func ensureNamespace(t *testing.T, c client.Client, name string, labels map[stri
 
 func tenantNamespace(t *testing.T, c client.Client, name string) {
 	t.Helper()
-	ensureNamespace(t, c, name, map[string]string{v1alpha1.LabelTenant: "acme", v1alpha1.LabelProject: "web"})
+	ensureNamespace(t, c, name, map[string]string{commonv1.LabelTenant: "acme", commonv1.LabelProject: "web"})
 }
 
 func createClaim(t *testing.T, c client.Client, namespace, name, size string) *corev1.PersistentVolumeClaim {

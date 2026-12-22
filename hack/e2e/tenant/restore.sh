@@ -137,9 +137,9 @@ restore_setting() {
 # Cluster is to be removed again when it is empty before a step sets it.
 record_management_cidr() {
   local current
-  current=$(kubectl get cluster cluster -o jsonpath='{.spec.managementCIDR}') || return 1
+  current=$(kubectl get cluster.platform.cloudyfolks.io cluster -o jsonpath='{.spec.managementCIDR}') || return 1
   [ -n "$current" ] && return 0
-  restore_record "$1/management-cidr" kubectl patch cluster cluster --type merge -p '{"spec":{"managementCIDR":null}}'
+  restore_record "$1/management-cidr" kubectl patch cluster.platform.cloudyfolks.io cluster --type merge -p '{"spec":{"managementCIDR":null}}'
 }
 
 # record_host_management PREFIX: record spec.management.enabled of every

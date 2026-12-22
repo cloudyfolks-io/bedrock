@@ -21,12 +21,15 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	iamv1 "github.com/cloudyfolks-io/bedrock/api/iam/v1alpha1"
+	networkv1 "github.com/cloudyfolks-io/bedrock/api/network/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/network"
 	"github.com/cloudyfolks-io/bedrock/internal/ssa"
 )
 
-var tenantGVK = v1alpha1.GroupVersion.WithKind("Tenant")
+var tenantGVK = iamv1.GroupVersion.WithKind("Tenant")
 
 const (
 	tenantFinalizer  = "bedrock.cloudyfolks.io/tenancy"
@@ -39,7 +42,7 @@ type TenantReconciler struct {
 }
 
 func (r *TenantReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
-	var tenant v1alpha1.Tenant
+	var tenant iamv1.Tenant
 	if err := r.Client.Get(ctx, req.NamespacedName, &tenant); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
@@ -75,7 +78,7 @@ func (r *TenantReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 	return ctrl.Result{RequeueAfter: Interval}, errors.Join(networkErr, ownersErr)
 }
 
-func (r *TenantReconciler) providerNetworks(ctx context.Context, tenant v1alpha1.Tenant) ([]string, error) {
+func (r *TenantReconciler) providerNetworks(ctx context.Context, tenant iamv1.Tenant) ([]string, error) {
 	cfg, err := network.LoadConfig(ctx, r.Reader)
 	if err != nil {
 		return tenant.Status.ProviderNetworks, err
@@ -84,7 +87,7 @@ func (r *TenantReconciler) providerNetworks(ctx context.Context, tenant v1alpha1
 }
 
 func (r *TenantReconciler) allTenants(ctx context.Context, _ client.Object) []reconcile.Request {
-	var tenants v1alpha1.TenantList
+	var tenants iamv1.TenantList
 	if err := r.Client.List(ctx, &tenants); err != nil {
 		logf.FromContext(ctx).Error(err, "list the tenants")
 		return nil
@@ -100,48 +103,48 @@ func isProviderNetworksSetting(obj client.Object) bool {
 	return obj.GetName() == network.SettingProviderNetworks
 }
 
-func (r *TenantReconciler) listOfTenant(ctx context.Context, tenant string) ([]v1alpha1.Project, []v1alpha1.Network, error) {
-	var projects v1alpha1.ProjectList
+func (r *TenantReconciler) listOfTenant(ctx context.Context, tenant string) ([]iamv1.Project, []networkv1.Network, error) {
+	var projects iamv1.ProjectList
 	if err := r.Client.List(ctx, &projects); err != nil {
 		return nil, nil, err
 	}
-	var networks v1alpha1.NetworkList
+	var networks networkv1.NetworkList
 	if err := r.Client.List(ctx, &networks); err != nil {
 		return nil, nil, err
 	}
 	return projectsOfTenant(tenant, projects.Items), networksOfTenant(tenant, networks.Items), nil
 }
 
-func (r *TenantReconciler) applyNetwork(ctx context.Context, tenant v1alpha1.Tenant, networks []v1alpha1.Network) error {
+func (r *TenantReconciler) applyNetwork(ctx context.Context, tenant iamv1.Tenant, networks []networkv1.Network) error {
 	desired := DesiredNetwork(tenant, defaultNetworkOf(tenant.Name, networks))
-	return ssa.Apply(ctx, r.Client, WithOwner(&desired, &tenant, tenantGVK), v1alpha1.TenancyFieldManager)
+	return ssa.Apply(ctx, r.Client, WithOwner(&desired, &tenant, tenantGVK), iamv1.TenancyFieldManager)
 }
 
-func (r *TenantReconciler) applyOwners(ctx context.Context, tenant v1alpha1.Tenant, projects []v1alpha1.Project, networks []v1alpha1.Network) error {
-	projectNames := objectNames(projects, func(project v1alpha1.Project) string { return project.Name })
-	networkNames := objectNames(networks, func(network v1alpha1.Network) string { return network.Name })
+func (r *TenantReconciler) applyOwners(ctx context.Context, tenant iamv1.Tenant, projects []iamv1.Project, networks []networkv1.Network) error {
+	projectNames := objectNames(projects, func(project iamv1.Project) string { return project.Name })
+	networkNames := objectNames(networks, func(network networkv1.Network) string { return network.Name })
 	role, binding := OwnerRole(tenant, projectNames, networkNames), OwnerBinding(tenant)
 	return errors.Join(
-		ssa.Apply(ctx, r.Client, WithOwner(&role, &tenant, tenantGVK), v1alpha1.TenancyFieldManager),
-		ssa.Apply(ctx, r.Client, WithOwner(&binding, &tenant, tenantGVK), v1alpha1.TenancyFieldManager),
+		ssa.Apply(ctx, r.Client, WithOwner(&role, &tenant, tenantGVK), iamv1.TenancyFieldManager),
+		ssa.Apply(ctx, r.Client, WithOwner(&binding, &tenant, tenantGVK), iamv1.TenancyFieldManager),
 	)
 }
 
-func (r *TenantReconciler) observeNetwork(ctx context.Context, tenant v1alpha1.Tenant) *v1alpha1.Network {
-	var network v1alpha1.Network
-	if err := r.Client.Get(ctx, client.ObjectKey{Name: v1alpha1.DefaultNetworkName(tenant.Name)}, &network); err != nil {
+func (r *TenantReconciler) observeNetwork(ctx context.Context, tenant iamv1.Tenant) *networkv1.Network {
+	var network networkv1.Network
+	if err := r.Client.Get(ctx, client.ObjectKey{Name: iamv1.DefaultNetworkName(tenant.Name)}, &network); err != nil {
 		return nil
 	}
 	return &network
 }
 
-func (r *TenantReconciler) writeStatus(ctx context.Context, tenant v1alpha1.Tenant, status v1alpha1.TenantStatus) {
-	body := v1alpha1.Tenant{
-		TypeMeta:   metav1.TypeMeta{APIVersion: v1alpha1.GroupVersion.String(), Kind: "Tenant"},
+func (r *TenantReconciler) writeStatus(ctx context.Context, tenant iamv1.Tenant, status iamv1.TenantStatus) {
+	body := iamv1.Tenant{
+		TypeMeta:   metav1.TypeMeta{APIVersion: iamv1.GroupVersion.String(), Kind: "Tenant"},
 		ObjectMeta: metav1.ObjectMeta{Name: tenant.Name},
 		Status:     status,
 	}
-	if err := ssa.ApplyStatus(ctx, r.Client, &body, v1alpha1.TenancyFieldManager); err != nil && !apierrors.IsNotFound(err) {
+	if err := ssa.ApplyStatus(ctx, r.Client, &body, iamv1.TenancyFieldManager); err != nil && !apierrors.IsNotFound(err) {
 		logf.FromContext(ctx).Error(err, "write the tenant status", "tenant", tenant.Name)
 	}
 }
@@ -149,22 +152,22 @@ func (r *TenantReconciler) writeStatus(ctx context.Context, tenant v1alpha1.Tena
 func (r *TenantReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		Named("tenant").
-		For(&v1alpha1.Tenant{}).
-		Watches(&v1alpha1.Network{}, handler.EnqueueRequestsFromMapFunc(tenantOfNetwork)).
-		Watches(&v1alpha1.Project{}, handler.EnqueueRequestsFromMapFunc(tenantOfProject)).
-		Watches(&v1alpha1.Setting{}, handler.EnqueueRequestsFromMapFunc(r.allTenants), builder.WithPredicates(predicate.NewPredicateFuncs(isProviderNetworksSetting))).
+		For(&iamv1.Tenant{}).
+		Watches(&networkv1.Network{}, handler.EnqueueRequestsFromMapFunc(tenantOfNetwork)).
+		Watches(&iamv1.Project{}, handler.EnqueueRequestsFromMapFunc(tenantOfProject)).
+		Watches(&platformv1.Setting{}, handler.EnqueueRequestsFromMapFunc(r.allTenants), builder.WithPredicates(predicate.NewPredicateFuncs(isProviderNetworksSetting))).
 		Owns(&rbacv1.ClusterRole{}).
 		Owns(&rbacv1.ClusterRoleBinding{}).
 		Complete(r)
 }
 
-func (r *TenantReconciler) holdFinalizer(ctx context.Context, tenant v1alpha1.Tenant) (v1alpha1.Tenant, error) {
+func (r *TenantReconciler) holdFinalizer(ctx context.Context, tenant iamv1.Tenant) (iamv1.Tenant, error) {
 	if controllerutil.ContainsFinalizer(&tenant, tenantFinalizer) {
 		return tenant, nil
 	}
-	var fresh v1alpha1.Tenant
+	var fresh iamv1.Tenant
 	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
-		fresh = v1alpha1.Tenant{}
+		fresh = iamv1.Tenant{}
 		if err := r.Reader.Get(ctx, client.ObjectKeyFromObject(&tenant), &fresh); err != nil {
 			return err
 		}
@@ -172,14 +175,14 @@ func (r *TenantReconciler) holdFinalizer(ctx context.Context, tenant v1alpha1.Te
 		if !controllerutil.AddFinalizer(&fresh, tenantFinalizer) {
 			return nil
 		}
-		return r.Client.Patch(ctx, &fresh, client.MergeFromWithOptions(base, client.MergeFromWithOptimisticLock{}), client.FieldOwner(v1alpha1.TenancyFieldManager))
+		return r.Client.Patch(ctx, &fresh, client.MergeFromWithOptions(base, client.MergeFromWithOptimisticLock{}), client.FieldOwner(iamv1.TenancyFieldManager))
 	})
 	return fresh, err
 }
 
-func (r *TenantReconciler) releaseFinalizer(ctx context.Context, tenant v1alpha1.Tenant) error {
+func (r *TenantReconciler) releaseFinalizer(ctx context.Context, tenant iamv1.Tenant) error {
 	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
-		var fresh v1alpha1.Tenant
+		var fresh iamv1.Tenant
 		if err := r.Reader.Get(ctx, client.ObjectKeyFromObject(&tenant), &fresh); err != nil {
 			return client.IgnoreNotFound(err)
 		}
@@ -187,11 +190,11 @@ func (r *TenantReconciler) releaseFinalizer(ctx context.Context, tenant v1alpha1
 		if !controllerutil.RemoveFinalizer(&fresh, tenantFinalizer) {
 			return nil
 		}
-		return r.Client.Patch(ctx, &fresh, client.MergeFromWithOptions(base, client.MergeFromWithOptimisticLock{}), client.FieldOwner(v1alpha1.TenancyFieldManager))
+		return r.Client.Patch(ctx, &fresh, client.MergeFromWithOptions(base, client.MergeFromWithOptimisticLock{}), client.FieldOwner(iamv1.TenancyFieldManager))
 	})
 }
 
-func (r *TenantReconciler) teardown(ctx context.Context, tenant v1alpha1.Tenant) (ctrl.Result, error) {
+func (r *TenantReconciler) teardown(ctx context.Context, tenant iamv1.Tenant) (ctrl.Result, error) {
 	if !controllerutil.ContainsFinalizer(&tenant, tenantFinalizer) {
 		return ctrl.Result{}, nil
 	}
@@ -218,13 +221,13 @@ func (r *TenantReconciler) teardown(ctx context.Context, tenant v1alpha1.Tenant)
 	return ctrl.Result{}, r.releaseFinalizer(ctx, tenant)
 }
 
-func (r *TenantReconciler) waiting(ctx context.Context, tenant v1alpha1.Tenant, reason, message string) (ctrl.Result, error) {
+func (r *TenantReconciler) waiting(ctx context.Context, tenant iamv1.Tenant, reason, message string) (ctrl.Result, error) {
 	r.writeStatus(ctx, tenant, TerminatingStatus(tenant, reason, message))
 	return ctrl.Result{RequeueAfter: teardownInterval}, nil
 }
 
-func (r *TenantReconciler) removeProjects(ctx context.Context, tenant v1alpha1.Tenant) (int, int, error) {
-	var projects v1alpha1.ProjectList
+func (r *TenantReconciler) removeProjects(ctx context.Context, tenant iamv1.Tenant) (int, int, error) {
+	var projects iamv1.ProjectList
 	if err := r.Reader.List(ctx, &projects); err != nil {
 		return 0, 0, err
 	}
@@ -236,12 +239,12 @@ func (r *TenantReconciler) removeProjects(ctx context.Context, tenant v1alpha1.T
 		}
 	}
 	var namespaces corev1.NamespaceList
-	listErr := r.Reader.List(ctx, &namespaces, client.MatchingLabels{v1alpha1.LabelTenant: tenant.Name})
+	listErr := r.Reader.List(ctx, &namespaces, client.MatchingLabels{commonv1.LabelTenant: tenant.Name})
 	return len(owned), len(namespaces.Items), errors.Join(append(deleteErrs, listErr)...)
 }
 
-func (r *TenantReconciler) removeNetworks(ctx context.Context, tenant v1alpha1.Tenant) (int, error) {
-	var networks v1alpha1.NetworkList
+func (r *TenantReconciler) removeNetworks(ctx context.Context, tenant iamv1.Tenant) (int, error) {
+	var networks networkv1.NetworkList
 	if err := r.Reader.List(ctx, &networks); err != nil {
 		return 0, err
 	}
@@ -255,7 +258,7 @@ func (r *TenantReconciler) removeNetworks(ctx context.Context, tenant v1alpha1.T
 	return len(owned), errors.Join(deleteErrs...)
 }
 
-func (r *TenantReconciler) removeOwnerAccess(ctx context.Context, tenant v1alpha1.Tenant) error {
+func (r *TenantReconciler) removeOwnerAccess(ctx context.Context, tenant iamv1.Tenant) error {
 	role, binding := OwnerRole(tenant, nil, nil), OwnerBinding(tenant)
 	return errors.Join(
 		client.IgnoreNotFound(r.Client.Delete(ctx, &role)),

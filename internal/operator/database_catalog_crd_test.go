@@ -8,22 +8,22 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	databasev1 "github.com/cloudyfolks-io/bedrock/api/database/v1alpha1"
 )
 
 const pinnedImage = "ghcr.io/cloudnative-pg/postgresql:17.9-minimal-trixie@sha256:3c9f2df53e15f3fff0aee630beffe73936590333b7fd80f2239bf59b22a9852e"
 
-func databaseVersion(name, engine, major, image string) *v1alpha1.DatabaseVersion {
-	return &v1alpha1.DatabaseVersion{
+func databaseVersion(name, engine, major, image string) *databasev1.DatabaseVersion {
+	return &databasev1.DatabaseVersion{
 		ObjectMeta: metav1.ObjectMeta{Name: name},
-		Spec:       v1alpha1.DatabaseVersionSpec{Engine: engine, Major: major, Image: image, Port: 5432, Enabled: true},
+		Spec:       databasev1.DatabaseVersionSpec{Engine: engine, Major: major, Image: image, Port: 5432, Enabled: true},
 	}
 }
 
-func databaseClass(name string, minGi, maxGi int32) *v1alpha1.DatabaseClass {
-	return &v1alpha1.DatabaseClass{
+func databaseClass(name string, minGi, maxGi int32) *databasev1.DatabaseClass {
+	return &databasev1.DatabaseClass{
 		ObjectMeta: metav1.ObjectMeta{Name: name},
-		Spec: v1alpha1.DatabaseClassSpec{
+		Spec: databasev1.DatabaseClassSpec{
 			CPU: resource.MustParse("500m"), Memory: resource.MustParse("1Gi"),
 			MinStorageGi: minGi, MaxStorageGi: maxGi, Enabled: true,
 		},
@@ -67,7 +67,7 @@ func TestDatabaseVersionDefaultsToEnabledAndKeepsFalse(t *testing.T) {
 	raw := databaseVersion("postgresql-17", "postgresql", "17", pinnedImage)
 	raw.Spec.Enabled = false
 	createValid(t, c, raw)
-	var stored v1alpha1.DatabaseVersion
+	var stored databasev1.DatabaseVersion
 	if err := c.Get(ctx, client.ObjectKeyFromObject(raw), &stored); err != nil {
 		t.Fatal(err)
 	}

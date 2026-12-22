@@ -1,4 +1,4 @@
-apiVersion: bedrock.cloudyfolks.io/v1alpha1
+apiVersion: iam.cloudyfolks.io/v1alpha1
 kind: Group
 metadata:
   name: ops
@@ -17,7 +17,7 @@ type: Opaque
 stringData:
   bindPassword: reader-e2e-pw
 ---
-apiVersion: bedrock.cloudyfolks.io/v1alpha1
+apiVersion: iam.cloudyfolks.io/v1alpha1
 kind: IdentityProvider
 metadata:
   name: corp-ldap
@@ -54,7 +54,7 @@ type: Opaque
 stringData:
   clientSecret: dex-bedrock-client-secret
 ---
-apiVersion: bedrock.cloudyfolks.io/v1alpha1
+apiVersion: iam.cloudyfolks.io/v1alpha1
 kind: IdentityProvider
 metadata:
   name: dex
@@ -102,7 +102,7 @@ type: Opaque
 stringData:
   clientSecret: e2e-exchange-client-secret
 ---
-apiVersion: bedrock.cloudyfolks.io/v1alpha1
+apiVersion: iam.cloudyfolks.io/v1alpha1
 kind: OAuthClient
 metadata:
   name: e2e-exchange
@@ -118,7 +118,7 @@ spec:
     audiences:
       - dadehat-test
 ---
-apiVersion: bedrock.cloudyfolks.io/v1alpha1
+apiVersion: iam.cloudyfolks.io/v1alpha1
 kind: OAuthClient
 metadata:
   name: e2e-oidc

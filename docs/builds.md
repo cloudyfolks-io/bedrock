@@ -68,7 +68,7 @@ A Build that you create by hand has neither, and the operator never deletes it.
 The limits do not count the image in the registry. The operator never deletes an image.
 
 ```yaml
-apiVersion: bedrock.cloudyfolks.io/v1alpha1
+apiVersion: compute.cloudyfolks.io/v1alpha1
 kind: BuildConfig
 metadata:
   name: shop
@@ -93,7 +93,7 @@ curl -fsS -X POST \
   -H "Authorization: Bearer ${BEDROCK_TOKEN}" \
   -H 'Content-Type: application/json' \
   -d '{"name":"shop-1"}' \
-  "${BEDROCK_API}/apis/bedrock.cloudyfolks.io/v1alpha1/namespaces/acme-web/buildconfigs/shop/instantiate"
+  "${BEDROCK_API}/apis/compute.cloudyfolks.io/v1alpha1/namespaces/acme-web/buildconfigs/shop/instantiate"
 ```
 
 Set `BEDROCK_API` to the Bedrock API proxy URL and `BEDROCK_TOKEN` to a caller bearer token.

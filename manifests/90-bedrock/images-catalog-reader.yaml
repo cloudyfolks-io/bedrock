@@ -5,7 +5,7 @@ metadata:
   labels:
     bedrock.cloudyfolks.io/component: bedrock
 rules:
-  - apiGroups: [bedrock.cloudyfolks.io]
+  - apiGroups: [compute.cloudyfolks.io]
     resources: [clusterimages]
     verbs: [get, list, watch]
 ---

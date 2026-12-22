@@ -6,7 +6,7 @@ import (
 
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 )
 
 func jsonOf(raw []byte) *apiextensionsv1.JSON {
@@ -25,15 +25,15 @@ func TestValuesOfReadsFlatAndNestedKeys(t *testing.T) {
 		{"empty", `{}`, map[string]string{}},
 	}
 	for _, c := range cases {
-		got, err := valuesOf(v1alpha1.Addon{Spec: v1alpha1.AddonSpec{Values: jsonOf([]byte(c.raw))}})
+		got, err := valuesOf(platformv1.Addon{Spec: platformv1.AddonSpec{Values: jsonOf([]byte(c.raw))}})
 		if err != nil || !maps.Equal(got, c.want) {
 			t.Errorf("%s: got %v %v", c.name, got, err)
 		}
 	}
-	if got, err := valuesOf(v1alpha1.Addon{}); err != nil || len(got) != 0 {
+	if got, err := valuesOf(platformv1.Addon{}); err != nil || len(got) != 0 {
 		t.Errorf("nil values: %v %v", got, err)
 	}
-	if _, err := valuesOf(v1alpha1.Addon{Spec: v1alpha1.AddonSpec{Values: jsonOf([]byte(`[1]`))}}); err == nil {
+	if _, err := valuesOf(platformv1.Addon{Spec: platformv1.AddonSpec{Values: jsonOf([]byte(`[1]`))}}); err == nil {
 		t.Error("array accepted")
 	}
 }

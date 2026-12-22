@@ -6,7 +6,8 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	computev1 "github.com/cloudyfolks-io/bedrock/api/compute/v1alpha1"
+	storagev1 "github.com/cloudyfolks-io/bedrock/api/storage/v1alpha1"
 )
 
 type ClaimSource struct {
@@ -14,7 +15,7 @@ type ClaimSource struct {
 	SnapshotName, VolumeName string
 }
 
-func VolumeClaim(volume v1alpha1.Volume, labels map[string]string, source ClaimSource) (*unstructured.Unstructured, error) {
+func VolumeClaim(volume storagev1.Volume, labels map[string]string, source ClaimSource) (*unstructured.Unstructured, error) {
 	spec, err := claimSourceSpec(volume.Namespace, source)
 	if err != nil {
 		return nil, err
@@ -59,26 +60,26 @@ func VolumePhaseOf(dataVolumePhase, attachedTo string, capacityGi, requestedGi i
 	switch dataVolumePhase {
 	case "Succeeded":
 		if capacityGi == 0 {
-			return v1alpha1.VolumePhasePending
+			return computev1.VolumePhasePending
 		}
 		if capacityGi < requestedGi {
-			return v1alpha1.VolumePhaseResizing
+			return computev1.VolumePhaseResizing
 		}
 		return usablePhase(attachedTo)
 	case "WaitForFirstConsumer", "PendingPopulation":
 		return usablePhase(attachedTo)
 	case "Failed":
-		return v1alpha1.VolumePhaseFailed
+		return computev1.VolumePhaseFailed
 	default:
-		return v1alpha1.VolumePhasePending
+		return computev1.VolumePhasePending
 	}
 }
 
 func usablePhase(attachedTo string) string {
 	if attachedTo != "" {
-		return v1alpha1.VolumePhaseInUse
+		return computev1.VolumePhaseInUse
 	}
-	return v1alpha1.VolumePhaseAvailable
+	return computev1.VolumePhaseAvailable
 }
 
 func ActualSizeGi(capacity resource.Quantity) int32 {

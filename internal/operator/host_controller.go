@@ -16,7 +16,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/roles"
 )
 
@@ -46,7 +47,7 @@ func (r *HostReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.
 }
 
 func (r *HostReconciler) reconcileHost(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
-	var host v1alpha1.Host
+	var host platformv1.Host
 	err := r.Client.Get(ctx, req.NamespacedName, &host)
 	if apierrors.IsNotFound(err) {
 		return ctrl.Result{}, r.createHostFromNode(ctx, req.Name)
@@ -99,13 +100,13 @@ func (r *HostReconciler) reconcileHost(ctx context.Context, req ctrl.Request) (c
 
 // setStorageDevicesCondition says on the Host which of its devices the
 // operator leaves out of the CephCluster, and why.
-func setStorageDevicesCondition(status *v1alpha1.HostStatus, host v1alpha1.Host, live []string, adoptFSID string) {
+func setStorageDevicesCondition(status *platformv1.HostStatus, host platformv1.Host, live []string, adoptFSID string) {
 	condition := storageDevicesCondition(host, live, adoptFSID)
 	if condition == nil {
-		meta.RemoveStatusCondition(&status.Conditions, v1alpha1.ConditionStorageDevicesAccepted)
+		meta.RemoveStatusCondition(&status.Conditions, platformv1.ConditionStorageDevicesAccepted)
 		return
 	}
-	v1alpha1.SetCondition(&status.Conditions, *condition)
+	commonv1.SetCondition(&status.Conditions, *condition)
 }
 
 const (
@@ -119,7 +120,7 @@ const (
 // of a joined node goes: when its agent has reported since the node
 // registered and does not report the reason Importing any more. Else it
 // says when to look again.
-func importsSettled(node corev1.Node, host v1alpha1.Host, now time.Time) (bool, time.Duration) {
+func importsSettled(node corev1.Node, host platformv1.Host, now time.Time) (bool, time.Duration) {
 	if !slices.ContainsFunc(node.Spec.Taints, func(t corev1.Taint) bool { return t.Key == roles.ImagesImportingTaint }) {
 		return false, 0
 	}
@@ -129,7 +130,7 @@ func importsSettled(node corev1.Node, host v1alpha1.Host, now time.Time) (bool, 
 	}
 	reported := host.Status.ReportedAt != nil && !host.Status.ReportedAt.Time.Before(node.CreationTimestamp.Time)
 	importing := slices.ContainsFunc(host.Status.Conditions, func(c metav1.Condition) bool {
-		return c.Type == v1alpha1.ConditionImagesImported && c.Reason == v1alpha1.ReasonImagesImporting
+		return c.Type == platformv1.ConditionImagesImported && c.Reason == platformv1.ReasonImagesImporting
 	})
 	if reported && !importing {
 		return true, 0
@@ -137,8 +138,8 @@ func importsSettled(node corev1.Node, host v1alpha1.Host, now time.Time) (bool, 
 	return false, importsPoll
 }
 
-func (r *HostReconciler) ensureAdoptDevices(ctx context.Context, host v1alpha1.Host, cluster v1alpha1.Cluster) (v1alpha1.Host, error) {
-	devices := v1alpha1.AdoptHostDevices(cluster.Spec.Storage.Adopt, host.Name)
+func (r *HostReconciler) ensureAdoptDevices(ctx context.Context, host platformv1.Host, cluster platformv1.Cluster) (platformv1.Host, error) {
+	devices := platformv1.AdoptHostDevices(cluster.Spec.Storage.Adopt, host.Name)
 	if len(host.Spec.Storage.Devices) > 0 || len(devices) == 0 {
 		return host, nil
 	}
@@ -151,7 +152,7 @@ func (r *HostReconciler) ensureAdoptDevices(ctx context.Context, host v1alpha1.H
 }
 
 func (r *HostReconciler) allHostRequests(ctx context.Context) []reconcile.Request {
-	var hosts v1alpha1.HostList
+	var hosts platformv1.HostList
 	if err := r.Client.List(ctx, &hosts); err != nil {
 		return nil
 	}
@@ -175,21 +176,21 @@ func (r *HostReconciler) createHostFromNode(ctx context.Context, name string) er
 	if err != nil {
 		return err
 	}
-	devices := v1alpha1.AdoptHostDevices(cluster.Spec.Storage.Adopt, name)
-	host := &v1alpha1.Host{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: map[string]string{v1alpha1.LabelKind: "Host", v1alpha1.LabelName: name}}, Spec: v1alpha1.HostSpec{Roles: nodeRoles, Storage: v1alpha1.HostStorageSpec{Devices: devices}}}
+	devices := platformv1.AdoptHostDevices(cluster.Spec.Storage.Adopt, name)
+	host := &platformv1.Host{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: map[string]string{commonv1.LabelKind: "Host", commonv1.LabelName: name}}, Spec: platformv1.HostSpec{Roles: nodeRoles, Storage: platformv1.HostStorageSpec{Devices: devices}}}
 	return client.IgnoreAlreadyExists(r.Client.Create(ctx, host))
 }
 
-func (r *HostReconciler) cluster(ctx context.Context) (v1alpha1.Cluster, error) {
-	var cluster v1alpha1.Cluster
-	err := r.Client.Get(ctx, client.ObjectKey{Name: v1alpha1.ClusterName}, &cluster)
+func (r *HostReconciler) cluster(ctx context.Context) (platformv1.Cluster, error) {
+	var cluster platformv1.Cluster
+	err := r.Client.Get(ctx, client.ObjectKey{Name: platformv1.ClusterName}, &cluster)
 	if apierrors.IsNotFound(err) {
-		return v1alpha1.Cluster{}, nil
+		return platformv1.Cluster{}, nil
 	}
 	return cluster, err
 }
 
-func (r *HostReconciler) updateStatus(ctx context.Context, host v1alpha1.Host, next v1alpha1.HostStatus) error {
+func (r *HostReconciler) updateStatus(ctx context.Context, host platformv1.Host, next platformv1.HostStatus) error {
 	if hostStatusEqual(host.Status, next) {
 		return nil
 	}
@@ -197,7 +198,7 @@ func (r *HostReconciler) updateStatus(ctx context.Context, host v1alpha1.Host, n
 	return r.Client.Status().Update(ctx, &host)
 }
 
-func hostStatus(host v1alpha1.Host, node *corev1.Node, ready metav1.ConditionStatus, reason, message string) v1alpha1.HostStatus {
+func hostStatus(host platformv1.Host, node *corev1.Node, ready metav1.ConditionStatus, reason, message string) platformv1.HostStatus {
 	status := host.Status
 	status.Conditions = slices.Clone(host.Status.Conditions)
 	status.ObservedGeneration = host.Generation
@@ -205,11 +206,11 @@ func hostStatus(host v1alpha1.Host, node *corev1.Node, ready metav1.ConditionSta
 	if node != nil {
 		status.KubernetesVersion = node.Status.NodeInfo.KubeletVersion
 	}
-	v1alpha1.SetCondition(&status.Conditions, metav1.Condition{Type: v1alpha1.ConditionReady, Status: ready, Reason: reason, Message: message, ObservedGeneration: host.Generation})
+	commonv1.SetCondition(&status.Conditions, metav1.Condition{Type: commonv1.ConditionReady, Status: ready, Reason: reason, Message: message, ObservedGeneration: host.Generation})
 	return status
 }
 
-func hostStatusEqual(a, b v1alpha1.HostStatus) bool {
+func hostStatusEqual(a, b platformv1.HostStatus) bool {
 	if a.ObservedGeneration != b.ObservedGeneration || a.KubernetesVersion != b.KubernetesVersion || len(a.Conditions) != len(b.Conditions) {
 		return false
 	}
@@ -223,11 +224,11 @@ func hostStatusEqual(a, b v1alpha1.HostStatus) bool {
 
 func (r *HostReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
-		For(&v1alpha1.Host{}).
+		For(&platformv1.Host{}).
 		Watches(&corev1.Node{}, handler.EnqueueRequestsFromMapFunc(func(_ context.Context, obj client.Object) []reconcile.Request {
 			return []reconcile.Request{{NamespacedName: types.NamespacedName{Name: obj.GetName()}}}
 		})).
-		Watches(&v1alpha1.Cluster{}, handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, _ client.Object) []reconcile.Request {
+		Watches(&platformv1.Cluster{}, handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, _ client.Object) []reconcile.Request {
 			return r.allHostRequests(ctx)
 		})).
 		Complete(r)

@@ -11,7 +11,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	sigyaml "sigs.k8s.io/yaml"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/authn/apiserver"
 )
 
@@ -20,7 +20,7 @@ func platformInput(values map[string]string) AddonInput {
 	for k, v := range values {
 		settings[k] = v
 	}
-	cluster := v1alpha1.Cluster{}
+	cluster := platformv1.Cluster{}
 	cluster.Spec.API.VIP = "10.0.0.250"
 	ca := &corev1.Secret{Data: map[string][]byte{"ca.crt": []byte("CA"), "tls.crt": []byte("CA"), "tls.key": []byte("KEY")}}
 	return AddonInput{Cluster: cluster, Settings: settings, PlatformCA: ca}

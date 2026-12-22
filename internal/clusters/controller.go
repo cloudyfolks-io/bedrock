@@ -18,7 +18,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	computev1 "github.com/cloudyfolks-io/bedrock/api/compute/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/ssa"
 )
 
@@ -44,7 +45,7 @@ type outcome struct {
 }
 
 func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
-	var cluster v1alpha1.KubernetesCluster
+	var cluster computev1.KubernetesCluster
 	if err := r.Client.Get(ctx, req.NamespacedName, &cluster); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
@@ -78,7 +79,7 @@ func requeueAfter(done outcome, observed Observed, suspended bool) time.Duration
 	if done.RequeueAfter > 0 {
 		return done.RequeueAfter
 	}
-	if DecideCluster(observed.ControlPlane, observed.Workers, suspended).Phase == v1alpha1.KubernetesClusterPhaseProvisioning {
+	if DecideCluster(observed.ControlPlane, observed.Workers, suspended).Phase == computev1.KubernetesClusterPhaseProvisioning {
 		return provisionRetry
 	}
 	return observeInterval
@@ -110,14 +111,14 @@ func (r *Reconciler) now() time.Time {
 }
 
 func OwnerLabels(name string, ns corev1.Namespace) (map[string]string, bool) {
-	tenant, project := ns.Labels[v1alpha1.LabelTenant], ns.Labels[v1alpha1.LabelProject]
+	tenant, project := ns.Labels[commonv1.LabelTenant], ns.Labels[commonv1.LabelProject]
 	if tenant == "" || project == "" {
 		return nil, false
 	}
-	return v1alpha1.TenantLabels(Kind, name, tenant, project), true
+	return commonv1.TenantLabels(Kind, name, tenant, project), true
 }
 
-func (r *Reconciler) converge(ctx context.Context, cluster v1alpha1.KubernetesCluster) (outcome, error) {
+func (r *Reconciler) converge(ctx context.Context, cluster computev1.KubernetesCluster) (outcome, error) {
 	var ns corev1.Namespace
 	if err := r.Client.Get(ctx, client.ObjectKey{Name: cluster.Namespace}, &ns); err != nil {
 		return outcome{}, err
@@ -153,7 +154,7 @@ func (r *Reconciler) converge(ctx context.Context, cluster v1alpha1.KubernetesCl
 // convergeHighlyAvailable records the addresses of the three pods, then
 // makes the API address, records it, and only then makes the control plane:
 // the certificate of the API server holds the address.
-func (r *Reconciler) convergeHighlyAvailable(ctx context.Context, cluster v1alpha1.KubernetesCluster, labels map[string]string, resolved Resolved) (outcome, error) {
+func (r *Reconciler) convergeHighlyAvailable(ctx context.Context, cluster computev1.KubernetesCluster, labels map[string]string, resolved Resolved) (outcome, error) {
 	if resolved.PoolIsNew {
 		pool, err := r.recordPodAddresses(ctx, cluster, resolved.PodAddresses)
 		if err != nil {
@@ -190,10 +191,10 @@ func retryFor(gate *Gate) time.Duration {
 	return applyFailureRetry
 }
 
-func (r *Reconciler) recordAddress(ctx context.Context, cluster v1alpha1.KubernetesCluster, address string) (string, error) {
+func (r *Reconciler) recordAddress(ctx context.Context, cluster computev1.KubernetesCluster, address string) (string, error) {
 	recorded := address
 	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
-		var current v1alpha1.KubernetesCluster
+		var current computev1.KubernetesCluster
 		if err := r.reader().Get(ctx, client.ObjectKeyFromObject(&cluster), &current); err != nil {
 			return err
 		}
@@ -203,7 +204,7 @@ func (r *Reconciler) recordAddress(ctx context.Context, cluster v1alpha1.Kuberne
 		}
 		recorded = address
 		current.Status.ControlPlane.Address = address
-		return r.Client.Status().Update(ctx, &current, client.FieldOwner(v1alpha1.KubernetesClusterFieldManager))
+		return r.Client.Status().Update(ctx, &current, client.FieldOwner(computev1.KubernetesClusterFieldManager))
 	})
 	return recorded, err
 }
@@ -214,7 +215,7 @@ func (e nameConflict) Error() string {
 	return fmt.Sprintf("the name of the %s %q is used by an object that this resource does not own", e.Kind, e.Name)
 }
 
-func (r *Reconciler) provision(ctx context.Context, cluster v1alpha1.KubernetesCluster, labels map[string]string, resolved Resolved) (outcome, error) {
+func (r *Reconciler) provision(ctx context.Context, cluster computev1.KubernetesCluster, labels map[string]string, resolved Resolved) (outcome, error) {
 	done, err := r.provisionAll(ctx, cluster, labels, resolved)
 	var conflict nameConflict
 	if errors.As(err, &conflict) {
@@ -227,7 +228,7 @@ func (r *Reconciler) provision(ctx context.Context, cluster v1alpha1.KubernetesC
 	return done, err
 }
 
-func (r *Reconciler) provisionAll(ctx context.Context, cluster v1alpha1.KubernetesCluster, labels map[string]string, resolved Resolved) (outcome, error) {
+func (r *Reconciler) provisionAll(ctx context.Context, cluster computev1.KubernetesCluster, labels map[string]string, resolved Resolved) (outcome, error) {
 	controlPlane, err := RenderControlPlane(ControlPlaneInput{Cluster: cluster, Labels: labels, Address: resolved.Address, PodAddresses: resolved.PodAddresses, NIC: resolved.NIC, RuntimeClass: resolved.RuntimeClass})
 	if err != nil {
 		return outcome{}, err
@@ -247,7 +248,7 @@ func (r *Reconciler) provisionAll(ctx context.Context, cluster v1alpha1.Kubernet
 	return r.syncWorkers(ctx, cluster, labels)
 }
 
-func (r *Reconciler) applyOwned(ctx context.Context, desired *unstructured.Unstructured, owner v1alpha1.KubernetesCluster) error {
+func (r *Reconciler) applyOwned(ctx context.Context, desired *unstructured.Unstructured, owner computev1.KubernetesCluster) error {
 	existing := &unstructured.Unstructured{}
 	existing.SetGroupVersionKind(desired.GroupVersionKind())
 	err := r.Client.Get(ctx, client.ObjectKeyFromObject(desired), existing)
@@ -257,10 +258,10 @@ func (r *Reconciler) applyOwned(ctx context.Context, desired *unstructured.Unstr
 	if err != nil && !apierrors.IsNotFound(err) {
 		return err
 	}
-	return ssa.Apply(ctx, r.Client, desired, v1alpha1.KubernetesClusterFieldManager)
+	return ssa.Apply(ctx, r.Client, desired, computev1.KubernetesClusterFieldManager)
 }
 
-func (r *Reconciler) applyBudget(ctx context.Context, desired *policyv1.PodDisruptionBudget, owner v1alpha1.KubernetesCluster) error {
+func (r *Reconciler) applyBudget(ctx context.Context, desired *policyv1.PodDisruptionBudget, owner computev1.KubernetesCluster) error {
 	var existing policyv1.PodDisruptionBudget
 	err := r.Client.Get(ctx, client.ObjectKeyFromObject(desired), &existing)
 	if err == nil && !metav1.IsControlledBy(&existing, &owner) {
@@ -269,12 +270,12 @@ func (r *Reconciler) applyBudget(ctx context.Context, desired *policyv1.PodDisru
 	if err != nil && !apierrors.IsNotFound(err) {
 		return err
 	}
-	return ssa.Apply(ctx, r.Client, desired, v1alpha1.KubernetesClusterFieldManager)
+	return ssa.Apply(ctx, r.Client, desired, computev1.KubernetesClusterFieldManager)
 }
 
-func (r *Reconciler) writeStatus(ctx context.Context, cluster v1alpha1.KubernetesCluster, gate *Gate, observed Observed) error {
+func (r *Reconciler) writeStatus(ctx context.Context, cluster computev1.KubernetesCluster, gate *Gate, observed Observed) error {
 	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
-		var current v1alpha1.KubernetesCluster
+		var current computev1.KubernetesCluster
 		if err := r.reader().Get(ctx, client.ObjectKeyFromObject(&cluster), &current); err != nil {
 			return client.IgnoreNotFound(err)
 		}
@@ -283,6 +284,6 @@ func (r *Reconciler) writeStatus(ctx context.Context, cluster v1alpha1.Kubernete
 		if equality.Semantic.DeepEqual(current.Status, desired.Status) {
 			return nil
 		}
-		return r.Client.Status().Update(ctx, desired, client.FieldOwner(v1alpha1.KubernetesClusterFieldManager))
+		return r.Client.Status().Update(ctx, desired, client.FieldOwner(computev1.KubernetesClusterFieldManager))
 	})
 }

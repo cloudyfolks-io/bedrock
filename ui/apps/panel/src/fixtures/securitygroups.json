@@ -1,12 +1,12 @@
 {
-  "apiVersion": "bedrock.cloudyfolks.io/v1alpha1",
+  "apiVersion": "network.cloudyfolks.io/v1alpha1",
   "kind": "SecurityGroupList",
   "metadata": {
     "resourceVersion": "100"
   },
   "items": [
     {
-      "apiVersion": "bedrock.cloudyfolks.io/v1alpha1",
+      "apiVersion": "network.cloudyfolks.io/v1alpha1",
       "kind": "SecurityGroup",
       "metadata": {
         "name": "web",

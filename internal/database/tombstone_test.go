@@ -9,10 +9,11 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	databasev1 "github.com/cloudyfolks-io/bedrock/api/database/v1alpha1"
 )
 
-func getTombstone(c client.Client, db *v1alpha1.Database) (*corev1.ConfigMap, bool) {
+func getTombstone(c client.Client, db *databasev1.Database) (*corev1.ConfigMap, bool) {
 	var tombstone corev1.ConfigMap
 	if err := c.Get(context.Background(), client.ObjectKey{Namespace: PlatformNamespace, Name: TombstoneName(db.UID)}, &tombstone); err != nil {
 		return nil, false
@@ -34,7 +35,7 @@ func TestTombstoneIsMadeOnceWithTheRetentionTime(t *testing.T) {
 	if tombstone.Name != "tombstone-"+string(db.UID) || tombstone.Annotations[AnnotationDeleteAfter] != "2026-10-26T12:00:00Z" {
 		t.Fatalf("tombstone %s %v", tombstone.Name, tombstone.Annotations)
 	}
-	if tombstone.Data["namespace"] != db.Namespace || tombstone.Labels[v1alpha1.LabelKind] != "Tombstone" || tombstone.Labels[LabelInstance] != "" {
+	if tombstone.Data["namespace"] != db.Namespace || tombstone.Labels[commonv1.LabelKind] != "Tombstone" || tombstone.Labels[LabelInstance] != "" {
 		t.Fatalf("tombstone %v %v", tombstone.Data, tombstone.Labels)
 	}
 	namespace, found, err := TombstoneNamespace(ctx, c, string(db.UID))
@@ -146,7 +147,9 @@ func TestPurgeWaitsWhileADatabaseStillRestoresFromThePrefix(t *testing.T) {
 	now := mustTime("2026-10-19T12:00:00Z")
 	fake.put(string(gone.UID)+"/base/1", 10)
 	must(t, EnsureTombstone(ctx, c, *gone, project, 0, now))
-	restored, _ := storedDatabase(t, c, func(db *v1alpha1.Database) { db.Spec.Restore = &v1alpha1.DatabaseRestore{SourceUID: string(gone.UID)} })
+	restored, _ := storedDatabase(t, c, func(db *databasev1.Database) {
+		db.Spec.Restore = &databasev1.DatabaseRestore{SourceUID: string(gone.UID)}
+	})
 
 	must(t, PurgeBackups(ctx, c, store, cfg, now))
 	if !fake.has(string(gone.UID) + "/base/1") {
@@ -164,7 +167,7 @@ func TestPurgeWaitsWhileADatabaseStillRestoresFromThePrefix(t *testing.T) {
 func TestADeletedMySQLDatabaseKeepsItsSystemPasswordsUntilThePurge(t *testing.T) {
 	c, _, store, cfg := purgeWorld(t)
 	ctx := context.Background()
-	db, project := storedDatabase(t, c, func(db *v1alpha1.Database) { db.Spec.Engine = v1alpha1.DatabaseEngineMySQL })
+	db, project := storedDatabase(t, c, func(db *databasev1.Database) { db.Spec.Engine = databasev1.DatabaseEngineMySQL })
 	users := map[string][]byte{"root": []byte("r"), "operator": []byte("o")}
 	create(t, c, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: Suffixed(db.UID, SecretSuperuser), Namespace: PlatformNamespace}, Data: users})
 	now := mustTime("2026-10-19T12:00:00Z")

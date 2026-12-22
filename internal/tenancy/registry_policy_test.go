@@ -11,7 +11,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	registryv1 "github.com/cloudyfolks-io/bedrock/api/registry/v1alpha1"
 )
 
 const (
@@ -19,10 +19,10 @@ const (
 	annotationMessage       = "only an administrator may set the adopt or reserved-name-approved annotation"
 )
 
-func namedRegistry(name, projectName string, annotations map[string]string) *v1alpha1.Registry {
-	return &v1alpha1.Registry{
+func namedRegistry(name, projectName string, annotations map[string]string) *registryv1.Registry {
+	return &registryv1.Registry{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "t-acme", Annotations: annotations},
-		Spec:       v1alpha1.RegistryProjectSpec{Name: projectName},
+		Spec:       registryv1.RegistryProjectSpec{Name: projectName},
 	}
 }
 
@@ -30,7 +30,7 @@ func registryNameWorld(t *testing.T) (admin, alice, root client.Client) {
 	t.Helper()
 	admin, cfg := startEnv(t)
 	mustCreate(t, admin,
-		&rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: "registry-writer"}, Rules: []rbacv1.PolicyRule{{APIGroups: []string{"bedrock.cloudyfolks.io"}, Resources: []string{"registries"}, Verbs: []string{"create", "update", "get"}}}},
+		&rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: "registry-writer"}, Rules: []rbacv1.PolicyRule{{APIGroups: []string{"registry.cloudyfolks.io"}, Resources: []string{"registries"}, Verbs: []string{"create", "update", "get"}}}},
 		&rbacv1.ClusterRoleBinding{
 			ObjectMeta: metav1.ObjectMeta{Name: "registry-writer"},
 			RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: "registry-writer"},
@@ -166,10 +166,10 @@ const (
 	credentialAdoptMessage    = "only an administrator may set the adopt annotation"
 )
 
-func namedCredential(name string, annotations map[string]string) *v1alpha1.RegistryCredential {
-	return &v1alpha1.RegistryCredential{
+func namedCredential(name string, annotations map[string]string) *registryv1.RegistryCredential {
+	return &registryv1.RegistryCredential{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "t-acme", Annotations: annotations},
-		Spec:       v1alpha1.RegistryCredentialSpec{RegistryRef: v1alpha1.RegistryReference{Name: "images"}, Permission: "pull"},
+		Spec:       registryv1.RegistryCredentialSpec{RegistryRef: registryv1.RegistryReference{Name: "images"}, Permission: "pull"},
 	}
 }
 
@@ -177,7 +177,7 @@ func credentialWorld(t *testing.T) (admin, alice, root client.Client) {
 	t.Helper()
 	admin, cfg := startEnv(t)
 	mustCreate(t, admin,
-		&rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: "credential-writer"}, Rules: []rbacv1.PolicyRule{{APIGroups: []string{"bedrock.cloudyfolks.io"}, Resources: []string{"registrycredentials"}, Verbs: []string{"create", "update", "get"}}}},
+		&rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: "credential-writer"}, Rules: []rbacv1.PolicyRule{{APIGroups: []string{"registry.cloudyfolks.io"}, Resources: []string{"registrycredentials"}, Verbs: []string{"create", "update", "get"}}}},
 		&rbacv1.ClusterRoleBinding{
 			ObjectMeta: metav1.ObjectMeta{Name: "credential-writer"},
 			RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: "credential-writer"},
@@ -269,7 +269,7 @@ func TestRegistryAnnotationGuardHoldsWithoutTheNameRules(t *testing.T) {
 	mustCreate(t, root, namedRegistry("adopted-by-admin", "acme-admin", map[string]string{"bedrock.cloudyfolks.io/adopt": "true"}))
 }
 
-func namedRobotCredentialOf(name, robotName string) *v1alpha1.RegistryCredential {
+func namedRobotCredentialOf(name, robotName string) *registryv1.RegistryCredential {
 	credential := namedCredential(name, nil)
 	credential.Spec.RobotName = robotName
 	return credential

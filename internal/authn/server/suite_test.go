@@ -21,7 +21,9 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	bedrockapi "github.com/cloudyfolks-io/bedrock/api"
+	iamv1 "github.com/cloudyfolks-io/bedrock/api/iam/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/authn/keys"
 	"github.com/cloudyfolks-io/bedrock/internal/release"
 	"github.com/cloudyfolks-io/bedrock/internal/settings"
@@ -58,7 +60,7 @@ func startTestEnv(t *testing.T) (client.Client, *rest.Config) {
 	if err := clientgoscheme.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
 	}
-	if err := v1alpha1.AddToScheme(scheme); err != nil {
+	if err := bedrockapi.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
 	}
 	env := &envtest.Environment{
@@ -83,9 +85,9 @@ func seedCluster(t *testing.T, c client.Client) {
 	ctx := context.Background()
 	objects := []client.Object{
 		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: release.SystemNamespace}},
-		&v1alpha1.Cluster{
-			ObjectMeta: metav1.ObjectMeta{Name: v1alpha1.ClusterName},
-			Spec:       v1alpha1.ClusterSpec{API: v1alpha1.APISpec{VIP: "10.0.0.10"}},
+		&platformv1.Cluster{
+			ObjectMeta: metav1.ObjectMeta{Name: platformv1.ClusterName},
+			Spec:       platformv1.ClusterSpec{API: platformv1.APISpec{VIP: "10.0.0.10"}},
 		},
 		&corev1.ConfigMap{
 			ObjectMeta: metav1.ObjectMeta{Name: "kube-root-ca.crt", Namespace: release.SystemNamespace},
@@ -105,7 +107,7 @@ func seedCluster(t *testing.T, c client.Client) {
 
 func setSetting(t *testing.T, c client.Client, key, value string) {
 	t.Helper()
-	var setting v1alpha1.Setting
+	var setting platformv1.Setting
 	if err := c.Get(context.Background(), client.ObjectKey{Name: key}, &setting); err != nil {
 		t.Fatal(err)
 	}
@@ -129,13 +131,13 @@ func saveSigningKey(t *testing.T, c client.Client, notBefore time.Time) keys.Key
 
 func createCLIClient(t *testing.T, c client.Client) {
 	t.Helper()
-	oauth := &v1alpha1.OAuthClient{
+	oauth := &iamv1.OAuthClient{
 		ObjectMeta: metav1.ObjectMeta{Name: "bedrock-cli", Namespace: release.SystemNamespace},
-		Spec: v1alpha1.OAuthClientSpec{
+		Spec: iamv1.OAuthClientSpec{
 			ClientID:     "bedrock-cli",
 			Public:       true,
 			RedirectURIs: []string{"http://127.0.0.1/callback"},
-			GrantTypes:   []string{v1alpha1.GrantAuthorizationCode, v1alpha1.GrantRefreshToken, v1alpha1.GrantDeviceCode},
+			GrantTypes:   []string{iamv1.GrantAuthorizationCode, iamv1.GrantRefreshToken, iamv1.GrantDeviceCode},
 		},
 	}
 	if err := c.Create(context.Background(), oauth); err != nil {

@@ -1,12 +1,12 @@
 {
-  "apiVersion": "bedrock.cloudyfolks.io/v1alpha1",
+  "apiVersion": "platform.cloudyfolks.io/v1alpha1",
   "kind": "AddonList",
   "metadata": {
     "resourceVersion": "100"
   },
   "items": [
     {
-      "apiVersion": "bedrock.cloudyfolks.io/v1alpha1",
+      "apiVersion": "platform.cloudyfolks.io/v1alpha1",
       "kind": "Addon",
       "metadata": {
         "name": "kata",
@@ -30,7 +30,7 @@
       }
     },
     {
-      "apiVersion": "bedrock.cloudyfolks.io/v1alpha1",
+      "apiVersion": "platform.cloudyfolks.io/v1alpha1",
       "kind": "Addon",
       "metadata": {
         "name": "loki",

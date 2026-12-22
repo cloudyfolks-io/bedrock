@@ -7,7 +7,7 @@ import (
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/config"
 )
 
@@ -60,7 +60,7 @@ func TestDNSAddressIsTheTenthAddressOfTheServiceNetwork(t *testing.T) {
 func TestVarsHoldTheDNSAddressAndTheSettings(t *testing.T) {
 	c, _ := startTestEnv(t)
 	ctx := context.Background()
-	setting := &v1alpha1.Setting{ObjectMeta: metav1.ObjectMeta{Name: "dns.upstreams"}, Spec: v1alpha1.SettingSpec{Value: "9.9.9.9"}}
+	setting := &platformv1.Setting{ObjectMeta: metav1.ObjectMeta{Name: "dns.upstreams"}, Spec: platformv1.SettingSpec{Value: "9.9.9.9"}}
 	if err := c.Create(ctx, setting); err != nil {
 		t.Fatal(err)
 	}

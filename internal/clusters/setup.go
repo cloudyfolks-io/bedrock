@@ -18,7 +18,9 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	computev1 "github.com/cloudyfolks-io/bedrock/api/compute/v1alpha1"
+	networkv1 "github.com/cloudyfolks-io/bedrock/api/network/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/addons"
 )
 
@@ -32,19 +34,19 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 	clusterObject.SetGroupVersionKind(clusterGVK)
 	return ctrl.NewControllerManagedBy(mgr).
 		Named("kubernetescluster").
-		For(&v1alpha1.KubernetesCluster{}).
-		Owns(&v1alpha1.VirtualMachine{}).
+		For(&computev1.KubernetesCluster{}).
+		Owns(&computev1.VirtualMachine{}).
 		Owns(clusterObject).
 		Watches(&corev1.Pod{}, handler.EnqueueRequestsFromMapFunc(clusterOfPod)).
-		Watches(&v1alpha1.Subnet{}, handler.EnqueueRequestsFromMapFunc(r.clustersOf(usesSubnet))).
-		Watches(&v1alpha1.SecurityGroup{}, handler.EnqueueRequestsFromMapFunc(r.clustersOf(usesGroup))).
-		Watches(&v1alpha1.Addon{}, handler.EnqueueRequestsFromMapFunc(r.allClusters), builder.WithPredicates(predicate.NewPredicateFuncs(func(obj client.Object) bool {
+		Watches(&networkv1.Subnet{}, handler.EnqueueRequestsFromMapFunc(r.clustersOf(usesSubnet))).
+		Watches(&networkv1.SecurityGroup{}, handler.EnqueueRequestsFromMapFunc(r.clustersOf(usesGroup))).
+		Watches(&platformv1.Addon{}, handler.EnqueueRequestsFromMapFunc(r.allClusters), builder.WithPredicates(predicate.NewPredicateFuncs(func(obj client.Object) bool {
 			return obj.GetName() == addons.Clusters
 		}))).
-		Watches(&v1alpha1.Setting{}, handler.EnqueueRequestsFromMapFunc(r.allClusters), builder.WithPredicates(predicate.NewPredicateFuncs(func(obj client.Object) bool {
+		Watches(&platformv1.Setting{}, handler.EnqueueRequestsFromMapFunc(r.allClusters), builder.WithPredicates(predicate.NewPredicateFuncs(func(obj client.Object) bool {
 			return obj.GetName() == VersionsSetting || strings.HasPrefix(obj.GetName(), "network.") || obj.GetName() == "container.runtime-class" || obj.GetName() == certificateSettingKey
 		}))).
-		Watches(&v1alpha1.Cluster{}, handler.EnqueueRequestsFromMapFunc(r.allClusters)).
+		Watches(&platformv1.Cluster{}, handler.EnqueueRequestsFromMapFunc(r.allClusters)).
 		Watches(&nodev1.RuntimeClass{}, handler.EnqueueRequestsFromMapFunc(r.allClusters)).
 		WithOptions(controller.Options{MaxConcurrentReconciles: 1}).
 		Complete(r)
@@ -60,19 +62,19 @@ func clusterOfPod(_ context.Context, obj client.Object) []reconcile.Request {
 	return []reconcile.Request{{NamespacedName: client.ObjectKey{Namespace: obj.GetNamespace(), Name: labels["cluster"]}}}
 }
 
-type clusterFilter func(cluster v1alpha1.KubernetesCluster, name string) bool
+type clusterFilter func(cluster computev1.KubernetesCluster, name string) bool
 
-func usesSubnet(cluster v1alpha1.KubernetesCluster, name string) bool {
+func usesSubnet(cluster computev1.KubernetesCluster, name string) bool {
 	return SubnetName(cluster.Spec) == name
 }
 
-func usesGroup(cluster v1alpha1.KubernetesCluster, name string) bool {
+func usesGroup(cluster computev1.KubernetesCluster, name string) bool {
 	return slices.Contains(GroupNames(cluster.Spec), name)
 }
 
 func (r *Reconciler) clustersOf(uses clusterFilter) handler.MapFunc {
 	return func(ctx context.Context, obj client.Object) []reconcile.Request {
-		var list v1alpha1.KubernetesClusterList
+		var list computev1.KubernetesClusterList
 		if err := r.Client.List(ctx, &list, client.InNamespace(obj.GetNamespace())); err != nil {
 			return nil
 		}
@@ -87,7 +89,7 @@ func (r *Reconciler) clustersOf(uses clusterFilter) handler.MapFunc {
 }
 
 func (r *Reconciler) allClusters(ctx context.Context, _ client.Object) []reconcile.Request {
-	var list v1alpha1.KubernetesClusterList
+	var list computev1.KubernetesClusterList
 	if err := r.Client.List(ctx, &list); err != nil {
 		return nil
 	}

@@ -22,7 +22,7 @@ cleanup() {
   if [ "$status" -ne 0 ]; then
     kubectl -n bedrock-system logs deploy/bedrock-operator --tail=200 || true
     kubectl get setting,host -o yaml || true
-    kubectl get cluster -o yaml || true
+    kubectl get cluster.platform.cloudyfolks.io -o yaml || true
   fi
   rm -rf "$tmpdir"
   kind delete cluster --name "$cluster" >/dev/null 2>&1 || true
@@ -65,7 +65,7 @@ wait_for_resource setting/platform.tls-mode 60
 kubectl wait --for=jsonpath='{.status.default}'=SelfSigned setting/platform.tls-mode --timeout=60s
 
 kubectl apply -f - <<EOF2
-apiVersion: bedrock.cloudyfolks.io/v1alpha1
+apiVersion: platform.cloudyfolks.io/v1alpha1
 kind: Cluster
 metadata:
   name: cluster
@@ -74,19 +74,19 @@ spec:
     vip: 10.0.0.10
     vipMode: arp
 EOF2
-wait_for_resource cluster/cluster 60
-kubectl wait --for=jsonpath='{.status.version}'=dev cluster/cluster --timeout=900s
-kubectl wait --for=condition=Available cluster/cluster --timeout=60s
+wait_for_resource cluster.platform.cloudyfolks.io/cluster 60
+kubectl wait --for=jsonpath='{.status.version}'=dev cluster.platform.cloudyfolks.io/cluster --timeout=900s
+kubectl wait --for=condition=Available cluster.platform.cloudyfolks.io/cluster --timeout=60s
 kubectl -n cert-manager rollout status deployment/cert-manager --timeout=120s
 kubectl -n cert-manager rollout status deployment/cert-manager-webhook --timeout=120s
 kubectl -n kube-system rollout status deployment/monitoring-metrics-server --timeout=120s
 inventory=$(kubectl -n bedrock-system get configmap bedrock-release-inventory -o jsonpath='{.data.objects}')
 grep -q cert-manager <<<"$inventory"
-kubectl get cluster cluster -o jsonpath='{.status.release.version}' | grep -qx dev
+kubectl get cluster.platform.cloudyfolks.io cluster -o jsonpath='{.status.release.version}' | grep -qx dev
 
 node=$(kubectl get nodes -o jsonpath='{.items[0].metadata.name}')
 kubectl apply -f - <<EOF2
-apiVersion: bedrock.cloudyfolks.io/v1alpha1
+apiVersion: platform.cloudyfolks.io/v1alpha1
 kind: Host
 metadata:
   name: ${node}

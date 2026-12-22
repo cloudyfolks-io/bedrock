@@ -13,7 +13,7 @@ import (
 	"k8s.io/apimachinery/pkg/util/validation"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	computev1 "github.com/cloudyfolks-io/bedrock/api/compute/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/authn/httpjson"
 )
 
@@ -68,7 +68,7 @@ func instantiateBuildConfig(upstream *Upstream) SubresourceHandler {
 			upstreamFailure(w, r, "build the caller's BuildConfig client", err)
 			return
 		}
-		var config v1alpha1.BuildConfig
+		var config computev1.BuildConfig
 		if err := c.Get(ctx, key, &config); err != nil {
 			writeBuildConfigError(w, r, err)
 			return
@@ -82,7 +82,7 @@ func instantiateBuildConfig(upstream *Upstream) SubresourceHandler {
 			writeBuildConfigError(w, r, err)
 			return
 		}
-		build.SetGroupVersionKind(v1alpha1.GroupVersion.WithKind("Build"))
+		build.SetGroupVersionKind(computev1.GroupVersion.WithKind("Build"))
 		httpjson.Write(w, http.StatusCreated, build)
 	}
 }
@@ -90,16 +90,16 @@ func instantiateBuildConfig(upstream *Upstream) SubresourceHandler {
 // BuildFromConfig snapshots the recipe into a new Build. With no name the API
 // server picks one from the name of the BuildConfig, so two starts at the same
 // time never collide.
-func BuildFromConfig(config v1alpha1.BuildConfig, name string) *v1alpha1.Build {
-	build := &v1alpha1.Build{
+func BuildFromConfig(config computev1.BuildConfig, name string) *computev1.Build {
+	build := &computev1.Build{
 		ObjectMeta: metav1.ObjectMeta{
 			Namespace: config.Namespace,
 			Name:      name,
-			Labels:    map[string]string{v1alpha1.LabelBuildConfig: config.Name},
+			Labels:    map[string]string{computev1.LabelBuildConfig: config.Name},
 			Annotations: map[string]string{
-				v1alpha1.LabelBuildConfig:                config.Name,
-				v1alpha1.AnnotationBuildConfigUID:        string(config.UID),
-				v1alpha1.AnnotationBuildConfigGeneration: strconv.FormatInt(config.Generation, 10),
+				computev1.LabelBuildConfig:                config.Name,
+				computev1.AnnotationBuildConfigUID:        string(config.UID),
+				computev1.AnnotationBuildConfigGeneration: strconv.FormatInt(config.Generation, 10),
 			},
 		},
 		Spec: *config.Spec.BuildSpec.DeepCopy(),

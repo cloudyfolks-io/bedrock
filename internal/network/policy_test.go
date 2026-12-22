@@ -14,7 +14,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/yaml"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	networkv1 "github.com/cloudyfolks-io/bedrock/api/network/v1alpha1"
 )
 
 const policyWait = 45 * time.Second
@@ -75,7 +75,7 @@ type subnetPolicyFixture struct {
 	netD   string
 }
 
-func admitted(c client.Client, subnet *v1alpha1.Subnet) bool {
+func admitted(c client.Client, subnet *networkv1.Subnet) bool {
 	err := c.Create(context.Background(), subnet)
 	if err == nil {
 		_ = c.Delete(context.Background(), subnet)
@@ -91,14 +91,14 @@ func newSubnetPolicyFixture(t *testing.T) subnetPolicyFixture {
 	f.p1 = newNamespace(t, f.tenant, "p1")
 	f.p2 = newNamespace(t, f.tenant, "p2")
 	f.netA, f.netB, f.netC, f.netD = unique(t, "pola"), unique(t, "polb"), unique(t, "polc"), unique(t, "pold")
-	for _, n := range []*v1alpha1.Network{networkOf(f.netA, f.tenant, "10.100.0.0/16"), networkOf(f.netB, f.tenant, "10.200.0.0/16"), networkOf(f.netC, f.other, "10.50.0.0/16"), networkOfRanges(f.netD, f.tenant, "10.60.0.0/16", "172.20.0.0/16")} {
+	for _, n := range []*networkv1.Network{networkOf(f.netA, f.tenant, "10.100.0.0/16"), networkOf(f.netB, f.tenant, "10.200.0.0/16"), networkOf(f.netC, f.other, "10.50.0.0/16"), networkOfRanges(f.netD, f.tenant, "10.60.0.0/16", "172.20.0.0/16")} {
 		requireAccepted(t, c, n)
 	}
-	var a v1alpha1.Network
+	var a networkv1.Network
 	if err := c.Get(ctx, client.ObjectKey{Name: f.netA}, &a); err != nil {
 		t.Fatal(err)
 	}
-	a.Status.Subnets = []v1alpha1.NetworkSubnetStatus{{Namespace: f.p1, Name: "a", CIDR: "10.100.1.0/24"}}
+	a.Status.Subnets = []networkv1.NetworkSubnetStatus{{Namespace: f.p1, Name: "a", CIDR: "10.100.1.0/24"}}
 	if err := c.Status().Update(ctx, &a); err != nil {
 		t.Fatal(err)
 	}
@@ -107,14 +107,14 @@ func newSubnetPolicyFixture(t *testing.T) subnetPolicyFixture {
 	return f
 }
 
-func policySubnet(namespace, name, network, cidr string) *v1alpha1.Subnet {
-	return &v1alpha1.Subnet{
+func policySubnet(namespace, name, network, cidr string) *networkv1.Subnet {
+	return &networkv1.Subnet{
 		ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name},
-		Spec:       v1alpha1.SubnetSpec{NetworkRef: network, CIDR: cidr, DHCP: true},
+		Spec:       networkv1.SubnetSpec{NetworkRef: network, CIDR: cidr, DHCP: true},
 	}
 }
 
-func requireDenied(t *testing.T, c client.Client, subnet *v1alpha1.Subnet, fragment string) {
+func requireDenied(t *testing.T, c client.Client, subnet *networkv1.Subnet, fragment string) {
 	t.Helper()
 	err := c.Create(context.Background(), subnet)
 	if err == nil {

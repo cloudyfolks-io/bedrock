@@ -7,10 +7,10 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	registryv1 "github.com/cloudyfolks-io/bedrock/api/registry/v1alpha1"
 )
 
-func namedRobotCredential(name, robotName string, annotations map[string]string) *v1alpha1.RegistryCredential {
+func namedRobotCredential(name, robotName string, annotations map[string]string) *registryv1.RegistryCredential {
 	credential := credentialFor(name, "pull")
 	credential.Spec.RobotName = robotName
 	credential.Annotations = annotations
@@ -88,7 +88,7 @@ func TestCredentialDeleteRemovesTheRobotOfTheRobotName(t *testing.T) {
 	if len(state.project("acme-images").robots) != 0 {
 		t.Fatal("the robot is still there")
 	}
-	var gone v1alpha1.RegistryCredential
+	var gone registryv1.RegistryCredential
 	if err := c.Get(context.Background(), client.ObjectKey{Namespace: tenantNamespace, Name: "c1"}, &gone); err == nil {
 		t.Fatal("the credential is still there")
 	}

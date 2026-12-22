@@ -1,12 +1,12 @@
 {
-  "apiVersion": "bedrock.cloudyfolks.io/v1alpha1",
+  "apiVersion": "platform.cloudyfolks.io/v1alpha1",
   "kind": "SettingList",
   "metadata": {
     "resourceVersion": "100"
   },
   "items": [
     {
-      "apiVersion": "bedrock.cloudyfolks.io/v1alpha1",
+      "apiVersion": "platform.cloudyfolks.io/v1alpha1",
       "kind": "Setting",
       "metadata": {
         "name": "platform.host",
@@ -23,7 +23,7 @@
       }
     },
     {
-      "apiVersion": "bedrock.cloudyfolks.io/v1alpha1",
+      "apiVersion": "platform.cloudyfolks.io/v1alpha1",
       "kind": "Setting",
       "metadata": {
         "name": "authn.session-ttl",
@@ -40,7 +40,7 @@
       }
     },
     {
-      "apiVersion": "bedrock.cloudyfolks.io/v1alpha1",
+      "apiVersion": "platform.cloudyfolks.io/v1alpha1",
       "kind": "Setting",
       "metadata": {
         "name": "kata.enabled",
@@ -57,7 +57,7 @@
       }
     },
     {
-      "apiVersion": "bedrock.cloudyfolks.io/v1alpha1",
+      "apiVersion": "platform.cloudyfolks.io/v1alpha1",
       "kind": "Setting",
       "metadata": {
         "name": "platform.tls-mode",
@@ -74,7 +74,7 @@
       }
     },
     {
-      "apiVersion": "bedrock.cloudyfolks.io/v1alpha1",
+      "apiVersion": "platform.cloudyfolks.io/v1alpha1",
       "kind": "Setting",
       "metadata": {
         "name": "platform.additional-ca",

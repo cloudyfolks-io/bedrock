@@ -13,7 +13,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	computev1 "github.com/cloudyfolks-io/bedrock/api/compute/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/proxy"
 )
 
@@ -65,7 +65,7 @@ func UploadHandler(now func() time.Time) proxy.SubresourceHandler {
 }
 
 func uploadRefusal(ctx context.Context, c client.Reader, key client.ObjectKey) (int, string) {
-	var img v1alpha1.Image
+	var img computev1.Image
 	if err := c.Get(ctx, key, &img); err != nil {
 		if apierrors.IsNotFound(err) {
 			return http.StatusNotFound, "image not found"
@@ -76,12 +76,12 @@ func uploadRefusal(ctx context.Context, c client.Reader, key client.ObjectKey) (
 	if img.Spec.Source.Upload == nil {
 		return http.StatusConflict, "image has no upload source"
 	}
-	if img.Status.Phase != v1alpha1.ImagePhaseWaitingForUpload {
+	if img.Status.Phase != computev1.ImagePhaseWaitingForUpload {
 		phase := img.Status.Phase
 		if phase == "" {
-			phase = v1alpha1.ImagePhasePending
+			phase = computev1.ImagePhasePending
 		}
-		return http.StatusConflict, fmt.Sprintf("image is %s, not %s", phase, v1alpha1.ImagePhaseWaitingForUpload)
+		return http.StatusConflict, fmt.Sprintf("image is %s, not %s", phase, computev1.ImagePhaseWaitingForUpload)
 	}
 	return 0, ""
 }

@@ -15,7 +15,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	bedrockapi "github.com/cloudyfolks-io/bedrock/api"
 	"github.com/cloudyfolks-io/bedrock/internal/release"
 	"github.com/cloudyfolks-io/bedrock/internal/testenv"
 )
@@ -31,7 +31,7 @@ func TestMain(m *testing.M) {
 	if err := clientgoscheme.AddToScheme(testScheme); err != nil {
 		panic(err)
 	}
-	if err := v1alpha1.AddToScheme(testScheme); err != nil {
+	if err := bedrockapi.AddToScheme(testScheme); err != nil {
 		panic(err)
 	}
 	built, err := os.MkdirTemp("", "addons-release-")

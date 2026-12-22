@@ -14,7 +14,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	databasev1 "github.com/cloudyfolks-io/bedrock/api/database/v1alpha1"
 )
 
 const (
@@ -49,7 +50,7 @@ func (r *Reconciler) now() time.Time {
 }
 
 func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
-	var db v1alpha1.Database
+	var db databasev1.Database
 	if err := r.Client.Get(ctx, req.NamespacedName, &db); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
@@ -112,7 +113,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	return ctrl.Result{RequeueAfter: requeueFor(verdict)}, err
 }
 
-func (r *Reconciler) gate(ctx context.Context, cfg Config, db v1alpha1.Database, inProject bool) (*Gate, error) {
+func (r *Reconciler) gate(ctx context.Context, cfg Config, db databasev1.Database, inProject bool) (*Gate, error) {
 	switch {
 	case !inProject:
 		return &Gate{Reason: ReasonNotInProject, Message: "the namespace is not a project namespace"}, nil
@@ -133,7 +134,7 @@ func (r *Reconciler) gate(ctx context.Context, cfg Config, db v1alpha1.Database,
 	return &Gate{Reason: refusal.Reason, Message: refusal.Message}, nil
 }
 
-func (r *Reconciler) finalize(ctx context.Context, db v1alpha1.Database) (ctrl.Result, error) {
+func (r *Reconciler) finalize(ctx context.Context, db databasev1.Database) (ctrl.Result, error) {
 	if !controllerutil.ContainsFinalizer(&db, Finalizer) {
 		return ctrl.Result{}, nil
 	}
@@ -179,7 +180,7 @@ func (r *Reconciler) finalize(ctx context.Context, db v1alpha1.Database) (ctrl.R
 	return ctrl.Result{}, ReleaseFinalizer(ctx, r.Client, &db)
 }
 
-func (r *Reconciler) publish(ctx context.Context, cfg Config, db *v1alpha1.Database, observed Observed) (Verdict, error) {
+func (r *Reconciler) publish(ctx context.Context, cfg Config, db *databasev1.Database, observed Observed) (Verdict, error) {
 	now := r.now()
 	verdict := Phase(Observation{
 		Suspended:        db.Spec.Suspended,
@@ -195,14 +196,14 @@ func (r *Reconciler) publish(ctx context.Context, cfg Config, db *v1alpha1.Datab
 		Age:              now.Sub(db.CreationTimestamp.Time),
 		ProvisionTimeout: cfg.ProvisionTimeout,
 	})
-	if verdict.Phase == v1alpha1.DatabasePhaseReady && db.Annotations[annotationReadyOnce] != "true" {
+	if verdict.Phase == databasev1.DatabasePhaseReady && db.Annotations[annotationReadyOnce] != "true" {
 		if err := markReadyOnce(ctx, r.Client, db); err != nil {
 			return verdict, err
 		}
 	}
 	backup := BackupHealth(BackupObservation{Enabled: db.Spec.Backup.Enabled, Age: now.Sub(db.CreationTimestamp.Time), Now: now, Status: observed.Backup})
 	previous := db.Status.Phase
-	err := r.writeStatus(ctx, *db, func(status *v1alpha1.DatabaseStatus) {
+	err := r.writeStatus(ctx, *db, func(status *databasev1.DatabaseStatus) {
 		status.Phase = verdict.Phase
 		status.Instances = observed.Instances
 		status.Backup = observed.Backup
@@ -217,7 +218,7 @@ func (r *Reconciler) publish(ctx context.Context, cfg Config, db *v1alpha1.Datab
 			status.CredentialsSecret = AdminCopyName(*db)
 		}
 		for _, condition := range conditionsOf(observed, verdict, backup, db.Generation) {
-			v1alpha1.SetCondition(&status.Conditions, condition)
+			commonv1.SetCondition(&status.Conditions, condition)
 		}
 	})
 	if err == nil && previous != verdict.Phase {
@@ -226,7 +227,7 @@ func (r *Reconciler) publish(ctx context.Context, cfg Config, db *v1alpha1.Datab
 	return verdict, err
 }
 
-func markReadyOnce(ctx context.Context, c client.Client, db *v1alpha1.Database) error {
+func markReadyOnce(ctx context.Context, c client.Client, db *databasev1.Database) error {
 	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		if err := c.Get(ctx, client.ObjectKeyFromObject(db), db); err != nil {
 			return err
@@ -236,7 +237,7 @@ func markReadyOnce(ctx context.Context, c client.Client, db *v1alpha1.Database) 
 			db.Annotations = map[string]string{}
 		}
 		db.Annotations[annotationReadyOnce] = "true"
-		return c.Patch(ctx, db, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}), client.FieldOwner(v1alpha1.DatabaseFieldManager))
+		return c.Patch(ctx, db, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}), client.FieldOwner(databasev1.DatabaseFieldManager))
 	})
 }
 
@@ -264,7 +265,7 @@ func conditionsOf(observed Observed, verdict Verdict, backup BackupVerdict, gene
 		backupStatus = metav1.ConditionUnknown
 	}
 	return []metav1.Condition{
-		{Type: v1alpha1.ConditionReady, Status: truth(verdict.Phase == v1alpha1.DatabasePhaseReady), Reason: verdict.Reason, Message: verdict.Message, ObservedGeneration: generation},
+		{Type: commonv1.ConditionReady, Status: truth(verdict.Phase == databasev1.DatabasePhaseReady), Reason: verdict.Reason, Message: verdict.Message, ObservedGeneration: generation},
 		{Type: ConditionEngineReady, Status: truth(observed.EngineReady), Reason: engineReason, Message: engineMessage, ObservedGeneration: generation},
 		{Type: ConditionGateReady, Status: truth(observed.GateReady), Reason: gateReason, Message: "the gate deployment of the database", ObservedGeneration: generation},
 		{Type: ConditionEndpointReady, Status: truth(observed.EndpointReady), Reason: endpointReason, Message: "the proxy deployment and frontend of the database", ObservedGeneration: generation},
@@ -272,21 +273,21 @@ func conditionsOf(observed Observed, verdict Verdict, backup BackupVerdict, gene
 	}
 }
 
-func (r *Reconciler) emit(db v1alpha1.Database, verdict Verdict) {
+func (r *Reconciler) emit(db databasev1.Database, verdict Verdict) {
 	if r.Recorder == nil {
 		return
 	}
 	switch verdict.Phase {
-	case v1alpha1.DatabasePhaseReady:
-		r.Recorder.Event(&db, corev1.EventTypeNormal, v1alpha1.DatabasePhaseReady, verdict.Message)
-	case v1alpha1.DatabasePhaseUnhealthy, v1alpha1.DatabasePhaseFailed:
+	case databasev1.DatabasePhaseReady:
+		r.Recorder.Event(&db, corev1.EventTypeNormal, databasev1.DatabasePhaseReady, verdict.Message)
+	case databasev1.DatabasePhaseUnhealthy, databasev1.DatabasePhaseFailed:
 		r.Recorder.Event(&db, corev1.EventTypeWarning, verdict.Phase, verdict.Reason+": "+verdict.Message)
 	}
 }
 
-func (r *Reconciler) writeStatus(ctx context.Context, db v1alpha1.Database, change func(*v1alpha1.DatabaseStatus)) error {
+func (r *Reconciler) writeStatus(ctx context.Context, db databasev1.Database, change func(*databasev1.DatabaseStatus)) error {
 	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
-		var current v1alpha1.Database
+		var current databasev1.Database
 		if err := r.Client.Get(ctx, client.ObjectKeyFromObject(&db), &current); err != nil {
 			return client.IgnoreNotFound(err)
 		}
@@ -296,6 +297,6 @@ func (r *Reconciler) writeStatus(ctx context.Context, db v1alpha1.Database, chan
 		if equality.Semantic.DeepEqual(current.Status, desired.Status) {
 			return nil
 		}
-		return r.Client.Status().Update(ctx, desired, client.FieldOwner(v1alpha1.DatabaseFieldManager))
+		return r.Client.Status().Update(ctx, desired, client.FieldOwner(databasev1.DatabaseFieldManager))
 	})
 }

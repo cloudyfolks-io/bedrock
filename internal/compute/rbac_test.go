@@ -56,7 +56,7 @@ func TestOperatorRules(t *testing.T) {
 		{"snapshot.storage.k8s.io", "volumesnapshots", "create"}, {"snapshot.storage.k8s.io", "volumesnapshots", "watch"},
 		{"snapshot.storage.k8s.io", "volumesnapshotclasses", "list"}, {"storage.k8s.io", "storageclasses", "watch"},
 		{"fabric.cloudyfolks.io", "security-groups", "get"}, {"fabric.cloudyfolks.io", "ips", "list"},
-		{"fabric.cloudyfolks.io", "ips", "get"}, {"fabric.cloudyfolks.io", "ips", "watch"}, {"bedrock.cloudyfolks.io", "volumes/finalizers", "update"},
+		{"fabric.cloudyfolks.io", "ips", "get"}, {"fabric.cloudyfolks.io", "ips", "watch"}, {"storage.cloudyfolks.io", "volumes/finalizers", "update"},
 	}, []grant{
 		{"", "secrets", "list"}, {"", "secrets", "watch"}, {"", "secrets", "update"}, {"", "secrets", "delete"},
 		{"kubevirt.io", "virtualmachines", "delete"}, {"kubevirt.io", "virtualmachines", "update"},
@@ -77,13 +77,13 @@ func TestOperatorRules(t *testing.T) {
 func TestProxyRules(t *testing.T) {
 	rules := ProxyRules()
 	requireGrants(t, rules, []grant{
-		{"bedrock.cloudyfolks.io", "virtualmachines", "get"}, {"bedrock.cloudyfolks.io", "virtualmachines", "patch"},
+		{"compute.cloudyfolks.io", "virtualmachines", "get"}, {"compute.cloudyfolks.io", "virtualmachines", "patch"},
 		{"", "namespaces", "get"}, {"kubevirt.io", "virtualmachineinstancemigrations", "create"},
 		{"snapshot.kubevirt.io", "virtualmachinesnapshots", "create"}, {"snapshot.kubevirt.io", "virtualmachinesnapshots", "list"},
 		{"subresources.kubevirt.io", "virtualmachines/restart", "update"},
 		{"subresources.kubevirt.io", "virtualmachineinstances/vnc", "get"}, {"subresources.kubevirt.io", "virtualmachineinstances/console", "get"},
 	}, []grant{
-		{"bedrock.cloudyfolks.io", "virtualmachines", "list"},
+		{"compute.cloudyfolks.io", "virtualmachines", "list"},
 		{"kubevirt.io", "virtualmachineinstancemigrations", "get"}, {"kubevirt.io", "virtualmachineinstancemigrations", "list"},
 		{"snapshot.kubevirt.io", "virtualmachinesnapshots", "get"},
 	})

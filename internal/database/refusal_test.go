@@ -9,7 +9,9 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	databasev1 "github.com/cloudyfolks-io/bedrock/api/database/v1alpha1"
+	networkv1 "github.com/cloudyfolks-io/bedrock/api/network/v1alpha1"
 )
 
 func requireRefusal(t *testing.T, w *world, reason string) {
@@ -73,20 +75,20 @@ func TestCreateRefusals(t *testing.T) {
 	cases := []struct {
 		name   string
 		reason string
-		edit   func(*v1alpha1.DatabaseSpec)
+		edit   func(*databasev1.DatabaseSpec)
 		before func(*testing.T, *world)
 	}{
-		{"unknown version", ReasonVersionNotAvailable, func(s *v1alpha1.DatabaseSpec) { s.Version = "99" }, nil},
-		{"unknown class", ReasonClassNotAvailable, func(s *v1alpha1.DatabaseSpec) { s.Class = "nope-class" }, nil},
-		{"storage above the class", ReasonStorageOutOfRange, func(s *v1alpha1.DatabaseSpec) { s.StorageGi = 1000 }, nil},
-		{"storage below the class", ReasonStorageOutOfRange, func(s *v1alpha1.DatabaseSpec) { s.StorageGi = 1 }, nil},
-		{"unknown subnet", ReasonSubnetNotFound, func(s *v1alpha1.DatabaseSpec) { s.SubnetRef = "nope" }, nil},
+		{"unknown version", ReasonVersionNotAvailable, func(s *databasev1.DatabaseSpec) { s.Version = "99" }, nil},
+		{"unknown class", ReasonClassNotAvailable, func(s *databasev1.DatabaseSpec) { s.Class = "nope-class" }, nil},
+		{"storage above the class", ReasonStorageOutOfRange, func(s *databasev1.DatabaseSpec) { s.StorageGi = 1000 }, nil},
+		{"storage below the class", ReasonStorageOutOfRange, func(s *databasev1.DatabaseSpec) { s.StorageGi = 1 }, nil},
+		{"unknown subnet", ReasonSubnetNotFound, func(s *databasev1.DatabaseSpec) { s.SubnetRef = "nope" }, nil},
 		{"no VIP range", ReasonVIPRangeMissing, nil, func(t *testing.T, w *world) { setSetting(t, w.c, "database.vip-range", "") }},
 		{"no DNS servers", ReasonDNSMissing, nil, func(t *testing.T, w *world) { setSetting(t, w.c, "network.dns-servers", "") }},
 		{"no HAProxy image", ReasonEndpointImageMissing, nil, func(t *testing.T, w *world) { w.r.Images = []string{"quay.io/x/y:1"} }},
 		{"missing RuntimeClass", ReasonRuntimeUnavailable, nil, func(t *testing.T, w *world) { setSetting(t, w.c, "container.runtime-class", "kata-missing") }},
-		{"restore source without backups", ReasonRestoreSourceEmpty, func(s *v1alpha1.DatabaseSpec) {
-			s.Restore = &v1alpha1.DatabaseRestore{SourceUID: "44444444-5555-6666-7777-888888888888"}
+		{"restore source without backups", ReasonRestoreSourceEmpty, func(s *databasev1.DatabaseSpec) {
+			s.Restore = &databasev1.DatabaseRestore{SourceUID: "44444444-5555-6666-7777-888888888888"}
 		}, nil},
 		{"backup bucket name taken", ReasonBackupStoreFailed, nil, func(t *testing.T, w *world) {
 			setSetting(t, w.c, "database.backup.bucket", "taken-by-someone")
@@ -108,7 +110,7 @@ func TestCreateRefusals(t *testing.T) {
 func TestADisabledVersionOrClassRefusesANewDatabaseOnly(t *testing.T) {
 	w := newWorld(t, nil)
 	ctx := context.Background()
-	var version v1alpha1.DatabaseVersion
+	var version databasev1.DatabaseVersion
 	must(t, w.c.Get(ctx, client.ObjectKey{Name: "postgresql-17"}, &version))
 	version.Spec.Enabled = false
 	must(t, w.c.Update(ctx, &version))
@@ -129,7 +131,7 @@ func TestADisabledVersionOrClassRefusesANewDatabaseOnly(t *testing.T) {
 		t.Fatalf("a disabled version stopped a running database: %s %s", w.phase(), w.reason())
 	}
 
-	var class v1alpha1.DatabaseClass
+	var class databasev1.DatabaseClass
 	must(t, w.c.Get(ctx, client.ObjectKey{Name: w.class}, &class))
 	class.Spec.Enabled = false
 	must(t, w.c.Update(ctx, &class))
@@ -142,9 +144,9 @@ func TestADisabledVersionOrClassRefusesANewDatabaseOnly(t *testing.T) {
 func TestASubnetThatIsNotReadyHoldsTheCreate(t *testing.T) {
 	w := newWorld(t, nil)
 	ctx := context.Background()
-	var subnet v1alpha1.Subnet
+	var subnet networkv1.Subnet
 	must(t, w.c.Get(ctx, client.ObjectKey{Namespace: w.namespace, Name: "default"}, &subnet))
-	subnet.Status.Conditions = []metav1.Condition{{Type: v1alpha1.ConditionReady, Status: metav1.ConditionFalse, Reason: "Test", LastTransitionTime: metav1.Now()}}
+	subnet.Status.Conditions = []metav1.Condition{{Type: commonv1.ConditionReady, Status: metav1.ConditionFalse, Reason: "Test", LastTransitionTime: metav1.Now()}}
 	must(t, w.c.Status().Update(ctx, &subnet))
 	w.reconcile()
 	requireRefusal(t, w, ReasonSubnetNotReady)

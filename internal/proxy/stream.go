@@ -19,7 +19,7 @@ import (
 	"k8s.io/apimachinery/pkg/watch"
 	"k8s.io/client-go/dynamic"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	bedrockapi "github.com/cloudyfolks-io/bedrock/api"
 	"github.com/cloudyfolks-io/bedrock/internal/authn/httpjson"
 )
 
@@ -385,8 +385,8 @@ func (c *streamConn) refusal(frame ClientFrame) *ServerFrame {
 		refused = errorFrame(frame.ID, "invalid", "the id is not valid")
 	case c.subs[frame.ID] != nil:
 		refused = errorFrame(frame.ID, "duplicate_id", "the id is in use")
-	case frame.Group != v1alpha1.GroupVersion.Group:
-		refused = errorFrame(frame.ID, "resource_not_allowed", "only the bedrock API group streams")
+	case !bedrockapi.Serves(frame.Group):
+		refused = errorFrame(frame.ID, "resource_not_allowed", "only the Bedrock API groups stream")
 	case !validSubscription(frame):
 		refused = errorFrame(frame.ID, "invalid", "the subscription fields are not valid")
 	case c.hasKey(subscriptionKey(frame)):

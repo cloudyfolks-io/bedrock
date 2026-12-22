@@ -116,7 +116,7 @@ host_node=$(kubectl get nodes -o json | jq -er '
   select(.items | length == 1) | .items[0] |
   select(any(.status.conditions[]; .type == "Ready" and .status == "True")) | .metadata.name
 ')
-ubuntu_source=$(kubectl get clusterimages.bedrock.cloudyfolks.io ubuntu-24.04 -o json |
+ubuntu_source=$(kubectl get clusterimages.compute.cloudyfolks.io ubuntu-24.04 -o json |
   jq -er --arg digest "$ubuntu_digest" '
     select(.status.phase == "Ready" and .status.observedGeneration == .metadata.generation and .status.digest == $digest and
       .spec.os.family == "ubuntu" and .spec.os.version == "24.04" and .spec.os.architecture == "amd64") |

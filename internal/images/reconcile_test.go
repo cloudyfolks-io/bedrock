@@ -15,14 +15,15 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	computev1 "github.com/cloudyfolks-io/bedrock/api/compute/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/testenv"
 )
 
 type loop struct {
 	t      *testing.T
 	c      client.Client
-	status v1alpha1.ImageStatus
+	status computev1.ImageStatus
 	plan   Plan
 }
 
@@ -37,7 +38,7 @@ func (l *loop) pass(s Subject) Plan {
 	return plan
 }
 
-func imageSubject(spec v1alpha1.ImageSpec, name string) Subject {
+func imageSubject(spec computev1.ImageSpec, name string) Subject {
 	img := ubuntuImage()
 	img.Name = name
 	img.Spec = spec
@@ -128,7 +129,7 @@ func TestReconcileScheduledImageGetsVersionDataSources(t *testing.T) {
 	c := startEnv(t)
 	tenantNamespace(t, c, "acme-web")
 	spec := registrySpec("quay.io/containerdisks/ubuntu:24.04")
-	spec.Refresh = &v1alpha1.ImageRefresh{Schedule: "0 3 * * *", Keep: 2}
+	spec.Refresh = &computev1.ImageRefresh{Schedule: "0 3 * * *", Keep: 2}
 	s := imageSubject(spec, "ubuntu")
 	l := &loop{t: t, c: c}
 
@@ -164,7 +165,7 @@ func TestReconcileScheduledImageGetsVersionDataSources(t *testing.T) {
 	fetch(t, c, DataSourceGVK, "acme-web", "ubuntu-1a2b3c4d5e6f")
 	aliasNow := fetch(t, c, DataSourceGVK, "acme-web", "ubuntu")
 	for _, entry := range aliasNow.GetManagedFields() {
-		if entry.Manager == v1alpha1.ImagesFieldManager {
+		if entry.Manager == computev1.ImagesFieldManager {
 			t.Fatalf("the alias must stay with CDI: %+v", entry)
 		}
 	}
@@ -172,7 +173,7 @@ func TestReconcileScheduledImageGetsVersionDataSources(t *testing.T) {
 
 func TestClusterImageWaitsForTheCatalogNamespace(t *testing.T) {
 	c := startEnv(t)
-	img := v1alpha1.ClusterImage{ObjectMeta: metav1.ObjectMeta{Name: "ubuntu-24.04", UID: testUID}, Spec: httpSpec("https://example.com/a.qcow2")}
+	img := computev1.ClusterImage{ObjectMeta: metav1.ObjectMeta{Name: "ubuntu-24.04", UID: testUID}, Spec: httpSpec("https://example.com/a.qcow2")}
 	s := SubjectOfClusterImage(img)
 	l := &loop{t: t, c: c}
 
@@ -192,7 +193,7 @@ func TestClusterImageWaitsForTheCatalogNamespace(t *testing.T) {
 func TestVolumeRefImageClonesTheClaim(t *testing.T) {
 	c := startEnv(t)
 	tenantNamespace(t, c, "acme-web")
-	s := imageSubject(v1alpha1.ImageSpec{Source: v1alpha1.ImageSource{VolumeRef: &v1alpha1.ImageVolumeSource{Name: "web-root"}}}, "golden")
+	s := imageSubject(computev1.ImageSpec{Source: computev1.ImageSource{VolumeRef: &computev1.ImageVolumeSource{Name: "web-root"}}}, "golden")
 	l := &loop{t: t, c: c}
 
 	if plan := l.pass(s); plan.Result.Reason != "VolumeNotFound" || len(plan.Apply) != 0 {
@@ -229,7 +230,7 @@ func TestExecuteIgnoresMissingObjects(t *testing.T) {
 }
 
 func TestTenantOfReadsTheNamespaceLabels(t *testing.T) {
-	tenant, project := tenantOf(corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{v1alpha1.LabelTenant: "acme", v1alpha1.LabelProject: "web"}}})
+	tenant, project := tenantOf(corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{commonv1.LabelTenant: "acme", commonv1.LabelProject: "web"}}})
 	if tenant != "acme" || project != "web" {
 		t.Fatalf("%q %q", tenant, project)
 	}
@@ -260,7 +261,7 @@ func TestReconcileReportsAFailedApply(t *testing.T) {
 	if _, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(img)}); err == nil {
 		t.Fatal("the failure must be returned for a back off")
 	}
-	var got v1alpha1.Image
+	var got computev1.Image
 	if err := c.Get(context.Background(), client.ObjectKeyFromObject(img), &got); err != nil {
 		t.Fatal(err)
 	}

@@ -17,7 +17,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/settings"
 )
 
@@ -68,10 +68,10 @@ func parseFenceSettings(values map[string]string) fenceSettings {
 // fenceInput is what the fencing decisions read about one host.
 type fenceInput struct {
 	Now      time.Time
-	Host     v1alpha1.Host
+	Host     platformv1.Host
 	Node     *corev1.Node
 	Lease    *coordinationv1.Lease
-	Hosts    []v1alpha1.Host
+	Hosts    []platformv1.Host
 	Nodes    []corev1.Node
 	Settings fenceSettings
 }
@@ -166,20 +166,20 @@ func deadFor(in fenceInput, grace time.Duration) (dead bool, why string, wait ti
 	return true, fmt.Sprintf("the Node is not Ready, its lease and the agent report are older than %s", grace), 0
 }
 
-func fencePhase(host v1alpha1.Host) string {
+func fencePhase(host platformv1.Host) string {
 	if host.Status.Fencing == nil {
 		return ""
 	}
 	return host.Status.Fencing.Phase
 }
 
-func hostByName(hosts []v1alpha1.Host, name string) (v1alpha1.Host, bool) {
+func hostByName(hosts []platformv1.Host, name string) (platformv1.Host, bool) {
 	for _, host := range hosts {
 		if host.Name == name {
 			return host, true
 		}
 	}
-	return v1alpha1.Host{}, false
+	return platformv1.Host{}, false
 }
 
 // unhealthyHosts lists the Nodes that are not Ready, apart from the ones
@@ -192,7 +192,7 @@ func unhealthyHosts(in fenceInput) []string {
 		}
 		if host, ok := hostByName(in.Hosts, node.Name); ok && node.Name != in.Host.Name {
 			switch fencePhase(host) {
-			case v1alpha1.FencePhaseFenced, v1alpha1.FencePhaseRecovering:
+			case platformv1.FencePhaseFenced, platformv1.FencePhaseRecovering:
 				continue
 			}
 		}
@@ -229,11 +229,11 @@ func basicProblems(in fenceInput) []string {
 	return problems
 }
 
-func bmcVerified(host v1alpha1.Host) (bool, string) {
+func bmcVerified(host platformv1.Host) (bool, string) {
 	if host.Spec.BMC == nil {
 		return false, "the host has no BMC (spec.bmc)"
 	}
-	condition := meta.FindStatusCondition(host.Status.Conditions, v1alpha1.ConditionBMCVerified)
+	condition := meta.FindStatusCondition(host.Status.Conditions, platformv1.ConditionBMCVerified)
 	switch {
 	case condition == nil:
 		return false, "the BMC is not verified yet"
@@ -247,11 +247,11 @@ func bmcVerified(host v1alpha1.Host) (bool, string) {
 
 // bmcRefused tells whether the BMC must not be used even on an admin
 // request: it belongs to another machine or did not stop the host.
-func bmcRefused(host v1alpha1.Host) string {
+func bmcRefused(host platformv1.Host) string {
 	if host.Spec.BMC == nil {
 		return "the host has no BMC (spec.bmc): confirm the power-off with --confirm-powered-off"
 	}
-	condition := meta.FindStatusCondition(host.Status.Conditions, v1alpha1.ConditionBMCVerified)
+	condition := meta.FindStatusCondition(host.Status.Conditions, platformv1.ConditionBMCVerified)
 	if condition == nil || condition.ObservedGeneration != host.Generation {
 		return ""
 	}
@@ -316,8 +316,8 @@ func storageAliveProblems(storage *storageLiveness) []string {
 // the Ceph monitor quorum, in case the host still takes part in them.
 func quorumProblems(in fenceInput, storage *storageLiveness) []string {
 	var problems []string
-	if v1alpha1.HostHasRole(in.Host, v1alpha1.RoleControlPlane) {
-		controllers := hostsWithRole(in.Hosts, v1alpha1.RoleControlPlane)
+	if platformv1.HostHasRole(in.Host, platformv1.RoleControlPlane) {
+		controllers := hostsWithRole(in.Hosts, platformv1.RoleControlPlane)
 		need := len(controllers)/2 + 1
 		var healthy []string
 		for _, host := range controllers {
@@ -348,7 +348,7 @@ func quorumProblems(in fenceInput, storage *storageLiveness) []string {
 	return problems
 }
 
-func annotationTime(host v1alpha1.Host, key string) (time.Time, bool, error) {
+func annotationTime(host platformv1.Host, key string) (time.Time, bool, error) {
 	value := host.Annotations[key]
 	if value == "" {
 		return time.Time{}, false, nil
@@ -364,7 +364,7 @@ func annotationTime(host v1alpha1.Host, key string) (time.Time, bool, error) {
 // --confirm-powered-off. It counts only for the current outage: it must be
 // newer than the Ready transition and than the last lease renewal.
 func adminConfirmation(in fenceInput) (time.Time, string, string) {
-	at, found, err := annotationTime(in.Host, v1alpha1.AnnotationFenceConfirmedOff)
+	at, found, err := annotationTime(in.Host, platformv1.AnnotationFenceConfirmedOff)
 	if !found {
 		return time.Time{}, "", ""
 	}
@@ -384,7 +384,7 @@ func adminConfirmation(in fenceInput) (time.Time, string, string) {
 	case at.After(in.Now.Add(fenceSkew)):
 		return time.Time{}, "", fmt.Sprintf("the confirmation of %s is in the future", at.Format(time.RFC3339))
 	}
-	by := strings.TrimSpace(in.Host.Annotations[v1alpha1.AnnotationFenceConfirmedBy])
+	by := strings.TrimSpace(in.Host.Annotations[platformv1.AnnotationFenceConfirmedBy])
 	if by == "" {
 		by = "an admin"
 	}
@@ -394,7 +394,7 @@ func adminConfirmation(in fenceInput) (time.Time, string, string) {
 // fenceRequested reads the annotation of bedrock node fence (without
 // --confirm-powered-off): power off through the BMC now.
 func fenceRequested(in fenceInput) (bool, string) {
-	at, found, err := annotationTime(in.Host, v1alpha1.AnnotationFenceRequested)
+	at, found, err := annotationTime(in.Host, platformv1.AnnotationFenceRequested)
 	if !found {
 		return false, ""
 	}
@@ -408,8 +408,8 @@ func fenceRequested(in fenceInput) (bool, string) {
 	return true, ""
 }
 
-func unfenceRequested(host v1alpha1.Host) bool {
-	at, found, err := annotationTime(host, v1alpha1.AnnotationUnfence)
+func unfenceRequested(host platformv1.Host) bool {
+	at, found, err := annotationTime(host, platformv1.AnnotationUnfence)
 	if !found || err != nil || host.Status.Fencing == nil || host.Status.Fencing.ConfirmedAt == nil {
 		return false
 	}
@@ -464,7 +464,7 @@ func blocklistAddresses(in fenceInput, exclude []string) []string {
 		if node.Name == in.Host.Name {
 			continue
 		}
-		for _, address := range hostAddresses(v1alpha1.Host{}, &node) {
+		for _, address := range hostAddresses(platformv1.Host{}, &node) {
 			taken[address] = true
 		}
 	}
@@ -479,7 +479,7 @@ func blocklistAddresses(in fenceInput, exclude []string) []string {
 	return slices.Compact(out)
 }
 
-func hostAddresses(host v1alpha1.Host, node *corev1.Node) []string {
+func hostAddresses(host platformv1.Host, node *corev1.Node) []string {
 	var raw []string
 	if node != nil {
 		for _, address := range node.Status.Addresses {

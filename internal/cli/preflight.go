@@ -4,16 +4,16 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/config"
 	"github.com/cloudyfolks-io/bedrock/internal/host"
 	"github.com/cloudyfolks-io/bedrock/internal/k0s"
 	"github.com/cloudyfolks-io/bedrock/internal/preflight"
 )
 
-type preflightRun func(context.Context, host.Exec, host.Facts, []host.Device, v1alpha1.ClusterConfig, []string) []preflight.Result
+type preflightRun func(context.Context, host.Exec, host.Facts, []host.Device, platformv1.ClusterConfig, []string) []preflight.Result
 
-func preflightResults(ctx context.Context, deps InitDeps, k0sClient k0s.Client, run preflightRun, facts host.Facts, cfg v1alpha1.ClusterConfig, supportedOS []string) ([]preflight.Result, error) {
+func preflightResults(ctx context.Context, deps InitDeps, k0sClient k0s.Client, run preflightRun, facts host.Facts, cfg platformv1.ClusterConfig, supportedOS []string) ([]preflight.Result, error) {
 	adopt := cfg.Spec.Storage.Adopt
 	if adopt == nil {
 		devices, err := probeDevices(ctx, deps, cfg.Spec.Storage.Devices)
@@ -22,7 +22,7 @@ func preflightResults(ctx context.Context, deps InitDeps, k0sClient k0s.Client, 
 		}
 		return run(ctx, deps.Exec, facts, devices, cfg, supportedOS), nil
 	}
-	devices, err := probeAdoptDevices(ctx, deps, v1alpha1.AdoptHostDevices(adopt, facts.Hostname))
+	devices, err := probeAdoptDevices(ctx, deps, platformv1.AdoptHostDevices(adopt, facts.Hostname))
 	if err != nil {
 		return nil, err
 	}
@@ -56,7 +56,7 @@ func probeAdoptDevices(ctx context.Context, deps InitDeps, paths []string) ([]ho
 	return devices, nil
 }
 
-func adoptMonitors(adopt v1alpha1.AdoptSpec, hostname string) []host.AdoptMonitor {
+func adoptMonitors(adopt platformv1.AdoptSpec, hostname string) []host.AdoptMonitor {
 	var monitors []host.AdoptMonitor
 	for _, monitor := range adopt.Monitors {
 		if monitor.Node == hostname {
@@ -66,7 +66,7 @@ func adoptMonitors(adopt v1alpha1.AdoptSpec, hostname string) []host.AdoptMonito
 	return monitors
 }
 
-func loadAdoptSpec(path string) (*v1alpha1.AdoptSpec, error) {
+func loadAdoptSpec(path string) (*platformv1.AdoptSpec, error) {
 	cfg, err := config.Load(path)
 	if err != nil {
 		return nil, err

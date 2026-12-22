@@ -1,4 +1,4 @@
-apiVersion: bedrock.cloudyfolks.io/v1alpha1
+apiVersion: database.cloudyfolks.io/v1alpha1
 kind: DatabaseVersion
 metadata:
   name: valkey-8.1
@@ -13,7 +13,7 @@ spec:
   companions:
     exporter: docker.io/oliver006/redis_exporter:v1.94.0@sha256:0842ef7110e62b40bbde2d5c11f38c6fbd99f7100c75e3866637c1b335a1eff7
 ---
-apiVersion: bedrock.cloudyfolks.io/v1alpha1
+apiVersion: database.cloudyfolks.io/v1alpha1
 kind: DatabaseVersion
 metadata:
   name: valkey-9.0
@@ -28,7 +28,7 @@ spec:
   companions:
     exporter: docker.io/oliver006/redis_exporter:v1.94.0@sha256:0842ef7110e62b40bbde2d5c11f38c6fbd99f7100c75e3866637c1b335a1eff7
 ---
-apiVersion: bedrock.cloudyfolks.io/v1alpha1
+apiVersion: database.cloudyfolks.io/v1alpha1
 kind: DatabaseVersion
 metadata:
   name: valkey-9.1

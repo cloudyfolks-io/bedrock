@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	computev1 "github.com/cloudyfolks-io/bedrock/api/compute/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/compute"
 )
 
@@ -73,19 +73,19 @@ func TestTheLegacyJoinSecretIsTheSecretOfTheWorkerVM(t *testing.T) {
 func TestValidateClusterRefusesWorkerNamesWhoseSecretsCollide(t *testing.T) {
 	cluster := testCluster()
 	base := cluster.Spec.Workers[0]
-	named := func(name string) v1alpha1.KubernetesWorker {
+	named := func(name string) computev1.KubernetesWorker {
 		worker := base
 		worker.Name = name
 		return worker
 	}
-	cluster.Spec.Workers = []v1alpha1.KubernetesWorker{named("a"), named("a-join"), named("ca"), named("b-join")}
+	cluster.Spec.Workers = []computev1.KubernetesWorker{named("a"), named("a-join"), named("ca"), named("b-join")}
 	issues := ValidateCluster(cluster)
 	if len(issues) != 2 || issues[0].Field != "spec.workers[1].name" || issues[1].Field != "spec.workers[2].name" {
 		t.Fatalf("issues %+v", issues)
 	}
 	for _, reserved := range append(EtcdLeafSecretNames("prod"), append(CASecretNames("prod", true), KubeconfigSecretName("prod"))...) {
 		worker := strings.TrimPrefix(reserved, "prod-")
-		cluster.Spec.Workers = []v1alpha1.KubernetesWorker{named(worker)}
+		cluster.Spec.Workers = []computev1.KubernetesWorker{named(worker)}
 		if len(ValidateCluster(cluster)) != 1 {
 			t.Errorf("the worker %q has the token Secret %q of the control plane", worker, reserved)
 		}

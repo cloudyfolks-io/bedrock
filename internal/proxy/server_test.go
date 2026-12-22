@@ -23,7 +23,8 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	iamv1 "github.com/cloudyfolks-io/bedrock/api/iam/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/authn/secret"
 )
 
@@ -60,10 +61,10 @@ type serverFixture struct {
 func setPlatformHost(t *testing.T, value string) {
 	t.Helper()
 	ctx := context.Background()
-	var setting v1alpha1.Setting
+	var setting platformv1.Setting
 	err := testClient.Get(ctx, client.ObjectKey{Name: "platform.host"}, &setting)
 	if apierrors.IsNotFound(err) {
-		setting = v1alpha1.Setting{ObjectMeta: metav1.ObjectMeta{Name: "platform.host"}, Spec: v1alpha1.SettingSpec{Value: value}}
+		setting = platformv1.Setting{ObjectMeta: metav1.ObjectMeta{Name: "platform.host"}, Spec: platformv1.SettingSpec{Value: value}}
 		if err := testClient.Create(ctx, &setting); err != nil {
 			t.Fatal(err)
 		}
@@ -86,8 +87,8 @@ func seedServerRBAC(t *testing.T) {
 		&rbacv1.ClusterRole{
 			ObjectMeta: metav1.ObjectMeta{Name: "server-editor"},
 			Rules: []rbacv1.PolicyRule{
-				{APIGroups: []string{"bedrock.cloudyfolks.io"}, Resources: []string{"settings"}, Verbs: []string{"get", "list", "watch", "patch", "update"}},
-				{APIGroups: []string{"bedrock.cloudyfolks.io"}, Resources: []string{"virtualmachines/start"}, Verbs: []string{"update"}},
+				{APIGroups: []string{"platform.cloudyfolks.io"}, Resources: []string{"settings"}, Verbs: []string{"get", "list", "watch", "patch", "update"}},
+				{APIGroups: []string{"compute.cloudyfolks.io"}, Resources: []string{"virtualmachines/start"}, Verbs: []string{"update"}},
 			},
 		},
 		&rbacv1.ClusterRoleBinding{
@@ -96,8 +97,8 @@ func seedServerRBAC(t *testing.T) {
 			Subjects:   []rbacv1.Subject{subject},
 		},
 	)
-	waitForAccess(t, jwtShapedAlice, authorizationv1.ResourceAttributes{Verb: "patch", Group: "bedrock.cloudyfolks.io", Resource: "settings"})
-	waitForAccess(t, jwtShapedAlice, authorizationv1.ResourceAttributes{Verb: "update", Group: "bedrock.cloudyfolks.io", Resource: "virtualmachines", Subresource: "start", Namespace: "acme-web"})
+	waitForAccess(t, jwtShapedAlice, authorizationv1.ResourceAttributes{Verb: "patch", Group: "platform.cloudyfolks.io", Resource: "settings"})
+	waitForAccess(t, jwtShapedAlice, authorizationv1.ResourceAttributes{Verb: "update", Group: "compute.cloudyfolks.io", Resource: "virtualmachines", Subresource: "start", Namespace: "acme-web"})
 }
 
 func newServerFixture(t *testing.T, host string) *serverFixture {
@@ -115,7 +116,7 @@ func newServerFixture(t *testing.T, host string) *serverFixture {
 	fake := newFakeAuthn(t)
 	fx := &resolverFixture{fake: fake}
 	fx.subject = "user-server-" + strings.ReplaceAll(t.Name(), "/", "-")
-	user := &v1alpha1.User{ObjectMeta: metav1.ObjectMeta{Name: strings.ToLower(fx.subject), Namespace: "bedrock-system"}, Spec: v1alpha1.UserSpec{Username: "alice"}}
+	user := &iamv1.User{ObjectMeta: metav1.ObjectMeta{Name: strings.ToLower(fx.subject), Namespace: "bedrock-system"}, Spec: iamv1.UserSpec{Username: "alice"}}
 	if err := testClient.Create(context.Background(), user); err != nil {
 		t.Fatal(err)
 	}
@@ -209,8 +210,8 @@ func cookieHeader(cookie *http.Cookie, extra map[string]string) http.Header {
 
 func TestNewRoutesEveryHost(t *testing.T) {
 	fx := newServerFixture(t, "lab.example")
-	createIfMissing(t, &v1alpha1.Setting{ObjectMeta: metav1.ObjectMeta{Name: "server-route"}, Spec: v1alpha1.SettingSpec{Value: "1"}})
-	settingPath := "/apis/bedrock.cloudyfolks.io/v1alpha1/settings/server-route"
+	createIfMissing(t, &platformv1.Setting{ObjectMeta: metav1.ObjectMeta{Name: "server-route"}, Spec: platformv1.SettingSpec{Value: "1"}})
+	settingPath := "/apis/platform.cloudyfolks.io/v1alpha1/settings/server-route"
 
 	apex := fx.call(t, http.MethodGet, "lab.example", "/x?y=1", nil, nil)
 	if apex.StatusCode != http.StatusTemporaryRedirect || apex.Header.Get("Location") != "https://console.lab.example/x?y=1" {
@@ -252,7 +253,7 @@ func TestNewRoutesEveryHost(t *testing.T) {
 	}
 
 	bearer := http.Header{"Authorization": {"Bearer " + jwtShapedAlice}}
-	if list := fx.call(t, http.MethodGet, "api.lab.example", "/apis/bedrock.cloudyfolks.io/v1alpha1/settings", bearer, nil); list.StatusCode != http.StatusOK {
+	if list := fx.call(t, http.MethodGet, "api.lab.example", "/apis/platform.cloudyfolks.io/v1alpha1/settings", bearer, nil); list.StatusCode != http.StatusOK {
 		t.Fatalf("API host list: %d %s", list.StatusCode, bodyOf(t, list))
 	}
 	for _, path := range []string{"/oauth/login", PathSession, PathStream} {
@@ -260,7 +261,7 @@ func TestNewRoutesEveryHost(t *testing.T) {
 			t.Fatalf("API host %s: %d", path, resp.StatusCode)
 		}
 	}
-	if resp := fx.call(t, http.MethodGet, "api.lab.example", "/apis/bedrock.cloudyfolks.io/v1alpha1/settings", nil, nil); resp.StatusCode != http.StatusUnauthorized {
+	if resp := fx.call(t, http.MethodGet, "api.lab.example", "/apis/platform.cloudyfolks.io/v1alpha1/settings", nil, nil); resp.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("API host without bearer: %d", resp.StatusCode)
 	}
 
@@ -297,8 +298,8 @@ func TestNoTokenInURLsOrLogs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	fx.call(t, http.MethodGet, "console.lab.example", "/apis/bedrock.cloudyfolks.io/v1alpha1/settings", cookieHeader(session, nil), nil)
-	fx.call(t, http.MethodGet, "api.lab.example", "/apis/bedrock.cloudyfolks.io/v1alpha1/settings", http.Header{"Authorization": {"Bearer " + jwtShapedAlice}}, nil)
+	fx.call(t, http.MethodGet, "console.lab.example", "/apis/platform.cloudyfolks.io/v1alpha1/settings", cookieHeader(session, nil), nil)
+	fx.call(t, http.MethodGet, "api.lab.example", "/apis/platform.cloudyfolks.io/v1alpha1/settings", http.Header{"Authorization": {"Bearer " + jwtShapedAlice}}, nil)
 	fx.call(t, http.MethodGet, "console.lab.example", PathSession, cookieHeader(session, nil), nil)
 	sensitive := []string{rec.Access, rec.Refresh, session.Value, fakeClientSecret}
 	urls := append(fx.fake.URIs(), fx.visited...)
@@ -350,7 +351,7 @@ func TestSubresourcesAreMounted(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	path := "/apis/bedrock.cloudyfolks.io/v1alpha1/namespaces/acme-web/virtualmachines/vm1/start"
+	path := "/apis/compute.cloudyfolks.io/v1alpha1/namespaces/acme-web/virtualmachines/vm1/start"
 	session := fx.signIn(t, "/")
 	rec, err := fx.store.Session(context.Background(), secret.SHA256Hex(session.Value))
 	if err != nil {

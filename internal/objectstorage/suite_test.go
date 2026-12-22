@@ -18,7 +18,9 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	bedrockapi "github.com/cloudyfolks-io/bedrock/api"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	storagev1 "github.com/cloudyfolks-io/bedrock/api/storage/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/testenv"
 )
 
@@ -43,7 +45,7 @@ func run(m *testing.M) int {
 	if err := clientgoscheme.AddToScheme(testScheme); err != nil {
 		panic(err)
 	}
-	if err := v1alpha1.AddToScheme(testScheme); err != nil {
+	if err := bedrockapi.AddToScheme(testScheme); err != nil {
 		panic(err)
 	}
 	env := &envtest.Environment{CRDDirectoryPaths: testenv.CRDPaths(), ErrorIfCRDPathMissing: true}
@@ -79,7 +81,7 @@ func createNamespaces(ctx context.Context) error {
 		return err
 	}
 	for name, ids := range projectNamespaces {
-		if err := create(name, map[string]string{v1alpha1.LabelTenant: ids[0], v1alpha1.LabelProject: ids[1]}); err != nil {
+		if err := create(name, map[string]string{commonv1.LabelTenant: ids[0], commonv1.LabelProject: ids[1]}); err != nil {
 			return err
 		}
 	}
@@ -118,7 +120,7 @@ func wipe(t *testing.T) {
 
 func wipeUsers(ctx context.Context, t *testing.T, namespace string) {
 	t.Helper()
-	var users v1alpha1.ObjectStorageUserList
+	var users storagev1.BucketUserList
 	if err := testClient.List(ctx, &users, client.InNamespace(namespace)); err != nil {
 		t.Fatal(err)
 	}
@@ -136,7 +138,7 @@ func wipeUsers(ctx context.Context, t *testing.T, namespace string) {
 
 func wipeBuckets(ctx context.Context, t *testing.T, namespace string) {
 	t.Helper()
-	var buckets v1alpha1.ObjectStorageBucketList
+	var buckets storagev1.BucketList
 	if err := testClient.List(ctx, &buckets, client.InNamespace(namespace)); err != nil {
 		t.Fatal(err)
 	}

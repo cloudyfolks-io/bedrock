@@ -5,33 +5,33 @@ import (
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 )
 
-func testHost(role string, kvm *bool, reported bool) v1alpha1.Host {
-	host := v1alpha1.Host{ObjectMeta: metav1.ObjectMeta{Name: "h"}, Spec: v1alpha1.HostSpec{Roles: []string{role}}}
+func testHost(role string, kvm *bool, reported bool) platformv1.Host {
+	host := platformv1.Host{ObjectMeta: metav1.ObjectMeta{Name: "h"}, Spec: platformv1.HostSpec{Roles: []string{role}}}
 	if reported {
-		host.Status.Checks = &v1alpha1.HostChecks{KVM: kvm}
+		host.Status.Checks = &platformv1.HostChecks{KVM: kvm}
 	}
 	return host
 }
 
 func TestKataPreflight(t *testing.T) {
 	yes, no := true, false
-	workload := v1alpha1.RoleWorkload
+	workload := platformv1.RoleWorkload
 	cases := []struct {
 		name  string
-		hosts []v1alpha1.Host
+		hosts []platformv1.Host
 		want  VerdictState
 	}{
 		{"no hosts", nil, VerdictUnknown},
-		{"kvm host", []v1alpha1.Host{testHost(workload, &yes, true)}, VerdictPassed},
-		{"no kvm host", []v1alpha1.Host{testHost(workload, &no, true)}, VerdictFailed},
-		{"nil checks", []v1alpha1.Host{testHost(workload, nil, false)}, VerdictUnknown},
-		{"nil fact", []v1alpha1.Host{testHost(workload, nil, true)}, VerdictUnknown},
-		{"true and nil", []v1alpha1.Host{testHost(workload, nil, false), testHost(workload, &yes, true)}, VerdictPassed},
-		{"false and nil", []v1alpha1.Host{testHost(workload, &no, true), testHost(workload, nil, false)}, VerdictUnknown},
-		{"control plane only", []v1alpha1.Host{testHost(v1alpha1.RoleControlPlane, &yes, true)}, VerdictFailed},
+		{"kvm host", []platformv1.Host{testHost(workload, &yes, true)}, VerdictPassed},
+		{"no kvm host", []platformv1.Host{testHost(workload, &no, true)}, VerdictFailed},
+		{"nil checks", []platformv1.Host{testHost(workload, nil, false)}, VerdictUnknown},
+		{"nil fact", []platformv1.Host{testHost(workload, nil, true)}, VerdictUnknown},
+		{"true and nil", []platformv1.Host{testHost(workload, nil, false), testHost(workload, &yes, true)}, VerdictPassed},
+		{"false and nil", []platformv1.Host{testHost(workload, &no, true), testHost(workload, nil, false)}, VerdictUnknown},
+		{"control plane only", []platformv1.Host{testHost(platformv1.RoleControlPlane, &yes, true)}, VerdictFailed},
 	}
 	for _, c := range cases {
 		got := KataPreflight(c.hosts)
@@ -39,7 +39,7 @@ func TestKataPreflight(t *testing.T) {
 			t.Errorf("%s: got %s, want %s", c.name, got.State, c.want)
 		}
 	}
-	if got := KataPreflight([]v1alpha1.Host{testHost(workload, &no, true)}); got.Reason != "NoKVM" {
+	if got := KataPreflight([]platformv1.Host{testHost(workload, &no, true)}); got.Reason != "NoKVM" {
 		t.Errorf("reason %q", got.Reason)
 	}
 	if got := KataPreflight(nil); got.Reason != "WaitingForHosts" {

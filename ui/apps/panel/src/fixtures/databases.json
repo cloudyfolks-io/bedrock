@@ -1,12 +1,12 @@
 {
-  "apiVersion": "bedrock.cloudyfolks.io/v1alpha1",
+  "apiVersion": "database.cloudyfolks.io/v1alpha1",
   "kind": "DatabaseList",
   "metadata": {
     "resourceVersion": "100"
   },
   "items": [
     {
-      "apiVersion": "bedrock.cloudyfolks.io/v1alpha1",
+      "apiVersion": "database.cloudyfolks.io/v1alpha1",
       "kind": "Database",
       "metadata": {
         "name": "orders",
@@ -65,7 +65,7 @@
       }
     },
     {
-      "apiVersion": "bedrock.cloudyfolks.io/v1alpha1",
+      "apiVersion": "database.cloudyfolks.io/v1alpha1",
       "kind": "Database",
       "metadata": {
         "name": "reports",

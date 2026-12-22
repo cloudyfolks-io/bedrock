@@ -19,18 +19,20 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
+	registryv1 "github.com/cloudyfolks-io/bedrock/api/registry/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/addons"
 	"github.com/cloudyfolks-io/bedrock/internal/registry/token"
 	"github.com/cloudyfolks-io/bedrock/internal/registry/tokenserver"
 )
 
-func addon(enabled bool) *v1alpha1.Addon {
-	return &v1alpha1.Addon{ObjectMeta: metav1.ObjectMeta{Name: addons.RegistryNative, Generation: 1}, Spec: v1alpha1.AddonSpec{Enabled: enabled}}
+func addon(enabled bool) *platformv1.Addon {
+	return &platformv1.Addon{ObjectMeta: metav1.ObjectMeta{Name: addons.RegistryNative, Generation: 1}, Spec: platformv1.AddonSpec{Enabled: enabled}}
 }
 
-func setting(name, value string) *v1alpha1.Setting {
-	return &v1alpha1.Setting{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: v1alpha1.SettingSpec{Value: value}}
+func setting(name, value string) *platformv1.Setting {
+	return &platformv1.Setting{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: platformv1.SettingSpec{Value: value}}
 }
 
 func counting() *bytes.Reader {
@@ -191,7 +193,7 @@ func TestPlatformReportsTheMissingStore(t *testing.T) {
 	if _, err := reconciler.Reconcile(ctx, ctrl.Request{}); err != nil {
 		t.Fatal(err)
 	}
-	var live v1alpha1.Addon
+	var live platformv1.Addon
 	if err := cluster.Get(ctx, client.ObjectKey{Name: addons.RegistryNative}, &live); err != nil {
 		t.Fatal(err)
 	}
@@ -217,13 +219,13 @@ func TestPlatformReportsTheMissingStore(t *testing.T) {
 	}
 }
 
-func reconcileRegistry(t *testing.T, cluster client.Client, ns, name string) v1alpha1.Registry {
+func reconcileRegistry(t *testing.T, cluster client.Client, ns, name string) registryv1.Registry {
 	t.Helper()
 	request := ctrl.Request{NamespacedName: types.NamespacedName{Namespace: ns, Name: name}}
 	if _, err := (&RegistryReconciler{Client: cluster}).Reconcile(t.Context(), request); err != nil {
 		t.Fatal(err)
 	}
-	var live v1alpha1.Registry
+	var live registryv1.Registry
 	if err := cluster.Get(t.Context(), request.NamespacedName, &live); err != nil {
 		t.Fatal(err)
 	}
@@ -232,10 +234,10 @@ func reconcileRegistry(t *testing.T, cluster client.Client, ns, name string) v1a
 
 func TestRegistryGetsItsRepositoryNamespace(t *testing.T) {
 	quota := int64(5)
-	plain := &v1alpha1.Registry{ObjectMeta: metav1.ObjectMeta{Namespace: "acme", Name: "images", UID: "reg-a", Generation: 1,
+	plain := &registryv1.Registry{ObjectMeta: metav1.ObjectMeta{Namespace: "acme", Name: "images", UID: "reg-a", Generation: 1,
 		Labels: map[string]string{LabelRepositoryNamespace: "br-forged"}}}
-	legacy := &v1alpha1.Registry{ObjectMeta: metav1.ObjectMeta{Namespace: "acme", Name: "legacy", UID: "reg-l", Generation: 1},
-		Spec: v1alpha1.RegistryProjectSpec{QuotaGB: &quota, Retention: &v1alpha1.RegistryRetention{}, Webhook: &v1alpha1.RegistryWebhook{URL: "https://hooks.example.com"}}}
+	legacy := &registryv1.Registry{ObjectMeta: metav1.ObjectMeta{Namespace: "acme", Name: "legacy", UID: "reg-l", Generation: 1},
+		Spec: registryv1.RegistryProjectSpec{QuotaGB: &quota, Retention: &registryv1.RegistryRetention{}, Webhook: &registryv1.RegistryWebhook{URL: "https://hooks.example.com"}}}
 	cluster := fakeCluster(t, nil, namespace("acme", "ns-a"), plain, legacy, addon(true), setting(hostSetting, "registry.example.com"))
 
 	live := reconcileRegistry(t, cluster, "acme", "images")
@@ -243,7 +245,7 @@ func TestRegistryGetsItsRepositoryNamespace(t *testing.T) {
 	if live.Labels[LabelRepositoryNamespace] != want || live.Status.ProjectName != want || live.Status.Host != "registry.example.com" {
 		t.Fatalf("label %q, status %+v, want %q", live.Labels[LabelRepositoryNamespace], live.Status, want)
 	}
-	if !v1alpha1.IsConditionTrue(live.Status.Conditions, v1alpha1.ConditionReady) || !v1alpha1.IsConditionTrue(live.Status.Conditions, ConditionSpecSupported) {
+	if !commonv1.IsConditionTrue(live.Status.Conditions, commonv1.ConditionReady) || !commonv1.IsConditionTrue(live.Status.Conditions, ConditionSpecSupported) {
 		t.Fatalf("conditions %+v", live.Status.Conditions)
 	}
 	live = reconcileRegistry(t, cluster, "acme", "legacy")
@@ -255,19 +257,19 @@ func TestRegistryGetsItsRepositoryNamespace(t *testing.T) {
 
 	disabled := fakeCluster(t, nil, namespace("acme", "ns-a"), plain.DeepCopy(), addon(false), setting(hostSetting, "registry.example.com"))
 	live = reconcileRegistry(t, disabled, "acme", "images")
-	ready := meta.FindStatusCondition(live.Status.Conditions, v1alpha1.ConditionReady)
+	ready := meta.FindStatusCondition(live.Status.Conditions, commonv1.ConditionReady)
 	if ready == nil || ready.Reason != reasonNotAvailable || live.Status.Host != "" {
 		t.Fatalf("status with the addon off: %+v", live.Status)
 	}
 }
 
-func reconcileCredential(t *testing.T, cluster client.Client, random io.Reader, ns, name string) v1alpha1.RegistryCredential {
+func reconcileCredential(t *testing.T, cluster client.Client, random io.Reader, ns, name string) registryv1.RegistryCredential {
 	t.Helper()
 	request := ctrl.Request{NamespacedName: types.NamespacedName{Namespace: ns, Name: name}}
 	if _, err := (&CredentialReconciler{Client: cluster, Random: random}).Reconcile(t.Context(), request); err != nil {
 		t.Fatal(err)
 	}
-	var live v1alpha1.RegistryCredential
+	var live registryv1.RegistryCredential
 	if err := cluster.Get(t.Context(), request.NamespacedName, &live); client.IgnoreNotFound(err) != nil {
 		t.Fatal(err)
 	}
@@ -276,9 +278,9 @@ func reconcileCredential(t *testing.T, cluster client.Client, random io.Reader, 
 
 func TestCredentialIssuesARobotLoginThatTheDirectoryAccepts(t *testing.T) {
 	ctx := t.Context()
-	credential := &v1alpha1.RegistryCredential{
+	credential := &registryv1.RegistryCredential{
 		ObjectMeta: metav1.ObjectMeta{Namespace: "acme", Name: "ci", UID: "cred-a", Generation: 1},
-		Spec:       v1alpha1.RegistryCredentialSpec{RegistryRef: v1alpha1.RegistryReference{Name: "images"}, Permission: "pushPull"},
+		Spec:       registryv1.RegistryCredentialSpec{RegistryRef: registryv1.RegistryReference{Name: "images"}, Permission: "pushPull"},
 	}
 	cluster := fakeCluster(t, nil, namespace("acme", "ns-a"), registry("acme", "images", "reg-a", "ns-a"), credential, addon(true),
 		setting(hostSetting, "registry.example.com"), setting(cacheHostSetting, "mirror.example.com"), setting("registry-native.cache-upstream", "https://registry-1.docker.io"))
@@ -297,7 +299,7 @@ func TestCredentialIssuesARobotLoginThatTheDirectoryAccepts(t *testing.T) {
 	}
 
 	live := reconcileCredential(t, cluster, random, "acme", "ci")
-	if live.Status.Username != "robot+acme+ci" || live.Status.SecretName != "ci-docker" || !v1alpha1.IsConditionTrue(live.Status.Conditions, v1alpha1.ConditionReady) {
+	if live.Status.Username != "robot+acme+ci" || live.Status.SecretName != "ci-docker" || !commonv1.IsConditionTrue(live.Status.Conditions, commonv1.ConditionReady) {
 		t.Fatalf("status %+v", live.Status)
 	}
 	first := login()
@@ -376,7 +378,7 @@ func TestCredentialIssuesARobotLoginThatTheDirectoryAccepts(t *testing.T) {
 	if err := cluster.Get(ctx, client.ObjectKey{Namespace: Namespace, Name: verifierName("cred-a")}, &corev1.Secret{}); !apierrors.IsNotFound(err) {
 		t.Fatalf("the digest outlived its credential: %v", err)
 	}
-	if err := cluster.Get(ctx, client.ObjectKeyFromObject(credential), &v1alpha1.RegistryCredential{}); !apierrors.IsNotFound(err) {
+	if err := cluster.Get(ctx, client.ObjectKeyFromObject(credential), &registryv1.RegistryCredential{}); !apierrors.IsNotFound(err) {
 		t.Fatalf("the finalizer was not removed: %v", err)
 	}
 	if err := accepted(third.Data["password"]); !errors.Is(err, tokenserver.ErrUnauthenticated) {
@@ -386,10 +388,10 @@ func TestCredentialIssuesARobotLoginThatTheDirectoryAccepts(t *testing.T) {
 
 func TestCredentialWaitsAndNeverTakesAForeignSecret(t *testing.T) {
 	ctx := t.Context()
-	credential := func(name, target string) *v1alpha1.RegistryCredential {
-		return &v1alpha1.RegistryCredential{
+	credential := func(name, target string) *registryv1.RegistryCredential {
+		return &registryv1.RegistryCredential{
 			ObjectMeta: metav1.ObjectMeta{Namespace: "acme", Name: name, UID: types.UID("cred-" + name), Generation: 1},
-			Spec:       v1alpha1.RegistryCredentialSpec{RegistryRef: v1alpha1.RegistryReference{Name: target}, Permission: "pull"},
+			Spec:       registryv1.RegistryCredentialSpec{RegistryRef: registryv1.RegistryReference{Name: target}, Permission: "pull"},
 		}
 	}
 	foreign := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: "acme", Name: "taken-docker"}, Data: map[string][]byte{"password": []byte("mine")}}
@@ -397,7 +399,7 @@ func TestCredentialWaitsAndNeverTakesAForeignSecret(t *testing.T) {
 		credential("taken", "images"), credential("lost", "missing"), addon(true), setting(hostSetting, "registry.example.com"))
 	for name, reason := range map[string]string{"taken": reasonSecretNameTaken, "lost": reasonRegistryMissing} {
 		live := reconcileCredential(t, cluster, counting(), "acme", name)
-		ready := meta.FindStatusCondition(live.Status.Conditions, v1alpha1.ConditionReady)
+		ready := meta.FindStatusCondition(live.Status.Conditions, commonv1.ConditionReady)
 		if ready == nil || ready.Status != metav1.ConditionFalse || ready.Reason != reason || live.Status.SecretName != "" {
 			t.Errorf("%s: status %+v", name, live.Status)
 		}
@@ -412,7 +414,7 @@ func TestCredentialWaitsAndNeverTakesAForeignSecret(t *testing.T) {
 
 	off := fakeCluster(t, nil, namespace("acme", "ns-a"), registry("acme", "images", "reg-a", "ns-a"), credential("ci", "images"), addon(false))
 	live := reconcileCredential(t, off, counting(), "acme", "ci")
-	if ready := meta.FindStatusCondition(live.Status.Conditions, v1alpha1.ConditionReady); ready == nil || ready.Reason != reasonNotAvailable {
+	if ready := meta.FindStatusCondition(live.Status.Conditions, commonv1.ConditionReady); ready == nil || ready.Reason != reasonNotAvailable {
 		t.Fatalf("status with the addon off: %+v", live.Status)
 	}
 }

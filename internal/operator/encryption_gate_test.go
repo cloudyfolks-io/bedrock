@@ -10,11 +10,11 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/encryption"
 )
 
-func reportedHost(name, hash string, members int32, age time.Duration) v1alpha1.Host {
+func reportedHost(name, hash string, members int32, age time.Duration) platformv1.Host {
 	host := controlPlaneHost(name, hash)
 	host.Status.Checks.EtcdMembers = members
 	reported := metav1.NewTime(rotationNow.Add(-age))
@@ -32,16 +32,16 @@ func leaseOf(name string, age time.Duration) coordinationv1.Lease {
 	return coordinationv1.Lease{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: coordinationv1.LeaseSpec{RenewTime: &renewed}}
 }
 
-func gateInput(t *testing.T, hosts []v1alpha1.Host, nodes []corev1.Node) rotationInput {
+func gateInput(t *testing.T, hosts []platformv1.Host, nodes []corev1.Node) rotationInput {
 	t.Helper()
 	chain := newConfigChain(t)
-	return rotationInput{Status: phaseStatus(v1alpha1.RotationAddingKey), Secret: chain.added, Hosts: hosts, Nodes: nodes, Leases: []coordinationv1.Lease{leaseOf("a", 5*time.Second), leaseOf("b", 5*time.Second), leaseOf("c", 5*time.Second)}, Now: rotationNow, Random: rand.Reader}
+	return rotationInput{Status: phaseStatus(platformv1.RotationAddingKey), Secret: chain.added, Hosts: hosts, Nodes: nodes, Leases: []coordinationv1.Lease{leaseOf("a", 5*time.Second), leaseOf("b", 5*time.Second), leaseOf("c", 5*time.Second)}, Now: rotationNow, Random: rand.Reader}
 }
 
-func threeFresh(t *testing.T) ([]v1alpha1.Host, []corev1.Node) {
+func threeFresh(t *testing.T) ([]platformv1.Host, []corev1.Node) {
 	t.Helper()
 	old := encryption.Hash(newConfigChain(t).one)
-	hosts := []v1alpha1.Host{reportedHost("a", old, 3, time.Minute), reportedHost("b", old, 3, time.Minute), reportedHost("c", old, 3, time.Minute)}
+	hosts := []platformv1.Host{reportedHost("a", old, 3, time.Minute), reportedHost("b", old, 3, time.Minute), reportedHost("c", old, 3, time.Minute)}
 	return hosts, []corev1.Node{heartbeatNode("a", time.Minute), heartbeatNode("b", time.Minute), heartbeatNode("c", time.Minute)}
 }
 

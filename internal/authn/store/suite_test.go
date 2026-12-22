@@ -15,7 +15,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	bedrockapi "github.com/cloudyfolks-io/bedrock/api"
+	iamv1 "github.com/cloudyfolks-io/bedrock/api/iam/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/authn/keys"
 	"github.com/cloudyfolks-io/bedrock/internal/authn/policy"
 	"github.com/cloudyfolks-io/bedrock/internal/release"
@@ -29,7 +30,7 @@ func startTestEnv(t *testing.T) client.Client {
 	if err := clientgoscheme.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
 	}
-	if err := v1alpha1.AddToScheme(scheme); err != nil {
+	if err := bedrockapi.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
 	}
 	env := &envtest.Environment{
@@ -76,21 +77,21 @@ func create(t *testing.T, c client.Client, objects ...client.Object) {
 	}
 }
 
-func testUser(name string) *v1alpha1.User {
-	return &v1alpha1.User{
+func testUser(name string) *iamv1.User {
+	return &iamv1.User{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: release.SystemNamespace},
-		Spec: v1alpha1.UserSpec{
+		Spec: iamv1.UserSpec{
 			Username:    name,
 			DisplayName: "Test " + name,
 			Email:       name + "@example.test",
-			Methods:     []string{v1alpha1.MethodPassword},
+			Methods:     []string{iamv1.MethodPassword},
 		},
 	}
 }
 
-func testGroup(name string, members ...string) *v1alpha1.Group {
-	return &v1alpha1.Group{
+func testGroup(name string, members ...string) *iamv1.Group {
+	return &iamv1.Group{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: release.SystemNamespace},
-		Spec:       v1alpha1.GroupSpec{Members: members},
+		Spec:       iamv1.GroupSpec{Members: members},
 	}
 }

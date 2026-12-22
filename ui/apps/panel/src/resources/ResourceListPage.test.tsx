@@ -10,7 +10,7 @@ import { definitionFor } from "./registry";
 import { ResourceListPage } from "./ResourceListPage";
 
 const projects = { projects: [{ name: "web", displayName: "Web", tenant: "acme", namespace: "acme-web" }] };
-const vmList = "GET /apis/bedrock.cloudyfolks.io/v1alpha1/namespaces/acme-web/virtualmachines";
+const vmList = "GET /apis/compute.cloudyfolks.io/v1alpha1/namespaces/acme-web/virtualmachines";
 const hello = { type: "hello", expiresAt: "2026-10-09T00:00:00Z", limits: { maxSubscriptions: 64 } };
 
 function renderVms(options: RenderOptions = {}) {

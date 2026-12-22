@@ -21,7 +21,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 	sigyaml "sigs.k8s.io/yaml"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/audit"
 	"github.com/cloudyfolks-io/bedrock/internal/release"
 	"github.com/cloudyfolks-io/bedrock/internal/settings"
@@ -59,7 +60,7 @@ func AuditConfigMap(level string) (*corev1.ConfigMap, error) {
 		ObjectMeta: metav1.ObjectMeta{
 			Namespace: release.SystemNamespace,
 			Name:      audit.ConfigMapName,
-			Labels:    map[string]string{v1alpha1.LabelKind: "Setting", v1alpha1.LabelName: "audit.level"},
+			Labels:    map[string]string{commonv1.LabelKind: "Setting", commonv1.LabelName: "audit.level"},
 		},
 		Data: map[string]string{audit.PolicyFile: string(policy)},
 	}, nil
@@ -211,7 +212,7 @@ func AlertmanagerSecret(targets AlertmanagerTargets) (*corev1.Secret, error) {
 		ObjectMeta: metav1.ObjectMeta{
 			Namespace: monitoringNamespace,
 			Name:      alertmanagerSecret,
-			Labels:    map[string]string{v1alpha1.LabelKind: "Setting", v1alpha1.LabelName: "alertmanager.webhook-url"},
+			Labels:    map[string]string{commonv1.LabelKind: "Setting", commonv1.LabelName: "alertmanager.webhook-url"},
 		},
 		Data: map[string][]byte{alertmanagerKey: raw},
 	}, nil
@@ -227,7 +228,7 @@ func GrafanaAdminSecret(random io.Reader) (*corev1.Secret, error) {
 		ObjectMeta: metav1.ObjectMeta{
 			Namespace: monitoringNamespace,
 			Name:      grafanaAdminSecret,
-			Labels:    map[string]string{v1alpha1.LabelKind: "Addon", v1alpha1.LabelName: "grafana"},
+			Labels:    map[string]string{commonv1.LabelKind: "Addon", commonv1.LabelName: "grafana"},
 		},
 		Data: map[string][]byte{"admin-user": []byte("admin"), "admin-password": []byte(password)},
 	}, nil
@@ -261,7 +262,7 @@ type routingSettingRevision struct {
 	Generation int64
 }
 
-func routingSettingsRevisions(items []v1alpha1.Setting) map[string]routingSettingRevision {
+func routingSettingsRevisions(items []platformv1.Setting) map[string]routingSettingRevision {
 	revisions := map[string]routingSettingRevision{}
 	for _, setting := range items {
 		switch setting.Name {
@@ -293,7 +294,7 @@ func (r *ObservabilityReconciler) Reconcile(ctx context.Context, _ ctrl.Request)
 	if err := EnsureMonitoringNamespace(ctx, r.Client); err != nil {
 		return ctrl.Result{}, err
 	}
-	var list v1alpha1.SettingList
+	var list platformv1.SettingList
 	if err := r.settingReader().List(ctx, &list); err != nil {
 		return ctrl.Result{}, err
 	}
@@ -315,7 +316,7 @@ func (r *ObservabilityReconciler) applyAudit(ctx context.Context, level string) 
 	if err != nil {
 		return fmt.Errorf("audit policy: %w", err)
 	}
-	return ssa.Apply(ctx, r.Client, config, v1alpha1.AddonsFieldManager)
+	return ssa.Apply(ctx, r.Client, config, platformv1.AddonsFieldManager)
 }
 
 func validOrEmpty(key, value string) string {
@@ -415,7 +416,7 @@ func (r *ObservabilityReconciler) ensureAlertmanagerConfig(ctx context.Context) 
 }
 
 func (r *ObservabilityReconciler) writeAlertmanagerConfig(ctx context.Context, secret *corev1.Secret) error {
-	if err := ssa.Apply(ctx, r.Client, secret, v1alpha1.AddonsFieldManager); err != nil {
+	if err := ssa.Apply(ctx, r.Client, secret, platformv1.AddonsFieldManager); err != nil {
 		return fmt.Errorf("alertmanager config in namespace %s: %w", monitoringNamespace, err)
 	}
 	return nil
@@ -433,7 +434,7 @@ func (r *ObservabilityReconciler) reportWebhook(ctx context.Context, revisions m
 func (r *ObservabilityReconciler) reportSetting(ctx context.Context, revisions map[string]routingSettingRevision, settingName, conditionType string, status metav1.ConditionStatus, reason, message string) error {
 	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		reader := r.settingReader()
-		var list v1alpha1.SettingList
+		var list platformv1.SettingList
 		if err := reader.List(ctx, &list); err != nil {
 			return err
 		}
@@ -444,15 +445,15 @@ func (r *ObservabilityReconciler) reportSetting(ctx context.Context, revisions m
 		if !ok {
 			return nil
 		}
-		var setting v1alpha1.Setting
+		var setting platformv1.Setting
 		if err := reader.Get(ctx, client.ObjectKey{Name: settingName}, &setting); err != nil {
 			return err
 		}
 		if setting.UID != expected.UID || setting.Generation != expected.Generation {
 			return errors.New("the Alertmanager routing status owner changed during reconciliation")
 		}
-		v1alpha1.SetCondition(&setting.Status.Conditions, metav1.Condition{Type: conditionType, Status: status, Reason: reason, Message: message, ObservedGeneration: expected.Generation})
-		return r.Client.Status().Update(ctx, &setting, client.FieldOwner(v1alpha1.AddonsFieldManager))
+		commonv1.SetCondition(&setting.Status.Conditions, metav1.Condition{Type: conditionType, Status: status, Reason: reason, Message: message, ObservedGeneration: expected.Generation})
+		return r.Client.Status().Update(ctx, &setting, client.FieldOwner(platformv1.AddonsFieldManager))
 	})
 }
 
@@ -462,7 +463,7 @@ func (r *ObservabilityReconciler) ensureGrafanaAdmin(ctx context.Context) error 
 
 func EnsureMonitoringNamespace(ctx context.Context, c client.Client) error {
 	namespace := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: monitoringNamespace}}
-	return client.IgnoreAlreadyExists(c.Create(ctx, namespace, client.FieldOwner(v1alpha1.AddonsFieldManager)))
+	return client.IgnoreAlreadyExists(c.Create(ctx, namespace, client.FieldOwner(platformv1.AddonsFieldManager)))
 }
 
 func EnsureGrafanaAdmin(ctx context.Context, c client.Client, random io.Reader) error {
@@ -478,7 +479,7 @@ func EnsureGrafanaAdmin(ctx context.Context, c client.Client, random io.Reader) 
 	if err != nil {
 		return err
 	}
-	if err := c.Create(ctx, secret, client.FieldOwner(v1alpha1.AddonsFieldManager)); client.IgnoreAlreadyExists(err) != nil {
+	if err := c.Create(ctx, secret, client.FieldOwner(platformv1.AddonsFieldManager)); client.IgnoreAlreadyExists(err) != nil {
 		return fmt.Errorf("grafana admin secret in namespace %s: %w", monitoringNamespace, err)
 	}
 	return nil
@@ -490,7 +491,7 @@ func (r *ObservabilityReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	})
 	return ctrl.NewControllerManagedBy(mgr).
 		Named("addon-observability").
-		Watches(&v1alpha1.Setting{}, oneRequest).
+		Watches(&platformv1.Setting{}, oneRequest).
 		Watches(&corev1.Node{}, oneRequest, builder.WithPredicates(release.NodeAddressesChanged())).
 		Complete(r)
 }

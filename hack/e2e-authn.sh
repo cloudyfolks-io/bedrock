@@ -38,7 +38,7 @@ trap dump EXIT
 
 test -f "$admin_password_file"
 test -x "$test_bin"
-vip=$(kubectl get cluster cluster -o jsonpath='{.spec.api.vip}')
+vip=$(kubectl get cluster.platform.cloudyfolks.io cluster -o jsonpath='{.spec.api.vip}')
 host=$(kubectl get setting platform.host -o jsonpath='{.spec.value}')
 test -n "$host"
 

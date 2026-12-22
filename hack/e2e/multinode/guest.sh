@@ -44,7 +44,7 @@ SCRIPT
 vm_manifest() {
   local name=$1 namespace=$2 userdata=$3 extra=$4
   cat <<VM
-apiVersion: bedrock.cloudyfolks.io/v1alpha1
+apiVersion: compute.cloudyfolks.io/v1alpha1
 kind: VirtualMachine
 metadata:
   name: $name

@@ -19,7 +19,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	networkv1 "github.com/cloudyfolks-io/bedrock/api/network/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/network/fabric"
 	"github.com/cloudyfolks-io/bedrock/internal/network/fabrictest"
 )
@@ -33,9 +34,9 @@ func reconcileNetwork(t *testing.T, c client.Client, name string) reconcile.Resu
 	return result
 }
 
-func getNetwork(t *testing.T, c client.Client, name string) v1alpha1.Network {
+func getNetwork(t *testing.T, c client.Client, name string) networkv1.Network {
 	t.Helper()
-	var network v1alpha1.Network
+	var network networkv1.Network
 	if err := c.Get(context.Background(), client.ObjectKey{Name: name}, &network); err != nil {
 		t.Fatal(err)
 	}
@@ -50,14 +51,14 @@ func requireCondition(t *testing.T, conditions []metav1.Condition, conditionType
 	}
 }
 
-func createNetwork(t *testing.T, c client.Client) v1alpha1.Network {
+func createNetwork(t *testing.T, c client.Client) networkv1.Network {
 	t.Helper()
 	network := networkOf(unique(t, "net"), "acme", "10.100.0.0/16")
 	requireAccepted(t, c, network)
 	return *network
 }
 
-func createExternalNetwork(t *testing.T, c client.Client) v1alpha1.Network {
+func createExternalNetwork(t *testing.T, c client.Client) networkv1.Network {
 	t.Helper()
 	network := networkOf(unique(t, "net"), "acme", "10.100.0.0/16")
 	network.Spec.EnableExternal = true
@@ -152,7 +153,7 @@ func requireNetworkEgress(t *testing.T, f externalFixture, mode string, allows .
 	t.Helper()
 	reconcileNetwork(t, f.c, f.network.Name)
 	status := getNetwork(t, f.c, f.network.Name).Status
-	requireCondition(t, status.Conditions, v1alpha1.ConditionReady, metav1.ConditionTrue, ReasonVpcReady)
+	requireCondition(t, status.Conditions, commonv1.ConditionReady, metav1.ConditionTrue, ReasonVpcReady)
 	address := ""
 	var want []any
 	if mode == "Shared" {
@@ -239,7 +240,7 @@ func TestNetworkGatewaySwitchesToDedicated(t *testing.T) {
 	gateway.Spec.SubnetRef = "default"
 	requireAccepted(t, f.c, gateway)
 	requireNetworkEgress(t, f, "Shared")
-	gateway.Status.Conditions = withCondition(nil, trueCondition(v1alpha1.ConditionReady, gateway.Generation, ReasonProgrammed))
+	gateway.Status.Conditions = withCondition(nil, trueCondition(commonv1.ConditionReady, gateway.Generation, ReasonProgrammed))
 	if err := f.c.Status().Update(context.Background(), gateway); err != nil {
 		t.Fatal(err)
 	}
@@ -536,11 +537,11 @@ func TestEgressGatewayRequiresTheOldestOfTheTenantToBeReady(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	owned := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "project", Labels: map[string]string{v1alpha1.LabelTenant: "acme"}}}
-	foreign := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "foreign", Labels: map[string]string{v1alpha1.LabelTenant: "other"}}}
+	owned := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "project", Labels: map[string]string{commonv1.LabelTenant: "acme"}}}
+	foreign := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "foreign", Labels: map[string]string{commonv1.LabelTenant: "other"}}}
 	blocker := internetGatewayFor("project", "a", "acme", "first")
 	ready := internetGatewayFor("project", "b", "acme", "second")
-	ready.Status.Conditions = withCondition(nil, trueCondition(v1alpha1.ConditionReady, 1, ReasonProgrammed))
+	ready.Status.Conditions = withCondition(nil, trueCondition(commonv1.ConditionReady, 1, ReasonProgrammed))
 	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(owned, foreign, blocker, ready, internetGatewayFor("foreign", "a", "acme", "ip")).Build()
 	r := NetworkReconciler{Client: c}
 	ctx := context.Background()
@@ -574,7 +575,7 @@ func TestNetworkReconcilerCreatesVpc(t *testing.T) {
 	}
 	vpc := vpcOf(t, c, network.Name)
 	labels := vpc.GetLabels()
-	if labels[v1alpha1.LabelKind] != "Network" || labels[v1alpha1.LabelName] != network.Name || labels[v1alpha1.LabelTenant] != "acme" || labels[LabelManaged] != "true" {
+	if labels[commonv1.LabelKind] != "Network" || labels[commonv1.LabelName] != network.Name || labels[commonv1.LabelTenant] != "acme" || labels[LabelManaged] != "true" {
 		t.Fatalf("labels %v", labels)
 	}
 	if external, _, _ := unstructured.NestedBool(vpc.Object, "spec", "enableExternal"); external {
@@ -589,7 +590,7 @@ func TestNetworkReconcilerCreatesVpc(t *testing.T) {
 		t.Fatal("owner annotations are missing")
 	}
 	got := getNetwork(t, c, network.Name)
-	requireCondition(t, got.Status.Conditions, v1alpha1.ConditionReady, metav1.ConditionFalse, ReasonVpcPending)
+	requireCondition(t, got.Status.Conditions, commonv1.ConditionReady, metav1.ConditionFalse, ReasonVpcPending)
 	if got.Status.VPC != network.Name || got.Status.ObservedGeneration != got.Generation {
 		t.Fatalf("status %+v", got.Status)
 	}
@@ -599,7 +600,7 @@ func TestNetworkReconcilerCreatesVpc(t *testing.T) {
 	if result := reconcileNetwork(t, c, network.Name); result.RequeueAfter != 0 {
 		t.Fatalf("a ready Network needs no requeue: %+v", result)
 	}
-	requireCondition(t, getNetwork(t, c, network.Name).Status.Conditions, v1alpha1.ConditionReady, metav1.ConditionTrue, ReasonVpcReady)
+	requireCondition(t, getNetwork(t, c, network.Name).Status.Conditions, commonv1.ConditionReady, metav1.ConditionTrue, ReasonVpcReady)
 }
 
 func planeSubnetOf(t *testing.T, c client.Client, network string) *unstructured.Unstructured {
@@ -625,13 +626,13 @@ func TestNetworkReconcilerCreatesTheLoadBalancerPlaneSubnet(t *testing.T) {
 		t.Fatalf("spec %v", got)
 	}
 	labels := subnet.GetLabels()
-	if labels[v1alpha1.LabelKind] != "Network" || labels[v1alpha1.LabelName] != network.Name || labels[LabelManaged] != "true" {
+	if labels[commonv1.LabelKind] != "Network" || labels[commonv1.LabelName] != network.Name || labels[LabelManaged] != "true" {
 		t.Fatalf("labels %v", labels)
 	}
 	if _, uid, ok := OwnerOf(subnet); !ok || uid != network.UID {
 		t.Fatal("owner annotations are missing")
 	}
-	var subnets v1alpha1.SubnetList
+	var subnets networkv1.SubnetList
 	if err := c.List(context.Background(), &subnets); err != nil || len(subnets.Items) != 0 {
 		t.Fatalf("the plane has no Bedrock Subnet: %d, %v", len(subnets.Items), err)
 	}
@@ -676,7 +677,7 @@ func TestNetworkReconcilerKeepsAForeignSubnetOfThePlaneName(t *testing.T) {
 	if got := nestedString(t, planeSubnetOf(t, c, network.Name), "spec", "cidrBlock"); got != "100.99.0.0/24" {
 		t.Fatalf("a foreign Subnet must stay untouched, cidr %q", got)
 	}
-	requireCondition(t, getNetwork(t, c, network.Name).Status.Conditions, v1alpha1.ConditionReady, metav1.ConditionFalse, ReasonFabricConflict)
+	requireCondition(t, getNetwork(t, c, network.Name).Status.Conditions, commonv1.ConditionReady, metav1.ConditionFalse, ReasonFabricConflict)
 }
 
 func TestNetworkDeletionRemovesThePlaneSubnet(t *testing.T) {
@@ -702,13 +703,13 @@ func TestNetworkReconcilerAcceptsEveryPrivateRange(t *testing.T) {
 	requireAccepted(t, c, network)
 	reconcileNetwork(t, c, network.Name)
 	vpcOf(t, c, network.Name)
-	requireCondition(t, getNetwork(t, c, network.Name).Status.Conditions, v1alpha1.ConditionReady, metav1.ConditionFalse, ReasonVpcPending)
+	requireCondition(t, getNetwork(t, c, network.Name).Status.Conditions, commonv1.ConditionReady, metav1.ConditionFalse, ReasonVpcPending)
 }
 
 func TestNetworkReconcilerRefusesARangeInAReservedRange(t *testing.T) {
 	c := cleanEnv(t)
 	setSetting(t, "network.reserved-cidrs", "100.64.0.0/10,172.16.8.0/24")
-	cases := map[string]*v1alpha1.Network{
+	cases := map[string]*networkv1.Network{
 		"cgnat":  networkOfRanges(unique(t, "net"), "acme", "10.100.0.0/16", "100.100.0.0/16"),
 		"inside": networkOfRanges(unique(t, "net"), "acme", "172.16.0.0/16"),
 		"old":    networkOf(unique(t, "net"), "acme", "100.64.0.0/16"),
@@ -718,8 +719,8 @@ func TestNetworkReconcilerRefusesARangeInAReservedRange(t *testing.T) {
 			requireAccepted(t, c, network)
 			reconcileNetwork(t, c, network.Name)
 			got := getNetwork(t, c, network.Name)
-			requireCondition(t, got.Status.Conditions, v1alpha1.ConditionReady, metav1.ConditionFalse, ReasonCIDRReserved)
-			message := meta.FindStatusCondition(got.Status.Conditions, v1alpha1.ConditionReady).Message
+			requireCondition(t, got.Status.Conditions, commonv1.ConditionReady, metav1.ConditionFalse, ReasonCIDRReserved)
+			message := meta.FindStatusCondition(got.Status.Conditions, commonv1.ConditionReady).Message
 			if !strings.Contains(message, "Network cidr") {
 				t.Fatalf("message %q", message)
 			}
@@ -737,8 +738,8 @@ func TestNetworkReconcilerRefusesARangeThatOverlapsTheLoadBalancerPlane(t *testi
 	requireAccepted(t, c, network)
 	reconcileNetwork(t, c, network.Name)
 	got := getNetwork(t, c, network.Name)
-	requireCondition(t, got.Status.Conditions, v1alpha1.ConditionReady, metav1.ConditionFalse, ReasonCIDRReserved)
-	if message := meta.FindStatusCondition(got.Status.Conditions, v1alpha1.ConditionReady).Message; !strings.Contains(message, "load balancer plane") {
+	requireCondition(t, got.Status.Conditions, commonv1.ConditionReady, metav1.ConditionFalse, ReasonCIDRReserved)
+	if message := meta.FindStatusCondition(got.Status.Conditions, commonv1.ConditionReady).Message; !strings.Contains(message, "load balancer plane") {
 		t.Fatalf("message %q", message)
 	}
 	if _, err := getObject(context.Background(), c, fabric.VpcGVK, network.Name); !apierrors.IsNotFound(err) {
@@ -756,12 +757,12 @@ func TestNetworkReconcilerKeepsAProvisionedNetworkInAReservedRange(t *testing.T)
 		t.Fatal(err)
 	}
 	reconcileNetwork(t, c, network.Name)
-	requireCondition(t, getNetwork(t, c, network.Name).Status.Conditions, v1alpha1.ConditionReady, metav1.ConditionTrue, ReasonVpcReady)
+	requireCondition(t, getNetwork(t, c, network.Name).Status.Conditions, commonv1.ConditionReady, metav1.ConditionTrue, ReasonVpcReady)
 
 	setSetting(t, "network.reserved-cidrs", "100.64.0.0/10")
 	reconcileNetwork(t, c, network.Name)
 	got := getNetwork(t, c, network.Name).Status.Conditions
-	requireCondition(t, got, v1alpha1.ConditionReady, metav1.ConditionTrue, ReasonVpcReady)
+	requireCondition(t, got, commonv1.ConditionReady, metav1.ConditionTrue, ReasonVpcReady)
 	requireCondition(t, got, ConditionRangePolicy, metav1.ConditionFalse, ReasonCIDRReserved)
 
 	setSetting(t, "network.reserved-cidrs", "192.0.2.0/24")
@@ -794,7 +795,7 @@ func TestNetworkReconcilerDoesNotKeepANetworkWithoutAUsableVpc(t *testing.T) {
 			setSetting(t, "network.reserved-cidrs", "100.64.0.0/10")
 			reconcileNetwork(t, c, network.Name)
 			got := getNetwork(t, c, network.Name).Status.Conditions
-			requireCondition(t, got, v1alpha1.ConditionReady, metav1.ConditionFalse, ReasonCIDRReserved)
+			requireCondition(t, got, commonv1.ConditionReady, metav1.ConditionFalse, ReasonCIDRReserved)
 			if meta.FindStatusCondition(got, ConditionRangePolicy) != nil {
 				t.Fatal("a refused Network has no RangePolicy condition")
 			}
@@ -883,7 +884,7 @@ func TestNetworkReconcilerL2NeedsNoFRRAgent(t *testing.T) {
 	requireCondition(t, getNetwork(t, c, network.Name).Status.Conditions, ConditionExternalReady, metav1.ConditionTrue, ReasonConnected)
 }
 
-func bgpConnectedNetwork(t *testing.T, c client.Client) v1alpha1.Network {
+func bgpConnectedNetwork(t *testing.T, c client.Client) networkv1.Network {
 	t.Helper()
 	bgpSettings(t)
 	network := createExternalNetwork(t, c)
@@ -990,7 +991,7 @@ func TestNetworkReconcilerReportsFabricConflict(t *testing.T) {
 		t.Fatal(err)
 	}
 	reconcileNetwork(t, c, network.Name)
-	requireCondition(t, getNetwork(t, c, network.Name).Status.Conditions, v1alpha1.ConditionReady, metav1.ConditionFalse, ReasonFabricConflict)
+	requireCondition(t, getNetwork(t, c, network.Name).Status.Conditions, commonv1.ConditionReady, metav1.ConditionFalse, ReasonFabricConflict)
 	if external, _, _ := unstructured.NestedBool(vpcOf(t, c, network.Name).Object, "spec", "enableExternal"); !external {
 		t.Fatal("the foreign Vpc must stay untouched")
 	}
@@ -1000,7 +1001,7 @@ func TestNetworkReconcilerListsAcceptedSubnetsInStatus(t *testing.T) {
 	c := cleanEnv(t)
 	network := createNetwork(t, c)
 	ns := newNamespace(t, "acme", unique(t, "p"))
-	for _, s := range []*v1alpha1.Subnet{
+	for _, s := range []*networkv1.Subnet{
 		policySubnet(ns, "a-old", network.Name, "10.100.1.0/24"),
 		policySubnet(ns, "b-young", network.Name, "10.100.1.128/25"),
 		policySubnet(ns, "c-outside", network.Name, "10.200.0.0/24"),
@@ -1030,7 +1031,7 @@ func TestNetworkDeletionWaitsForSubnets(t *testing.T) {
 	if result.RequeueAfter != terminatingRequeue {
 		t.Fatalf("result %+v", result)
 	}
-	requireCondition(t, getNetwork(t, c, network.Name).Status.Conditions, v1alpha1.ConditionReady, metav1.ConditionFalse, ReasonTerminating)
+	requireCondition(t, getNetwork(t, c, network.Name).Status.Conditions, commonv1.ConditionReady, metav1.ConditionFalse, ReasonTerminating)
 	if _, err := getObject(ctx, c, fabric.VpcGVK, network.Name); err != nil {
 		t.Fatal("the Vpc must stay while Subnets remain")
 	}
@@ -1041,7 +1042,7 @@ func TestNetworkDeletionWaitsForSubnets(t *testing.T) {
 	if _, err := getObject(ctx, c, fabric.VpcGVK, network.Name); !apierrors.IsNotFound(err) {
 		t.Fatalf("the Vpc must be deleted: %v", err)
 	}
-	var gone v1alpha1.Network
+	var gone networkv1.Network
 	if err := c.Get(ctx, client.ObjectKey{Name: network.Name}, &gone); !apierrors.IsNotFound(err) {
 		t.Fatalf("the finalizer must be gone: %v", err)
 	}
@@ -1052,7 +1053,7 @@ func TestNetworkDeletionNamesTheLoadBalancersThatHoldThePlane(t *testing.T) {
 	ctx := context.Background()
 	network := createNetwork(t, c)
 	reconcileNetwork(t, c, network.Name)
-	balancer := &v1alpha1.LoadBalancer{ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: "acme-shop", UID: "balancer-uid"}}
+	balancer := &networkv1.LoadBalancer{ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: "acme-shop", UID: "balancer-uid"}}
 	vip := fabric.Vip(fabric.Meta{Name: "acme-shop-web-vip", Annotations: OwnerAnnotations(balancer)}, "acme-shop", LBSubnetName(network.Name))
 	if err := c.Create(ctx, vip); err != nil {
 		t.Fatal(err)
@@ -1064,8 +1065,8 @@ func TestNetworkDeletionNamesTheLoadBalancersThatHoldThePlane(t *testing.T) {
 		t.Fatalf("result %+v", result)
 	}
 	got := getNetwork(t, c, network.Name)
-	requireCondition(t, got.Status.Conditions, v1alpha1.ConditionReady, metav1.ConditionFalse, ReasonTerminating)
-	if message := meta.FindStatusCondition(got.Status.Conditions, v1alpha1.ConditionReady).Message; !strings.Contains(message, "acme-shop/web") {
+	requireCondition(t, got.Status.Conditions, commonv1.ConditionReady, metav1.ConditionFalse, ReasonTerminating)
+	if message := meta.FindStatusCondition(got.Status.Conditions, commonv1.ConditionReady).Message; !strings.Contains(message, "acme-shop/web") {
 		t.Fatalf("the message must name the load balancer: %q", message)
 	}
 	if _, err := getObject(ctx, c, fabric.SubnetGVK, LBSubnetName(network.Name)); err != nil {
@@ -1075,7 +1076,7 @@ func TestNetworkDeletionNamesTheLoadBalancersThatHoldThePlane(t *testing.T) {
 		t.Fatal(err)
 	}
 	reconcileNetwork(t, c, network.Name)
-	if err := c.Get(ctx, client.ObjectKey{Name: network.Name}, &v1alpha1.Network{}); !apierrors.IsNotFound(err) {
+	if err := c.Get(ctx, client.ObjectKey{Name: network.Name}, &networkv1.Network{}); !apierrors.IsNotFound(err) {
 		t.Fatalf("the Network must go once the plane is free: %v", err)
 	}
 }
@@ -1093,8 +1094,8 @@ func TestNetworkDeletionReportsAPlaneThatFabricKeeps(t *testing.T) {
 		t.Fatalf("result %+v", result)
 	}
 	got := getNetwork(t, c, network.Name)
-	requireCondition(t, got.Status.Conditions, v1alpha1.ConditionReady, metav1.ConditionFalse, ReasonTerminating)
-	if message := meta.FindStatusCondition(got.Status.Conditions, v1alpha1.ConditionReady).Message; !strings.Contains(message, LBSubnetName(network.Name)) {
+	requireCondition(t, got.Status.Conditions, commonv1.ConditionReady, metav1.ConditionFalse, ReasonTerminating)
+	if message := meta.FindStatusCondition(got.Status.Conditions, commonv1.ConditionReady).Message; !strings.Contains(message, LBSubnetName(network.Name)) {
 		t.Fatalf("the message must name the plane Subnet: %q", message)
 	}
 }
@@ -1118,7 +1119,7 @@ func TestNetworkReconcilerIgnoresForeignVpcs(t *testing.T) {
 
 type foreignFixture struct {
 	c         client.Client
-	network   v1alpha1.Network
+	network   networkv1.Network
 	namespace string
 	intruder  string
 }
@@ -1151,7 +1152,7 @@ func TestNetworkDeletionIgnoresSubnetsOfOtherTenants(t *testing.T) {
 		t.Fatal(err)
 	}
 	reconcileNetwork(t, f.c, f.network.Name)
-	var gone v1alpha1.Network
+	var gone networkv1.Network
 	if err := f.c.Get(context.Background(), client.ObjectKey{Name: f.network.Name}, &gone); !apierrors.IsNotFound(err) {
 		t.Fatalf("a foreign Subnet must not block the deletion: %v", err)
 	}
@@ -1169,7 +1170,7 @@ func TestNetworkReconcilerReadsVrfIDsFromTheAPI(t *testing.T) {
 		t.Fatal(err)
 	}
 	blind := interceptor.NewClient(watching, interceptor.Funcs{List: func(ctx context.Context, cl client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
-		if _, isNetworks := list.(*v1alpha1.NetworkList); isNetworks {
+		if _, isNetworks := list.(*networkv1.NetworkList); isNetworks {
 			return nil
 		}
 		if u, isUnstructured := list.(*unstructured.UnstructuredList); isUnstructured && u.GetKind() == "VpcList" {
@@ -1191,7 +1192,7 @@ func TestNetworkReconcilerReadsVrfIDsFromTheAPI(t *testing.T) {
 	}
 }
 
-func pinnedNetwork(t *testing.T, c client.Client, name string, id int32) v1alpha1.Network {
+func pinnedNetwork(t *testing.T, c client.Client, name string, id int32) networkv1.Network {
 	t.Helper()
 	network := networkOf(name, "acme", "10.100.0.0/16")
 	network.Spec.EnableExternal = true
@@ -1244,8 +1245,8 @@ func TestNetworkReconcilerRefusesAPinnedVrfIDThatAnotherNetworkHolds(t *testing.
 	late := pinnedNetwork(t, c, unique(t, "pin"), int32(held))
 	reconcileNetwork(t, c, late.Name)
 	got := getNetwork(t, c, late.Name)
-	requireCondition(t, got.Status.Conditions, v1alpha1.ConditionReady, metav1.ConditionFalse, ReasonVRFInUse)
-	if message := meta.FindStatusCondition(got.Status.Conditions, v1alpha1.ConditionReady).Message; !strings.Contains(message, allocated.Name) {
+	requireCondition(t, got.Status.Conditions, commonv1.ConditionReady, metav1.ConditionFalse, ReasonVRFInUse)
+	if message := meta.FindStatusCondition(got.Status.Conditions, commonv1.ConditionReady).Message; !strings.Contains(message, allocated.Name) {
 		t.Fatalf("the message must name the holder: %q", message)
 	}
 	requireNoVpc(t, c, late.Name)
@@ -1264,7 +1265,7 @@ func TestNetworkReconcilerTwoNetworksPinningOneIDLeaveTheOlderTheOwner(t *testin
 	if got := vrfOf(t, c, older.Name); got != 2000 {
 		t.Fatalf("id %d", got)
 	}
-	requireCondition(t, getNetwork(t, c, newer.Name).Status.Conditions, v1alpha1.ConditionReady, metav1.ConditionFalse, ReasonVRFInUse)
+	requireCondition(t, getNetwork(t, c, newer.Name).Status.Conditions, commonv1.ConditionReady, metav1.ConditionFalse, ReasonVRFInUse)
 	requireNoVpc(t, c, newer.Name)
 }
 
@@ -1277,7 +1278,7 @@ func TestNetworkReconcilerRefusesAPinnedVrfIDThatAForeignVpcHolds(t *testing.T) 
 	}
 	network := pinnedNetwork(t, c, unique(t, "pin"), 60001)
 	reconcileNetwork(t, c, network.Name)
-	requireCondition(t, getNetwork(t, c, network.Name).Status.Conditions, v1alpha1.ConditionReady, metav1.ConditionFalse, ReasonVRFInUse)
+	requireCondition(t, getNetwork(t, c, network.Name).Status.Conditions, commonv1.ConditionReady, metav1.ConditionFalse, ReasonVRFInUse)
 	requireNoVpc(t, c, network.Name)
 }
 
@@ -1288,15 +1289,15 @@ func TestNetworkReconcilerRefusesAPinnedVrfIDOfARedistributedHostTable(t *testin
 	network := pinnedNetwork(t, c, unique(t, "pin"), 198)
 	reconcileNetwork(t, c, network.Name)
 	got := getNetwork(t, c, network.Name)
-	requireCondition(t, got.Status.Conditions, v1alpha1.ConditionReady, metav1.ConditionFalse, ReasonVRFReserved)
-	if message := meta.FindStatusCondition(got.Status.Conditions, v1alpha1.ConditionReady).Message; !strings.Contains(message, "redistributed host table") {
+	requireCondition(t, got.Status.Conditions, commonv1.ConditionReady, metav1.ConditionFalse, ReasonVRFReserved)
+	if message := meta.FindStatusCondition(got.Status.Conditions, commonv1.ConditionReady).Message; !strings.Contains(message, "redistributed host table") {
 		t.Fatalf("message %q", message)
 	}
 	requireNoVpc(t, c, network.Name)
 
 	setSetting(t, "network.bgp.redistribute-tables", "7")
 	reconcileNetwork(t, c, network.Name)
-	requireCondition(t, getNetwork(t, c, network.Name).Status.Conditions, v1alpha1.ConditionReady, metav1.ConditionFalse, ReasonVpcPending)
+	requireCondition(t, getNetwork(t, c, network.Name).Status.Conditions, commonv1.ConditionReady, metav1.ConditionFalse, ReasonVpcPending)
 	if got := vrfOf(t, c, network.Name); got != 198 {
 		t.Fatalf("id %d", got)
 	}
@@ -1311,12 +1312,12 @@ func TestNetworkReconcilerKeepsAProvisionedNetworkWithARedistributedVrfID(t *tes
 		t.Fatal(err)
 	}
 	reconcileNetwork(t, c, network.Name)
-	requireCondition(t, getNetwork(t, c, network.Name).Status.Conditions, v1alpha1.ConditionReady, metav1.ConditionTrue, ReasonVpcReady)
+	requireCondition(t, getNetwork(t, c, network.Name).Status.Conditions, commonv1.ConditionReady, metav1.ConditionTrue, ReasonVpcReady)
 
 	setSetting(t, "network.bgp.redistribute-tables", "198")
 	reconcileNetwork(t, c, network.Name)
 	got := getNetwork(t, c, network.Name).Status.Conditions
-	requireCondition(t, got, v1alpha1.ConditionReady, metav1.ConditionTrue, ReasonVpcReady)
+	requireCondition(t, got, commonv1.ConditionReady, metav1.ConditionTrue, ReasonVpcReady)
 	requireCondition(t, got, ConditionVRFPolicy, metav1.ConditionFalse, ReasonVRFReserved)
 	if vrfOf(t, c, network.Name) != 198 {
 		t.Fatal("the Vpc must keep its id")

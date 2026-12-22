@@ -6,7 +6,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/host"
 )
 
@@ -27,7 +27,7 @@ func TestJoinImagesHoldTheNodeUntilContainerdHasThem(t *testing.T) {
 	deps := Deps{Root: root, Exec: exec}
 
 	cond := importsCondition(deps, 3)
-	if len(cond) != 1 || cond[0].Status != "False" || cond[0].Reason != v1alpha1.ReasonImagesImporting || cond[0].Message != "2 of the 2 images of the joined bundle are not imported yet" {
+	if len(cond) != 1 || cond[0].Status != "False" || cond[0].Reason != platformv1.ReasonImagesImporting || cond[0].Message != "2 of the 2 images of the joined bundle are not imported yet" {
 		t.Fatalf("before the first check %+v", cond)
 	}
 	if err := checkJoinImages(context.Background(), deps); err != nil {

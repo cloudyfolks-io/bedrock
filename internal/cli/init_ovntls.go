@@ -12,7 +12,8 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/network"
 )
 
@@ -29,14 +30,14 @@ func initOVNTLSMode(ctx context.Context, c client.Client, requested string, now 
 }
 
 func recordInstalledOVNTLS(ctx context.Context, c client.Client) error {
-	desired := &v1alpha1.Setting{
+	desired := &platformv1.Setting{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:   initOVNTLSSetting,
-			Labels: map[string]string{v1alpha1.LabelKind: "Setting", v1alpha1.LabelName: initOVNTLSSetting},
+			Labels: map[string]string{commonv1.LabelKind: "Setting", commonv1.LabelName: initOVNTLSSetting},
 		},
-		Spec: v1alpha1.SettingSpec{Value: "true"},
+		Spec: platformv1.SettingSpec{Value: "true"},
 	}
-	return createOrUpdateSpec(ctx, c, desired, func(current *v1alpha1.Setting) {
+	return createOrUpdateSpec(ctx, c, desired, func(current *platformv1.Setting) {
 		if current.Spec.Value == "" {
 			current.Spec = desired.Spec
 		}

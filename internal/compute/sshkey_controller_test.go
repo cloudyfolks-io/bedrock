@@ -10,28 +10,29 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	computev1 "github.com/cloudyfolks-io/bedrock/api/compute/v1alpha1"
 )
 
-func reconcileSSHKey(t *testing.T, c client.Client, key client.Object) v1alpha1.SSHKey {
+func reconcileSSHKey(t *testing.T, c client.Client, key client.Object) computev1.SSHKey {
 	t.Helper()
 	r := &SSHKeyReconciler{Client: c}
 	if _, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(key)}); err != nil {
 		t.Fatal(err)
 	}
-	var out v1alpha1.SSHKey
+	var out computev1.SSHKey
 	if err := c.Get(context.Background(), client.ObjectKeyFromObject(key), &out); err != nil {
 		t.Fatal(err)
 	}
 	return out
 }
 
-func newSSHKey(t *testing.T, c client.Client, publicKey string) *v1alpha1.SSHKey {
+func newSSHKey(t *testing.T, c client.Client, publicKey string) *computev1.SSHKey {
 	t.Helper()
 	ns := uniqueNamespace(t, c)
-	key := &v1alpha1.SSHKey{
+	key := &computev1.SSHKey{
 		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "alice"},
-		Spec:       v1alpha1.SSHKeySpec{PublicKey: publicKey},
+		Spec:       computev1.SSHKeySpec{PublicKey: publicKey},
 	}
 	if err := c.Create(context.Background(), key); err != nil {
 		t.Fatal(err)
@@ -43,7 +44,7 @@ func TestSSHKeyReadyWhenValid(t *testing.T) {
 	c, _ := startEnv(t)
 	key := newSSHKey(t, c, ed25519Key(t)+" alice@laptop")
 	got := reconcileSSHKey(t, c, key)
-	cond := meta.FindStatusCondition(got.Status.Conditions, v1alpha1.ConditionReady)
+	cond := meta.FindStatusCondition(got.Status.Conditions, commonv1.ConditionReady)
 	if cond == nil || cond.Status != metav1.ConditionTrue || cond.Reason != ReasonValid || cond.ObservedGeneration != got.Generation || got.Status.ObservedGeneration != got.Generation {
 		t.Fatalf("status %+v", got.Status)
 	}
@@ -53,7 +54,7 @@ func TestSSHKeyNotReadyWhenInvalid(t *testing.T) {
 	c, _ := startEnv(t)
 	key := newSSHKey(t, c, "ssh-rsa AAAAsecretmaterial")
 	got := reconcileSSHKey(t, c, key)
-	cond := meta.FindStatusCondition(got.Status.Conditions, v1alpha1.ConditionReady)
+	cond := meta.FindStatusCondition(got.Status.Conditions, commonv1.ConditionReady)
 	if cond == nil || cond.Status != metav1.ConditionFalse || cond.Reason != ReasonInvalidPublicKey {
 		t.Fatalf("status %+v", got.Status)
 	}
@@ -71,7 +72,7 @@ func TestSSHKeyRecovers(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := reconcileSSHKey(t, c, key)
-	cond := meta.FindStatusCondition(got.Status.Conditions, v1alpha1.ConditionReady)
+	cond := meta.FindStatusCondition(got.Status.Conditions, commonv1.ConditionReady)
 	if cond == nil || cond.Status != metav1.ConditionTrue || got.Status.ObservedGeneration != 2 {
 		t.Fatalf("status %+v", got.Status)
 	}

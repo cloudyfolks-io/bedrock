@@ -14,7 +14,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
 )
 
 const (
@@ -55,12 +55,12 @@ func createCookieKey(ctx context.Context, c client.Client, random io.Reader, key
 	created := corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{
 			Namespace: key.Namespace, Name: key.Name,
-			Labels: map[string]string{v1alpha1.LabelKind: "ProxyCookieKey", v1alpha1.LabelName: key.Name},
+			Labels: map[string]string{commonv1.LabelKind: "ProxyCookieKey", commonv1.LabelName: key.Name},
 		},
 		Type: corev1.SecretTypeOpaque,
 		Data: map[string][]byte{cookieKeyField: raw},
 	}
-	err := c.Create(ctx, &created, client.FieldOwner(v1alpha1.ProxyFieldManager))
+	err := c.Create(ctx, &created, client.FieldOwner(commonv1.ProxyFieldManager))
 	if apierrors.IsAlreadyExists(err) {
 		var winner corev1.Secret
 		return winner, c.Get(ctx, key, &winner)

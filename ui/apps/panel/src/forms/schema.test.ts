@@ -6,7 +6,7 @@ function doc(spec: unknown, extra: Record<string, unknown> = {}): OpenApiDocumen
   return {
     components: {
       schemas: {
-        "io.cloudyfolks.bedrock.v1alpha1.Thing": {
+        "io.cloudyfolks.platform.v1alpha1.Thing": {
           type: "object",
           properties: { apiVersion: { type: "string" }, kind: { type: "string" }, metadata: { type: "object" }, spec: spec as never, status: { type: "object", properties: { phase: { type: "string" } } } },
         },

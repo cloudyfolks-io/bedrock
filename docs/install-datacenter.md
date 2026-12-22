@@ -203,7 +203,7 @@ export KUBECONFIG=/var/lib/k0s/pki/admin.conf
 ## Step 2: Write cluster.yaml
 
 ```yaml
-apiVersion: bedrock.cloudyfolks.io/v1alpha1
+apiVersion: platform.cloudyfolks.io/v1alpha1
 kind: ClusterConfig
 metadata:
   name: dc1
@@ -364,7 +364,7 @@ the Setting `storage.replicas` from 1 to 3 once, and the monitor count from
 kubectl get setting storage.replicas -o jsonpath='{.spec.value}'   # 3
 kubectl -n rook-ceph get cephcluster rook-ceph \
   -o jsonpath='{.status.ceph.health} {.status.phase}{"\n"}'        # HEALTH_OK Ready
-kubectl get cluster cluster -o jsonpath='{range .status.conditions[*]}{.type}={.status} {end}{"\n"}'
+kubectl get cluster.platform.cloudyfolks.io cluster -o jsonpath='{range .status.conditions[*]}{.type}={.status} {end}{"\n"}'
 ```
 
 ## Step 7: Check the install

@@ -17,7 +17,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
 )
 
 type recordedRequest struct {
@@ -146,7 +146,7 @@ func TestMigrateCreatesMigration(t *testing.T) {
 	migration := requirePresent(t, c, kubeVirtMigrationGVK, key.Namespace, name)
 	vmi, _, _ := unstructured.NestedString(migration.Object, "spec", "vmiName")
 	refs := migration.GetOwnerReferences()
-	if vmi != "web-1" || len(refs) != 1 || refs[0].Name != "web-1" || migration.GetLabels()[v1alpha1.LabelName] != "web-1" || migration.GetLabels()[v1alpha1.LabelProject] != "web" {
+	if vmi != "web-1" || len(refs) != 1 || refs[0].Name != "web-1" || migration.GetLabels()[commonv1.LabelName] != "web-1" || migration.GetLabels()[commonv1.LabelProject] != "web" {
 		t.Fatalf("migration %+v", migration.Object)
 	}
 }
@@ -169,7 +169,7 @@ func TestSnapshotCreateAndList(t *testing.T) {
 	}
 	snapshot := requirePresent(t, c, vmSnapshotGVK, key.Namespace, "web-1-20261008120000")
 	source, _, _ := unstructured.NestedMap(snapshot.Object, "spec", "source")
-	if source["apiGroup"] != "kubevirt.io" || source["kind"] != "VirtualMachine" || source["name"] != "web-1" || snapshot.GetAnnotations()[AnnotationExpiresAt] != "2026-10-09T12:00:00Z" || len(snapshot.GetOwnerReferences()) != 1 || snapshot.GetLabels()[v1alpha1.LabelName] != "web-1" {
+	if source["apiGroup"] != "kubevirt.io" || source["kind"] != "VirtualMachine" || source["name"] != "web-1" || snapshot.GetAnnotations()[AnnotationExpiresAt] != "2026-10-09T12:00:00Z" || len(snapshot.GetOwnerReferences()) != 1 || snapshot.GetLabels()[commonv1.LabelName] != "web-1" {
 		t.Fatalf("snapshot %+v", snapshot.Object)
 	}
 	snapshot.Object["status"] = map[string]any{"phase": "Succeeded", "readyToUse": true}

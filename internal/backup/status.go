@@ -5,7 +5,7 @@ import (
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	storagev1 "github.com/cloudyfolks-io/bedrock/api/storage/v1alpha1"
 )
 
 // Every backup that keep can hold stays listed, so a restore can name any of them.
@@ -20,17 +20,17 @@ type Summary struct {
 func PhaseOf(veleroPhase string) string {
 	switch veleroPhase {
 	case phaseCompleted:
-		return v1alpha1.BackupPhaseCompleted
+		return storagev1.BackupPhaseCompleted
 	case "Failed", "PartiallyFailed", "FailedValidation":
-		return v1alpha1.BackupPhaseFailed
+		return storagev1.BackupPhaseFailed
 	default:
-		return v1alpha1.BackupPhaseInProgress
+		return storagev1.BackupPhaseInProgress
 	}
 }
 
 func Summarize(infos []BackupInfo) Summary {
 	if len(infos) == 0 {
-		return Summary{Phase: v1alpha1.BackupPhasePending}
+		return Summary{Phase: storagev1.BackupPhasePending}
 	}
 	completed := completedNewestFirst(infos)
 	summary := Summary{Phase: phaseOfNewest(infos), Completed: completed[:min(len(completed), maxListedBackups)]}
@@ -43,8 +43,8 @@ func Summarize(infos []BackupInfo) Summary {
 func phaseOfNewest(infos []BackupInfo) string {
 	newest := infos[0]
 	for _, info := range infos {
-		if PhaseOf(info.Phase) == v1alpha1.BackupPhaseInProgress {
-			return v1alpha1.BackupPhaseInProgress
+		if PhaseOf(info.Phase) == storagev1.BackupPhaseInProgress {
+			return storagev1.BackupPhaseInProgress
 		}
 		if compareNewestFirst(info, newest) < 0 {
 			newest = info

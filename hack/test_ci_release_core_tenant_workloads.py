@@ -78,7 +78,7 @@ class TenantWorkloadReplayTest(unittest.TestCase):
                 },
             }
             if is_vm:
-                vm = self.owned(pin["name"], uid(12), workload, "bedrock.cloudyfolks.io/v1alpha1", "VirtualMachine")
+                vm = self.owned(pin["name"], uid(12), workload, "compute.cloudyfolks.io/v1alpha1", "VirtualMachine")
                 vmi = self.owned(pin["name"], uid(offset + 1), vm, "kubevirt.io/v1", "VirtualMachine",
                                  phase="Running", node="lab-node", firmware=pin["firmware"],
                                  disk={"claim": pin["claim"], "serial": pin["target"], "readOnly": False})
@@ -89,7 +89,7 @@ class TenantWorkloadReplayTest(unittest.TestCase):
                           "domain": {"type": "kvm", "vmi_uid": vmi["uid"], "state": "running"}}
                 reply = (pin["firmware"], boot)
             else:
-                deployment = self.owned(pin["name"], uid(22), workload, "bedrock.cloudyfolks.io/v1alpha1", "Container")
+                deployment = self.owned(pin["name"], uid(22), workload, "compute.cloudyfolks.io/v1alpha1", "Container")
                 rs = self.owned("tenant-app-replicas", uid(23), deployment, "apps/v1", "Deployment")
                 pod = self.owned(f"tenant-app-{offset}", uid(offset + 4), rs, "apps/v1", "ReplicaSet",
                                  mount={"claim": pin["claim"], "path": pin["target"], "readOnly": False}, **running)

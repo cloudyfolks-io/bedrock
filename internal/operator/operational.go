@@ -5,7 +5,8 @@ import (
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/settings"
 )
 
@@ -19,11 +20,11 @@ const (
 // need but production does: an alert receiver and an off-cluster backup.
 // Both are warnings: they never block anything.
 func operationalConditions(values map[string]string, generation int64) []metav1.Condition {
-	receiver := metav1.Condition{Type: v1alpha1.ConditionAlertReceiver, Status: metav1.ConditionTrue, Reason: "Configured", ObservedGeneration: generation}
+	receiver := metav1.Condition{Type: platformv1.ConditionAlertReceiver, Status: metav1.ConditionTrue, Reason: "Configured", ObservedGeneration: generation}
 	if !settings.AlertReceiverConfigured(values) {
 		receiver.Status, receiver.Reason, receiver.Message = metav1.ConditionFalse, "NoReceiver", noReceiverMessage
 	}
-	backup := metav1.Condition{Type: v1alpha1.ConditionBackupTarget, Status: metav1.ConditionTrue, Reason: "Configured", ObservedGeneration: generation}
+	backup := metav1.Condition{Type: platformv1.ConditionBackupTarget, Status: metav1.ConditionTrue, Reason: "Configured", ObservedGeneration: generation}
 	switch {
 	case values[settings.BackupTarget] == "":
 		backup.Status, backup.Reason, backup.Message = metav1.ConditionFalse, "NoTarget", noBackupMessage
@@ -33,8 +34,8 @@ func operationalConditions(values map[string]string, generation int64) []metav1.
 	return []metav1.Condition{receiver, backup}
 }
 
-func (r *ClusterReconciler) reconcileOperational(ctx context.Context, cluster v1alpha1.Cluster) error {
-	var list v1alpha1.SettingList
+func (r *ClusterReconciler) reconcileOperational(ctx context.Context, cluster platformv1.Cluster) error {
+	var list platformv1.SettingList
 	if err := r.Client.List(ctx, &list); err != nil {
 		return err
 	}
@@ -43,9 +44,9 @@ func (r *ClusterReconciler) reconcileOperational(ctx context.Context, cluster v1
 		values[setting.Name] = setting.Spec.Value
 	}
 	conditions := operationalConditions(values, cluster.Generation)
-	return r.writeStatus(ctx, func(s *v1alpha1.ClusterStatus) {
+	return r.writeStatus(ctx, func(s *platformv1.ClusterStatus) {
 		for _, condition := range conditions {
-			v1alpha1.SetCondition(&s.Conditions, condition)
+			commonv1.SetCondition(&s.Conditions, condition)
 		}
 	})
 }

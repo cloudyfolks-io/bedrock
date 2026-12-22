@@ -8,9 +8,9 @@ import (
 
 func TestProjectRolesGrantDatabaseLogsToEveryRoleInItsOwnProject(t *testing.T) {
 	c := projectRoleEnv(t, "acme-other")
-	const bedrock = "bedrock.cloudyfolks.io"
+
 	attributes := func(verb, namespace string) authorizationv1.ResourceAttributes {
-		return authorizationv1.ResourceAttributes{Group: bedrock, Resource: "databases", Subresource: "logs", Verb: verb, Namespace: namespace}
+		return authorizationv1.ResourceAttributes{Group: "database.cloudyfolks.io", Resource: "databases", Subresource: "logs", Verb: verb, Namespace: namespace}
 	}
 	cases := []struct {
 		user       string

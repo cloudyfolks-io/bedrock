@@ -16,7 +16,10 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	bedrockapi "github.com/cloudyfolks-io/bedrock/api"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	computev1 "github.com/cloudyfolks-io/bedrock/api/compute/v1alpha1"
+	networkv1 "github.com/cloudyfolks-io/bedrock/api/network/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/network/fabric"
 )
 
@@ -51,10 +54,10 @@ type Orphan struct {
 func ownerOfManaged(u *unstructured.Unstructured) (OwnerKey, types.UID, bool) {
 	labels := u.GetLabels()
 	if key, uid, ok := OwnerOf(u); ok {
-		return OwnerKey{Kind: labels[v1alpha1.LabelKind], Namespace: key.Namespace, Name: key.Name}, uid, true
+		return OwnerKey{Kind: labels[commonv1.LabelKind], Namespace: key.Namespace, Name: key.Name}, uid, true
 	}
-	if labels[v1alpha1.LabelKind] == "Namespace" && u.GetName() == DefaultSecurityGroupName(labels[v1alpha1.LabelName]) {
-		return OwnerKey{Kind: "Namespace", Name: labels[v1alpha1.LabelName]}, "", true
+	if labels[commonv1.LabelKind] == "Namespace" && u.GetName() == DefaultSecurityGroupName(labels[commonv1.LabelName]) {
+		return OwnerKey{Kind: "Namespace", Name: labels[commonv1.LabelName]}, "", true
 	}
 	return OwnerKey{}, "", false
 }
@@ -163,7 +166,7 @@ func ownerGVK(kind string) schema.GroupVersionKind {
 	if kind == "Namespace" {
 		return schema.GroupVersionKind{Version: "v1", Kind: kind}
 	}
-	return v1alpha1.GroupVersion.WithKind(kind)
+	return bedrockapi.GroupVersionOf(kind).WithKind(kind)
 }
 
 func (s *Sweeper) ownerGone(ctx context.Context, orphan Orphan) (bool, error) {
@@ -195,14 +198,14 @@ func (s *Sweeper) managedObjects(ctx context.Context) ([]*unstructured.Unstructu
 
 func (s *Sweeper) owners(ctx context.Context) (map[OwnerKey]types.UID, error) {
 	owners := map[OwnerKey]types.UID{}
-	var networks v1alpha1.NetworkList
-	var subnets v1alpha1.SubnetList
-	var eips v1alpha1.ElasticIPList
-	var balancers v1alpha1.LoadBalancerList
-	var gateways v1alpha1.InternetGatewayList
-	var zones v1alpha1.DNSZoneList
-	var groups v1alpha1.SecurityGroupList
-	var kubernetesClusters v1alpha1.KubernetesClusterList
+	var networks networkv1.NetworkList
+	var subnets networkv1.SubnetList
+	var eips networkv1.ElasticIPList
+	var balancers networkv1.LoadBalancerList
+	var gateways networkv1.InternetGatewayList
+	var zones networkv1.DNSZoneList
+	var groups networkv1.SecurityGroupList
+	var kubernetesClusters computev1.KubernetesClusterList
 	var namespaces corev1.NamespaceList
 	err := errors.Join(
 		s.Client.List(ctx, &namespaces),

@@ -12,7 +12,8 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	computev1 "github.com/cloudyfolks-io/bedrock/api/compute/v1alpha1"
+	storagev1 "github.com/cloudyfolks-io/bedrock/api/storage/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/compute"
 )
 
@@ -42,9 +43,9 @@ func asMap(t *testing.T, value any) map[string]any {
 	return out
 }
 
-func updateVM(t *testing.T, name string, change func(*v1alpha1.VirtualMachine)) *v1alpha1.VirtualMachine {
+func updateVM(t *testing.T, name string, change func(*computev1.VirtualMachine)) *computev1.VirtualMachine {
 	t.Helper()
-	vm := &v1alpha1.VirtualMachine{}
+	vm := &computev1.VirtualMachine{}
 	if err := k8sClient.Get(context.Background(), types.NamespacedName{Namespace: projectNamespace, Name: name}, vm); err != nil {
 		t.Fatal(err)
 	}
@@ -55,9 +56,9 @@ func updateVM(t *testing.T, name string, change func(*v1alpha1.VirtualMachine)) 
 	return vm
 }
 
-func setVMStatus(t *testing.T, name string, status v1alpha1.VirtualMachineStatus) {
+func setVMStatus(t *testing.T, name string, status computev1.VirtualMachineStatus) {
 	t.Helper()
-	vm := &v1alpha1.VirtualMachine{}
+	vm := &computev1.VirtualMachine{}
 	if err := k8sClient.Get(context.Background(), types.NamespacedName{Namespace: projectNamespace, Name: name}, vm); err != nil {
 		t.Fatal(err)
 	}
@@ -70,23 +71,23 @@ func setVMStatus(t *testing.T, name string, status v1alpha1.VirtualMachineStatus
 func TestBackupStoresTheVMSpecOnTheVeleroBackup(t *testing.T) {
 	setLocation(t, "Available")
 	createVM(t, "snap-vm", "snap-data")
-	updateVM(t, "snap-vm", func(vm *v1alpha1.VirtualMachine) {
+	updateVM(t, "snap-vm", func(vm *computev1.VirtualMachine) {
 		vm.Labels = map[string]string{"bedrock.cloudyfolks.io/future": "dropped", "team": "dropped"}
 		vm.Annotations = map[string]string{"bedrock.cloudyfolks.io/future": "dropped", HoldAnnotation: "another-restore", "note": "dropped"}
 	})
-	setVMStatus(t, "snap-vm", v1alpha1.VirtualMachineStatus{Phase: v1alpha1.VMPhaseRunning, Node: "node-a"})
-	createVMB(t, "snap", v1alpha1.VirtualMachineBackupSpec{VMRef: "snap-vm", Schedule: "0 2 * * *"})
+	setVMStatus(t, "snap-vm", computev1.VirtualMachineStatus{Phase: computev1.VMPhaseRunning, Node: "node-a"})
+	createVMB(t, "snap", storagev1.VirtualMachineBackupSpec{VMRef: "snap-vm", Schedule: "0 2 * * *"})
 	reconcileVMB(t, newBackupReconciler(testNow), "snap")
 	backup, err := getVelero(t, "Schedule", VeleroName("vmb", projectNamespace, "snap"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	vm := &v1alpha1.VirtualMachine{}
+	vm := &computev1.VirtualMachine{}
 	if err := k8sClient.Get(context.Background(), types.NamespacedName{Namespace: projectNamespace, Name: "snap-vm"}, vm); err != nil {
 		t.Fatal(err)
 	}
 	want := map[string]any{
-		"apiVersion": "bedrock.cloudyfolks.io/v1alpha1",
+		"apiVersion": "compute.cloudyfolks.io/v1alpha1",
 		"kind":       "VirtualMachine",
 		"metadata": map[string]any{
 			"name":      "snap-vm",
@@ -103,7 +104,7 @@ func TestBackupStoresTheVMSpecOnTheVeleroBackup(t *testing.T) {
 func TestBackupOneShotCarriesTheVMSpec(t *testing.T) {
 	setLocation(t, "Available")
 	createVM(t, "oneshotsnap-vm")
-	createVMB(t, "oneshotsnap", v1alpha1.VirtualMachineBackupSpec{VMRef: "oneshotsnap-vm"})
+	createVMB(t, "oneshotsnap", storagev1.VirtualMachineBackupSpec{VMRef: "oneshotsnap-vm"})
 	reconcileVMB(t, newBackupReconciler(testNow), "oneshotsnap")
 	backup, err := getVelero(t, "Backup", oneShotOf(t, "oneshotsnap"))
 	if err != nil {
@@ -117,7 +118,7 @@ func TestBackupOneShotCarriesTheVMSpec(t *testing.T) {
 func TestBackupScheduleCarriesTheCurrentVMSpec(t *testing.T) {
 	setLocation(t, "Available")
 	createVM(t, "schedsnap-vm")
-	createVMB(t, "schedsnap", v1alpha1.VirtualMachineBackupSpec{VMRef: "schedsnap-vm", Schedule: "0 2 * * *"})
+	createVMB(t, "schedsnap", storagev1.VirtualMachineBackupSpec{VMRef: "schedsnap-vm", Schedule: "0 2 * * *"})
 	r := newBackupReconciler(testNow)
 	reconcileVMB(t, r, "schedsnap")
 	instanceType := func() string {
@@ -132,7 +133,7 @@ func TestBackupScheduleCarriesTheCurrentVMSpec(t *testing.T) {
 	if got := instanceType(); got != "small" {
 		t.Fatalf("instance type %q", got)
 	}
-	updateVM(t, "schedsnap-vm", func(vm *v1alpha1.VirtualMachine) { vm.Spec.InstanceType = "large" })
+	updateVM(t, "schedsnap-vm", func(vm *computev1.VirtualMachine) { vm.Spec.InstanceType = "large" })
 	reconcileVMB(t, r, "schedsnap")
 	if got := instanceType(); got != "large" {
 		t.Fatalf("instance type after the change %q", got)
@@ -146,7 +147,7 @@ func TestBackupSelectorsCoverTheCloudInitSecret(t *testing.T) {
 	if !ok {
 		t.Fatal("the namespace is not a project namespace")
 	}
-	vm := v1alpha1.VirtualMachine{ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: scope.Namespace}}
+	vm := computev1.VirtualMachine{ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: scope.Namespace}}
 	secret := compute.CloudInitSecret(vm, labels, "#cloud-config\n", "")
 	selectors, _, _ := unstructured.NestedSlice(Backup(scope, "daily", "web", OneShotTTL).Object, "spec", "orLabelSelectors")
 	for _, selector := range selectors {
@@ -168,7 +169,7 @@ func labelsInclude(have, want map[string]string) bool {
 }
 
 func TestSnapshotOfKeepsTheSpecAndTheOwnedMetadata(t *testing.T) {
-	vm := v1alpha1.VirtualMachine{
+	vm := computev1.VirtualMachine{
 		ObjectMeta: metav1.ObjectMeta{
 			Name: "web", Namespace: "acme-prod", UID: "uid-1", ResourceVersion: "42",
 			Labels:          map[string]string{ExcludeFromBackup: "true", "bedrock.cloudyfolks.io/future": "dropped", "team": "dropped"},
@@ -176,8 +177,8 @@ func TestSnapshotOfKeepsTheSpecAndTheOwnedMetadata(t *testing.T) {
 			OwnerReferences: []metav1.OwnerReference{{Name: "someone"}},
 			ManagedFields:   []metav1.ManagedFieldsEntry{{Manager: "kubectl"}},
 		},
-		Spec:   v1alpha1.VirtualMachineSpec{InstanceType: "small", RootDisk: v1alpha1.VMRootDisk{SizeGi: 10}, Running: true},
-		Status: v1alpha1.VirtualMachineStatus{Phase: v1alpha1.VMPhaseRunning},
+		Spec:   computev1.VirtualMachineSpec{InstanceType: "small", RootDisk: computev1.VMRootDisk{SizeGi: 10}, Running: true},
+		Status: computev1.VirtualMachineStatus{Phase: computev1.VMPhaseRunning},
 	}
 	snapshot, err := SnapshotOf(vm)
 	if err != nil {
@@ -188,7 +189,7 @@ func TestSnapshotOfKeepsTheSpecAndTheOwnedMetadata(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := map[string]any{
-		"apiVersion": "bedrock.cloudyfolks.io/v1alpha1",
+		"apiVersion": "compute.cloudyfolks.io/v1alpha1",
 		"kind":       "VirtualMachine",
 		"metadata": map[string]any{
 			"name": "web", "namespace": "acme-prod",
@@ -202,9 +203,9 @@ func TestSnapshotOfKeepsTheSpecAndTheOwnedMetadata(t *testing.T) {
 }
 
 func TestVMFromSnapshotRestoresTheSpecAndTheOwnedMetadata(t *testing.T) {
-	vm := v1alpha1.VirtualMachine{
+	vm := computev1.VirtualMachine{
 		ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: "acme-prod", Labels: map[string]string{BackupVMLabel: "web", ExcludeFromBackup: "true"}},
-		Spec:       v1alpha1.VirtualMachineSpec{InstanceType: "small", RootDisk: v1alpha1.VMRootDisk{SizeGi: 10}, Disks: []v1alpha1.VMDisk{{VolumeRef: "data"}}, Running: true},
+		Spec:       computev1.VirtualMachineSpec{InstanceType: "small", RootDisk: computev1.VMRootDisk{SizeGi: 10}, Disks: []computev1.VMDisk{{VolumeRef: "data"}}, Running: true},
 	}
 	snapshot, err := SnapshotOf(vm)
 	if err != nil {
@@ -220,7 +221,7 @@ func TestVMFromSnapshotRestoresTheSpecAndTheOwnedMetadata(t *testing.T) {
 }
 
 func TestVMFromSnapshotDropsTheKeysThatItDoesNotOwn(t *testing.T) {
-	snapshot := `{"apiVersion":"bedrock.cloudyfolks.io/v1alpha1","kind":"VirtualMachine","metadata":{"name":"web","namespace":"acme-prod","labels":{"velero.io/exclude-from-backup":"true","team":"x"},` +
+	snapshot := `{"apiVersion":"compute.cloudyfolks.io/v1alpha1","kind":"VirtualMachine","metadata":{"name":"web","namespace":"acme-prod","labels":{"velero.io/exclude-from-backup":"true","team":"x"},` +
 		`"annotations":{"bedrock.cloudyfolks.io/restore-hold":"forged","bedrock.cloudyfolks.io/future":"x"}},"spec":{"instanceType":"small","rootDisk":{"sizeGi":10}}}`
 	restored, err := VMFromSnapshot(snapshot, "acme-prod", "web")
 	if err != nil {
@@ -234,10 +235,10 @@ func TestVMFromSnapshotDropsTheKeysThatItDoesNotOwn(t *testing.T) {
 func TestVMFromSnapshotRefusesJunk(t *testing.T) {
 	cases := map[string]string{
 		"not json":      "not json",
-		"another name":  `{"apiVersion":"bedrock.cloudyfolks.io/v1alpha1","kind":"VirtualMachine","metadata":{"name":"other","namespace":"acme-prod"},"spec":{"instanceType":"small","rootDisk":{"sizeGi":10}}}`,
-		"another space": `{"apiVersion":"bedrock.cloudyfolks.io/v1alpha1","kind":"VirtualMachine","metadata":{"name":"web","namespace":"acme-test"},"spec":{"instanceType":"small","rootDisk":{"sizeGi":10}}}`,
-		"no namespace":  `{"apiVersion":"bedrock.cloudyfolks.io/v1alpha1","kind":"VirtualMachine","metadata":{"name":"web"},"spec":{"instanceType":"small","rootDisk":{"sizeGi":10}}}`,
-		"another kind":  `{"apiVersion":"bedrock.cloudyfolks.io/v1alpha1","kind":"Volume","metadata":{"name":"web","namespace":"acme-prod"},"spec":{}}`,
+		"another name":  `{"apiVersion":"compute.cloudyfolks.io/v1alpha1","kind":"VirtualMachine","metadata":{"name":"other","namespace":"acme-prod"},"spec":{"instanceType":"small","rootDisk":{"sizeGi":10}}}`,
+		"another space": `{"apiVersion":"compute.cloudyfolks.io/v1alpha1","kind":"VirtualMachine","metadata":{"name":"web","namespace":"acme-test"},"spec":{"instanceType":"small","rootDisk":{"sizeGi":10}}}`,
+		"no namespace":  `{"apiVersion":"compute.cloudyfolks.io/v1alpha1","kind":"VirtualMachine","metadata":{"name":"web"},"spec":{"instanceType":"small","rootDisk":{"sizeGi":10}}}`,
+		"another kind":  `{"apiVersion":"storage.cloudyfolks.io/v1alpha1","kind":"Volume","metadata":{"name":"web","namespace":"acme-prod"},"spec":{}}`,
 		"another group": `{"apiVersion":"kubevirt.io/v1","kind":"VirtualMachine","metadata":{"name":"web","namespace":"acme-prod"},"spec":{}}`,
 	}
 	for name, snapshot := range cases {
@@ -259,9 +260,9 @@ func TestWithSnapshotLeavesTheInputAlone(t *testing.T) {
 }
 
 func TestSnapshotOfDoesNotEscapeHTML(t *testing.T) {
-	vm := v1alpha1.VirtualMachine{
+	vm := computev1.VirtualMachine{
 		ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: "acme-prod"},
-		Spec:       v1alpha1.VirtualMachineSpec{InstanceType: "small", RootDisk: v1alpha1.VMRootDisk{SizeGi: 10}, CloudInit: &v1alpha1.VMCloudInit{UserData: "a<b>&c"}},
+		Spec:       computev1.VirtualMachineSpec{InstanceType: "small", RootDisk: computev1.VMRootDisk{SizeGi: 10}, CloudInit: &computev1.VMCloudInit{UserData: "a<b>&c"}},
 	}
 	snapshot, err := SnapshotOf(vm)
 	if err != nil {
@@ -276,10 +277,10 @@ func TestBackupGoesOnWithoutAnOversizedVMCopy(t *testing.T) {
 	setLocation(t, "Available")
 	createVM(t, "large-vm")
 	large := strings.Repeat(`"`, 65536)
-	updateVM(t, "large-vm", func(vm *v1alpha1.VirtualMachine) {
-		vm.Spec.CloudInit = &v1alpha1.VMCloudInit{UserData: large, NetworkData: large}
+	updateVM(t, "large-vm", func(vm *computev1.VirtualMachine) {
+		vm.Spec.CloudInit = &computev1.VMCloudInit{UserData: large, NetworkData: large}
 	})
-	createVMB(t, "large", v1alpha1.VirtualMachineBackupSpec{VMRef: "large-vm", Schedule: "0 2 * * *"})
+	createVMB(t, "large", storagev1.VirtualMachineBackupSpec{VMRef: "large-vm", Schedule: "0 2 * * *"})
 	r := newBackupReconciler(testNow)
 
 	reconcileVMB(t, r, "large")
@@ -302,7 +303,7 @@ func TestBackupGoesOnWithoutAnOversizedVMCopy(t *testing.T) {
 	}
 	requireReady(t, vmb, metav1.ConditionTrue, ReasonScheduled)
 
-	updateVM(t, "large-vm", func(vm *v1alpha1.VirtualMachine) { vm.Spec.CloudInit = nil })
+	updateVM(t, "large-vm", func(vm *computev1.VirtualMachine) { vm.Spec.CloudInit = nil })
 	reconcileVMB(t, r, "large")
 	schedule, err = getVelero(t, "Schedule", VeleroName("vmb", projectNamespace, "large"))
 	if err != nil {

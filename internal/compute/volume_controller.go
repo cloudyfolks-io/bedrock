@@ -19,7 +19,9 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	computev1 "github.com/cloudyfolks-io/bedrock/api/compute/v1alpha1"
+	bedrockstoragev1 "github.com/cloudyfolks-io/bedrock/api/storage/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/container"
 )
 
@@ -38,7 +40,7 @@ type volumeOutcome struct {
 }
 
 func (r *VolumeReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
-	var volume v1alpha1.Volume
+	var volume bedrockstoragev1.Volume
 	if err := r.Client.Get(ctx, req.NamespacedName, &volume); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
@@ -58,7 +60,7 @@ func (r *VolumeReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 	if !inProject {
 		return ctrl.Result{}, r.writeStatus(ctx, volume, volumeOutcome{Gate: gateOf(ReasonNotInProject, "the namespace is not a project namespace")})
 	}
-	if holder, held := v1alpha1.RestoreHolder(&volume); held {
+	if holder, held := commonv1.RestoreHolder(&volume); held {
 		return ctrl.Result{}, r.writeStatus(ctx, volume, volumeOutcome{Gate: gateOf(ReasonRestoreInProgress, "the restore %q holds the volume", holder)})
 	}
 	volume, err = r.addFinalizer(ctx, volume)
@@ -74,17 +76,17 @@ func (r *VolumeReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 
 // volumeHolders is one read of everything that can hold a volume in a namespace.
 type volumeHolders struct {
-	vms        []v1alpha1.VirtualMachine
-	containers []v1alpha1.Container
+	vms        []computev1.VirtualMachine
+	containers []computev1.Container
 	instances  []unstructured.Unstructured
 }
 
 func listVolumeHolders(ctx context.Context, c client.Reader, namespace string) (volumeHolders, error) {
-	var vms v1alpha1.VirtualMachineList
+	var vms computev1.VirtualMachineList
 	if err := c.List(ctx, &vms, client.InNamespace(namespace)); err != nil {
 		return volumeHolders{}, err
 	}
-	var containers v1alpha1.ContainerList
+	var containers computev1.ContainerList
 	if err := c.List(ctx, &containers, client.InNamespace(namespace)); err != nil {
 		return volumeHolders{}, err
 	}
@@ -99,7 +101,7 @@ func (h volumeHolders) owner(volume string) string {
 	return VolumeConsumer(h.vms, h.containers, volume)
 }
 
-func (r *VolumeReconciler) addFinalizer(ctx context.Context, volume v1alpha1.Volume) (v1alpha1.Volume, error) {
+func (r *VolumeReconciler) addFinalizer(ctx context.Context, volume bedrockstoragev1.Volume) (bedrockstoragev1.Volume, error) {
 	if controllerutil.ContainsFinalizer(&volume, FinalizerVolumeInUse) {
 		return volume, nil
 	}
@@ -110,12 +112,12 @@ func (r *VolumeReconciler) addFinalizer(ctx context.Context, volume v1alpha1.Vol
 		if !controllerutil.AddFinalizer(&volume, FinalizerVolumeInUse) {
 			return nil
 		}
-		return r.Client.Update(ctx, &volume, client.FieldOwner(v1alpha1.ComputeFieldManager))
+		return r.Client.Update(ctx, &volume, client.FieldOwner(computev1.ComputeFieldManager))
 	})
 	return volume, err
 }
 
-func (r *VolumeReconciler) removeFinalizer(ctx context.Context, volume v1alpha1.Volume) error {
+func (r *VolumeReconciler) removeFinalizer(ctx context.Context, volume bedrockstoragev1.Volume) error {
 	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		if err := r.Client.Get(ctx, client.ObjectKeyFromObject(&volume), &volume); err != nil {
 			return client.IgnoreNotFound(err)
@@ -123,16 +125,16 @@ func (r *VolumeReconciler) removeFinalizer(ctx context.Context, volume v1alpha1.
 		if !controllerutil.RemoveFinalizer(&volume, FinalizerVolumeInUse) {
 			return nil
 		}
-		return client.IgnoreNotFound(r.Client.Update(ctx, &volume, client.FieldOwner(v1alpha1.ComputeFieldManager)))
+		return client.IgnoreNotFound(r.Client.Update(ctx, &volume, client.FieldOwner(computev1.ComputeFieldManager)))
 	})
 }
 
-func (r *VolumeReconciler) release(ctx context.Context, volume v1alpha1.Volume, owner string) error {
+func (r *VolumeReconciler) release(ctx context.Context, volume bedrockstoragev1.Volume, owner string) error {
 	if !controllerutil.ContainsFinalizer(&volume, FinalizerVolumeInUse) {
 		return nil
 	}
 	if owner != "" {
-		return r.writeStatus(ctx, volume, volumeOutcome{Gate: gateOf(ReasonInUse, "%s uses the volume", describeConsumer(owner)), AttachedTo: owner, Phase: v1alpha1.VolumePhaseInUse})
+		return r.writeStatus(ctx, volume, volumeOutcome{Gate: gateOf(ReasonInUse, "%s uses the volume", describeConsumer(owner)), AttachedTo: owner, Phase: computev1.VolumePhaseInUse})
 	}
 	return r.removeFinalizer(ctx, volume)
 }
@@ -144,7 +146,7 @@ func describeConsumer(owner string) string {
 	return fmt.Sprintf("the virtual machine %q", owner)
 }
 
-func (r *VolumeReconciler) converge(ctx context.Context, volume v1alpha1.Volume, labels map[string]string, owner string) (volumeOutcome, error) {
+func (r *VolumeReconciler) converge(ctx context.Context, volume bedrockstoragev1.Volume, labels map[string]string, owner string) (volumeOutcome, error) {
 	source, gate, err := r.resolveSource(ctx, volume)
 	if err != nil || gate != nil {
 		return volumeOutcome{Gate: gate, AttachedTo: owner}, err
@@ -171,7 +173,7 @@ func (r *VolumeReconciler) converge(ctx context.Context, volume v1alpha1.Volume,
 	if pvc.Status.Phase == corev1.ClaimLost {
 		return volumeOutcome{
 			Gate:       gateOf("ClaimLost", "the persistent volume claim lost its backing volume"),
-			Phase:      v1alpha1.VolumePhaseFailed,
+			Phase:      computev1.VolumePhaseFailed,
 			AttachedTo: owner,
 		}, nil
 	}
@@ -184,7 +186,7 @@ func (r *VolumeReconciler) converge(ctx context.Context, volume v1alpha1.Volume,
 	return r.observe(ctx, volume, owner, &pvc)
 }
 
-func (r *VolumeReconciler) resolveSource(ctx context.Context, volume v1alpha1.Volume) (ClaimSource, *Gate, error) {
+func (r *VolumeReconciler) resolveSource(ctx context.Context, volume bedrockstoragev1.Volume) (ClaimSource, *Gate, error) {
 	source := volume.Spec.Source
 	if source == nil {
 		return ClaimSource{}, nil, nil
@@ -200,8 +202,8 @@ func (r *VolumeReconciler) resolveSource(ctx context.Context, volume v1alpha1.Vo
 	return ClaimSource{}, nil, nil
 }
 
-func (r *VolumeReconciler) imageSource(ctx context.Context, volume v1alpha1.Volume, ref v1alpha1.ImageRef) (ClaimSource, *Gate, error) {
-	image, _, gate, err := lookupImage(ctx, r.Client, volume.Namespace, ref, v1alpha1.ImageTypeDisk)
+func (r *VolumeReconciler) imageSource(ctx context.Context, volume bedrockstoragev1.Volume, ref commonv1.ImageRef) (ClaimSource, *Gate, error) {
+	image, _, gate, err := lookupImage(ctx, r.Client, volume.Namespace, ref, computev1.ImageTypeDisk)
 	if err != nil || gate != nil {
 		return ClaimSource{}, sourceGate(gate), err
 	}
@@ -218,10 +220,10 @@ func sourceGate(gate *Gate) *Gate {
 	return &Gate{Reason: ReasonSourceNotReady, Message: gate.Message}
 }
 
-func (r *VolumeReconciler) snapshotSource(ctx context.Context, volume v1alpha1.Volume, name string) (ClaimSource, *Gate, error) {
-	var snapshot v1alpha1.VolumeSnapshot
+func (r *VolumeReconciler) snapshotSource(ctx context.Context, volume bedrockstoragev1.Volume, name string) (ClaimSource, *Gate, error) {
+	var snapshot bedrockstoragev1.VolumeSnapshot
 	err := r.Client.Get(ctx, client.ObjectKey{Namespace: volume.Namespace, Name: name}, &snapshot)
-	if apierrors.IsNotFound(err) || (err == nil && snapshot.Status.Phase != v1alpha1.VolumeSnapshotPhaseReady) {
+	if apierrors.IsNotFound(err) || (err == nil && snapshot.Status.Phase != computev1.VolumeSnapshotPhaseReady) {
 		return ClaimSource{}, gateOf(ReasonSourceNotReady, "the snapshot %q is not ready", name), nil
 	}
 	if err != nil {
@@ -237,7 +239,7 @@ func ceilGi(bytes int64) int32 {
 	return int32((bytes + bytesPerGi - 1) / bytesPerGi)
 }
 
-func (r *VolumeReconciler) cloneSource(ctx context.Context, volume v1alpha1.Volume, name string) (ClaimSource, *Gate, error) {
+func (r *VolumeReconciler) cloneSource(ctx context.Context, volume bedrockstoragev1.Volume, name string) (ClaimSource, *Gate, error) {
 	var pvc corev1.PersistentVolumeClaim
 	err := r.Client.Get(ctx, client.ObjectKey{Namespace: volume.Namespace, Name: name}, &pvc)
 	if apierrors.IsNotFound(err) {
@@ -252,7 +254,7 @@ func (r *VolumeReconciler) cloneSource(ctx context.Context, volume v1alpha1.Volu
 	return ClaimSource{VolumeName: name}, nil, nil
 }
 
-func (r *VolumeReconciler) resize(ctx context.Context, volume v1alpha1.Volume, pvc corev1.PersistentVolumeClaim) (*Gate, error) {
+func (r *VolumeReconciler) resize(ctx context.Context, volume bedrockstoragev1.Volume, pvc corev1.PersistentVolumeClaim) (*Gate, error) {
 	requested := ceilGi(pvc.Spec.Resources.Requests.Storage().Value())
 	if volume.Spec.SizeGi <= requested {
 		return nil, nil
@@ -279,7 +281,7 @@ func (r *VolumeReconciler) expandable(ctx context.Context, pvc corev1.Persistent
 	return err == nil && class.AllowVolumeExpansion != nil && *class.AllowVolumeExpansion, err
 }
 
-func (r *VolumeReconciler) observe(ctx context.Context, volume v1alpha1.Volume, owner string, pvc *corev1.PersistentVolumeClaim) (volumeOutcome, error) {
+func (r *VolumeReconciler) observe(ctx context.Context, volume bedrockstoragev1.Volume, owner string, pvc *corev1.PersistentVolumeClaim) (volumeOutcome, error) {
 	claim := emptyOf(dataVolumeGVK)
 	err := r.Client.Get(ctx, client.ObjectKeyFromObject(&volume), claim)
 	if err != nil && !notFound(err) {
@@ -298,8 +300,8 @@ func (r *VolumeReconciler) observe(ctx context.Context, volume v1alpha1.Volume, 
 	}, nil
 }
 
-func volumeCondition(volume v1alpha1.Volume, done volumeOutcome) metav1.Condition {
-	cond := metav1.Condition{Type: v1alpha1.ConditionReady, ObservedGeneration: volume.Generation}
+func volumeCondition(volume bedrockstoragev1.Volume, done volumeOutcome) metav1.Condition {
+	cond := metav1.Condition{Type: commonv1.ConditionReady, ObservedGeneration: volume.Generation}
 	switch {
 	case done.Gate != nil:
 		cond.Status, cond.Reason, cond.Message = metav1.ConditionFalse, done.Gate.Reason, done.Gate.Message
@@ -307,7 +309,7 @@ func volumeCondition(volume v1alpha1.Volume, done volumeOutcome) metav1.Conditio
 		cond.Status, cond.Reason, cond.Message = metav1.ConditionTrue, "WaitForFirstConsumer", "a workload can use the volume to start storage provisioning"
 	case done.DataVolumePhase == "PendingPopulation":
 		cond.Status, cond.Reason, cond.Message = metav1.ConditionTrue, "PendingPopulation", "storage population is incomplete"
-	case done.Phase == v1alpha1.VolumePhaseAvailable || done.Phase == v1alpha1.VolumePhaseInUse:
+	case done.Phase == computev1.VolumePhaseAvailable || done.Phase == computev1.VolumePhaseInUse:
 		cond.Status, cond.Reason, cond.Message = metav1.ConditionTrue, "Bound", "the volume is ready"
 	default:
 		cond.Status, cond.Reason, cond.Message = metav1.ConditionFalse, done.Phase, "the volume is "+done.Phase
@@ -315,9 +317,9 @@ func volumeCondition(volume v1alpha1.Volume, done volumeOutcome) metav1.Conditio
 	return cond
 }
 
-func (r *VolumeReconciler) writeStatus(ctx context.Context, volume v1alpha1.Volume, done volumeOutcome) error {
+func (r *VolumeReconciler) writeStatus(ctx context.Context, volume bedrockstoragev1.Volume, done volumeOutcome) error {
 	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
-		var current v1alpha1.Volume
+		var current bedrockstoragev1.Volume
 		if err := r.Client.Get(ctx, client.ObjectKeyFromObject(&volume), &current); err != nil {
 			return client.IgnoreNotFound(err)
 		}
@@ -333,30 +335,30 @@ func (r *VolumeReconciler) writeStatus(ctx context.Context, volume v1alpha1.Volu
 		if equality.Semantic.DeepEqual(current.Status, desired.Status) {
 			return nil
 		}
-		return r.Client.Status().Update(ctx, desired, client.FieldOwner(v1alpha1.ComputeFieldManager))
+		return r.Client.Status().Update(ctx, desired, client.FieldOwner(computev1.ComputeFieldManager))
 	})
 }
 
-func phaseOf(current v1alpha1.Volume, done volumeOutcome) string {
+func phaseOf(current bedrockstoragev1.Volume, done volumeOutcome) string {
 	switch {
 	case done.Phase != "":
 		return done.Phase
 	case current.Status.Phase != "":
 		return current.Status.Phase
 	default:
-		return v1alpha1.VolumePhasePending
+		return computev1.VolumePhasePending
 	}
 }
 
 func (r *VolumeReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		Named("compute-volume").
-		For(&v1alpha1.Volume{}).
+		For(&bedrockstoragev1.Volume{}).
 		Owns(emptyOf(dataVolumeGVK)).
 		Watches(&corev1.PersistentVolumeClaim{}, handler.EnqueueRequestsFromMapFunc(sameName)).
-		Watches(&v1alpha1.VirtualMachine{}, handler.EnqueueRequestsFromMapFunc(listedVolumes)).
-		Watches(&v1alpha1.Container{}, handler.EnqueueRequestsFromMapFunc(containerVolumes)).
-		Watches(&v1alpha1.VolumeSnapshot{}, handler.EnqueueRequestsFromMapFunc(r.cloningFrom)).
+		Watches(&computev1.VirtualMachine{}, handler.EnqueueRequestsFromMapFunc(listedVolumes)).
+		Watches(&computev1.Container{}, handler.EnqueueRequestsFromMapFunc(containerVolumes)).
+		Watches(&bedrockstoragev1.VolumeSnapshot{}, handler.EnqueueRequestsFromMapFunc(r.cloningFrom)).
 		Watches(emptyOf(kubeVirtVMIGVK), handler.EnqueueRequestsFromMapFunc(mountedVolumes)).
 		Complete(r)
 }
@@ -378,11 +380,11 @@ func mountedVolumes(_ context.Context, obj client.Object) []reconcile.Request {
 }
 
 func listedVolumes(_ context.Context, obj client.Object) []reconcile.Request {
-	vm, ok := obj.(*v1alpha1.VirtualMachine)
+	vm, ok := obj.(*computev1.VirtualMachine)
 	if !ok {
 		return nil
 	}
-	refs := v1alpha1.VolumeRefs(*vm)
+	refs := computev1.VolumeRefs(*vm)
 	requests := make([]reconcile.Request, 0, len(refs))
 	for _, ref := range refs {
 		requests = append(requests, reconcile.Request{NamespacedName: client.ObjectKey{Namespace: vm.Namespace, Name: ref}})
@@ -391,7 +393,7 @@ func listedVolumes(_ context.Context, obj client.Object) []reconcile.Request {
 }
 
 func containerVolumes(_ context.Context, obj client.Object) []reconcile.Request {
-	c, ok := obj.(*v1alpha1.Container)
+	c, ok := obj.(*computev1.Container)
 	if !ok {
 		return nil
 	}
@@ -403,7 +405,7 @@ func containerVolumes(_ context.Context, obj client.Object) []reconcile.Request 
 }
 
 func (r *VolumeReconciler) cloningFrom(ctx context.Context, obj client.Object) []reconcile.Request {
-	var volumes v1alpha1.VolumeList
+	var volumes bedrockstoragev1.VolumeList
 	if err := r.Client.List(ctx, &volumes, client.InNamespace(obj.GetNamespace())); err != nil {
 		return nil
 	}

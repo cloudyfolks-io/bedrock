@@ -14,7 +14,7 @@ function render(sockets = createFakeSockets()) {
     <Routes>
       <Route path="/admin/hosts" element={<HostsPage />} />
     </Routes>,
-    { route: "/admin/hosts", socket: sockets, api: { "GET /apis/bedrock.cloudyfolks.io/v1alpha1/hosts": { body: hosts as unknown as KubeList } } },
+    { route: "/admin/hosts", socket: sockets, api: { "GET /apis/platform.cloudyfolks.io/v1alpha1/hosts": { body: hosts as unknown as KubeList } } },
   );
 }
 

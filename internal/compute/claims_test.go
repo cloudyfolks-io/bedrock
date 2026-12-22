@@ -7,36 +7,37 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	computev1 "github.com/cloudyfolks-io/bedrock/api/compute/v1alpha1"
 )
 
-func claimVM() v1alpha1.VirtualMachine {
+func claimVM() computev1.VirtualMachine {
 	vm := fixtureVM("acme-web", "web-1")
 	vm.UID = types.UID("vm-uid")
 	return vm
 }
 
 func claimLabels() map[string]string {
-	return v1alpha1.TenantLabels("VirtualMachine", "web-1", "acme", "web")
+	return commonv1.TenantLabels("VirtualMachine", "web-1", "acme", "web")
 }
 
 func TestResolveImage(t *testing.T) {
-	ready := v1alpha1.ImageStatus{Phase: v1alpha1.ImagePhaseReady, DataSource: "ubuntu-24-04", SizeBytes: 3 << 30}
-	got, err := ResolveImage(v1alpha1.ImageSpec{}, ready, "bedrock-images", v1alpha1.ImageTypeDisk)
+	ready := computev1.ImageStatus{Phase: computev1.ImagePhaseReady, DataSource: "ubuntu-24-04", SizeBytes: 3 << 30}
+	got, err := ResolveImage(computev1.ImageSpec{}, ready, "bedrock-images", computev1.ImageTypeDisk)
 	if err != nil || got != (ResolvedImage{Namespace: "bedrock-images", DataSource: "ubuntu-24-04", SizeGi: 3}) {
 		t.Fatalf("%+v %v", got, err)
 	}
 	cases := map[string]struct {
-		spec   v1alpha1.ImageSpec
-		status v1alpha1.ImageStatus
+		spec   computev1.ImageSpec
+		status computev1.ImageStatus
 		want   string
 		reason string
 	}{
-		"importing":      {v1alpha1.ImageSpec{}, v1alpha1.ImageStatus{Phase: v1alpha1.ImagePhaseImporting, DataSource: "x"}, v1alpha1.ImageTypeDisk, ReasonImageNotReady},
-		"no data source": {v1alpha1.ImageSpec{}, v1alpha1.ImageStatus{Phase: v1alpha1.ImagePhaseReady}, v1alpha1.ImageTypeDisk, ReasonImageNotReady},
-		"iso as disk":    {v1alpha1.ImageSpec{Type: v1alpha1.ImageTypeISO}, ready, v1alpha1.ImageTypeDisk, ReasonImageWrongType},
-		"disk as iso":    {v1alpha1.ImageSpec{Type: v1alpha1.ImageTypeDisk}, ready, v1alpha1.ImageTypeISO, ReasonImageWrongType},
-		"default as iso": {v1alpha1.ImageSpec{}, ready, v1alpha1.ImageTypeISO, ReasonImageWrongType},
+		"importing":      {computev1.ImageSpec{}, computev1.ImageStatus{Phase: computev1.ImagePhaseImporting, DataSource: "x"}, computev1.ImageTypeDisk, ReasonImageNotReady},
+		"no data source": {computev1.ImageSpec{}, computev1.ImageStatus{Phase: computev1.ImagePhaseReady}, computev1.ImageTypeDisk, ReasonImageNotReady},
+		"iso as disk":    {computev1.ImageSpec{Type: computev1.ImageTypeISO}, ready, computev1.ImageTypeDisk, ReasonImageWrongType},
+		"disk as iso":    {computev1.ImageSpec{Type: computev1.ImageTypeDisk}, ready, computev1.ImageTypeISO, ReasonImageWrongType},
+		"default as iso": {computev1.ImageSpec{}, ready, computev1.ImageTypeISO, ReasonImageWrongType},
 	}
 	for name, tc := range cases {
 		_, err := ResolveImage(tc.spec, tc.status, "ns", tc.want)
@@ -51,7 +52,7 @@ func TestResolveImage(t *testing.T) {
 		want  int32
 	}{{3221225472, 0, 3}, {3221225473, 0, 4}, {0, 20, 20}, {0, 0, 0}}
 	for _, tc := range sizes {
-		got, _ := ResolveImage(v1alpha1.ImageSpec{SizeGi: tc.spec}, v1alpha1.ImageStatus{Phase: v1alpha1.ImagePhaseReady, DataSource: "x", SizeBytes: tc.bytes}, "ns", v1alpha1.ImageTypeDisk)
+		got, _ := ResolveImage(computev1.ImageSpec{SizeGi: tc.spec}, computev1.ImageStatus{Phase: computev1.ImagePhaseReady, DataSource: "x", SizeBytes: tc.bytes}, "ns", computev1.ImageTypeDisk)
 		if got.SizeGi != tc.want {
 			t.Errorf("%d/%d gave %d want %d", tc.bytes, tc.spec, got.SizeGi, tc.want)
 		}

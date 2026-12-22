@@ -10,7 +10,8 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	computev1 "github.com/cloudyfolks-io/bedrock/api/compute/v1alpha1"
 )
 
 const settingAdditionalCA = "platform.additional-ca"
@@ -26,7 +27,7 @@ func ApplyAdditionalCA(ctx context.Context, c client.Client, namespace, pem stri
 	err := c.Get(ctx, client.ObjectKey{Namespace: namespace, Name: AdditionalCAConfigMap}, &existing)
 	switch {
 	case apierrors.IsNotFound(err):
-		return c.Create(ctx, additionalCAConfigMap(namespace, pem), client.FieldOwner(v1alpha1.ImagesFieldManager))
+		return c.Create(ctx, additionalCAConfigMap(namespace, pem), client.FieldOwner(computev1.ImagesFieldManager))
 	case err != nil:
 		return err
 	case !ownedByImages(existing):
@@ -35,7 +36,7 @@ func ApplyAdditionalCA(ctx context.Context, c client.Client, namespace, pem stri
 		return nil
 	}
 	existing.Data = map[string]string{AdditionalCAKey: pem}
-	return c.Update(ctx, &existing, client.FieldOwner(v1alpha1.ImagesFieldManager))
+	return c.Update(ctx, &existing, client.FieldOwner(computev1.ImagesFieldManager))
 }
 
 func RemoveAdditionalCA(ctx context.Context, c client.Client, namespace string) error {
@@ -66,8 +67,8 @@ func additionalCAConfigMap(namespace, pem string) *corev1.ConfigMap {
 
 func additionalCALabels() map[string]string {
 	return map[string]string{
-		v1alpha1.LabelKind: "ConfigMap",
-		v1alpha1.LabelName: AdditionalCAConfigMap,
+		commonv1.LabelKind: "ConfigMap",
+		commonv1.LabelName: AdditionalCAConfigMap,
 	}
 }
 

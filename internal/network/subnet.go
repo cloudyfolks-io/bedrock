@@ -11,14 +11,14 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/utils/ptr"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	networkv1 "github.com/cloudyfolks-io/bedrock/api/network/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/network/fabric"
 	"github.com/cloudyfolks-io/bedrock/internal/settings"
 )
 
 type SubnetInput struct {
-	Subnet            v1alpha1.Subnet
-	Network           v1alpha1.Network
+	Subnet            networkv1.Subnet
+	Network           networkv1.Network
 	Tenant            string
 	Project           string
 	DefaultMTU        int
@@ -36,7 +36,7 @@ func DHCPv4Options(mtu int, dnsServers []string) string {
 	return strings.Join(options, ",")
 }
 
-func gatewayOf(subnet v1alpha1.Subnet) string {
+func gatewayOf(subnet networkv1.Subnet) string {
 	if subnet.Spec.Gateway != "" {
 		// Fabric compares the gateway with excludeIPs as text, so write its canonical form.
 		if addr, err := netip.ParseAddr(subnet.Spec.Gateway); err == nil {
@@ -50,7 +50,7 @@ func gatewayOf(subnet v1alpha1.Subnet) string {
 
 // fabricExcludeIPs writes excludeIPs in the form Fabric stores, so Fabric does not rewrite them on every apply.
 // Like formatExcludeIPRanges of Fabric v1.2.7, it merges overlapping entries but keeps adjacent ones apart.
-func fabricExcludeIPs(subnet v1alpha1.Subnet) []string {
+func fabricExcludeIPs(subnet networkv1.Subnet) []string {
 	if len(subnet.Spec.ExcludeIPs) == 0 {
 		return nil
 	}
@@ -86,14 +86,14 @@ func fabricExcludeIPs(subnet v1alpha1.Subnet) []string {
 	return out
 }
 
-func mtuOf(subnet v1alpha1.Subnet, fallback int) int {
+func mtuOf(subnet networkv1.Subnet, fallback int) int {
 	if subnet.Spec.MTU != nil {
 		return int(*subnet.Spec.MTU)
 	}
 	return fallback
 }
 
-func dnsServersOf(subnet v1alpha1.Subnet, fallback []string) []string {
+func dnsServersOf(subnet networkv1.Subnet, fallback []string) []string {
 	if len(subnet.Spec.DNSServers) > 0 {
 		return subnet.Spec.DNSServers
 	}
@@ -135,7 +135,7 @@ func DesiredAttachment(in SubnetInput) *unstructured.Unstructured {
 	u.SetName(subnet.Name)
 	u.SetLabels(ObjectLabels("Subnet", subnet.Name, in.Tenant, in.Project))
 	u.SetOwnerReferences([]metav1.OwnerReference{{
-		APIVersion:         v1alpha1.GroupVersion.String(),
+		APIVersion:         networkv1.GroupVersion.String(),
 		Kind:               "Subnet",
 		Name:               subnet.Name,
 		UID:                subnet.UID,

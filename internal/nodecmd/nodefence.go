@@ -16,7 +16,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 )
 
 const nodeFenceUsage = `usage: bedrock node fence NAME [--confirm-powered-off] [--yes] [--wait 10m] [--kubeconfig FILE]
@@ -94,7 +94,7 @@ func RunNodeFence(ctx context.Context, o nodeFenceOptions, deps NodeFenceDeps, s
 	if err != nil {
 		return fail(stderr, clientError(program, err))
 	}
-	var host v1alpha1.Host
+	var host platformv1.Host
 	if err := c.Get(ctx, client.ObjectKey{Name: o.name}, &host); err != nil {
 		return fail(stderr, fmt.Errorf("host %s: %w", o.name, err))
 	}
@@ -109,24 +109,24 @@ func RunNodeFence(ctx context.Context, o nodeFenceOptions, deps NodeFenceDeps, s
 	now := deps.Now().UTC().Format(time.RFC3339)
 	switch {
 	case o.unfence:
-		if host.Status.Fencing == nil || host.Status.Fencing.Phase != v1alpha1.FencePhaseFenced {
+		if host.Status.Fencing == nil || host.Status.Fencing.Phase != platformv1.FencePhaseFenced {
 			return fail(stderr, fmt.Errorf("%s is not fenced (phase %q); nothing to release", o.name, phaseOf(host)))
 		}
 		if !leaseFresh(ctx, c, o.name, deps.Now()) {
 			return fail(stderr, fmt.Errorf("%s does not run (its Node lease is not renewed): start the host first", o.name))
 		}
-		annotations = map[string]string{v1alpha1.AnnotationUnfence: now}
+		annotations = map[string]string{platformv1.AnnotationUnfence: now}
 		prompt = fmt.Sprintf("Release %s although it did not report a new boot ID? Its Ceph blocklist and its out-of-service taint go, and pods start on it again. Do this only when you know that nothing of its old VMs and pods runs on it (it was restarted, or you stopped them). Type the host name to confirm: ", o.name)
 	case ready:
 		return fail(stderr, fmt.Errorf("%s is Ready: fencing is for a dead host. To take a working host out of service, drain it or use %s node remove %s%s", o.name, program, o.name, o.flags))
 	case o.confirmOff:
-		annotations = map[string]string{v1alpha1.AnnotationFenceConfirmedOff: now, v1alpha1.AnnotationFenceConfirmedBy: deps.Who()}
+		annotations = map[string]string{platformv1.AnnotationFenceConfirmedOff: now, platformv1.AnnotationFenceConfirmedBy: deps.Who()}
 		prompt = fmt.Sprintf("Confirm that %s is POWERED OFF (or cut from the network and the storage) and stays so until you start it again. Bedrock then restarts its VMs and pods on other hosts. If %s still runs, two copies of a VM write the same disk and corrupt it. Type the host name to confirm: ", o.name, o.name)
 	default:
 		if host.Spec.BMC == nil {
 			return fail(stderr, fmt.Errorf("%s has no BMC (spec.bmc). Make sure that it is powered off, then run %s node fence %s --confirm-powered-off%s", o.name, program, o.name, o.flags))
 		}
-		annotations = map[string]string{v1alpha1.AnnotationFenceRequested: now}
+		annotations = map[string]string{platformv1.AnnotationFenceRequested: now}
 		prompt = fmt.Sprintf("Power off %s now through its BMC (%s) and restart its VMs and pods on other hosts? Type the host name to confirm: ", o.name, host.Spec.BMC.Address)
 	}
 	if !o.yes && !confirmName(ctx, deps.Stdin, stdout, prompt, o.name) {
@@ -168,7 +168,7 @@ func nodeIsReady(node corev1.Node) bool {
 	return false
 }
 
-func phaseOf(host v1alpha1.Host) string {
+func phaseOf(host platformv1.Host) string {
 	if host.Status.Fencing == nil {
 		return ""
 	}
@@ -217,7 +217,7 @@ func followFence(ctx context.Context, c client.Client, o nodeFenceOptions, deps 
 	defer cancel()
 	last := ""
 	for {
-		var host v1alpha1.Host
+		var host platformv1.Host
 		if err := c.Get(ctx, client.ObjectKey{Name: o.name}, &host); err != nil && ctx.Err() == nil {
 			return fail(stderr, err)
 		}
@@ -234,10 +234,10 @@ func followFence(ctx context.Context, c client.Client, o nodeFenceOptions, deps 
 		case o.unfence && host.Status.Fencing == nil:
 			fmt.Fprintf(stdout, "%s is released\n", o.name)
 			return 0
-		case !o.unfence && phase == v1alpha1.FencePhaseFenced:
+		case !o.unfence && phase == platformv1.FencePhaseFenced:
 			fmt.Fprintf(stdout, "%s is fenced\n", o.name)
 			return 0
-		case !o.unfence && phase == v1alpha1.FencePhaseFailed:
+		case !o.unfence && phase == platformv1.FencePhaseFailed:
 			return fail(stderr, fmt.Errorf("the fence of %s failed: %s", o.name, message))
 		}
 		select {

@@ -10,7 +10,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/authn/apiserver"
 	"github.com/cloudyfolks-io/bedrock/internal/release"
 )
@@ -25,7 +25,7 @@ func rotationFiles(bearer string) map[string][]byte {
 	}
 }
 
-func rotationObjects(tokenData map[string][]byte, distributed string, hosts ...*v1alpha1.Host) []client.Object {
+func rotationObjects(tokenData map[string][]byte, distributed string, hosts ...*platformv1.Host) []client.Object {
 	meta := func(name string) metav1.ObjectMeta {
 		return metav1.ObjectMeta{Namespace: release.SystemNamespace, Name: name, CreationTimestamp: metav1.NewTime(bearerNow.Add(-300 * 24 * time.Hour))}
 	}
@@ -41,12 +41,12 @@ func rotationObjects(tokenData map[string][]byte, distributed string, hosts ...*
 	return objects
 }
 
-func controllerHost(name, bearer string, written time.Duration) *v1alpha1.Host {
+func controllerHost(name, bearer string, written time.Duration) *platformv1.Host {
 	at := metav1.NewTime(bearerNow.Add(-written))
-	return &v1alpha1.Host{
+	return &platformv1.Host{
 		ObjectMeta: metav1.ObjectMeta{Name: name},
-		Spec:       v1alpha1.HostSpec{Roles: []string{v1alpha1.RoleControlPlane}},
-		Status:     v1alpha1.HostStatus{Authn: &v1alpha1.AuthnFilesStatus{Hash: apiserver.Hash(rotationFiles(bearer)), WrittenAt: &at}},
+		Spec:       platformv1.HostSpec{Roles: []string{platformv1.RoleControlPlane}},
+		Status:     platformv1.HostStatus{Authn: &platformv1.AuthnFilesStatus{Hash: apiserver.Hash(rotationFiles(bearer)), WrittenAt: &at}},
 	}
 }
 
@@ -67,7 +67,7 @@ func reconciledToken(t *testing.T, objects []client.Object) (corev1.Secret, time
 
 func TestWebhookTokenChangesWithACertificateGrant(t *testing.T) {
 	granted := controllerHost("a", "old-bearer", time.Hour)
-	granted.Annotations = map[string]string{v1alpha1.AnnotationCertificateRenew: bearerNow.Format(time.RFC3339)}
+	granted.Annotations = map[string]string{platformv1.AnnotationCertificateRenew: bearerNow.Format(time.RFC3339)}
 	secret, requeue := reconciledToken(t, rotationObjects(map[string][]byte{WebhookTokenKey: []byte("old-bearer")}, "old-bearer", granted))
 	if string(secret.Data[WebhookPreviousTokenKey]) != "old-bearer" || len(secret.Data[WebhookTokenKey]) != webhookTokenLength || string(secret.Data[WebhookTokenKey]) == "old-bearer" || requeue == 0 {
 		t.Fatalf("token %q previous %q requeue %s", secret.Data[WebhookTokenKey], secret.Data[WebhookPreviousTokenKey], requeue)
@@ -79,7 +79,7 @@ func TestWebhookTokenChangesWithACertificateGrant(t *testing.T) {
 
 func TestWebhookTokenStaysWithoutAGrantAndWithinAMonth(t *testing.T) {
 	granted := controllerHost("a", "old-bearer", time.Hour)
-	granted.Annotations = map[string]string{v1alpha1.AnnotationCertificateRenew: bearerNow.Format(time.RFC3339)}
+	granted.Annotations = map[string]string{platformv1.AnnotationCertificateRenew: bearerNow.Format(time.RFC3339)}
 	recent := rotationObjects(map[string][]byte{WebhookTokenKey: []byte("old-bearer")}, "old-bearer", granted)
 	recent[0].SetAnnotations(map[string]string{annotationWebhookTokenChanged: bearerNow.Add(-48 * time.Hour).Format(time.RFC3339)})
 	for name, objects := range map[string][]client.Object{
@@ -105,19 +105,19 @@ func TestPreviousWebhookTokenStaysUntilEveryControllerHoldsTheNewOne(t *testing.
 	cases := []struct {
 		name        string
 		distributed string
-		hosts       []*v1alpha1.Host
+		hosts       []*platformv1.Host
 		retired     bool
 	}{
-		{"every controller holds it", "new-bearer", []*v1alpha1.Host{done, controllerHost("b", "new-bearer", 6*time.Minute)}, true},
-		{"one still holds the old file", "new-bearer", []*v1alpha1.Host{done, controllerHost("b", "old-bearer", time.Hour)}, false},
-		{"one wrote it just now", "new-bearer", []*v1alpha1.Host{done, controllerHost("b", "new-bearer", time.Minute)}, false},
-		{"one waits for a restart", "new-bearer", []*v1alpha1.Host{done, pending}, false},
-		{"one reports nothing", "new-bearer", []*v1alpha1.Host{done, silent}, false},
-		{"not distributed yet", "old-bearer", []*v1alpha1.Host{controllerHost("a", "old-bearer", time.Hour)}, false},
+		{"every controller holds it", "new-bearer", []*platformv1.Host{done, controllerHost("b", "new-bearer", 6*time.Minute)}, true},
+		{"one still holds the old file", "new-bearer", []*platformv1.Host{done, controllerHost("b", "old-bearer", time.Hour)}, false},
+		{"one wrote it just now", "new-bearer", []*platformv1.Host{done, controllerHost("b", "new-bearer", time.Minute)}, false},
+		{"one waits for a restart", "new-bearer", []*platformv1.Host{done, pending}, false},
+		{"one reports nothing", "new-bearer", []*platformv1.Host{done, silent}, false},
+		{"not distributed yet", "old-bearer", []*platformv1.Host{controllerHost("a", "old-bearer", time.Hour)}, false},
 		{"no controller", "new-bearer", nil, false},
 	}
 	for _, tc := range cases {
-		hosts := make([]*v1alpha1.Host, 0, len(tc.hosts))
+		hosts := make([]*platformv1.Host, 0, len(tc.hosts))
 		for _, host := range tc.hosts {
 			hosts = append(hosts, host.DeepCopy())
 		}

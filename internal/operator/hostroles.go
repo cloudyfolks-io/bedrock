@@ -7,7 +7,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/roles"
 )
 
@@ -26,7 +26,7 @@ func ApplyRoles(node *corev1.Node, roleNames []string, managed bool) bool {
 		delete(desiredLabels, key)
 	}
 	maps.Copy(desiredLabels, RoleLabels(roleNames))
-	desiredLabels[v1alpha1.LabelManaged] = strconv.FormatBool(managed)
+	desiredLabels[platformv1.LabelManaged] = strconv.FormatBool(managed)
 
 	desiredTaints := slices.DeleteFunc(slices.Clone(node.Spec.Taints), func(t corev1.Taint) bool { return t.Key == roles.NoWorkloadTaint })
 	desiredTaints = append(desiredTaints, RoleTaints(roleNames)...)

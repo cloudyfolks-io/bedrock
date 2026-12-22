@@ -104,7 +104,7 @@ describe("registry", () => {
       const list = JSON.parse(readFileSync(resolve(directory, file), "utf8")) as { items: { apiVersion: string; kind: string; metadata: { name: string } }[] };
       expect(list.items.length).toBeGreaterThan(0);
       for (const item of list.items) {
-        expect(item.apiVersion).toBe("bedrock.cloudyfolks.io/v1alpha1");
+        expect(item.apiVersion).toBe(`${crds.find((crd) => crd.kind === item.kind)?.group}/v1alpha1`);
         expect(crds.some((crd) => crd.kind === item.kind)).toBe(true);
         expect(item.metadata.name).toBeTruthy();
       }

@@ -11,17 +11,18 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	iamv1 "github.com/cloudyfolks-io/bedrock/api/iam/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/authn/policy"
 )
 
-func createUser(t *testing.T, c client.Client, username string) v1alpha1.User {
+func createUser(t *testing.T, c client.Client, username string) iamv1.User {
 	t.Helper()
-	name := v1alpha1.UserObjectName(username)
-	user := v1alpha1.User{
-		TypeMeta:   metav1.TypeMeta{APIVersion: v1alpha1.GroupVersion.String(), Kind: "User"},
-		ObjectMeta: metav1.ObjectMeta{Namespace: "bedrock-system", Name: name, Labels: map[string]string{v1alpha1.LabelKind: "User", v1alpha1.LabelName: name}},
-		Spec:       v1alpha1.UserSpec{Username: username, Methods: []string{v1alpha1.MethodPassword}},
+	name := iamv1.UserObjectName(username)
+	user := iamv1.User{
+		TypeMeta:   metav1.TypeMeta{APIVersion: iamv1.GroupVersion.String(), Kind: "User"},
+		ObjectMeta: metav1.ObjectMeta{Namespace: "bedrock-system", Name: name, Labels: map[string]string{commonv1.LabelKind: "User", commonv1.LabelName: name}},
+		Spec:       iamv1.UserSpec{Username: username, Methods: []string{iamv1.MethodPassword}},
 	}
 	if err := c.Create(context.Background(), &user); err != nil {
 		t.Fatal(err)
@@ -29,9 +30,9 @@ func createUser(t *testing.T, c client.Client, username string) v1alpha1.User {
 	return user
 }
 
-func refetchUser(t *testing.T, c client.Client, user v1alpha1.User) v1alpha1.User {
+func refetchUser(t *testing.T, c client.Client, user iamv1.User) iamv1.User {
 	t.Helper()
-	var fresh v1alpha1.User
+	var fresh iamv1.User
 	if err := c.Get(context.Background(), client.ObjectKey{Namespace: "bedrock-system", Name: user.Name}, &fresh); err != nil {
 		t.Fatal(err)
 	}
@@ -136,7 +137,7 @@ func TestPasswordLockedUserSameAnswerAsUnknownUser(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	unknownResult, err := method.Complete(context.Background(), Flow{ClientIP: "10.0.0.11", Now: now.Add(time.Second)}, v1alpha1.User{}, Answer{Password: "s3cret-passphrase"})
+	unknownResult, err := method.Complete(context.Background(), Flow{ClientIP: "10.0.0.11", Now: now.Add(time.Second)}, iamv1.User{}, Answer{Password: "s3cret-passphrase"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -157,7 +158,7 @@ func TestPasswordLockoutIgnoresCase(t *testing.T) {
 	method := NewPassword(c, rand.Reader, fixedSettings(3))
 	now := time.Now()
 	for i, raw := range []string{"Carol", " carol ", "CAROL"} {
-		normalized, err := v1alpha1.NormalizeUsername(raw)
+		normalized, err := iamv1.NormalizeUsername(raw)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -213,12 +214,12 @@ func TestPasswordCaseInsensitiveLookupSharesLockout(t *testing.T) {
 	method := NewPassword(c, rand.Reader, fixedSettings(3))
 	now := time.Now()
 	for i, raw := range []string{"Dave", " DAVE ", "dave"} {
-		normalized, err := v1alpha1.NormalizeUsername(raw)
+		normalized, err := iamv1.NormalizeUsername(raw)
 		if err != nil {
 			t.Fatal(err)
 		}
-		objectName := v1alpha1.UserObjectName(normalized)
-		var resolved v1alpha1.User
+		objectName := iamv1.UserObjectName(normalized)
+		var resolved iamv1.User
 		if err := c.Get(context.Background(), client.ObjectKey{Namespace: "bedrock-system", Name: objectName}, &resolved); err != nil {
 			t.Fatal(err)
 		}
@@ -269,7 +270,7 @@ func TestPasswordUnknownUserSameFailure(t *testing.T) {
 	c, _ := startTestEnv(t)
 	method := NewPassword(c, rand.Reader, fixedSettings(5))
 	flow := Flow{ClientIP: "10.0.0.4", Now: time.Now()}
-	result, err := method.Complete(context.Background(), flow, v1alpha1.User{}, Answer{Password: "anything"})
+	result, err := method.Complete(context.Background(), flow, iamv1.User{}, Answer{Password: "anything"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -284,7 +285,7 @@ func TestSetPasswordRefusesAWeakPassword(t *testing.T) {
 	if err := SetPassword(context.Background(), c, rand.Reader, user, "short"); !errors.Is(err, ErrPasswordTooShort) {
 		t.Fatalf("a short password: %v", err)
 	}
-	var credentials v1alpha1.CredentialList
+	var credentials iamv1.CredentialList
 	if err := c.List(context.Background(), &credentials); err != nil || len(credentials.Items) != 0 {
 		t.Fatalf("a refused password must store nothing: %d, %v", len(credentials.Items), err)
 	}

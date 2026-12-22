@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/host"
 )
 
@@ -16,12 +16,12 @@ const (
 	diskB     = "/dev/disk/by-id/wwn-0x2"
 )
 
-func adoptSpec() v1alpha1.AdoptSpec {
-	return v1alpha1.AdoptSpec{
+func adoptSpec() platformv1.AdoptSpec {
+	return platformv1.AdoptSpec{
 		FSID:     adoptFSID,
 		KeyFile:  "/root/rook-ceph-mon.yaml",
-		Monitors: []v1alpha1.AdoptMonitor{{ID: "a", Node: "node-1", Address: "10.0.10.11"}, {ID: "b", Node: "node-2", Address: "10.0.10.12"}},
-		Hosts: []v1alpha1.AdoptHost{
+		Monitors: []platformv1.AdoptMonitor{{ID: "a", Node: "node-1", Address: "10.0.10.11"}, {ID: "b", Node: "node-2", Address: "10.0.10.12"}},
+		Hosts: []platformv1.AdoptHost{
 			{Node: "node-1", Devices: []string{diskA, diskB}},
 			{Node: "node-2", Devices: []string{"/dev/disk/by-id/wwn-0x3"}},
 			{Node: "node-3", Devices: []string{"/dev/disk/by-id/wwn-0x4"}},
@@ -29,7 +29,7 @@ func adoptSpec() v1alpha1.AdoptSpec {
 	}
 }
 
-func adoptConfig() v1alpha1.ClusterConfig {
+func adoptConfig() platformv1.ClusterConfig {
 	cfg := goodConfig()
 	cfg.Spec.Storage.Devices = nil
 	adopt := adoptSpec()
@@ -47,7 +47,7 @@ func goodFactsOn(hostname string) host.Facts {
 	return facts
 }
 
-func runWithDevices(cfg v1alpha1.ClusterConfig, devices ...host.Device) []Result {
+func runWithDevices(cfg platformv1.ClusterConfig, devices ...host.Device) []Result {
 	return Run(context.Background(), goodExec(), goodFacts(), devices, cfg, []string{"ubuntu-24.04"})
 }
 

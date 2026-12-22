@@ -1,12 +1,12 @@
 {
-  "apiVersion": "bedrock.cloudyfolks.io/v1alpha1",
+  "apiVersion": "iam.cloudyfolks.io/v1alpha1",
   "kind": "ProjectList",
   "metadata": {
     "resourceVersion": "100"
   },
   "items": [
     {
-      "apiVersion": "bedrock.cloudyfolks.io/v1alpha1",
+      "apiVersion": "iam.cloudyfolks.io/v1alpha1",
       "kind": "Project",
       "metadata": {
         "name": "db",
@@ -42,7 +42,7 @@
       }
     },
     {
-      "apiVersion": "bedrock.cloudyfolks.io/v1alpha1",
+      "apiVersion": "iam.cloudyfolks.io/v1alpha1",
       "kind": "Project",
       "metadata": {
         "name": "web",

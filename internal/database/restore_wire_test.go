@@ -11,7 +11,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	databasev1 "github.com/cloudyfolks-io/bedrock/api/database/v1alpha1"
 )
 
 func TestDatabaseRestoreTargetWire(t *testing.T) {
@@ -29,7 +29,7 @@ func TestDatabaseRestoreTargetWire(t *testing.T) {
 			at, err := time.Parse(time.RFC3339Nano, raw)
 			must(t, err)
 			db := targetOf(namespace, nil)
-			db.SetGroupVersionKind(v1alpha1.GroupVersion.WithKind("Database"))
+			db.SetGroupVersionKind(databasev1.GroupVersion.WithKind("Database"))
 			db.Name = "restore-" + nextSequence()
 			value, err := runtime.DefaultUnstructuredConverter.ToUnstructured(&db)
 			must(t, err)
@@ -37,13 +37,13 @@ func TestDatabaseRestoreTargetWire(t *testing.T) {
 			input := &unstructured.Unstructured{Object: value}
 			create(t, c, input)
 			key := client.ObjectKeyFromObject(input)
-			var saved v1alpha1.Database
+			var saved databasev1.Database
 			must(t, c.Get(t.Context(), key, &saved))
 			point := RestoreSpecOf(saved)
 			if point.TargetTime == nil || !point.TargetTime.Equal(at) {
 				t.Fatalf("stored restore target time = %v, want %v", point.TargetTime, at)
 			}
-			refused := CheckEngineRules(saved.Spec, v1alpha1.DatabaseClassSpec{})
+			refused := CheckEngineRules(saved.Spec, databasev1.DatabaseClassSpec{})
 			if refused != nil {
 				t.Fatal(refused)
 			}
@@ -61,7 +61,7 @@ func TestDatabaseRestoreTargetWire(t *testing.T) {
 	for _, raw := range []string{"2026-11-22T10:00:00.1234567Z", "2026-11-22T10:00:00.1234560001Z", "not-a-time"} {
 		t.Run(raw, func(t *testing.T) {
 			db := targetOf(namespace, nil)
-			db.SetGroupVersionKind(v1alpha1.GroupVersion.WithKind("Database"))
+			db.SetGroupVersionKind(databasev1.GroupVersion.WithKind("Database"))
 			value, err := runtime.DefaultUnstructuredConverter.ToUnstructured(&db)
 			must(t, err)
 			must(t, unstructured.SetNestedField(value, raw, "spec", "restore", "targetTime"))
@@ -76,9 +76,9 @@ func TestDatabaseRestoreTargetWire(t *testing.T) {
 func TestPreviouslyStoredInexactRestoreTime(t *testing.T) {
 	for _, raw := range []string{"2026-11-22T10:00:00.1234567Z", "2026-11-22T10:00:00.1234560001Z"} {
 		values := map[string]any{"sourceUID": "retained", "targetTime": raw}
-		var restore v1alpha1.DatabaseRestore
+		var restore databasev1.DatabaseRestore
 		must(t, runtime.DefaultUnstructuredConverter.FromUnstructured(values, &restore))
-		refused := CheckEngineRules(v1alpha1.DatabaseSpec{Engine: v1alpha1.DatabaseEnginePostgreSQL, Restore: &restore}, v1alpha1.DatabaseClassSpec{})
+		refused := CheckEngineRules(databasev1.DatabaseSpec{Engine: databasev1.DatabaseEnginePostgreSQL, Restore: &restore}, databasev1.DatabaseClassSpec{})
 		if refused == nil || refused.Reason != ReasonRestoreTimeUnsupported {
 			t.Fatalf("the engine accepted previously stored target time %s", raw)
 		}
@@ -87,7 +87,7 @@ func TestPreviouslyStoredInexactRestoreTime(t *testing.T) {
 		if roundTrip["targetTime"] != raw {
 			t.Fatalf("old target time changed from %q to %q", raw, roundTrip["targetTime"])
 		}
-		var list v1alpha1.DatabaseList
+		var list databasev1.DatabaseList
 		payload := []byte(`{"items":[{"spec":{"restore":{"sourceUID":"old","targetTime":"` + raw + `"}}},{"spec":{"restore":{"sourceUID":"healthy","targetTime":"2026-11-22T10:00:00Z"}}}]}`)
 		must(t, json.Unmarshal(payload, &list))
 		if len(list.Items) != 2 || !list.Items[0].Spec.Restore.HasInexactTargetTime() || list.Items[1].Spec.Restore.HasInexactTargetTime() {
@@ -101,9 +101,9 @@ func TestDatabaseRecoveryWindowWire(t *testing.T) {
 	db := newDatabase(t, c, projectNamespace(t, c), "window-"+nextSequence(), nil)
 	from := metav1.NewTime(mustTime("2026-11-22T10:00:00.123456Z"))
 	to := metav1.NewTime(mustTime("2026-11-22T10:00:01.000001Z"))
-	db.Status.Backup = &v1alpha1.DatabaseBackupStatus{PITRFrom: &from, PITRTo: &to, SizeBytes: 123}
+	db.Status.Backup = &databasev1.DatabaseBackupStatus{PITRFrom: &from, PITRTo: &to, SizeBytes: 123}
 	must(t, c.Status().Update(t.Context(), db))
-	var saved v1alpha1.Database
+	var saved databasev1.Database
 	must(t, c.Get(t.Context(), client.ObjectKeyFromObject(db), &saved))
 	status := saved.Status.Backup
 	if status == nil || !status.PITRFrom.Equal(&from) || !status.PITRTo.Equal(&to) || status.SizeBytes != 123 {

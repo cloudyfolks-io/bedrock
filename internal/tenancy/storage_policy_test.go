@@ -16,7 +16,8 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	computev1 "github.com/cloudyfolks-io/bedrock/api/compute/v1alpha1"
+	bedrockstoragev1 "github.com/cloudyfolks-io/bedrock/api/storage/v1alpha1"
 )
 
 const (
@@ -65,19 +66,19 @@ func startStorageRules(t *testing.T) (client.Client, client.Client, client.Clien
 	return admin, eddie, root, actingAs(t, cfg, "bedrock:carol")
 }
 
-func volumeOn(name, class string) *v1alpha1.Volume {
-	return &v1alpha1.Volume{
+func volumeOn(name, class string) *bedrockstoragev1.Volume {
+	return &bedrockstoragev1.Volume{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "acme-shop"},
-		Spec:       v1alpha1.VolumeSpec{SizeGi: 1, StorageClass: class},
+		Spec:       bedrockstoragev1.VolumeSpec{SizeGi: 1, StorageClass: class},
 	}
 }
 
-func machineOn(name, class string) *v1alpha1.VirtualMachine {
-	return &v1alpha1.VirtualMachine{
+func machineOn(name, class string) *computev1.VirtualMachine {
+	return &computev1.VirtualMachine{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "acme-shop"},
-		Spec: v1alpha1.VirtualMachineSpec{
+		Spec: computev1.VirtualMachineSpec{
 			InstanceType: "u1.small",
-			RootDisk:     v1alpha1.VMRootDisk{SizeGi: 1, StorageClass: class},
+			RootDisk:     computev1.VMRootDisk{SizeGi: 1, StorageClass: class},
 		},
 	}
 }

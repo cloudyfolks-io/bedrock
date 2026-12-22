@@ -8,7 +8,7 @@ import (
 
 	"k8s.io/apimachinery/pkg/util/validation"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	networkv1 "github.com/cloudyfolks-io/bedrock/api/network/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/network/fabric"
 )
 
@@ -78,7 +78,7 @@ func FabricRecords(zone string, records []Record) ([]fabric.DNSRecord, *Violatio
 	return out, nil
 }
 
-func NetworksOf(namespace, zone string, subnets []v1alpha1.Subnet) []string {
+func NetworksOf(namespace, zone string, subnets []networkv1.Subnet) []string {
 	var networks []string
 	for _, s := range subnets {
 		if s.Namespace == namespace && s.Spec.DNSZoneRef == zone {

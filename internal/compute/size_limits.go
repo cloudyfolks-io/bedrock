@@ -7,7 +7,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	computev1 "github.com/cloudyfolks-io/bedrock/api/compute/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/settings"
 )
 
@@ -27,7 +28,7 @@ func isVMSetting(name string) bool {
 
 func (r *VirtualMachineReconciler) settingValue(ctx context.Context, key string) (string, error) {
 	def, _ := settings.Lookup(key)
-	var setting v1alpha1.Setting
+	var setting platformv1.Setting
 	err := r.Client.Get(ctx, client.ObjectKey{Name: key}, &setting)
 	if err != nil && !notFound(err) {
 		return "", err
@@ -47,7 +48,7 @@ func (r *VirtualMachineReconciler) sizeLimit(ctx context.Context, key string) (i
 	return int32(parsed), err
 }
 
-func (r *VirtualMachineReconciler) stepEvictionStrategy(ctx context.Context, _ v1alpha1.VirtualMachine, in RenderInput) (RenderInput, *Gate, error) {
+func (r *VirtualMachineReconciler) stepEvictionStrategy(ctx context.Context, _ computev1.VirtualMachine, in RenderInput) (RenderInput, *Gate, error) {
 	value, err := r.settingValue(ctx, settingEvictionStrategy)
 	in.EvictionStrategy = value
 	return in, nil, err
@@ -62,7 +63,7 @@ func (r *VirtualMachineReconciler) computeLimits(ctx context.Context) (ComputeLi
 	return ComputeLimits{MaxCores: cores, MaxMemoryMiB: memory}, err
 }
 
-func (r *VirtualMachineReconciler) stepCompute(ctx context.Context, vm v1alpha1.VirtualMachine, in RenderInput) (RenderInput, *Gate, error) {
+func (r *VirtualMachineReconciler) stepCompute(ctx context.Context, vm computev1.VirtualMachine, in RenderInput) (RenderInput, *Gate, error) {
 	if vm.Spec.Compute == nil {
 		return in, nil, nil
 	}
@@ -80,7 +81,7 @@ func (r *VirtualMachineReconciler) affectedBySetting(ctx context.Context, obj cl
 	if !isVMSetting(obj.GetName()) {
 		return nil
 	}
-	var vms v1alpha1.VirtualMachineList
+	var vms computev1.VirtualMachineList
 	if err := r.Client.List(ctx, &vms); err != nil {
 		return nil
 	}

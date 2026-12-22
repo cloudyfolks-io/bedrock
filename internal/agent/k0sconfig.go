@@ -8,7 +8,7 @@ import (
 
 	sigyaml "sigs.k8s.io/yaml"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/authn/apiserver"
 	"github.com/cloudyfolks-io/bedrock/internal/host"
 )
@@ -19,8 +19,8 @@ type k0sService struct {
 	Unit string
 }
 
-func k0sServiceOf(own v1alpha1.Host) k0sService {
-	if v1alpha1.HostHasRole(own, v1alpha1.RoleControlPlane) {
+func k0sServiceOf(own platformv1.Host) k0sService {
+	if platformv1.HostHasRole(own, platformv1.RoleControlPlane) {
 		return k0sService{Unit: k0sControllerUnit}
 	}
 	return k0sService{Unit: k0sWorkerUnit}

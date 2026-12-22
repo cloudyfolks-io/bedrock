@@ -6,7 +6,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	bedrockconfig "github.com/cloudyfolks-io/bedrock/internal/config"
 	"github.com/cloudyfolks-io/bedrock/internal/release"
 )
@@ -19,7 +19,7 @@ const (
 	maxDNSReplicas  = 2
 )
 
-var dnsAddon = Addon{Name: "dns", Condition: v1alpha1.ConditionDNSReady, Render: RenderDNS}
+var dnsAddon = Addon{Name: "dns", Condition: platformv1.ConditionDNSReady, Render: RenderDNS}
 
 func RenderDNS(in AddonInput) (Rendered, error) {
 	if err := validateSettings(in.Settings, keyDNSUpstreams); err != nil {

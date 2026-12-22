@@ -7,11 +7,11 @@ metadata:
 spec:
   failurePolicy: Fail
   paramKind:
-    apiVersion: bedrock.cloudyfolks.io/v1alpha1
+    apiVersion: network.cloudyfolks.io/v1alpha1
     kind: Network
   matchConstraints:
     resourceRules:
-      - apiGroups: [bedrock.cloudyfolks.io]
+      - apiGroups: [network.cloudyfolks.io]
         apiVersions: [v1alpha1]
         operations: [CREATE, UPDATE]
         resources: [subnets]

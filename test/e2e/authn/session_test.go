@@ -9,19 +9,19 @@ import (
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	iamv1 "github.com/cloudyfolks-io/bedrock/api/iam/v1alpha1"
 )
 
-func sessionAt(name, userRef string, at time.Time) v1alpha1.Session {
-	return v1alpha1.Session{
+func sessionAt(name, userRef string, at time.Time) iamv1.Session {
+	return iamv1.Session{
 		ObjectMeta: metav1.ObjectMeta{Name: name},
-		Spec:       v1alpha1.SessionSpec{UserRef: userRef, AuthTime: metav1.NewTime(at)},
+		Spec:       iamv1.SessionSpec{UserRef: userRef, AuthTime: metav1.NewTime(at)},
 	}
 }
 
 func TestLatestSessionPicksTheNewestOfTheUser(t *testing.T) {
 	now := time.Now()
-	sessions := []v1alpha1.Session{
+	sessions := []iamv1.Session{
 		sessionAt("old", "admin", now.Add(-time.Hour)),
 		sessionAt("other", "alice", now.Add(time.Hour)),
 		sessionAt("new", "admin", now),

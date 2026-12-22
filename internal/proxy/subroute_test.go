@@ -116,7 +116,7 @@ func routerFixture(t *testing.T, allow func(authorizationv1.ResourceAttributes) 
 
 func allowAll(authorizationv1.ResourceAttributes) bool { return true }
 
-const vmStart = "/apis/bedrock.cloudyfolks.io/v1alpha1/namespaces/acme-web/virtualmachines/vm1/start"
+const vmStart = "/apis/compute.cloudyfolks.io/v1alpha1/namespaces/acme-web/virtualmachines/vm1/start"
 
 func TestRegisteredSubresourceRunsAfterAuthorization(t *testing.T) {
 	_, api, called, privileged, router, _ := routerFixture(t, allowAll)
@@ -129,7 +129,7 @@ func TestRegisteredSubresourceRunsAfterAuthorization(t *testing.T) {
 	if len(keys) != 1 || keys[0] != (client.ObjectKey{Namespace: "acme-web", Name: "vm1"}) || called.cs[0] != privileged {
 		t.Fatalf("handler saw %v", keys)
 	}
-	want := authorizationv1.ResourceAttributes{Namespace: "acme-web", Verb: "update", Group: "bedrock.cloudyfolks.io", Resource: "virtualmachines", Subresource: "start", Name: "vm1"}
+	want := authorizationv1.ResourceAttributes{Namespace: "acme-web", Verb: "update", Group: "compute.cloudyfolks.io", Resource: "virtualmachines", Subresource: "start", Name: "vm1"}
 	if got := api.reviews(); len(got) != 1 || got[0] != want || api.tokens[0] != "Bearer caller-token" {
 		t.Fatalf("review %+v token %v", got, api.tokens)
 	}
@@ -177,7 +177,7 @@ func TestSubresourceVerbFollowsTheTable(t *testing.T) {
 	}
 }
 
-const containerExec = "/apis/bedrock.cloudyfolks.io/v1alpha1/namespaces/acme-web/containers/web/exec"
+const containerExec = "/apis/compute.cloudyfolks.io/v1alpha1/namespaces/acme-web/containers/web/exec"
 
 func containerRouter(t *testing.T, allow func(authorizationv1.ResourceAttributes) bool) (*reviewAPI, *calledHandler, http.Handler) {
 	t.Helper()
@@ -199,13 +199,13 @@ func TestContainerSubresourcesAreAuthorizedPerSubresource(t *testing.T) {
 	}
 	api, called, router := containerRouter(t, onlyLogs)
 	handler := asCaller(router, "viewer-token")
-	rec := do(handler, httptest.NewRequest(http.MethodGet, "/apis/bedrock.cloudyfolks.io/v1alpha1/namespaces/acme-web/containers/web/logs", nil))
+	rec := do(handler, httptest.NewRequest(http.MethodGet, "/apis/compute.cloudyfolks.io/v1alpha1/namespaces/acme-web/containers/web/logs", nil))
 	if rec.Code != http.StatusOK || len(called.calls()) != 1 {
 		t.Fatalf("logs: %d", rec.Code)
 	}
 	for _, request := range []*http.Request{
 		httptest.NewRequest(http.MethodGet, containerExec, nil),
-		httptest.NewRequest(http.MethodPost, "/apis/bedrock.cloudyfolks.io/v1alpha1/namespaces/acme-web/containers/web/restart", nil),
+		httptest.NewRequest(http.MethodPost, "/apis/compute.cloudyfolks.io/v1alpha1/namespaces/acme-web/containers/web/restart", nil),
 	} {
 		rec = do(handler, request)
 		if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), `"forbidden"`) {
@@ -216,9 +216,9 @@ func TestContainerSubresourcesAreAuthorizedPerSubresource(t *testing.T) {
 		t.Fatalf("a refused request reached a handler: %v", called.calls())
 	}
 	want := []authorizationv1.ResourceAttributes{
-		{Namespace: "acme-web", Verb: "get", Group: "bedrock.cloudyfolks.io", Resource: "containers", Subresource: "logs", Name: "web"},
-		{Namespace: "acme-web", Verb: "get", Group: "bedrock.cloudyfolks.io", Resource: "containers", Subresource: "exec", Name: "web"},
-		{Namespace: "acme-web", Verb: "update", Group: "bedrock.cloudyfolks.io", Resource: "containers", Subresource: "restart", Name: "web"},
+		{Namespace: "acme-web", Verb: "get", Group: "compute.cloudyfolks.io", Resource: "containers", Subresource: "logs", Name: "web"},
+		{Namespace: "acme-web", Verb: "get", Group: "compute.cloudyfolks.io", Resource: "containers", Subresource: "exec", Name: "web"},
+		{Namespace: "acme-web", Verb: "update", Group: "compute.cloudyfolks.io", Resource: "containers", Subresource: "restart", Name: "web"},
 	}
 	got := api.reviews()
 	if len(got) != len(want) {
@@ -235,7 +235,7 @@ func TestUnregisteredSubresourceFallsThrough(t *testing.T) {
 	_, _, called, _, router, reachedNext := routerFixture(t, allowAll)
 	for _, tail := range []string{"status", "unknown"} {
 		*reachedNext = false
-		do(asCaller(router, "caller-token"), httptest.NewRequest(http.MethodPost, "/apis/bedrock.cloudyfolks.io/v1alpha1/namespaces/acme-web/virtualmachines/vm1/"+tail, nil))
+		do(asCaller(router, "caller-token"), httptest.NewRequest(http.MethodPost, "/apis/compute.cloudyfolks.io/v1alpha1/namespaces/acme-web/virtualmachines/vm1/"+tail, nil))
 		if !*reachedNext {
 			t.Errorf("%s did not reach next", tail)
 		}
@@ -247,7 +247,7 @@ func TestUnregisteredSubresourceFallsThrough(t *testing.T) {
 
 func TestClusterScopedSubresource(t *testing.T) {
 	_, _, called, _, router, _ := routerFixture(t, allowAll)
-	rec := do(asCaller(router, "caller-token"), httptest.NewRequest(http.MethodPost, "/apis/bedrock.cloudyfolks.io/v1alpha1/clusterimages/ubuntu/upload", nil))
+	rec := do(asCaller(router, "caller-token"), httptest.NewRequest(http.MethodPost, "/apis/compute.cloudyfolks.io/v1alpha1/clusterimages/ubuntu/upload", nil))
 	keys := called.calls()
 	if rec.Code != http.StatusOK || len(keys) != 1 || keys[0] != (client.ObjectKey{Name: "ubuntu"}) {
 		t.Fatalf("%d %v", rec.Code, keys)
@@ -256,7 +256,7 @@ func TestClusterScopedSubresource(t *testing.T) {
 
 func TestMultiSegmentSubresource(t *testing.T) {
 	_, api, called, _, router, reachedNext := routerFixture(t, allowAll)
-	base := "/apis/bedrock.cloudyfolks.io/v1alpha1/namespaces/acme-web/virtualmachines/vm1/"
+	base := "/apis/compute.cloudyfolks.io/v1alpha1/namespaces/acme-web/virtualmachines/vm1/"
 	if rec := do(asCaller(router, "caller-token"), httptest.NewRequest(http.MethodGet, base+"console/vnc", nil)); rec.Code != http.StatusOK {
 		t.Fatalf("console/vnc: %d", rec.Code)
 	}
@@ -277,10 +277,10 @@ func TestMultiSegmentSubresource(t *testing.T) {
 
 func TestSubresourcePathIsNotTraversable(t *testing.T) {
 	_, _, called, _, router, reachedNext := routerFixture(t, allowAll)
-	base := "/apis/bedrock.cloudyfolks.io/v1alpha1/namespaces/acme-web/virtualmachines/vm1"
+	base := "/apis/compute.cloudyfolks.io/v1alpha1/namespaces/acme-web/virtualmachines/vm1"
 	for _, target := range []string{
 		base + "%2fstart", base + "/../vm1/start", base + "//start", base + "/start/",
-		"/apis/bedrock.cloudyfolks.io/v1alpha1/namespaces//virtualmachines/vm1/start", "/apis/bedrock.cloudyfolks.io/v1alpha1/namespaces",
+		"/apis/compute.cloudyfolks.io/v1alpha1/namespaces//virtualmachines/vm1/start", "/apis/compute.cloudyfolks.io/v1alpha1/namespaces",
 	} {
 		*reachedNext = false
 		do(asCaller(router, "caller-token"), httptest.NewRequest(http.MethodPost, target, nil))
@@ -297,7 +297,7 @@ func TestPluralIsTheRegistryKey(t *testing.T) {
 	_, api, called, _, router, reachedNext := routerFixture(t, allowAll)
 	for _, plural := range []string{"VirtualMachines", "virtualmachine", "widgets"} {
 		*reachedNext = false
-		do(asCaller(router, "caller-token"), httptest.NewRequest(http.MethodPost, "/apis/bedrock.cloudyfolks.io/v1alpha1/namespaces/acme-web/"+plural+"/vm1/start", nil))
+		do(asCaller(router, "caller-token"), httptest.NewRequest(http.MethodPost, "/apis/compute.cloudyfolks.io/v1alpha1/namespaces/acme-web/"+plural+"/vm1/start", nil))
 		if !*reachedNext {
 			t.Errorf("%s did not fall through", plural)
 		}
@@ -305,7 +305,7 @@ func TestPluralIsTheRegistryKey(t *testing.T) {
 	if len(called.calls()) != 0 || len(api.seen()) != 0 {
 		t.Fatalf("handler calls %d, API requests %d", len(called.calls()), len(api.seen()))
 	}
-	do(asCaller(router, "caller-token"), httptest.NewRequest(http.MethodPost, "/apis/bedrock.cloudyfolks.io/v1alpha1/namespaces/acme-web/images/ubuntu/upload", nil))
+	do(asCaller(router, "caller-token"), httptest.NewRequest(http.MethodPost, "/apis/compute.cloudyfolks.io/v1alpha1/namespaces/acme-web/images/ubuntu/upload", nil))
 	for _, seen := range api.seen() {
 		if !strings.Contains(seen.URI, "/selfsubject") {
 			t.Fatalf("unexpected API call %s", seen.URI)
@@ -336,7 +336,7 @@ func TestHandlerCanHijack(t *testing.T) {
 	front := httptest.NewServer(Dispatch(labHost, Routes{Console: console, API: http.NotFoundHandler(), Health: http.NotFoundHandler()}))
 	t.Cleanup(front.Close)
 	header := http.Header{"Origin": {"https://console.lab.example"}, "Host": {"console.lab.example"}, "Cookie": {CookieSession + "=good"}}
-	url := "ws" + strings.TrimPrefix(front.URL, "http") + "/apis/bedrock.cloudyfolks.io/v1alpha1/namespaces/acme-web/virtualmachines/vm1/console/vnc"
+	url := "ws" + strings.TrimPrefix(front.URL, "http") + "/apis/compute.cloudyfolks.io/v1alpha1/namespaces/acme-web/virtualmachines/vm1/console/vnc"
 	conn, _, err := websocket.DefaultDialer.Dial(url, header)
 	if err != nil {
 		t.Fatal(err)
@@ -381,7 +381,7 @@ func TestHandlerErrorsAreNotRewritten(t *testing.T) {
 	}
 	api := newReviewAPI(t, allowAll)
 	router := asCaller(SubresourceRouter(subs, api.upstream(t), fakeReader(t), http.NotFoundHandler()), "caller-token")
-	base := "/apis/bedrock.cloudyfolks.io/v1alpha1/namespaces/acme-web/virtualmachines/vm1/"
+	base := "/apis/compute.cloudyfolks.io/v1alpha1/namespaces/acme-web/virtualmachines/vm1/"
 	if rec := do(router, httptest.NewRequest(http.MethodPost, base+"stop", nil)); rec.Code != http.StatusNotFound || rec.Body.String() != "from handler" {
 		t.Errorf("stop: %d %s", rec.Code, rec.Body.String())
 	}
@@ -400,5 +400,19 @@ func TestHandlerSeesOneIdentityFormOnBothPaths(t *testing.T) {
 	bearerUser := called.user
 	if cookieUser.Name != bearerUser.Name || strings.Join(cookieUser.Groups, ",") != strings.Join(bearerUser.Groups, ",") {
 		t.Fatalf("cookie %+v, bearer %+v", cookieUser, bearerUser)
+	}
+}
+
+func TestSubresourcePathsNeedTheGroupOfTheResource(t *testing.T) {
+	for path, want := range map[string]bool{
+		"/apis/compute.cloudyfolks.io/v1alpha1/namespaces/acme-web/virtualmachines/vm1/start": true,
+		"/apis/database.cloudyfolks.io/v1alpha1/namespaces/acme-web/databases/db1/logs":       true,
+		"/apis/iam.cloudyfolks.io/v1alpha1/namespaces/acme-web/virtualmachines/vm1/start":     false,
+		"/apis/kubevirt.io/v1alpha1/namespaces/acme-web/virtualmachines/vm1/start":            false,
+		"/apis//v1alpha1/namespaces/acme-web/unknown/vm1/start":                               false,
+	} {
+		if _, found := parseSubresourcePath(path, ""); found != want {
+			t.Errorf("%s: found %v, want %v", path, found, want)
+		}
 	}
 }

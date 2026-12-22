@@ -11,17 +11,18 @@ import (
 	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	computev1 "github.com/cloudyfolks-io/bedrock/api/compute/v1alpha1"
 )
 
-func reconcileSubject(ctx context.Context, c client.Client, s Subject, prev v1alpha1.ImageStatus, now time.Time) (Plan, error) {
+func reconcileSubject(ctx context.Context, c client.Client, s Subject, prev computev1.ImageStatus, now time.Time) (Plan, error) {
 	if s.Kind == KindClusterImage {
 		present, err := catalogNamespaceExists(ctx, c)
 		if err != nil {
 			return Plan{}, err
 		}
 		if !present {
-			return pending(v1alpha1.ImagePhasePending, ReasonCatalogNamespaceMissing, "namespace "+CatalogNamespace+" does not exist", 30*time.Second), nil
+			return pending(computev1.ImagePhasePending, ReasonCatalogNamespaceMissing, "namespace "+CatalogNamespace+" does not exist", 30*time.Second), nil
 		}
 	}
 	pem, err := AdditionalCAPEM(ctx, c)
@@ -44,7 +45,7 @@ func reconcileSubject(ctx context.Context, c client.Client, s Subject, prev v1al
 	plan := Decide(s, world, now)
 	plan.Result.AdditionalCAConflict = conflict
 	if err := Execute(ctx, c, plan); err != nil {
-		failure := Result{Phase: v1alpha1.ImagePhaseFailed, Reason: ReasonApplyFailed, Message: err.Error(), AdditionalCAConflict: conflict}
+		failure := Result{Phase: computev1.ImagePhaseFailed, Reason: ReasonApplyFailed, Message: err.Error(), AdditionalCAConflict: conflict}
 		plan.Result = keepPrevious(failure, prev)
 		return plan, err
 	}
@@ -61,10 +62,10 @@ func catalogNamespaceExists(ctx context.Context, c client.Reader) (bool, error) 
 }
 
 func tenantOf(ns corev1.Namespace) (tenant, project string) {
-	return ns.Labels[v1alpha1.LabelTenant], ns.Labels[v1alpha1.LabelProject]
+	return ns.Labels[commonv1.LabelTenant], ns.Labels[commonv1.LabelProject]
 }
 
-func writeStatus[T client.Object](ctx context.Context, c client.Client, obj T, statusOf func(T) *v1alpha1.ImageStatus, result Result, now time.Time) error {
+func writeStatus[T client.Object](ctx context.Context, c client.Client, obj T, statusOf func(T) *computev1.ImageStatus, result Result, now time.Time) error {
 	key := client.ObjectKeyFromObject(obj)
 	uid, generation := obj.GetUID(), obj.GetGeneration()
 	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
@@ -81,6 +82,6 @@ func writeStatus[T client.Object](ctx context.Context, c client.Client, obj T, s
 			return nil
 		}
 		*status = next
-		return c.Status().Update(ctx, current, client.FieldOwner(v1alpha1.ImagesFieldManager))
+		return c.Status().Update(ctx, current, client.FieldOwner(computev1.ImagesFieldManager))
 	})
 }

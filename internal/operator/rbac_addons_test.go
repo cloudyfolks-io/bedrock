@@ -7,13 +7,17 @@ import (
 	"slices"
 	"testing"
 
+	bedrockapi "github.com/cloudyfolks-io/bedrock/api"
+
 	corev1 "k8s.io/api/core/v1"
+
 	rbacv1 "k8s.io/api/rbac/v1"
+
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/cloudyfolks-io/bedrock/internal/release"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
 func addonBundle(t *testing.T) release.Bundle {
@@ -65,7 +69,7 @@ func TestAddonRulesCoverTheAddonManifests(t *testing.T) {
 func TestAddonRulesCoverTheAddonKind(t *testing.T) {
 	for _, resource := range []string{"addons", "addons/status", "addons/finalizers"} {
 		for _, verb := range []string{"get", "list", "watch", "update", "patch"} {
-			if !ruleAllows("bedrock.cloudyfolks.io", resource, verb) {
+			if !ruleAllows(bedrockapi.GroupVersionOfResource(resource).Group, resource, verb) {
 				t.Errorf("no %s on %s", verb, resource)
 			}
 		}
@@ -90,7 +94,7 @@ func TestOperatorRoleCarriesTheAddonRules(t *testing.T) {
 		{"", "secrets", "create"},
 		{"", "secrets", "patch"},
 		{"apps", "statefulsets", "delete"},
-		{"bedrock.cloudyfolks.io", "addons/finalizers", "update"},
+		{"platform.cloudyfolks.io", "addons/finalizers", "update"},
 	} {
 		if !allows(role, check.group, check.resource, check.verb) {
 			t.Errorf("operator role lacks %s on %s", check.verb, check.resource)

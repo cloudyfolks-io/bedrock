@@ -1,12 +1,12 @@
 {
-  "apiVersion": "bedrock.cloudyfolks.io/v1alpha1",
+  "apiVersion": "database.cloudyfolks.io/v1alpha1",
   "kind": "DatabaseClassList",
   "metadata": {
     "resourceVersion": "100"
   },
   "items": [
     {
-      "apiVersion": "bedrock.cloudyfolks.io/v1alpha1",
+      "apiVersion": "database.cloudyfolks.io/v1alpha1",
       "kind": "DatabaseClass",
       "metadata": {
         "name": "small",
@@ -24,7 +24,7 @@
       }
     },
     {
-      "apiVersion": "bedrock.cloudyfolks.io/v1alpha1",
+      "apiVersion": "database.cloudyfolks.io/v1alpha1",
       "kind": "DatabaseClass",
       "metadata": {
         "name": "small-ha",

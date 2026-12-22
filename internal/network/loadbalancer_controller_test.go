@@ -14,7 +14,9 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	networkv1 "github.com/cloudyfolks-io/bedrock/api/network/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/network/fabric"
 	"github.com/cloudyfolks-io/bedrock/internal/network/fabrictest"
 )
@@ -32,16 +34,16 @@ func reconcileLoadBalancer(t *testing.T, c client.Client, namespace, name string
 
 func requireLB(t *testing.T, c client.Client, namespace, name string, status metav1.ConditionStatus, reason string) {
 	t.Helper()
-	var lb v1alpha1.LoadBalancer
+	var lb networkv1.LoadBalancer
 	if err := c.Get(context.Background(), client.ObjectKey{Namespace: namespace, Name: name}, &lb); err != nil {
 		t.Fatal(err)
 	}
-	requireCondition(t, lb.Status.Conditions, v1alpha1.ConditionReady, status, reason)
+	requireCondition(t, lb.Status.Conditions, commonv1.ConditionReady, status, reason)
 }
 
 func addressOf(t *testing.T, c client.Client, namespace, name string) string {
 	t.Helper()
-	var lb v1alpha1.LoadBalancer
+	var lb networkv1.LoadBalancer
 	if err := c.Get(context.Background(), client.ObjectKey{Namespace: namespace, Name: name}, &lb); err != nil {
 		t.Fatal(err)
 	}
@@ -50,7 +52,7 @@ func addressOf(t *testing.T, c client.Client, namespace, name string) string {
 
 func internalAddressOf(t *testing.T, c client.Client, namespace, name string) string {
 	t.Helper()
-	var lb v1alpha1.LoadBalancer
+	var lb networkv1.LoadBalancer
 	if err := c.Get(context.Background(), client.ObjectKey{Namespace: namespace, Name: name}, &lb); err != nil {
 		t.Fatal(err)
 	}
@@ -59,7 +61,7 @@ func internalAddressOf(t *testing.T, c client.Client, namespace, name string) st
 
 func rulesOf(t *testing.T, c client.Client, name string) []*unstructured.Unstructured {
 	t.Helper()
-	rules, err := listObjects(context.Background(), c, fabric.RouterLBRuleGVK, client.MatchingLabels{v1alpha1.LabelKind: "LoadBalancer", v1alpha1.LabelName: name})
+	rules, err := listObjects(context.Background(), c, fabric.RouterLBRuleGVK, client.MatchingLabels{commonv1.LabelKind: "LoadBalancer", commonv1.LabelName: name})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -77,9 +79,9 @@ func newLBFixture(t *testing.T) externalFixture {
 	f.addVM(t, "vm1", "", "10.100.1.5")
 	f.addVM(t, "vm2", "", "10.100.1.6")
 	lb := loadBalancerFor(f.namespace, "lb1", "ip1")
-	lb.Spec.Listeners = []v1alpha1.LoadBalancerListener{
-		{Port: 80, Protocol: "TCP", Targets: []v1alpha1.LoadBalancerTarget{{VMRef: "vm1", Port: 8080}, {VMRef: "vm2", Port: 8080}}},
-		{Port: 53, Protocol: "UDP", Targets: []v1alpha1.LoadBalancerTarget{{VMRef: "vm1", Port: 5353}}},
+	lb.Spec.Listeners = []networkv1.LoadBalancerListener{
+		{Port: 80, Protocol: "TCP", Targets: []networkv1.LoadBalancerTarget{{VMRef: "vm1", Port: 8080}, {VMRef: "vm2", Port: 8080}}},
+		{Port: 53, Protocol: "UDP", Targets: []networkv1.LoadBalancerTarget{{VMRef: "vm1", Port: 5353}}},
 	}
 	requireAccepted(t, f.c, lb)
 	f.createEIP(t, "ip1", "", lbTarget("lb1"))
@@ -146,7 +148,7 @@ func TestLoadBalancerTreatsADeletingElasticIPAsGone(t *testing.T) {
 	if len(rulesOf(t, f.c, "lb1")) != 2 {
 		t.Fatal("the rules must exist before the ElasticIP goes")
 	}
-	var eip v1alpha1.ElasticIP
+	var eip networkv1.ElasticIP
 	if err := f.c.Get(ctx, client.ObjectKey{Namespace: f.namespace, Name: "ip1"}, &eip); err != nil {
 		t.Fatal(err)
 	}
@@ -179,14 +181,14 @@ func newInternalFixture(t *testing.T) externalFixture {
 	f.addVM(t, "vm1", "", "10.100.1.5")
 	f.addVM(t, "vm2", "", "10.100.1.6")
 	lb := loadBalancerFor(f.namespace, "lb1", "")
-	lb.Spec.Listeners = []v1alpha1.LoadBalancerListener{{Port: 80, Protocol: "TCP", Targets: []v1alpha1.LoadBalancerTarget{{VMRef: "vm1", Port: 8080}, {VMRef: "vm2", Port: 8080}}}}
+	lb.Spec.Listeners = []networkv1.LoadBalancerListener{{Port: 80, Protocol: "TCP", Targets: []networkv1.LoadBalancerTarget{{VMRef: "vm1", Port: 8080}, {VMRef: "vm2", Port: 8080}}}}
 	requireAccepted(t, f.c, lb)
 	return f
 }
 
 func switchRulesOf(t *testing.T, c client.Client, name string) []*unstructured.Unstructured {
 	t.Helper()
-	rules, err := listObjects(context.Background(), c, fabric.SwitchLBRuleGVK, client.MatchingLabels{v1alpha1.LabelKind: "LoadBalancer", v1alpha1.LabelName: name})
+	rules, err := listObjects(context.Background(), c, fabric.SwitchLBRuleGVK, client.MatchingLabels{commonv1.LabelKind: "LoadBalancer", commonv1.LabelName: name})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -270,9 +272,9 @@ func TestLoadBalancerReconcilesOptionalListenerHealthCheck(t *testing.T) {
 					}
 				}
 			}
-			setHealthCheck := func(check *v1alpha1.LoadBalancerHealthCheck) {
+			setHealthCheck := func(check *networkv1.LoadBalancerHealthCheck) {
 				t.Helper()
-				var lb v1alpha1.LoadBalancer
+				var lb networkv1.LoadBalancer
 				if err := f.c.Get(ctx, lbKey, &lb); err != nil {
 					t.Fatal(err)
 				}
@@ -282,19 +284,19 @@ func TestLoadBalancerReconcilesOptionalListenerHealthCheck(t *testing.T) {
 				}
 			}
 			checkRules("false", true)
-			setHealthCheck(&v1alpha1.LoadBalancerHealthCheck{})
+			setHealthCheck(&networkv1.LoadBalancerHealthCheck{})
 			checkRules("true", true)
 			setHealthCheck(nil)
 			checkRules("false", true)
 			// A fresh install sets the default: an omitted TCP check is on,
 			// an explicit opt-out stays off.
-			fresh := &v1alpha1.Setting{ObjectMeta: metav1.ObjectMeta{Name: SettingDefaultHealthCheck}, Spec: v1alpha1.SettingSpec{Value: "true"}}
+			fresh := &platformv1.Setting{ObjectMeta: metav1.ObjectMeta{Name: SettingDefaultHealthCheck}, Spec: platformv1.SettingSpec{Value: "true"}}
 			if err := f.c.Create(ctx, fresh); err != nil {
 				t.Fatal(err)
 			}
 			checkRules("true", true)
 			off := false
-			setHealthCheck(&v1alpha1.LoadBalancerHealthCheck{Enabled: &off})
+			setHealthCheck(&networkv1.LoadBalancerHealthCheck{Enabled: &off})
 			checkRules("false", true)
 			setHealthCheck(nil)
 			checkRules("true", true)
@@ -370,7 +372,7 @@ func TestLoadBalancerInternalWaitsForThePlaneSubnet(t *testing.T) {
 func TestLoadBalancerInternalMovesAnOldVipToThePlane(t *testing.T) {
 	f := newInternalFixture(t)
 	ctx := context.Background()
-	var lb v1alpha1.LoadBalancer
+	var lb networkv1.LoadBalancer
 	if err := f.c.Get(ctx, client.ObjectKey{Namespace: f.namespace, Name: "lb1"}, &lb); err != nil {
 		t.Fatal(err)
 	}
@@ -410,11 +412,11 @@ func TestLoadBalancerInternalNeedsOneSubnet(t *testing.T) {
 	if err := fabrictest.CreateIP(ctx, f.c, "vm3."+f.namespace+".other", f.namespace, "vm3", FabricName(f.namespace, "other"), "10.100.2.5"); err != nil {
 		t.Fatal(err)
 	}
-	var lb v1alpha1.LoadBalancer
+	var lb networkv1.LoadBalancer
 	if err := f.c.Get(ctx, client.ObjectKey{Namespace: f.namespace, Name: "lb1"}, &lb); err != nil {
 		t.Fatal(err)
 	}
-	lb.Spec.Listeners[0].Targets = append(lb.Spec.Listeners[0].Targets, v1alpha1.LoadBalancerTarget{VMRef: "vm3", Port: 8080})
+	lb.Spec.Listeners[0].Targets = append(lb.Spec.Listeners[0].Targets, networkv1.LoadBalancerTarget{VMRef: "vm3", Port: 8080})
 	if err := f.c.Update(ctx, &lb); err != nil {
 		t.Fatal(err)
 	}
@@ -430,7 +432,7 @@ func TestLoadBalancerInternalDeletionRemovesTheVipAndRules(t *testing.T) {
 		t.Fatal(err)
 	}
 	reconcileLoadBalancer(t, f.c, f.namespace, "lb1", knowsEverything)
-	var lb v1alpha1.LoadBalancer
+	var lb networkv1.LoadBalancer
 	if err := f.c.Get(ctx, client.ObjectKey{Namespace: f.namespace, Name: "lb1"}, &lb); err != nil {
 		t.Fatal(err)
 	}
@@ -444,7 +446,7 @@ func TestLoadBalancerInternalDeletionRemovesTheVipAndRules(t *testing.T) {
 	if _, err := getObject(ctx, f.c, fabric.VipGVK, InternalVipName(f.namespace, "lb1")); !apierrors.IsNotFound(err) {
 		t.Fatalf("the Vip must be deleted: %v", err)
 	}
-	if err := f.c.Get(ctx, client.ObjectKeyFromObject(&lb), &v1alpha1.LoadBalancer{}); !apierrors.IsNotFound(err) {
+	if err := f.c.Get(ctx, client.ObjectKeyFromObject(&lb), &networkv1.LoadBalancer{}); !apierrors.IsNotFound(err) {
 		t.Fatalf("the finalizer must be gone: %v", err)
 	}
 }
@@ -489,11 +491,11 @@ func TestLoadBalancerRejectsTargetsOnDifferentNetworks(t *testing.T) {
 	if err := fabrictest.CreateIP(ctx, f.c, "vm3."+f.namespace+".other", f.namespace, "vm3", FabricName(f.namespace, "other"), "10.101.1.5"); err != nil {
 		t.Fatal(err)
 	}
-	var lb v1alpha1.LoadBalancer
+	var lb networkv1.LoadBalancer
 	if err := f.c.Get(ctx, client.ObjectKey{Namespace: f.namespace, Name: "lb1"}, &lb); err != nil {
 		t.Fatal(err)
 	}
-	lb.Spec.Listeners[0].Targets = append(lb.Spec.Listeners[0].Targets, v1alpha1.LoadBalancerTarget{VMRef: "vm3", Port: 8080})
+	lb.Spec.Listeners[0].Targets = append(lb.Spec.Listeners[0].Targets, networkv1.LoadBalancerTarget{VMRef: "vm3", Port: 8080})
 	if err := f.c.Update(ctx, &lb); err != nil {
 		t.Fatal(err)
 	}
@@ -507,11 +509,11 @@ func TestLoadBalancerRejectsTargetsOnDifferentNetworks(t *testing.T) {
 func TestLoadBalancerRejectsMissingTargetVM(t *testing.T) {
 	f := newLBFixture(t)
 	ctx := context.Background()
-	var lb v1alpha1.LoadBalancer
+	var lb networkv1.LoadBalancer
 	if err := f.c.Get(ctx, client.ObjectKey{Namespace: f.namespace, Name: "lb1"}, &lb); err != nil {
 		t.Fatal(err)
 	}
-	lb.Spec.Listeners[1].Targets = []v1alpha1.LoadBalancerTarget{{VMRef: "ghost", Port: 5353}}
+	lb.Spec.Listeners[1].Targets = []networkv1.LoadBalancerTarget{{VMRef: "ghost", Port: 5353}}
 	if err := f.c.Update(ctx, &lb); err != nil {
 		t.Fatal(err)
 	}
@@ -524,7 +526,7 @@ func TestLoadBalancerProgramsTheTargetsThatHaveAnAddress(t *testing.T) {
 	f.addVM(t, "vm1", "", "10.100.1.5")
 	requireAccepted(t, f.c, virtualMachineUsing(f.namespace, "vm2"))
 	lb := loadBalancerFor(f.namespace, "lb1", "ip1")
-	lb.Spec.Listeners[0].Targets = []v1alpha1.LoadBalancerTarget{{VMRef: "vm1", Port: 80}, {VMRef: "vm2", Port: 80}}
+	lb.Spec.Listeners[0].Targets = []networkv1.LoadBalancerTarget{{VMRef: "vm1", Port: 80}, {VMRef: "vm2", Port: 80}}
 	requireAccepted(t, f.c, lb)
 	f.createEIP(t, "ip1", "", lbTarget("lb1"))
 	reconcileElasticIP(t, f.c, f.namespace, "ip1")
@@ -544,7 +546,7 @@ func TestLoadBalancerWithoutAnyAddressHasNoTargets(t *testing.T) {
 	f := newExternalFixture(t)
 	requireAccepted(t, f.c, virtualMachineUsing(f.namespace, "vm1"))
 	lb := loadBalancerFor(f.namespace, "lb1", "ip1")
-	lb.Spec.Listeners[0].Targets = []v1alpha1.LoadBalancerTarget{{VMRef: "vm1", Port: 80}}
+	lb.Spec.Listeners[0].Targets = []networkv1.LoadBalancerTarget{{VMRef: "vm1", Port: 80}}
 	requireAccepted(t, f.c, lb)
 	f.createEIP(t, "ip1", "", lbTarget("lb1"))
 	reconcileElasticIP(t, f.c, f.namespace, "ip1")
@@ -564,7 +566,7 @@ func TestLoadBalancerRemovesStaleListeners(t *testing.T) {
 	if len(rulesOf(t, f.c, "lb1")) != 2 {
 		t.Fatal("two rules expected")
 	}
-	var lb v1alpha1.LoadBalancer
+	var lb networkv1.LoadBalancer
 	if err := f.c.Get(ctx, client.ObjectKey{Namespace: f.namespace, Name: "lb1"}, &lb); err != nil {
 		t.Fatal(err)
 	}
@@ -583,7 +585,7 @@ func TestLoadBalancerDeletionRemovesRules(t *testing.T) {
 	f := newLBFixture(t)
 	ctx := context.Background()
 	reconcileLoadBalancer(t, f.c, f.namespace, "lb1", knowsEverything)
-	var lb v1alpha1.LoadBalancer
+	var lb networkv1.LoadBalancer
 	if err := f.c.Get(ctx, client.ObjectKey{Namespace: f.namespace, Name: "lb1"}, &lb); err != nil {
 		t.Fatal(err)
 	}
@@ -594,7 +596,7 @@ func TestLoadBalancerDeletionRemovesRules(t *testing.T) {
 	if len(rulesOf(t, f.c, "lb1")) != 0 {
 		t.Fatal("the rules must be deleted")
 	}
-	if err := f.c.Get(ctx, client.ObjectKeyFromObject(&lb), &v1alpha1.LoadBalancer{}); !apierrors.IsNotFound(err) {
+	if err := f.c.Get(ctx, client.ObjectKeyFromObject(&lb), &networkv1.LoadBalancer{}); !apierrors.IsNotFound(err) {
 		t.Fatalf("the finalizer must be gone: %v", err)
 	}
 }
@@ -611,7 +613,7 @@ func TestLoadBalancerUnsupportedWithoutRouterLBRuleKind(t *testing.T) {
 func TestLoadBalancerRejectsDifferentTargetPorts(t *testing.T) {
 	f := newLBFixture(t)
 	ctx := context.Background()
-	var lb v1alpha1.LoadBalancer
+	var lb networkv1.LoadBalancer
 	if err := f.c.Get(ctx, client.ObjectKey{Namespace: f.namespace, Name: "lb1"}, &lb); err != nil {
 		t.Fatal(err)
 	}

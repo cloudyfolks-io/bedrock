@@ -8,7 +8,7 @@ import (
 
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 )
 
 const (
@@ -36,7 +36,7 @@ func (h *HostSource) Host(ctx context.Context) (string, error) {
 	defer h.mu.Unlock()
 	now := h.clock()
 	if !h.loaded || now.Sub(h.readAt) >= hostCacheTTL {
-		var setting v1alpha1.Setting
+		var setting platformv1.Setting
 		if err := h.reader.Get(ctx, client.ObjectKey{Name: hostSettingName}, &setting); err != nil {
 			return "", err
 		}

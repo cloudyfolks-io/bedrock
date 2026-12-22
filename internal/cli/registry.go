@@ -26,7 +26,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/cluster"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	bedrockapi "github.com/cloudyfolks-io/bedrock/api"
 	"github.com/cloudyfolks-io/bedrock/internal/registry/native"
 	"github.com/cloudyfolks-io/bedrock/internal/registry/seed"
 	"github.com/cloudyfolks-io/bedrock/internal/registry/tokenserver"
@@ -90,7 +90,7 @@ func RunRegistryTokenServer(ctx context.Context, args []string, deps RegistryDep
 		return fail(stderr, fmt.Errorf("registry token key: %w", err))
 	}
 	scheme := runtime.NewScheme()
-	for _, add := range []func(*runtime.Scheme) error{corev1.AddToScheme, authenticationv1.AddToScheme, authorizationv1.AddToScheme, v1alpha1.AddToScheme} {
+	for _, add := range []func(*runtime.Scheme) error{corev1.AddToScheme, authenticationv1.AddToScheme, authorizationv1.AddToScheme, bedrockapi.AddToScheme} {
 		if err := add(scheme); err != nil {
 			return fail(stderr, err)
 		}

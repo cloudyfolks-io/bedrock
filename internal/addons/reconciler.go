@@ -23,7 +23,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/release"
 	"github.com/cloudyfolks-io/bedrock/internal/ssa"
 )
@@ -46,7 +47,7 @@ type outcome struct {
 }
 
 func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
-	var addon v1alpha1.Addon
+	var addon platformv1.Addon
 	if err := r.Client.Get(ctx, req.NamespacedName, &addon); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
@@ -73,11 +74,11 @@ type gathered struct {
 	decision DecisionInput
 	values   map[string]string
 	settings map[string]string
-	hosts    []v1alpha1.Host
+	hosts    []platformv1.Host
 }
 
 func (r *Reconciler) facts(ctx context.Context, settings map[string]string) (Facts, error) {
-	var addons v1alpha1.AddonList
+	var addons platformv1.AddonList
 	if err := r.Client.List(ctx, &addons); err != nil {
 		return Facts{}, err
 	}
@@ -102,13 +103,13 @@ func (r *Reconciler) certManagerReady(ctx context.Context) bool {
 	return true
 }
 
-func (r *Reconciler) gather(ctx context.Context, addon v1alpha1.Addon, def Definition, known bool) (gathered, error) {
+func (r *Reconciler) gather(ctx context.Context, addon platformv1.Addon, def Definition, known bool) (gathered, error) {
 	input := gathered{decision: DecisionInput{Known: known, Enabled: addon.Spec.Enabled}}
 	if !known {
 		return input, nil
 	}
-	var cluster v1alpha1.Cluster
-	if err := r.Client.Get(ctx, client.ObjectKey{Name: v1alpha1.ClusterName}, &cluster); client.IgnoreNotFound(err) != nil {
+	var cluster platformv1.Cluster
+	if err := r.Client.Get(ctx, client.ObjectKey{Name: platformv1.ClusterName}, &cluster); client.IgnoreNotFound(err) != nil {
 		return input, err
 	}
 	input.decision.ClusterSettled = release.Settled(cluster, r.Bundle.Spec.Version)
@@ -116,7 +117,7 @@ func (r *Reconciler) gather(ctx context.Context, addon v1alpha1.Addon, def Defin
 	if input.settings, err = settingValues(ctx, r.Client); err != nil {
 		return input, err
 	}
-	var hosts v1alpha1.HostList
+	var hosts platformv1.HostList
 	if err := r.Client.List(ctx, &hosts); err != nil {
 		return input, err
 	}
@@ -139,7 +140,7 @@ func (r *Reconciler) gather(ctx context.Context, addon v1alpha1.Addon, def Defin
 	return input, nil
 }
 
-func (r *Reconciler) act(ctx context.Context, addon v1alpha1.Addon, def Definition, input gathered, decision Decision) outcome {
+func (r *Reconciler) act(ctx context.Context, addon platformv1.Addon, def Definition, input gathered, decision Decision) outcome {
 	switch decision.Action {
 	case ActionApply:
 		return r.apply(ctx, def, input)
@@ -186,7 +187,7 @@ func (r *Reconciler) apply(ctx context.Context, def Definition, input gathered) 
 		}
 	}
 	for _, obj := range rendered {
-		if err := ssa.Apply(ctx, r.Client, obj, v1alpha1.AddonsFieldManager); err != nil {
+		if err := ssa.Apply(ctx, r.Client, obj, platformv1.AddonsFieldManager); err != nil {
 			return outcome{ready: notReady(applyReason(err), fmt.Sprintf("apply %s %s: %v", obj.GetKind(), obj.GetName(), err))}
 		}
 	}
@@ -265,7 +266,7 @@ func (r *Reconciler) pruneOnce(ctx context.Context, addon string) (bool, []strin
 	return true, nil, deleteInventory(ctx, r.Client, addon)
 }
 
-func (r *Reconciler) finalize(ctx context.Context, addon v1alpha1.Addon) (ctrl.Result, error) {
+func (r *Reconciler) finalize(ctx context.Context, addon platformv1.Addon) (ctrl.Result, error) {
 	if !controllerutil.ContainsFinalizer(&addon, Finalizer) {
 		return ctrl.Result{}, nil
 	}
@@ -291,30 +292,30 @@ func (r *Reconciler) removeFinalizer(ctx context.Context, name string) error {
 
 func (r *Reconciler) updateFinalizers(ctx context.Context, name string, change func(client.Object, string) bool) error {
 	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
-		var current v1alpha1.Addon
+		var current platformv1.Addon
 		if err := r.Client.Get(ctx, client.ObjectKey{Name: name}, &current); err != nil {
 			return client.IgnoreNotFound(err)
 		}
 		if !change(&current, Finalizer) {
 			return nil
 		}
-		return r.Client.Update(ctx, &current, client.FieldOwner(v1alpha1.AddonsFieldManager))
+		return r.Client.Update(ctx, &current, client.FieldOwner(platformv1.AddonsFieldManager))
 	})
 }
 
-func (r *Reconciler) writeStatus(ctx context.Context, addon v1alpha1.Addon, def Definition, input gathered, ready metav1.Condition) {
+func (r *Reconciler) writeStatus(ctx context.Context, addon platformv1.Addon, def Definition, input gathered, ready metav1.Condition) {
 	conditions := addon.Status.Conditions
 	ready.ObservedGeneration = addon.Generation
-	v1alpha1.SetCondition(&conditions, ready)
+	commonv1.SetCondition(&conditions, ready)
 	if preflight, ok := preflightCondition(def, input, addon.Generation); ok {
-		v1alpha1.SetCondition(&conditions, preflight)
+		commonv1.SetCondition(&conditions, preflight)
 	}
-	status := &v1alpha1.Addon{
-		TypeMeta:   metav1.TypeMeta{APIVersion: v1alpha1.GroupVersion.String(), Kind: "Addon"},
+	status := &platformv1.Addon{
+		TypeMeta:   metav1.TypeMeta{APIVersion: platformv1.GroupVersion.String(), Kind: "Addon"},
 		ObjectMeta: metav1.ObjectMeta{Name: addon.Name},
-		Status:     v1alpha1.AddonStatus{CommonStatus: v1alpha1.CommonStatus{ObservedGeneration: addon.Generation, Conditions: conditions}},
+		Status:     platformv1.AddonStatus{CommonStatus: commonv1.CommonStatus{ObservedGeneration: addon.Generation, Conditions: conditions}},
 	}
-	if err := ssa.ApplyStatus(ctx, r.Client, status, v1alpha1.AddonsFieldManager); err != nil && !apierrors.IsNotFound(err) {
+	if err := ssa.ApplyStatus(ctx, r.Client, status, platformv1.AddonsFieldManager); err != nil && !apierrors.IsNotFound(err) {
 		log.FromContext(ctx).Error(err, "write addon status", "addon", addon.Name)
 	}
 }
@@ -339,7 +340,7 @@ func (r *Reconciler) requeueAfter(result outcome) time.Duration {
 }
 
 func (r *Reconciler) allAddons(ctx context.Context, _ client.Object) []reconcile.Request {
-	var addons v1alpha1.AddonList
+	var addons platformv1.AddonList
 	if err := r.Client.List(ctx, &addons); err != nil {
 		return nil
 	}
@@ -354,10 +355,10 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 	everyAddon := handler.EnqueueRequestsFromMapFunc(r.allAddons)
 	return ctrl.NewControllerManagedBy(mgr).
 		Named("addon").
-		For(&v1alpha1.Addon{}).
-		Watches(&v1alpha1.Host{}, everyAddon, builder.WithPredicates(hostPreflightPredicate())).
-		Watches(&v1alpha1.Setting{}, everyAddon, builder.WithPredicates(readSettingPredicate())).
-		Watches(&v1alpha1.Addon{}, everyAddon, builder.WithPredicates(predicate.GenerationChangedPredicate{})).
+		For(&platformv1.Addon{}).
+		Watches(&platformv1.Host{}, everyAddon, builder.WithPredicates(hostPreflightPredicate())).
+		Watches(&platformv1.Setting{}, everyAddon, builder.WithPredicates(readSettingPredicate())).
+		Watches(&platformv1.Addon{}, everyAddon, builder.WithPredicates(predicate.GenerationChangedPredicate{})).
 		Watches(&appsv1.Deployment{}, ownerAddon(), builder.WithPredicates(addonWorkloadPredicate())).
 		Watches(&appsv1.DaemonSet{}, ownerAddon(), builder.WithPredicates(addonWorkloadPredicate())).
 		Watches(&appsv1.StatefulSet{}, ownerAddon(), builder.WithPredicates(addonWorkloadPredicate())).
@@ -379,8 +380,8 @@ func ownerAddon() handler.EventHandler {
 
 func addonOf(obj client.Object) (string, bool) {
 	labels := obj.GetLabels()
-	name := labels[v1alpha1.LabelName]
-	return name, labels[v1alpha1.LabelKind] == "Addon" && name != ""
+	name := labels[commonv1.LabelName]
+	return name, labels[commonv1.LabelKind] == "Addon" && name != ""
 }
 
 func addonWorkloadPredicate() predicate.Predicate {

@@ -6,7 +6,7 @@ import (
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	databasev1 "github.com/cloudyfolks-io/bedrock/api/database/v1alpha1"
 )
 
 func days(n int32) *int32 { return &n }
@@ -28,10 +28,10 @@ func TestConfigReadsTheRetentionBounds(t *testing.T) {
 
 func TestRetentionOfADatabaseFallsBackToTheGlobalValue(t *testing.T) {
 	cfg, _ := ParseConfig(map[string]string{"database.backup.retention-days": "9"})
-	if got := BackupSpecOf(cfg, BackupStore{}, v1alpha1.DatabaseBackupSpec{Enabled: true}).RetentionDays; got != 9 {
+	if got := BackupSpecOf(cfg, BackupStore{}, databasev1.DatabaseBackupSpec{Enabled: true}).RetentionDays; got != 9 {
 		t.Fatalf("default %d", got)
 	}
-	if got := BackupSpecOf(cfg, BackupStore{}, v1alpha1.DatabaseBackupSpec{Enabled: true, RetentionDays: days(30)}).RetentionDays; got != 30 {
+	if got := BackupSpecOf(cfg, BackupStore{}, databasev1.DatabaseBackupSpec{Enabled: true, RetentionDays: days(30)}).RetentionDays; got != 30 {
 		t.Fatalf("own %d", got)
 	}
 }
@@ -42,7 +42,7 @@ func TestRetentionRefusalNamesTheBounds(t *testing.T) {
 		value   *int32
 		refused bool
 	}{{nil, false}, {days(3), false}, {days(30), false}, {days(2), true}, {days(31), true}} {
-		spec := v1alpha1.DatabaseBackupSpec{Enabled: true, RetentionDays: tc.value}
+		spec := databasev1.DatabaseBackupSpec{Enabled: true, RetentionDays: tc.value}
 		if refusal := RetentionRefusal(cfg, spec); (refusal != nil) != tc.refused || refusal != nil && refusal.Reason != ReasonRetentionOutOfRange {
 			t.Errorf("%v: %+v", tc.value, refusal)
 		}
@@ -64,7 +64,7 @@ func retentionPolicyOf(t *testing.T, w *world) string {
 }
 
 func TestTheRetentionOfTheDatabaseReachesTheBackupConfig(t *testing.T) {
-	w := newWorld(t, func(spec *v1alpha1.DatabaseSpec) { spec.Backup.RetentionDays = days(30) })
+	w := newWorld(t, func(spec *databasev1.DatabaseSpec) { spec.Backup.RetentionDays = days(30) })
 	w.reconcile()
 	if got := retentionPolicyOf(t, w); got != "30d" {
 		t.Fatalf("policy %q", got)
@@ -80,7 +80,7 @@ func TestADatabaseWithoutRetentionKeepsTheGlobalValue(t *testing.T) {
 }
 
 func TestARetentionOutsideTheBoundsIsRefusedBeforeAnyObject(t *testing.T) {
-	w := newWorld(t, func(spec *v1alpha1.DatabaseSpec) { spec.Backup.RetentionDays = days(90) })
+	w := newWorld(t, func(spec *databasev1.DatabaseSpec) { spec.Backup.RetentionDays = days(90) })
 	setSetting(t, w.c, "database.backup.retention-days-max", "30")
 	w.reconcile()
 	if w.reason() != ReasonRetentionOutOfRange || w.engineObjects() != 0 {

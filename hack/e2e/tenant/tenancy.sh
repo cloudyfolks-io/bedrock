@@ -1,7 +1,7 @@
 create_user() {
   local name=$1 groups=${2:-}
   kubectl apply -f - <<USER
-apiVersion: bedrock.cloudyfolks.io/v1alpha1
+apiVersion: iam.cloudyfolks.io/v1alpha1
 kind: User
 metadata:
   name: $name
@@ -21,7 +21,7 @@ create_token() {
   token=$(python3 -c 'import secrets, string; print("brk_" + "".join(secrets.choice(string.ascii_letters + string.digits) for _ in range(40)))')
   token_name=$(printf '%s' "$token" | sha256sum | awk '{print $1}')
   kubectl apply -f - <<TOKEN
-apiVersion: bedrock.cloudyfolks.io/v1alpha1
+apiVersion: iam.cloudyfolks.io/v1alpha1
 kind: APIToken
 metadata:
   name: $token_name
@@ -63,7 +63,7 @@ tenancy_users() {
   create_user dana ops
   create_user erin
   kubectl apply -f - <<GROUP
-apiVersion: bedrock.cloudyfolks.io/v1alpha1
+apiVersion: iam.cloudyfolks.io/v1alpha1
 kind: Group
 metadata:
   name: ops
@@ -79,7 +79,7 @@ GROUP
 
 tenancy_tenant() {
   kubectl apply -f - <<TENANT
-apiVersion: bedrock.cloudyfolks.io/v1alpha1
+apiVersion: iam.cloudyfolks.io/v1alpha1
 kind: Tenant
 metadata:
   name: $TENANT
@@ -108,7 +108,7 @@ TENANT
 project_manifest() {
   local name=$1 members=$2 quota=$3 tenant=${4:-$TENANT}
   cat <<PROJECT
-apiVersion: bedrock.cloudyfolks.io/v1alpha1
+apiVersion: iam.cloudyfolks.io/v1alpha1
 kind: Project
 metadata:
   name: $name
@@ -130,11 +130,11 @@ tenancy_projects() {
   expect_contains "$labels" "bedrock.cloudyfolks.io/tenant=$TENANT" "namespace labels"
   expect_contains "$labels" "bedrock.cloudyfolks.io/project=$PROJECT" "namespace labels"
   expect_contains "$labels" "application-aware-quota/enable-gating" "namespace labels"
-  expect_equal 10.100.0.0/24 "$(kubectl -n "$NS" get subnet default -o jsonpath='{.spec.cidr}')" "default subnet"
+  expect_equal 10.100.0.0/24 "$(kubectl -n "$NS" get subnet.network.cloudyfolks.io default -o jsonpath='{.spec.cidr}')" "default subnet"
   expect_equal 10.100.0.0/24 "$(kubectl get project "$PROJECT" -o jsonpath='{.status.subnet}')" "project status subnet"
   kubectl -n "$NS" get applicationawareresourcequotas.aaq.kubevirt.io project-quota -o jsonpath='{.spec.hard}' | grep -q 'requests.cpu'
   expect_equal 4 "$(kubectl -n "$NS" get applicationawareresourcequotas.aaq.kubevirt.io project-quota -o jsonpath='{.spec.hard.requests\.cpu}')" "aaq cpu"
-  expect_equal 5 "$(kubectl -n "$NS" get applicationawareresourcequotas.aaq.kubevirt.io project-quota -o json | python3 -c 'import json,sys; print(json.load(sys.stdin)["spec"]["hard"]["count/virtualmachines.bedrock.cloudyfolks.io"])')" "aaq vm count limit"
+  expect_equal 5 "$(kubectl -n "$NS" get applicationawareresourcequotas.aaq.kubevirt.io project-quota -o json | python3 -c 'import json,sys; print(json.load(sys.stdin)["spec"]["hard"]["count/virtualmachines.compute.cloudyfolks.io"])')" "aaq vm count limit"
   kubectl -n "$NS" get rolebinding bedrock-project-owner bedrock-project-editor bedrock-project-viewer
   kubectl -n "$NS" get networkpolicy default
   project_manifest data '[]' '{cpu: "4", memory: 8Gi, storage: 100Gi}' | as_user alice create -f -

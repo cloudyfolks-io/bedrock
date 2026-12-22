@@ -15,7 +15,8 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	iamv1 "github.com/cloudyfolks-io/bedrock/api/iam/v1alpha1"
+	networkv1 "github.com/cloudyfolks-io/bedrock/api/network/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/release"
 	"github.com/cloudyfolks-io/bedrock/internal/tenancy"
 )
@@ -26,11 +27,11 @@ func TestTenancyRulesAreInTheOperatorRole(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []struct{ group, resource, verb string }{
-		{"bedrock.cloudyfolks.io", "tenants", "patch"},
-		{"bedrock.cloudyfolks.io", "projects/status", "update"},
-		{"bedrock.cloudyfolks.io", "networks", "create"},
-		{"bedrock.cloudyfolks.io", "subnets", "create"},
-		{"bedrock.cloudyfolks.io", "elasticips", "list"},
+		{"iam.cloudyfolks.io", "tenants", "patch"},
+		{"iam.cloudyfolks.io", "projects/status", "update"},
+		{"network.cloudyfolks.io", "networks", "create"},
+		{"network.cloudyfolks.io", "subnets", "create"},
+		{"network.cloudyfolks.io", "elasticips", "list"},
 		{"", "namespaces", "create"},
 		{"", "namespaces", "patch"},
 		{"", "namespaces", "watch"},
@@ -96,18 +97,18 @@ func TestOperatorRoleDrivesTenancy(t *testing.T) {
 	}
 	go func() { _ = mgr.Start(ctx) }()
 
-	tenant := &v1alpha1.Tenant{
+	tenant := &iamv1.Tenant{
 		ObjectMeta: metav1.ObjectMeta{Name: "acme"},
-		Spec: v1alpha1.TenantSpec{
-			Owners:  []v1alpha1.SubjectRef{{Kind: v1alpha1.SubjectKindUser, Name: "alice"}},
-			Network: v1alpha1.TenantNetworkSpec{VPCCIDR: "10.100.0.0/16"},
+		Spec: iamv1.TenantSpec{
+			Owners:  []iamv1.SubjectRef{{Kind: iamv1.SubjectKindUser, Name: "alice"}},
+			Network: iamv1.TenantNetworkSpec{VPCCIDR: "10.100.0.0/16"},
 		},
 	}
-	project := &v1alpha1.Project{
+	project := &iamv1.Project{
 		ObjectMeta: metav1.ObjectMeta{Name: "shop"},
-		Spec: v1alpha1.ProjectSpec{
+		Spec: iamv1.ProjectSpec{
 			TenantRef: "acme",
-			Members:   []v1alpha1.ProjectMember{{Ref: v1alpha1.SubjectRef{Kind: v1alpha1.SubjectKindUser, Name: "bob"}, Role: v1alpha1.MemberRoleEditor}},
+			Members:   []iamv1.ProjectMember{{Ref: iamv1.SubjectRef{Kind: iamv1.SubjectKindUser, Name: "bob"}, Role: iamv1.MemberRoleEditor}},
 		},
 	}
 	for _, obj := range []client.Object{tenant, project} {
@@ -120,12 +121,12 @@ func TestOperatorRoleDrivesTenancy(t *testing.T) {
 	exists := func(obj client.Object, key client.ObjectKey) bool { return admin.Get(ctx, key, obj) == nil }
 	settled := func(context.Context) (bool, error) {
 		ready := exists(&corev1.Namespace{}, client.ObjectKey{Name: "acme-shop"}) &&
-			exists(&v1alpha1.Subnet{}, client.ObjectKey{Namespace: "acme-shop", Name: tenancy.DefaultSubnetName}) &&
+			exists(&networkv1.Subnet{}, client.ObjectKey{Namespace: "acme-shop", Name: tenancy.DefaultSubnetName}) &&
 			exists(quota, client.ObjectKey{Namespace: "acme-shop", Name: tenancy.QuotaName}) &&
-			exists(&rbacv1.RoleBinding{}, client.ObjectKey{Namespace: "acme-shop", Name: v1alpha1.RoleProjectOwner}) &&
-			exists(&rbacv1.RoleBinding{}, client.ObjectKey{Namespace: "acme-shop", Name: v1alpha1.RoleProjectEditor}) &&
-			exists(&rbacv1.ClusterRole{}, client.ObjectKey{Name: v1alpha1.TenantOwnerClusterRole("acme")}) &&
-			exists(&rbacv1.ClusterRoleBinding{}, client.ObjectKey{Name: v1alpha1.TenantOwnerClusterRole("acme")})
+			exists(&rbacv1.RoleBinding{}, client.ObjectKey{Namespace: "acme-shop", Name: iamv1.RoleProjectOwner}) &&
+			exists(&rbacv1.RoleBinding{}, client.ObjectKey{Namespace: "acme-shop", Name: iamv1.RoleProjectEditor}) &&
+			exists(&rbacv1.ClusterRole{}, client.ObjectKey{Name: iamv1.TenantOwnerClusterRole("acme")}) &&
+			exists(&rbacv1.ClusterRoleBinding{}, client.ObjectKey{Name: iamv1.TenantOwnerClusterRole("acme")})
 		if !ready || admin.Get(ctx, client.ObjectKeyFromObject(tenant), tenant) != nil || admin.Get(ctx, client.ObjectKeyFromObject(project), project) != nil {
 			return false, nil
 		}

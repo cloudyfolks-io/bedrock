@@ -46,7 +46,7 @@ class DatabaseBackupEvidenceTest(unittest.TestCase):
         (self.root / "e2e/lib.sh").write_text("""
 kubectl() {
   case "$*" in
-    "get cluster cluster "*) echo 203.0.113.4 ;;
+    "get cluster.platform.cloudyfolks.io cluster "*) echo 203.0.113.4 ;;
     "get setting platform.host "*) echo example.test ;;
     "-n cert-manager get secret bedrock-ca "*) echo Y2E= ;;
   esac
@@ -62,7 +62,7 @@ have_evidence() {
   if [[ -s ${files[0]} ]]; then echo yes; else echo no; fi
 }
 dump_api_group() {
-  if [[ $1 == bedrock.cloudyfolks.io ]]; then echo "diagnostics:$(have_evidence)"; fi
+  if [[ $1 == platform.cloudyfolks.io ]]; then echo "diagnostics:$(have_evidence)"; fi
 }
 e2e_cleanup() { echo "cleanup:$(have_evidence)"; }
 """)

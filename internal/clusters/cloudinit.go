@@ -7,7 +7,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	computev1 "github.com/cloudyfolks-io/bedrock/api/compute/v1alpha1"
 )
 
 const cloudInitTemplate = `#cloud-config
@@ -28,11 +28,11 @@ func RenderCloudInit(token, version string) string {
 
 // RenderJoinSecret is the Secret JoinSecretName with the cloud-init data that
 // joins the worker. The worker VM reads it through spec.cloudInit.secretRef.
-func RenderJoinSecret(cluster v1alpha1.KubernetesCluster, worker, token string, labels map[string]string) *corev1.Secret {
+func RenderJoinSecret(cluster computev1.KubernetesCluster, worker, token string, labels map[string]string) *corev1.Secret {
 	return joinSecret(cluster, worker, []byte(RenderCloudInit(token, cluster.Spec.Version)), labels)
 }
 
-func joinSecret(cluster v1alpha1.KubernetesCluster, worker string, userData []byte, labels map[string]string) *corev1.Secret {
+func joinSecret(cluster computev1.KubernetesCluster, worker string, userData []byte, labels map[string]string) *corev1.Secret {
 	return &corev1.Secret{
 		TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "Secret"},
 		ObjectMeta: metav1.ObjectMeta{

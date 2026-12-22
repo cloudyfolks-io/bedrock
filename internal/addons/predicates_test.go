@@ -9,15 +9,16 @@ import (
 
 	"sigs.k8s.io/controller-runtime/pkg/event"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 )
 
 func TestHostEventsPassOnlyForPreflightInputs(t *testing.T) {
 	yes, no := true, false
-	base := v1alpha1.Host{Spec: v1alpha1.HostSpec{Roles: []string{"workload"}}}
-	withKVM := func(kvm *bool) *v1alpha1.Host {
+	base := platformv1.Host{Spec: platformv1.HostSpec{Roles: []string{"workload"}}}
+	withKVM := func(kvm *bool) *platformv1.Host {
 		host := base.DeepCopy()
-		host.Status.Checks = &v1alpha1.HostChecks{KVM: kvm, VarLibFreeBytes: 1}
+		host.Status.Checks = &platformv1.HostChecks{KVM: kvm, VarLibFreeBytes: 1}
 		return host
 	}
 	busier := withKVM(&yes)
@@ -26,7 +27,7 @@ func TestHostEventsPassOnlyForPreflightInputs(t *testing.T) {
 	rolesChanged.Spec.Roles = []string{"workload", "control-plane"}
 	cases := []struct {
 		name     string
-		old, new *v1alpha1.Host
+		old, new *platformv1.Host
 		want     bool
 	}{
 		{"free space only", withKVM(&yes), busier, false},
@@ -46,8 +47,8 @@ func TestHostEventsPassOnlyForPreflightInputs(t *testing.T) {
 }
 
 func TestSettingEventsPassOnlyForTheSettingsTheAddonsRead(t *testing.T) {
-	setting := func(name, value string) *v1alpha1.Setting {
-		return &v1alpha1.Setting{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: v1alpha1.SettingSpec{Value: value}}
+	setting := func(name, value string) *platformv1.Setting {
+		return &platformv1.Setting{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: platformv1.SettingSpec{Value: value}}
 	}
 	for _, name := range []string{"loki.retention-days", "kata.enabled", "loki.enabled"} {
 		if !settingValueChanged(setting(name, "1"), setting(name, "2")) {
@@ -81,7 +82,7 @@ func TestNodeEventsPassOnlyForTheKVMLabel(t *testing.T) {
 }
 
 func TestAddonWorkloadEventsReachTheirAddon(t *testing.T) {
-	owned := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Namespace: "monitoring", Name: "loki", ResourceVersion: "1", Labels: map[string]string{v1alpha1.LabelKind: "Addon", v1alpha1.LabelName: "loki"}}}
+	owned := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Namespace: "monitoring", Name: "loki", ResourceVersion: "1", Labels: map[string]string{commonv1.LabelKind: "Addon", commonv1.LabelName: "loki"}}}
 	other := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Namespace: "monitoring", Name: "grafana", ResourceVersion: "1"}}
 	p := addonWorkloadPredicate()
 	if !p.Delete(event.DeleteEvent{Object: owned}) {

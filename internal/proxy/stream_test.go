@@ -20,7 +20,7 @@ import (
 
 	"github.com/gorilla/websocket"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 )
 
 type flipSessions struct {
@@ -136,11 +136,11 @@ func send(t *testing.T, conn *websocket.Conn, frame ClientFrame) {
 }
 
 func settingsFrame(id, rv string) ClientFrame {
-	return ClientFrame{Op: "subscribe", ID: id, Group: "bedrock.cloudyfolks.io", Version: "v1alpha1", Resource: "settings", ResourceVersion: rv}
+	return ClientFrame{Op: "subscribe", ID: id, Group: "platform.cloudyfolks.io", Version: "v1alpha1", Resource: "settings", ResourceVersion: rv}
 }
 
 func watchLine(kind, name, rv string) string {
-	return `{"type":"` + kind + `","object":{"apiVersion":"bedrock.cloudyfolks.io/v1alpha1","kind":"Setting","metadata":{"name":"` + name + `","resourceVersion":"` + rv + `","managedFields":[{"manager":"x"}]}}}` + "\n"
+	return `{"type":"` + kind + `","object":{"apiVersion":"platform.cloudyfolks.io/v1alpha1","kind":"Setting","metadata":{"name":"` + name + `","resourceVersion":"` + rv + `","managedFields":[{"manager":"x"}]}}}` + "\n"
 }
 
 func flushed(w http.ResponseWriter, text string) {
@@ -193,7 +193,8 @@ func seedStreamRBAC(t *testing.T) {
 	createIfMissing(t,
 		&rbacv1.ClusterRole{
 			ObjectMeta: metav1.ObjectMeta{Name: "stream-watcher"},
-			Rules:      []rbacv1.PolicyRule{{APIGroups: []string{"bedrock.cloudyfolks.io"}, Resources: []string{"settings", "projects"}, Verbs: []string{"list", "watch"}}},
+			Rules: []rbacv1.PolicyRule{{APIGroups: []string{"platform.cloudyfolks.io"}, Resources: []string{"settings"}, Verbs: []string{"list", "watch"}},
+				{APIGroups: []string{"iam.cloudyfolks.io"}, Resources: []string{"projects"}, Verbs: []string{"list", "watch"}}},
 		},
 		&rbacv1.ClusterRoleBinding{
 			ObjectMeta: metav1.ObjectMeta{Name: "stream-watcher"},
@@ -201,7 +202,7 @@ func seedStreamRBAC(t *testing.T) {
 			Subjects:   []rbacv1.Subject{{APIGroup: "rbac.authorization.k8s.io", Kind: "User", Name: "bedrock:alice"}},
 		},
 	)
-	waitForAccess(t, "token-alice", authorizationv1.ResourceAttributes{Verb: "watch", Group: "bedrock.cloudyfolks.io", Resource: "settings"})
+	waitForAccess(t, "token-alice", authorizationv1.ResourceAttributes{Verb: "watch", Group: "platform.cloudyfolks.io", Resource: "settings"})
 }
 
 func realStream(t *testing.T, opts StreamOptions) (*httptest.Server, *flipSessions) {
@@ -233,9 +234,9 @@ func fakeStreamHub(t *testing.T, handler http.HandlerFunc, opts StreamOptions) (
 	return front, api, sessions, hub
 }
 
-func newSetting(t *testing.T, name string) *v1alpha1.Setting {
+func newSetting(t *testing.T, name string) *platformv1.Setting {
 	t.Helper()
-	setting := &v1alpha1.Setting{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: v1alpha1.SettingSpec{Value: "1"}}
+	setting := &platformv1.Setting{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: platformv1.SettingSpec{Value: "1"}}
 	if err := testClient.Create(context.Background(), setting); err != nil {
 		t.Fatal(err)
 	}
@@ -272,7 +273,7 @@ func TestStreamSendsHelloFirst(t *testing.T) {
 func TestStreamSubscribeAndEvent(t *testing.T) {
 	front, _ := realStream(t, StreamOptions{})
 	setting := newSetting(t, "stream-sub")
-	var list v1alpha1.SettingList
+	var list platformv1.SettingList
 	if err := testClient.List(context.Background(), &list); err != nil {
 		t.Fatal(err)
 	}
@@ -301,7 +302,7 @@ func TestStreamSubscribeAndEvent(t *testing.T) {
 func TestStreamForwardsBookmarks(t *testing.T) {
 	front, _, _ := fakeStream(t, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		flushed(w, `{"type":"BOOKMARK","object":{"apiVersion":"bedrock.cloudyfolks.io/v1alpha1","kind":"Setting","metadata":{"resourceVersion":"99"}}}`+"\n")
+		flushed(w, `{"type":"BOOKMARK","object":{"apiVersion":"platform.cloudyfolks.io/v1alpha1","kind":"Setting","metadata":{"resourceVersion":"99"}}}`+"\n")
 		<-r.Context().Done()
 	}, StreamOptions{})
 	conn := openStream(t, front, "alice")

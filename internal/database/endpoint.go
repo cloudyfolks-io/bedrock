@@ -16,7 +16,9 @@ import (
 	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	databasev1 "github.com/cloudyfolks-io/bedrock/api/database/v1alpha1"
+	networkv1 "github.com/cloudyfolks-io/bedrock/api/network/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/network"
 	"github.com/cloudyfolks-io/bedrock/internal/network/fabric"
 )
@@ -25,25 +27,25 @@ const SuffixEndpoint = "endpoint"
 
 var ErrEndpointAddressTaken = errors.New("the pinned endpoint address is in use")
 
-func PinnedAddress(db v1alpha1.Database) string {
+func PinnedAddress(db databasev1.Database) string {
 	if db.Spec.Endpoint == nil || hasLegacyEndpoint(db) {
 		return ""
 	}
 	return db.Spec.Endpoint.Address
 }
 
-func hasLegacyEndpoint(db v1alpha1.Database) bool {
+func hasLegacyEndpoint(db databasev1.Database) bool {
 	return db.Spec.Endpoint != nil && db.Spec.Endpoint.LoadBalancerRef != ""
 }
 
-func customerEndpoint(db v1alpha1.Database, address string, port int32) (string, int32) {
+func customerEndpoint(db databasev1.Database, address string, port int32) (string, int32) {
 	if hasLegacyEndpoint(db) {
 		return db.Spec.Endpoint.Address, db.Spec.Endpoint.Port
 	}
 	return address, port
 }
 
-func proxyAddressOf(db v1alpha1.Database, subnet string) (string, bool) {
+func proxyAddressOf(db databasev1.Database, subnet string) (string, bool) {
 	if hasLegacyEndpoint(db) {
 		_, belongs := AddressOf(db, subnet)
 		return db.Status.ProxyAddress, belongs && db.Status.ProxyAddress != ""
@@ -51,7 +53,7 @@ func proxyAddressOf(db v1alpha1.Database, subnet string) (string, bool) {
 	return AddressOf(db, subnet)
 }
 
-func PinnedAddressProblem(db v1alpha1.Database, subnet v1alpha1.Subnet) string {
+func PinnedAddressProblem(db databasev1.Database, subnet networkv1.Subnet) string {
 	pinned := PinnedAddress(db)
 	if pinned == "" {
 		return ""
@@ -65,7 +67,7 @@ func PinnedAddressProblem(db v1alpha1.Database, subnet v1alpha1.Subnet) string {
 const managedProxyPrefix = "bedrock-db-proxy-"
 const managedProxyLabel = "bedrock.cloudyfolks.io/database-gate-client"
 
-func EndpointName(db v1alpha1.Database) string {
+func EndpointName(db databasev1.Database) string {
 	if hasLegacyEndpoint(db) {
 		return managedProxyPrefix + string(db.UID)
 	}
@@ -80,22 +82,22 @@ func SecurityGroupName(uid types.UID) string {
 	return "database-" + name
 }
 
-func ownerRefOf(db v1alpha1.Database) metav1.OwnerReference {
-	return *metav1.NewControllerRef(&db, v1alpha1.GroupVersion.WithKind(Kind))
+func ownerRefOf(db databasev1.Database) metav1.OwnerReference {
+	return *metav1.NewControllerRef(&db, databasev1.GroupVersion.WithKind(Kind))
 }
 
-func projectLabels(db v1alpha1.Database, project Project) map[string]string {
-	labels := v1alpha1.TenantLabels(Kind, db.Name, project.Tenant, project.Name)
+func projectLabels(db databasev1.Database, project Project) map[string]string {
+	labels := commonv1.TenantLabels(Kind, db.Name, project.Tenant, project.Name)
 	labels[LabelInstance] = Name(db.UID)
 	labels[LabelManagedBy] = ManagedBy
 	return labels
 }
 
 type ProxyInput struct {
-	Database     v1alpha1.Database
+	Database     databasev1.Database
 	Project      Project
 	Image        string
-	Subnet       v1alpha1.Subnet
+	Subnet       networkv1.Subnet
 	Address      string
 	VIP          string
 	Port         int
@@ -105,7 +107,7 @@ type ProxyInput struct {
 	NIC          network.NIC
 }
 
-func proxySelector(db v1alpha1.Database) map[string]string {
+func proxySelector(db databasev1.Database) map[string]string {
 	return map[string]string{LabelInstance: Name(db.UID), LabelComponent: ComponentProxy}
 }
 
@@ -168,40 +170,40 @@ func ProxyObjects(in ProxyInput) ([]*unstructured.Unstructured, error) {
 	return []*unstructured.Unstructured{configMap, certificate, deployment}, nil
 }
 
-func AllowedCIDRs(db v1alpha1.Database, subnet v1alpha1.Subnet) []string {
+func AllowedCIDRs(db databasev1.Database, subnet networkv1.Subnet) []string {
 	if len(db.Spec.AllowedCIDRs) > 0 {
 		return slices.Clone(db.Spec.AllowedCIDRs)
 	}
 	return []string{subnet.Spec.CIDR}
 }
 
-func SecurityGroupObject(db v1alpha1.Database, project Project, subnet v1alpha1.Subnet, vip string, port int) *v1alpha1.SecurityGroup {
+func SecurityGroupObject(db databasev1.Database, project Project, subnet networkv1.Subnet, vip string, port int) *networkv1.SecurityGroup {
 	cidrs := AllowedCIDRs(db, subnet)
-	ingress := make([]v1alpha1.SecurityGroupRule, 0, len(cidrs)+1)
+	ingress := make([]networkv1.SecurityGroupRule, 0, len(cidrs)+1)
 	for _, cidr := range cidrs {
 		ingress = append(ingress, databaseIngressRule(cidr, int32(port)))
 	}
 	if vip != "" {
 		ingress = append(ingress, databaseIngressRule(vip+"/32", int32(port)))
 	}
-	return &v1alpha1.SecurityGroup{
-		TypeMeta: metav1.TypeMeta{APIVersion: v1alpha1.GroupVersion.String(), Kind: "SecurityGroup"},
+	return &networkv1.SecurityGroup{
+		TypeMeta: metav1.TypeMeta{APIVersion: networkv1.GroupVersion.String(), Kind: "SecurityGroup"},
 		ObjectMeta: metav1.ObjectMeta{
 			Name: SecurityGroupName(db.UID), Namespace: db.Namespace,
 			Labels: projectLabels(db, project), OwnerReferences: []metav1.OwnerReference{ownerRefOf(db)},
 		},
-		Spec: v1alpha1.SecurityGroupSpec{
+		Spec: networkv1.SecurityGroupSpec{
 			Ingress: ingress,
-			Egress:  []v1alpha1.SecurityGroupRule{{Protocol: "all", CIDR: "0.0.0.0/0"}},
+			Egress:  []networkv1.SecurityGroupRule{{Protocol: "all", CIDR: "0.0.0.0/0"}},
 		},
 	}
 }
 
-func databaseIngressRule(cidr string, port int32) v1alpha1.SecurityGroupRule {
-	return v1alpha1.SecurityGroupRule{Protocol: v1alpha1.SecurityGroupProtocolTCP, Port: port, CIDR: cidr}
+func databaseIngressRule(cidr string, port int32) networkv1.SecurityGroupRule {
+	return networkv1.SecurityGroupRule{Protocol: networkv1.SecurityGroupProtocolTCP, Port: port, CIDR: cidr}
 }
 
-func AddressOf(db v1alpha1.Database, subnet string) (string, bool) {
+func AddressOf(db databasev1.Database, subnet string) (string, bool) {
 	for _, address := range db.Status.Addresses {
 		if address.Subnet == subnet && address.IP != "" {
 			return address.IP, true
@@ -221,7 +223,7 @@ func pinnedByProxy(deployment *unstructured.Unstructured) string {
 }
 
 // EnsureAddress returns the refused address with ErrEndpointAddressTaken.
-func (a *Allocator) EnsureAddress(ctx context.Context, c client.Client, live client.Reader, db *v1alpha1.Database, subnet v1alpha1.Subnet, port int32) (string, error) {
+func (a *Allocator) EnsureAddress(ctx context.Context, c client.Client, live client.Reader, db *databasev1.Database, subnet networkv1.Subnet, port int32) (string, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if address, found := proxyAddressOf(*db, subnet.Name); found {
@@ -249,7 +251,7 @@ func (a *Allocator) EnsureAddress(ctx context.Context, c client.Client, live cli
 	return address, a.record(ctx, c, db, subnet.Name, address, port)
 }
 
-func heldByAnotherPod(ctx context.Context, live client.Reader, db v1alpha1.Database, subnet v1alpha1.Subnet, address string) (bool, error) {
+func heldByAnotherPod(ctx context.Context, live client.Reader, db databasev1.Database, subnet networkv1.Subnet, address string) (bool, error) {
 	ips, err := network.LiveIPsOfAddress(ctx, live, network.FabricName(subnet.Namespace, subnet.Name), address)
 	if err != nil {
 		return false, err
@@ -260,7 +262,7 @@ func heldByAnotherPod(ctx context.Context, live client.Reader, db v1alpha1.Datab
 	}), nil
 }
 
-func (a *Allocator) choose(ctx context.Context, live client.Reader, db v1alpha1.Database, subnet v1alpha1.Subnet, reserved []string) (string, error) {
+func (a *Allocator) choose(ctx context.Context, live client.Reader, db databasev1.Database, subnet networkv1.Subnet, reserved []string) (string, error) {
 	pinned := PinnedAddress(db)
 	if pinned == "" {
 		return network.AllocateAddress(ctx, live, subnet, reserved)
@@ -275,7 +277,7 @@ func (a *Allocator) choose(ctx context.Context, live client.Reader, db v1alpha1.
 	return pinned, nil
 }
 
-func (a *Allocator) proxyAddress(ctx context.Context, live client.Reader, db v1alpha1.Database) string {
+func (a *Allocator) proxyAddress(ctx context.Context, live client.Reader, db databasev1.Database) string {
 	deployment := &unstructured.Unstructured{}
 	deployment.SetGroupVersionKind(DeploymentGVK)
 	if err := live.Get(ctx, client.ObjectKey{Namespace: db.Namespace, Name: EndpointName(db)}, deployment); err != nil {
@@ -295,8 +297,8 @@ func parseAddr(address string) netip.Addr {
 	return addr
 }
 
-func (a *Allocator) reservedByDatabases(ctx context.Context, live client.Reader, db v1alpha1.Database, subnet string) ([]string, error) {
-	var databases v1alpha1.DatabaseList
+func (a *Allocator) reservedByDatabases(ctx context.Context, live client.Reader, db databasev1.Database, subnet string) ([]string, error) {
+	var databases databasev1.DatabaseList
 	if err := live.List(ctx, &databases, client.InNamespace(db.Namespace)); err != nil {
 		return nil, err
 	}
@@ -312,9 +314,9 @@ func (a *Allocator) reservedByDatabases(ctx context.Context, live client.Reader,
 	return reserved, nil
 }
 
-func (a *Allocator) record(ctx context.Context, c client.Client, db *v1alpha1.Database, subnet, address string, port int32) error {
+func (a *Allocator) record(ctx context.Context, c client.Client, db *databasev1.Database, subnet, address string, port int32) error {
 	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
-		var current v1alpha1.Database
+		var current databasev1.Database
 		if err := c.Get(ctx, client.ObjectKeyFromObject(db), &current); err != nil {
 			return err
 		}
@@ -322,11 +324,11 @@ func (a *Allocator) record(ctx context.Context, c client.Client, db *v1alpha1.Da
 			return errors.New("another address was recorded first")
 		}
 		customerAddress, customerPort := customerEndpoint(current, address, port)
-		current.Status.Addresses = []v1alpha1.DatabaseAddress{{Subnet: subnet, IP: customerAddress, Port: customerPort}}
+		current.Status.Addresses = []databasev1.DatabaseAddress{{Subnet: subnet, IP: customerAddress, Port: customerPort}}
 		if hasLegacyEndpoint(current) {
 			current.Status.ProxyAddress = address
 		}
-		if err := c.Status().Update(ctx, &current, client.FieldOwner(v1alpha1.DatabaseFieldManager)); err != nil {
+		if err := c.Status().Update(ctx, &current, client.FieldOwner(databasev1.DatabaseFieldManager)); err != nil {
 			return err
 		}
 		*db = current

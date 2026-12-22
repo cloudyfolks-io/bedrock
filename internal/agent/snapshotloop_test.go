@@ -10,7 +10,7 @@ import (
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/host"
 )
 
@@ -32,12 +32,12 @@ func (b blockingBackup) Run(ctx context.Context, name string, args ...string) (s
 
 func managementObserved(t *testing.T, name string, generation int64) bool {
 	t.Helper()
-	cond := apimeta.FindStatusCondition(getHost(t, name).Status.Conditions, v1alpha1.ConditionManagementApplied)
+	cond := apimeta.FindStatusCondition(getHost(t, name).Status.Conditions, platformv1.ConditionManagementApplied)
 	return cond != nil && cond.ObservedGeneration == generation
 }
 
 func TestRunKeepsReconcilingWhileASnapshotIsRunning(t *testing.T) {
-	createControlPlaneHost(t, "node-a", v1alpha1.RoleControlPlane)
+	createControlPlaneHost(t, "node-a", platformv1.RoleControlPlane)
 	watching, err := client.NewWithWatch(cfg, client.Options{Scheme: k8sClient.Scheme()})
 	if err != nil {
 		t.Fatal(err)

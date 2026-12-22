@@ -14,7 +14,10 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	computev1 "github.com/cloudyfolks-io/bedrock/api/compute/v1alpha1"
+	networkv1 "github.com/cloudyfolks-io/bedrock/api/network/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/network"
 	"github.com/cloudyfolks-io/bedrock/internal/network/fabric"
 	"github.com/cloudyfolks-io/bedrock/internal/network/fabrictest"
@@ -51,7 +54,7 @@ func setBuildEgressSettings(t *testing.T, c client.Client) {
 func buildNetworkClient(t *testing.T) client.Client {
 	t.Helper()
 	return fake.NewClientBuilder().WithScheme(testScheme(t)).
-		WithStatusSubresource(&v1alpha1.Build{}, &v1alpha1.Addon{}, &v1alpha1.Network{}, &v1alpha1.Subnet{}, managedBuildSubnet(),
+		WithStatusSubresource(&computev1.Build{}, &platformv1.Addon{}, &networkv1.Network{}, &networkv1.Subnet{}, managedBuildSubnet(),
 			buildNetworkObject(fabric.VpcGVK), buildNetworkObject(fabric.OvnEipGVK), buildNetworkObject(fabric.OvnSnatRuleGVK)).Build()
 }
 
@@ -113,14 +116,14 @@ func seedBuildWithoutNetwork(t *testing.T, c client.Client) string {
 	return ns
 }
 
-func withoutSubnet(s *v1alpha1.BuildSpec) { s.Network.SubnetRef = "" }
+func withoutSubnet(s *computev1.BuildSpec) { s.Network.SubnetRef = "" }
 
 func requireBuildGate(t *testing.T, r *BuildReconciler, ns, name, reason, message string) {
 	t.Helper()
 	reconcileBuild(t, r, ns, name)
 	build := getBuild(t, r.Client, ns, name)
-	requireBuildState(t, build, v1alpha1.BuildPhasePending, reason)
-	ready := meta.FindStatusCondition(build.Status.Conditions, v1alpha1.ConditionReady)
+	requireBuildState(t, build, computev1.BuildPhasePending, reason)
+	ready := meta.FindStatusCondition(build.Status.Conditions, commonv1.ConditionReady)
 	if ready == nil || ready.Status != metav1.ConditionFalse || !strings.Contains(ready.Message, message) {
 		t.Fatalf("ready %+v, want false with %q", ready, message)
 	}
@@ -133,7 +136,7 @@ func TestBuildWithoutSubnetUsesManagedEgress(t *testing.T) {
 	setBuildEgressSettings(t, c)
 	createObject(t, c, managedBuildSubnet())
 	must(t, fabrictest.MarkSubnetReady(context.Background(), c, network.EgressManagedSubnetName))
-	createObject(t, c, &v1alpha1.Cluster{ObjectMeta: metav1.ObjectMeta{Name: v1alpha1.ClusterName}, Spec: v1alpha1.ClusterSpec{ManagementCIDR: "192.0.2.0/24"}})
+	createObject(t, c, &platformv1.Cluster{ObjectMeta: metav1.ObjectMeta{Name: platformv1.ClusterName}, Spec: platformv1.ClusterSpec{ManagementCIDR: "192.0.2.0/24"}})
 	setSetting(t, c, "network.tenant-management.enabled", "true")
 	setSetting(t, c, "network.services.resolver", "100.66.0.53")
 	setSetting(t, c, "network.dns-servers", "10.100.0.2")
@@ -148,7 +151,7 @@ func TestBuildWithoutSubnetUsesManagedEgress(t *testing.T) {
 	createObject(t, c, network.VPCAttachment())
 	reconcileBuild(t, r, ns, "shop")
 	pod := getJob(t, c, ns, "shop").Spec.Template
-	if pod.Labels[network.NetworkClassLabel] != network.NetworkClassWorkload || pod.Labels[v1alpha1.LabelKind] != BuildKind {
+	if pod.Labels[network.NetworkClassLabel] != network.NetworkClassWorkload || pod.Labels[commonv1.LabelKind] != BuildKind {
 		t.Fatalf("labels %v", pod.Labels)
 	}
 	const eth0 = "fabric.cloudyfolks.io/"
@@ -278,7 +281,7 @@ func TestBuildWithSubnetUnchanged(t *testing.T) {
 	createBuild(t, c, ns, "shop", noBuildMutation)
 	r := newBuildReconciler(c)
 	reconcileBuild(t, r, ns, "shop")
-	requireBuildState(t, getBuild(t, c, ns, "shop"), v1alpha1.BuildPhasePending, ReasonWaitingForDefaultGroup)
+	requireBuildState(t, getBuild(t, c, ns, "shop"), computev1.BuildPhasePending, ReasonWaitingForDefaultGroup)
 	ensureDefaultGroup(t, c, ns)
 	reconcileBuild(t, r, ns, "shop")
 	pod := getJob(t, c, ns, "shop").Spec.Template

@@ -24,7 +24,7 @@ const (
 	osdDisk   = "/dev/disk/by-id/wwn-0x1"
 )
 
-const adoptInitConfig = `apiVersion: bedrock.cloudyfolks.io/v1alpha1
+const adoptInitConfig = `apiVersion: platform.cloudyfolks.io/v1alpha1
 kind: ClusterConfig
 metadata:
   name: lab

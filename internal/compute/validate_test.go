@@ -8,10 +8,10 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	computev1 "github.com/cloudyfolks-io/bedrock/api/compute/v1alpha1"
 )
 
-func validFixture() v1alpha1.VirtualMachine {
+func validFixture() computev1.VirtualMachine {
 	return fixtureVM("acme-web", "web-1")
 }
 
@@ -45,15 +45,15 @@ func TestValidateRefusesSeparatorsInReferences(t *testing.T) {
 	bad := []string{"other/default", "a,b", `{"x":1}`, "a b", "Default", ""}
 	for _, value := range bad {
 		cases := map[string]struct {
-			mutate func(*v1alpha1.VirtualMachine)
+			mutate func(*computev1.VirtualMachine)
 			field  string
 		}{
-			"subnet":         {func(vm *v1alpha1.VirtualMachine) { vm.Spec.Networks[0].SubnetRef = value }, "spec.networks[0].subnetRef"},
-			"security group": {func(vm *v1alpha1.VirtualMachine) { vm.Spec.Networks[0].SecurityGroups = []string{value} }, "spec.networks[0].securityGroups[0]"},
-			"volume":         {func(vm *v1alpha1.VirtualMachine) { vm.Spec.Disks[0].VolumeRef = value }, "spec.disks[0].volumeRef"},
-			"ssh key":        {func(vm *v1alpha1.VirtualMachine) { vm.Spec.SSHKeys = []string{value} }, "spec.sshKeys[0]"},
-			"cdrom":          {func(vm *v1alpha1.VirtualMachine) { vm.Spec.CDROMs = []v1alpha1.VMCDROM{{ImageRef: value}} }, "spec.cdroms[0].imageRef"},
-			"image":          {func(vm *v1alpha1.VirtualMachine) { vm.Spec.Image.Name = value }, "spec.image.name"},
+			"subnet":         {func(vm *computev1.VirtualMachine) { vm.Spec.Networks[0].SubnetRef = value }, "spec.networks[0].subnetRef"},
+			"security group": {func(vm *computev1.VirtualMachine) { vm.Spec.Networks[0].SecurityGroups = []string{value} }, "spec.networks[0].securityGroups[0]"},
+			"volume":         {func(vm *computev1.VirtualMachine) { vm.Spec.Disks[0].VolumeRef = value }, "spec.disks[0].volumeRef"},
+			"ssh key":        {func(vm *computev1.VirtualMachine) { vm.Spec.SSHKeys = []string{value} }, "spec.sshKeys[0]"},
+			"cdrom":          {func(vm *computev1.VirtualMachine) { vm.Spec.CDROMs = []computev1.VMCDROM{{ImageRef: value}} }, "spec.cdroms[0].imageRef"},
+			"image":          {func(vm *computev1.VirtualMachine) { vm.Spec.Image.Name = value }, "spec.image.name"},
 		}
 		for label, tc := range cases {
 			vm := validFixture()
@@ -71,7 +71,7 @@ func TestValidateRefusesSeparatorsInReferences(t *testing.T) {
 			t.Errorf("elastic ip %q", value)
 		}
 		vm = validFixture()
-		vm.Spec.CloudInit = &v1alpha1.VMCloudInit{SecretRef: value}
+		vm.Spec.CloudInit = &computev1.VMCloudInit{SecretRef: value}
 		if !hasField(ValidateVirtualMachine(vm), "spec.cloudInit.secretRef") {
 			t.Errorf("secret %q", value)
 		}
@@ -80,7 +80,7 @@ func TestValidateRefusesSeparatorsInReferences(t *testing.T) {
 
 func TestValidateRefusesDuplicateSubnets(t *testing.T) {
 	vm := validFixture()
-	vm.Spec.Networks = []v1alpha1.VMNetwork{{SubnetRef: "a"}, {SubnetRef: "a"}}
+	vm.Spec.Networks = []computev1.VMNetwork{{SubnetRef: "a"}, {SubnetRef: "a"}}
 	if !hasField(ValidateVirtualMachine(vm), "spec.networks[1].subnetRef") {
 		t.Fatal("a duplicate subnet must be refused")
 	}
@@ -88,7 +88,7 @@ func TestValidateRefusesDuplicateSubnets(t *testing.T) {
 
 func TestValidateRefusesDuplicateVolumes(t *testing.T) {
 	vm := validFixture()
-	vm.Spec.Disks = []v1alpha1.VMDisk{{VolumeRef: "a"}, {VolumeRef: "a"}}
+	vm.Spec.Disks = []computev1.VMDisk{{VolumeRef: "a"}, {VolumeRef: "a"}}
 	if !hasField(ValidateVirtualMachine(vm), "spec.disks[1].volumeRef") {
 		t.Fatal("a duplicate volume must be refused")
 	}
@@ -96,7 +96,7 @@ func TestValidateRefusesDuplicateVolumes(t *testing.T) {
 
 func TestValidateGuestIdentity(t *testing.T) {
 	vm := validFixture()
-	vm.Spec.Firmware = &v1alpha1.VMFirmware{UUID: "not-a-uuid", Serial: "bad serial"}
+	vm.Spec.Firmware = &computev1.VMFirmware{UUID: "not-a-uuid", Serial: "bad serial"}
 	vm.Spec.Disks[0].Serial = "bad serial"
 	issues := ValidateVirtualMachine(vm)
 	for _, field := range []string{"spec.firmware.uuid", "spec.firmware.serial", "spec.disks[0].serial"} {
@@ -104,7 +104,7 @@ func TestValidateGuestIdentity(t *testing.T) {
 			t.Errorf("%s must be refused: %v", field, issueFields(issues))
 		}
 	}
-	vm.Spec.Firmware = &v1alpha1.VMFirmware{UUID: "6f1f3a52-2f0b-4c1e-9d55-0c6f1d7a9e10", Serial: "SN-0001"}
+	vm.Spec.Firmware = &computev1.VMFirmware{UUID: "6f1f3a52-2f0b-4c1e-9d55-0c6f1d7a9e10", Serial: "SN-0001"}
 	vm.Spec.Disks[0].Serial = "vol0123456789abcdef"
 	if issues := ValidateVirtualMachine(vm); len(issues) != 0 {
 		t.Fatalf("issues %v", issueFields(issues))
@@ -121,7 +121,7 @@ func TestValidateRootDiskSerial(t *testing.T) {
 	if issues := ValidateVirtualMachine(vm); len(issues) != 0 {
 		t.Fatalf("issues %v", issueFields(issues))
 	}
-	vm.Spec.RootDisk = v1alpha1.VMRootDisk{VolumeRef: "boot1", Serial: "WIN-ROOT-0001"}
+	vm.Spec.RootDisk = computev1.VMRootDisk{VolumeRef: "boot1", Serial: "WIN-ROOT-0001"}
 	if issues := ValidateVirtualMachine(vm); len(issues) != 0 {
 		t.Fatalf("issues %v", issueFields(issues))
 	}
@@ -129,11 +129,11 @@ func TestValidateRootDiskSerial(t *testing.T) {
 
 func TestValidateFirmware(t *testing.T) {
 	vm := validFixture()
-	vm.Spec.Firmware = &v1alpha1.VMFirmware{SecureBoot: true}
+	vm.Spec.Firmware = &computev1.VMFirmware{SecureBoot: true}
 	if !hasField(ValidateVirtualMachine(vm), "spec.firmware.secureBoot") {
 		t.Fatal("secureBoot without uefi must be refused")
 	}
-	vm.Spec.Firmware = &v1alpha1.VMFirmware{SecureBoot: true, UEFI: true}
+	vm.Spec.Firmware = &computev1.VMFirmware{SecureBoot: true, UEFI: true}
 	if issues := ValidateVirtualMachine(vm); len(issues) != 0 {
 		t.Fatalf("%+v", issues)
 	}
@@ -141,11 +141,11 @@ func TestValidateFirmware(t *testing.T) {
 
 func TestValidateCloudInitMix(t *testing.T) {
 	vm := validFixture()
-	vm.Spec.CloudInit = &v1alpha1.VMCloudInit{SecretRef: "s", UserData: "x"}
+	vm.Spec.CloudInit = &computev1.VMCloudInit{SecretRef: "s", UserData: "x"}
 	if !hasField(ValidateVirtualMachine(vm), "spec.cloudInit.secretRef") {
 		t.Fatal("secretRef with inline data must be refused")
 	}
-	vm.Spec.CloudInit = &v1alpha1.VMCloudInit{UserData: "x", NetworkData: "y"}
+	vm.Spec.CloudInit = &computev1.VMCloudInit{UserData: "x", NetworkData: "y"}
 	if issues := ValidateVirtualMachine(vm); len(issues) != 0 {
 		t.Fatalf("%+v", issues)
 	}
@@ -163,7 +163,7 @@ func TestValidateVMName(t *testing.T) {
 func TestValidateSchedulingKeys(t *testing.T) {
 	for _, selector := range []map[string]string{{"bad key": "x"}, {"disk": strings.Repeat("a", 64)}} {
 		vm := validFixture()
-		vm.Spec.Scheduling = &v1alpha1.VMScheduling{NodeSelector: selector}
+		vm.Spec.Scheduling = &computev1.VMScheduling{NodeSelector: selector}
 		if len(ValidateVirtualMachine(vm)) == 0 {
 			t.Errorf("selector %+v", selector)
 		}
@@ -237,10 +237,10 @@ func TestComputeIssuesEnforceTheLimits(t *testing.T) {
 	if issues := ComputeIssues(nil, limits); len(issues) != 0 {
 		t.Fatalf("%+v", issues)
 	}
-	if issues := ComputeIssues(&v1alpha1.VMCompute{Cores: 32, MemoryMiB: 131072}, limits); len(issues) != 0 {
+	if issues := ComputeIssues(&computev1.VMCompute{Cores: 32, MemoryMiB: 131072}, limits); len(issues) != 0 {
 		t.Fatalf("%+v", issues)
 	}
-	over := ComputeIssues(&v1alpha1.VMCompute{Cores: 33, MemoryMiB: 131073}, limits)
+	over := ComputeIssues(&computev1.VMCompute{Cores: 33, MemoryMiB: 131073}, limits)
 	if !hasField(over, "spec.compute.cores") || !hasField(over, "spec.compute.memoryMiB") || len(over) != 2 {
 		t.Fatalf("%+v", over)
 	}

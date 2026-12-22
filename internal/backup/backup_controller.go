@@ -26,7 +26,9 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	computev1 "github.com/cloudyfolks-io/bedrock/api/compute/v1alpha1"
+	storagev1 "github.com/cloudyfolks-io/bedrock/api/storage/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/container"
 	"github.com/cloudyfolks-io/bedrock/internal/ssa"
 )
@@ -76,7 +78,7 @@ type BackupReconciler struct {
 }
 
 func (r *BackupReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
-	vmb := &v1alpha1.VirtualMachineBackup{}
+	vmb := &storagev1.VirtualMachineBackup{}
 	if err := r.Client.Get(ctx, req.NamespacedName, vmb); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
@@ -138,8 +140,8 @@ func pausedRefusal(cause string) *refusal {
 	return &refusal{Reason: ReasonPaused, Message: "the schedule is paused because " + cause}
 }
 
-func holdCause(vm v1alpha1.VirtualMachine) string {
-	holder, held := v1alpha1.RestoreHolder(&vm)
+func holdCause(vm computev1.VirtualMachine) string {
+	holder, held := commonv1.RestoreHolder(&vm)
 	switch {
 	case !held:
 		return ""
@@ -157,8 +159,8 @@ func whilePaused(condition metav1.Condition, cause string) metav1.Condition {
 	return notReady(ReasonPaused, "the schedule is paused because "+cause)
 }
 
-func pausedWhileHeld(vm v1alpha1.VirtualMachine, desired *unstructured.Unstructured) *unstructured.Unstructured {
-	if _, held := v1alpha1.RestoreHolder(&vm); !held {
+func pausedWhileHeld(vm computev1.VirtualMachine, desired *unstructured.Unstructured) *unstructured.Unstructured {
+	if _, held := commonv1.RestoreHolder(&vm); !held {
 		return desired
 	}
 	return Paused(desired)
@@ -187,7 +189,7 @@ func refusalOf(err error) refusal {
 	return refusal{Reason: ReasonScheduleInvalid, Message: err.Error()}
 }
 
-func desiredFor(vmb v1alpha1.VirtualMachineBackup, scope Scope, now time.Time) (*unstructured.Unstructured, *refusal) {
+func desiredFor(vmb storagev1.VirtualMachineBackup, scope Scope, now time.Time) (*unstructured.Unstructured, *refusal) {
 	build := func() (*unstructured.Unstructured, error) { return OneShotFor(vmb, scope) }
 	if vmb.Spec.Schedule != "" {
 		build = func() (*unstructured.Unstructured, error) { return ScheduleFor(vmb, scope, now) }
@@ -200,16 +202,16 @@ func desiredFor(vmb v1alpha1.VirtualMachineBackup, scope Scope, now time.Time) (
 	return desired, nil
 }
 
-func (r *BackupReconciler) ensureFinalizer(ctx context.Context, vmb *v1alpha1.VirtualMachineBackup) error {
+func (r *BackupReconciler) ensureFinalizer(ctx context.Context, vmb *storagev1.VirtualMachineBackup) error {
 	if controllerutil.ContainsFinalizer(vmb, BackupFinalizer) {
 		return nil
 	}
 	before := vmb.DeepCopy()
 	controllerutil.AddFinalizer(vmb, BackupFinalizer)
-	return r.Client.Patch(ctx, vmb, client.MergeFrom(before), client.FieldOwner(v1alpha1.BackupFieldManager))
+	return r.Client.Patch(ctx, vmb, client.MergeFrom(before), client.FieldOwner(storagev1.BackupFieldManager))
 }
 
-func (r *BackupReconciler) scopeOf(ctx context.Context, vmb *v1alpha1.VirtualMachineBackup) (Scope, *refusal, error) {
+func (r *BackupReconciler) scopeOf(ctx context.Context, vmb *storagev1.VirtualMachineBackup) (Scope, *refusal, error) {
 	ns := &corev1.Namespace{}
 	if err := r.Client.Get(ctx, types.NamespacedName{Name: vmb.Namespace}, ns); err != nil {
 		return Scope{}, nil, err
@@ -239,8 +241,8 @@ func locationState(ctx context.Context, c client.Reader) (*refusal, error) {
 	return nil, nil
 }
 
-func (r *BackupReconciler) virtualMachine(ctx context.Context, vmb *v1alpha1.VirtualMachineBackup) (*v1alpha1.VirtualMachine, *refusal, error) {
-	vm := &v1alpha1.VirtualMachine{}
+func (r *BackupReconciler) virtualMachine(ctx context.Context, vmb *storagev1.VirtualMachineBackup) (*computev1.VirtualMachine, *refusal, error) {
+	vm := &computev1.VirtualMachine{}
 	err := r.Client.Get(ctx, types.NamespacedName{Namespace: vmb.Namespace, Name: vmb.Spec.VMRef}, vm)
 	if apierrors.IsNotFound(err) {
 		return nil, &refusal{Reason: ReasonVirtualMachineNotFound, Message: "virtual machine " + vmb.Spec.VMRef + " does not exist"}, nil
@@ -263,18 +265,18 @@ func (r *BackupReconciler) pauseSchedule(ctx context.Context, paused *unstructur
 	if IsPaused(live) {
 		return true, nil
 	}
-	return true, ssa.Apply(ctx, r.Client, paused, v1alpha1.BackupFieldManager)
+	return true, ssa.Apply(ctx, r.Client, paused, storagev1.BackupFieldManager)
 }
 
-func (r *BackupReconciler) markBackupTargets(ctx context.Context, vm *v1alpha1.VirtualMachine) error {
+func (r *BackupReconciler) markBackupTargets(ctx context.Context, vm *computev1.VirtualMachine) error {
 	if err := r.labelBackupVM(ctx, vm, vm.Name); err != nil {
 		return err
 	}
 	if err := r.keepOutOfVelero(ctx, vm); err != nil {
 		return err
 	}
-	for _, ref := range v1alpha1.VolumeRefs(*vm) {
-		volume := &v1alpha1.Volume{}
+	for _, ref := range computev1.VolumeRefs(*vm) {
+		volume := &storagev1.Volume{}
 		err := r.Client.Get(ctx, types.NamespacedName{Namespace: vm.Namespace, Name: ref}, volume)
 		if apierrors.IsNotFound(err) {
 			continue
@@ -289,12 +291,12 @@ func (r *BackupReconciler) markBackupTargets(ctx context.Context, vm *v1alpha1.V
 	return r.unlabelDetachedVolumes(ctx, vm)
 }
 
-func (r *BackupReconciler) unlabelDetachedVolumes(ctx context.Context, vm *v1alpha1.VirtualMachine) error {
-	var labeled v1alpha1.VolumeList
+func (r *BackupReconciler) unlabelDetachedVolumes(ctx context.Context, vm *computev1.VirtualMachine) error {
+	var labeled storagev1.VolumeList
 	if err := r.Client.List(ctx, &labeled, client.InNamespace(vm.Namespace), client.MatchingLabels{BackupVMLabel: vm.Name}); err != nil {
 		return err
 	}
-	attached := v1alpha1.VolumeRefs(*vm)
+	attached := computev1.VolumeRefs(*vm)
 	patch := client.RawPatch(types.MergePatchType, []byte(`{"metadata":{"labels":{"`+BackupVMLabel+`":null}}}`))
 	for index := range labeled.Items {
 		if slices.Contains(attached, labeled.Items[index].Name) {
@@ -307,19 +309,19 @@ func (r *BackupReconciler) unlabelDetachedVolumes(ctx context.Context, vm *v1alp
 		if mounted == vm.Name {
 			continue
 		}
-		if err := r.Client.Patch(ctx, &labeled.Items[index], patch, client.FieldOwner(v1alpha1.BackupFieldManager)); client.IgnoreNotFound(err) != nil {
+		if err := r.Client.Patch(ctx, &labeled.Items[index], patch, client.FieldOwner(storagev1.BackupFieldManager)); client.IgnoreNotFound(err) != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func (r *BackupReconciler) keepOutOfVelero(ctx context.Context, vm *v1alpha1.VirtualMachine) error {
+func (r *BackupReconciler) keepOutOfVelero(ctx context.Context, vm *computev1.VirtualMachine) error {
 	if vm.GetLabels()[ExcludeFromBackup] == "true" {
 		return nil
 	}
 	patch := client.RawPatch(types.MergePatchType, []byte(`{"metadata":{"labels":{"`+ExcludeFromBackup+`":"true"}}}`))
-	return r.Client.Patch(ctx, vm, patch, client.FieldOwner(v1alpha1.BackupFieldManager))
+	return r.Client.Patch(ctx, vm, patch, client.FieldOwner(storagev1.BackupFieldManager))
 }
 
 func (r *BackupReconciler) labelBackupVM(ctx context.Context, obj client.Object, vm string) error {
@@ -327,11 +329,11 @@ func (r *BackupReconciler) labelBackupVM(ctx context.Context, obj client.Object,
 		return nil
 	}
 	patch := client.RawPatch(types.MergePatchType, []byte(`{"metadata":{"labels":{"`+BackupVMLabel+`":"`+vm+`"}}}`))
-	return r.Client.Patch(ctx, obj, patch, client.FieldOwner(v1alpha1.BackupFieldManager))
+	return r.Client.Patch(ctx, obj, patch, client.FieldOwner(storagev1.BackupFieldManager))
 }
 
-func (r *BackupReconciler) drive(ctx context.Context, vmb *v1alpha1.VirtualMachineBackup, scope Scope, desired *unstructured.Unstructured, heldBy string, copyProblem *metav1.Condition) (ctrl.Result, error) {
-	labels := v1alpha1.TenantLabels("VirtualMachineBackup", vmb.Name, scope.Tenant, scope.Project)
+func (r *BackupReconciler) drive(ctx context.Context, vmb *storagev1.VirtualMachineBackup, scope Scope, desired *unstructured.Unstructured, heldBy string, copyProblem *metav1.Condition) (ctrl.Result, error) {
+	labels := commonv1.TenantLabels("VirtualMachineBackup", vmb.Name, scope.Tenant, scope.Project)
 	backups, err := r.ensureVelero(ctx, vmb, desired, labels, heldBy)
 	if err != nil {
 		return r.veleroFailure(ctx, vmb, err)
@@ -366,17 +368,17 @@ func (r *BackupReconciler) drive(ctx context.Context, vmb *v1alpha1.VirtualMachi
 	return ctrl.Result{RequeueAfter: requeueFor(phase)}, nil
 }
 
-func isFresh(vmb *v1alpha1.VirtualMachineBackup) bool {
-	return vmb.Status.Phase == "" || vmb.Status.Phase == v1alpha1.BackupPhasePending
+func isFresh(vmb *storagev1.VirtualMachineBackup) bool {
+	return vmb.Status.Phase == "" || vmb.Status.Phase == storagev1.BackupPhasePending
 }
 
-func (r *BackupReconciler) ensureVelero(ctx context.Context, vmb *v1alpha1.VirtualMachineBackup, desired *unstructured.Unstructured, labels map[string]string, heldBy string) ([]unstructured.Unstructured, error) {
+func (r *BackupReconciler) ensureVelero(ctx context.Context, vmb *storagev1.VirtualMachineBackup, desired *unstructured.Unstructured, labels map[string]string, heldBy string) ([]unstructured.Unstructured, error) {
 	if desired.GetKind() == "Schedule" {
 		applied, err := r.skippingWhenResumed(ctx, desired)
 		if err != nil {
 			return nil, err
 		}
-		if err := ssa.Apply(ctx, r.Client, applied, v1alpha1.BackupFieldManager); err != nil {
+		if err := ssa.Apply(ctx, r.Client, applied, storagev1.BackupFieldManager); err != nil {
 			return nil, err
 		}
 		return r.ownedVelero(ctx, vmb, labels)
@@ -385,7 +387,7 @@ func (r *BackupReconciler) ensureVelero(ctx context.Context, vmb *v1alpha1.Virtu
 	if err != nil || len(backups) > 0 || !isFresh(vmb) || heldBy != "" {
 		return backups, err
 	}
-	if err := client.IgnoreAlreadyExists(r.Client.Create(ctx, desired, client.FieldOwner(v1alpha1.BackupFieldManager))); err != nil {
+	if err := client.IgnoreAlreadyExists(r.Client.Create(ctx, desired, client.FieldOwner(storagev1.BackupFieldManager))); err != nil {
 		return nil, err
 	}
 	return r.ownedVelero(ctx, vmb, labels)
@@ -393,7 +395,7 @@ func (r *BackupReconciler) ensureVelero(ctx context.Context, vmb *v1alpha1.Virtu
 
 // ownedVelero lists the Velero Backups of the VirtualMachineBackup: those
 // with its labels, less those of a former object of the same name.
-func (r *BackupReconciler) ownedVelero(ctx context.Context, vmb *v1alpha1.VirtualMachineBackup, labels map[string]string) ([]unstructured.Unstructured, error) {
+func (r *BackupReconciler) ownedVelero(ctx context.Context, vmb *storagev1.VirtualMachineBackup, labels map[string]string) ([]unstructured.Unstructured, error) {
 	backups, err := r.listVelero(ctx, backupListGVK, labels)
 	if err != nil {
 		return nil, err
@@ -419,7 +421,7 @@ func (r *BackupReconciler) skippingWhenResumed(ctx context.Context, desired *uns
 	return desired, nil
 }
 
-func (r *BackupReconciler) veleroFailure(ctx context.Context, vmb *v1alpha1.VirtualMachineBackup, err error) (ctrl.Result, error) {
+func (r *BackupReconciler) veleroFailure(ctx context.Context, vmb *storagev1.VirtualMachineBackup, err error) (ctrl.Result, error) {
 	if meta.IsNoMatchError(err) {
 		return r.refuse(ctx, vmb, refusal{Reason: ReasonVeleroNotInstalled, Message: "Velero is not installed"}, requeueInstalling)
 	}
@@ -491,7 +493,7 @@ func newestRaw(infos []BackupInfo) string {
 }
 
 func requeueFor(phase string) time.Duration {
-	if phase == v1alpha1.BackupPhaseInProgress || phase == v1alpha1.BackupPhasePending {
+	if phase == storagev1.BackupPhaseInProgress || phase == storagev1.BackupPhasePending {
 		return requeueBusy
 	}
 	return requeueIdle
@@ -510,18 +512,18 @@ func (r *BackupReconciler) scheduleCondition(ctx context.Context, desired *unstr
 }
 
 func notReady(reason, message string) metav1.Condition {
-	return metav1.Condition{Type: v1alpha1.ConditionReady, Status: metav1.ConditionFalse, Reason: reason, Message: message}
+	return metav1.Condition{Type: commonv1.ConditionReady, Status: metav1.ConditionFalse, Reason: reason, Message: message}
 }
 
 func ready(reason, message string) metav1.Condition {
-	return metav1.Condition{Type: v1alpha1.ConditionReady, Status: metav1.ConditionTrue, Reason: reason, Message: message}
+	return metav1.Condition{Type: commonv1.ConditionReady, Status: metav1.ConditionTrue, Reason: reason, Message: message}
 }
 
 func runningCondition(phase, rawPhase string) (metav1.Condition, bool) {
 	switch phase {
-	case v1alpha1.BackupPhaseFailed:
+	case storagev1.BackupPhaseFailed:
 		return notReady(ReasonBackupFailed, "Velero backup ended in phase "+rawPhase), true
-	case v1alpha1.BackupPhaseInProgress:
+	case storagev1.BackupPhaseInProgress:
 		return notReady(ReasonInProgress, "a backup is running"), true
 	default:
 		return metav1.Condition{}, false
@@ -539,21 +541,21 @@ func oneShotReady(phase, rawPhase string) metav1.Condition {
 	if condition, running := runningCondition(phase, rawPhase); running {
 		return condition
 	}
-	if phase == v1alpha1.BackupPhaseCompleted {
+	if phase == storagev1.BackupPhaseCompleted {
 		return ready(ReasonCompleted, "the backup is complete")
 	}
 	return notReady(ReasonInProgress, "the backup is starting")
 }
 
-func recordsOf(infos []BackupInfo) []v1alpha1.VMBackupRecord {
-	records := make([]v1alpha1.VMBackupRecord, 0, len(infos))
+func recordsOf(infos []BackupInfo) []storagev1.VMBackupRecord {
+	records := make([]storagev1.VMBackupRecord, 0, len(infos))
 	for _, info := range infos {
-		records = append(records, v1alpha1.VMBackupRecord{ID: info.ID, Time: metav1.NewTime(info.Time), SizeBytes: info.Bytes})
+		records = append(records, storagev1.VMBackupRecord{ID: info.ID, Time: metav1.NewTime(info.Time), SizeBytes: info.Bytes})
 	}
 	return records
 }
 
-func observedStatus(vmb v1alpha1.VirtualMachineBackup, summary Summary, phase string, condition metav1.Condition, copyProblem *metav1.Condition) v1alpha1.VirtualMachineBackupStatus {
+func observedStatus(vmb storagev1.VirtualMachineBackup, summary Summary, phase string, condition metav1.Condition, copyProblem *metav1.Condition) storagev1.VirtualMachineBackupStatus {
 	status := *vmb.Status.DeepCopy()
 	status.ObservedGeneration = vmb.Generation
 	status.Phase = phase
@@ -563,48 +565,48 @@ func observedStatus(vmb v1alpha1.VirtualMachineBackup, summary Summary, phase st
 		last := metav1.NewTime(summary.Last)
 		status.LastBackup = &last
 	}
-	v1alpha1.SetCondition(&status.Conditions, condition)
+	commonv1.SetCondition(&status.Conditions, condition)
 	if copyProblem != nil {
-		v1alpha1.SetCondition(&status.Conditions, *copyProblem)
+		commonv1.SetCondition(&status.Conditions, *copyProblem)
 	} else {
 		meta.RemoveStatusCondition(&status.Conditions, ConditionSpecCopied)
 	}
 	return status
 }
 
-func refusedStatus(vmb v1alpha1.VirtualMachineBackup, why refusal) v1alpha1.VirtualMachineBackupStatus {
+func refusedStatus(vmb storagev1.VirtualMachineBackup, why refusal) storagev1.VirtualMachineBackupStatus {
 	status := *vmb.Status.DeepCopy()
 	status.ObservedGeneration = vmb.Generation
-	v1alpha1.SetCondition(&status.Conditions, metav1.Condition{Type: v1alpha1.ConditionReady, Status: metav1.ConditionFalse, Reason: why.Reason, Message: why.Message})
+	commonv1.SetCondition(&status.Conditions, metav1.Condition{Type: commonv1.ConditionReady, Status: metav1.ConditionFalse, Reason: why.Reason, Message: why.Message})
 	return status
 }
 
-func (r *BackupReconciler) refuse(ctx context.Context, vmb *v1alpha1.VirtualMachineBackup, why refusal, requeue time.Duration) (ctrl.Result, error) {
+func (r *BackupReconciler) refuse(ctx context.Context, vmb *storagev1.VirtualMachineBackup, why refusal, requeue time.Duration) (ctrl.Result, error) {
 	r.writeStatus(ctx, vmb, refusedStatus(*vmb, why))
 	return ctrl.Result{RequeueAfter: requeue}, nil
 }
 
-func (r *BackupReconciler) writeStatus(ctx context.Context, vmb *v1alpha1.VirtualMachineBackup, desired v1alpha1.VirtualMachineBackupStatus) {
+func (r *BackupReconciler) writeStatus(ctx context.Context, vmb *storagev1.VirtualMachineBackup, desired storagev1.VirtualMachineBackupStatus) {
 	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
-		current := &v1alpha1.VirtualMachineBackup{}
+		current := &storagev1.VirtualMachineBackup{}
 		if err := r.Client.Get(ctx, client.ObjectKeyFromObject(vmb), current); err != nil {
 			return err
 		}
 		current.Status = desired
-		return r.Client.Status().Update(ctx, current, client.FieldOwner(v1alpha1.BackupFieldManager))
+		return r.Client.Status().Update(ctx, current, client.FieldOwner(storagev1.BackupFieldManager))
 	})
 	if err != nil {
 		logf.FromContext(ctx).Error(err, "write backup status")
 	}
 }
 
-func (r *BackupReconciler) prune(ctx context.Context, vmb *v1alpha1.VirtualMachineBackup, scope Scope, infos []BackupInfo) ([]BackupInfo, error) {
+func (r *BackupReconciler) prune(ctx context.Context, vmb *storagev1.VirtualMachineBackup, scope Scope, infos []BackupInfo) ([]BackupInfo, error) {
 	deleting, err := r.pendingDeletions(ctx, scope)
 	if err != nil {
 		return nil, err
 	}
 	live := withoutIDs(infos, deleting)
-	restores := &v1alpha1.VirtualMachineRestoreList{}
+	restores := &storagev1.VirtualMachineRestoreList{}
 	if err := r.Client.List(ctx, restores, client.InNamespace(vmb.Namespace)); err != nil {
 		return nil, err
 	}
@@ -618,7 +620,7 @@ func (r *BackupReconciler) prune(ctx context.Context, vmb *v1alpha1.VirtualMachi
 }
 
 func (r *BackupReconciler) pendingDeletions(ctx context.Context, scope Scope) ([]string, error) {
-	labels := map[string]string{v1alpha1.LabelKind: "DeleteBackupRequest", v1alpha1.LabelTenant: scope.Tenant, v1alpha1.LabelProject: scope.Project}
+	labels := map[string]string{commonv1.LabelKind: "DeleteBackupRequest", commonv1.LabelTenant: scope.Tenant, commonv1.LabelProject: scope.Project}
 	requests, err := r.listVelero(ctx, deleteRequestListGVK, labels)
 	if err != nil {
 		return nil, err
@@ -666,7 +668,7 @@ func deletionFailed(request unstructured.Unstructured) bool {
 }
 
 func (r *BackupReconciler) requestDeletion(ctx context.Context, scope Scope, backupName string) error {
-	return client.IgnoreAlreadyExists(r.Client.Create(ctx, DeleteBackupRequest(scope, backupName), client.FieldOwner(v1alpha1.BackupFieldManager)))
+	return client.IgnoreAlreadyExists(r.Client.Create(ctx, DeleteBackupRequest(scope, backupName), client.FieldOwner(storagev1.BackupFieldManager)))
 }
 
 func withoutIDs(infos []BackupInfo, ids []string) []BackupInfo {
@@ -679,7 +681,7 @@ func withoutIDs(infos []BackupInfo, ids []string) []BackupInfo {
 	return kept
 }
 
-func (r *BackupReconciler) finalize(ctx context.Context, vmb *v1alpha1.VirtualMachineBackup) (ctrl.Result, error) {
+func (r *BackupReconciler) finalize(ctx context.Context, vmb *storagev1.VirtualMachineBackup) (ctrl.Result, error) {
 	if !controllerutil.ContainsFinalizer(vmb, BackupFinalizer) {
 		return ctrl.Result{}, nil
 	}
@@ -711,7 +713,7 @@ func (r *BackupReconciler) finalize(ctx context.Context, vmb *v1alpha1.VirtualMa
 // removeVeleroObjects deletes the Schedule and asks Velero to delete the
 // backups of the VirtualMachineBackup. It returns how many backups are left.
 // A deletionFailures error comes with that count.
-func (r *BackupReconciler) removeVeleroObjects(ctx context.Context, vmb *v1alpha1.VirtualMachineBackup) (int, error) {
+func (r *BackupReconciler) removeVeleroObjects(ctx context.Context, vmb *storagev1.VirtualMachineBackup) (int, error) {
 	scope, refused, err := r.scopeOf(ctx, vmb)
 	if err != nil || refused != nil {
 		return 0, err
@@ -720,7 +722,7 @@ func (r *BackupReconciler) removeVeleroObjects(ctx context.Context, vmb *v1alpha
 	if err := client.IgnoreNotFound(r.Client.Delete(ctx, schedule)); err != nil {
 		return 0, err
 	}
-	backups, err := r.ownedVelero(ctx, vmb, v1alpha1.TenantLabels("VirtualMachineBackup", vmb.Name, scope.Tenant, scope.Project))
+	backups, err := r.ownedVelero(ctx, vmb, commonv1.TenantLabels("VirtualMachineBackup", vmb.Name, scope.Tenant, scope.Project))
 	if err != nil {
 		return 0, err
 	}
@@ -750,7 +752,7 @@ func (r *BackupReconciler) removeVeleroObjects(ctx context.Context, vmb *v1alpha
 // delete Velero backups itself (narrow rules), so their objects stay in the
 // velero namespace; if the same location comes back, Velero deletes them,
 // with their data, when they expire.
-func (r *BackupReconciler) forgetWithoutLocation(ctx context.Context, vmb *v1alpha1.VirtualMachineBackup, scope Scope, backups []unstructured.Unstructured) ([]unstructured.Unstructured, error) {
+func (r *BackupReconciler) forgetWithoutLocation(ctx context.Context, vmb *storagev1.VirtualMachineBackup, scope Scope, backups []unstructured.Unstructured) ([]unstructured.Unstructured, error) {
 	present := map[string]bool{}
 	var kept []unstructured.Unstructured
 	var forgotten []string
@@ -782,14 +784,14 @@ func (r *BackupReconciler) forgetWithoutLocation(ctx context.Context, vmb *v1alp
 	return kept, nil
 }
 
-func (r *BackupReconciler) releaseFinalizer(ctx context.Context, vmb *v1alpha1.VirtualMachineBackup) error {
+func (r *BackupReconciler) releaseFinalizer(ctx context.Context, vmb *storagev1.VirtualMachineBackup) error {
 	before := vmb.DeepCopy()
 	controllerutil.RemoveFinalizer(vmb, BackupFinalizer)
-	return client.IgnoreNotFound(r.Client.Patch(ctx, vmb, client.MergeFrom(before), client.FieldOwner(v1alpha1.BackupFieldManager)))
+	return client.IgnoreNotFound(r.Client.Patch(ctx, vmb, client.MergeFrom(before), client.FieldOwner(storagev1.BackupFieldManager)))
 }
 
 func (r *BackupReconciler) backupsOfVM(ctx context.Context, vm client.Object) []reconcile.Request {
-	backups := &v1alpha1.VirtualMachineBackupList{}
+	backups := &storagev1.VirtualMachineBackupList{}
 	if err := r.Client.List(ctx, backups, client.InNamespace(vm.GetNamespace())); err != nil {
 		logf.FromContext(ctx).Error(err, "list the backups of a virtual machine")
 		return nil
@@ -807,7 +809,7 @@ func (r *BackupReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	vmChanged := predicate.Or(predicate.GenerationChangedPredicate{}, predicate.AnnotationChangedPredicate{})
 	return ctrl.NewControllerManagedBy(mgr).
 		Named("backup-vmb").
-		For(&v1alpha1.VirtualMachineBackup{}).
-		Watches(&v1alpha1.VirtualMachine{}, handler.EnqueueRequestsFromMapFunc(r.backupsOfVM), builder.WithPredicates(vmChanged)).
+		For(&storagev1.VirtualMachineBackup{}).
+		Watches(&computev1.VirtualMachine{}, handler.EnqueueRequestsFromMapFunc(r.backupsOfVM), builder.WithPredicates(vmChanged)).
 		Complete(r)
 }

@@ -105,7 +105,7 @@ jsonpath_not_empty() {
 apply_settings() {
   local pair
   for pair in "$@"; do
-    jq -nc --arg name "${pair%%=*}" --arg value "${pair#*=}" '{apiVersion: "bedrock.cloudyfolks.io/v1alpha1", kind: "Setting", metadata: {name: $name}, spec: {value: $value}}' | kubectl apply -f -
+    jq -nc --arg name "${pair%%=*}" --arg value "${pair#*=}" '{apiVersion: "platform.cloudyfolks.io/v1alpha1", kind: "Setting", metadata: {name: $name}, spec: {value: $value}}' | kubectl apply -f -
   done
 }
 
@@ -391,13 +391,13 @@ flow_list() {
 }
 
 assert_no_storage() {
-  kubectl get cluster cluster -o jsonpath='{.status.conditions[?(@.type=="StorageReady")].reason}' | grep -qx NoDevices
+  kubectl get cluster.platform.cloudyfolks.io cluster -o jsonpath='{.status.conditions[?(@.type=="StorageReady")].reason}' | grep -qx NoDevices
   ! kubectl get storageclass block 2>/dev/null
 }
 
 assert_storage_ready() {
   local class
-  kubectl wait --for=condition=StorageReady cluster/cluster --timeout=1800s
+  kubectl wait --for=condition=StorageReady cluster.platform.cloudyfolks.io/cluster --timeout=1800s
   for class in block block-retain filesystem; do
     kubectl get storageclass "$class"
   done

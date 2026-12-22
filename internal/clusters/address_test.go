@@ -12,7 +12,9 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	bedrockapi "github.com/cloudyfolks-io/bedrock/api"
+	computev1 "github.com/cloudyfolks-io/bedrock/api/compute/v1alpha1"
+	networkv1 "github.com/cloudyfolks-io/bedrock/api/network/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/network"
 	"github.com/cloudyfolks-io/bedrock/internal/network/fabric"
 )
@@ -135,14 +137,14 @@ func podFabricIP(name, subnet, address, namespace, pod string) *unstructured.Uns
 	return ip
 }
 
-func clusterWithAddress(name, address string) *v1alpha1.KubernetesCluster {
-	return &v1alpha1.KubernetesCluster{
+func clusterWithAddress(name, address string) *computev1.KubernetesCluster {
+	return &computev1.KubernetesCluster{
 		ObjectMeta: metav1.ObjectMeta{Namespace: "t-a-web", Name: name},
-		Status:     v1alpha1.KubernetesClusterStatus{ControlPlane: v1alpha1.KubernetesControlPlaneStatus{Address: address}},
+		Status:     computev1.KubernetesClusterStatus{ControlPlane: computev1.KubernetesControlPlaneStatus{Address: address}},
 	}
 }
 
-func pinnedCluster(name, address string) *v1alpha1.KubernetesCluster {
+func pinnedCluster(name, address string) *computev1.KubernetesCluster {
 	cluster := clusterWithAddress(name, "")
 	cluster.Spec.ControlPlane.Address = address
 	return cluster
@@ -151,7 +153,7 @@ func pinnedCluster(name, address string) *v1alpha1.KubernetesCluster {
 func addressReader(t *testing.T, objects ...client.Object) AddressReader {
 	t.Helper()
 	scheme := runtime.NewScheme()
-	if err := v1alpha1.AddToScheme(scheme); err != nil {
+	if err := bedrockapi.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
 	}
 	scheme.AddKnownTypeWithName(fabric.IPGVK, &unstructured.Unstructured{})
@@ -200,18 +202,18 @@ func TestTakenFeedsNextFreeAddress(t *testing.T) {
 }
 
 func TestSubnetGatewayUsesTheSpecThenTheDefault(t *testing.T) {
-	explicit := v1alpha1.Subnet{Spec: v1alpha1.SubnetSpec{CIDR: "10.100.0.0/24", Gateway: "10.100.0.254"}}
+	explicit := networkv1.Subnet{Spec: networkv1.SubnetSpec{CIDR: "10.100.0.0/24", Gateway: "10.100.0.254"}}
 	if got, err := SubnetGateway(explicit); err != nil || got != addr("10.100.0.254") {
 		t.Fatalf("got %v %v", got, err)
 	}
-	implicit := v1alpha1.Subnet{Spec: v1alpha1.SubnetSpec{CIDR: "10.100.0.0/24"}}
+	implicit := networkv1.Subnet{Spec: networkv1.SubnetSpec{CIDR: "10.100.0.0/24"}}
 	if got, err := SubnetGateway(implicit); err != nil || got != addr("10.100.0.1") {
 		t.Fatalf("got %v %v", got, err)
 	}
 }
 
 func TestPinnedAddressesAreTheSpecAddressesOfOtherClusters(t *testing.T) {
-	clusters := []v1alpha1.KubernetesCluster{*pinnedCluster("a", "10.100.0.20"), *pinnedCluster("b", "10.100.0.21"), *pinnedCluster("c", ""), *clusterWithAddress("d", "10.100.0.22")}
+	clusters := []computev1.KubernetesCluster{*pinnedCluster("a", "10.100.0.20"), *pinnedCluster("b", "10.100.0.21"), *pinnedCluster("c", ""), *clusterWithAddress("d", "10.100.0.22")}
 	got := pinnedAddresses(clusters, "a")
 	if len(got) != 1 || got[0] != addr("10.100.0.21") {
 		t.Fatalf("got %v", got)

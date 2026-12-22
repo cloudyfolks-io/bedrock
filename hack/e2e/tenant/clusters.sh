@@ -213,7 +213,7 @@ clusters_proof() {
 clusters_cluster() {
   local name=$1 address=${2:-}
   cat <<CLUSTER
-apiVersion: bedrock.cloudyfolks.io/v1alpha1
+apiVersion: compute.cloudyfolks.io/v1alpha1
 kind: KubernetesCluster
 metadata:
   name: $name
@@ -243,7 +243,7 @@ clusters_status_address() {
 }
 
 clusters_address_in_subnet() {
-  python3 -c 'import ipaddress, sys; sys.exit(0 if ipaddress.ip_address(sys.argv[1]) in ipaddress.ip_network(sys.argv[2]) else 1)' "$1" "$(kubectl -n "$NS" get subnet default -o jsonpath='{.spec.cidr}')"
+  python3 -c 'import ipaddress, sys; sys.exit(0 if ipaddress.ip_address(sys.argv[1]) in ipaddress.ip_network(sys.argv[2]) else 1)' "$1" "$(kubectl -n "$NS" get subnet.network.cloudyfolks.io default -o jsonpath='{.spec.cidr}')"
 }
 
 clusters_fabric_ips() {
@@ -392,7 +392,7 @@ clusters_ha_name=kha
 
 clusters_ha_cluster() {
   cat <<CLUSTER
-apiVersion: bedrock.cloudyfolks.io/v1alpha1
+apiVersion: compute.cloudyfolks.io/v1alpha1
 kind: KubernetesCluster
 metadata:
   name: $clusters_ha_name

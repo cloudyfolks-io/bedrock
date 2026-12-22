@@ -10,27 +10,27 @@ import (
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	networkv1 "github.com/cloudyfolks-io/bedrock/api/network/v1alpha1"
 )
 
-func subnetOf(namespace, name, cidr string) *v1alpha1.Subnet {
-	return &v1alpha1.Subnet{
+func subnetOf(namespace, name, cidr string) *networkv1.Subnet {
+	return &networkv1.Subnet{
 		ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name},
-		Spec:       v1alpha1.SubnetSpec{NetworkRef: "net", CIDR: cidr, DHCP: true},
+		Spec:       networkv1.SubnetSpec{NetworkRef: "net", CIDR: cidr, DHCP: true},
 	}
 }
 
-func networkOf(name, tenant, cidr string) *v1alpha1.Network {
-	return &v1alpha1.Network{
+func networkOf(name, tenant, cidr string) *networkv1.Network {
+	return &networkv1.Network{
 		ObjectMeta: metav1.ObjectMeta{Name: name},
-		Spec:       v1alpha1.NetworkSpec{TenantRef: tenant, CIDR: cidr},
+		Spec:       networkv1.NetworkSpec{TenantRef: tenant, CIDR: cidr},
 	}
 }
 
-func networkOfRanges(name, tenant string, cidrs ...string) *v1alpha1.Network {
-	return &v1alpha1.Network{
+func networkOfRanges(name, tenant string, cidrs ...string) *networkv1.Network {
+	return &networkv1.Network{
 		ObjectMeta: metav1.ObjectMeta{Name: name},
-		Spec:       v1alpha1.NetworkSpec{TenantRef: tenant, CIDRs: cidrs},
+		Spec:       networkv1.NetworkSpec{TenantRef: tenant, CIDRs: cidrs},
 	}
 }
 
@@ -142,10 +142,10 @@ func TestSubnetNetworkRefAndCIDRAreImmutable(t *testing.T) {
 	}
 }
 
-func elasticIPOf(namespace, name, address string) *v1alpha1.ElasticIP {
-	return &v1alpha1.ElasticIP{
+func elasticIPOf(namespace, name, address string) *networkv1.ElasticIP {
+	return &networkv1.ElasticIP{
 		ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name},
-		Spec:       v1alpha1.ElasticIPSpec{ProviderNetwork: "public", Address: address},
+		Spec:       networkv1.ElasticIPSpec{ProviderNetwork: "public", Address: address},
 	}
 }
 
@@ -206,8 +206,8 @@ func TestElasticIPProviderNetworkIsOptionalButAnAddressNeedsIt(t *testing.T) {
 func TestSecurityGroupNameMustBeADNSLabel(t *testing.T) {
 	c, _ := testEnv(t)
 	ns := newNamespace(t, "crd", unique(t, "p"))
-	group := func(name string) *v1alpha1.SecurityGroup {
-		return &v1alpha1.SecurityGroup{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name}}
+	group := func(name string) *networkv1.SecurityGroup {
+		return &networkv1.SecurityGroup{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name}}
 	}
 	requireAccepted(t, c, group("web"))
 	requireRejected(t, c, group("a.b"), "the name must be a DNS label")
@@ -231,11 +231,11 @@ func TestNetworkStatusSubnetsRoundTrip(t *testing.T) {
 	ctx := context.Background()
 	network := networkOf(unique(t, "st"), "acme", "10.100.0.0/16")
 	requireAccepted(t, c, network)
-	network.Status.Subnets = []v1alpha1.NetworkSubnetStatus{{Namespace: "p1", Name: "a", CIDR: "10.100.1.0/24"}, {Namespace: "p1", Name: "b", CIDR: "10.100.2.0/24"}}
+	network.Status.Subnets = []networkv1.NetworkSubnetStatus{{Namespace: "p1", Name: "a", CIDR: "10.100.1.0/24"}, {Namespace: "p1", Name: "b", CIDR: "10.100.2.0/24"}}
 	if err := c.Status().Update(ctx, network); err != nil {
 		t.Fatal(err)
 	}
-	var got v1alpha1.Network
+	var got networkv1.Network
 	if err := c.Get(ctx, client.ObjectKeyFromObject(network), &got); err != nil {
 		t.Fatal(err)
 	}
@@ -243,13 +243,13 @@ func TestNetworkStatusSubnetsRoundTrip(t *testing.T) {
 		t.Fatalf("status %+v", got.Status.Subnets)
 	}
 	duplicate := got.DeepCopy()
-	duplicate.Status.Subnets = []v1alpha1.NetworkSubnetStatus{{Namespace: "p1", Name: "a", CIDR: "10.100.1.0/24"}, {Namespace: "p1", Name: "a", CIDR: "10.100.9.0/24"}}
+	duplicate.Status.Subnets = []networkv1.NetworkSubnetStatus{{Namespace: "p1", Name: "a", CIDR: "10.100.1.0/24"}, {Namespace: "p1", Name: "a", CIDR: "10.100.9.0/24"}}
 	if err := c.Status().Update(ctx, duplicate); err == nil {
 		t.Fatal("a duplicate list key must be refused")
 	}
 	crowded := got.DeepCopy()
 	for i := 0; i <= 512; i++ {
-		crowded.Status.Subnets = append(crowded.Status.Subnets, v1alpha1.NetworkSubnetStatus{Namespace: "p1", Name: unique(t, "s"), CIDR: "10.100.1.0/24"})
+		crowded.Status.Subnets = append(crowded.Status.Subnets, networkv1.NetworkSubnetStatus{Namespace: "p1", Name: unique(t, "s"), CIDR: "10.100.1.0/24"})
 	}
 	if err := c.Status().Update(ctx, crowded); err == nil {
 		t.Fatal("more than 512 entries must be refused")

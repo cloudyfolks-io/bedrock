@@ -24,7 +24,9 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
+	storagev1 "github.com/cloudyfolks-io/bedrock/api/storage/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/backup/target"
 	"github.com/cloudyfolks-io/bedrock/internal/settings"
 	"github.com/cloudyfolks-io/bedrock/internal/ssa"
@@ -101,7 +103,7 @@ func (r *TargetReconciler) Reconcile(ctx context.Context, _ ctrl.Request) (ctrl.
 }
 
 func unavailable(reason, message string) *metav1.Condition {
-	return &metav1.Condition{Type: v1alpha1.ConditionBackupTargetAvailable, Status: metav1.ConditionFalse, Reason: reason, Message: message}
+	return &metav1.Condition{Type: platformv1.ConditionBackupTargetAvailable, Status: metav1.ConditionFalse, Reason: reason, Message: message}
 }
 
 // reportLocation mirrors the phase of the BackupStorageLocation in the
@@ -125,7 +127,7 @@ func (r *TargetReconciler) reportLocation(ctx context.Context, result ctrl.Resul
 }
 
 func locationCondition(location *unstructured.Unstructured, missing bool) metav1.Condition {
-	condition := metav1.Condition{Type: v1alpha1.ConditionBackupTargetAvailable}
+	condition := metav1.Condition{Type: platformv1.ConditionBackupTargetAvailable}
 	phase, _, _ := unstructured.NestedString(location.Object, "status", "phase")
 	message, _, _ := unstructured.NestedString(location.Object, "status", "message")
 	switch {
@@ -155,17 +157,17 @@ func cmpOr(value, fallback string) string {
 // setAvailable writes the condition to the Cluster, or removes it for nil.
 // A cluster without its Cluster object has nothing to report on.
 func (r *TargetReconciler) setAvailable(ctx context.Context, condition *metav1.Condition) error {
-	var cluster v1alpha1.Cluster
-	if err := r.Client.Get(ctx, client.ObjectKey{Name: v1alpha1.ClusterName}, &cluster); err != nil {
+	var cluster platformv1.Cluster
+	if err := r.Client.Get(ctx, client.ObjectKey{Name: platformv1.ClusterName}, &cluster); err != nil {
 		return client.IgnoreNotFound(err)
 	}
 	patched := cluster.DeepCopy()
 	if condition == nil {
-		meta.RemoveStatusCondition(&patched.Status.Conditions, v1alpha1.ConditionBackupTargetAvailable)
+		meta.RemoveStatusCondition(&patched.Status.Conditions, platformv1.ConditionBackupTargetAvailable)
 	} else {
 		next := *condition
 		next.ObservedGeneration = cluster.Generation
-		v1alpha1.SetCondition(&patched.Status.Conditions, next)
+		commonv1.SetCondition(&patched.Status.Conditions, next)
 	}
 	if equality.Semantic.DeepEqual(cluster.Status, patched.Status) {
 		return nil
@@ -185,7 +187,7 @@ func (r *TargetReconciler) finish(err error) (ctrl.Result, error) {
 }
 
 func (r *TargetReconciler) warn(settingName, reason, message string) {
-	ref := &v1alpha1.Setting{ObjectMeta: metav1.ObjectMeta{Name: settingName}}
+	ref := &platformv1.Setting{ObjectMeta: metav1.ObjectMeta{Name: settingName}}
 	r.Recorder.Event(ref, corev1.EventTypeWarning, reason, message)
 }
 
@@ -226,7 +228,7 @@ func (r *TargetReconciler) applyAll(ctx context.Context, tgt target.Target, secr
 		StorageLocation(tgt, secret.Data[keyCA]),
 	}
 	for _, obj := range objects {
-		if err := ssa.Apply(ctx, r.Client, obj, v1alpha1.BackupFieldManager); err != nil {
+		if err := ssa.Apply(ctx, r.Client, obj, storagev1.BackupFieldManager); err != nil {
 			return err
 		}
 	}
@@ -292,7 +294,7 @@ func (r *TargetReconciler) dropStaleRepositories(ctx context.Context) error {
 		removed = append(removed, repository.GetName())
 	}
 	if len(removed) > 0 {
-		ref := &v1alpha1.Setting{ObjectMeta: metav1.ObjectMeta{Name: TargetSettingKey}}
+		ref := &platformv1.Setting{ObjectMeta: metav1.ObjectMeta{Name: TargetSettingKey}}
 		r.Recorder.Eventf(ref, corev1.EventTypeNormal, ReasonStaleRepositoriesRemoved, "removed the Velero BackupRepositories %s of an earlier backup location; the next backups make new ones", strings.Join(removed, ", "))
 	}
 	return nil
@@ -314,7 +316,7 @@ func deleteOwned(ctx context.Context, c client.Client, obj client.Object) error 
 	if err != nil {
 		return err
 	}
-	if _, owned := obj.GetLabels()[v1alpha1.LabelKind]; !owned {
+	if _, owned := obj.GetLabels()[commonv1.LabelKind]; !owned {
 		return nil
 	}
 	return client.IgnoreNotFound(c.Delete(ctx, obj))
@@ -325,7 +327,7 @@ func isVeleroMissing(err error) bool {
 }
 
 func settingValue(ctx context.Context, c client.Client, key string) (string, error) {
-	setting := &v1alpha1.Setting{}
+	setting := &platformv1.Setting{}
 	err := c.Get(ctx, types.NamespacedName{Name: key}, setting)
 	if err != nil && !apierrors.IsNotFound(err) {
 		return "", err
@@ -354,6 +356,6 @@ func backupSettingNames(obj client.Object) bool {
 func (r *TargetReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		Named("backup-target").
-		Watches(&v1alpha1.Setting{}, handler.EnqueueRequestsFromMapFunc(toSingleRequest), builder.WithPredicates(predicate.NewPredicateFuncs(backupSettingNames))).
+		Watches(&platformv1.Setting{}, handler.EnqueueRequestsFromMapFunc(toSingleRequest), builder.WithPredicates(predicate.NewPredicateFuncs(backupSettingNames))).
 		Complete(r)
 }

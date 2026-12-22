@@ -11,7 +11,7 @@ import (
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	iamv1 "github.com/cloudyfolks-io/bedrock/api/iam/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/authn/methods"
 	"github.com/cloudyfolks-io/bedrock/internal/release"
 	"github.com/cloudyfolks-io/bedrock/internal/saxess"
@@ -19,16 +19,16 @@ import (
 
 const testConsoleRedirect = "https://console.example.test/oauth/callback"
 
-func consoleClientSpec() v1alpha1.OAuthClientSpec {
-	return v1alpha1.OAuthClientSpec{
+func consoleClientSpec() iamv1.OAuthClientSpec {
+	return iamv1.OAuthClientSpec{
 		ClientID: "bedrock-console", Public: true,
 		RedirectURIs: []string{testConsoleRedirect, "https://console.example.test/other"},
-		GrantTypes:   []string{v1alpha1.GrantAuthorizationCode},
+		GrantTypes:   []string{iamv1.GrantAuthorizationCode},
 	}
 }
 
-func consoleRequestSpec() v1alpha1.AuthRequestSpec {
-	return v1alpha1.AuthRequestSpec{
+func consoleRequestSpec() iamv1.AuthRequestSpec {
+	return iamv1.AuthRequestSpec{
 		ClientID: "bedrock-console", RedirectURI: testConsoleRedirect,
 		ResponseType: "code", CodeChallenge: "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM", CodeChallengeMethod: "S256",
 	}
@@ -38,16 +38,16 @@ func TestSAxessRequiresExactConsoleAuthorization(t *testing.T) {
 	cfg := SAxessConfig{ClientID: "bedrock-console", RedirectURI: testConsoleRedirect}
 	for _, tc := range []struct {
 		name   string
-		change func(*v1alpha1.AuthRequestSpec, *v1alpha1.OAuthClientSpec)
+		change func(*iamv1.AuthRequestSpec, *iamv1.OAuthClientSpec)
 	}{
 		{"console", nil},
-		{"cli", func(r *v1alpha1.AuthRequestSpec, _ *v1alpha1.OAuthClientSpec) { r.ClientID = "bedrock-cli" }},
-		{"other registered redirect", func(r *v1alpha1.AuthRequestSpec, c *v1alpha1.OAuthClientSpec) { r.RedirectURI = c.RedirectURIs[1] }},
-		{"unregistered redirect", func(_ *v1alpha1.AuthRequestSpec, c *v1alpha1.OAuthClientSpec) { c.RedirectURIs = nil }},
-		{"device", func(r *v1alpha1.AuthRequestSpec, _ *v1alpha1.OAuthClientSpec) { r.DeviceRequest = "device" }},
-		{"no code", func(r *v1alpha1.AuthRequestSpec, _ *v1alpha1.OAuthClientSpec) { r.ResponseType = "token" }},
-		{"plain", func(r *v1alpha1.AuthRequestSpec, _ *v1alpha1.OAuthClientSpec) { r.CodeChallengeMethod = "plain" }},
-		{"invalid PKCE", func(r *v1alpha1.AuthRequestSpec, _ *v1alpha1.OAuthClientSpec) { r.CodeChallenge = "abc" }},
+		{"cli", func(r *iamv1.AuthRequestSpec, _ *iamv1.OAuthClientSpec) { r.ClientID = "bedrock-cli" }},
+		{"other registered redirect", func(r *iamv1.AuthRequestSpec, c *iamv1.OAuthClientSpec) { r.RedirectURI = c.RedirectURIs[1] }},
+		{"unregistered redirect", func(_ *iamv1.AuthRequestSpec, c *iamv1.OAuthClientSpec) { c.RedirectURIs = nil }},
+		{"device", func(r *iamv1.AuthRequestSpec, _ *iamv1.OAuthClientSpec) { r.DeviceRequest = "device" }},
+		{"no code", func(r *iamv1.AuthRequestSpec, _ *iamv1.OAuthClientSpec) { r.ResponseType = "token" }},
+		{"plain", func(r *iamv1.AuthRequestSpec, _ *iamv1.OAuthClientSpec) { r.CodeChallengeMethod = "plain" }},
+		{"invalid PKCE", func(r *iamv1.AuthRequestSpec, _ *iamv1.OAuthClientSpec) { r.CodeChallenge = "abc" }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			req, oauth := consoleRequestSpec(), consoleClientSpec()
@@ -117,17 +117,17 @@ func TestSAxessApprovalUsesBoundBrowserAndLocalMFA(t *testing.T) {
 	spec := consoleRequestSpec()
 	spec.ExpiresAt = metav1.NewTime(time.Now().Add(5 * time.Minute))
 	create(t, h.client,
-		&v1alpha1.OAuthClient{
+		&iamv1.OAuthClient{
 			ObjectMeta: metav1.ObjectMeta{Name: spec.ClientID, Namespace: release.SystemNamespace},
 			Spec:       consoleClientSpec(),
 		},
-		&v1alpha1.AuthRequest{
+		&iamv1.AuthRequest{
 			ObjectMeta: metav1.ObjectMeta{Name: "saxessauthrequest000000001", Namespace: release.SystemNamespace},
 			Spec:       spec,
 		},
-		&v1alpha1.Group{
-			ObjectMeta: metav1.ObjectMeta{Name: v1alpha1.GroupAdmins, Namespace: release.SystemNamespace},
-			Spec:       v1alpha1.GroupSpec{Members: []string{user.Name}, RequireSecondFactor: true},
+		&iamv1.Group{
+			ObjectMeta: metav1.ObjectMeta{Name: iamv1.GroupAdmins, Namespace: release.SystemNamespace},
+			Spec:       iamv1.GroupSpec{Members: []string{user.Name}, RequireSecondFactor: true},
 		},
 	)
 	const id = "saxessauthrequest000000001"
@@ -167,7 +167,7 @@ func TestSAxessApprovalUsesBoundBrowserAndLocalMFA(t *testing.T) {
 	backend.onRedeem = func() {
 		// Simulate a concurrent challenge refresh after backend redemption but
 		// before the approval's AuthRequest CAS.
-		if _, err := h.store.SaveLogin(context.Background(), id, func(current v1alpha1.AuthRequest) v1alpha1.AuthRequest {
+		if _, err := h.store.SaveLogin(context.Background(), id, func(current iamv1.AuthRequest) iamv1.AuthRequest {
 			current.Status.Login.CSRFHash = "rotated"
 			return current
 		}); err != nil {
@@ -214,8 +214,8 @@ func TestSAxessApprovalUsesBoundBrowserAndLocalMFA(t *testing.T) {
 	})
 	t.Run("demoted during MFA", func(t *testing.T) {
 		ctx := context.Background()
-		var admins v1alpha1.Group
-		if err := h.client.Get(ctx, objectKey(v1alpha1.GroupAdmins), &admins); err != nil {
+		var admins iamv1.Group
+		if err := h.client.Get(ctx, objectKey(iamv1.GroupAdmins), &admins); err != nil {
 			t.Fatal(err)
 		}
 		admins.Spec.Members = nil
@@ -242,8 +242,8 @@ func TestSAxessApprovalUsesBoundBrowserAndLocalMFA(t *testing.T) {
 func assertSAxessMFABlocked(t *testing.T, h harness, browser *http.Client, baseURL, id, user, csrf, code string) {
 	t.Helper()
 	ctx := context.Background()
-	key := objectKey(v1alpha1.CredentialName(user, v1alpha1.MethodTOTP))
-	var before, after v1alpha1.Credential
+	key := objectKey(iamv1.CredentialName(user, iamv1.MethodTOTP))
+	var before, after iamv1.Credential
 	if err := h.client.Get(ctx, key, &before); err != nil {
 		t.Fatal(err)
 	}
@@ -278,10 +278,10 @@ func TestSAxessPollReportsExpired(t *testing.T) {
 	spec.ExpiresAt = metav1.NewTime(time.Now().Add(5 * time.Minute))
 	const id = "saxessexpiredrequest000001"
 	create(t, h.client,
-		&v1alpha1.OAuthClient{ObjectMeta: metav1.ObjectMeta{Name: spec.ClientID, Namespace: release.SystemNamespace}, Spec: consoleClientSpec()},
-		&v1alpha1.AuthRequest{ObjectMeta: metav1.ObjectMeta{Name: id, Namespace: release.SystemNamespace}, Spec: spec},
-		&v1alpha1.AuthRequest{ObjectMeta: metav1.ObjectMeta{Name: "saxesstenantrequest0000001", Namespace: release.SystemNamespace}, Spec: spec},
-		&v1alpha1.Group{ObjectMeta: metav1.ObjectMeta{Name: v1alpha1.GroupAdmins, Namespace: release.SystemNamespace}, Spec: v1alpha1.GroupSpec{Members: []string{user.Name}}},
+		&iamv1.OAuthClient{ObjectMeta: metav1.ObjectMeta{Name: spec.ClientID, Namespace: release.SystemNamespace}, Spec: consoleClientSpec()},
+		&iamv1.AuthRequest{ObjectMeta: metav1.ObjectMeta{Name: id, Namespace: release.SystemNamespace}, Spec: spec},
+		&iamv1.AuthRequest{ObjectMeta: metav1.ObjectMeta{Name: "saxesstenantrequest0000001", Namespace: release.SystemNamespace}, Spec: spec},
+		&iamv1.Group{ObjectMeta: metav1.ObjectMeta{Name: iamv1.GroupAdmins, Namespace: release.SystemNamespace}, Spec: iamv1.GroupSpec{Members: []string{user.Name}}},
 	)
 	tenant := newBrowser(t, h.server)
 	tenantStart := challengeOf(t, send(t, tenant, http.MethodPost, h.server.URL+"/api/v1/login/start", "", map[string]string{"authRequest": "saxesstenantrequest0000001"}, nil))
@@ -306,7 +306,7 @@ func TestSAxessPollReportsExpired(t *testing.T) {
 	if pending.Type != ChallengeSAxess {
 		t.Fatalf("start: %+v", pending)
 	}
-	if _, err := h.store.SaveLogin(context.Background(), id, func(request v1alpha1.AuthRequest) v1alpha1.AuthRequest {
+	if _, err := h.store.SaveLogin(context.Background(), id, func(request iamv1.AuthRequest) iamv1.AuthRequest {
 		nonce, _ := saxessPending(request.Status.Login)
 		request.Status.Login.Upstream = nonce + "|" + time.Unix(0, 0).UTC().Format(time.RFC3339Nano)
 		return request

@@ -11,7 +11,7 @@ import (
 	"k8s.io/client-go/rest"
 	ctrl "sigs.k8s.io/controller-runtime"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	computev1 "github.com/cloudyfolks-io/bedrock/api/compute/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/kinds"
 	"github.com/cloudyfolks-io/bedrock/internal/network/fabric"
 )
@@ -48,30 +48,30 @@ func setupControllers(mgr ctrl.Manager) error {
 }
 
 func guestInfoFrom(cfg *rest.Config) GuestInfoFunc {
-	return func(ctx context.Context, namespace, name string) (v1alpha1.VMGuestAgent, error) {
+	return func(ctx context.Context, namespace, name string) (computev1.VMGuestAgent, error) {
 		target, err := kubeVirtURL(cfg, "apis", "subresources.kubevirt.io", "v1", "namespaces", namespace, "virtualmachineinstances", name, "guestosinfo")
 		if err != nil {
-			return v1alpha1.VMGuestAgent{}, err
+			return computev1.VMGuestAgent{}, err
 		}
 		httpClient, err := rest.HTTPClientFor(rest.CopyConfig(cfg))
 		if err != nil {
-			return v1alpha1.VMGuestAgent{}, err
+			return computev1.VMGuestAgent{}, err
 		}
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, target.String(), nil)
 		if err != nil {
-			return v1alpha1.VMGuestAgent{}, err
+			return computev1.VMGuestAgent{}, err
 		}
 		resp, err := httpClient.Do(req)
 		if err != nil {
-			return v1alpha1.VMGuestAgent{}, err
+			return computev1.VMGuestAgent{}, err
 		}
 		defer resp.Body.Close()
 		if resp.StatusCode != http.StatusOK {
-			return v1alpha1.VMGuestAgent{}, fmt.Errorf("the guest info request answered %d", resp.StatusCode)
+			return computev1.VMGuestAgent{}, fmt.Errorf("the guest info request answered %d", resp.StatusCode)
 		}
 		body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 		if err != nil {
-			return v1alpha1.VMGuestAgent{}, err
+			return computev1.VMGuestAgent{}, err
 		}
 		return GuestAgentFrom(body)
 	}

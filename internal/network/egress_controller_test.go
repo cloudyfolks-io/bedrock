@@ -12,7 +12,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	networkv1 "github.com/cloudyfolks-io/bedrock/api/network/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/network/fabric"
 	"github.com/cloudyfolks-io/bedrock/internal/network/fabrictest"
 )
@@ -52,7 +53,7 @@ func requireEgressObjects(t *testing.T, c client.Client, objects []*unstructured
 		}
 		managed := false
 		for _, field := range got.GetManagedFields() {
-			managed = managed || field.Manager == v1alpha1.NetworkFieldManager
+			managed = managed || field.Manager == networkv1.NetworkFieldManager
 		}
 		if !managed {
 			t.Errorf("%s has no network field manager", identity(got))
@@ -181,7 +182,7 @@ func TestEgressVrfWatch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	setting := &v1alpha1.Setting{}
+	setting := &platformv1.Setting{}
 	setting.Name, setting.Spec.Value = keyEgressVrfID, "1201"
 	r := UnderlayReconciler{Client: fake.NewClientBuilder().WithScheme(scheme).WithObjects(setting).Build()}
 	network := networkOf("tenant", "acme", "10.100.0.0/16")

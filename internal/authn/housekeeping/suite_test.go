@@ -15,7 +15,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	bedrockapi "github.com/cloudyfolks-io/bedrock/api"
+	iamv1 "github.com/cloudyfolks-io/bedrock/api/iam/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/release"
 )
 
@@ -29,7 +30,7 @@ func startTestEnv(t *testing.T) (client.Client, *rest.Config) {
 	if err := clientgoscheme.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
 	}
-	if err := v1alpha1.AddToScheme(scheme); err != nil {
+	if err := bedrockapi.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
 	}
 	env := &envtest.Environment{
@@ -69,9 +70,9 @@ func objectMeta(name string) metav1.ObjectMeta {
 	return metav1.ObjectMeta{Name: name, Namespace: release.SystemNamespace}
 }
 
-func authRequest(name string, expiresAt metav1.Time) *v1alpha1.AuthRequest {
-	return &v1alpha1.AuthRequest{
+func authRequest(name string, expiresAt metav1.Time) *iamv1.AuthRequest {
+	return &iamv1.AuthRequest{
 		ObjectMeta: objectMeta(name),
-		Spec:       v1alpha1.AuthRequestSpec{ClientID: "bedrock-cli", RedirectURI: "http://127.0.0.1/callback", Scopes: []string{"openid"}, ResponseType: "code", ExpiresAt: expiresAt},
+		Spec:       iamv1.AuthRequestSpec{ClientID: "bedrock-cli", RedirectURI: "http://127.0.0.1/callback", Scopes: []string{"openid"}, ResponseType: "code", ExpiresAt: expiresAt},
 	}
 }

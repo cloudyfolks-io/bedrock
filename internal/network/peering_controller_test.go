@@ -12,7 +12,9 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	networkv1 "github.com/cloudyfolks-io/bedrock/api/network/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/network/fabrictest"
 )
 
@@ -25,9 +27,9 @@ func reconcilePeering(t *testing.T, c client.Client, name string) reconcile.Resu
 	return result
 }
 
-func getPeering(t *testing.T, c client.Client, name string) v1alpha1.NetworkPeering {
+func getPeering(t *testing.T, c client.Client, name string) networkv1.NetworkPeering {
 	t.Helper()
-	var peering v1alpha1.NetworkPeering
+	var peering networkv1.NetworkPeering
 	if err := c.Get(context.Background(), client.ObjectKey{Name: name}, &peering); err != nil {
 		t.Fatal(err)
 	}
@@ -36,9 +38,9 @@ func getPeering(t *testing.T, c client.Client, name string) v1alpha1.NetworkPeer
 
 func createPeering(t *testing.T, c client.Client, name, a, b, connect string) {
 	t.Helper()
-	requireAccepted(t, c, &v1alpha1.NetworkPeering{
+	requireAccepted(t, c, &networkv1.NetworkPeering{
 		ObjectMeta: metav1.ObjectMeta{Name: name},
-		Spec:       v1alpha1.NetworkPeeringSpec{NetworkRefs: []string{a, b}, ConnectCIDR: connect},
+		Spec:       networkv1.NetworkPeeringSpec{NetworkRefs: []string{a, b}, ConnectCIDR: connect},
 	})
 }
 
@@ -95,7 +97,7 @@ func TestPeeringReconcilerRefusesAConnectCIDRThatAnOlderPeeringHolds(t *testing.
 	reconcilePeering(t, c, "peer-ab")
 	reconcilePeering(t, c, "peer-ad")
 	refused := getPeering(t, c, "peer-ad")
-	requireCondition(t, refused.Status.Conditions, v1alpha1.ConditionReady, metav1.ConditionFalse, ReasonConnectCIDRInUse)
+	requireCondition(t, refused.Status.Conditions, commonv1.ConditionReady, metav1.ConditionFalse, ReasonConnectCIDRInUse)
 	if refused.Status.ConnectCIDR != "" || getPeering(t, c, "peer-ab").Status.ConnectCIDR != "169.254.9.0/30" {
 		t.Fatalf("status %+v", refused.Status)
 	}
@@ -108,7 +110,7 @@ func TestPeeringReconcilerRefusesASecondPeeringOfTheSamePair(t *testing.T) {
 	createPeering(t, c, "peer-ba", b, a, "")
 	reconcilePeering(t, c, "peer-ab")
 	reconcilePeering(t, c, "peer-ba")
-	requireCondition(t, getPeering(t, c, "peer-ba").Status.Conditions, v1alpha1.ConditionReady, metav1.ConditionFalse, ReasonPeeringExists)
+	requireCondition(t, getPeering(t, c, "peer-ba").Status.Conditions, commonv1.ConditionReady, metav1.ConditionFalse, ReasonPeeringExists)
 }
 
 func TestPeeringReconcilerReadsTheAPIForUniqueness(t *testing.T) {
@@ -123,7 +125,7 @@ func TestPeeringReconcilerReadsTheAPIForUniqueness(t *testing.T) {
 		t.Fatal(err)
 	}
 	blind := interceptor.NewClient(watching, interceptor.Funcs{List: func(ctx context.Context, cl client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
-		if _, isPeerings := list.(*v1alpha1.NetworkPeeringList); isPeerings {
+		if _, isPeerings := list.(*networkv1.NetworkPeeringList); isPeerings {
 			return nil
 		}
 		return cl.List(ctx, list, opts...)
@@ -149,7 +151,7 @@ func TestPeeringReconcilerNeedsBothNetworks(t *testing.T) {
 	createPeering(t, c, "peer-ab", a, "ghost", "")
 	reconcilePeering(t, c, "peer-ab")
 	peering := getPeering(t, c, "peer-ab")
-	requireCondition(t, peering.Status.Conditions, v1alpha1.ConditionReady, metav1.ConditionFalse, ReasonNetworkNotFound)
+	requireCondition(t, peering.Status.Conditions, commonv1.ConditionReady, metav1.ConditionFalse, ReasonNetworkNotFound)
 	if peering.Status.ConnectCIDR == "" {
 		t.Fatal("the connect CIDR is recorded before the Networks exist")
 	}
@@ -165,19 +167,19 @@ func TestPeeringReconcilerIsReadyWhenBothVpcsProgrammedIt(t *testing.T) {
 	if result := reconcilePeering(t, c, "peer-ab"); result.RequeueAfter != waitRequeue {
 		t.Fatalf("result %+v", result)
 	}
-	requireCondition(t, getPeering(t, c, "peer-ab").Status.Conditions, v1alpha1.ConditionReady, metav1.ConditionFalse, ReasonPending)
+	requireCondition(t, getPeering(t, c, "peer-ab").Status.Conditions, commonv1.ConditionReady, metav1.ConditionFalse, ReasonPending)
 	if err := fabrictest.MarkVpcPeered(context.Background(), c, a, b); err != nil {
 		t.Fatal(err)
 	}
 	reconcilePeering(t, c, "peer-ab")
-	requireCondition(t, getPeering(t, c, "peer-ab").Status.Conditions, v1alpha1.ConditionReady, metav1.ConditionFalse, ReasonPending)
+	requireCondition(t, getPeering(t, c, "peer-ab").Status.Conditions, commonv1.ConditionReady, metav1.ConditionFalse, ReasonPending)
 	if err := fabrictest.MarkVpcPeered(context.Background(), c, b, a); err != nil {
 		t.Fatal(err)
 	}
 	if result := reconcilePeering(t, c, "peer-ab"); result.RequeueAfter != 0 {
 		t.Fatalf("result %+v", result)
 	}
-	requireCondition(t, getPeering(t, c, "peer-ab").Status.Conditions, v1alpha1.ConditionReady, metav1.ConditionTrue, ReasonProgrammed)
+	requireCondition(t, getPeering(t, c, "peer-ab").Status.Conditions, commonv1.ConditionReady, metav1.ConditionTrue, ReasonProgrammed)
 }
 
 func peeringsOfVpc(t *testing.T, c client.Client, name string) []any {
@@ -258,7 +260,7 @@ func TestNetworkReconcilerRemovesThePeeringFromBothVpcsOnDeletion(t *testing.T) 
 	if len(peeringsOfVpc(t, c, a)) != 1 || len(peeringsOfVpc(t, c, b)) != 1 {
 		t.Fatal("the peering must be programmed first")
 	}
-	if err := c.Delete(context.Background(), &v1alpha1.NetworkPeering{ObjectMeta: metav1.ObjectMeta{Name: "peer-ab"}}); err != nil {
+	if err := c.Delete(context.Background(), &networkv1.NetworkPeering{ObjectMeta: metav1.ObjectMeta{Name: "peer-ab"}}); err != nil {
 		t.Fatal(err)
 	}
 	reconcileNetwork(t, c, a)
@@ -273,7 +275,7 @@ func TestNetworkReconcilerRemovesThePeeringFromBothVpcsOnDeletion(t *testing.T) 
 func TestNetworkReconcilerWritesTheStaticRoutesOfTheNetwork(t *testing.T) {
 	c := cleanEnv(t)
 	network := networkOf(unique(t, "net"), "acme", "10.100.0.0/16")
-	network.Spec.StaticRoutes = []v1alpha1.NetworkStaticRoute{{CIDR: "10.50.0.0/16", NextHop: "10.100.0.9"}}
+	network.Spec.StaticRoutes = []networkv1.NetworkStaticRoute{{CIDR: "10.50.0.0/16", NextHop: "10.100.0.9"}}
 	requireAccepted(t, c, network)
 	reconcileNetwork(t, c, network.Name)
 	requireEqual(t, "routes", routesOfVpc(t, c, network.Name), []any{route("10.50.0.0/16", "10.100.0.9")})
@@ -304,7 +306,7 @@ func TestPeeringReconcilerKeepsTheConnectCIDROnAConfigError(t *testing.T) {
 	if recorded == "" {
 		t.Fatal("no connect CIDR recorded")
 	}
-	broken := &v1alpha1.Setting{ObjectMeta: metav1.ObjectMeta{Name: "network.peering.range"}, Spec: v1alpha1.SettingSpec{Value: "not-a-cidr"}}
+	broken := &platformv1.Setting{ObjectMeta: metav1.ObjectMeta{Name: "network.peering.range"}, Spec: platformv1.SettingSpec{Value: "not-a-cidr"}}
 	if err := c.Create(context.Background(), broken); err != nil {
 		t.Fatal(err)
 	}
@@ -320,7 +322,7 @@ func TestPeeringReconcilerKeepsTheConnectCIDROnAConfigError(t *testing.T) {
 func setConnectCIDR(t *testing.T, c client.Client, name, cidr string) {
 	t.Helper()
 	// The reconciler's own field manager owns the connect network, as on a cluster before the upgrade.
-	pending := falseCondition(v1alpha1.ConditionReady, 1, ReasonPending, "waiting for Fabric")
+	pending := falseCondition(commonv1.ConditionReady, 1, ReasonPending, "waiting for Fabric")
 	if _, err := (&NetworkPeeringReconciler{Client: c}).publish(context.Background(), getPeering(t, c, name), cidr, pending); err != nil {
 		t.Fatal(err)
 	}
@@ -328,8 +330,8 @@ func setConnectCIDR(t *testing.T, c client.Client, name, cidr string) {
 
 func peerVpcsOf(t *testing.T, c client.Client, network string) []string {
 	t.Helper()
-	var peerings v1alpha1.NetworkPeeringList
-	var networks v1alpha1.NetworkList
+	var peerings networkv1.NetworkPeeringList
+	var networks networkv1.NetworkList
 	if err := c.List(context.Background(), &peerings); err != nil {
 		t.Fatal(err)
 	}
@@ -357,7 +359,7 @@ func TestPeeringReconcilerKeepsAnEstablishedPeeringWhoseRangesOverlap(t *testing
 		if got.Status.ConnectCIDR != want {
 			t.Fatalf("%s lost its connect network: %+v", name, got.Status)
 		}
-		if ready := meta.FindStatusCondition(got.Status.Conditions, v1alpha1.ConditionReady); ready == nil || ready.Reason == ReasonCIDROverlap {
+		if ready := meta.FindStatusCondition(got.Status.Conditions, commonv1.ConditionReady); ready == nil || ready.Reason == ReasonCIDROverlap {
 			t.Fatalf("%s must not be refused: %+v", name, ready)
 		}
 	}
@@ -378,7 +380,7 @@ func TestPeeringReconcilerRefusesAnIdenticalRouteAndAdmitsANestedOne(t *testing.
 		reconcilePeering(t, c, name)
 	}
 	refused := getPeering(t, c, "peer-same")
-	requireCondition(t, refused.Status.Conditions, v1alpha1.ConditionReady, metav1.ConditionFalse, ReasonCIDROverlap)
+	requireCondition(t, refused.Status.Conditions, commonv1.ConditionReady, metav1.ConditionFalse, ReasonCIDROverlap)
 	if refused.Status.ConnectCIDR != "" {
 		t.Fatalf("a refused peering has no connect network: %+v", refused.Status)
 	}

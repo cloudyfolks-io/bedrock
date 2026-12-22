@@ -10,7 +10,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	networkv1 "github.com/cloudyfolks-io/bedrock/api/network/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/settings"
 )
 
@@ -128,7 +128,7 @@ func CheckExcludeIPs(cidr string, excludes []string) *Violation {
 	return nil
 }
 
-func NetworkAllowed(namespaceTenant string, network v1alpha1.Network) *Violation {
+func NetworkAllowed(namespaceTenant string, network networkv1.Network) *Violation {
 	if namespaceTenant == "" || namespaceTenant != network.Spec.TenantRef {
 		return &Violation{Reason: ReasonNetworkNotOwned, Message: "the Network belongs to another tenant"}
 	}

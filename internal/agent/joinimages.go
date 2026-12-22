@@ -6,7 +6,7 @@ import (
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/host"
 	"github.com/cloudyfolks-io/bedrock/internal/release"
 )
@@ -54,5 +54,5 @@ func joinImagesCondition(deps Deps, generation int64) []metav1.Condition {
 		return nil
 	}
 	message := fmt.Sprintf("%d of the %d images of the joined bundle are not imported yet", pending.Missing, len(pending.Images))
-	return []metav1.Condition{condition(v1alpha1.ConditionImagesImported, metav1.ConditionFalse, v1alpha1.ReasonImagesImporting, message, generation)}
+	return []metav1.Condition{condition(platformv1.ConditionImagesImported, metav1.ConditionFalse, platformv1.ReasonImagesImporting, message, generation)}
 }

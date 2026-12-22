@@ -5,7 +5,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/k0s"
 	"github.com/cloudyfolks-io/bedrock/internal/settings"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -31,17 +32,17 @@ func (k *kubeletValues) Set(pair string) error {
 	return nil
 }
 
-func kubeletSettingObjects(values map[string]string) []v1alpha1.Setting {
+func kubeletSettingObjects(values map[string]string) []platformv1.Setting {
 	keys := make([]string, 0, len(values))
 	for key := range values {
 		keys = append(keys, key)
 	}
 	slices.Sort(keys)
-	out := make([]v1alpha1.Setting, 0, len(keys))
+	out := make([]platformv1.Setting, 0, len(keys))
 	for _, key := range keys {
-		out = append(out, v1alpha1.Setting{
-			ObjectMeta: metav1.ObjectMeta{Name: key, Labels: map[string]string{v1alpha1.LabelKind: "Setting", v1alpha1.LabelName: key}},
-			Spec:       v1alpha1.SettingSpec{Value: values[key]},
+		out = append(out, platformv1.Setting{
+			ObjectMeta: metav1.ObjectMeta{Name: key, Labels: map[string]string{commonv1.LabelKind: "Setting", commonv1.LabelName: key}},
+			Spec:       platformv1.SettingSpec{Value: values[key]},
 		})
 	}
 	return out

@@ -13,7 +13,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	sigyaml "sigs.k8s.io/yaml"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 )
 
 func TestAlertmanagerLegacyRoutesMatchTheSource(t *testing.T) {
@@ -116,13 +116,13 @@ func TestAlertmanagerStatusDoesNotCertifyChangedRoutingSettings(t *testing.T) {
 				setSetting(t, c, name, value)
 			}
 			ctx := context.Background()
-			var list v1alpha1.SettingList
+			var list platformv1.SettingList
 			if err := c.List(ctx, &list); err != nil {
 				t.Fatal(err)
 			}
 			previous := routingSettingsRevisions(list.Items)
 			r.Client = applyWithRoutingChange{Client: c, change: func(ctx context.Context) error {
-				var setting v1alpha1.Setting
+				var setting platformv1.Setting
 				if err := c.Get(ctx, client.ObjectKey{Name: name}, &setting); err != nil {
 					return err
 				}
@@ -130,7 +130,7 @@ func TestAlertmanagerStatusDoesNotCertifyChangedRoutingSettings(t *testing.T) {
 					if err := c.Delete(ctx, &setting); err != nil {
 						return err
 					}
-					return c.Create(ctx, &v1alpha1.Setting{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: setting.Spec})
+					return c.Create(ctx, &platformv1.Setting{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: setting.Spec})
 				}
 				setting.Spec.Value = "https://example.test/changed"
 				return c.Update(ctx, &setting)
@@ -139,7 +139,7 @@ func TestAlertmanagerStatusDoesNotCertifyChangedRoutingSettings(t *testing.T) {
 			if err == nil || !strings.Contains(err.Error(), "settings changed during reconciliation") {
 				t.Fatalf("expected a reconciliation retry, got %v", err)
 			}
-			var profile v1alpha1.Setting
+			var profile platformv1.Setting
 			if err := c.Get(ctx, client.ObjectKey{Name: routingProfileSetting}, &profile); err != nil {
 				t.Fatal(err)
 			}
@@ -210,7 +210,7 @@ func TestObservabilityDisablesLegacyRoutingWhenARequiredURLDisappears(t *testing
 	if !strings.Contains(string(secret.Data[alertmanagerKey]), "https://example.test/info") {
 		t.Fatal("the legacy route was not applied")
 	}
-	var info v1alpha1.Setting
+	var info platformv1.Setting
 	if err := c.Get(ctx, client.ObjectKey{Name: infoSetting}, &info); err != nil {
 		t.Fatal(err)
 	}

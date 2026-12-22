@@ -17,7 +17,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/release"
 )
 
@@ -54,8 +54,8 @@ func renderUnknownKind(AddonInput) (Rendered, error) {
 
 func clusterCondition(t *testing.T, c client.Client, conditionType string) *metav1.Condition {
 	t.Helper()
-	var cluster v1alpha1.Cluster
-	if err := c.Get(context.Background(), client.ObjectKey{Name: v1alpha1.ClusterName}, &cluster); err != nil {
+	var cluster platformv1.Cluster
+	if err := c.Get(context.Background(), client.ObjectKey{Name: platformv1.ClusterName}, &cluster); err != nil {
 		return nil
 	}
 	for i := range cluster.Status.Conditions {
@@ -73,7 +73,7 @@ func TestAddonReconcilerAppliesProbesAndSkips(t *testing.T) {
 	if err := c.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: release.SystemNamespace}}); err != nil {
 		t.Fatal(err)
 	}
-	cluster := &v1alpha1.Cluster{ObjectMeta: metav1.ObjectMeta{Name: v1alpha1.ClusterName}, Spec: v1alpha1.ClusterSpec{API: v1alpha1.APISpec{VIP: "10.0.0.250"}}}
+	cluster := &platformv1.Cluster{ObjectMeta: metav1.ObjectMeta{Name: platformv1.ClusterName}, Spec: platformv1.ClusterSpec{API: platformv1.APISpec{VIP: "10.0.0.250"}}}
 	if err := c.Create(ctx, cluster); err != nil {
 		t.Fatal(err)
 	}
@@ -87,13 +87,13 @@ func TestAddonReconcilerAppliesProbesAndSkips(t *testing.T) {
 		{Name: "extra", Condition: "ExtraReady", Render: skipWithCondition},
 		{Name: "unknown", Condition: "UnknownReady", Render: renderUnknownKind},
 	}
-	if err := (&AddonReconciler{Client: mgr.GetClient(), Bundle: release.Bundle{Spec: v1alpha1.ReleaseSpec{Version: "v0.2.0"}}, Addons: addons, Interval: time.Second, ReadyInterval: time.Second}).SetupWithManager(mgr); err != nil {
+	if err := (&AddonReconciler{Client: mgr.GetClient(), Bundle: release.Bundle{Spec: platformv1.ReleaseSpec{Version: "v0.2.0"}}, Addons: addons, Interval: time.Second, ReadyInterval: time.Second}).SetupWithManager(mgr); err != nil {
 		t.Fatal(err)
 	}
 	go func() { _ = mgr.Start(ctx) }()
 
 	for _, recorded := range []string{"", "v0.1.0", "v0.3.0", "v0.2.0"} {
-		if err := c.Get(ctx, client.ObjectKey{Name: v1alpha1.ClusterName}, cluster); err != nil {
+		if err := c.Get(ctx, client.ObjectKey{Name: platformv1.ClusterName}, cluster); err != nil {
 			t.Fatal(err)
 		}
 		cluster.Status.Version = recorded
@@ -148,7 +148,7 @@ func TestAddonReconcilerAppliesProbesAndSkips(t *testing.T) {
 func TestAddonInputReadsThePlatformCA(t *testing.T) {
 	c, _ := StartTestEnv(t)
 	ctx := context.Background()
-	cluster := v1alpha1.Cluster{ObjectMeta: metav1.ObjectMeta{Name: v1alpha1.ClusterName}, Spec: v1alpha1.ClusterSpec{API: v1alpha1.APISpec{VIP: "10.0.0.250"}}}
+	cluster := platformv1.Cluster{ObjectMeta: metav1.ObjectMeta{Name: platformv1.ClusterName}, Spec: platformv1.ClusterSpec{API: platformv1.APISpec{VIP: "10.0.0.250"}}}
 	r := &AddonReconciler{Client: c}
 	in, err := r.input(ctx, cluster)
 	if err != nil {
@@ -175,7 +175,7 @@ func TestAddonInputReadsThePlatformCA(t *testing.T) {
 func TestAddonInputReadsTheRookMonFSIDOnlyWhenAdopting(t *testing.T) {
 	c, _ := StartTestEnv(t)
 	ctx := context.Background()
-	plain := v1alpha1.Cluster{ObjectMeta: metav1.ObjectMeta{Name: v1alpha1.ClusterName}, Spec: v1alpha1.ClusterSpec{API: v1alpha1.APISpec{VIP: "10.0.0.250"}}}
+	plain := platformv1.Cluster{ObjectMeta: metav1.ObjectMeta{Name: platformv1.ClusterName}, Spec: platformv1.ClusterSpec{API: platformv1.APISpec{VIP: "10.0.0.250"}}}
 	adopting := *plain.DeepCopy()
 	adopting.Spec.Storage.Adopt = adoptSpec()
 	r := &AddonReconciler{Client: c}

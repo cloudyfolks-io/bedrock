@@ -18,7 +18,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	iamv1 "github.com/cloudyfolks-io/bedrock/api/iam/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/authn/methods"
 	"github.com/cloudyfolks-io/bedrock/internal/authn/secret"
 	"github.com/cloudyfolks-io/bedrock/internal/release"
@@ -182,9 +182,9 @@ func TestUnicodeLookalikeUsernameFails(t *testing.T) {
 func TestEnrollInsideLoginOverHTTP(t *testing.T) {
 	h := newHarness(t, methods.NewRateLimiter(100, time.Minute))
 	createLocalUser(t, h.client, "alice")
-	create(t, h.client, &v1alpha1.Group{
+	create(t, h.client, &iamv1.Group{
 		ObjectMeta: metav1.ObjectMeta{Name: "ops", Namespace: release.SystemNamespace},
-		Spec:       v1alpha1.GroupSpec{Members: []string{"alice"}, RequireSecondFactor: true},
+		Spec:       iamv1.GroupSpec{Members: []string{"alice"}, RequireSecondFactor: true},
 	})
 	browser := newBrowser(t, h.server)
 	_, first := startLogin(t, h, browser)
@@ -273,23 +273,23 @@ func deviceLoginUntilConfirm(t *testing.T, h harness, userCode string) deviceLog
 
 func TestUpstreamCallbackChecksState(t *testing.T) {
 	h := newHarness(t, methods.NewRateLimiter(100, time.Minute))
-	carol := &v1alpha1.User{
+	carol := &iamv1.User{
 		ObjectMeta: metav1.ObjectMeta{Name: "carol", Namespace: release.SystemNamespace},
-		Spec:       v1alpha1.UserSpec{Username: "carol", Source: "dex", Methods: []string{v1alpha1.MethodOIDC}},
+		Spec:       iamv1.UserSpec{Username: "carol", Source: "dex", Methods: []string{iamv1.MethodOIDC}},
 	}
-	create(t, h.client, carol, &v1alpha1.IdentityProvider{
+	create(t, h.client, carol, &iamv1.IdentityProvider{
 		ObjectMeta: metav1.ObjectMeta{Name: "dex", Namespace: release.SystemNamespace},
-		Spec: v1alpha1.IdentityProviderSpec{
-			Type:        v1alpha1.MethodOIDC,
+		Spec: iamv1.IdentityProviderSpec{
+			Type:        iamv1.MethodOIDC,
 			DisplayName: "Dadehat SSO",
-			OIDC:        &v1alpha1.OIDCProvider{Issuer: "https://dex.example.test", ClientID: "bedrock"},
+			OIDC:        &iamv1.OIDCProvider{Issuer: "https://dex.example.test", ClientID: "bedrock"},
 			SecretRef:   "dex-client",
 		},
 	})
 	h.upstream.respondWith(methods.Subject{User: *carol, AMR: []string{"fed"}})
 	browser := newBrowser(t, h.server)
 	id, first := startLogin(t, h, browser)
-	if !reflect.DeepEqual(first.Providers, []methods.ProviderChoice{{Name: "dex", DisplayName: "Dadehat SSO", Type: v1alpha1.MethodOIDC}}) {
+	if !reflect.DeepEqual(first.Providers, []methods.ProviderChoice{{Name: "dex", DisplayName: "Dadehat SSO", Type: iamv1.MethodOIDC}}) {
 		t.Fatalf("providers %+v", first.Providers)
 	}
 	resp := send(t, browser, http.MethodPost, h.server.URL+"/api/v1/login/answer", first.CSRF, methods.Answer{Type: answerProvider, Provider: "dex"}, nil)
@@ -431,15 +431,15 @@ func TestUsernameLookupsAreRateLimitedPerClientIP(t *testing.T) {
 	createLocalUser(t, h.client, "alice")
 	create(t, h.client,
 		&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "corp-bind", Namespace: release.SystemNamespace}, Data: map[string][]byte{"bindPassword": []byte("bind")}},
-		&v1alpha1.IdentityProvider{
+		&iamv1.IdentityProvider{
 			ObjectMeta: metav1.ObjectMeta{Name: "corp", Namespace: release.SystemNamespace},
-			Spec: v1alpha1.IdentityProviderSpec{
-				Type:      v1alpha1.MethodLDAP,
+			Spec: iamv1.IdentityProviderSpec{
+				Type:      iamv1.MethodLDAP,
 				SecretRef: "corp-bind",
-				LDAP: &v1alpha1.LDAPProvider{
+				LDAP: &iamv1.LDAPProvider{
 					URL:        "ldaps://ldap.example.test",
 					BindDN:     "cn=reader",
-					UserSearch: v1alpha1.LDAPUserSearch{BaseDN: "ou=people", UsernameAttribute: "uid"},
+					UserSearch: iamv1.LDAPUserSearch{BaseDN: "ou=people", UsernameAttribute: "uid"},
 				},
 			},
 		},
@@ -543,7 +543,7 @@ func TestAnswerRefusesALoginDoneMeanwhile(t *testing.T) {
 	browser := newBrowser(t, h.server)
 	id, first := startLogin(t, h, browser)
 	h.reader.afterNextGet(isAuthRequest, func() {
-		advance(t, h, id, func(status v1alpha1.AuthRequestStatus) v1alpha1.AuthRequestStatus {
+		advance(t, h, id, func(status iamv1.AuthRequestStatus) iamv1.AuthRequestStatus {
 			status.Done = true
 			return status
 		})
@@ -566,7 +566,7 @@ func TestAnswerRefusesAConcurrentCSRFUse(t *testing.T) {
 	password := answerWith(t, h, browser, first.CSRF, methods.Answer{Type: methods.ChallengeUsername, Username: "alice"})
 	winner := secret.SHA256Hex("the answer that came first")
 	h.reader.afterNextGet(isAuthRequest, func() {
-		advance(t, h, id, func(status v1alpha1.AuthRequestStatus) v1alpha1.AuthRequestStatus {
+		advance(t, h, id, func(status iamv1.AuthRequestStatus) iamv1.AuthRequestStatus {
 			status.Login.CSRFHash = winner
 			return status
 		})
@@ -587,9 +587,9 @@ func TestAnswerRefusesAConcurrentCSRFUse(t *testing.T) {
 	}
 }
 
-func advance(t *testing.T, h harness, id string, change func(v1alpha1.AuthRequestStatus) v1alpha1.AuthRequestStatus) {
+func advance(t *testing.T, h harness, id string, change func(iamv1.AuthRequestStatus) iamv1.AuthRequestStatus) {
 	t.Helper()
-	var request v1alpha1.AuthRequest
+	var request iamv1.AuthRequest
 	if err := h.client.Get(context.Background(), client.ObjectKey{Namespace: release.SystemNamespace, Name: id}, &request); err != nil {
 		t.Errorf("read %s: %v", id, err)
 		return
@@ -623,9 +623,9 @@ func TestDeviceEntryIsRateLimited(t *testing.T) {
 func TestChallengeKeepsATOTPEnrolledMeanwhile(t *testing.T) {
 	h := newHarness(t, methods.NewRateLimiter(100, time.Minute))
 	user := createLocalUser(t, h.client, "alice")
-	create(t, h.client, &v1alpha1.Group{
+	create(t, h.client, &iamv1.Group{
 		ObjectMeta: metav1.ObjectMeta{Name: "ops", Namespace: release.SystemNamespace},
-		Spec:       v1alpha1.GroupSpec{Members: []string{"alice"}, RequireSecondFactor: true},
+		Spec:       iamv1.GroupSpec{Members: []string{"alice"}, RequireSecondFactor: true},
 	})
 	browser := newBrowser(t, h.server)
 	_, first := startLogin(t, h, browser)
@@ -634,8 +634,8 @@ func TestChallengeKeepsATOTPEnrolledMeanwhile(t *testing.T) {
 	if enroll.Type != methods.ChallengeTOTPEnroll || enroll.Enroll == nil {
 		t.Fatalf("enroll %+v", enroll)
 	}
-	key := client.ObjectKey{Namespace: release.SystemNamespace, Name: v1alpha1.CredentialName(user.Name, v1alpha1.MethodTOTP)}
-	var pending v1alpha1.Credential
+	key := client.ObjectKey{Namespace: release.SystemNamespace, Name: iamv1.CredentialName(user.Name, iamv1.MethodTOTP)}
+	var pending iamv1.Credential
 	if err := h.client.Get(context.Background(), key, &pending); err != nil {
 		t.Fatal(err)
 	}
@@ -644,7 +644,7 @@ func TestChallengeKeepsATOTPEnrolledMeanwhile(t *testing.T) {
 	if reloaded.Type != methods.ChallengeTOTPEnroll || reloaded.Enroll != nil || reloaded.Error != nil || reloaded.CSRF == "" {
 		t.Fatalf("a reload must not replace a credential enrolled meanwhile: %+v", reloaded)
 	}
-	var kept v1alpha1.Credential
+	var kept iamv1.Credential
 	if err := h.client.Get(context.Background(), key, &kept); err != nil || kept.UID != pending.UID || kept.Status.EnrolledAt == nil {
 		t.Fatalf("the enrolled credential must stay: %+v, %v", kept.Status, err)
 	}
@@ -660,7 +660,7 @@ func TestChallengeKeepsATOTPEnrolledMeanwhile(t *testing.T) {
 
 func markEnrolled(t *testing.T, h harness, key client.ObjectKey) {
 	t.Helper()
-	var credential v1alpha1.Credential
+	var credential iamv1.Credential
 	if err := h.client.Get(context.Background(), key, &credential); err != nil {
 		t.Errorf("read %s: %v", key.Name, err)
 		return
@@ -673,12 +673,12 @@ func markEnrolled(t *testing.T, h harness, key client.ObjectKey) {
 
 func TestUpstreamCallbackRefusesADenial(t *testing.T) {
 	h := newHarness(t, methods.NewRateLimiter(100, time.Minute))
-	create(t, h.client, &v1alpha1.IdentityProvider{
+	create(t, h.client, &iamv1.IdentityProvider{
 		ObjectMeta: metav1.ObjectMeta{Name: "dex", Namespace: release.SystemNamespace},
-		Spec: v1alpha1.IdentityProviderSpec{
-			Type:        v1alpha1.MethodOIDC,
+		Spec: iamv1.IdentityProviderSpec{
+			Type:        iamv1.MethodOIDC,
 			DisplayName: "Dadehat SSO",
-			OIDC:        &v1alpha1.OIDCProvider{Issuer: "https://dex.example.test", ClientID: "bedrock"},
+			OIDC:        &iamv1.OIDCProvider{Issuer: "https://dex.example.test", ClientID: "bedrock"},
 			SecretRef:   "dex-client",
 		},
 	})
@@ -731,7 +731,7 @@ func TestInternalErrorLogsTheCause(t *testing.T) {
 	h := newHarness(t, methods.NewRateLimiter(100, time.Minute))
 	browser := newBrowser(t, h.server)
 	_, first := startLogin(t, h, browser)
-	if err := h.client.Delete(context.Background(), &v1alpha1.OAuthClient{ObjectMeta: metav1.ObjectMeta{Name: "bedrock-cli", Namespace: release.SystemNamespace}}); err != nil {
+	if err := h.client.Delete(context.Background(), &iamv1.OAuthClient{ObjectMeta: metav1.ObjectMeta{Name: "bedrock-cli", Namespace: release.SystemNamespace}}); err != nil {
 		t.Fatal(err)
 	}
 	resp := send(t, browser, http.MethodPost, h.server.URL+"/api/v1/login/answer", first.CSRF, methods.Answer{Type: methods.ChallengeUsername, Username: "alice"}, nil)

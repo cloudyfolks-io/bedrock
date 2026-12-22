@@ -6,23 +6,23 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	computev1 "github.com/cloudyfolks-io/bedrock/api/compute/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/k0sversion"
 )
 
 type Issue struct{ Field, Message string }
 
-func ValidateCluster(cluster v1alpha1.KubernetesCluster) []Issue {
+func ValidateCluster(cluster computev1.KubernetesCluster) []Issue {
 	var issues []Issue
 	if !k0sversion.Valid(cluster.Spec.Version) {
 		issues = append(issues, Issue{Field: "spec.version", Message: "the version must look like v1.36.3+k0s.1"})
 	}
 	issues = append(issues, cidrIssue("spec.network.podCIDR", cluster.Spec.Network.PodCIDR)...)
 	issues = append(issues, cidrIssue("spec.network.serviceCIDR", cluster.Spec.Network.ServiceCIDR)...)
-	if spread := cluster.Spec.WorkerSpread; spread != "" && spread != v1alpha1.WorkerSpreadPreferred && spread != v1alpha1.WorkerSpreadRequired {
+	if spread := cluster.Spec.WorkerSpread; spread != "" && spread != computev1.WorkerSpreadPreferred && spread != computev1.WorkerSpreadRequired {
 		issues = append(issues, Issue{Field: "spec.workerSpread", Message: "the value must be Preferred or Required"})
 	}
-	if replicas := cluster.Spec.ControlPlane.Replicas; replicas != nil && *replicas != v1alpha1.ControlPlaneReplicasSingle && *replicas != v1alpha1.ControlPlaneReplicasHighlyAvailable {
+	if replicas := cluster.Spec.ControlPlane.Replicas; replicas != nil && *replicas != computev1.ControlPlaneReplicasSingle && *replicas != computev1.ControlPlaneReplicasHighlyAvailable {
 		issues = append(issues, Issue{Field: "spec.controlPlane.replicas", Message: "the value must be 1 or 3"})
 	}
 	if HighlyAvailable(cluster.Spec) && cluster.Spec.ControlPlane.Address != "" {
@@ -42,7 +42,7 @@ var reservedWorkerNames = []string{"ca", "sa", "proxy", "etcd", "kubeconfig", "a
 // workerNameIssues refuses the worker names whose Secrets would share a
 // name with another Secret of the cluster: the token Secret of a worker
 // <name>-join is the join Secret of the worker <name>.
-func workerNameIssues(workers []v1alpha1.KubernetesWorker) []Issue {
+func workerNameIssues(workers []computev1.KubernetesWorker) []Issue {
 	names := make(map[string]bool, len(workers))
 	for _, worker := range workers {
 		names[worker.Name] = true

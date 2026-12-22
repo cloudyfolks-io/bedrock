@@ -61,7 +61,7 @@ function VmWizardForm({ projectName }: { projectName: string }) {
   const toast = useToast();
   const def = definitionFor("virtualmachines");
   const data = useWizardData({ loadVolumes: true });
-  const canCreate = useCan({ verb: "create", group: "bedrock.cloudyfolks.io", resource: "virtualmachines", namespace: data.namespace });
+  const canCreate = useCan({ verb: "create", group: "compute.cloudyfolks.io", resource: "virtualmachines", namespace: data.namespace });
   const form = useForm({ defaultValues: initial });
   const values = useStore(form.store, (state) => state.values);
   const [index, setIndex] = useState(0);

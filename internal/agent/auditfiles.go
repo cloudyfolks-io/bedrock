@@ -9,14 +9,14 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/audit"
 	"github.com/cloudyfolks-io/bedrock/internal/authn/apiserver"
 	"github.com/cloudyfolks-io/bedrock/internal/release"
 )
 
-func syncAuditFiles(ctx context.Context, c client.Client, deps Deps, current v1alpha1.Host) error {
-	if !v1alpha1.HostHasRole(current, v1alpha1.RoleControlPlane) {
+func syncAuditFiles(ctx context.Context, c client.Client, deps Deps, current platformv1.Host) error {
+	if !platformv1.HostHasRole(current, platformv1.RoleControlPlane) {
 		return nil
 	}
 	policy, err := auditPolicySource(ctx, c)
@@ -45,7 +45,7 @@ func auditPolicySource(ctx context.Context, c client.Client) ([]byte, error) {
 	return []byte(policy), nil
 }
 
-func withAuditMessage(status *v1alpha1.AuthnFilesStatus, auditErr error) *v1alpha1.AuthnFilesStatus {
+func withAuditMessage(status *platformv1.AuthnFilesStatus, auditErr error) *platformv1.AuthnFilesStatus {
 	if auditErr == nil || status == nil {
 		return status
 	}

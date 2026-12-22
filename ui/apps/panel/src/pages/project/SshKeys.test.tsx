@@ -11,7 +11,6 @@ import { openApiRoutes } from "../../test/openapi";
 import { renderPanel } from "../../test/renderPanel";
 
 const projects = { projects: [{ name: "web", displayName: "Web", tenant: "acme", namespace: "acme-web" }] };
-const base = "/apis/bedrock.cloudyfolks.io/v1alpha1/namespaces/acme-web";
 
 describe("SSH keys", () => {
   it("TestPublicKeyCheck accepts public keys and refuses private keys", () => {
@@ -32,7 +31,7 @@ describe("SSH keys", () => {
       <Routes>
         <Route path="/p/:project/ssh-keys" element={<ResourceListPage def={def} />} />
       </Routes>,
-      { route: "/p/web/ssh-keys", api: { ...openApiRoutes(), "GET /proxy/v1/projects": { body: projects }, [`GET ${base}/sshkeys`]: { body: sshkeys as unknown as KubeList } } },
+      { route: "/p/web/ssh-keys", api: { ...openApiRoutes(), "GET /proxy/v1/projects": { body: projects }, [`GET /apis/compute.cloudyfolks.io/v1alpha1/namespaces/acme-web/sshkeys`]: { body: sshkeys as unknown as KubeList } } },
     );
     expect(await screen.findByRole("link", { name: "laptop" })).toBeTruthy();
     expect(screen.getByText("ssh-ed25519")).toBeTruthy();

@@ -41,7 +41,7 @@ func TestPolicyRejectsAnUnknownLevel(t *testing.T) {
 }
 
 func TestPolicyLevels(t *testing.T) {
-	const bedrock = "bedrock.cloudyfolks.io"
+
 	cases := []struct {
 		verb, group, resource, readLevel string
 		want                             auditv1.Level
@@ -51,14 +51,14 @@ func TestPolicyLevels(t *testing.T) {
 		{"get", "", "secrets", "RequestResponse", auditv1.LevelMetadata},
 		{"create", "", "configmaps", "RequestResponse", auditv1.LevelMetadata},
 		{"create", "authentication.k8s.io", "tokenreviews", "RequestResponse", auditv1.LevelMetadata},
-		{"create", bedrock, "settings", "Metadata", auditv1.LevelMetadata},
-		{"delete", bedrock, "users", "Metadata", auditv1.LevelRequestResponse},
-		{"create", bedrock, "credentials", "Metadata", auditv1.LevelMetadata},
-		{"create", bedrock, "refreshtokens", "Metadata", auditv1.LevelMetadata},
-		{"create", bedrock, "signingkeys", "Metadata", auditv1.LevelMetadata},
-		{"update", bedrock, "hosts/status", "Metadata", auditv1.LevelMetadata},
-		{"get", bedrock, "settings", "Metadata", auditv1.LevelMetadata},
-		{"get", bedrock, "users", "RequestResponse", auditv1.LevelRequestResponse},
+		{"create", "platform.cloudyfolks.io", "settings", "Metadata", auditv1.LevelMetadata},
+		{"delete", "iam.cloudyfolks.io", "users", "Metadata", auditv1.LevelRequestResponse},
+		{"create", "iam.cloudyfolks.io", "credentials", "Metadata", auditv1.LevelMetadata},
+		{"create", "iam.cloudyfolks.io", "refreshtokens", "Metadata", auditv1.LevelMetadata},
+		{"create", "iam.cloudyfolks.io", "signingkeys", "Metadata", auditv1.LevelMetadata},
+		{"update", "platform.cloudyfolks.io", "hosts/status", "Metadata", auditv1.LevelMetadata},
+		{"get", "platform.cloudyfolks.io", "settings", "Metadata", auditv1.LevelMetadata},
+		{"get", "iam.cloudyfolks.io", "users", "RequestResponse", auditv1.LevelRequestResponse},
 		{"create", "apps", "deployments", "RequestResponse", auditv1.LevelMetadata},
 		{"get", "", "events", "Metadata", auditv1.LevelNone},
 		{"update", "coordination.k8s.io", "leases", "Metadata", auditv1.LevelNone},
@@ -78,7 +78,7 @@ func TestPolicyLevels(t *testing.T) {
 
 func TestPolicyDropsNodeReads(t *testing.T) {
 	node := &user.DefaultInfo{Name: "system:node:a", Groups: []string{"system:nodes"}}
-	read := authorizer.AttributesRecord{Verb: "get", APIGroup: "bedrock.cloudyfolks.io", Resource: "hosts", ResourceRequest: true, User: node}
+	read := authorizer.AttributesRecord{Verb: "get", APIGroup: "platform.cloudyfolks.io", Resource: "hosts", ResourceRequest: true, User: node}
 	if got := evaluator(t, "RequestResponse").EvaluatePolicyRule(read).Level; got != auditv1.LevelNone {
 		t.Errorf("node read: got %s", got)
 	}
@@ -110,7 +110,7 @@ func TestPolicyKeepsEverySettingRequestAtMetadata(t *testing.T) {
 		for _, verb := range verbs {
 			for _, name := range []string{"", "alertmanager.webhook-url", "overcommit.cpu"} {
 				for _, subresource := range []string{"", "status"} {
-					attrs := authorizer.AttributesRecord{Verb: verb, APIGroup: "bedrock.cloudyfolks.io", Resource: "settings", Subresource: subresource, Name: name, ResourceRequest: true, User: &user.DefaultInfo{Name: "admin"}}
+					attrs := authorizer.AttributesRecord{Verb: verb, APIGroup: "platform.cloudyfolks.io", Resource: "settings", Subresource: subresource, Name: name, ResourceRequest: true, User: &user.DefaultInfo{Name: "admin"}}
 					if got := evaluator(t, level).EvaluatePolicyRule(attrs).Level; got != auditv1.LevelMetadata {
 						t.Errorf("%s %q/%s with read level %s: got %s", verb, name, subresource, level, got)
 					}
@@ -118,7 +118,7 @@ func TestPolicyKeepsEverySettingRequestAtMetadata(t *testing.T) {
 			}
 		}
 	}
-	other := authorizer.AttributesRecord{Verb: "patch", APIGroup: "bedrock.cloudyfolks.io", Resource: "users", Name: "alice", ResourceRequest: true, User: &user.DefaultInfo{Name: "admin"}}
+	other := authorizer.AttributesRecord{Verb: "patch", APIGroup: "iam.cloudyfolks.io", Resource: "users", Name: "alice", ResourceRequest: true, User: &user.DefaultInfo{Name: "admin"}}
 	if got := evaluator(t, "Metadata").EvaluatePolicyRule(other).Level; got != auditv1.LevelRequestResponse {
 		t.Errorf("another Bedrock kind: got %s", got)
 	}

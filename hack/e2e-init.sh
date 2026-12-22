@@ -53,7 +53,7 @@ dump() {
     echo "--- kube-vip log"
     kubectl -n kube-system logs daemonset/kube-vip --tail=100 || true
     echo "--- cluster"
-    kubectl get cluster,release,host,setting -o yaml || true
+    kubectl get cluster.platform.cloudyfolks.io,host,setting -o yaml || true
     echo "--- agent log"
     journalctl -u bedrock-agent.service --no-pager -n 100 || true
     echo "--- operator log"
@@ -202,7 +202,7 @@ fi
 apply_settings "${single_vm_sizing_settings[@]}"
 
 egress_vrf_id() {
-  kubectl get networks.bedrock.cloudyfolks.io,vpcs.fabric.cloudyfolks.io,settings.bedrock.cloudyfolks.io -o json |
+  kubectl get networks.network.cloudyfolks.io,vpcs.fabric.cloudyfolks.io,settings.platform.cloudyfolks.io -o json |
     jq -er '
       [.items[] |
         if .kind == "Network" then .spec.vrfId // .metadata.annotations["network.bedrock.cloudyfolks.io/vrf-id"]
@@ -232,8 +232,8 @@ kubectl wait --for=condition=Ready node --all --timeout=300s
 assert_hosted_cpu
 ip -4 addr show dev "$iface" | grep -q "$vip"
 kubectl -n kube-system rollout status daemonset/kube-vip --timeout=120s
-kubectl get cluster cluster -o jsonpath='{.status.version}' | grep -qx "$version"
-kubectl wait --for=condition=Available cluster/cluster --timeout=120s
+kubectl get cluster.platform.cloudyfolks.io cluster -o jsonpath='{.status.version}' | grep -qx "$version"
+kubectl wait --for=condition=Available cluster.platform.cloudyfolks.io/cluster --timeout=120s
 fabric_jobs=$(kubectl -n kube-system get jobs -o name)
 if grep -Eq '^job\.batch/fabric-(pre-upgrade|post-upgrade|post-delete)-hook$' <<<"$fabric_jobs"; then
   printf '%s\n' 'initial install started a Fabric upgrade or delete hook' >&2
@@ -281,8 +281,8 @@ kubectl -n traefik rollout status daemonset/traefik --timeout=300s
 kubectl wait --for=jsonpath='{.status.phase}'=Deployed -n kubevirt kubevirt/kubevirt --timeout=900s
 kubectl -n kubevirt get kubevirt kubevirt -o jsonpath='{.spec.configuration.developerConfiguration.useEmulation}' | grep -qx "$emulation"
 kubectl wait --for=jsonpath='{.status.phase}'=Deployed cdi/cdi --timeout=600s
-kubectl wait --for=condition=VirtualizationReady cluster/cluster --timeout=300s
-kubectl wait --for=condition=PlatformReady cluster/cluster --timeout=300s
+kubectl wait --for=condition=VirtualizationReady cluster.platform.cloudyfolks.io/cluster --timeout=300s
+kubectl wait --for=condition=PlatformReady cluster.platform.cloudyfolks.io/cluster --timeout=300s
 if [ -n "$osd_device" ]; then
   assert_storage_ready
 else

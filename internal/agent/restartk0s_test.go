@@ -21,7 +21,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	bedrockapi "github.com/cloudyfolks-io/bedrock/api"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/host"
 	"github.com/cloudyfolks-io/bedrock/internal/k0s"
 )
@@ -115,14 +116,14 @@ func restartNode(name string) []client.Object {
 	}
 }
 
-func maintainedHost(name string, controller, maintenance bool) *v1alpha1.Host {
-	role := v1alpha1.RoleWorkload
+func maintainedHost(name string, controller, maintenance bool) *platformv1.Host {
+	role := platformv1.RoleWorkload
 	if controller {
-		role = v1alpha1.RoleControlPlane
+		role = platformv1.RoleControlPlane
 	}
-	h := &v1alpha1.Host{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: v1alpha1.HostSpec{Roles: []string{role}, Maintenance: maintenance}}
+	h := &platformv1.Host{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: platformv1.HostSpec{Roles: []string{role}, Maintenance: maintenance}}
 	if maintenance {
-		h.Status.Maintenance = &v1alpha1.HostMaintenanceStatus{Phase: v1alpha1.MaintenancePhaseInMaintenance}
+		h.Status.Maintenance = &platformv1.HostMaintenanceStatus{Phase: platformv1.MaintenancePhaseInMaintenance}
 	}
 	return h
 }
@@ -158,7 +159,7 @@ func newRestartFixture(t *testing.T, controllers int, objects ...client.Object) 
 		base = append(base, vipLease("node-a", time.Now().Add(-time.Hour)))
 	}
 	scheme := runtime.NewScheme()
-	if err := errors.Join(clientgoscheme.AddToScheme(scheme), v1alpha1.AddToScheme(scheme)); err != nil {
+	if err := errors.Join(clientgoscheme.AddToScheme(scheme), bedrockapi.AddToScheme(scheme)); err != nil {
 		t.Fatal(err)
 	}
 	byName := map[string]client.Object{}
@@ -281,7 +282,7 @@ func TestRestartK0sDoesNotBlockOnItsOwnUnhealthyMember(t *testing.T) {
 func TestRestartK0sRefuses(t *testing.T) {
 	vm := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: "tenant", Name: "virt-launcher-web", Labels: map[string]string{"kubevirt.io": "virt-launcher"}}, Spec: corev1.PodSpec{NodeName: "node-a"}, Status: corev1.PodStatus{Phase: corev1.PodRunning}}
 	entering := maintainedHost("node-a", true, true)
-	entering.Status.Maintenance.Phase = v1alpha1.MaintenancePhaseEntering
+	entering.Status.Maintenance.Phase = platformv1.MaintenancePhaseEntering
 	notReady := restartNode("node-b")[0].(*corev1.Node)
 	notReady.Status.Conditions[0].Status = corev1.ConditionUnknown
 	cases := map[string]struct {

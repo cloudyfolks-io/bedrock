@@ -13,7 +13,6 @@ import { renderPanel } from "../../test/renderPanel";
 import RegistryCredentialsPage from "./RegistryCredentialsPage";
 
 const projects = { projects: [{ name: "web", displayName: "Web", tenant: "acme", namespace: "acme-web" }] };
-const ns = "/apis/bedrock.cloudyfolks.io/v1alpha1/namespaces/acme-web";
 const secretPath = "/api/v1/namespaces/acme-web/secrets/ci-docker";
 
 function loginSecret() {
@@ -35,7 +34,7 @@ function renderCredentials(allow: (check: Check) => boolean = () => true, api: R
     <Routes>
       <Route path="/p/:project/registry-credentials" element={<RegistryCredentialsPage />} />
     </Routes>,
-    { route: "/p/web/registry-credentials", allow, api: { ...openApiRoutes(), "GET /proxy/v1/projects": { body: projects }, [`GET ${ns}/registrycredentials`]: { body: credentials as unknown as KubeList }, ...api } },
+    { route: "/p/web/registry-credentials", allow, api: { ...openApiRoutes(), "GET /proxy/v1/projects": { body: projects }, [`GET /apis/registry.cloudyfolks.io/v1alpha1/namespaces/acme-web/registrycredentials`]: { body: credentials as unknown as KubeList }, ...api } },
   );
 }
 
@@ -49,7 +48,7 @@ describe("Registries", () => {
       <Routes>
         <Route path="/p/:project/registries" element={<ResourceListPage def={def} />} />
       </Routes>,
-      { route: "/p/web/registries", api: { ...openApiRoutes(), "GET /proxy/v1/projects": { body: projects }, [`GET ${ns}/registries`]: { body: registries as unknown as KubeList } } },
+      { route: "/p/web/registries", api: { ...openApiRoutes(), "GET /proxy/v1/projects": { body: projects }, [`GET /apis/registry.cloudyfolks.io/v1alpha1/namespaces/acme-web/registries`]: { body: registries as unknown as KubeList } } },
     );
     const row = (await screen.findByRole("link", { name: "images" })).closest("tr") as HTMLElement;
     expect(within(row).getByText("registry.lab.example.test")).toBeTruthy();
@@ -70,7 +69,7 @@ describe("Registries", () => {
       <Routes>
         <Route path="/p/:project/registries" element={<ResourceListPage def={def} />} />
       </Routes>,
-      { route: "/p/web/registries", api: { ...openApiRoutes(), "GET /proxy/v1/projects": { body: projects }, [`GET ${ns}/registries`]: { body: registries as unknown as KubeList } } },
+      { route: "/p/web/registries", api: { ...openApiRoutes(), "GET /proxy/v1/projects": { body: projects }, [`GET /apis/registry.cloudyfolks.io/v1alpha1/namespaces/acme-web/registries`]: { body: registries as unknown as KubeList } } },
     );
     await user.click(await screen.findByRole("button", { name: "Create" }));
     expect(await screen.findByRole("textbox", { name: /name/ }, { timeout: 15000 })).toBeTruthy();

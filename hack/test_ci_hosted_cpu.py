@@ -119,9 +119,9 @@ source hack/e2e/tenant/database.sh
 kubectl() {
   case "$*" in
     '-n web get database '*) [ "$STATE" != live ] || echo "$5-uid" ;;
-    '-n web get securitygroups.bedrock.cloudyfolks.io -o name')
+    '-n web get securitygroups.network.cloudyfolks.io -o name')
       [ "$STATE" != unavailable ] || return 1
-      [ "$STATE" != leaked ] || echo securitygroup.bedrock.cloudyfolks.io/database-fixture ;;
+      [ "$STATE" != leaked ] || echo securitygroup.network.cloudyfolks.io/database-fixture ;;
     *) echo "$*" ;;
   esac
 }

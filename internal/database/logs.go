@@ -18,7 +18,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	databasev1 "github.com/cloudyfolks-io/bedrock/api/database/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/network"
 	"github.com/cloudyfolks-io/bedrock/internal/proxy"
 )
@@ -44,7 +44,7 @@ func NewLogSource(cfg *rest.Config) (LogSource, error) {
 }
 
 func ProxyRules() []rbacv1.PolicyRule {
-	return []rbacv1.PolicyRule{{APIGroups: []string{v1alpha1.GroupVersion.Group}, Resources: []string{"databases"}, Verbs: []string{"get"}}}
+	return []rbacv1.PolicyRule{{APIGroups: []string{databasev1.GroupVersion.Group}, Resources: []string{"databases"}, Verbs: []string{"get"}}}
 }
 
 func RegisterSubresources(reg *proxy.Subresources) error {
@@ -97,7 +97,7 @@ func Logs(source LogSource) func(ctx context.Context, c client.Client, key clien
 }
 
 func serveLogs(ctx context.Context, source LogSource, c client.Client, key client.ObjectKey, tail int64, w http.ResponseWriter) {
-	var db v1alpha1.Database
+	var db databasev1.Database
 	if err := c.Get(ctx, key, &db); err != nil {
 		if apierrors.IsNotFound(err) {
 			writeStatus(w, http.StatusNotFound, metav1.StatusReasonNotFound, "the database does not exist")

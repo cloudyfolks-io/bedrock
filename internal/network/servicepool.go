@@ -10,7 +10,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	networkv1 "github.com/cloudyfolks-io/bedrock/api/network/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/network/fabric"
 )
 
@@ -35,7 +35,7 @@ func (r *UnderlayReconciler) syncServicesPool(ctx context.Context, cfg Config) (
 	existing, err := getObject(ctx, r.Client, fabric.LoadBalancerPoolGVK, pool.GetName())
 	switch {
 	case apierrors.IsNotFound(err):
-		if err := r.Client.Create(ctx, pool, client.FieldOwner(v1alpha1.NetworkFieldManager)); err != nil {
+		if err := r.Client.Create(ctx, pool, client.FieldOwner(networkv1.NetworkFieldManager)); err != nil {
 			return false, err
 		}
 	case err != nil:
@@ -67,5 +67,5 @@ func (r *UnderlayReconciler) syncServicesPool(ctx context.Context, cfg Config) (
 	if reflect.DeepEqual(vpc.Object, before.Object) {
 		return true, nil
 	}
-	return true, r.Client.Patch(ctx, vpc, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}), client.FieldOwner(v1alpha1.NetworkFieldManager))
+	return true, r.Client.Patch(ctx, vpc, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}), client.FieldOwner(networkv1.NetworkFieldManager))
 }

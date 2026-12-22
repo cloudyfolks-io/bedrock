@@ -31,7 +31,7 @@ database_postgres_exec() {
 database_manifest() {
   local name=$1 extra=${2:-}
   cat <<DATABASE
-apiVersion: bedrock.cloudyfolks.io/v1alpha1
+apiVersion: database.cloudyfolks.io/v1alpha1
 kind: Database
 metadata:
   name: $name
@@ -47,7 +47,7 @@ DATABASE
 
 database_class_manifest() {
   cat <<CLASS
-apiVersion: bedrock.cloudyfolks.io/v1alpha1
+apiVersion: database.cloudyfolks.io/v1alpha1
 kind: DatabaseClass
 metadata:
   name: $database_class
@@ -209,7 +209,7 @@ SCRIPT
 
 database_probe_vm() {
   cat <<VM
-apiVersion: bedrock.cloudyfolks.io/v1alpha1
+apiVersion: compute.cloudyfolks.io/v1alpha1
 kind: VirtualMachine
 metadata:
   name: $database_probe_vm
@@ -256,14 +256,14 @@ database_sslrequest() {
 
 database_access() {
   kubectl -n "$NS" apply -f - <<ACCESS
-apiVersion: bedrock.cloudyfolks.io/v1alpha1
+apiVersion: database.cloudyfolks.io/v1alpha1
 kind: DatabaseSchema
 metadata:
   name: shop
 spec:
   databaseRef: orders
 ---
-apiVersion: bedrock.cloudyfolks.io/v1alpha1
+apiVersion: database.cloudyfolks.io/v1alpha1
 kind: DatabaseUser
 metadata:
   name: alice
@@ -388,12 +388,12 @@ database_isolation() {
   done
   expect_equal no "$(as_user alice auth can-i create certificates.cert-manager.io -n "$NS" || true)" "alice making a certificate"
   expect_equal no "$(as_user alice auth can-i create clusterissuers.cert-manager.io || true)" "alice making an issuer"
-  expect_equal no "$(as_user alice auth can-i create databaseversions.bedrock.cloudyfolks.io || true)" "alice writing the catalog"
-  expect_equal yes "$(as_user alice auth can-i list databaseversions.bedrock.cloudyfolks.io || true)" "alice reading the catalog"
-  expect_equal yes "$(as_user alice auth can-i create databases.bedrock.cloudyfolks.io -n "$NS" || true)" "alice making a database"
+  expect_equal no "$(as_user alice auth can-i create databaseversions.database.cloudyfolks.io || true)" "alice writing the catalog"
+  expect_equal yes "$(as_user alice auth can-i list databaseversions.database.cloudyfolks.io || true)" "alice reading the catalog"
+  expect_equal yes "$(as_user alice auth can-i create databases.database.cloudyfolks.io -n "$NS" || true)" "alice making a database"
   expect_refused "Forbidden" as_user alice -n "$database_namespace" get pods
   expect_refused "forbidden" as_user alice apply -f - <<VERSION
-apiVersion: bedrock.cloudyfolks.io/v1alpha1
+apiVersion: database.cloudyfolks.io/v1alpha1
 kind: DatabaseClass
 metadata:
   name: alice-class
@@ -442,7 +442,7 @@ database_cleanup() {
   kubectl -n "$NS" delete database orders orders-restored
   database_wait_retired orders "$first"
   database_wait_retired orders-restored "$second"
-  expect_equal "" "$(kubectl -n "$NS" get secrets,deployments,configmaps,securitygroups.bedrock.cloudyfolks.io -o name | grep -E 'orders|database-' || true)" "objects of the databases in the project namespace"
+  expect_equal "" "$(kubectl -n "$NS" get secrets,deployments,configmaps,securitygroups.network.cloudyfolks.io -o name | grep -E 'orders|database-' || true)" "objects of the databases in the project namespace"
   kubectl -n "$database_namespace" get configmap "tombstone-$first"
   kubectl -n "$database_namespace" get configmap "tombstone-$second"
   database_tombstone_has_a_time "tombstone-$first"
@@ -454,7 +454,7 @@ database_tombstone_has_a_time() {
 
 database_medium_class_manifest() {
   cat <<CLASS
-apiVersion: bedrock.cloudyfolks.io/v1alpha1
+apiVersion: database.cloudyfolks.io/v1alpha1
 kind: DatabaseClass
 metadata:
   name: e2e-medium
@@ -471,7 +471,7 @@ CLASS
 database_apply() {
   local name=$1 engine=$2 version=$3 backup=$4 storage=$5 extra=${6:-}
   kubectl -n "$NS" apply -f - <<DATABASE
-apiVersion: bedrock.cloudyfolks.io/v1alpha1
+apiVersion: database.cloudyfolks.io/v1alpha1
 kind: Database
 metadata:
   name: $name
@@ -554,7 +554,7 @@ SCRIPT
 
 database_proof_vm() {
   cat <<VM
-apiVersion: bedrock.cloudyfolks.io/v1alpha1
+apiVersion: compute.cloudyfolks.io/v1alpha1
 kind: VirtualMachine
 metadata:
   name: dbproof-vm
@@ -598,7 +598,7 @@ database_mysql_access() {
   local uid
   uid=$(database_uid sqldb)
   kubectl -n "$NS" apply -f - <<ACCESS
-apiVersion: bedrock.cloudyfolks.io/v1alpha1
+apiVersion: database.cloudyfolks.io/v1alpha1
 kind: DatabaseUser
 metadata:
   name: sqluser
@@ -608,7 +608,7 @@ spec:
     - database: app
       level: readwrite
 ---
-apiVersion: bedrock.cloudyfolks.io/v1alpha1
+apiVersion: database.cloudyfolks.io/v1alpha1
 kind: DatabaseSchema
 metadata:
   name: reports
@@ -628,7 +628,7 @@ database_valkey_access() {
   local uid password
   uid=$(database_uid cachedb)
   kubectl -n "$NS" apply -f - <<ACCESS
-apiVersion: bedrock.cloudyfolks.io/v1alpha1
+apiVersion: database.cloudyfolks.io/v1alpha1
 kind: DatabaseUser
 metadata:
   name: cacheuser
@@ -759,7 +759,7 @@ database_valkey_suspend_resume_logs() {
   database_wait_ready cachedb 600
   expect_equal "$address" "$(database_address cachedb)" "address after the resume"
   expect_equal "$password" "$(database_secret_field cachedb-admin password)" "admin secret after the resume"
-  logs=$(curl -sf --cacert "$BEDROCK_CA" -m 30 -H "Authorization: Bearer $(cat "$TOKEN_DIR/admin")" "https://api.$HOST/apis/bedrock.cloudyfolks.io/v1alpha1/namespaces/$NS/databases/cachedb/logs?tail=20")
+  logs=$(curl -sf --cacert "$BEDROCK_CA" -m 30 -H "Authorization: Bearer $(cat "$TOKEN_DIR/admin")" "https://api.$HOST/apis/database.cloudyfolks.io/v1alpha1/namespaces/$NS/databases/cachedb/logs?tail=20")
   expect_contains "$logs" "Ready to accept connections" "engine log through the proxy"
   kubectl -n "$NS" delete databaseuser cacheuser
   database_retire cachedb "$uid"
@@ -767,7 +767,7 @@ database_valkey_suspend_resume_logs() {
 
 database_security_groups_gone() {
   local groups
-  groups=$(kubectl -n "$NS" get securitygroups.bedrock.cloudyfolks.io -o name) || return 1
+  groups=$(kubectl -n "$NS" get securitygroups.network.cloudyfolks.io -o name) || return 1
   [ -z "$(grep -F '/database-' <<<"$groups" || true)" ]
 }
 
@@ -783,7 +783,7 @@ database_extras_cleanup() {
   done
   retry_until 300 database_security_groups_gone || {
     echo "Could not verify absence of project database security groups after extras" >&2
-    kubectl -n "$NS" get securitygroups.bedrock.cloudyfolks.io -o name >&2 || true
+    kubectl -n "$NS" get securitygroups.network.cloudyfolks.io -o name >&2 || true
     return 1
   }
   kubectl delete databaseclass e2e-medium "$database_class" --ignore-not-found

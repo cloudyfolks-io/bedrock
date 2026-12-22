@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/host"
 )
 
@@ -14,9 +14,9 @@ func goodFacts() host.Facts {
 	return host.Facts{Hostname: "node-1", OSID: "ubuntu", OSVersionID: "24.04", Arch: "amd64", Root: true, Systemd: true, CgroupV2: true, KVM: true, NTPSynced: true, DefaultInterface: "bond0", DefaultIP: "10.0.10.11", Interfaces: []string{"lo", "bond0"}, FreeVarLibBytes: 100 << 30, IOMMUGroups: 1}
 }
 
-func goodConfig() v1alpha1.ClusterConfig {
-	var cfg v1alpha1.ClusterConfig
-	cfg.Spec.API = v1alpha1.APISpec{VIP: "10.0.10.10", VIPMode: "arp"}
+func goodConfig() platformv1.ClusterConfig {
+	var cfg platformv1.ClusterConfig
+	cfg.Spec.API = platformv1.APISpec{VIP: "10.0.10.10", VIPMode: "arp"}
 	cfg.Spec.Network.ManagementInterface = "bond0"
 	cfg.Spec.Storage.Devices = []string{"/dev/sdb"}
 	return cfg
@@ -135,7 +135,7 @@ func TestRunWarningsDoNotBlock(t *testing.T) {
 func TestRunAndRunJoinRefuseAnUnsynchronizedClock(t *testing.T) {
 	facts := goodFacts()
 	facts.NTPSynced = false
-	for name, run := range map[string]func(context.Context, host.Exec, host.Facts, []host.Device, v1alpha1.ClusterConfig, []string) []Result{"init": Run, "join": RunJoin} {
+	for name, run := range map[string]func(context.Context, host.Exec, host.Facts, []host.Device, platformv1.ClusterConfig, []string) []Result{"init": Run, "join": RunJoin} {
 		results := run(context.Background(), goodExec(), facts, nil, goodConfig(), []string{"ubuntu-24.04"})
 		if !Blocked(results) {
 			t.Fatalf("%s: an unsynchronized clock must block: %s", name, Format(results))
@@ -359,7 +359,7 @@ func TestManagementInterfaceInAProviderBondIsRefused(t *testing.T) {
 	facts.InterfaceLowers = map[string][]string{"bond1": {"eno1"}}
 	cfg := goodConfig()
 	cfg.Spec.Network.ManagementInterface = "eno1"
-	cfg.Spec.Network.Fabric.ProviderNetworks = []v1alpha1.ProviderNetworkSpec{{Name: "public", Interface: "bond1", Vlan: 100}}
+	cfg.Spec.Network.Fabric.ProviderNetworks = []platformv1.ProviderNetworkSpec{{Name: "public", Interface: "bond1", Vlan: 100}}
 	results := Run(context.Background(), goodExec(), facts, nil, cfg, []string{"ubuntu-24.04"})
 	got := resultNamed(t, results, "management-provider")
 	if got.OK || !got.Fatal || !strings.Contains(got.Message, "eno1 is under bond1") {

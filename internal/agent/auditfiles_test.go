@@ -13,7 +13,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/audit"
 	"github.com/cloudyfolks-io/bedrock/internal/release"
 )
@@ -46,7 +46,7 @@ func removeAuditPolicy(t *testing.T) {
 	}
 }
 
-func auditHost(role string) v1alpha1.Host {
+func auditHost(role string) platformv1.Host {
 	return hostWithRole("audit-host", role)
 }
 
@@ -57,7 +57,7 @@ func policyPath(root string) string {
 func TestSyncAuditFilesWritesThePolicy(t *testing.T) {
 	putAuditPolicy(t, validPolicy(t, "Metadata"))
 	deps := authnDeps(t, time.Now())
-	if err := syncAuditFiles(context.Background(), k8sClient, deps, auditHost(v1alpha1.RoleControlPlane)); err != nil {
+	if err := syncAuditFiles(context.Background(), k8sClient, deps, auditHost(platformv1.RoleControlPlane)); err != nil {
 		t.Fatal(err)
 	}
 	path := policyPath(deps.Root)
@@ -70,7 +70,7 @@ func TestSyncAuditFilesWritesThePolicy(t *testing.T) {
 	}
 	past := time.Now().Add(-time.Hour)
 	touch(t, path, past)
-	if err := syncAuditFiles(context.Background(), k8sClient, deps, auditHost(v1alpha1.RoleControlPlane)); err != nil {
+	if err := syncAuditFiles(context.Background(), k8sClient, deps, auditHost(platformv1.RoleControlPlane)); err != nil {
 		t.Fatal(err)
 	}
 	if after, _ := os.Stat(path); !after.ModTime().Equal(past.Truncate(time.Nanosecond)) && after.ModTime().After(past.Add(time.Second)) {
@@ -81,7 +81,7 @@ func TestSyncAuditFilesWritesThePolicy(t *testing.T) {
 func TestSyncAuditFilesWaitsForTheConfigMap(t *testing.T) {
 	removeAuditPolicy(t)
 	deps := authnDeps(t, time.Now())
-	err := syncAuditFiles(context.Background(), k8sClient, deps, auditHost(v1alpha1.RoleControlPlane))
+	err := syncAuditFiles(context.Background(), k8sClient, deps, auditHost(platformv1.RoleControlPlane))
 	if err == nil || !strings.Contains(err.Error(), "waiting for "+audit.ConfigMapName) {
 		t.Fatalf("error %v", err)
 	}
@@ -92,7 +92,7 @@ func TestSyncAuditFilesWaitsForTheConfigMap(t *testing.T) {
 		t.Fatal("the log directory was created before the policy existed")
 	}
 	writeFixtureFile(t, policyPath(deps.Root), "older")
-	if err := syncAuditFiles(context.Background(), k8sClient, deps, auditHost(v1alpha1.RoleControlPlane)); err == nil {
+	if err := syncAuditFiles(context.Background(), k8sClient, deps, auditHost(platformv1.RoleControlPlane)); err == nil {
 		t.Fatal("expected a waiting error")
 	}
 	if readFixtureFile(t, policyPath(deps.Root)) != "older" {
@@ -103,7 +103,7 @@ func TestSyncAuditFilesWaitsForTheConfigMap(t *testing.T) {
 func TestSyncAuditFilesCreatesTheLogDirectory(t *testing.T) {
 	putAuditPolicy(t, validPolicy(t, "Metadata"))
 	deps := authnDeps(t, time.Now())
-	if err := syncAuditFiles(context.Background(), k8sClient, deps, auditHost(v1alpha1.RoleControlPlane)); err != nil {
+	if err := syncAuditFiles(context.Background(), k8sClient, deps, auditHost(platformv1.RoleControlPlane)); err != nil {
 		t.Fatal(err)
 	}
 	info, err := os.Stat(filepath.Join(deps.Root, audit.LogDir))
@@ -115,7 +115,7 @@ func TestSyncAuditFilesCreatesTheLogDirectory(t *testing.T) {
 func TestSyncAuditFilesSkipsWorkers(t *testing.T) {
 	putAuditPolicy(t, validPolicy(t, "Metadata"))
 	deps := authnDeps(t, time.Now())
-	if err := syncAuditFiles(context.Background(), k8sClient, deps, auditHost(v1alpha1.RoleWorkload)); err != nil {
+	if err := syncAuditFiles(context.Background(), k8sClient, deps, auditHost(platformv1.RoleWorkload)); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(policyPath(deps.Root)); err == nil {
@@ -127,7 +127,7 @@ func TestWithAuditMessageAddsAPrefixedError(t *testing.T) {
 	if got := withAuditMessage(nil, errors.New("x")); got != nil {
 		t.Fatalf("got %+v", got)
 	}
-	status := &v1alpha1.AuthnFilesStatus{Message: "waiting for a"}
+	status := &platformv1.AuthnFilesStatus{Message: "waiting for a"}
 	got := withAuditMessage(status, errors.New("waiting for b"))
 	if got.Message != "waiting for a; audit: waiting for b" || status.Message != "waiting for a" {
 		t.Fatalf("got %q, input %q", got.Message, status.Message)
@@ -150,7 +150,7 @@ func TestSyncAuditFilesRefusesAnInvalidPolicy(t *testing.T) {
 	putAuditPolicy(t, "rules: [not a policy")
 	deps := authnDeps(t, time.Now())
 	writeFixtureFile(t, policyPath(deps.Root), validPolicy(t, "Metadata"))
-	err := syncAuditFiles(context.Background(), k8sClient, deps, auditHost(v1alpha1.RoleControlPlane))
+	err := syncAuditFiles(context.Background(), k8sClient, deps, auditHost(platformv1.RoleControlPlane))
 	if err == nil || !strings.Contains(err.Error(), "invalid policy") {
 		t.Fatalf("error %v", err)
 	}
@@ -158,10 +158,10 @@ func TestSyncAuditFilesRefusesAnInvalidPolicy(t *testing.T) {
 		t.Fatal("the current policy file must stay")
 	}
 	putAuditPolicy(t, "apiVersion: audit.k8s.io/v1\nkind: Policy\nrules:\n  - level: Bogus\n")
-	if err := syncAuditFiles(context.Background(), k8sClient, deps, auditHost(v1alpha1.RoleControlPlane)); err == nil {
+	if err := syncAuditFiles(context.Background(), k8sClient, deps, auditHost(platformv1.RoleControlPlane)); err == nil {
 		t.Fatal("a policy with an unknown level was accepted")
 	}
-	if got := withAuditMessage(&v1alpha1.AuthnFilesStatus{}, err); got.Message == "" {
+	if got := withAuditMessage(&platformv1.AuthnFilesStatus{}, err); got.Message == "" {
 		t.Fatal("the error must reach the host status message")
 	}
 }

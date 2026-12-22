@@ -68,7 +68,7 @@ panel_fresh_fixture() (
   [[ $(stat -c '%u:%a:%h' -- "$password") == 0:600:1 && ! -e $tokens && ! -L $tokens ]]
 
   local -x TENANT=acme PROJECT=web NS=acme-web VIP HOST TOKEN_DIR
-  VIP=$("${api[@]}" get cluster cluster -o jsonpath='{.spec.api.vip}')
+  VIP=$("${api[@]}" get cluster.platform.cloudyfolks.io cluster -o jsonpath='{.spec.api.vip}')
   HOST=$("${api[@]}" get setting platform.host -o jsonpath='{.spec.value}')
   [[ $VIP =~ ^[0-9]+(\.[0-9]+){3}$ && $HOST =~ ^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$ ]]
   ip -j -4 address show | jq -e --arg vip "$VIP" 'any(.[].addr_info[]; .local == $vip)' >/dev/null
@@ -98,7 +98,7 @@ panel_fresh_fixture() (
   images_cluster_image "$manifest" 3>&-
   compute_prepare 3>&-
   compute_vm 3>&-
-  vm_uid=$("${api[@]}" -n "$NS" get virtualmachine.bedrock.cloudyfolks.io vm1 -o jsonpath='{.metadata.uid}')
+  vm_uid=$("${api[@]}" -n "$NS" get virtualmachine.compute.cloudyfolks.io vm1 -o jsonpath='{.metadata.uid}')
   [[ $vm_uid =~ $uid_pattern ]]
   [[ $("${api[@]}" get namespace kube-system -o jsonpath='{.metadata.uid}') == "$guest_uid" ]]
   [[ -s $TOKEN_DIR/admin && -s $TOKEN_DIR/carol ]]

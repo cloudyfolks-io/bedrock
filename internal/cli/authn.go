@@ -22,7 +22,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	iamv1 "github.com/cloudyfolks-io/bedrock/api/iam/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/authn/account"
 	"github.com/cloudyfolks-io/bedrock/internal/authn/apiserver"
 	"github.com/cloudyfolks-io/bedrock/internal/authn/housekeeping"
@@ -288,7 +288,7 @@ func RunResetPassword(ctx context.Context, args []string, newClient func(string)
 		fmt.Fprintln(stderr, resetPasswordUsage)
 		return 2
 	}
-	username, err := v1alpha1.NormalizeUsername(raw)
+	username, err := iamv1.NormalizeUsername(raw)
 	if err != nil {
 		return fail(stderr, err)
 	}
@@ -305,8 +305,8 @@ func RunResetPassword(ctx context.Context, args []string, newClient func(string)
 }
 
 func resetPassword(ctx context.Context, c client.Client, random io.Reader, username string) (string, error) {
-	var user v1alpha1.User
-	err := c.Get(ctx, client.ObjectKey{Namespace: release.SystemNamespace, Name: v1alpha1.UserObjectName(username)}, &user)
+	var user iamv1.User
+	err := c.Get(ctx, client.ObjectKey{Namespace: release.SystemNamespace, Name: iamv1.UserObjectName(username)}, &user)
 	if apierrors.IsNotFound(err) {
 		return "", fmt.Errorf("user %s not found", username)
 	}
@@ -324,12 +324,12 @@ func resetPassword(ctx context.Context, c client.Client, random io.Reader, usern
 		return "", err
 	}
 	if err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
-		var current v1alpha1.User
+		var current iamv1.User
 		if err := c.Get(ctx, client.ObjectKeyFromObject(&user), &current); err != nil {
 			return err
 		}
 		current.Status = unlocked(current.Status)
-		return c.Status().Update(ctx, &current, client.FieldOwner(v1alpha1.AuthnFieldManager))
+		return c.Status().Update(ctx, &current, client.FieldOwner(iamv1.AuthnFieldManager))
 	}); err != nil {
 		return "", err
 	}
@@ -339,7 +339,7 @@ func resetPassword(ctx context.Context, c client.Client, random io.Reader, usern
 	return password, nil
 }
 
-func unlocked(status v1alpha1.UserStatus) v1alpha1.UserStatus {
+func unlocked(status iamv1.UserStatus) iamv1.UserStatus {
 	next := *status.DeepCopy()
 	next.LockedUntil = nil
 	next.FailureWindowStart = nil

@@ -18,7 +18,10 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	computev1 "github.com/cloudyfolks-io/bedrock/api/compute/v1alpha1"
+	networkv1 "github.com/cloudyfolks-io/bedrock/api/network/v1alpha1"
+	bedrockstoragev1 "github.com/cloudyfolks-io/bedrock/api/storage/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/network"
 	"github.com/cloudyfolks-io/bedrock/internal/network/fabric"
 	"github.com/cloudyfolks-io/bedrock/internal/network/fabrictest"
@@ -27,7 +30,7 @@ import (
 var fixedNow = time.Date(2026, 10, 8, 12, 0, 0, 0, time.UTC)
 
 func readyConditions(status metav1.ConditionStatus) []metav1.Condition {
-	return []metav1.Condition{{Type: v1alpha1.ConditionReady, Status: status, Reason: "Test", LastTransitionTime: metav1.Now()}}
+	return []metav1.Condition{{Type: commonv1.ConditionReady, Status: status, Reason: "Test", LastTransitionTime: metav1.Now()}}
 }
 
 func must(t *testing.T, err error) {
@@ -56,36 +59,36 @@ func updateStatus[T client.Object](t *testing.T, c client.Client, obj T, mutate 
 
 func createSubnet(t *testing.T, c client.Client, namespace, name string, ready metav1.ConditionStatus) {
 	t.Helper()
-	subnet := &v1alpha1.Subnet{
+	subnet := &networkv1.Subnet{
 		ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name},
-		Spec:       v1alpha1.SubnetSpec{NetworkRef: "acme", CIDR: "10.100.0.0/24"},
+		Spec:       networkv1.SubnetSpec{NetworkRef: "acme", CIDR: "10.100.0.0/24"},
 	}
 	createObject(t, c, subnet)
-	updateStatus(t, c, subnet, func(s *v1alpha1.Subnet) { s.Status.Conditions = readyConditions(ready) })
+	updateStatus(t, c, subnet, func(s *networkv1.Subnet) { s.Status.Conditions = readyConditions(ready) })
 }
 
 func createSecurityGroup(t *testing.T, c client.Client, namespace, name string, ready metav1.ConditionStatus) {
 	t.Helper()
-	group := &v1alpha1.SecurityGroup{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name}}
+	group := &networkv1.SecurityGroup{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name}}
 	createObject(t, c, group)
-	updateStatus(t, c, group, func(g *v1alpha1.SecurityGroup) { g.Status.Conditions = readyConditions(ready) })
+	updateStatus(t, c, group, func(g *networkv1.SecurityGroup) { g.Status.Conditions = readyConditions(ready) })
 }
 
 func createSSHKey(t *testing.T, c client.Client, namespace, name string, ready metav1.ConditionStatus) {
 	t.Helper()
-	key := &v1alpha1.SSHKey{
+	key := &computev1.SSHKey{
 		ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name},
-		Spec:       v1alpha1.SSHKeySpec{PublicKey: ed25519Key(t) + " " + name + "@laptop"},
+		Spec:       computev1.SSHKeySpec{PublicKey: ed25519Key(t) + " " + name + "@laptop"},
 	}
 	createObject(t, c, key)
-	updateStatus(t, c, key, func(k *v1alpha1.SSHKey) { k.Status.Conditions = readyConditions(ready) })
+	updateStatus(t, c, key, func(k *computev1.SSHKey) { k.Status.Conditions = readyConditions(ready) })
 }
 
-func createVolume(t *testing.T, c client.Client, namespace, name string) *v1alpha1.Volume {
+func createVolume(t *testing.T, c client.Client, namespace, name string) *bedrockstoragev1.Volume {
 	t.Helper()
-	volume := &v1alpha1.Volume{
+	volume := &bedrockstoragev1.Volume{
 		ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name},
-		Spec:       v1alpha1.VolumeSpec{SizeGi: 10},
+		Spec:       bedrockstoragev1.VolumeSpec{SizeGi: 10},
 	}
 	createObject(t, c, volume)
 	return volume
@@ -94,22 +97,22 @@ func createVolume(t *testing.T, c client.Client, namespace, name string) *v1alph
 func ensureClusterImage(t *testing.T, c client.Client, name, imageType, dataSource, phase string, sizeBytes int64, preference string) {
 	t.Helper()
 	ctx := context.Background()
-	image := &v1alpha1.ClusterImage{}
+	image := &computev1.ClusterImage{}
 	err := c.Get(ctx, client.ObjectKey{Name: name}, image)
 	if apierrors.IsNotFound(err) {
-		image = &v1alpha1.ClusterImage{
+		image = &computev1.ClusterImage{
 			ObjectMeta: metav1.ObjectMeta{Name: name},
-			Spec: v1alpha1.ImageSpec{
+			Spec: computev1.ImageSpec{
 				Type:   imageType,
-				OS:     &v1alpha1.ImageOS{Preference: preference},
-				Source: v1alpha1.ImageSource{Registry: &v1alpha1.ImageRegistrySource{Image: "registry.test/" + name}},
+				OS:     &computev1.ImageOS{Preference: preference},
+				Source: computev1.ImageSource{Registry: &computev1.ImageRegistrySource{Image: "registry.test/" + name}},
 			},
 		}
 		must(t, c.Create(ctx, image))
 	} else {
 		must(t, err)
 	}
-	updateStatus(t, c, image, func(i *v1alpha1.ClusterImage) {
+	updateStatus(t, c, image, func(i *computev1.ClusterImage) {
 		i.Status.Phase, i.Status.DataSource, i.Status.SizeBytes = phase, dataSource, sizeBytes
 	})
 }
@@ -125,8 +128,8 @@ func ensureUnstructured(t *testing.T, c client.Client, gvk schema.GroupVersionKi
 
 func seedCatalog(t *testing.T, c client.Client) {
 	t.Helper()
-	ensureClusterImage(t, c, "ubuntu-24.04", v1alpha1.ImageTypeDisk, "ubuntu-24-04", v1alpha1.ImagePhaseReady, 3<<30, "ubuntu")
-	ensureClusterImage(t, c, "install-iso", v1alpha1.ImageTypeISO, "install-iso", v1alpha1.ImagePhaseReady, 1<<30, "")
+	ensureClusterImage(t, c, "ubuntu-24.04", computev1.ImageTypeDisk, "ubuntu-24-04", computev1.ImagePhaseReady, 3<<30, "ubuntu")
+	ensureClusterImage(t, c, "install-iso", computev1.ImageTypeISO, "install-iso", computev1.ImagePhaseReady, 1<<30, "")
 	ensureUnstructured(t, c, instanceTypeGVK, "u1.medium",
 		map[string]any{"cpu": map[string]any{"guest": int64(1)}, "memory": map[string]any{"guest": "4Gi"}})
 	ensureUnstructured(t, c, preferenceGVK, "ubuntu", map[string]any{})
@@ -175,8 +178,8 @@ func newVMReconciler(c client.Client) *VirtualMachineReconciler {
 	return &VirtualMachineReconciler{
 		Client:    c,
 		FabricIPs: sharedFabricIPs(),
-		GuestInfo: func(context.Context, string, string) (v1alpha1.VMGuestAgent, error) {
-			return v1alpha1.VMGuestAgent{Version: "5.0.0", OS: "Ubuntu 24.04 LTS", Hostname: "web-1"}, nil
+		GuestInfo: func(context.Context, string, string) (computev1.VMGuestAgent, error) {
+			return computev1.VMGuestAgent{Version: "5.0.0", OS: "Ubuntu 24.04 LTS", Hostname: "web-1"}, nil
 		},
 		Now: func() time.Time { return fixedNow },
 	}
@@ -189,25 +192,25 @@ func reconcileVM(t *testing.T, r *VirtualMachineReconciler, namespace, name stri
 	return result
 }
 
-func createVM(t *testing.T, c client.Client, namespace, name string, mutate func(*v1alpha1.VirtualMachine)) {
+func createVM(t *testing.T, c client.Client, namespace, name string, mutate func(*computev1.VirtualMachine)) {
 	t.Helper()
 	vm := fixtureVM(namespace, name)
 	mutate(&vm)
 	createObject(t, c, &vm)
 }
 
-func getVM(t *testing.T, c client.Client, namespace, name string) v1alpha1.VirtualMachine {
+func getVM(t *testing.T, c client.Client, namespace, name string) computev1.VirtualMachine {
 	t.Helper()
-	var vm v1alpha1.VirtualMachine
+	var vm computev1.VirtualMachine
 	must(t, c.Get(context.Background(), client.ObjectKey{Namespace: namespace, Name: name}, &vm))
 	return vm
 }
 
-func readyOf(vm v1alpha1.VirtualMachine) *metav1.Condition {
-	return meta.FindStatusCondition(vm.Status.Conditions, v1alpha1.ConditionReady)
+func readyOf(vm computev1.VirtualMachine) *metav1.Condition {
+	return meta.FindStatusCondition(vm.Status.Conditions, commonv1.ConditionReady)
 }
 
-func requireReason(t *testing.T, vm v1alpha1.VirtualMachine, want string) {
+func requireReason(t *testing.T, vm computev1.VirtualMachine, want string) {
 	t.Helper()
 	cond := readyOf(vm)
 	if cond == nil || cond.Reason != want {

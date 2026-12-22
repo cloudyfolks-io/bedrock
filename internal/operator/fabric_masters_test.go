@@ -17,7 +17,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/release"
 )
 
@@ -154,7 +154,7 @@ func TestFabricMastersFollowTheControlPlaneNodes(t *testing.T) {
 	ctx := context.Background()
 	r := fabricMastersReconciler(t, c)
 	addMasterNode(t, c, "host-1", "10.0.10.11")
-	if _, err := r.applyRelease(ctx, v1alpha1.Cluster{}, "", map[string]string{release.VarVIP: "10.0.0.10", release.VarMasterIPs: "10.0.10.11"}); err != nil {
+	if _, err := r.applyRelease(ctx, platformv1.Cluster{}, "", map[string]string{release.VarVIP: "10.0.0.10", release.VarMasterIPs: "10.0.10.11"}); err != nil {
 		t.Fatal(err)
 	}
 	reconcile := func() {
@@ -210,7 +210,7 @@ func TestFabricMastersRetryTheWaitUntilItSucceeds(t *testing.T) {
 	gateFails.Store(false)
 	r := fabricMastersReconciler(t, c)
 	addMasterNode(t, c, "host-1", "10.0.10.11")
-	if _, err := r.applyRelease(ctx, v1alpha1.Cluster{}, "", map[string]string{release.VarVIP: "10.0.0.10", release.VarMasterIPs: "10.0.10.11"}); err != nil {
+	if _, err := r.applyRelease(ctx, platformv1.Cluster{}, "", map[string]string{release.VarVIP: "10.0.0.10", release.VarMasterIPs: "10.0.10.11"}); err != nil {
 		t.Fatal(err)
 	}
 	addMasterNode(t, c, "host-2", "10.0.10.12")
@@ -252,7 +252,7 @@ func TestFabricMastersRecordWithoutApplyWhenTheLiveSetMatches(t *testing.T) {
 	gateFails.Store(false)
 	r := fabricMastersReconciler(t, c)
 	addMasterNode(t, c, "host-1", "10.0.10.11")
-	if _, err := r.applyRelease(ctx, v1alpha1.Cluster{}, "", map[string]string{release.VarVIP: "10.0.0.10", release.VarMasterIPs: "10.0.10.11"}); err != nil {
+	if _, err := r.applyRelease(ctx, platformv1.Cluster{}, "", map[string]string{release.VarVIP: "10.0.0.10", release.VarMasterIPs: "10.0.10.11"}); err != nil {
 		t.Fatal(err)
 	}
 	var deployment appsv1.Deployment
@@ -275,8 +275,8 @@ func TestFabricMastersRecordWithoutApplyWhenTheLiveSetMatches(t *testing.T) {
 	if gateCalls.Load() != before {
 		t.Fatal("a matching ready Deployment must not be applied")
 	}
-	var cluster v1alpha1.Cluster
-	if err := c.Get(ctx, client.ObjectKey{Name: v1alpha1.ClusterName}, &cluster); err != nil {
+	var cluster platformv1.Cluster
+	if err := c.Get(ctx, client.ObjectKey{Name: platformv1.ClusterName}, &cluster); err != nil {
 		t.Fatal(err)
 	}
 	if cluster.Annotations[fabricMastersAppliedAnnotation] != "10.0.10.11" {
@@ -290,7 +290,7 @@ func TestFabricMastersRecordWithoutApplyWhenTheLiveSetMatches(t *testing.T) {
 func installedOneMasterThenJoined(t *testing.T, c client.Client, r *ClusterReconciler, joined ...string) {
 	t.Helper()
 	addMasterNode(t, c, "host-1", "10.0.10.11")
-	if _, err := r.applyRelease(context.Background(), v1alpha1.Cluster{}, "", map[string]string{release.VarVIP: "10.0.0.10", release.VarMasterIPs: "10.0.10.11"}); err != nil {
+	if _, err := r.applyRelease(context.Background(), platformv1.Cluster{}, "", map[string]string{release.VarVIP: "10.0.0.10", release.VarMasterIPs: "10.0.10.11"}); err != nil {
 		t.Fatal(err)
 	}
 	for i, ip := range joined {

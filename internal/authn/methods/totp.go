@@ -16,7 +16,8 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	iamv1 "github.com/cloudyfolks-io/bedrock/api/iam/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/authn/secret"
 	"github.com/cloudyfolks-io/bedrock/internal/release"
 )
@@ -87,17 +88,17 @@ func NewTOTP(c client.Client, random io.Reader, issuer func(context.Context) (st
 	return totpMethod{client: c, random: random, issuer: issuer}
 }
 
-func (m totpMethod) Name() string { return v1alpha1.MethodTOTP }
+func (m totpMethod) Name() string { return iamv1.MethodTOTP }
 
 func (m totpMethod) Kind() Kind { return Second }
 
-func (m totpMethod) Begin(ctx context.Context, flow Flow, user v1alpha1.User) (Challenge, error) {
+func (m totpMethod) Begin(ctx context.Context, flow Flow, user iamv1.User) (Challenge, error) {
 	return Challenge{Type: ChallengeTOTP, Username: user.Spec.Username}, nil
 }
 
-func (m totpMethod) Complete(ctx context.Context, flow Flow, user v1alpha1.User, answer Answer) (Result, error) {
-	name := v1alpha1.CredentialName(user.Name, v1alpha1.MethodTOTP)
-	var cred v1alpha1.Credential
+func (m totpMethod) Complete(ctx context.Context, flow Flow, user iamv1.User, answer Answer) (Result, error) {
+	name := iamv1.CredentialName(user.Name, iamv1.MethodTOTP)
+	var cred iamv1.Credential
 	if err := m.client.Get(ctx, client.ObjectKey{Namespace: release.SystemNamespace, Name: name}, &cred); err != nil {
 		if apierrors.IsNotFound(err) {
 			return Result{Failure: FailureInvalidCode}, nil
@@ -117,7 +118,7 @@ func (m totpMethod) Complete(ctx context.Context, flow Flow, user v1alpha1.User,
 	if cred.Status.EnrolledAt == nil {
 		cred.Status.EnrolledAt = &metav1.Time{Time: flow.Now}
 	}
-	if err := m.client.Status().Update(ctx, &cred, client.FieldOwner(v1alpha1.AuthnFieldManager)); err != nil {
+	if err := m.client.Status().Update(ctx, &cred, client.FieldOwner(iamv1.AuthnFieldManager)); err != nil {
 		if apierrors.IsConflict(err) {
 			return Result{Failure: FailureInvalidCode}, nil
 		}
@@ -128,31 +129,31 @@ func (m totpMethod) Complete(ctx context.Context, flow Flow, user v1alpha1.User,
 
 var errTOTPAlreadyEnrolled = errors.New("methods: totp already enrolled")
 
-func (m totpMethod) Enroll(ctx context.Context, user v1alpha1.User, input Answer) (Enrollment, error) {
-	name := v1alpha1.CredentialName(user.Name, v1alpha1.MethodTOTP)
+func (m totpMethod) Enroll(ctx context.Context, user iamv1.User, input Answer) (Enrollment, error) {
+	name := iamv1.CredentialName(user.Name, iamv1.MethodTOTP)
 	seed := make([]byte, totpSeedLen)
 	if _, err := io.ReadFull(m.random, seed); err != nil {
 		return Enrollment{}, err
 	}
-	var cred v1alpha1.Credential
+	var cred iamv1.Credential
 	err := m.client.Get(ctx, client.ObjectKey{Namespace: release.SystemNamespace, Name: name}, &cred)
 	switch {
 	case apierrors.IsNotFound(err):
-		cred = v1alpha1.Credential{
-			TypeMeta: metav1.TypeMeta{APIVersion: v1alpha1.GroupVersion.String(), Kind: "Credential"},
+		cred = iamv1.Credential{
+			TypeMeta: metav1.TypeMeta{APIVersion: iamv1.GroupVersion.String(), Kind: "Credential"},
 			ObjectMeta: metav1.ObjectMeta{
 				Namespace:   release.SystemNamespace,
 				Name:        name,
-				Labels:      map[string]string{v1alpha1.LabelKind: "Credential", v1alpha1.LabelName: v1alpha1.LabelValue(name)},
-				Annotations: map[string]string{v1alpha1.AnnotationEnrollWriteAt: enrollWriteAt(time.Now())},
+				Labels:      map[string]string{commonv1.LabelKind: "Credential", commonv1.LabelName: commonv1.LabelValue(name)},
+				Annotations: map[string]string{iamv1.AnnotationEnrollWriteAt: enrollWriteAt(time.Now())},
 			},
-			Spec: v1alpha1.CredentialSpec{UserRef: user.Name, Method: v1alpha1.MethodTOTP, SecretRef: name},
+			Spec: iamv1.CredentialSpec{UserRef: user.Name, Method: iamv1.MethodTOTP, SecretRef: name},
 		}
-		if err := m.client.Create(ctx, &cred, client.FieldOwner(v1alpha1.AuthnFieldManager)); err != nil {
+		if err := m.client.Create(ctx, &cred, client.FieldOwner(iamv1.AuthnFieldManager)); err != nil {
 			return Enrollment{}, err
 		}
-		cred.TypeMeta = metav1.TypeMeta{APIVersion: v1alpha1.GroupVersion.String(), Kind: "Credential"}
-		if err := m.client.Create(ctx, secret.Object(&cred, name, map[string][]byte{"seed": []byte(base32Seed(seed))}), client.FieldOwner(v1alpha1.AuthnFieldManager)); err != nil {
+		cred.TypeMeta = metav1.TypeMeta{APIVersion: iamv1.GroupVersion.String(), Kind: "Credential"}
+		if err := m.client.Create(ctx, secret.Object(&cred, name, map[string][]byte{"seed": []byte(base32Seed(seed))}), client.FieldOwner(iamv1.AuthnFieldManager)); err != nil {
 			return Enrollment{}, err
 		}
 	case err != nil:
@@ -163,8 +164,8 @@ func (m totpMethod) Enroll(ctx context.Context, user v1alpha1.User, input Answer
 		if cred.Annotations == nil {
 			cred.Annotations = map[string]string{}
 		}
-		cred.Annotations[v1alpha1.AnnotationEnrollWriteAt] = enrollWriteAt(time.Now())
-		if err := m.client.Update(ctx, &cred, client.FieldOwner(v1alpha1.AuthnFieldManager)); err != nil {
+		cred.Annotations[iamv1.AnnotationEnrollWriteAt] = enrollWriteAt(time.Now())
+		if err := m.client.Update(ctx, &cred, client.FieldOwner(iamv1.AuthnFieldManager)); err != nil {
 			if apierrors.IsConflict(err) {
 				return Enrollment{}, errTOTPAlreadyEnrolled
 			}
@@ -178,7 +179,7 @@ func (m totpMethod) Enroll(ctx context.Context, user v1alpha1.User, input Answer
 			sec.Data = map[string][]byte{}
 		}
 		sec.Data["seed"] = []byte(base32Seed(seed))
-		if err := m.client.Update(ctx, &sec, client.FieldOwner(v1alpha1.AuthnFieldManager)); err != nil {
+		if err := m.client.Update(ctx, &sec, client.FieldOwner(iamv1.AuthnFieldManager)); err != nil {
 			return Enrollment{}, err
 		}
 	}
@@ -192,7 +193,7 @@ func (m totpMethod) Enroll(ctx context.Context, user v1alpha1.User, input Answer
 	}, nil
 }
 
-func (m totpMethod) readSeed(ctx context.Context, cred v1alpha1.Credential) ([]byte, error) {
+func (m totpMethod) readSeed(ctx context.Context, cred iamv1.Credential) ([]byte, error) {
 	var sec corev1.Secret
 	if err := m.client.Get(ctx, client.ObjectKey{Namespace: release.SystemNamespace, Name: cred.Spec.SecretRef}, &sec); err != nil {
 		return nil, err

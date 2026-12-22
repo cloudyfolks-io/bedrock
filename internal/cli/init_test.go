@@ -26,7 +26,9 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 	sigyaml "sigs.k8s.io/yaml"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	bedrockapi "github.com/cloudyfolks-io/bedrock/api"
+	iamv1 "github.com/cloudyfolks-io/bedrock/api/iam/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/audit"
 	"github.com/cloudyfolks-io/bedrock/internal/authn/apiserver"
 	"github.com/cloudyfolks-io/bedrock/internal/encryption"
@@ -37,7 +39,7 @@ import (
 	"github.com/cloudyfolks-io/bedrock/internal/roles"
 )
 
-const initConfig = `apiVersion: bedrock.cloudyfolks.io/v1alpha1
+const initConfig = `apiVersion: platform.cloudyfolks.io/v1alpha1
 kind: ClusterConfig
 metadata:
   name: lab
@@ -54,7 +56,7 @@ spec:
   roles: [control-plane, ceph-osd, fabric-gateway]
 `
 
-const initConfigWithMirror = `apiVersion: bedrock.cloudyfolks.io/v1alpha1
+const initConfigWithMirror = `apiVersion: platform.cloudyfolks.io/v1alpha1
 kind: ClusterConfig
 metadata:
   name: lab
@@ -86,7 +88,7 @@ func startEnv(t *testing.T) (client.Client, func(string) (client.Client, error))
 	t.Helper()
 	scheme := runtime.NewScheme()
 	_ = clientgoscheme.AddToScheme(scheme)
-	_ = v1alpha1.AddToScheme(scheme)
+	_ = bedrockapi.AddToScheme(scheme)
 	env := &envtest.Environment{CRDDirectoryPaths: []string{filepath.Join("..", "..", "manifests", "00-crds")}, ErrorIfCRDPathMissing: true}
 	cfg, err := env.Start()
 	if err != nil {
@@ -200,8 +202,8 @@ func TestRunInitHappyPath(t *testing.T) {
 	}
 	go func() {
 		for {
-			var cluster v1alpha1.Cluster
-			if err := c.Get(ctx, client.ObjectKey{Name: v1alpha1.ClusterName}, &cluster); err == nil && cluster.Status.Version == "" {
+			var cluster platformv1.Cluster
+			if err := c.Get(ctx, client.ObjectKey{Name: platformv1.ClusterName}, &cluster); err == nil && cluster.Status.Version == "" {
 				cluster.Status.Version = "v0.1.0-test"
 				_ = c.Status().Update(ctx, &cluster)
 				return
@@ -274,15 +276,15 @@ func TestRunInitHappyPath(t *testing.T) {
 	if err := c.Get(ctx, client.ObjectKey{Namespace: "kube-system", Name: "kube-vip"}, &cm); err != nil || cm.Data["address"] != "10.0.10.10" || cm.Data["vip_interface"] != "bond0.10" {
 		t.Fatalf("kube-vip configmap %v %v", cm.Data, err)
 	}
-	var cluster v1alpha1.Cluster
-	if err := c.Get(ctx, client.ObjectKey{Name: v1alpha1.ClusterName}, &cluster); err != nil {
+	var cluster platformv1.Cluster
+	if err := c.Get(ctx, client.ObjectKey{Name: platformv1.ClusterName}, &cluster); err != nil {
 		t.Fatalf("cluster %v %v", cluster.Spec, err)
 	}
-	var h v1alpha1.Host
+	var h platformv1.Host
 	if err := c.Get(ctx, client.ObjectKey{Name: "node-1"}, &h); err != nil || len(h.Spec.Roles) != 3 {
 		t.Fatalf("host %v %v", h.Spec, err)
 	}
-	var setting v1alpha1.Setting
+	var setting platformv1.Setting
 	if err := c.Get(ctx, client.ObjectKey{Name: "storage.replicas"}, &setting); err != nil || setting.Spec.Value != "1" {
 		t.Fatalf("setting %v %v", setting.Spec, err)
 	}
@@ -367,8 +369,8 @@ func TestRunInitSkipsInstallWhenAlreadyRunning(t *testing.T) {
 	}
 	go func() {
 		for {
-			var cluster v1alpha1.Cluster
-			if err := c.Get(ctx, client.ObjectKey{Name: v1alpha1.ClusterName}, &cluster); err == nil && cluster.Status.Version == "" {
+			var cluster platformv1.Cluster
+			if err := c.Get(ctx, client.ObjectKey{Name: platformv1.ClusterName}, &cluster); err == nil && cluster.Status.Version == "" {
 				cluster.Status.Version = "v0.1.0-test"
 				_ = c.Status().Update(ctx, &cluster)
 				return
@@ -573,8 +575,8 @@ func TestRunInitFromBundle(t *testing.T) {
 	}
 	go func() {
 		for {
-			var cluster v1alpha1.Cluster
-			if err := c.Get(ctx, client.ObjectKey{Name: v1alpha1.ClusterName}, &cluster); err == nil && cluster.Status.Version == "" {
+			var cluster platformv1.Cluster
+			if err := c.Get(ctx, client.ObjectKey{Name: platformv1.ClusterName}, &cluster); err == nil && cluster.Status.Version == "" {
 				cluster.Status.Version = "v0.1.0-test"
 				_ = c.Status().Update(ctx, &cluster)
 				return
@@ -679,8 +681,8 @@ func TestRunInitWritesMirror(t *testing.T) {
 	}
 	go func() {
 		for {
-			var cluster v1alpha1.Cluster
-			if err := c.Get(ctx, client.ObjectKey{Name: v1alpha1.ClusterName}, &cluster); err == nil && cluster.Status.Version == "" {
+			var cluster platformv1.Cluster
+			if err := c.Get(ctx, client.ObjectKey{Name: platformv1.ClusterName}, &cluster); err == nil && cluster.Status.Version == "" {
 				cluster.Status.Version = "v0.1.0-test"
 				_ = c.Status().Update(ctx, &cluster)
 				return
@@ -797,8 +799,8 @@ func prepareInit(t *testing.T) initRun {
 	}
 	go func() {
 		for {
-			var cluster v1alpha1.Cluster
-			if err := c.Get(ctx, client.ObjectKey{Name: v1alpha1.ClusterName}, &cluster); err == nil && cluster.Status.Version == "" {
+			var cluster platformv1.Cluster
+			if err := c.Get(ctx, client.ObjectKey{Name: platformv1.ClusterName}, &cluster); err == nil && cluster.Status.Version == "" {
 				cluster.Status.Version = "v0.1.0-test"
 				_ = c.Status().Update(ctx, &cluster)
 				return
@@ -1133,7 +1135,7 @@ func TestInitCreatesAuthnSecrets(t *testing.T) {
 		t.Fatal("the webhook file and the Secret must hold the same bearer")
 	}
 	for _, written := range []corev1.Secret{ca, token} {
-		if len(written.ManagedFields) != 1 || written.ManagedFields[0].Manager != v1alpha1.AuthnFieldManager {
+		if len(written.ManagedFields) != 1 || written.ManagedFields[0].Manager != iamv1.AuthnFieldManager {
 			t.Fatalf("%s field managers %v", written.Name, written.ManagedFields)
 		}
 	}
@@ -1149,7 +1151,7 @@ func TestInitCreatesAuthnSecrets(t *testing.T) {
 
 func TestK0sConfigHasAuthnArgs(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "etc", "k0s", "k0s.yaml")
-	var cfg v1alpha1.ClusterConfig
+	var cfg platformv1.ClusterConfig
 	cfg.Spec.API.VIP = "10.0.10.10"
 	cfg.Spec.Network.Fabric.PodCIDR = "10.16.0.0/16"
 	cfg.Spec.Network.Fabric.ServiceCIDR = "10.96.0.0/12"
@@ -1402,8 +1404,8 @@ func TestRunInitRejectsChangingTheVersionOfARunningCluster(t *testing.T) {
 	runPreparedInit(t, run)
 	markRunning(run)
 	ctx := context.Background()
-	var cluster v1alpha1.Cluster
-	if err := run.c.Get(ctx, client.ObjectKey{Name: v1alpha1.ClusterName}, &cluster); err != nil {
+	var cluster platformv1.Cluster
+	if err := run.c.Get(ctx, client.ObjectKey{Name: platformv1.ClusterName}, &cluster); err != nil {
 		t.Fatal(err)
 	}
 	cluster.Status.Version = "v0.5.0"

@@ -19,7 +19,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/release"
 	"github.com/cloudyfolks-io/bedrock/internal/roles"
 )
@@ -48,7 +49,7 @@ const (
 // records no version gets the embedded release installed. One that records
 // the embedded version is steady. One that records another version gets the
 // embedded release applied, unless the embedded release is the older one.
-func route(cluster v1alpha1.Cluster, embedded string) string {
+func route(cluster platformv1.Cluster, embedded string) string {
 	running := cluster.Status.Version
 	switch {
 	case running == "":
@@ -62,10 +63,10 @@ func route(cluster v1alpha1.Cluster, embedded string) string {
 }
 
 func (r *ClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
-	if req.Name != v1alpha1.ClusterName {
+	if req.Name != platformv1.ClusterName {
 		return ctrl.Result{}, nil
 	}
-	var cluster v1alpha1.Cluster
+	var cluster platformv1.Cluster
 	if err := r.APIReader.Get(ctx, req.NamespacedName, &cluster); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
@@ -78,8 +79,8 @@ func (r *ClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 		}
 		return r.reconcileRelease(ctx, cluster, cluster.Status.Version)
 	case routeOlder:
-		return ctrl.Result{}, r.writeStatus(ctx, func(s *v1alpha1.ClusterStatus) {
-			setCondition(s, v1alpha1.ConditionProgressing, metav1.ConditionFalse, v1alpha1.ReasonOlderOperator, fmt.Sprintf("this operator carries release %s, older than the cluster version %s: nothing is applied; run an operator of %s or newer", r.Bundle.Spec.Version, cluster.Status.Version, cluster.Status.Version), cluster.Generation)
+		return ctrl.Result{}, r.writeStatus(ctx, func(s *platformv1.ClusterStatus) {
+			setCondition(s, commonv1.ConditionProgressing, metav1.ConditionFalse, platformv1.ReasonOlderOperator, fmt.Sprintf("this operator carries release %s, older than the cluster version %s: nothing is applied; run an operator of %s or newer", r.Bundle.Spec.Version, cluster.Status.Version, cluster.Status.Version), cluster.Generation)
 		})
 	}
 	if err := r.reconcileSteady(ctx, cluster); err != nil {
@@ -108,8 +109,8 @@ func (r *ClusterReconciler) rolloutEnv() rolloutEnv {
 	return rolloutEnv{Client: r.Client, Bundle: r.Bundle, Gates: r.Gates, PollInterval: r.Interval}
 }
 
-func (r *ClusterReconciler) reconcileSteady(ctx context.Context, cluster v1alpha1.Cluster) error {
-	return r.writeStatus(ctx, func(s *v1alpha1.ClusterStatus) {
+func (r *ClusterReconciler) reconcileSteady(ctx context.Context, cluster platformv1.Cluster) error {
+	return r.writeStatus(ctx, func(s *platformv1.ClusterStatus) {
 		*s = settle(*s, cluster.Generation)
 		s.Release = releaseOf(r.Bundle)
 	})
@@ -117,15 +118,15 @@ func (r *ClusterReconciler) reconcileSteady(ctx context.Context, cluster v1alpha
 
 // settle keeps the Available and Progressing conditions of a steady cluster
 // current with its generation.
-func settle(status v1alpha1.ClusterStatus, generation int64) v1alpha1.ClusterStatus {
+func settle(status platformv1.ClusterStatus, generation int64) platformv1.ClusterStatus {
 	next := *status.DeepCopy()
-	available := lastCondition(status.Conditions, v1alpha1.ConditionAvailable, metav1.ConditionTrue)
-	progressing := lastCondition(status.Conditions, v1alpha1.ConditionProgressing, metav1.ConditionFalse)
-	if progressing.Reason == v1alpha1.ReasonOlderOperator {
+	available := lastCondition(status.Conditions, platformv1.ConditionAvailable, metav1.ConditionTrue)
+	progressing := lastCondition(status.Conditions, commonv1.ConditionProgressing, metav1.ConditionFalse)
+	if progressing.Reason == platformv1.ReasonOlderOperator {
 		progressing = metav1.Condition{Reason: reasonInstalled}
 	}
-	setCondition(&next, v1alpha1.ConditionAvailable, metav1.ConditionTrue, available.Reason, available.Message, generation)
-	setCondition(&next, v1alpha1.ConditionProgressing, metav1.ConditionFalse, progressing.Reason, progressing.Message, generation)
+	setCondition(&next, platformv1.ConditionAvailable, metav1.ConditionTrue, available.Reason, available.Message, generation)
+	setCondition(&next, commonv1.ConditionProgressing, metav1.ConditionFalse, progressing.Reason, progressing.Message, generation)
 	return next
 }
 
@@ -142,14 +143,14 @@ func lastCondition(conditions []metav1.Condition, conditionType string, value me
 // records, "" for the install. Nothing but the final status write records the
 // embedded version, so an operator that restarts mid-apply starts the apply
 // again; applying a group twice changes nothing.
-func (r *ClusterReconciler) reconcileRelease(ctx context.Context, cluster v1alpha1.Cluster, running string) (ctrl.Result, error) {
+func (r *ClusterReconciler) reconcileRelease(ctx context.Context, cluster platformv1.Cluster, running string) (ctrl.Result, error) {
 	vars, err := release.ClusterVars(ctx, r.APIReader, cluster)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
 	if release.Uses(r.Bundle, release.VarMasterIPs) && vars[release.VarMasterIPs] == "" {
-		return ctrl.Result{RequeueAfter: 15 * time.Second}, r.writeStatus(ctx, func(s *v1alpha1.ClusterStatus) {
-			setCondition(s, v1alpha1.ConditionProgressing, metav1.ConditionTrue, "WaitingForMasterNodes", fmt.Sprintf("no node carries %s=master yet", roles.FabricRoleLabel), cluster.Generation)
+		return ctrl.Result{RequeueAfter: 15 * time.Second}, r.writeStatus(ctx, func(s *platformv1.ClusterStatus) {
+			setCondition(s, commonv1.ConditionProgressing, metav1.ConditionTrue, "WaitingForMasterNodes", fmt.Sprintf("no node carries %s=master yet", roles.FabricRoleLabel), cluster.Generation)
 		})
 	}
 	return r.applyRelease(ctx, cluster, running, vars)
@@ -157,21 +158,21 @@ func (r *ClusterReconciler) reconcileRelease(ctx context.Context, cluster v1alph
 
 // applyRelease applies every group of the embedded release with its hooks,
 // prunes what the release no longer carries and records the version.
-func (r *ClusterReconciler) applyRelease(ctx context.Context, cluster v1alpha1.Cluster, running string, vars map[string]string) (ctrl.Result, error) {
+func (r *ClusterReconciler) applyRelease(ctx context.Context, cluster platformv1.Cluster, running string, vars map[string]string) (ctrl.Result, error) {
 	installing := running == ""
 	reason, message := "Installing", ""
 	if !installing {
-		reason, message = v1alpha1.ReasonApplyingRelease, fmt.Sprintf("applying release %s over %s", r.Bundle.Spec.Version, running)
+		reason, message = platformv1.ReasonApplyingRelease, fmt.Sprintf("applying release %s over %s", r.Bundle.Spec.Version, running)
 	}
-	if err := r.writeStatus(ctx, func(s *v1alpha1.ClusterStatus) {
-		setCondition(s, v1alpha1.ConditionProgressing, metav1.ConditionTrue, reason, message, cluster.Generation)
+	if err := r.writeStatus(ctx, func(s *platformv1.ClusterStatus) {
+		setCondition(s, commonv1.ConditionProgressing, metav1.ConditionTrue, reason, message, cluster.Generation)
 	}); err != nil {
 		return ctrl.Result{}, err
 	}
 	// The components are written once per attempt: a status write enqueues
 	// the cluster again, so an apply that keeps failing the same way must
 	// leave the status unchanged and be retried with the error backoff.
-	var components []v1alpha1.ComponentStatus
+	var components []platformv1.ComponentStatus
 	report := func(group release.Group, groupErr error) {
 		components = append(components, componentStatus(r.Bundle, group, groupErr))
 	}
@@ -186,9 +187,9 @@ func (r *ClusterReconciler) applyRelease(ctx context.Context, cluster v1alpha1.C
 		if ctx.Err() != nil {
 			return ctrl.Result{}, err
 		}
-		if writeErr := r.writeStatus(ctx, func(s *v1alpha1.ClusterStatus) {
+		if writeErr := r.writeStatus(ctx, func(s *platformv1.ClusterStatus) {
 			s.Components = components
-			setCondition(s, v1alpha1.ConditionDegraded, metav1.ConditionTrue, "GroupFailed", err.Error(), cluster.Generation)
+			setCondition(s, commonv1.ConditionDegraded, metav1.ConditionTrue, "GroupFailed", err.Error(), cluster.Generation)
 		}); writeErr != nil {
 			return ctrl.Result{}, writeErr
 		}
@@ -196,29 +197,29 @@ func (r *ClusterReconciler) applyRelease(ctx context.Context, cluster v1alpha1.C
 		// applied again until every group is ready.
 		return ctrl.Result{}, err
 	}
-	return ctrl.Result{}, r.writeStatus(ctx, func(s *v1alpha1.ClusterStatus) {
+	return ctrl.Result{}, r.writeStatus(ctx, func(s *platformv1.ClusterStatus) {
 		s.Components = components
 		s.Version = r.Bundle.Spec.Version
 		s.Release = releaseOf(r.Bundle)
-		setCondition(s, v1alpha1.ConditionAvailable, metav1.ConditionTrue, reasonInstalled, "", cluster.Generation)
-		setCondition(s, v1alpha1.ConditionProgressing, metav1.ConditionFalse, reasonInstalled, "", cluster.Generation)
-		setCondition(s, v1alpha1.ConditionDegraded, metav1.ConditionFalse, reasonInstalled, "", cluster.Generation)
+		setCondition(s, platformv1.ConditionAvailable, metav1.ConditionTrue, reasonInstalled, "", cluster.Generation)
+		setCondition(s, commonv1.ConditionProgressing, metav1.ConditionFalse, reasonInstalled, "", cluster.Generation)
+		setCondition(s, commonv1.ConditionDegraded, metav1.ConditionFalse, reasonInstalled, "", cluster.Generation)
 	})
 }
 
 // releaseOf is what the operator publishes of the release it recorded.
-func releaseOf(bundle release.Bundle) *v1alpha1.ClusterRelease {
-	return &v1alpha1.ClusterRelease{Version: bundle.Spec.Version, K0sVersion: bundle.Spec.K0sVersion, K0sChecksums: maps.Clone(bundle.Spec.K0sChecksums), SupportedOS: slices.Clone(bundle.Spec.SupportedOS)}
+func releaseOf(bundle release.Bundle) *platformv1.ClusterRelease {
+	return &platformv1.ClusterRelease{Version: bundle.Spec.Version, K0sVersion: bundle.Spec.K0sVersion, K0sChecksums: maps.Clone(bundle.Spec.K0sChecksums), SupportedOS: slices.Clone(bundle.Spec.SupportedOS)}
 }
 
-func componentStatus(bundle release.Bundle, group release.Group, err error) v1alpha1.ComponentStatus {
+func componentStatus(bundle release.Bundle, group release.Group, err error) platformv1.ComponentStatus {
 	version := bundle.Spec.Version
 	for _, component := range bundle.Spec.Components {
 		if component.Name == group.Name && component.Version != "" {
 			version = component.Version
 		}
 	}
-	status := v1alpha1.ComponentStatus{Name: group.Name, Version: version, Available: err == nil, Degraded: err != nil}
+	status := platformv1.ComponentStatus{Name: group.Name, Version: version, Available: err == nil, Degraded: err != nil}
 	if err != nil {
 		status.Message = err.Error()
 	}
@@ -227,14 +228,14 @@ func componentStatus(bundle release.Bundle, group release.Group, err error) v1al
 
 var statusWriteBackoff = wait.Backoff{Steps: 10, Duration: 20 * time.Millisecond, Factor: 1.5, Jitter: 0.1}
 
-func (r *ClusterReconciler) writeStatus(ctx context.Context, mutate func(*v1alpha1.ClusterStatus)) error {
+func (r *ClusterReconciler) writeStatus(ctx context.Context, mutate func(*platformv1.ClusterStatus)) error {
 	return writeClusterStatus(ctx, r.Client, mutate)
 }
 
-func writeClusterStatus(ctx context.Context, c client.Client, mutate func(*v1alpha1.ClusterStatus)) error {
+func writeClusterStatus(ctx context.Context, c client.Client, mutate func(*platformv1.ClusterStatus)) error {
 	return retry.OnError(statusWriteBackoff, errors.IsConflict, func() error {
-		var current v1alpha1.Cluster
-		if err := c.Get(ctx, client.ObjectKey{Name: v1alpha1.ClusterName}, &current); err != nil {
+		var current platformv1.Cluster
+		if err := c.Get(ctx, client.ObjectKey{Name: platformv1.ClusterName}, &current); err != nil {
 			return client.IgnoreNotFound(err)
 		}
 		next := *current.Status.DeepCopy()
@@ -250,9 +251,9 @@ func writeClusterStatus(ctx context.Context, c client.Client, mutate func(*v1alp
 }
 
 func keepAdopted(live, next []metav1.Condition) []metav1.Condition {
-	adopted := meta.FindStatusCondition(live, v1alpha1.ConditionStorageAdopted)
-	proposed := meta.FindStatusCondition(next, v1alpha1.ConditionStorageAdopted)
-	if adopted == nil || adopted.Reason != v1alpha1.ReasonAdopted || proposed == nil || proposed.Reason == adopted.Reason {
+	adopted := meta.FindStatusCondition(live, platformv1.ConditionStorageAdopted)
+	proposed := meta.FindStatusCondition(next, platformv1.ConditionStorageAdopted)
+	if adopted == nil || adopted.Reason != platformv1.ReasonAdopted || proposed == nil || proposed.Reason == adopted.Reason {
 		return next
 	}
 	kept := slices.Clone(next)
@@ -260,15 +261,15 @@ func keepAdopted(live, next []metav1.Condition) []metav1.Condition {
 	return kept
 }
 
-func setCondition(status *v1alpha1.ClusterStatus, conditionType string, value metav1.ConditionStatus, reason, message string, generation int64) {
-	v1alpha1.SetCondition(&status.Conditions, metav1.Condition{Type: conditionType, Status: value, Reason: reason, Message: message, ObservedGeneration: generation})
+func setCondition(status *platformv1.ClusterStatus, conditionType string, value metav1.ConditionStatus, reason, message string, generation int64) {
+	commonv1.SetCondition(&status.Conditions, metav1.Condition{Type: conditionType, Status: value, Reason: reason, Message: message, ObservedGeneration: generation})
 }
 
 func (r *ClusterReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
-		For(&v1alpha1.Cluster{}).
-		Watches(&v1alpha1.Host{}, enqueueCluster()).
-		Watches(&v1alpha1.Setting{}, enqueueCluster()).
+		For(&platformv1.Cluster{}).
+		Watches(&platformv1.Host{}, enqueueCluster()).
+		Watches(&platformv1.Setting{}, enqueueCluster()).
 		Watches(&corev1.Node{}, enqueueCluster(), builder.WithPredicates(fabricMasterChange())).
 		Complete(r)
 }

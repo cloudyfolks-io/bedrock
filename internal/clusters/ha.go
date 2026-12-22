@@ -11,7 +11,8 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/util/intstr"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	computev1 "github.com/cloudyfolks-io/bedrock/api/compute/v1alpha1"
+	networkv1 "github.com/cloudyfolks-io/bedrock/api/network/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/network"
 	"github.com/cloudyfolks-io/bedrock/internal/network/fabric"
 )
@@ -38,7 +39,7 @@ func Requests(replicas int32) corev1.ResourceList {
 	cpu := resource.MustParse(ControlPlaneCPURequest)
 	memory := resource.MustParse(ControlPlaneMemoryRequest)
 	storage := resource.MustParse(DataSize)
-	if replicas == v1alpha1.ControlPlaneReplicasHighlyAvailable {
+	if replicas == computev1.ControlPlaneReplicasHighlyAvailable {
 		cpu.Add(resource.MustParse(EtcdCPURequest))
 		memory.Add(resource.MustParse(EtcdMemoryRequest))
 		storage = resource.MustParse(EtcdDataSize)
@@ -56,11 +57,11 @@ func Requests(replicas int32) corev1.ResourceList {
 
 // RenderBudgets keeps two of the three control plane pods and two of the
 // three etcd members up during a drain.
-func RenderBudgets(cluster v1alpha1.KubernetesCluster, labels map[string]string) []*policyv1.PodDisruptionBudget {
+func RenderBudgets(cluster computev1.KubernetesCluster, labels map[string]string) []*policyv1.PodDisruptionBudget {
 	if !HighlyAvailable(cluster.Spec) {
 		return nil
 	}
-	minimum := intstr.FromInt32(Quorum(v1alpha1.ControlPlaneReplicasHighlyAvailable))
+	minimum := intstr.FromInt32(Quorum(computev1.ControlPlaneReplicasHighlyAvailable))
 	budget := func(name, component string) *policyv1.PodDisruptionBudget {
 		return &policyv1.PodDisruptionBudget{
 			TypeMeta: metav1.TypeMeta{APIVersion: policyv1.SchemeGroupVersion.String(), Kind: "PodDisruptionBudget"},
@@ -81,7 +82,7 @@ func RenderBudgets(cluster v1alpha1.KubernetesCluster, labels map[string]string)
 // control plane: a Fabric Vip in the load balancer plane of the Network and
 // one SwitchLBRule for each port, with the pod addresses as endpoints.
 type APIAddressInput struct {
-	Cluster      v1alpha1.KubernetesCluster
+	Cluster      computev1.KubernetesCluster
 	Labels       map[string]string
 	VPC          string
 	Address      string
@@ -92,7 +93,7 @@ func apiInternal(in APIAddressInput) network.InternalInput {
 	listeners := make([]network.Listener, 0, len(APIPorts))
 	for _, port := range APIPorts {
 		listeners = append(listeners, network.Listener{
-			Port: port, Protocol: v1alpha1.LoadBalancerProtocolTCP, TargetPort: port,
+			Port: port, Protocol: networkv1.LoadBalancerProtocolTCP, TargetPort: port,
 			Endpoints: slices.Clone(in.PodAddresses), HealthCheck: true,
 		})
 	}
@@ -122,10 +123,10 @@ func RenderAPIRules(in APIAddressInput) []*unstructured.Unstructured {
 
 // APIObjectNames are the names of the Fabric objects of the API address,
 // with their kinds.
-func APIObjectNames(cluster v1alpha1.KubernetesCluster) map[string]string {
+func APIObjectNames(cluster computev1.KubernetesCluster) map[string]string {
 	names := map[string]string{network.InternalVipName(cluster.Namespace, APIName(cluster.Name)): fabric.VipGVK.Kind}
 	for _, port := range APIPorts {
-		names[network.ListenerRuleName(cluster.Namespace, APIName(cluster.Name), port, v1alpha1.LoadBalancerProtocolTCP)] = fabric.SwitchLBRuleGVK.Kind
+		names[network.ListenerRuleName(cluster.Namespace, APIName(cluster.Name), port, networkv1.LoadBalancerProtocolTCP)] = fabric.SwitchLBRuleGVK.Kind
 	}
 	return names
 }

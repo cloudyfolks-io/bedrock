@@ -8,7 +8,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	networkv1 "github.com/cloudyfolks-io/bedrock/api/network/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/network/fabric"
 )
 
@@ -51,10 +51,10 @@ func TestUnderlayReconcilerAppliesAndPrunes(t *testing.T) {
 	for _, o := range got {
 		managed := false
 		for _, entry := range o.GetManagedFields() {
-			managed = managed || entry.Manager == v1alpha1.NetworkFieldManager
+			managed = managed || entry.Manager == networkv1.NetworkFieldManager
 		}
 		if !managed {
-			t.Fatalf("%s is not managed by %s", o.GetKind(), v1alpha1.NetworkFieldManager)
+			t.Fatalf("%s is not managed by %s", o.GetKind(), networkv1.NetworkFieldManager)
 		}
 	}
 	setSetting(t, "network.provider-networks", `[{"name":"backup","interface":"bond1","vlan":5,"cidr":"198.51.100.0/24","gateway":"198.51.100.1"}]`)

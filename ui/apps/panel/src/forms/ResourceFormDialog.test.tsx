@@ -20,7 +20,7 @@ function subnetDefinition(): ResourceDef {
 
 const def = subnetDefinition();
 const projects = { projects: [{ name: "web", displayName: "Web", tenant: "acme", namespace: "acme-web" }] };
-const subnetPath = "/apis/bedrock.cloudyfolks.io/v1alpha1/namespaces/acme-web/subnets";
+const subnetPath = "/apis/network.cloudyfolks.io/v1alpha1/namespaces/acme-web/subnets";
 const existing = (subnets as unknown as { items: KubeObject[] }).items[0] as KubeObject;
 
 function routes(extra: Record<string, FakeRoute> = {}): Record<string, FakeRoute> {
@@ -68,7 +68,7 @@ describe("CreateResourceDialog", () => {
     const post = api.calls.find((call) => call.method === "POST");
     expect(post?.url).toContain("fieldManager=bedrock-panel");
     expect(post?.body).toMatchObject({
-      apiVersion: "bedrock.cloudyfolks.io/v1alpha1",
+      apiVersion: "network.cloudyfolks.io/v1alpha1",
       kind: "Subnet",
       metadata: { name: "net-a", namespace: "acme-web" },
       spec: { cidr: "10.1.0.0/24", networkRef: "acme" },

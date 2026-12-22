@@ -9,11 +9,11 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 )
 
-func hostsAndNodes(ctx context.Context, c client.Client) ([]v1alpha1.Host, []corev1.Node, error) {
-	var hosts v1alpha1.HostList
+func hostsAndNodes(ctx context.Context, c client.Client) ([]platformv1.Host, []corev1.Node, error) {
+	var hosts platformv1.HostList
 	if err := c.List(ctx, &hosts); err != nil {
 		return nil, nil, err
 	}
@@ -21,12 +21,12 @@ func hostsAndNodes(ctx context.Context, c client.Client) ([]v1alpha1.Host, []cor
 	if err := c.List(ctx, &nodes); err != nil {
 		return nil, nil, err
 	}
-	byName := func(a, b v1alpha1.Host) int { return strings.Compare(a.Name, b.Name) }
+	byName := func(a, b platformv1.Host) int { return strings.Compare(a.Name, b.Name) }
 	return slices.SortedFunc(slices.Values(hosts.Items), byName), nodes.Items, nil
 }
 
-func hostsWithRole(hosts []v1alpha1.Host, role string) []v1alpha1.Host {
-	var matching []v1alpha1.Host
+func hostsWithRole(hosts []platformv1.Host, role string) []platformv1.Host {
+	var matching []platformv1.Host
 	for _, host := range hosts {
 		if slices.Contains(host.Spec.Roles, role) {
 			matching = append(matching, host)
@@ -35,9 +35,9 @@ func hostsWithRole(hosts []v1alpha1.Host, role string) []v1alpha1.Host {
 	return matching
 }
 
-func hostChecks(host v1alpha1.Host) v1alpha1.HostChecks {
+func hostChecks(host platformv1.Host) platformv1.HostChecks {
 	if host.Status.Checks == nil {
-		return v1alpha1.HostChecks{}
+		return platformv1.HostChecks{}
 	}
 	return *host.Status.Checks
 }
@@ -68,8 +68,8 @@ func blocksScheduling(taint corev1.Taint) bool {
 	return taint.Effect == corev1.TaintEffectNoSchedule || taint.Effect == corev1.TaintEffectNoExecute
 }
 
-func etcdProblem(hosts []v1alpha1.Host) string {
-	controllers := hostsWithRole(hosts, v1alpha1.RoleControlPlane)
+func etcdProblem(hosts []platformv1.Host) string {
+	controllers := hostsWithRole(hosts, platformv1.RoleControlPlane)
 	for _, host := range controllers {
 		checks := hostChecks(host)
 		switch {
@@ -82,8 +82,8 @@ func etcdProblem(hosts []v1alpha1.Host) string {
 	return ""
 }
 
-func etcdGate(hosts []v1alpha1.Host, nodes []corev1.Node) string {
-	for _, host := range hostsWithRole(hosts, v1alpha1.RoleControlPlane) {
+func etcdGate(hosts []platformv1.Host, nodes []corev1.Node) string {
+	for _, host := range hostsWithRole(hosts, platformv1.RoleControlPlane) {
 		if node, ok := findNode(nodes, host.Name); ok && !nodeReady(node) {
 			return fmt.Sprintf("etcd: the Node of controller %s is not Ready", host.Name)
 		}

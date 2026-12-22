@@ -13,7 +13,8 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	iamv1 "github.com/cloudyfolks-io/bedrock/api/iam/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/authn/secret"
 	"github.com/cloudyfolks-io/bedrock/internal/release"
 )
@@ -52,7 +53,7 @@ func authorizeRequest(clientID string) *oidc.AuthRequest {
 	}
 }
 
-func finishLogin(r v1alpha1.AuthRequest) v1alpha1.AuthRequest {
+func finishLogin(r iamv1.AuthRequest) iamv1.AuthRequest {
 	r.Status.Subject = "alice"
 	r.Status.AMR = []string{"pwd"}
 	r.Status.AuthTime = &metav1.Time{Time: testNow}
@@ -63,7 +64,7 @@ func finishLogin(r v1alpha1.AuthRequest) v1alpha1.AuthRequest {
 
 func TestFromOIDC(t *testing.T) {
 	got := FromOIDC(authorizeRequest("bedrock-cli"), "abc", testNow)
-	if got.Name != "abc" || got.Namespace != release.SystemNamespace || got.Labels[v1alpha1.LabelKind] != "AuthRequest" || got.Labels[v1alpha1.LabelName] != "abc" {
+	if got.Name != "abc" || got.Namespace != release.SystemNamespace || got.Labels[commonv1.LabelKind] != "AuthRequest" || got.Labels[commonv1.LabelName] != "abc" {
 		t.Fatalf("metadata %+v", got.ObjectMeta)
 	}
 	if got.Spec.MaxAge == nil || *got.Spec.MaxAge != 300 || !reflect.DeepEqual(got.Spec.UILocales, []string{"fa"}) || !reflect.DeepEqual(got.Spec.Prompt, []string{"login"}) {
@@ -128,7 +129,7 @@ func TestAuthRequestRoundTrip(t *testing.T) {
 func TestPublicClientNeedsPKCE(t *testing.T) {
 	c := startTestEnv(t)
 	ctx := context.Background()
-	create(t, c, publicClient("bedrock-cli"), confidentialClient("console", "console-secret", v1alpha1.GrantAuthorizationCode))
+	create(t, c, publicClient("bedrock-cli"), confidentialClient("console", "console-secret", iamv1.GrantAuthorizationCode))
 	s := newTestStore(c, testNow, testSettings(), nil)
 
 	missing := authorizeRequest("bedrock-cli")
@@ -157,7 +158,7 @@ func TestPublicClientNeedsPKCE(t *testing.T) {
 	if _, err := s.CreateAuthRequest(ctx, confidential, ""); err != nil {
 		t.Fatalf("a confidential client may skip PKCE: %v", err)
 	}
-	var list v1alpha1.AuthRequestList
+	var list iamv1.AuthRequestList
 	if err := c.List(ctx, &list, client.InNamespace(release.SystemNamespace)); err != nil {
 		t.Fatal(err)
 	}
@@ -189,14 +190,14 @@ func TestAuthCodeWorksOnce(t *testing.T) {
 	if err := s.SaveAuthCode(ctx, id, code); err != nil {
 		t.Fatal(err)
 	}
-	var stored v1alpha1.AuthCode
+	var stored iamv1.AuthCode
 	if err := c.Get(ctx, objectKey(secret.SHA256Hex(code)), &stored); err != nil {
 		t.Fatalf("the code must be stored under its SHA-256: %v", err)
 	}
-	if stored.Spec.AuthRequest != id || !stored.Spec.ExpiresAt.Time.Equal(testNow.Add(60*time.Second)) || len(stored.Labels[v1alpha1.LabelName]) != 63 {
+	if stored.Spec.AuthRequest != id || !stored.Spec.ExpiresAt.Time.Equal(testNow.Add(60*time.Second)) || len(stored.Labels[commonv1.LabelName]) != 63 {
 		t.Fatalf("stored code %+v", stored)
 	}
-	if err := c.Get(ctx, objectKey(code), &v1alpha1.AuthCode{}); !apierrors.IsNotFound(err) {
+	if err := c.Get(ctx, objectKey(code), &iamv1.AuthCode{}); !apierrors.IsNotFound(err) {
 		t.Fatalf("the plain code must never be an object name, got %v", err)
 	}
 	request, err := s.AuthRequestByCode(ctx, code)
@@ -237,7 +238,7 @@ func TestAuthCodeDeleteRejectsStaleRead(t *testing.T) {
 	if _, err := racing.AuthRequestByCode(ctx, code); err == nil {
 		t.Fatal("a stale read racing a concurrent consumption must be refused")
 	}
-	if err := c.Get(ctx, objectKey(secret.SHA256Hex(code)), &v1alpha1.AuthCode{}); !apierrors.IsNotFound(err) {
+	if err := c.Get(ctx, objectKey(secret.SHA256Hex(code)), &iamv1.AuthCode{}); !apierrors.IsNotFound(err) {
 		t.Fatalf("the code must stay consumed after the rejected stale delete, got %v", err)
 	}
 }
@@ -281,7 +282,7 @@ func TestSaveLoginRetriesOnConflict(t *testing.T) {
 		t.Fatal(err)
 	}
 	calls := 0
-	saved, err := s.SaveLogin(ctx, created.GetID(), func(r v1alpha1.AuthRequest) v1alpha1.AuthRequest {
+	saved, err := s.SaveLogin(ctx, created.GetID(), func(r iamv1.AuthRequest) iamv1.AuthRequest {
 		calls++
 		if calls == 1 {
 			concurrent := r.DeepCopy()
@@ -290,7 +291,7 @@ func TestSaveLoginRetriesOnConflict(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		r.Status.Login.Completed = append(r.Status.Login.Completed, v1alpha1.MethodPassword)
+		r.Status.Login.Completed = append(r.Status.Login.Completed, iamv1.MethodPassword)
 		return r
 	})
 	if err != nil {
@@ -302,7 +303,7 @@ func TestSaveLoginRetriesOnConflict(t *testing.T) {
 	if saved.Status.Login.Error != "concurrent" || !reflect.DeepEqual(saved.Status.Login.Completed, []string{"password"}) {
 		t.Fatalf("saved login %+v", saved.Status.Login)
 	}
-	var stored v1alpha1.AuthRequest
+	var stored iamv1.AuthRequest
 	if err := c.Get(ctx, objectKey(created.GetID()), &stored); err != nil {
 		t.Fatal(err)
 	}

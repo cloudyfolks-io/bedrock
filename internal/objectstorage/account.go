@@ -10,7 +10,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	storagev1 "github.com/cloudyfolks-io/bedrock/api/storage/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/objectstorage/s3"
 	"github.com/cloudyfolks-io/bedrock/internal/ssa"
 )
@@ -78,7 +78,7 @@ func EnsureAccount(ctx context.Context, c client.Client, project Project) (Accou
 	if claimed {
 		return Account{}, false, ErrAccountClaimed
 	}
-	if err := ssa.Apply(ctx, c, AccountObject(project), v1alpha1.ObjectStorageFieldManager); err != nil {
+	if err := ssa.Apply(ctx, c, AccountObject(project), storagev1.ObjectStorageFieldManager); err != nil {
 		return Account{}, false, err
 	}
 	return ReadAccount(ctx, c, project.Namespace)

@@ -13,7 +13,9 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	computev1 "github.com/cloudyfolks-io/bedrock/api/compute/v1alpha1"
+	networkv1 "github.com/cloudyfolks-io/bedrock/api/network/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/network/fabric"
 	"github.com/cloudyfolks-io/bedrock/internal/network/fabrictest"
 )
@@ -21,11 +23,11 @@ import (
 type externalFixture struct {
 	c         client.Client
 	tenant    string
-	network   v1alpha1.Network
+	network   networkv1.Network
 	namespace string
 }
 
-func buildFixture(t *testing.T, network *v1alpha1.Network, afterStandby func(*testing.T, client.Client, string)) externalFixture {
+func buildFixture(t *testing.T, network *networkv1.Network, afterStandby func(*testing.T, client.Client, string)) externalFixture {
 	t.Helper()
 	c := cleanEnv(t)
 	publicSettings(t)
@@ -51,7 +53,7 @@ func attachRouterPort(t *testing.T, c client.Client, vpc string) {
 
 func withoutRouterPort(*testing.T, client.Client, string) {}
 
-func externalNetwork(t *testing.T) *v1alpha1.Network {
+func externalNetwork(t *testing.T) *networkv1.Network {
 	t.Helper()
 	network := networkOf(unique(t, "net"), unique(t, "acme"), "10.100.0.0/16")
 	network.Spec.EnableExternal = true
@@ -83,7 +85,7 @@ func (f externalFixture) addVM(t *testing.T, name, backReference, address string
 	}
 }
 
-func (f externalFixture) createEIP(t *testing.T, name, address string, target *v1alpha1.ElasticIPTarget) *v1alpha1.ElasticIP {
+func (f externalFixture) createEIP(t *testing.T, name, address string, target *networkv1.ElasticIPTarget) *networkv1.ElasticIP {
 	t.Helper()
 	eip := elasticIPOf(f.namespace, name, address)
 	eip.Spec.Target = target
@@ -91,8 +93,8 @@ func (f externalFixture) createEIP(t *testing.T, name, address string, target *v
 	return eip
 }
 
-func vmTarget(name string) *v1alpha1.ElasticIPTarget {
-	return &v1alpha1.ElasticIPTarget{Kind: v1alpha1.ElasticIPTargetVirtualMachine, Name: name}
+func vmTarget(name string) *networkv1.ElasticIPTarget {
+	return &networkv1.ElasticIPTarget{Kind: networkv1.ElasticIPTargetVirtualMachine, Name: name}
 }
 
 func reconcileElasticIP(t *testing.T, c client.Client, namespace, name string) reconcile.Result {
@@ -104,9 +106,9 @@ func reconcileElasticIP(t *testing.T, c client.Client, namespace, name string) r
 	return result
 }
 
-func getElasticIP(t *testing.T, c client.Client, namespace, name string) v1alpha1.ElasticIP {
+func getElasticIP(t *testing.T, c client.Client, namespace, name string) networkv1.ElasticIP {
 	t.Helper()
-	var eip v1alpha1.ElasticIP
+	var eip networkv1.ElasticIP
 	if err := c.Get(context.Background(), client.ObjectKey{Namespace: namespace, Name: name}, &eip); err != nil {
 		t.Fatal(err)
 	}
@@ -115,7 +117,7 @@ func getElasticIP(t *testing.T, c client.Client, namespace, name string) v1alpha
 
 func requireEIP(t *testing.T, c client.Client, namespace, name string, status metav1.ConditionStatus, reason string) {
 	t.Helper()
-	requireCondition(t, getElasticIP(t, c, namespace, name).Status.Conditions, v1alpha1.ConditionReady, status, reason)
+	requireCondition(t, getElasticIP(t, c, namespace, name).Status.Conditions, commonv1.ConditionReady, status, reason)
 }
 
 func eipObject(c client.Client, namespace, name string) (*unstructured.Unstructured, error) {
@@ -183,7 +185,7 @@ func TestElasticIPReportsAnAddressThatFabricRefuses(t *testing.T) {
 		t.Fatalf("result %+v", result)
 	}
 	requireEIP(t, f.c, f.namespace, "ip1", metav1.ConditionFalse, ReasonFabricNotReady)
-	got := meta.FindStatusCondition(getElasticIP(t, f.c, f.namespace, "ip1").Status.Conditions, v1alpha1.ConditionReady)
+	got := meta.FindStatusCondition(getElasticIP(t, f.c, f.namespace, "ip1").Status.Conditions, commonv1.ConditionReady)
 	if got.Message != "Fabric refused the request for this address" {
 		t.Fatalf("the Fabric text must not reach the tenant: %q", got.Message)
 	}
@@ -225,7 +227,7 @@ func TestElasticIPDuplicateAddressKeepsTheOlder(t *testing.T) {
 	reconcileElasticIP(t, f.c, second, "ip2")
 	requireEIP(t, f.c, second, "ip2", metav1.ConditionFalse, ReasonAddressInUse)
 	younger := getElasticIP(t, f.c, second, "ip2")
-	if message := meta.FindStatusCondition(younger.Status.Conditions, v1alpha1.ConditionReady).Message; message != "the address 91.246.31.50 is already assigned" {
+	if message := meta.FindStatusCondition(younger.Status.Conditions, commonv1.ConditionReady).Message; message != "the address 91.246.31.50 is already assigned" {
 		t.Fatalf("message %q", message)
 	}
 	if _, err := eipObject(f.c, second, "ip2"); !apierrors.IsNotFound(err) {
@@ -356,9 +358,9 @@ func TestElasticIPVMBackReferenceMismatch(t *testing.T) {
 	}
 }
 
-func getVM(t *testing.T, c client.Client, namespace, name string) v1alpha1.VirtualMachine {
+func getVM(t *testing.T, c client.Client, namespace, name string) computev1.VirtualMachine {
 	t.Helper()
-	var vm v1alpha1.VirtualMachine
+	var vm computev1.VirtualMachine
 	if err := c.Get(context.Background(), client.ObjectKey{Namespace: namespace, Name: name}, &vm); err != nil {
 		t.Fatal(err)
 	}
@@ -486,15 +488,15 @@ func TestElasticIPBGPRejectsTransitNetwork(t *testing.T) {
 	requireEIP(t, f.c, f.namespace, "ip1", metav1.ConditionFalse, ReasonUnsupported)
 }
 
-func loadBalancerFor(namespace, name, eip string) *v1alpha1.LoadBalancer {
-	return &v1alpha1.LoadBalancer{
+func loadBalancerFor(namespace, name, eip string) *networkv1.LoadBalancer {
+	return &networkv1.LoadBalancer{
 		ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name},
-		Spec:       v1alpha1.LoadBalancerSpec{ElasticIPRef: eip, Listeners: []v1alpha1.LoadBalancerListener{{Port: 80, Protocol: v1alpha1.LoadBalancerProtocolTCP}}},
+		Spec:       networkv1.LoadBalancerSpec{ElasticIPRef: eip, Listeners: []networkv1.LoadBalancerListener{{Port: 80, Protocol: networkv1.LoadBalancerProtocolTCP}}},
 	}
 }
 
-func lbTarget(name string) *v1alpha1.ElasticIPTarget {
-	return &v1alpha1.ElasticIPTarget{Kind: v1alpha1.ElasticIPTargetLoadBalancer, Name: name}
+func lbTarget(name string) *networkv1.ElasticIPTarget {
+	return &networkv1.ElasticIPTarget{Kind: networkv1.ElasticIPTargetLoadBalancer, Name: name}
 }
 
 func TestElasticIPLoadBalancerTarget(t *testing.T) {
@@ -573,7 +575,7 @@ func TestElasticIPDeletionOrdersFipBeforeEip(t *testing.T) {
 	if _, err := eipObject(f.c, f.namespace, "ip1"); err != nil {
 		t.Fatal("the OvnEip must stay while the OvnFip exists")
 	}
-	if err := f.c.Get(ctx, client.ObjectKeyFromObject(eip), &v1alpha1.ElasticIP{}); err != nil {
+	if err := f.c.Get(ctx, client.ObjectKeyFromObject(eip), &networkv1.ElasticIP{}); err != nil {
 		t.Fatal("the finalizer must stay")
 	}
 	held, _ := fipObject(f.c, f.namespace, "ip1")
@@ -585,7 +587,7 @@ func TestElasticIPDeletionOrdersFipBeforeEip(t *testing.T) {
 	if _, err := eipObject(f.c, f.namespace, "ip1"); !apierrors.IsNotFound(err) {
 		t.Fatalf("the OvnEip must be deleted: %v", err)
 	}
-	if err := f.c.Get(ctx, client.ObjectKeyFromObject(eip), &v1alpha1.ElasticIP{}); !apierrors.IsNotFound(err) {
+	if err := f.c.Get(ctx, client.ObjectKeyFromObject(eip), &networkv1.ElasticIP{}); !apierrors.IsNotFound(err) {
 		t.Fatalf("the finalizer must be gone: %v", err)
 	}
 }

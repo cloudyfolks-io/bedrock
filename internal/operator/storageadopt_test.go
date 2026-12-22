@@ -23,7 +23,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/release"
 )
 
@@ -31,35 +31,35 @@ const adoptFSID = "2f3b1c1e-8c5e-4a54-9f41-0c2f6d7a9b10"
 
 var adoptReasons = []string{
 	"",
-	v1alpha1.ReasonWaitingForIdentity,
-	v1alpha1.ReasonWaitingForHosts,
-	v1alpha1.ReasonWaitingForQuorum,
-	v1alpha1.ReasonWaitingForOSDs,
-	v1alpha1.ReasonRenaming,
-	v1alpha1.ReasonPoolSizeTooSmall,
-	v1alpha1.ReasonRenameFailed,
+	platformv1.ReasonWaitingForIdentity,
+	platformv1.ReasonWaitingForHosts,
+	platformv1.ReasonWaitingForQuorum,
+	platformv1.ReasonWaitingForOSDs,
+	platformv1.ReasonRenaming,
+	platformv1.ReasonPoolSizeTooSmall,
+	platformv1.ReasonRenameFailed,
 }
 
-func adoptSpec() *v1alpha1.AdoptSpec {
-	return &v1alpha1.AdoptSpec{
+func adoptSpec() *platformv1.AdoptSpec {
+	return &platformv1.AdoptSpec{
 		FSID: adoptFSID,
-		Monitors: []v1alpha1.AdoptMonitor{
+		Monitors: []platformv1.AdoptMonitor{
 			{ID: "a", Node: "node-1", Address: "10.0.10.11"},
 			{ID: "b", Node: "node-2", Address: "10.0.10.12"},
 			{ID: "c", Node: "node-3", Address: "10.0.10.13"},
 		},
-		Hosts: []v1alpha1.AdoptHost{
+		Hosts: []platformv1.AdoptHost{
 			{Node: "node-1", Devices: []string{"/dev/disk/by-id/wwn-0x1", "/dev/disk/by-id/wwn-0x2"}},
 			{Node: "node-2", Devices: []string{"/dev/disk/by-id/wwn-0x3"}},
 			{Node: "node-3", Devices: []string{"/dev/disk/by-id/wwn-0x4"}},
 		},
-		Pools: v1alpha1.AdoptPools{Block: "storage-block", Filesystem: "filesystem-data", ObjectStore: "objectstore"},
+		Pools: platformv1.AdoptPools{Block: "storage-block", Filesystem: "filesystem-data", ObjectStore: "objectstore"},
 		Cephx: &runtime.RawExtension{Raw: []byte(`{"daemon":{"keyType":"aes256k","keyGeneration":2}}`)},
 	}
 }
 
-func adoptHosts() []v1alpha1.Host {
-	return []v1alpha1.Host{
+func adoptHosts() []platformv1.Host {
+	return []platformv1.Host{
 		osdHost("node-3", "/dev/disk/by-id/wwn-0x4"),
 		osdHost("node-1", "/dev/disk/by-id/wwn-0x1", "/dev/disk/by-id/wwn-0x2"),
 		osdHost("node-2", "/dev/disk/by-id/wwn-0x3"),
@@ -76,10 +76,10 @@ func adoptInput(phase string) AddonInput {
 		return in
 	}
 	status := metav1.ConditionFalse
-	if phase == v1alpha1.ReasonAdopted {
+	if phase == platformv1.ReasonAdopted {
 		status = metav1.ConditionTrue
 	}
-	in.Cluster.Status.Conditions = []metav1.Condition{{Type: v1alpha1.ConditionStorageAdopted, Status: status, Reason: phase}}
+	in.Cluster.Status.Conditions = []metav1.Condition{{Type: platformv1.ConditionStorageAdopted, Status: status, Reason: phase}}
 	return in
 }
 
@@ -110,26 +110,26 @@ func hasKey(value any, key string) bool {
 }
 
 func TestAdoptPhase(t *testing.T) {
-	withCondition := func(adopt *v1alpha1.AdoptSpec, reason string) v1alpha1.Cluster {
-		cluster := v1alpha1.Cluster{}
+	withCondition := func(adopt *platformv1.AdoptSpec, reason string) platformv1.Cluster {
+		cluster := platformv1.Cluster{}
 		cluster.Spec.Storage.Adopt = adopt
 		cluster.Status.Conditions = []metav1.Condition{
-			{Type: v1alpha1.ConditionStorageReady, Status: metav1.ConditionFalse, Reason: "Other"},
-			{Type: v1alpha1.ConditionStorageAdopted, Status: metav1.ConditionFalse, Reason: reason},
+			{Type: platformv1.ConditionStorageReady, Status: metav1.ConditionFalse, Reason: "Other"},
+			{Type: platformv1.ConditionStorageAdopted, Status: metav1.ConditionFalse, Reason: reason},
 		}
 		return cluster
 	}
-	noCondition := v1alpha1.Cluster{}
+	noCondition := platformv1.Cluster{}
 	noCondition.Spec.Storage.Adopt = adoptSpec()
 	cases := []struct {
 		name    string
-		cluster v1alpha1.Cluster
+		cluster platformv1.Cluster
 		want    string
 	}{
-		{"no adopt spec", withCondition(nil, v1alpha1.ReasonRenaming), ""},
+		{"no adopt spec", withCondition(nil, platformv1.ReasonRenaming), ""},
 		{"no condition", noCondition, ""},
-		{"waiting", withCondition(adoptSpec(), v1alpha1.ReasonWaitingForOSDs), v1alpha1.ReasonWaitingForOSDs},
-		{"adopted", withCondition(adoptSpec(), v1alpha1.ReasonAdopted), v1alpha1.ReasonAdopted},
+		{"waiting", withCondition(adoptSpec(), platformv1.ReasonWaitingForOSDs), platformv1.ReasonWaitingForOSDs},
+		{"adopted", withCondition(adoptSpec(), platformv1.ReasonAdopted), platformv1.ReasonAdopted},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -141,7 +141,7 @@ func TestAdoptPhase(t *testing.T) {
 }
 
 func TestRenderStorageAdoptGoldenCephCluster(t *testing.T) {
-	out, err := RenderStorage(adoptInput(v1alpha1.ReasonAdopted))
+	out, err := RenderStorage(adoptInput(platformv1.ReasonAdopted))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -191,7 +191,7 @@ func TestRenderStorageAdoptGoldenCephCluster(t *testing.T) {
 }
 
 func TestRenderStorageAdoptMonitorCountFollowsTheMonitors(t *testing.T) {
-	in := adoptInput(v1alpha1.ReasonAdopted)
+	in := adoptInput(platformv1.ReasonAdopted)
 	in.Cluster.Spec.Storage.Adopt.Monitors = in.Cluster.Spec.Storage.Adopt.Monitors[:1]
 	out, err := RenderStorage(in)
 	if err != nil {
@@ -204,7 +204,7 @@ func TestRenderStorageAdoptMonitorCountFollowsTheMonitors(t *testing.T) {
 }
 
 func TestRenderStorageAdoptWithoutCephxKeepsTheDefaultKeys(t *testing.T) {
-	in := adoptInput(v1alpha1.ReasonAdopted)
+	in := adoptInput(platformv1.ReasonAdopted)
 	in.Cluster.Spec.Storage.Adopt.Cephx = nil
 	out, err := RenderStorage(in)
 	if err != nil {
@@ -217,7 +217,7 @@ func TestRenderStorageAdoptWithoutCephxKeepsTheDefaultKeys(t *testing.T) {
 }
 
 func TestRenderStorageAdoptKeepsTheOldGenerationsOverTheDefaults(t *testing.T) {
-	in := withCipher(adoptInput(v1alpha1.ReasonAdopted), "aes256k")
+	in := withCipher(adoptInput(platformv1.ReasonAdopted), "aes256k")
 	in.Cluster.Spec.Storage.Adopt.Cephx = &runtime.RawExtension{Raw: []byte(`{"csi":{"keyGeneration":7,"keyType":"aes256k"}}`)}
 	out, err := RenderStorage(in)
 	if err != nil {
@@ -239,7 +239,7 @@ func adoptedGoldenCephx() map[string]any {
 }
 
 func TestRenderStorageAdoptRejectsBrokenCephx(t *testing.T) {
-	in := adoptInput(v1alpha1.ReasonAdopted)
+	in := adoptInput(platformv1.ReasonAdopted)
 	in.Cluster.Spec.Storage.Adopt.Cephx = &runtime.RawExtension{Raw: []byte(`[1`)}
 	if _, err := RenderStorage(in); err == nil {
 		t.Fatal("a broken cephx must fail")
@@ -266,15 +266,15 @@ func TestRenderStorageAdoptRendersOnlyTheCephClusterAndItsConfigBeforeAdopted(t 
 
 func TestRenderStorageAdoptAdvancesToQuorum(t *testing.T) {
 	cases := map[string]bool{
-		"":                                true,
-		v1alpha1.ReasonWaitingForIdentity: true,
-		v1alpha1.ReasonWaitingForHosts:    true,
-		v1alpha1.ReasonWaitingForQuorum:   false,
-		v1alpha1.ReasonWaitingForOSDs:     false,
-		v1alpha1.ReasonRenaming:           false,
-		v1alpha1.ReasonPoolSizeTooSmall:   false,
-		v1alpha1.ReasonRenameFailed:       false,
-		v1alpha1.ReasonAdopted:            false,
+		"":                                  true,
+		platformv1.ReasonWaitingForIdentity: true,
+		platformv1.ReasonWaitingForHosts:    true,
+		platformv1.ReasonWaitingForQuorum:   false,
+		platformv1.ReasonWaitingForOSDs:     false,
+		platformv1.ReasonRenaming:           false,
+		platformv1.ReasonPoolSizeTooSmall:   false,
+		platformv1.ReasonRenameFailed:       false,
+		platformv1.ReasonAdopted:            false,
 	}
 	for reason, advances := range cases {
 		t.Run("phase "+reason, func(t *testing.T) {
@@ -289,9 +289,9 @@ func TestRenderStorageAdoptAdvancesToQuorum(t *testing.T) {
 				return
 			}
 			want := []metav1.Condition{{
-				Type:    v1alpha1.ConditionStorageAdopted,
+				Type:    platformv1.ConditionStorageAdopted,
 				Status:  metav1.ConditionFalse,
-				Reason:  v1alpha1.ReasonWaitingForQuorum,
+				Reason:  platformv1.ReasonWaitingForQuorum,
 				Message: "the CephCluster is rendered and waits for every monitor to join the quorum",
 			}}
 			if !reflect.DeepEqual(out.Conditions, want) {
@@ -302,7 +302,7 @@ func TestRenderStorageAdoptAdvancesToQuorum(t *testing.T) {
 }
 
 func TestRenderStorageAdoptedRendersTheSameObjectsAsAFreshCluster(t *testing.T) {
-	adopted, err := RenderStorage(adoptInput(v1alpha1.ReasonAdopted))
+	adopted, err := RenderStorage(adoptInput(platformv1.ReasonAdopted))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -339,11 +339,11 @@ func TestRenderStorageAdoptWaitsForIdentity(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if out.SkipReason != v1alpha1.ReasonWaitingForIdentity || len(out.Objects) != 0 || len(out.Probes) != 0 {
+				if out.SkipReason != platformv1.ReasonWaitingForIdentity || len(out.Objects) != 0 || len(out.Probes) != 0 {
 					t.Fatalf("rendered %+v", out)
 				}
-				if len(out.Conditions) != 1 || out.Conditions[0].Type != v1alpha1.ConditionStorageAdopted ||
-					out.Conditions[0].Status != metav1.ConditionFalse || out.Conditions[0].Reason != v1alpha1.ReasonWaitingForIdentity {
+				if len(out.Conditions) != 1 || out.Conditions[0].Type != platformv1.ConditionStorageAdopted ||
+					out.Conditions[0].Status != metav1.ConditionFalse || out.Conditions[0].Reason != platformv1.ReasonWaitingForIdentity {
 					t.Fatalf("conditions %+v", out.Conditions)
 				}
 			})
@@ -352,7 +352,7 @@ func TestRenderStorageAdoptWaitsForIdentity(t *testing.T) {
 }
 
 func TestRenderStorageAdoptedIsTerminal(t *testing.T) {
-	lostMonitorHost := []v1alpha1.Host{osdHost("node-1", "/dev/disk/by-id/wwn-0x1"), osdHost("node-2", "/dev/disk/by-id/wwn-0x3")}
+	lostMonitorHost := []platformv1.Host{osdHost("node-1", "/dev/disk/by-id/wwn-0x1"), osdHost("node-2", "/dev/disk/by-id/wwn-0x3")}
 	cases := map[string]func(*AddonInput){
 		"no fsid":             func(in *AddonInput) { in.CephMonFSID = "" },
 		"another fsid":        func(in *AddonInput) { in.CephMonFSID = otherAdoptFSID },
@@ -365,7 +365,7 @@ func TestRenderStorageAdoptedIsTerminal(t *testing.T) {
 	}
 	for name, change := range cases {
 		t.Run(name, func(t *testing.T) {
-			in := adoptInput(v1alpha1.ReasonAdopted)
+			in := adoptInput(platformv1.ReasonAdopted)
 			change(&in)
 			out, err := RenderStorage(in)
 			if err != nil {
@@ -382,7 +382,7 @@ func TestRenderStorageAdoptedIsTerminal(t *testing.T) {
 }
 
 func TestRenderStorageAdoptedWithoutOSDHostsRendersNothing(t *testing.T) {
-	in := adoptInput(v1alpha1.ReasonAdopted)
+	in := adoptInput(platformv1.ReasonAdopted)
 	in.Hosts = nil
 	out, err := RenderStorage(in)
 	if err != nil {
@@ -412,8 +412,8 @@ func TestRenderStorageAdoptNamesTheIdentityProblem(t *testing.T) {
 
 func TestRenderStorageAdoptWaitsForMonitorHosts(t *testing.T) {
 	noRole := osdHost("node-3", "/dev/disk/by-id/wwn-0x4")
-	noRole.Spec.Roles = []string{v1alpha1.RoleControlPlane}
-	cases := map[string][]v1alpha1.Host{
+	noRole.Spec.Roles = []string{platformv1.RoleControlPlane}
+	cases := map[string][]platformv1.Host{
 		"no host":            nil,
 		"a host is missing":  {osdHost("node-1", "/dev/disk/by-id/wwn-0x1"), osdHost("node-2", "/dev/disk/by-id/wwn-0x3")},
 		"a host has no role": {osdHost("node-1", "/dev/disk/by-id/wwn-0x1"), osdHost("node-2", "/dev/disk/by-id/wwn-0x3"), noRole},
@@ -427,11 +427,11 @@ func TestRenderStorageAdoptWaitsForMonitorHosts(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if out.SkipReason != v1alpha1.ReasonWaitingForHosts || len(out.Objects) != 0 || len(out.Probes) != 0 {
+				if out.SkipReason != platformv1.ReasonWaitingForHosts || len(out.Objects) != 0 || len(out.Probes) != 0 {
 					t.Fatalf("rendered %+v", out)
 				}
-				if len(out.Conditions) != 1 || out.Conditions[0].Type != v1alpha1.ConditionStorageAdopted ||
-					out.Conditions[0].Status != metav1.ConditionFalse || out.Conditions[0].Reason != v1alpha1.ReasonWaitingForHosts {
+				if len(out.Conditions) != 1 || out.Conditions[0].Type != platformv1.ConditionStorageAdopted ||
+					out.Conditions[0].Status != metav1.ConditionFalse || out.Conditions[0].Reason != platformv1.ReasonWaitingForHosts {
 					t.Fatalf("conditions %+v", out.Conditions)
 				}
 			})
@@ -443,7 +443,7 @@ func TestRenderStorageAdoptAcceptsAMonitorHostWithoutDevices(t *testing.T) {
 	for _, reason := range adoptReasons {
 		t.Run("phase "+reason, func(t *testing.T) {
 			in := adoptInput(reason)
-			in.Hosts = []v1alpha1.Host{osdHost("node-1", "/dev/disk/by-id/wwn-0x1", "/dev/disk/by-id/wwn-0x2"), osdHost("node-2", "/dev/disk/by-id/wwn-0x3"), osdHost("node-3")}
+			in.Hosts = []platformv1.Host{osdHost("node-1", "/dev/disk/by-id/wwn-0x1", "/dev/disk/by-id/wwn-0x2"), osdHost("node-2", "/dev/disk/by-id/wwn-0x3"), osdHost("node-3")}
 			out, err := RenderStorage(in)
 			if err != nil {
 				t.Fatal(err)
@@ -462,7 +462,7 @@ func TestRenderStorageAdoptAcceptsAMonitorHostWithoutDevices(t *testing.T) {
 
 func TestRenderStorageAdoptNamesTheMonitorHostsThatAreMissing(t *testing.T) {
 	in := adoptInput("")
-	in.Hosts = []v1alpha1.Host{osdHost("node-2", "/dev/disk/by-id/wwn-0x3")}
+	in.Hosts = []platformv1.Host{osdHost("node-2", "/dev/disk/by-id/wwn-0x3")}
 	out, err := RenderStorage(in)
 	if err != nil {
 		t.Fatal(err)
@@ -480,7 +480,7 @@ func TestRenderStorageAdoptChecksTheIdentityBeforeTheHosts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if out.SkipReason != v1alpha1.ReasonWaitingForIdentity {
+	if out.SkipReason != platformv1.ReasonWaitingForIdentity {
 		t.Fatalf("reason %q", out.SkipReason)
 	}
 }
@@ -488,7 +488,7 @@ func TestRenderStorageAdoptChecksTheIdentityBeforeTheHosts(t *testing.T) {
 func TestRenderStorageAdoptRendersNoPoolBeforeAdopted(t *testing.T) {
 	poolKinds := []string{"CephBlockPool", "CephFilesystem", "CephObjectStore", "StorageClass", "VolumeSnapshotClass"}
 	fsids := []string{"", adoptFSID}
-	hostSets := [][]v1alpha1.Host{nil, adoptHosts()}
+	hostSets := [][]platformv1.Host{nil, adoptHosts()}
 	for _, reason := range adoptReasons {
 		for _, fsid := range fsids {
 			for _, hosts := range hostSets {
@@ -513,10 +513,10 @@ func TestRenderStorageAdoptRendersNoPoolBeforeAdopted(t *testing.T) {
 
 func TestRenderStorageNeverRendersCleanupPolicy(t *testing.T) {
 	inputs := map[string]AddonInput{
-		"fresh":         storageInput([]v1alpha1.Host{osdHost("a", "/dev/sdb")}, "1"),
+		"fresh":         storageInput([]platformv1.Host{osdHost("a", "/dev/sdb")}, "1"),
 		"fresh three":   storageInput(adoptHosts(), "3"),
-		"adopt waiting": adoptInput(v1alpha1.ReasonWaitingForQuorum),
-		"adopt adopted": adoptInput(v1alpha1.ReasonAdopted),
+		"adopt waiting": adoptInput(platformv1.ReasonWaitingForQuorum),
+		"adopt adopted": adoptInput(platformv1.ReasonAdopted),
 	}
 	for name, in := range inputs {
 		t.Run(name, func(t *testing.T) {
@@ -988,13 +988,13 @@ func TestRGWRenameEndsAdoptedWithoutTheCommitCreatingTargetPools(t *testing.T) {
 	adopt.Pools.Filesystem = ""
 	sim := newRGWSimulator()
 	var got metav1.Condition
-	for attempt := 0; attempt < 3 && got.Reason != v1alpha1.ReasonAdopted; attempt++ {
+	for attempt := 0; attempt < 3 && got.Reason != platformv1.ReasonAdopted; attempt++ {
 		got = adoptStep(context.Background(), sim.run, *adopt, 3)
-		if got.Reason == v1alpha1.ReasonRenameFailed {
+		if got.Reason == platformv1.ReasonRenameFailed {
 			t.Fatalf("condition %+v after %v", got, sim.ran)
 		}
 	}
-	if got.Reason != v1alpha1.ReasonAdopted {
+	if got.Reason != platformv1.ReasonAdopted {
 		t.Fatalf("condition %+v", got)
 	}
 	want := slices.Concat([]string{".mgr", ".rgw.root"}, rgwPoolNames("bedrock-rgw"))
@@ -1018,21 +1018,21 @@ func TestAdoptStepResumesAfterTheLastRGWPoolRename(t *testing.T) {
 		}
 		return sim.run(ctx, command)
 	}
-	if got := adoptStep(ctx, interrupt, *adopt, 3); got.Reason != v1alpha1.ReasonRenameFailed {
+	if got := adoptStep(ctx, interrupt, *adopt, 3); got.Reason != platformv1.ReasonRenameFailed {
 		t.Fatalf("first condition %+v", got)
 	}
 	if !sim.has("bedrock-rgw.rgw.otp") || sim.has("objectstore.rgw.otp") || sim.periodCommitted {
 		t.Fatalf("pool and period state after interruption: %+v", sim)
 	}
 	mutations := len(sim.ran)
-	if got := adoptStep(ctx, sim.run, *adopt, 3); got.Reason != v1alpha1.ReasonRenaming {
+	if got := adoptStep(ctx, sim.run, *adopt, 3); got.Reason != platformv1.ReasonRenaming {
 		t.Fatalf("resume condition %+v", got)
 	}
 	if !slices.Equal(sim.ran[mutations:], []string{keyCommit}) {
 		t.Fatalf("resume ran %v", sim.ran[mutations:])
 	}
 	for range 2 {
-		if got := adoptStep(ctx, sim.run, *adopt, 3); got.Reason != v1alpha1.ReasonAdopted || got.Status != metav1.ConditionTrue {
+		if got := adoptStep(ctx, sim.run, *adopt, 3); got.Reason != platformv1.ReasonAdopted || got.Status != metav1.ConditionTrue {
 			t.Fatalf("committed condition %+v", got)
 		}
 	}
@@ -1051,7 +1051,7 @@ func TestAdoptStepRejectsAnAmbiguousRGWTopologyBeforeMutations(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			fake := cephFixture(t, override)
 			got := adoptStep(context.Background(), fake.run, *adoptSpec(), 3)
-			if got.Reason != v1alpha1.ReasonRenameFailed || !strings.Contains(got.Message, "RGW topology is ambiguous") || len(fake.mutations) != 0 {
+			if got.Reason != platformv1.ReasonRenameFailed || !strings.Contains(got.Message, "RGW topology is ambiguous") || len(fake.mutations) != 0 {
 				t.Fatalf("condition %+v, mutations %v", got, fake.mutations)
 			}
 		})
@@ -1060,7 +1060,7 @@ func TestAdoptStepRejectsAnAmbiguousRGWTopologyBeforeMutations(t *testing.T) {
 
 func TestRenamePlanKeepsTheNamesThatAreAlreadyBedrockNames(t *testing.T) {
 	adopt := adoptSpec()
-	adopt.Pools = v1alpha1.AdoptPools{Block: "bedrock-block", Filesystem: "bedrock-fs", ObjectStore: "bedrock-rgw"}
+	adopt.Pools = platformv1.AdoptPools{Block: "bedrock-block", Filesystem: "bedrock-fs", ObjectStore: "bedrock-rgw"}
 	fake := cephFixture(t, allDone(t)...)
 	state, err := readCephState(context.Background(), fake.run, *adopt)
 	if err != nil {
@@ -1074,13 +1074,13 @@ func TestRenamePlanKeepsTheNamesThatAreAlreadyBedrockNames(t *testing.T) {
 func TestRenamePlanSkipsTheNamesThatAreEmpty(t *testing.T) {
 	cases := []struct {
 		name  string
-		empty func(*v1alpha1.AdoptPools)
+		empty func(*platformv1.AdoptPools)
 		want  []string
 	}{
-		{"block", func(pools *v1alpha1.AdoptPools) { pools.Block = "" }, slices.Concat(cephFSRename, rgwIdentityRename, rgwZoneSet, rgwPoolRenames, rgwPeriodCommit)},
-		{"filesystem", func(pools *v1alpha1.AdoptPools) { pools.Filesystem = "" }, slices.Concat(blockRename, rgwIdentityRename, rgwZoneSet, rgwPoolRenames, rgwPeriodCommit)},
-		{"object store", func(pools *v1alpha1.AdoptPools) { pools.ObjectStore = "" }, slices.Concat(blockRename, cephFSRename)},
-		{"all", func(pools *v1alpha1.AdoptPools) { *pools = v1alpha1.AdoptPools{} }, nil},
+		{"block", func(pools *platformv1.AdoptPools) { pools.Block = "" }, slices.Concat(cephFSRename, rgwIdentityRename, rgwZoneSet, rgwPoolRenames, rgwPeriodCommit)},
+		{"filesystem", func(pools *platformv1.AdoptPools) { pools.Filesystem = "" }, slices.Concat(blockRename, rgwIdentityRename, rgwZoneSet, rgwPoolRenames, rgwPeriodCommit)},
+		{"object store", func(pools *platformv1.AdoptPools) { pools.ObjectStore = "" }, slices.Concat(blockRename, cephFSRename)},
+		{"all", func(pools *platformv1.AdoptPools) { *pools = platformv1.AdoptPools{} }, nil},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1159,14 +1159,14 @@ func TestAdoptStepGates(t *testing.T) {
 		message   string
 		reads     int
 	}{
-		{"monitor out of quorum", []map[string]any{{keyQuorum: map[string]any{"quorum_names": []string{"a", "c"}}}}, 3, v1alpha1.ReasonWaitingForQuorum, "monitors not in quorum: b", 2},
-		{"OSD down", []map[string]any{{keyOSDs: map[string]any{"num_up_osds": 3}}}, 3, v1alpha1.ReasonWaitingForOSDs, "3 of 4 OSDs are up", 2},
+		{"monitor out of quorum", []map[string]any{{keyQuorum: map[string]any{"quorum_names": []string{"a", "c"}}}}, 3, platformv1.ReasonWaitingForQuorum, "monitors not in quorum: b", 2},
+		{"OSD down", []map[string]any{{keyOSDs: map[string]any{"num_up_osds": 3}}}, 3, platformv1.ReasonWaitingForOSDs, "3 of 4 OSDs are up", 2},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			fake := cephFixture(t, tc.overrides...)
 			got := adoptStep(context.Background(), fake.run, *adoptSpec(), tc.replicas)
-			if got.Type != v1alpha1.ConditionStorageAdopted || got.Status != metav1.ConditionFalse || got.Reason != tc.reason || got.Message != tc.message {
+			if got.Type != platformv1.ConditionStorageAdopted || got.Status != metav1.ConditionFalse || got.Reason != tc.reason || got.Message != tc.message {
 				t.Fatalf("condition %+v", got)
 			}
 			if len(fake.reads) != tc.reads || len(fake.mutations) != 0 {
@@ -1182,7 +1182,7 @@ func TestAdoptStepRefusesPoolsLargerThanTheReplicas(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			fake := cephFixture(t, overrides...)
 			got := adoptStep(context.Background(), fake.run, *adoptSpec(), 1)
-			if got.Status != metav1.ConditionFalse || got.Reason != v1alpha1.ReasonPoolSizeTooSmall {
+			if got.Status != metav1.ConditionFalse || got.Reason != platformv1.ReasonPoolSizeTooSmall {
 				t.Fatalf("condition %+v", got)
 			}
 			if len(fake.mutations) != 0 {
@@ -1208,7 +1208,7 @@ func TestAdoptStepNamesEveryAdoptedPoolThatIsTooLarge(t *testing.T) {
 func TestAdoptStepAcceptsPoolsThatFitTheReplicas(t *testing.T) {
 	fake := cephFixture(t, map[string]any{keyPools: poolEntries(1, ".mgr", "storage-block", "filesystem-data-metadata", "filesystem-data-data0", ".rgw.root")})
 	got := adoptStep(context.Background(), fake.run, *adoptSpec(), 1)
-	if got.Reason == v1alpha1.ReasonPoolSizeTooSmall {
+	if got.Reason == platformv1.ReasonPoolSizeTooSmall {
 		t.Fatalf("condition %+v", got)
 	}
 }
@@ -1221,7 +1221,7 @@ func TestAdoptStepRunsThePlanInOrder(t *testing.T) {
 	}
 	plan := renamePlan(state, *adoptSpec())
 	got := adoptStep(context.Background(), fake.run, *adoptSpec(), 3)
-	if got.Status != metav1.ConditionFalse || got.Reason != v1alpha1.ReasonRenaming {
+	if got.Status != metav1.ConditionFalse || got.Reason != platformv1.ReasonRenaming {
 		t.Fatalf("condition %+v", got)
 	}
 	if !slices.Equal(fake.mutations, executedPlan(plan)) || len(plan) != 20 {
@@ -1234,7 +1234,7 @@ func TestAdoptStepStopsAtTheFirstFailureWithoutKeyLines(t *testing.T) {
 	failing := "ceph fs rename filesystem-data bedrock-fs --yes-i-really-mean-it"
 	fake.failures[failing] = errors.New("command terminated with exit code 1: Error EPERM: CephFS is not offline\nauthenticated with key AQBfake==\nMON KEYRING line")
 	got := adoptStep(context.Background(), fake.run, *adoptSpec(), 3)
-	if got.Status != metav1.ConditionFalse || got.Reason != v1alpha1.ReasonRenameFailed {
+	if got.Status != metav1.ConditionFalse || got.Reason != platformv1.ReasonRenameFailed {
 		t.Fatalf("condition %+v", got)
 	}
 	want := failing + ": command terminated with exit code 1: Error EPERM: CephFS is not offline"
@@ -1258,7 +1258,7 @@ func TestAdoptStepRunsTheSameCommandsAgainAfterAFailure(t *testing.T) {
 		fake := cephFixture(t)
 		fake.failures[failing] = errors.New("busy")
 		got := adoptStep(context.Background(), fake.run, *adoptSpec(), 3)
-		if got.Reason != v1alpha1.ReasonRenameFailed {
+		if got.Reason != platformv1.ReasonRenameFailed {
 			t.Fatalf("condition %+v", got)
 		}
 		return fake.mutations
@@ -1273,7 +1273,7 @@ func TestAdoptStepReportsAnUnreadableState(t *testing.T) {
 	fake := cephFixture(t)
 	fake.failures[keyPools] = errors.New("RADOS timed out")
 	got := adoptStep(context.Background(), fake.run, *adoptSpec(), 3)
-	if got.Reason != v1alpha1.ReasonWaitingForQuorum || got.Message != "cannot read the Ceph state: RADOS timed out" {
+	if got.Reason != platformv1.ReasonWaitingForQuorum || got.Message != "cannot read the Ceph state: RADOS timed out" {
 		t.Fatalf("condition %+v", got)
 	}
 }
@@ -1281,7 +1281,7 @@ func TestAdoptStepReportsAnUnreadableState(t *testing.T) {
 func TestAdoptStepSetsAdoptedWhenNothingIsLeftToRename(t *testing.T) {
 	fake := cephFixture(t, allDone(t)...)
 	got := adoptStep(context.Background(), fake.run, *adoptSpec(), 3)
-	if got.Status != metav1.ConditionTrue || got.Reason != v1alpha1.ReasonAdopted {
+	if got.Status != metav1.ConditionTrue || got.Reason != platformv1.ReasonAdopted {
 		t.Fatalf("condition %+v", got)
 	}
 	if len(fake.mutations) != 0 {
@@ -1296,7 +1296,7 @@ func TestAdoptStepRefusesNamesThatAreNotCephNames(t *testing.T) {
 			adopt.Pools.ObjectStore = bad
 			fake := cephFixture(t)
 			got := adoptStep(context.Background(), fake.run, *adopt, 3)
-			if got.Reason != v1alpha1.ReasonRenameFailed || got.Message != "storage.adopt.pools.objectStore is not a valid Ceph name" {
+			if got.Reason != platformv1.ReasonRenameFailed || got.Message != "storage.adopt.pools.objectStore is not a valid Ceph name" {
 				t.Fatalf("condition %+v", got)
 			}
 			if len(fake.reads) != 0 || len(fake.mutations) != 0 {
@@ -1310,13 +1310,13 @@ func TestAdoptStepStopsOnAnAdoptedNameThatDoesNotExist(t *testing.T) {
 	noObjectStorePools := poolEntries(3, ".mgr", "storage-block", "filesystem-data-metadata", "filesystem-data-data0", ".rgw.root")
 	cases := []struct {
 		name      string
-		mutate    func(*v1alpha1.AdoptSpec)
+		mutate    func(*platformv1.AdoptSpec)
 		overrides []map[string]any
 		want      string
 	}{
-		{"block pool typo", func(a *v1alpha1.AdoptSpec) { a.Pools.Block = "storage-bloc" }, nil, "adopted block pool storage-bloc not found"},
-		{"filesystem typo", func(a *v1alpha1.AdoptSpec) { a.Pools.Filesystem = "filesystem-dat" }, nil, "adopted filesystem filesystem-dat not found"},
-		{"object store typo", func(a *v1alpha1.AdoptSpec) { a.Pools.ObjectStore = "objectstor" }, nil, "adopted realm objectstor not found"},
+		{"block pool typo", func(a *platformv1.AdoptSpec) { a.Pools.Block = "storage-bloc" }, nil, "adopted block pool storage-bloc not found"},
+		{"filesystem typo", func(a *platformv1.AdoptSpec) { a.Pools.Filesystem = "filesystem-dat" }, nil, "adopted filesystem filesystem-dat not found"},
+		{"object store typo", func(a *platformv1.AdoptSpec) { a.Pools.ObjectStore = "objectstor" }, nil, "adopted realm objectstor not found"},
 		{"realm", nil, []map[string]any{{keyRealms: nameList("realms")}}, "adopted realm objectstore not found"},
 		{"zonegroup", nil, []map[string]any{{keyZoneGroups: nameList("zonegroups")}}, "adopted zonegroup objectstore not found"},
 		{"zone", nil, []map[string]any{{keyZones: nameList("zones")}}, "adopted zone objectstore not found"},
@@ -1330,7 +1330,7 @@ func TestAdoptStepStopsOnAnAdoptedNameThatDoesNotExist(t *testing.T) {
 			}
 			fake := cephFixture(t, tc.overrides...)
 			got := adoptStep(context.Background(), fake.run, *adopt, 3)
-			if got.Status != metav1.ConditionFalse || got.Reason != v1alpha1.ReasonRenameFailed || got.Message != tc.want {
+			if got.Status != metav1.ConditionFalse || got.Reason != platformv1.ReasonRenameFailed || got.Message != tc.want {
 				t.Fatalf("condition %+v, want message %q", got, tc.want)
 			}
 			if len(fake.mutations) != 0 {
@@ -1375,7 +1375,7 @@ func TestAdoptStepRefusesARenameTargetThatExists(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			fake := cephFixture(t, tc.overrides...)
 			got := adoptStep(context.Background(), fake.run, *adoptSpec(), 3)
-			if got.Status != metav1.ConditionFalse || got.Reason != v1alpha1.ReasonRenameFailed || got.Message != tc.want {
+			if got.Status != metav1.ConditionFalse || got.Reason != platformv1.ReasonRenameFailed || got.Message != tc.want {
 				t.Fatalf("condition %+v, want message %q", got, tc.want)
 			}
 			if len(fake.mutations) != 0 {
@@ -1394,24 +1394,24 @@ func TestAdoptStepAcceptsATargetThatIsTheObjectAlreadyRenamed(t *testing.T) {
 	}
 	fake := cephFixture(t, halfDone)
 	got := adoptStep(context.Background(), fake.run, *adoptSpec(), 3)
-	if got.Reason != v1alpha1.ReasonRenaming || !slices.Contains(fake.mutations, "ceph osd pool rename filesystem-data-data0 bedrock-fs-data0") {
+	if got.Reason != platformv1.ReasonRenaming || !slices.Contains(fake.mutations, "ceph osd pool rename filesystem-data-data0 bedrock-fs-data0") {
 		t.Fatalf("condition %+v, ran %v", got, fake.mutations)
 	}
 }
 
 func TestAdoptStepSkipsTheNamesThatAreEmpty(t *testing.T) {
 	adopt := adoptSpec()
-	adopt.Pools = v1alpha1.AdoptPools{}
+	adopt.Pools = platformv1.AdoptPools{}
 	fake := cephFixture(t)
 	got := adoptStep(context.Background(), fake.run, *adopt, 3)
-	if got.Status != metav1.ConditionTrue || got.Reason != v1alpha1.ReasonAdopted || len(fake.mutations) != 0 {
+	if got.Status != metav1.ConditionTrue || got.Reason != platformv1.ReasonAdopted || len(fake.mutations) != 0 {
 		t.Fatalf("condition %+v, ran %v", got, fake.mutations)
 	}
 	adopt = adoptSpec()
 	adopt.Pools.Block = ""
 	fake = cephFixture(t)
 	got = adoptStep(context.Background(), fake.run, *adopt, 3)
-	if got.Reason != v1alpha1.ReasonRenaming || slices.Contains(fake.mutations, "ceph osd pool rename storage-block bedrock-block") {
+	if got.Reason != platformv1.ReasonRenaming || slices.Contains(fake.mutations, "ceph osd pool rename storage-block bedrock-block") {
 		t.Fatalf("condition %+v, ran %v", got, fake.mutations)
 	}
 }
@@ -1650,7 +1650,7 @@ func TestAdoptStepFailsWhenThePoolsOfTheZoneCannotBeRead(t *testing.T) {
 				t.Fatal(err)
 			}
 			got := adoptStep(context.Background(), run, *adoptSpec(), 3)
-			if got.Status != metav1.ConditionFalse || got.Reason != v1alpha1.ReasonRenameFailed || !strings.HasPrefix(got.Message, "cannot read the pools of the zone: ") {
+			if got.Status != metav1.ConditionFalse || got.Reason != platformv1.ReasonRenameFailed || !strings.HasPrefix(got.Message, "cannot read the pools of the zone: ") {
 				t.Fatalf("condition %+v", got)
 			}
 			if len(fake.mutations) != 0 {
@@ -1766,7 +1766,7 @@ func TestTheZoneSystemKeyNeverReachesTheOperator(t *testing.T) {
 		t.Fatalf("stale pools %v", state.ZoneStalePools)
 	}
 	got := adoptStep(context.Background(), run, *adoptSpec(), 3)
-	if got.Reason != v1alpha1.ReasonRenaming {
+	if got.Reason != platformv1.ReasonRenaming {
 		t.Fatalf("condition %+v", got)
 	}
 	for _, out := range *received {
@@ -1810,15 +1810,15 @@ func TestOperatorRunReportsTheExitMessageWithoutTheCommandLine(t *testing.T) {
 
 func TestAdvanceAdoptionRunsOnlyInTheStepPhases(t *testing.T) {
 	phases := map[string]bool{
-		"":                                false,
-		v1alpha1.ReasonWaitingForIdentity: false,
-		v1alpha1.ReasonWaitingForHosts:    false,
-		v1alpha1.ReasonWaitingForQuorum:   true,
-		v1alpha1.ReasonWaitingForOSDs:     true,
-		v1alpha1.ReasonRenaming:           true,
-		v1alpha1.ReasonPoolSizeTooSmall:   true,
-		v1alpha1.ReasonRenameFailed:       true,
-		v1alpha1.ReasonAdopted:            false,
+		"":                                  false,
+		platformv1.ReasonWaitingForIdentity: false,
+		platformv1.ReasonWaitingForHosts:    false,
+		platformv1.ReasonWaitingForQuorum:   true,
+		platformv1.ReasonWaitingForOSDs:     true,
+		platformv1.ReasonRenaming:           true,
+		platformv1.ReasonPoolSizeTooSmall:   true,
+		platformv1.ReasonRenameFailed:       true,
+		platformv1.ReasonAdopted:            false,
 	}
 	for phase, runs := range phases {
 		t.Run("phase "+phase, func(t *testing.T) {
@@ -1835,11 +1835,11 @@ func TestAdvanceAdoptionRunsOnlyInTheStepPhases(t *testing.T) {
 func TestAdvanceAdoptionRunsInTheRookOperatorPod(t *testing.T) {
 	c := fake.NewClientBuilder().WithObjects(operatorPod(corev1.PodRunning)).Build()
 	var calls []recordedExec
-	got := advanceAdoption(context.Background(), c, fakeExec("", errors.New("no answer"), &calls), adoptInput(v1alpha1.ReasonWaitingForQuorum))
+	got := advanceAdoption(context.Background(), c, fakeExec("", errors.New("no answer"), &calls), adoptInput(platformv1.ReasonWaitingForQuorum))
 	if len(calls) == 0 || calls[0].namespace != "rook-ceph" || calls[0].pod != "rook-ceph-operator-0" || calls[0].container != "rook-ceph-operator" || calls[0].command[0] != "ceph" {
 		t.Fatalf("calls %+v", calls)
 	}
-	if len(got) != 1 || got[0].Type != v1alpha1.ConditionStorageAdopted || got[0].Reason != v1alpha1.ReasonWaitingForQuorum {
+	if len(got) != 1 || got[0].Type != platformv1.ConditionStorageAdopted || got[0].Reason != platformv1.ReasonWaitingForQuorum {
 		t.Fatalf("conditions %+v", got)
 	}
 }
@@ -1847,14 +1847,14 @@ func TestAdvanceAdoptionRunsInTheRookOperatorPod(t *testing.T) {
 func TestAdvanceAdoptionWaitsForTheRookOperatorPod(t *testing.T) {
 	c := fake.NewClientBuilder().WithObjects(operatorPod(corev1.PodPending)).Build()
 	var calls []recordedExec
-	got := advanceAdoption(context.Background(), c, fakeExec("", nil, &calls), adoptInput(v1alpha1.ReasonRenaming))
-	if len(calls) != 0 || len(got) != 1 || got[0].Reason != v1alpha1.ReasonWaitingForQuorum || got[0].Message != "no running rook-ceph-operator pod in rook-ceph" {
+	got := advanceAdoption(context.Background(), c, fakeExec("", nil, &calls), adoptInput(platformv1.ReasonRenaming))
+	if len(calls) != 0 || len(got) != 1 || got[0].Reason != platformv1.ReasonWaitingForQuorum || got[0].Message != "no running rook-ceph-operator pod in rook-ceph" {
 		t.Fatalf("calls %d, conditions %+v", len(calls), got)
 	}
 }
 
 func TestAdvanceAdoptionDoesNothingWithoutAnAdoptSpec(t *testing.T) {
-	in := adoptInput(v1alpha1.ReasonWaitingForQuorum)
+	in := adoptInput(platformv1.ReasonWaitingForQuorum)
 	in.Cluster.Spec.Storage.Adopt = nil
 	var calls []recordedExec
 	if got := advanceAdoption(context.Background(), fake.NewClientBuilder().Build(), fakeExec("", nil, &calls), in); got != nil || len(calls) != 0 {

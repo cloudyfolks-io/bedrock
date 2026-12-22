@@ -19,14 +19,14 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 )
 
-func removalHost(name string, healthy bool, roles ...string) v1alpha1.Host {
-	return v1alpha1.Host{
+func removalHost(name string, healthy bool, roles ...string) platformv1.Host {
+	return platformv1.Host{
 		ObjectMeta: metav1.ObjectMeta{Name: name},
-		Spec:       v1alpha1.HostSpec{Roles: roles, Storage: v1alpha1.HostStorageSpec{Devices: []string{"/dev/sdb"}}},
-		Status:     v1alpha1.HostStatus{Checks: &v1alpha1.HostChecks{EtcdHealthy: healthy, EtcdMembers: 3}},
+		Spec:       platformv1.HostSpec{Roles: roles, Storage: platformv1.HostStorageSpec{Devices: []string{"/dev/sdb"}}},
+		Status:     platformv1.HostStatus{Checks: &platformv1.HostChecks{EtcdHealthy: healthy, EtcdMembers: 3}},
 	}
 }
 
@@ -47,12 +47,12 @@ func removalNode(name, address string, ready bool) corev1.Node {
 	}
 }
 
-func removalControllers(n int, healthy bool) ([]v1alpha1.Host, []corev1.Node) {
-	var hosts []v1alpha1.Host
+func removalControllers(n int, healthy bool) ([]platformv1.Host, []corev1.Node) {
+	var hosts []platformv1.Host
 	var nodes []corev1.Node
 	for i := 1; i <= n; i++ {
 		name := fmt.Sprintf("n%d", i)
-		hosts = append(hosts, removalHost(name, healthy, v1alpha1.RoleControlPlane, v1alpha1.RoleCephOSD))
+		hosts = append(hosts, removalHost(name, healthy, platformv1.RoleControlPlane, platformv1.RoleCephOSD))
 		nodes = append(nodes, removalNode(name, fmt.Sprintf("10.0.0.%d", i), true))
 	}
 	return hosts, nodes
@@ -103,14 +103,14 @@ func TestRemovalGateNeedsTheOtherControllersHealthy(t *testing.T) {
 }
 
 func TestRemovalGateKeepsCephPoolsPlaceable(t *testing.T) {
-	worker := v1alpha1.Host{ObjectMeta: metav1.ObjectMeta{Name: "w1"}, Spec: v1alpha1.HostSpec{Roles: []string{v1alpha1.RoleWorkload}}}
+	worker := platformv1.Host{ObjectMeta: metav1.ObjectMeta{Name: "w1"}, Spec: platformv1.HostSpec{Roles: []string{platformv1.RoleWorkload}}}
 	pools := []cephPool{{Name: "block", Size: 3, MinSize: 2}}
 	cases := map[string]struct {
 		target removalTarget
 		ceph   cephRemovalFacts
 		want   string
 	}{
-		"three hosts, size three":   {targetOf("n3", &v1alpha1.Host{ObjectMeta: metav1.ObjectMeta{Name: "n3"}, Spec: v1alpha1.HostSpec{Roles: []string{v1alpha1.RoleCephOSD}}}, nil), cephRemovalFacts{Report: removalCleanReport(64), Tree: crushTreeOf("n1", "n2", "n3"), Pools: pools}, "ceph: pool block has size 3, only 2 OSD hosts would remain; 3 copies do not fit on 2 hosts"},
+		"three hosts, size three":   {targetOf("n3", &platformv1.Host{ObjectMeta: metav1.ObjectMeta{Name: "n3"}, Spec: platformv1.HostSpec{Roles: []string{platformv1.RoleCephOSD}}}, nil), cephRemovalFacts{Report: removalCleanReport(64), Tree: crushTreeOf("n1", "n2", "n3"), Pools: pools}, "ceph: pool block has size 3, only 2 OSD hosts would remain; 3 copies do not fit on 2 hosts"},
 		"under min_size":            {targetOf("n2", nil, nil), cephRemovalFacts{Report: removalCleanReport(64), Tree: crushTreeOf("n1", "n2"), Pools: pools}, "ceph: pool block needs 2 hosts for min_size, only 1 OSD hosts would remain; I/O would stop. Add an OSD host first"},
 		"four hosts":                {targetOf("n4", nil, nil), cephRemovalFacts{Report: removalCleanReport(64), Tree: crushTreeOf("n1", "n2", "n3", "n4"), Pools: pools}, ""},
 		"PGs not clean":             {targetOf("n4", nil, nil), cephRemovalFacts{Report: cephReport{Health: "HEALTH_WARN", PGs: 64, CleanPGs: 60, ActivePGs: 64}, Tree: crushTreeOf("n1", "n2", "n3", "n4"), Pools: pools}, "ceph: 4 of 64 PGs are not active+clean. Wait until every PG is active+clean"},
@@ -186,10 +186,10 @@ Servers:
 }
 
 func TestOSDHostsLeaveOutARemovingHost(t *testing.T) {
-	a := removalHost("a", true, v1alpha1.RoleCephOSD)
-	b := removalHost("b", true, v1alpha1.RoleCephOSD)
+	a := removalHost("a", true, platformv1.RoleCephOSD)
+	b := removalHost("b", true, platformv1.RoleCephOSD)
 	b.Annotations = map[string]string{HostRemovingAnnotation: "2026-12-09T00:00:00Z"}
-	got := osdHosts([]v1alpha1.Host{a, b})
+	got := osdHosts([]platformv1.Host{a, b})
 	if len(got) != 1 || got[0].Name != "a" {
 		t.Fatalf("osd hosts %v", got)
 	}
@@ -419,7 +419,7 @@ func TestRemoveHostWalksEveryStepAndResumes(t *testing.T) {
 	if err := RemoveHost(ctx, env, "n4"); err != nil {
 		t.Fatalf("remove: %v\nlogs %v", err, logs)
 	}
-	for _, obj := range []client.Object{&v1alpha1.Host{ObjectMeta: metav1.ObjectMeta{Name: "n4"}}, &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "n4"}},
+	for _, obj := range []client.Object{&platformv1.Host{ObjectMeta: metav1.ObjectMeta{Name: "n4"}}, &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "n4"}},
 		&appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: "rook-ceph-osd-3", Namespace: storageNamespace}}} {
 		if err := c.Get(ctx, client.ObjectKeyFromObject(obj), obj); !apierrors.IsNotFound(err) {
 			t.Errorf("%T %s still exists: %v", obj, obj.GetName(), err)
@@ -543,7 +543,7 @@ func TestRemoveHostRefusesBeforeChangingAnything(t *testing.T) {
 	if err := c.Get(ctx, client.ObjectKey{Name: "n3"}, &node); err != nil || node.Spec.Unschedulable {
 		t.Fatalf("node changed: %v %v", node.Spec.Unschedulable, err)
 	}
-	var host v1alpha1.Host
+	var host platformv1.Host
 	if err := c.Get(ctx, client.ObjectKey{Name: "n3"}, &host); err != nil || removing(host) {
 		t.Fatalf("host marked: %v", err)
 	}
@@ -650,7 +650,7 @@ func newDeadHostWorld(t *testing.T, n int, listed bool) *deadHostWorld {
 
 func (w *deadHostWorld) mustBeGone() {
 	w.t.Helper()
-	for _, obj := range []client.Object{&v1alpha1.Host{ObjectMeta: metav1.ObjectMeta{Name: w.dead}}, &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: w.dead}}} {
+	for _, obj := range []client.Object{&platformv1.Host{ObjectMeta: metav1.ObjectMeta{Name: w.dead}}, &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: w.dead}}} {
 		if err := w.c.Get(w.ctx, client.ObjectKeyFromObject(obj), obj); !apierrors.IsNotFound(err) {
 			w.t.Errorf("%T %s still exists: %v", obj, obj.GetName(), err)
 		}
@@ -672,7 +672,7 @@ func (w *deadHostWorld) mustNotChange() {
 	if err := w.c.Get(w.ctx, client.ObjectKey{Name: w.dead}, &node); err != nil || node.Spec.Unschedulable {
 		w.t.Fatalf("node changed: %v %v", node.Spec.Unschedulable, err)
 	}
-	var host v1alpha1.Host
+	var host platformv1.Host
 	if err := w.c.Get(w.ctx, client.ObjectKey{Name: w.dead}, &host); err != nil || removing(host) {
 		w.t.Fatalf("host marked: %v", err)
 	}

@@ -3,6 +3,7 @@ import { resolve } from "node:path";
 import { parse } from "yaml";
 
 export interface Crd {
+  group: string;
   kind: string;
   plural: string;
   scope: "Namespaced" | "Cluster";
@@ -13,11 +14,11 @@ const crdDirectory = resolve(import.meta.dirname, "../../../../../manifests/00-c
 
 export function loadCrds(): Crd[] {
   return readdirSync(crdDirectory)
-    .filter((file) => file.startsWith("bedrock.cloudyfolks.io_") && file.endsWith(".yaml"))
+    .filter((file) => file.includes(".cloudyfolks.io_") && file.endsWith(".yaml"))
     .map((file) => {
       const doc = parse(readFileSync(resolve(crdDirectory, file), "utf8")) as {
-        spec: { names: { kind: string; plural: string }; scope: "Namespaced" | "Cluster"; versions: { schema: { openAPIV3Schema: Record<string, unknown> } }[] };
+        spec: { group: string; names: { kind: string; plural: string }; scope: "Namespaced" | "Cluster"; versions: { schema: { openAPIV3Schema: Record<string, unknown> } }[] };
       };
-      return { kind: doc.spec.names.kind, plural: doc.spec.names.plural, scope: doc.spec.scope, schema: doc.spec.versions[0]?.schema.openAPIV3Schema ?? {} };
+      return { group: doc.spec.group, kind: doc.spec.names.kind, plural: doc.spec.names.plural, scope: doc.spec.scope, schema: doc.spec.versions[0]?.schema.openAPIV3Schema ?? {} };
     });
 }

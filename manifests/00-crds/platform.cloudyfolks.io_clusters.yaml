@@ -1,0 +1,461 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.20.0
+  name: clusters.platform.cloudyfolks.io
+spec:
+  group: platform.cloudyfolks.io
+  names:
+    kind: Cluster
+    listKind: ClusterList
+    plural: clusters
+    singular: cluster
+  scope: Cluster
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .status.version
+      name: Version
+      type: string
+    - jsonPath: .status.conditions[?(@.type=="Available")].status
+      name: Available
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: The Bedrock cluster. There is one, named cluster.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: The wanted state of the cluster.
+            properties:
+              api:
+                description: The address of the Kubernetes API.
+                properties:
+                  vip:
+                    description: The virtual IP address.
+                    type: string
+                  vipMode:
+                    default: arp
+                    description: 'How the address is announced: arp or bgp.'
+                    enum:
+                    - arp
+                    - bgp
+                    type: string
+                required:
+                - vip
+                type: object
+              encryption:
+                description: Encryption of Kubernetes secrets.
+                properties:
+                  action:
+                    description: rotate makes a new key, revert goes back to the previous
+                      one.
+                    enum:
+                    - ""
+                    - rotate
+                    - revert
+                    type: string
+                  kms:
+                    description: A key management plugin.
+                    properties:
+                      endpoint:
+                        description: The unix socket of the plugin.
+                        pattern: ^unix:///.+
+                        type: string
+                    required:
+                    - endpoint
+                    type: object
+                type: object
+              joinCIDR:
+                default: 100.64.0.0/16
+                description: |-
+                  JoinCIDR is the Fabric join network of the cluster, set at install from
+                  spec.network.fabric.joinCIDR of the init config.
+                type: string
+                x-kubernetes-validations:
+                - message: joinCIDR is immutable
+                  rule: self == oldSelf
+              managementCIDR:
+                description: The range of the management network.
+                maxLength: 43
+                type: string
+                x-kubernetes-validations:
+                - message: managementCIDR must be a CIDR
+                  rule: isCIDR(self)
+              podCIDR:
+                default: 10.16.0.0/16
+                description: |-
+                  PodCIDR is the pod network of the cluster, set at install from
+                  spec.network.fabric.podCIDR of the init config.
+                type: string
+                x-kubernetes-validations:
+                - message: podCIDR is set at install and is immutable
+                  rule: self == oldSelf
+              podMTU:
+                description: The MTU of the pod network.
+                format: int32
+                maximum: 9000
+                minimum: 576
+                type: integer
+              registry:
+                description: The image registry settings.
+                properties:
+                  mirror:
+                    description: A registry mirror.
+                    type: string
+                type: object
+              serviceCIDR:
+                default: 10.96.0.0/12
+                description: |-
+                  ServiceCIDR is the service network of the cluster, set at install from
+                  spec.network.fabric.serviceCIDR of the init config. The cluster DNS
+                  Service takes its tenth address.
+                type: string
+                x-kubernetes-validations:
+                - message: serviceCIDR is set at install and is immutable
+                  rule: self == oldSelf
+              storage:
+                description: Storage settings.
+                properties:
+                  adopt:
+                    description: The existing Ceph cluster that was taken over.
+                    properties:
+                      cephx:
+                        description: Ceph authentication settings to keep.
+                        type: object
+                        x-kubernetes-preserve-unknown-fields: true
+                      fsid:
+                        description: The fsid of the Ceph cluster.
+                        type: string
+                      hosts:
+                        description: The hosts with storage devices.
+                        items:
+                          description: A host with Ceph devices.
+                          properties:
+                            devices:
+                              description: Its devices.
+                              items:
+                                type: string
+                              type: array
+                            node:
+                              description: The host.
+                              type: string
+                          required:
+                          - devices
+                          - node
+                          type: object
+                        type: array
+                      keyFile:
+                        description: A file with the keys of the Ceph cluster.
+                        type: string
+                      monitors:
+                        description: The monitors of the cluster.
+                        items:
+                          description: A Ceph monitor.
+                          properties:
+                            address:
+                              description: The address of the monitor.
+                              type: string
+                            id:
+                              description: The monitor ID.
+                              type: string
+                            node:
+                              description: The host of the monitor.
+                              type: string
+                          required:
+                          - address
+                          - id
+                          - node
+                          type: object
+                        type: array
+                      pools:
+                        description: The pools to use.
+                        properties:
+                          block:
+                            description: The pool of block volumes.
+                            type: string
+                          filesystem:
+                            description: The file system.
+                            type: string
+                          objectStore:
+                            description: The object store.
+                            type: string
+                        required:
+                        - block
+                        - filesystem
+                        - objectStore
+                        type: object
+                    required:
+                    - fsid
+                    - hosts
+                    - monitors
+                    - pools
+                    type: object
+                type: object
+              tenantLegs:
+                description: Host interfaces that reach tenant networks.
+                items:
+                  description: A host interface that reaches tenant networks.
+                  properties:
+                    allowSources:
+                      description: The source ranges that may enter.
+                      items:
+                        maxLength: 43
+                        type: string
+                        x-kubernetes-validations:
+                        - message: every allowSources entry must be a CIDR
+                          rule: isCIDR(self)
+                        - message: allowSources must not match every address
+                          rule: '!isCIDR(self) || cidr(self).prefixLength() > 0'
+                      maxItems: 32
+                      type: array
+                      x-kubernetes-list-type: set
+                    interface:
+                      description: The interface name.
+                      maxLength: 15
+                      pattern: ^[A-Za-z0-9_.-]+$
+                      type: string
+                  required:
+                  - interface
+                  type: object
+                maxItems: 16
+                type: array
+                x-kubernetes-list-map-keys:
+                - interface
+                x-kubernetes-list-type: map
+            required:
+            - api
+            type: object
+            x-kubernetes-validations:
+            - message: encryption.kms is set at install and is immutable
+              rule: (has(self.encryption) && has(self.encryption.kms)) == (has(oldSelf.encryption)
+                && has(oldSelf.encryption.kms)) && (!(has(self.encryption) && has(self.encryption.kms))
+                || self.encryption.kms == oldSelf.encryption.kms)
+            - message: storage.adopt cannot be added or removed after install and
+                its fsid is immutable
+              rule: (has(self.storage) && has(self.storage.adopt)) == (has(oldSelf.storage)
+                && has(oldSelf.storage.adopt)) && (!(has(self.storage) && has(self.storage.adopt))
+                || self.storage.adopt.fsid == oldSelf.storage.adopt.fsid)
+          status:
+            description: The state of the cluster.
+            properties:
+              components:
+                description: The state of the components.
+                items:
+                  description: The state of a platform component.
+                  properties:
+                    available:
+                      description: Whether it works.
+                      type: boolean
+                    degraded:
+                      description: Whether it works only in part.
+                      type: boolean
+                    message:
+                      description: Details.
+                      type: string
+                    name:
+                      description: The component.
+                      type: string
+                    version:
+                      description: Its version.
+                      type: string
+                  required:
+                  - available
+                  - degraded
+                  - name
+                  type: object
+                type: array
+              conditions:
+                description: The conditions of the cluster.
+                items:
+                  description: Condition contains details for one aspect of the current
+                    state of this API Resource.
+                  properties:
+                    lastTransitionTime:
+                      description: |-
+                        lastTransitionTime is the last time the condition transitioned from one status to another.
+                        This should be when the underlying condition changed.  If that is not known, then using the time when the API field changed is acceptable.
+                      format: date-time
+                      type: string
+                    message:
+                      description: |-
+                        message is a human readable message indicating details about the transition.
+                        This may be an empty string.
+                      maxLength: 32768
+                      type: string
+                    observedGeneration:
+                      description: |-
+                        observedGeneration represents the .metadata.generation that the condition was set based upon.
+                        For instance, if .metadata.generation is currently 12, but the .status.conditions[x].observedGeneration is 9, the condition is out of date
+                        with respect to the current state of the instance.
+                      format: int64
+                      minimum: 0
+                      type: integer
+                    reason:
+                      description: |-
+                        reason contains a programmatic identifier indicating the reason for the condition's last transition.
+                        Producers of specific condition types may define expected values and meanings for this field,
+                        and whether the values are considered a guaranteed API.
+                        The value should be a CamelCase string.
+                        This field may not be empty.
+                      maxLength: 1024
+                      minLength: 1
+                      pattern: ^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$
+                      type: string
+                    status:
+                      description: status of the condition, one of True, False, Unknown.
+                      enum:
+                      - "True"
+                      - "False"
+                      - Unknown
+                      type: string
+                    type:
+                      description: type of condition in CamelCase or in foo.example.com/CamelCase.
+                      maxLength: 316
+                      pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])$
+                      type: string
+                  required:
+                  - lastTransitionTime
+                  - message
+                  - reason
+                  - status
+                  - type
+                  type: object
+                type: array
+              encryption:
+                description: The progress of a key rotation.
+                properties:
+                  lastRotatedAt:
+                    description: When the last rotation ended.
+                    format: date-time
+                    type: string
+                  message:
+                    description: Details.
+                    type: string
+                  newKey:
+                    description: The name of the new key.
+                    type: string
+                  oldKey:
+                    description: The name of the previous key.
+                    type: string
+                  phase:
+                    description: The current step.
+                    type: string
+                  reverting:
+                    description: Whether the rotation goes back.
+                    type: boolean
+                  rewrittenSecrets:
+                    description: The secrets that are encrypted again.
+                    format: int64
+                    type: integer
+                type: object
+              observedGeneration:
+                description: The generation of the object that this status describes.
+                format: int64
+                type: integer
+              oldImages:
+                description: |-
+                  OldImages says which images of older releases the hosts may remove,
+                  and which objects still need the others (docs/upgrade.md, Old images).
+                properties:
+                  checkedAt:
+                    description: CheckedAt is the time of the answer. An agent ignores
+                      an old one.
+                    format: date-time
+                    type: string
+                  kept:
+                    description: Kept are the images that an object still needs.
+                    items:
+                      properties:
+                        image:
+                          description: Image is the name of the image.
+                          type: string
+                        usedBy:
+                          description: UsedBy names some of the objects that need
+                            the image.
+                          items:
+                            type: string
+                          type: array
+                          x-kubernetes-list-type: atomic
+                      required:
+                      - image
+                      - usedBy
+                      type: object
+                    type: array
+                    x-kubernetes-list-map-keys:
+                    - image
+                    x-kubernetes-list-type: map
+                  message:
+                    description: Message says why the operator removes nothing.
+                    type: string
+                  release:
+                    description: Release is the release of the operator that gave
+                      the answer.
+                    type: string
+                  removable:
+                    description: Removable are the images that nothing in the cluster
+                      needs.
+                    items:
+                      type: string
+                    type: array
+                    x-kubernetes-list-type: set
+                required:
+                - checkedAt
+                - release
+                type: object
+              release:
+                description: |-
+                  ClusterRelease is what the operator publishes about the release it applied,
+                  for readers that run before any node has the bundle: bedrock token create
+                  and bedrock join.
+                properties:
+                  k0sChecksums:
+                    additionalProperties:
+                      type: string
+                    description: The checksums of the k0s binaries.
+                    type: object
+                  k0sVersion:
+                    description: The k0s version.
+                    type: string
+                  supportedOS:
+                    description: The supported operating systems.
+                    items:
+                      type: string
+                    type: array
+                  version:
+                    description: The Bedrock version.
+                    type: string
+                required:
+                - k0sVersion
+                - version
+                type: object
+              version:
+                description: The Bedrock version that the cluster runs.
+                type: string
+            type: object
+        type: object
+    served: true
+    storage: true
+    subresources:
+      status: {}

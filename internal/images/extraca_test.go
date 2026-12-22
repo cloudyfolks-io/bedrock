@@ -9,14 +9,16 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	computev1 "github.com/cloudyfolks-io/bedrock/api/compute/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 )
 
 const testPEM = "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n"
 
 func setAdditionalCA(t *testing.T, c client.Client, value string) {
 	t.Helper()
-	setting := &v1alpha1.Setting{ObjectMeta: metav1.ObjectMeta{Name: "platform.additional-ca"}}
+	setting := &platformv1.Setting{ObjectMeta: metav1.ObjectMeta{Name: "platform.additional-ca"}}
 	err := c.Get(context.Background(), client.ObjectKeyFromObject(setting), setting)
 	if apierrors.IsNotFound(err) {
 		setting.Spec.Value = value
@@ -85,7 +87,7 @@ func TestAdditionalCALeavesForeignConfigMaps(t *testing.T) {
 func TestAdditionalCAIsPerNamespace(t *testing.T) {
 	c := startEnv(t)
 	tenantNamespace(t, c, "acme-web")
-	ensureNamespace(t, c, "acme-db", map[string]string{v1alpha1.LabelTenant: "acme", v1alpha1.LabelProject: "db"})
+	ensureNamespace(t, c, "acme-db", map[string]string{commonv1.LabelTenant: "acme", commonv1.LabelProject: "db"})
 	setAdditionalCA(t, c, testPEM)
 
 	for _, namespace := range []string{"acme-web", "acme-db"} {
@@ -93,7 +95,7 @@ func TestAdditionalCAIsPerNamespace(t *testing.T) {
 		img.Namespace = namespace
 		img.Spec = httpSpec("https://example.com/a.qcow2")
 		s := SubjectOfImage(img, "acme", "web")
-		if _, err := reconcileSubject(context.Background(), c, s, v1alpha1.ImageStatus{}, testNow); err != nil {
+		if _, err := reconcileSubject(context.Background(), c, s, computev1.ImageStatus{}, testNow); err != nil {
 			t.Fatal(err)
 		}
 		if cm, err := additionalCAIn(c, namespace); err != nil || cm.Data["ca.crt"] != testPEM {

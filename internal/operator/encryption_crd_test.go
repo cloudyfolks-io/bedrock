@@ -6,15 +6,15 @@ import (
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 )
 
 func TestClusterEncryptionActionAcceptsRotateAndRevertOnly(t *testing.T) {
 	c, _ := StartTestEnv(t)
 	ctx := context.Background()
-	createValid(t, c, clusterWithEncryption(v1alpha1.EncryptionSpec{}))
+	createValid(t, c, clusterWithEncryption(platformv1.EncryptionSpec{}))
 
-	for _, action := range []string{v1alpha1.EncryptionActionRotate, v1alpha1.EncryptionActionRevert, ""} {
+	for _, action := range []string{platformv1.EncryptionActionRotate, platformv1.EncryptionActionRevert, ""} {
 		cluster := currentCluster(t, c)
 		cluster.Spec.Encryption.Action = action
 		if err := c.Update(ctx, cluster); err != nil {
@@ -32,7 +32,7 @@ func TestClusterEncryptionActionKeepsTheKMSRule(t *testing.T) {
 	createValid(t, c, clusterWithEncryption(kmsEncryption("unix:///run/kms/kms.sock")))
 
 	cluster := currentCluster(t, c)
-	cluster.Spec.Encryption.Action = v1alpha1.EncryptionActionRotate
+	cluster.Spec.Encryption.Action = platformv1.EncryptionActionRotate
 	if err := c.Update(ctx, cluster); err != nil {
 		t.Fatalf("setting the action must not trip the KMS immutability rule: %v", err)
 	}
@@ -41,10 +41,10 @@ func TestClusterEncryptionActionKeepsTheKMSRule(t *testing.T) {
 func TestClusterAndHostStatusHoldTheEncryptionFields(t *testing.T) {
 	c, _ := StartTestEnv(t)
 	ctx := context.Background()
-	createValid(t, c, clusterWithEncryption(v1alpha1.EncryptionSpec{}))
+	createValid(t, c, clusterWithEncryption(platformv1.EncryptionSpec{}))
 	cluster := currentCluster(t, c)
 	now := metav1.Now()
-	cluster.Status.Encryption = &v1alpha1.EncryptionRotationStatus{Phase: v1alpha1.RotationPromotingKey, OldKey: "key1", NewKey: "key2", RewrittenSecrets: 3, LastRotatedAt: &now, Message: "m"}
+	cluster.Status.Encryption = &platformv1.EncryptionRotationStatus{Phase: platformv1.RotationPromotingKey, OldKey: "key1", NewKey: "key2", RewrittenSecrets: 3, LastRotatedAt: &now, Message: "m"}
 	if err := c.Status().Update(ctx, cluster); err != nil {
 		t.Fatal(err)
 	}
@@ -52,11 +52,11 @@ func TestClusterAndHostStatusHoldTheEncryptionFields(t *testing.T) {
 		t.Fatalf("status %+v", got)
 	}
 
-	host := &v1alpha1.Host{ObjectMeta: metav1.ObjectMeta{Name: "node-enc"}, Spec: v1alpha1.HostSpec{Roles: []string{v1alpha1.RoleControlPlane}}}
+	host := &platformv1.Host{ObjectMeta: metav1.ObjectMeta{Name: "node-enc"}, Spec: platformv1.HostSpec{Roles: []string{platformv1.RoleControlPlane}}}
 	if err := c.Create(ctx, host); err != nil {
 		t.Fatal(err)
 	}
-	host.Status.Encryption = &v1alpha1.EncryptionFileStatus{Hash: "abc", RestartPending: true, FailedHash: "def"}
+	host.Status.Encryption = &platformv1.EncryptionFileStatus{Hash: "abc", RestartPending: true, FailedHash: "def"}
 	if err := c.Status().Update(ctx, host); err != nil {
 		t.Fatal(err)
 	}

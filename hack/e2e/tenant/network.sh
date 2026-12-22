@@ -66,7 +66,7 @@ network_underlay() {
   else
     expect_equal "true true [\"$(router_port_subnet)\"]" "$(kubectl get vpcs.fabric.cloudyfolks.io "$TENANT" -o jsonpath='{.status.standby} {.spec.enableExternal} {.spec.extraExternalSubnets}')" "vpc external"
   fi
-  wait_reason 120 subnet default Ready Applied -n "$NS"
+  wait_reason 120 subnet.network.cloudyfolks.io default Ready Applied -n "$NS"
   expect_equal '{"cniVersion":"0.3.0","type":"fabric","server_socket":"/run/openvswitch/fabric-daemon.sock","provider":"default.'"$NS"'.fabric"}' "$(kubectl -n "$NS" get net-attach-def default -o jsonpath='{.spec.config}')" "network attachment"
   expect_equal "default.$NS.fabric $TENANT" "$(fabric_by_label subnets Subnet default -o jsonpath='{.items[0].spec.provider} {.items[0].spec.vpc}')" "fabric subnet"
 }
@@ -102,7 +102,7 @@ network_subnet_rules() {
 
 subnet_manifest() {
   cat <<SUBNET
-apiVersion: bedrock.cloudyfolks.io/v1alpha1
+apiVersion: network.cloudyfolks.io/v1alpha1
 kind: Subnet
 metadata:
   name: $1
@@ -136,7 +136,7 @@ SCRIPT
 
 parity_subnet_manifest() {
   cat <<SUBNET
-apiVersion: bedrock.cloudyfolks.io/v1alpha1
+apiVersion: network.cloudyfolks.io/v1alpha1
 kind: Subnet
 metadata:
   name: parity
@@ -150,7 +150,7 @@ SUBNET
 
 parity_vm_manifest() {
   cat <<VM
-apiVersion: bedrock.cloudyfolks.io/v1alpha1
+apiVersion: compute.cloudyfolks.io/v1alpha1
 kind: VirtualMachine
 metadata:
   name: $1
@@ -205,13 +205,13 @@ parity_cleanup() {
   wait_empty 180 -n "$NS" get pods -l 'vm.kubevirt.io/name in (vm2,vm-bad)'
   wait_gone 180 datavolume vm2-root -n "$NS"
   wait_gone 180 datavolume vm-bad-root -n "$NS"
-  kubectl -n "$NS" delete subnet parity --ignore-not-found
-  wait_gone 180 subnet parity -n "$NS"
+  kubectl -n "$NS" delete subnet.network.cloudyfolks.io parity --ignore-not-found
+  wait_gone 180 subnet.network.cloudyfolks.io parity -n "$NS"
 }
 
 parity_checks() {
   parity_subnet_manifest | kubectl -n "$NS" apply -f -
-  wait_reason 120 subnet parity Ready Applied -n "$NS"
+  wait_reason 120 subnet.network.cloudyfolks.io parity Ready Applied -n "$NS"
   expect_equal "1350" "$(fabric_by_label subnets Subnet parity -o jsonpath='{.items[0].spec.mtu}')" "fabric subnet mtu"
   expect_contains "$(fabric_by_label subnets Subnet parity -o jsonpath='{.items[0].spec.dhcpV4Options}')" "mtu=1350" "dhcp mtu option"
   expect_contains "$(fabric_by_label subnets Subnet parity -o jsonpath='{.items[0].spec.dhcpV4Options}')" "dns_server=198.51.100.53;198.51.100.54" "dhcp dns option"
@@ -327,7 +327,7 @@ elastic_ip_address() {
 network_elastic_ip() {
   local address
   kubectl -n "$NS" apply -f - <<ELASTICIP
-apiVersion: bedrock.cloudyfolks.io/v1alpha1
+apiVersion: network.cloudyfolks.io/v1alpha1
 kind: ElasticIP
 metadata:
   name: ip1
@@ -415,7 +415,7 @@ network_elastic_ip_quota() {
 
 elastic_ip_manifest() {
   cat <<ELASTICIP
-apiVersion: bedrock.cloudyfolks.io/v1alpha1
+apiVersion: network.cloudyfolks.io/v1alpha1
 kind: ElasticIP
 metadata:
   name: $1
@@ -426,7 +426,7 @@ ELASTICIP
 network_load_balancer_and_dns() {
   local address
   kubectl -n "$NS" apply -f - <<BALANCER
-apiVersion: bedrock.cloudyfolks.io/v1alpha1
+apiVersion: network.cloudyfolks.io/v1alpha1
 kind: LoadBalancer
 metadata:
   name: lb1
@@ -439,7 +439,7 @@ spec:
         - vmRef: vm1
           port: 8080
 ---
-apiVersion: bedrock.cloudyfolks.io/v1alpha1
+apiVersion: network.cloudyfolks.io/v1alpha1
 kind: ElasticIP
 metadata:
   name: lbip
@@ -449,14 +449,14 @@ spec:
     kind: LoadBalancer
     name: lb1
 BALANCER
-  wait_reason 180 loadbalancer lb1 Ready Programmed -n "$NS"
+  wait_reason 180 loadbalancer.network.cloudyfolks.io lb1 Ready Programmed -n "$NS"
   address=$(elastic_ip_address lbip)
   expect_contains "$(ovn_nbctl list Load_Balancer)" "\"$address:8080\"" "load balancer vip"
-  kubectl -n "$NS" delete loadbalancer lb1
+  kubectl -n "$NS" delete loadbalancer.network.cloudyfolks.io lb1
   wait_empty 180 get router-lb-rules.fabric.cloudyfolks.io -l bedrock.cloudyfolks.io/name=lb1
   kubectl -n "$NS" delete elasticip lbip
   kubectl -n "$NS" apply -f - <<ZONE
-apiVersion: bedrock.cloudyfolks.io/v1alpha1
+apiVersion: network.cloudyfolks.io/v1alpha1
 kind: DNSZone
 metadata:
   name: internal
@@ -466,10 +466,10 @@ spec:
     - name: db
       ips: ["$(vm_address)"]
 ZONE
-  kubectl -n "$NS" patch subnet default --type merge -p '{"spec":{"dnsZoneRef":"internal"}}'
+  kubectl -n "$NS" patch subnet.network.cloudyfolks.io default --type merge -p '{"spec":{"dnsZoneRef":"internal"}}'
   wait_reason 120 dnszone internal Ready Programmed -n "$NS"
   expect_equal "$TENANT" "$(fabric_by_label dns-zones DNSZone internal -o jsonpath='{.items[0].spec.vpc}')" "fabric dns zone vpc"
-  kubectl -n "$NS" patch subnet default --type merge -p '{"spec":{"dnsZoneRef":null}}'
+  kubectl -n "$NS" patch subnet.network.cloudyfolks.io default --type merge -p '{"spec":{"dnsZoneRef":null}}'
   wait_reason 120 dnszone internal Ready NotAttached -n "$NS"
 }
 
@@ -523,7 +523,7 @@ probe_vm_manifest() {
   local name=$1 subnet=$2 script=$3
   shift 3
   cat <<VM
-apiVersion: bedrock.cloudyfolks.io/v1alpha1
+apiVersion: compute.cloudyfolks.io/v1alpha1
 kind: VirtualMachine
 metadata:
   name: $name
@@ -575,7 +575,7 @@ probe_vm_cleanup() {
 
 internet_gateway_ip_manifest() {
   cat <<GATEWAY
-apiVersion: bedrock.cloudyfolks.io/v1alpha1
+apiVersion: network.cloudyfolks.io/v1alpha1
 kind: ElasticIP
 metadata:
   name: igw-ip
@@ -589,7 +589,7 @@ GATEWAY
 
 internet_gateway_route_manifest() {
   cat <<GATEWAY
-apiVersion: bedrock.cloudyfolks.io/v1alpha1
+apiVersion: network.cloudyfolks.io/v1alpha1
 kind: InternetGateway
 metadata:
   name: igw1
@@ -645,7 +645,7 @@ network_internet_gateway() {
 
 peer_network_manifest() {
   cat <<NETWORK
-apiVersion: bedrock.cloudyfolks.io/v1alpha1
+apiVersion: network.cloudyfolks.io/v1alpha1
 kind: Network
 metadata:
   name: peer
@@ -653,7 +653,7 @@ spec:
   tenantRef: $TENANT
   cidrs: ["10.101.0.0/16"]
 ---
-apiVersion: bedrock.cloudyfolks.io/v1alpha1
+apiVersion: network.cloudyfolks.io/v1alpha1
 kind: NetworkPeering
 metadata:
   name: $TENANT-peer
@@ -664,7 +664,7 @@ NETWORK
 
 peer_subnet_manifest() {
   cat <<SUBNET
-apiVersion: bedrock.cloudyfolks.io/v1alpha1
+apiVersion: network.cloudyfolks.io/v1alpha1
 kind: Subnet
 metadata:
   name: peer
@@ -678,8 +678,8 @@ peering_cleanup() {
   probe_vm_cleanup peer-probe "$1"
   kubectl delete networkpeering "$TENANT-peer" --ignore-not-found
   wait_gone 180 networkpeering "$TENANT-peer"
-  kubectl -n "$NS" delete subnet peer --ignore-not-found
-  wait_gone 180 subnet peer -n "$NS"
+  kubectl -n "$NS" delete subnet.network.cloudyfolks.io peer --ignore-not-found
+  wait_gone 180 subnet.network.cloudyfolks.io peer -n "$NS"
   kubectl delete network peer --ignore-not-found
   wait_gone 180 network peer
 }
@@ -694,7 +694,7 @@ peering_checks() {
   peer_network_manifest | kubectl apply -f -
   wait_reason 180 network peer Ready VpcReady
   peer_subnet_manifest | kubectl -n "$NS" apply -f -
-  wait_reason 120 subnet peer Ready Applied -n "$NS"
+  wait_reason 120 subnet.network.cloudyfolks.io peer Ready Applied -n "$NS"
   wait_reason 180 networkpeering "$TENANT-peer" Ready Programmed
   expect_contains "$(kubectl get networkpeering "$TENANT-peer" -o jsonpath='{.status.connectCIDR}')" "169.254." "connect network from the peering range"
   expect_contains "$(kubectl get vpcs.fabric.cloudyfolks.io "$TENANT" -o jsonpath='{.spec.vpcPeerings}')" peer "peering in the Vpc of the tenant Network"
@@ -716,8 +716,8 @@ network_peering() {
 }
 
 internal_load_balancer_cleanup() {
-  kubectl -n "$NS" delete loadbalancer ilb1 --ignore-not-found
-  wait_gone 180 loadbalancer ilb1 -n "$NS"
+  kubectl -n "$NS" delete loadbalancer.network.cloudyfolks.io ilb1 --ignore-not-found
+  wait_gone 180 loadbalancer.network.cloudyfolks.io ilb1 -n "$NS"
   wait_empty 180 get vips.fabric.cloudyfolks.io -l bedrock.cloudyfolks.io/name=ilb1
   wait_empty 180 get switch-lb-rules.fabric.cloudyfolks.io -l bedrock.cloudyfolks.io/name=ilb1
 }
@@ -725,7 +725,7 @@ internal_load_balancer_cleanup() {
 internal_load_balancer_checks() {
   local address
   kubectl -n "$NS" apply -f - <<BALANCER
-apiVersion: bedrock.cloudyfolks.io/v1alpha1
+apiVersion: network.cloudyfolks.io/v1alpha1
 kind: LoadBalancer
 metadata:
   name: ilb1
@@ -737,8 +737,8 @@ spec:
         - vmRef: vm1
           port: 8080
 BALANCER
-  wait_reason 180 loadbalancer ilb1 Ready Programmed -n "$NS"
-  address=$(kubectl -n "$NS" get loadbalancer ilb1 -o jsonpath='{.status.address}')
+  wait_reason 180 loadbalancer.network.cloudyfolks.io ilb1 Ready Programmed -n "$NS"
+  address=$(kubectl -n "$NS" get loadbalancer.network.cloudyfolks.io ilb1 -o jsonpath='{.status.address}')
   expect_equal "100.69.0.0/24 100.69.0.1" "$(kubectl get subnets.fabric.cloudyfolks.io "$TENANT-lb" -o jsonpath='{.spec.cidrBlock} {.spec.gateway}')" "load balancer plane"
   expect_equal "$TENANT-lb" "$(fabric_by_label vips LoadBalancer ilb1 -o jsonpath='{.items[0].spec.subnet}')" "vip subnet"
   expect_equal "$address" "$(fabric_by_label vips LoadBalancer ilb1 -o jsonpath='{.items[0].status.v4ip}')" "vip address"
@@ -947,12 +947,12 @@ guard_run_path=/metadata/annotations/${guard_run_annotation//\//~1}
 # default route is the last resort.
 host_management_cidr() {
   local cidr
-  cidr=$(kubectl get cluster cluster -o jsonpath='{.spec.managementCIDR}')
+  cidr=$(kubectl get cluster.platform.cloudyfolks.io cluster -o jsonpath='{.spec.managementCIDR}')
   if [ -n "$cidr" ]; then
     echo "$cidr"
     return
   fi
-  host_management_pick network "$(kubectl get cluster cluster -o jsonpath='{.spec.api.vip}')"
+  host_management_pick network "$(kubectl get cluster.platform.cloudyfolks.io cluster -o jsonpath='{.spec.api.vip}')"
 }
 
 # The address of this host on the management network.
@@ -984,9 +984,9 @@ print(found[0])
 
 ensure_management_cidr() {
   local want=$1 current
-  current=$(kubectl get cluster cluster -o jsonpath='{.spec.managementCIDR}')
+  current=$(kubectl get cluster.platform.cloudyfolks.io cluster -o jsonpath='{.spec.managementCIDR}')
   if [ -z "$current" ]; then
-    kubectl patch cluster cluster --type merge -p "{\"spec\":{\"managementCIDR\":\"$want\"}}"
+    kubectl patch cluster.platform.cloudyfolks.io cluster --type merge -p "{\"spec\":{\"managementCIDR\":\"$want\"}}"
     return
   fi
   expect_equal "$want" "$current" "management cidr of the cluster"
@@ -1114,7 +1114,7 @@ SCRIPT
 
 guard_probe_manifest() {
   cat <<VM
-apiVersion: bedrock.cloudyfolks.io/v1alpha1
+apiVersion: compute.cloudyfolks.io/v1alpha1
 kind: VirtualMachine
 metadata:
   name: guard-probe
@@ -1202,7 +1202,7 @@ host_serves_node_port() {
 }
 
 guard_unowned_cluster() {
-  kubectl get cluster cluster -o json | jq -ce --arg annotation "$guard_run_annotation" '
+  kubectl get cluster.platform.cloudyfolks.io cluster -o json | jq -ce --arg annotation "$guard_run_annotation" '
     select((.spec.tenantLegs // []) == [] and .metadata.annotations[$annotation] == null)'
 }
 
@@ -1242,7 +1242,7 @@ apply_guard_legs() {
     ]' <<<"$cluster") || return 1
   # The patch may commit even if kubectl never receives a response.
   guard_run_id=$run
-  kubectl patch cluster cluster --type json -p "$patch"
+  kubectl patch cluster.platform.cloudyfolks.io cluster --type json -p "$patch"
 }
 
 guard_legs_restored() {
@@ -1256,7 +1256,7 @@ guard_legs_restored() {
 
 reconcile_guard_legs() {
   local cluster patch
-  cluster=$(kubectl get cluster cluster -o json) || return 1
+  cluster=$(kubectl get cluster.platform.cloudyfolks.io cluster -o json) || return 1
   if guard_legs_restored "$cluster"; then
     legs_table_absent || return 1
     return 0
@@ -1290,7 +1290,7 @@ reconcile_guard_legs() {
     return 2
   }
   # A conflict or lost response requires another read; a success also needs verification.
-  kubectl patch cluster cluster --type json -p "$patch" >/dev/null || true
+  kubectl patch cluster.platform.cloudyfolks.io cluster --type json -p "$patch" >/dev/null || true
   return 1
 }
 
@@ -1405,8 +1405,8 @@ host_guard_checks() {
   record_host_management host-guard
   enable_management_on_every_host
   apply_guard_legs
-  wait_condition 300 cluster cluster TenantLegsGuarded True
-  wait_condition 300 cluster cluster NodePortsScoped True
+  wait_condition 300 cluster.platform.cloudyfolks.io cluster TenantLegsGuarded True
+  wait_condition 300 cluster.platform.cloudyfolks.io cluster NodePortsScoped True
   retry_until 600 legs_table_lists_interfaces
   retry_until 120 host_serves_node_port "$management_address"
   before=$(guard_round)

@@ -6,7 +6,8 @@ import (
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	computev1 "github.com/cloudyfolks-io/bedrock/api/compute/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 )
 
 func TestImageUsesFindsEveryWayToNameAnImage(t *testing.T) {
@@ -36,10 +37,10 @@ func TestImageUsesFindsEveryWayToNameAnImage(t *testing.T) {
 		"a URL":               {object("cdi.kubevirt.io/v1beta1", "DataVolume", spec(map[string]any{"url": "docker://" + cirros})), []string{cirros}},
 		"an argument":         {object("v1", "Pod", spec(map[string]any{"args": []any{"--solver-image=" + launcher}})), []string{launcher}},
 		"tag and digest":      {object("v1", "Pod", spec(map[string]any{"image": "ghcr.io/cloudnative-pg/postgresql:17.1@sha256:1111111111111111111111111111111111111111111111111111111111111111"})), []string{postgres}},
-		"repository and tag":  {object("bedrock.cloudyfolks.io/v1alpha1", "Addon", spec(map[string]any{"values": map[string]any{"image": map[string]any{"registry": "docker.io", "repository": "alpine/git", "tag": "v2.50.0"}}})), []string{git}},
-		"a tenant version":    {object("bedrock.cloudyfolks.io/v1alpha1", "KubernetesCluster", spec(map[string]any{"version": "v1.35.2+k0s.0"})), []string{k0s}},
-		"allowed versions":    {object("bedrock.cloudyfolks.io/v1alpha1", "Setting", spec(map[string]any{"value": "v1.35.2+k0s.0 v1.36.3+k0s.1"})), []string{k0s}},
-		"one per line":        {object("bedrock.cloudyfolks.io/v1alpha1", "Setting", spec(map[string]any{"value": "v1.36.3+k0s.1\nv1.35.2+k0s.0\n"})), []string{k0s}},
+		"repository and tag":  {object("platform.cloudyfolks.io/v1alpha1", "Addon", spec(map[string]any{"values": map[string]any{"image": map[string]any{"registry": "docker.io", "repository": "alpine/git", "tag": "v2.50.0"}}})), []string{git}},
+		"a tenant version":    {object("compute.cloudyfolks.io/v1alpha1", "KubernetesCluster", spec(map[string]any{"version": "v1.35.2+k0s.0"})), []string{k0s}},
+		"allowed versions":    {object("platform.cloudyfolks.io/v1alpha1", "Setting", spec(map[string]any{"value": "v1.35.2+k0s.0 v1.36.3+k0s.1"})), []string{k0s}},
+		"one per line":        {object("platform.cloudyfolks.io/v1alpha1", "Setting", spec(map[string]any{"value": "v1.36.3+k0s.1\nv1.35.2+k0s.0\n"})), []string{k0s}},
 		"a bare k0smotron":    {object("k0smotron.io/v1beta2", "Cluster", spec(map[string]any{"version": "v1.35.2"})), []string{k0s}},
 		"an operator version": {object("kubevirt.io/v1", "KubeVirt", map[string]any{"status": map[string]any{"observedKubeVirtVersion": "v1.8.0"}}), []string{cirros, launcher}},
 		"another version":     {object("example.io/v1", "Widget", spec(map[string]any{"version": "v1.8.0"})), nil},
@@ -70,10 +71,10 @@ func TestImageUsesFindsEveryWayToNameAnImage(t *testing.T) {
 func TestImageUsesNamesOnlyAFewUsers(t *testing.T) {
 	uses := newImageUses([]string{"quay.io/a/b:1"})
 	for _, name := range []string{"a", "b", "c", "d", "e", "f"} {
-		uses.add(unstructured.Unstructured{Object: map[string]any{"apiVersion": v1alpha1.GroupVersion.String(), "kind": "Container", "metadata": map[string]any{"name": name}, "spec": map[string]any{"image": "quay.io/a/b:1"}}})
+		uses.add(unstructured.Unstructured{Object: map[string]any{"apiVersion": computev1.GroupVersion.String(), "kind": "Container", "metadata": map[string]any{"name": name}, "spec": map[string]any{"image": "quay.io/a/b:1"}}})
 	}
 	_, kept := uses.answer()
-	if len(kept) != 1 || len(kept[0].UsedBy) != maxImageUsers || kept[0].UsedBy[0] != "Container.bedrock.cloudyfolks.io a" {
+	if len(kept) != 1 || len(kept[0].UsedBy) != maxImageUsers || kept[0].UsedBy[0] != "Container.compute.cloudyfolks.io a" {
 		t.Fatalf("%+v", kept)
 	}
 }
@@ -85,7 +86,7 @@ func TestImageUsesKeepsEveryK0sImageWhileAnyVersionIsAllowed(t *testing.T) {
 		other  = "quay.io/k0sproject/etcd:v3.6.0"
 	)
 	uses := newImageUses([]string{tagged, digest, other})
-	uses.add(unstructured.Unstructured{Object: map[string]any{"apiVersion": v1alpha1.GroupVersion.String(), "kind": "Setting", "metadata": map[string]any{"name": "clusters.versions"}, "spec": map[string]any{"value": " any\n"}}})
+	uses.add(unstructured.Unstructured{Object: map[string]any{"apiVersion": platformv1.GroupVersion.String(), "kind": "Setting", "metadata": map[string]any{"name": "clusters.versions"}, "spec": map[string]any{"value": " any\n"}}})
 	removable, kept := uses.answer()
 	if len(kept) != 2 || !slices.Equal(removable, []string{other}) {
 		t.Fatalf("kept %+v removable %v", kept, removable)

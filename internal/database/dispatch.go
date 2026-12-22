@@ -6,7 +6,7 @@ import (
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	databasev1 "github.com/cloudyfolks-io/bedrock/api/database/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/database/engine"
 	"github.com/cloudyfolks-io/bedrock/internal/database/exec"
 	"github.com/cloudyfolks-io/bedrock/internal/database/mysql"
@@ -18,11 +18,11 @@ type BackupState func(*unstructured.Unstructured) (completed *time.Time, failed 
 
 func EnginePatches(kind string, spec engine.Spec) ([]engine.Patch, error) {
 	switch kind {
-	case v1alpha1.DatabaseEnginePostgreSQL:
+	case databasev1.DatabaseEnginePostgreSQL:
 		return postgres.Patches(spec)
-	case v1alpha1.DatabaseEngineMySQL:
+	case databasev1.DatabaseEngineMySQL:
 		return mysql.Patches(spec)
-	case v1alpha1.DatabaseEngineValkey:
+	case databasev1.DatabaseEngineValkey:
 		return valkey.Patches(spec)
 	}
 	return nil, fmt.Errorf("unknown engine %q", kind)
@@ -30,11 +30,11 @@ func EnginePatches(kind string, spec engine.Spec) ([]engine.Patch, error) {
 
 func EngineSuspendPatch(kind, name string, on bool) (engine.Patch, error) {
 	switch kind {
-	case v1alpha1.DatabaseEnginePostgreSQL:
+	case databasev1.DatabaseEnginePostgreSQL:
 		return postgres.SuspendPatch(name, on), nil
-	case v1alpha1.DatabaseEngineMySQL:
+	case databasev1.DatabaseEngineMySQL:
 		return mysql.SuspendPatch(name, on), nil
-	case v1alpha1.DatabaseEngineValkey:
+	case databasev1.DatabaseEngineValkey:
 		return valkey.SuspendPatch(name, on), nil
 	}
 	return engine.Patch{}, fmt.Errorf("unknown engine %q", kind)
@@ -42,11 +42,11 @@ func EngineSuspendPatch(kind, name string, on bool) (engine.Patch, error) {
 
 func EngineRestartPatch(kind, name, now string) (engine.Patch, error) {
 	switch kind {
-	case v1alpha1.DatabaseEnginePostgreSQL:
+	case databasev1.DatabaseEnginePostgreSQL:
 		return postgres.RestartPatch(name, now), nil
-	case v1alpha1.DatabaseEngineMySQL:
+	case databasev1.DatabaseEngineMySQL:
 		return mysql.RestartPatch(name, now), nil
-	case v1alpha1.DatabaseEngineValkey:
+	case databasev1.DatabaseEngineValkey:
 		return valkey.RestartPatch(name, now), nil
 	}
 	return engine.Patch{}, fmt.Errorf("unknown engine %q", kind)
@@ -93,16 +93,16 @@ func ChangesPatchSteps(steps []Step) bool {
 
 func TargetFor(kind, name string) exec.Target {
 	switch kind {
-	case v1alpha1.DatabaseEngineMySQL:
+	case databasev1.DatabaseEngineMySQL:
 		return mysql.Target(PlatformNamespace, name)
-	case v1alpha1.DatabaseEngineValkey:
+	case databasev1.DatabaseEngineValkey:
 		return valkey.Target(PlatformNamespace, name)
 	}
 	return postgres.Target(PlatformNamespace, name)
 }
 
 func BackupStateOf(kind string) BackupState {
-	if kind == v1alpha1.DatabaseEngineMySQL {
+	if kind == databasev1.DatabaseEngineMySQL {
 		return mysql.BackupState
 	}
 	return postgres.BackupState
@@ -110,9 +110,9 @@ func BackupStateOf(kind string) BackupState {
 
 func PreUpgradeBackup(kind string, spec engine.Spec, name string) (*unstructured.Unstructured, error) {
 	switch kind {
-	case v1alpha1.DatabaseEnginePostgreSQL:
+	case databasev1.DatabaseEnginePostgreSQL:
 		return postgres.PreUpgradeBackup(spec, name), nil
-	case v1alpha1.DatabaseEngineMySQL:
+	case databasev1.DatabaseEngineMySQL:
 		return mysql.PreUpgradeBackup(spec, name), nil
 	}
 	return nil, fmt.Errorf("the engine %q has no backup", kind)

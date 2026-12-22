@@ -10,7 +10,7 @@ import (
 
 	"k8s.io/apimachinery/pkg/util/validation"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/cephx"
 	"github.com/cloudyfolks-io/bedrock/internal/config"
 	"github.com/cloudyfolks-io/bedrock/internal/host"
@@ -34,7 +34,7 @@ type Result struct {
 	Message string
 }
 
-func Run(ctx context.Context, e host.Exec, facts host.Facts, devices []host.Device, cfg v1alpha1.ClusterConfig, supportedOS []string) []Result {
+func Run(ctx context.Context, e host.Exec, facts host.Facts, devices []host.Device, cfg platformv1.ClusterConfig, supportedOS []string) []Result {
 	// The first host has no peer yet: probe the path to the gateway of the
 	// management network, the first switch hop.
 	iface := cfg.Spec.Network.ManagementInterface
@@ -44,14 +44,14 @@ func Run(ctx context.Context, e host.Exec, facts host.Facts, devices []host.Devi
 
 // RunJoin probes the path MTU to the API VIP, which a controller of the
 // cluster holds: the path that etcd, the kubelet and Geneve take.
-func RunJoin(ctx context.Context, e host.Exec, facts host.Facts, devices []host.Device, cfg v1alpha1.ClusterConfig, supportedOS []string) []Result {
+func RunJoin(ctx context.Context, e host.Exec, facts host.Facts, devices []host.Device, cfg platformv1.ClusterConfig, supportedOS []string) []Result {
 	results := checks(facts, devices, cfg, supportedOS, vipCheck(cfg.Spec.API.VIP, facts.DefaultIP), pathMTUCheck(ctx, e, cfg.Spec.Network.ManagementInterface, cfg.Spec.API.VIP))
 	return append(results, nftResults(ctx, e, cfg)...)
 }
 
 // nftResults refuses a host without nft when the cluster guards tenant legs:
 // Bedrock installs no packages, and the guard is nftables rules.
-func nftResults(ctx context.Context, e host.Exec, cfg v1alpha1.ClusterConfig) []Result {
+func nftResults(ctx context.Context, e host.Exec, cfg platformv1.ClusterConfig) []Result {
 	if len(cfg.Spec.Network.TenantLegs) == 0 {
 		return nil
 	}
@@ -59,7 +59,7 @@ func nftResults(ctx context.Context, e host.Exec, cfg v1alpha1.ClusterConfig) []
 	return []Result{check("nftables", true, err == nil, "nft does not run and spec.network.tenantLegs is set: install the package nftables (apt-get install nftables on Ubuntu and Debian, dnf install nftables on Fedora and the RHEL family, zypper install nftables on SLES and openSUSE)")}
 }
 
-func checks(facts host.Facts, devices []host.Device, cfg v1alpha1.ClusterConfig, supportedOS []string, vipResults ...Result) []Result {
+func checks(facts host.Facts, devices []host.Device, cfg platformv1.ClusterConfig, supportedOS []string, vipResults ...Result) []Result {
 	osKey := host.OSKey(facts.OSID, facts.OSVersionID)
 	minFree := minFreeFor(cfg)
 	results := []Result{
@@ -91,7 +91,7 @@ func checks(facts host.Facts, devices []host.Device, cfg v1alpha1.ClusterConfig,
 // managementProviderCheck refuses a management interface that Fabric would
 // take into the OVS bridge of a provider network, also through the VLAN and
 // bond relations of this host that the names do not show.
-func managementProviderCheck(facts host.Facts, cfg v1alpha1.ClusterConfig) Result {
+func managementProviderCheck(facts host.Facts, cfg platformv1.ClusterConfig) Result {
 	err := config.ManagementProviderConflict(cfg.Spec.Network.ManagementInterface, cfg.Spec.Network.Fabric.ProviderNetworks, facts.InterfaceLowers)
 	if err != nil {
 		return Result{Name: "management-provider", Fatal: true, Message: err.Error()}
@@ -123,7 +123,7 @@ func clusterNetworksCheck(address string, networks config.Networks) Result {
 // managementRoute is true when the default route uses the management
 // interface. k0s picks the API and etcd peer address, and
 // the kubelet its node address, from the default route.
-func managementRoute(facts host.Facts, cfg v1alpha1.ClusterConfig) bool {
+func managementRoute(facts host.Facts, cfg platformv1.ClusterConfig) bool {
 	iface := cfg.Spec.Network.ManagementInterface
 	return iface == "" || facts.DefaultInterface == iface
 }
@@ -147,7 +147,7 @@ func swapMessage(swaps []string) string {
 	return "swap is active, " + strings.Join(fixes, "; ")
 }
 
-func cephxKernelResults(cfg v1alpha1.ClusterConfig, facts host.Facts) []Result {
+func cephxKernelResults(cfg platformv1.ClusterConfig, facts host.Facts) []Result {
 	if cfg.Spec.Storage.CephxCipher != cephx.Aes256k {
 		return nil
 	}
@@ -155,14 +155,14 @@ func cephxKernelResults(cfg v1alpha1.ClusterConfig, facts host.Facts) []Result {
 	return []Result{check("cephx-kernel", true, problem == "", problem)}
 }
 
-func minFreeFor(cfg v1alpha1.ClusterConfig) uint64 {
+func minFreeFor(cfg platformv1.ClusterConfig) uint64 {
 	if cfg.Spec.Storage.Adopt == nil {
 		return minFreeBytes
 	}
 	return minFreeAdoptBytes
 }
 
-func adoptedFSID(cfg v1alpha1.ClusterConfig) string {
+func adoptedFSID(cfg platformv1.ClusterConfig) string {
 	if cfg.Spec.Storage.Adopt == nil {
 		return ""
 	}
@@ -242,18 +242,18 @@ func DeviceProblem(device host.Device, adoptFSID string) string {
 }
 
 // ProbedDevice is the device that the agent reported in a probe.
-func ProbedDevice(probe v1alpha1.DeviceProbe) host.Device {
+func ProbedDevice(probe platformv1.DeviceProbe) host.Device {
 	return host.Device{Path: probe.Path, Block: probe.Block, Signature: probe.Signature, CephFSID: probe.CephFSID, BlueStoreCopyAt: probe.BlueStoreCopyAt}
 }
 
 // CleanProbe tells whether the probe found a device that any cluster may
 // take: a block device without a signature or a copy of a BlueStore label.
-func CleanProbe(probe v1alpha1.DeviceProbe) bool {
+func CleanProbe(probe platformv1.DeviceProbe) bool {
 	return probe.Error == "" && DeviceProblem(ProbedDevice(probe), "") == ""
 }
 
-func AdoptChecks(adopt v1alpha1.AdoptSpec, facts host.Facts, adoptFacts host.AdoptFacts) []Result {
-	inList := slices.ContainsFunc(adopt.Hosts, func(h v1alpha1.AdoptHost) bool { return h.Node == facts.Hostname })
+func AdoptChecks(adopt platformv1.AdoptSpec, facts host.Facts, adoptFacts host.AdoptFacts) []Result {
+	inList := slices.ContainsFunc(adopt.Hosts, func(h platformv1.AdoptHost) bool { return h.Node == facts.Hostname })
 	results := []Result{check("adopt-node", true, inList, fmt.Sprintf("this host is %s, storage.adopt.hosts names no such node", facts.Hostname))}
 	if !inList {
 		return results
@@ -267,7 +267,7 @@ func AdoptChecks(adopt v1alpha1.AdoptSpec, facts host.Facts, adoptFacts host.Ado
 	return results
 }
 
-func monitorChecks(fsid string, monitor v1alpha1.AdoptMonitor, adoptFacts host.AdoptFacts) []Result {
+func monitorChecks(fsid string, monitor platformv1.AdoptMonitor, adoptFacts host.AdoptFacts) []Result {
 	prefix := "adopt-mon-" + monitor.ID + "-"
 	results := []Result{
 		check(prefix+"store", true, adoptFacts.MonStores[monitor.ID], fmt.Sprintf("/var/lib/rook/mon-%s/data/store.db not found", monitor.ID)),

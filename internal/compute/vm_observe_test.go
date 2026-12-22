@@ -13,7 +13,9 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	computev1 "github.com/cloudyfolks-io/bedrock/api/compute/v1alpha1"
+	networkv1 "github.com/cloudyfolks-io/bedrock/api/network/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/network"
 )
 
@@ -46,14 +48,14 @@ func createLauncher(t *testing.T, c client.Client, ns, name, vm, node string, an
 	})
 }
 
-func createElasticIP(t *testing.T, c client.Client, ns, name, target, address string) *v1alpha1.ElasticIP {
+func createElasticIP(t *testing.T, c client.Client, ns, name, target, address string) *networkv1.ElasticIP {
 	t.Helper()
-	ip := &v1alpha1.ElasticIP{
+	ip := &networkv1.ElasticIP{
 		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name},
-		Spec:       v1alpha1.ElasticIPSpec{ProviderNetwork: "public"},
+		Spec:       networkv1.ElasticIPSpec{ProviderNetwork: "public"},
 	}
 	if target != "" {
-		ip.Spec.Target = &v1alpha1.ElasticIPTarget{Kind: v1alpha1.ElasticIPTargetVirtualMachine, Name: target}
+		ip.Spec.Target = &networkv1.ElasticIPTarget{Kind: networkv1.ElasticIPTargetVirtualMachine, Name: target}
 	}
 	createObject(t, c, ip)
 	ip.Status.Address = address
@@ -84,13 +86,13 @@ func TestVMStatusFromKubeVirt(t *testing.T) {
 	if status.Phase != "Running" || status.Node != "node-1" || status.ElasticIP != "198.51.100.10" || status.ObservedGeneration != vm.Generation {
 		t.Fatalf("status %+v", status)
 	}
-	if !reflect.DeepEqual(status.Addresses, []v1alpha1.VMAddress{{Subnet: "default", IP: "10.100.0.7", MAC: "52:54:00:aa:bb:cc"}}) {
+	if !reflect.DeepEqual(status.Addresses, []computev1.VMAddress{{Subnet: "default", IP: "10.100.0.7", MAC: "52:54:00:aa:bb:cc"}}) {
 		t.Fatalf("addresses %+v", status.Addresses)
 	}
 	if status.Console == nil || *status.Console != ConsolePaths(ns, "web-1") {
 		t.Fatalf("console %+v", status.Console)
 	}
-	if status.GuestAgent == nil || *status.GuestAgent != (v1alpha1.VMGuestAgent{Version: "5.0.0", OS: "Ubuntu 24.04 LTS", Hostname: "web-1"}) {
+	if status.GuestAgent == nil || *status.GuestAgent != (computev1.VMGuestAgent{Version: "5.0.0", OS: "Ubuntu 24.04 LTS", Hostname: "web-1"}) {
 		t.Fatalf("guest agent %+v", status.GuestAgent)
 	}
 	requireReason(t, vm, "Running")
@@ -130,8 +132,8 @@ func TestVMStatusKeepsGuestAgentOnFetchError(t *testing.T) {
 	r := runningVM(t, c, ns)
 	createVMI(t, c, ns, "web-1", "node-1", "AgentConnected")
 	reconcileVM(t, r, ns, "web-1")
-	r.GuestInfo = func(context.Context, string, string) (v1alpha1.VMGuestAgent, error) {
-		return v1alpha1.VMGuestAgent{}, apierrors.NewServiceUnavailable("down")
+	r.GuestInfo = func(context.Context, string, string) (computev1.VMGuestAgent, error) {
+		return computev1.VMGuestAgent{}, apierrors.NewServiceUnavailable("down")
 	}
 	reconcileVM(t, r, ns, "web-1")
 	if agent := getVM(t, c, ns, "web-1").Status.GuestAgent; agent == nil || agent.Version != "5.0.0" {
@@ -157,23 +159,23 @@ func TestVMElasticIPFollowsTheTarget(t *testing.T) {
 }
 
 func TestElasticIPTargetsMapToTheVM(t *testing.T) {
-	targeted := &v1alpha1.ElasticIP{ObjectMeta: metav1.ObjectMeta{Namespace: "acme-web", Name: "ip"}, Spec: v1alpha1.ElasticIPSpec{Target: &v1alpha1.ElasticIPTarget{Kind: v1alpha1.ElasticIPTargetVirtualMachine, Name: "web-1"}}}
+	targeted := &networkv1.ElasticIP{ObjectMeta: metav1.ObjectMeta{Namespace: "acme-web", Name: "ip"}, Spec: networkv1.ElasticIPSpec{Target: &networkv1.ElasticIPTarget{Kind: networkv1.ElasticIPTargetVirtualMachine, Name: "web-1"}}}
 	got := targetedVM(context.Background(), targeted)
 	if len(got) != 1 || got[0].Namespace != "acme-web" || got[0].Name != "web-1" {
 		t.Fatalf("%+v", got)
 	}
-	balancer := &v1alpha1.ElasticIP{Spec: v1alpha1.ElasticIPSpec{Target: &v1alpha1.ElasticIPTarget{Kind: v1alpha1.ElasticIPTargetLoadBalancer, Name: "lb"}}}
-	if targetedVM(context.Background(), balancer) != nil || targetedVM(context.Background(), &v1alpha1.ElasticIP{}) != nil {
+	balancer := &networkv1.ElasticIP{Spec: networkv1.ElasticIPSpec{Target: &networkv1.ElasticIPTarget{Kind: networkv1.ElasticIPTargetLoadBalancer, Name: "lb"}}}
+	if targetedVM(context.Background(), balancer) != nil || targetedVM(context.Background(), &networkv1.ElasticIP{}) != nil {
 		t.Fatal("only virtual machine targets map")
 	}
 }
 
 func TestElasticIPForPicksTheFirstByName(t *testing.T) {
-	target := &v1alpha1.ElasticIPTarget{Kind: v1alpha1.ElasticIPTargetVirtualMachine, Name: "web-1"}
-	ips := []v1alpha1.ElasticIP{
-		{ObjectMeta: metav1.ObjectMeta{Name: "b"}, Spec: v1alpha1.ElasticIPSpec{Target: target}, Status: v1alpha1.ElasticIPStatus{Address: "2.2.2.2"}},
-		{ObjectMeta: metav1.ObjectMeta{Name: "a"}, Spec: v1alpha1.ElasticIPSpec{Target: target}, Status: v1alpha1.ElasticIPStatus{Address: "1.1.1.1"}},
-		{ObjectMeta: metav1.ObjectMeta{Name: "c"}, Status: v1alpha1.ElasticIPStatus{Address: "3.3.3.3"}},
+	target := &networkv1.ElasticIPTarget{Kind: networkv1.ElasticIPTargetVirtualMachine, Name: "web-1"}
+	ips := []networkv1.ElasticIP{
+		{ObjectMeta: metav1.ObjectMeta{Name: "b"}, Spec: networkv1.ElasticIPSpec{Target: target}, Status: networkv1.ElasticIPStatus{Address: "2.2.2.2"}},
+		{ObjectMeta: metav1.ObjectMeta{Name: "a"}, Spec: networkv1.ElasticIPSpec{Target: target}, Status: networkv1.ElasticIPStatus{Address: "1.1.1.1"}},
+		{ObjectMeta: metav1.ObjectMeta{Name: "c"}, Status: networkv1.ElasticIPStatus{Address: "3.3.3.3"}},
 	}
 	if got := elasticIPFor(ips, "web-1"); got != "1.1.1.1" {
 		t.Fatal(got)
@@ -191,7 +193,7 @@ func TestVMStatusWhileGated(t *testing.T) {
 	createLauncher(t, c, ns, "launcher-1", "web-1", "node-1", addressAnnotationsIn(ns, "default", "10.100.0.7", "52:54:00:aa:bb:cc"))
 	reconcileVM(t, r, ns, "web-1")
 	before := requirePresent(t, c, kubeVirtVMGVK, ns, "web-1").GetResourceVersion()
-	must(t, c.Delete(context.Background(), &v1alpha1.SecurityGroup{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "web"}}))
+	must(t, c.Delete(context.Background(), &networkv1.SecurityGroup{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "web"}}))
 	reconcileVM(t, r, ns, "web-1")
 	vm := getVM(t, c, ns, "web-1")
 	requireReason(t, vm, "SecurityGroupNotReady")
@@ -235,9 +237,9 @@ func TestVMRestartRequiredCondition(t *testing.T) {
 func TestVMStatusBeforeKubeVirtExists(t *testing.T) {
 	c, _ := startEnv(t)
 	ns := seedPlatform(t, c)
-	ensureClusterImage(t, c, "ubuntu-24.04", v1alpha1.ImageTypeDisk, "ubuntu-24-04", v1alpha1.ImagePhaseImporting, 0, "ubuntu")
+	ensureClusterImage(t, c, "ubuntu-24.04", computev1.ImageTypeDisk, "ubuntu-24-04", computev1.ImagePhaseImporting, 0, "ubuntu")
 	createVM(t, c, ns, "web-1", noMutation)
-	createVM(t, c, ns, "idle", func(vm *v1alpha1.VirtualMachine) {
+	createVM(t, c, ns, "idle", func(vm *computev1.VirtualMachine) {
 		vm.Spec.Running = false
 		vm.Spec.Disks = nil
 	})
@@ -251,7 +253,7 @@ func TestVMStatusBeforeKubeVirtExists(t *testing.T) {
 			t.Errorf("%s status %+v", name, vm.Status)
 		}
 	}
-	ensureClusterImage(t, c, "ubuntu-24.04", v1alpha1.ImageTypeDisk, "ubuntu-24-04", v1alpha1.ImagePhaseReady, 3<<30, "ubuntu")
+	ensureClusterImage(t, c, "ubuntu-24.04", computev1.ImageTypeDisk, "ubuntu-24-04", computev1.ImagePhaseReady, 3<<30, "ubuntu")
 }
 
 // TestVMStatusWithoutAHost: KubeVirt keeps the first scheduling condition of
@@ -275,10 +277,10 @@ func TestVMStatusWithoutAHost(t *testing.T) {
 			t.Fatalf("requeue %s, want %s", result.RequeueAfter, again)
 		}
 		vm := getVM(t, c, ns, "web-1")
-		if vm.Status.Phase != v1alpha1.VMPhaseStarting {
+		if vm.Status.Phase != computev1.VMPhaseStarting {
 			t.Fatalf("phase %s", vm.Status.Phase)
 		}
-		return condition(vm.Status.Conditions, v1alpha1.ConditionReady)
+		return condition(vm.Status.Conditions, commonv1.ConditionReady)
 	}
 	created := pod.CreationTimestamp.Time
 	if got := ready(created.Add(time.Second), 30*time.Second); got.Reason != ReasonStarting {
@@ -300,7 +302,7 @@ func TestVMStatusWithoutAHost(t *testing.T) {
 func TestVMStatusStopped(t *testing.T) {
 	c, _ := startEnv(t)
 	ns := seedPlatform(t, c)
-	createVM(t, c, ns, "web-1", func(vm *v1alpha1.VirtualMachine) { vm.Spec.Running = false })
+	createVM(t, c, ns, "web-1", func(vm *computev1.VirtualMachine) { vm.Spec.Running = false })
 	r := newVMReconciler(c)
 	reconcileVM(t, r, ns, "web-1")
 	setKubeVirtStatus(t, c, ns, "web-1", map[string]any{"printableStatus": "Stopped"})
@@ -325,7 +327,7 @@ func snapshotObject(ns, name, vm string, annotations map[string]string) *unstruc
 	obj := emptyOf(vmSnapshotGVK)
 	obj.SetNamespace(ns)
 	obj.SetName(name)
-	obj.SetLabels(map[string]string{v1alpha1.LabelKind: "VirtualMachine", v1alpha1.LabelName: vm})
+	obj.SetLabels(map[string]string{commonv1.LabelKind: "VirtualMachine", commonv1.LabelName: vm})
 	obj.SetAnnotations(annotations)
 	obj.Object["spec"] = map[string]any{"source": map[string]any{"apiGroup": "kubevirt.io", "kind": "VirtualMachine", "name": vm}}
 	return obj
@@ -377,9 +379,9 @@ func TestRefs(t *testing.T) {
 	if got := Refs(vm); !reflect.DeepEqual(got, want) {
 		t.Fatalf("%v", got)
 	}
-	vm.Spec.CDROMs = []v1alpha1.VMCDROM{{ImageRef: "install-iso"}}
+	vm.Spec.CDROMs = []computev1.VMCDROM{{ImageRef: "install-iso"}}
 	vm.Spec.Networks = nil
-	vm.Spec.Image = &v1alpha1.ImageRef{Name: "mine", Scope: v1alpha1.ImageScopeProject}
+	vm.Spec.Image = &commonv1.ImageRef{Name: "mine", Scope: commonv1.ImageScopeProject}
 	want = []string{"image/cluster/install-iso", "image/project/install-iso", "image/project/mine", "sshkey/alice", "subnet/default", "volume/data1"}
 	if got := Refs(vm); !reflect.DeepEqual(got, want) {
 		t.Fatalf("%v", got)

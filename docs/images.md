@@ -28,7 +28,7 @@ Without `pullSecretRef`, the node pulls the image.
 This works offline when the image is in the node cache.
 
 ```yaml
-apiVersion: bedrock.cloudyfolks.io/v1alpha1
+apiVersion: compute.cloudyfolks.io/v1alpha1
 kind: Image
 metadata:
   name: ubuntu
@@ -49,7 +49,7 @@ Only a registry source can have `refresh`.
 An `iso` image cannot have `refresh`.
 
 ```yaml
-apiVersion: bedrock.cloudyfolks.io/v1alpha1
+apiVersion: compute.cloudyfolks.io/v1alpha1
 kind: Image
 metadata:
   name: ubuntu-fresh
@@ -71,7 +71,7 @@ Add a `checksum` to verify the file.
 Bedrock uses the checksum as the digest of the image.
 
 ```yaml
-apiVersion: bedrock.cloudyfolks.io/v1alpha1
+apiVersion: compute.cloudyfolks.io/v1alpha1
 kind: Image
 metadata:
   name: rocky
@@ -90,7 +90,7 @@ Use an upload source for a file on your computer.
 See the section "Upload".
 
 ```yaml
-apiVersion: bedrock.cloudyfolks.io/v1alpha1
+apiVersion: compute.cloudyfolks.io/v1alpha1
 kind: Image
 metadata:
   name: custom
@@ -108,7 +108,7 @@ The name is the name of a volume in the same namespace.
 Bedrock clones the claim of the volume.
 
 ```yaml
-apiVersion: bedrock.cloudyfolks.io/v1alpha1
+apiVersion: compute.cloudyfolks.io/v1alpha1
 kind: Image
 metadata:
   name: golden
@@ -147,7 +147,7 @@ The condition `Ready` is true only in the phase `Ready`.
 
 1. Create the Image with `source.upload`.
 2. Wait for the phase `WaitingForUpload`.
-3. Send `POST /apis/bedrock.cloudyfolks.io/v1alpha1/namespaces/<namespace>/images/<name>/upload` to the API proxy.
+3. Send `POST /apis/compute.cloudyfolks.io/v1alpha1/namespaces/<namespace>/images/<name>/upload` to the API proxy.
 4. Read `url` and `token` from the answer.
 5. Send the file to the address:
 
@@ -168,7 +168,7 @@ The golden copy and the DataSource carry the annotation `bedrock.cloudyfolks.io/
 A virtual machine attaches a clone of an ISO as a read-only CD-ROM.
 
 ```yaml
-apiVersion: bedrock.cloudyfolks.io/v1alpha1
+apiVersion: compute.cloudyfolks.io/v1alpha1
 kind: Image
 metadata:
   name: installer

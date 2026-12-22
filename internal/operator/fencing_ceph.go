@@ -12,7 +12,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 )
 
 // blocklistExpire is ten years in seconds. The default expiry of a Ceph
@@ -160,7 +160,7 @@ func (f fenceCeph) unblocklist(ctx context.Context, addresses []string) error {
 
 // liveness reads what Ceph knows about the target: its OSDs that are up,
 // its monitors and the quorum.
-func (f fenceCeph) liveness(ctx context.Context, host v1alpha1.Host, node *corev1.Node) (*storageLiveness, error) {
+func (f fenceCeph) liveness(ctx context.Context, host platformv1.Host, node *corev1.Node) (*storageLiveness, error) {
 	rawTree, err := f.run(ctx, false, "osd", "tree", "--format", "json")
 	if err != nil {
 		return nil, err

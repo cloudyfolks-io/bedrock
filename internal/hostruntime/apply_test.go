@@ -7,17 +7,17 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/host"
 )
 
-func stateOf(steps []v1alpha1.StepResult, name string) v1alpha1.StepResult {
+func stateOf(steps []platformv1.StepResult, name string) platformv1.StepResult {
 	for _, step := range steps {
 		if step.Name == name {
 			return step
 		}
 	}
-	return v1alpha1.StepResult{}
+	return platformv1.StepResult{}
 }
 
 func TestApplyRunsEveryStep(t *testing.T) {

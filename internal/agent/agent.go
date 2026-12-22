@@ -21,7 +21,7 @@ import (
 	"k8s.io/apimachinery/pkg/watch"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/authn/apiserver"
 	"github.com/cloudyfolks-io/bedrock/internal/host"
 	"github.com/cloudyfolks-io/bedrock/internal/hostruntime"
@@ -29,7 +29,7 @@ import (
 
 // clusterWatchRetry is how long the agent waits before it watches the
 // Cluster again after the watch ended or was refused.
-var clusterWatchRetry = v1alpha1.AgentReportInterval
+var clusterWatchRetry = platformv1.AgentReportInterval
 
 const (
 	K0sRestartTimeout = 10 * time.Minute
@@ -43,8 +43,8 @@ type Deps struct {
 	Node         string
 	Now          func() time.Time
 	Interval     time.Duration
-	Inventory    func(context.Context, host.Exec, string) (v1alpha1.Inventory, error)
-	Apply        func(context.Context, hostruntime.Deps, hostruntime.Config) []v1alpha1.StepResult
+	Inventory    func(context.Context, host.Exec, string) (platformv1.Inventory, error)
+	Apply        func(context.Context, hostruntime.Deps, hostruntime.Config) []platformv1.StepResult
 	Guard        func(context.Context, hostruntime.Deps, hostruntime.Config) error
 	KeepGuard    func(context.Context, hostruntime.Deps) error
 	Version      string
@@ -192,7 +192,7 @@ func ensureWatch(ctx context.Context, c client.WithWatch, node string) (<-chan s
 // Cluster at each interval meanwhile.
 func watchOwn(ctx context.Context, c client.WithWatch, name string) (<-chan struct{}, func(), error) {
 	selector := client.MatchingFieldsSelector{Selector: fields.OneTermEqualSelector("metadata.name", name)}
-	hosts, err := c.Watch(ctx, &v1alpha1.HostList{}, selector)
+	hosts, err := c.Watch(ctx, &platformv1.HostList{}, selector)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -244,8 +244,8 @@ var clusterWatchRefused atomic.Bool
 
 // watchCluster returns nil when the Cluster cannot be watched.
 func watchCluster(ctx context.Context, c client.WithWatch) watch.Interface {
-	selector := client.MatchingFieldsSelector{Selector: fields.OneTermEqualSelector("metadata.name", v1alpha1.ClusterName)}
-	clusters, err := c.Watch(ctx, &v1alpha1.ClusterList{}, selector)
+	selector := client.MatchingFieldsSelector{Selector: fields.OneTermEqualSelector("metadata.name", platformv1.ClusterName)}
+	clusters, err := c.Watch(ctx, &platformv1.ClusterList{}, selector)
 	if err != nil {
 		if ctx.Err() == nil && !clusterWatchRefused.Swap(true) {
 			logLine(fmt.Sprintf("watch of the Cluster: %v", err))
@@ -257,9 +257,9 @@ func watchCluster(ctx context.Context, c client.WithWatch) watch.Interface {
 }
 
 func ownReportFilter() func(watch.Event) bool {
-	var previous *v1alpha1.Host
+	var previous *platformv1.Host
 	return func(event watch.Event) bool {
-		host, _ := event.Object.(*v1alpha1.Host)
+		host, _ := event.Object.(*platformv1.Host)
 		quiet := event.Type == watch.Modified && onlyReportsChanged(previous, host)
 		if host != nil {
 			previous = host
@@ -273,7 +273,7 @@ func ownReportFilter() func(watch.Event) bool {
 func statusOnlyFilter() func(watch.Event) bool {
 	var previous int64
 	return func(event watch.Event) bool {
-		cluster, ok := event.Object.(*v1alpha1.Cluster)
+		cluster, ok := event.Object.(*platformv1.Cluster)
 		if !ok {
 			return false
 		}
@@ -290,15 +290,15 @@ func statusOnlyFilter() func(watch.Event) bool {
 // again, or a value that changes on every read (the free space of /var/lib
 // on a busy controller) runs the whole loop back to back (round 5: e2e-0
 // wrote its Host every 1.4 s and its agent used more than one core).
-func onlyReportsChanged(previous, next *v1alpha1.Host) bool {
+func onlyReportsChanged(previous, next *platformv1.Host) bool {
 	if previous == nil || next == nil {
 		return false
 	}
 	a, b := previous.DeepCopy(), next.DeepCopy()
-	for _, host := range []*v1alpha1.Host{a, b} {
+	for _, host := range []*platformv1.Host{a, b} {
 		host.ResourceVersion = ""
 		host.ManagedFields = nil
-		host.Status.Inventory = v1alpha1.Inventory{}
+		host.Status.Inventory = platformv1.Inventory{}
 		host.Status.Checks = nil
 		host.Status.Storage = nil
 		host.Status.ReportedAt = nil
@@ -309,7 +309,7 @@ func onlyReportsChanged(previous, next *v1alpha1.Host) bool {
 }
 
 type inventoryRead struct {
-	Inventory v1alpha1.Inventory
+	Inventory platformv1.Inventory
 	Err       error
 }
 
@@ -327,7 +327,7 @@ func Report(ctx context.Context, c client.Client, deps Deps) error {
 }
 
 func tick(ctx context.Context, c client.Client, deps Deps) (inventoryErr, writeErr error) {
-	var current v1alpha1.Host
+	var current platformv1.Host
 	if err := c.Get(ctx, client.ObjectKey{Name: deps.Node}, &current); err != nil {
 		if apierrors.IsNotFound(err) {
 			return nil, nil
@@ -344,7 +344,7 @@ func tick(ctx context.Context, c client.Client, deps Deps) (inventoryErr, writeE
 		fmt.Fprintf(os.Stderr, "agent: audit files: %v\n", auditErr)
 	}
 	olderImages, olderInUse := olderImagesStatus(ctx, deps, current.Status)
-	next := v1alpha1.HostStatus{
+	next := platformv1.HostStatus{
 		Inventory:        gathered.Inventory,
 		Storage:          storageStatus(ctx, deps, current),
 		Applied:          current.Status.Applied,
@@ -368,7 +368,7 @@ func tick(ctx context.Context, c client.Client, deps Deps) (inventoryErr, writeE
 		conditions = append(conditions, managed)
 		conditions = append(conditions, legsPresence(deps, legs, current.Generation)...)
 	} else {
-		conditions = append(conditions, condition(v1alpha1.ConditionManagementApplied, metav1.ConditionFalse, "ManagementDisabled", "", current.Generation))
+		conditions = append(conditions, condition(platformv1.ConditionManagementApplied, metav1.ConditionFalse, "ManagementDisabled", "", current.Generation))
 	}
 	conditions = append(conditions, importsCondition(deps, current.Generation)...)
 	conditions = append(conditions, shipCondition(deps, current.Generation)...)
@@ -391,14 +391,14 @@ func reportTime(previous *metav1.Time, deps Deps) *metav1.Time {
 // manage keeps the host as the Cluster asks. A Cluster that cannot be read
 // says nothing about the host, so the host stays as it is: an empty Cluster
 // would remove the tenant leg guard. The guard that the host holds is kept.
-func manage(ctx context.Context, c client.Client, deps Deps, current v1alpha1.Host) (*v1alpha1.AppliedConfig, metav1.Condition, []v1alpha1.TenantLegSpec) {
+func manage(ctx context.Context, c client.Client, deps Deps, current platformv1.Host) (*platformv1.AppliedConfig, metav1.Condition, []platformv1.TenantLegSpec) {
 	applied := current.Status.Applied
 	hostDeps := hostruntime.Deps{Exec: deps.Exec, Root: deps.Root}
 	unapplied := func(reason, message string) metav1.Condition {
-		return condition(v1alpha1.ConditionManagementApplied, metav1.ConditionFalse, reason, message, current.Generation)
+		return condition(platformv1.ConditionManagementApplied, metav1.ConditionFalse, reason, message, current.Generation)
 	}
-	var cluster v1alpha1.Cluster
-	if err := c.Get(ctx, client.ObjectKey{Name: v1alpha1.ClusterName}, &cluster); err != nil {
+	var cluster platformv1.Cluster
+	if err := c.Get(ctx, client.ObjectKey{Name: platformv1.ClusterName}, &cluster); err != nil {
 		message := "the host is left as it is: " + err.Error()
 		if guardErr := deps.KeepGuard(ctx, hostDeps); guardErr != nil {
 			message += "; the tenant leg guard failed: " + guardErr.Error()
@@ -422,16 +422,16 @@ func manage(ctx context.Context, c client.Client, deps Deps, current v1alpha1.Ho
 	if recordErr != nil {
 		return applied, unapplied("RecordFailed", recordErr.Error()), config.TenantLegs
 	}
-	return applied, condition(v1alpha1.ConditionManagementApplied, metav1.ConditionTrue, "Applied", "", current.Generation), config.TenantLegs
+	return applied, condition(platformv1.ConditionManagementApplied, metav1.ConditionTrue, "Applied", "", current.Generation), config.TenantLegs
 }
 
 // applyAndRecord applies config and records its hash on the host. The record
 // goes before the apply and comes back only after one without a failed step:
 // it lives next to the files that it describes, so a lost status write cannot
 // make files of another input look current.
-func applyAndRecord(ctx context.Context, deps Deps, hostDeps hostruntime.Deps, config hostruntime.Config, record, hash string) (*v1alpha1.AppliedConfig, error) {
+func applyAndRecord(ctx context.Context, deps Deps, hostDeps hostruntime.Deps, config hostruntime.Config, record, hash string) (*platformv1.AppliedConfig, error) {
 	removeErr := removeIfExists(record)
-	applied := &v1alpha1.AppliedConfig{Steps: deps.Apply(ctx, hostDeps, config)}
+	applied := &platformv1.AppliedConfig{Steps: deps.Apply(ctx, hostDeps, config)}
 	if removeErr != nil || hostruntime.Failed(applied.Steps) {
 		return applied, removeErr
 	}
@@ -444,7 +444,7 @@ func applyAndRecord(ctx context.Context, deps Deps, hostDeps hostruntime.Deps, c
 	})
 }
 
-func legsPresence(deps Deps, legs []v1alpha1.TenantLegSpec, generation int64) []metav1.Condition {
+func legsPresence(deps Deps, legs []platformv1.TenantLegSpec, generation int64) []metav1.Condition {
 	if len(legs) == 0 {
 		return nil
 	}
@@ -455,9 +455,9 @@ func legsPresence(deps Deps, legs []v1alpha1.TenantLegSpec, generation int64) []
 		}
 	}
 	if len(missing) > 0 {
-		return []metav1.Condition{condition(v1alpha1.ConditionTenantLegsPresent, metav1.ConditionFalse, "LegInterfaceMissing", strings.Join(missing, ","), generation)}
+		return []metav1.Condition{condition(platformv1.ConditionTenantLegsPresent, metav1.ConditionFalse, "LegInterfaceMissing", strings.Join(missing, ","), generation)}
 	}
-	return []metav1.Condition{condition(v1alpha1.ConditionTenantLegsPresent, metav1.ConditionTrue, "Present", "", generation)}
+	return []metav1.Condition{condition(platformv1.ConditionTenantLegsPresent, metav1.ConditionTrue, "Present", "", generation)}
 }
 
 func stable(existing, next []metav1.Condition) []metav1.Condition {
@@ -478,7 +478,7 @@ func reuseTransition(existing []metav1.Condition, cond metav1.Condition) metav1.
 	return cond
 }
 
-func firstFailure(steps []v1alpha1.StepResult) string {
+func firstFailure(steps []platformv1.StepResult) string {
 	for _, s := range steps {
 		if s.State == hostruntime.StateFailed {
 			return s.Name + ": " + s.Message

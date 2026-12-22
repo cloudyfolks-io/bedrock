@@ -13,7 +13,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	networkv1 "github.com/cloudyfolks-io/bedrock/api/network/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/network/fabric"
 	"github.com/cloudyfolks-io/bedrock/internal/ssa"
 )
@@ -31,7 +32,7 @@ func (r *NetworkPeeringReconciler) live() client.Reader {
 }
 
 func (r *NetworkPeeringReconciler) Reconcile(ctx context.Context, req reconcile.Request) (reconcile.Result, error) {
-	var peering v1alpha1.NetworkPeering
+	var peering networkv1.NetworkPeering
 	if err := r.Client.Get(ctx, req.NamespacedName, &peering); err != nil {
 		return reconcile.Result{}, client.IgnoreNotFound(err)
 	}
@@ -40,16 +41,16 @@ func (r *NetworkPeeringReconciler) Reconcile(ctx context.Context, req reconcile.
 	}
 	cfg, err := LoadConfig(ctx, r.Client)
 	if err != nil {
-		if _, publishErr := r.publish(ctx, peering, peering.Status.ConnectCIDR, falseCondition(v1alpha1.ConditionReady, peering.Generation, ReasonPending, err.Error())); publishErr != nil {
+		if _, publishErr := r.publish(ctx, peering, peering.Status.ConnectCIDR, falseCondition(commonv1.ConditionReady, peering.Generation, ReasonPending, err.Error())); publishErr != nil {
 			return reconcile.Result{}, publishErr
 		}
 		return reconcile.Result{}, err
 	}
-	var all v1alpha1.NetworkPeeringList
+	var all networkv1.NetworkPeeringList
 	if err := r.live().List(ctx, &all); err != nil {
 		return reconcile.Result{}, err
 	}
-	var networks v1alpha1.NetworkList
+	var networks networkv1.NetworkList
 	if err := r.Client.List(ctx, &networks); err != nil {
 		return reconcile.Result{}, err
 	}
@@ -61,7 +62,7 @@ func (r *NetworkPeeringReconciler) Reconcile(ctx context.Context, req reconcile.
 	}
 	peering.Status.Conditions = withRangePolicy(peering.Status.Conditions, peering.Generation, policy)
 	if violation != nil {
-		return r.publish(ctx, peering, "", violationCondition(v1alpha1.ConditionReady, peering.Generation, violation))
+		return r.publish(ctx, peering, "", violationCondition(commonv1.ConditionReady, peering.Generation, violation))
 	}
 	condition, err := r.readiness(ctx, peering)
 	if err != nil {
@@ -70,13 +71,13 @@ func (r *NetworkPeeringReconciler) Reconcile(ctx context.Context, req reconcile.
 	return r.publish(ctx, peering, cidr, condition)
 }
 
-func (r *NetworkPeeringReconciler) readiness(ctx context.Context, peering v1alpha1.NetworkPeering) (metav1.Condition, error) {
+func (r *NetworkPeeringReconciler) readiness(ctx context.Context, peering networkv1.NetworkPeering) (metav1.Condition, error) {
 	generation := peering.Generation
 	for _, ref := range peering.Spec.NetworkRefs {
-		var network v1alpha1.Network
+		var network networkv1.Network
 		err := r.Client.Get(ctx, client.ObjectKey{Name: ref}, &network)
 		if apierrors.IsNotFound(err) {
-			return falseCondition(v1alpha1.ConditionReady, generation, ReasonNetworkNotFound, "the Network "+ref+" does not exist"), nil
+			return falseCondition(commonv1.ConditionReady, generation, ReasonNetworkNotFound, "the Network "+ref+" does not exist"), nil
 		}
 		if err != nil {
 			return metav1.Condition{}, err
@@ -88,9 +89,9 @@ func (r *NetworkPeeringReconciler) readiness(ctx context.Context, peering v1alph
 		return metav1.Condition{}, err
 	}
 	if !programmed {
-		return falseCondition(v1alpha1.ConditionReady, generation, ReasonPending, "waiting for Fabric to program the peering on both Vpcs"), nil
+		return falseCondition(commonv1.ConditionReady, generation, ReasonPending, "waiting for Fabric to program the peering on both Vpcs"), nil
 	}
-	return trueCondition(v1alpha1.ConditionReady, generation, ReasonProgrammed), nil
+	return trueCondition(commonv1.ConditionReady, generation, ReasonProgrammed), nil
 }
 
 func (r *NetworkPeeringReconciler) vpcsListEachOther(ctx context.Context, a, b string) (bool, error) {
@@ -109,20 +110,20 @@ func (r *NetworkPeeringReconciler) vpcsListEachOther(ctx context.Context, a, b s
 	return true, nil
 }
 
-func (r *NetworkPeeringReconciler) publish(ctx context.Context, peering v1alpha1.NetworkPeering, cidr string, ready metav1.Condition) (reconcile.Result, error) {
+func (r *NetworkPeeringReconciler) publish(ctx context.Context, peering networkv1.NetworkPeering, cidr string, ready metav1.Condition) (reconcile.Result, error) {
 	conditions := withCondition(peering.Status.Conditions, ready)
-	body := &v1alpha1.NetworkPeering{
-		TypeMeta:   metav1.TypeMeta{APIVersion: v1alpha1.GroupVersion.String(), Kind: "NetworkPeering"},
+	body := &networkv1.NetworkPeering{
+		TypeMeta:   metav1.TypeMeta{APIVersion: networkv1.GroupVersion.String(), Kind: "NetworkPeering"},
 		ObjectMeta: metav1.ObjectMeta{Name: peering.Name},
-		Status: v1alpha1.NetworkPeeringStatus{
-			CommonStatus: v1alpha1.CommonStatus{ObservedGeneration: peering.Generation, Conditions: conditions},
+		Status: networkv1.NetworkPeeringStatus{
+			CommonStatus: commonv1.CommonStatus{ObservedGeneration: peering.Generation, Conditions: conditions},
 			ConnectCIDR:  cidr,
 		},
 	}
-	if err := ssa.ApplyStatus(ctx, r.Client, body, v1alpha1.NetworkFieldManager); err != nil {
+	if err := ssa.ApplyStatus(ctx, r.Client, body, networkv1.NetworkFieldManager); err != nil {
 		return reconcile.Result{}, err
 	}
-	if meta.IsStatusConditionTrue(conditions, v1alpha1.ConditionReady) {
+	if meta.IsStatusConditionTrue(conditions, commonv1.ConditionReady) {
 		return reconcile.Result{}, nil
 	}
 	return reconcile.Result{RequeueAfter: waitRequeue}, nil
@@ -131,15 +132,15 @@ func (r *NetworkPeeringReconciler) publish(ctx context.Context, peering v1alpha1
 func (r *NetworkPeeringReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	c := mgr.GetClient()
 	peeringsOf := func(ctx context.Context, name string) []reconcile.Request {
-		var list v1alpha1.NetworkPeeringList
+		var list networkv1.NetworkPeeringList
 		if err := c.List(ctx, &list); err != nil {
 			return nil
 		}
 		return PeeringsOfNetwork(list.Items, name)
 	}
 	return ctrl.NewControllerManagedBy(mgr).Named("network-peering").
-		For(&v1alpha1.NetworkPeering{}).
-		Watches(&v1alpha1.Network{}, handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, obj client.Object) []reconcile.Request {
+		For(&networkv1.NetworkPeering{}).
+		Watches(&networkv1.Network{}, handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, obj client.Object) []reconcile.Request {
 			return peeringsOf(ctx, obj.GetName())
 		})).
 		Watches(fabricObject("Vpc"), handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, obj client.Object) []reconcile.Request {

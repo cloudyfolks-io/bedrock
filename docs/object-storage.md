@@ -10,9 +10,9 @@ Bedrock makes the account when the first user or bucket of the project appears.
 Bedrock keeps the root key of the account in the `rook-ceph` namespace.
 A project member cannot read this key.
 
-Each `ObjectStorageUser` is one IAM user of the account of its project.
+Each `BucketUser` is one IAM user of the account of its project.
 A user has one key pair and one inline policy.
-Each `ObjectStorageBucket` is one S3 bucket of the account.
+Each `Bucket` is one S3 bucket of the account.
 A bucket name is unique in the whole store.
 
 ## Create a user
@@ -20,8 +20,8 @@ A bucket name is unique in the whole store.
 Create the user in a project namespace.
 
 ```yaml
-apiVersion: bedrock.cloudyfolks.io/v1alpha1
-kind: ObjectStorageUser
+apiVersion: storage.cloudyfolks.io/v1alpha1
+kind: BucketUser
 metadata:
   name: app
   namespace: acme-prod
@@ -32,7 +32,7 @@ spec:
 ```
 
 `permission` is required. It is `read` or `readWrite`.
-`buckets` lists names of `ObjectStorageBucket` objects in the same namespace.
+`buckets` lists names of `Bucket` objects in the same namespace.
 An empty list, or no list, gives access to every bucket of the project.
 The user sees a new bucket after Bedrock rebuilds its policy.
 The user loses a bucket when the bucket goes away.
@@ -52,7 +52,7 @@ The store user id is `<namespace>.<name>`. Two projects can use the same user na
 ### Adopt an existing user
 
 An administrator can bind a user to an RGW user that exists already, so the S3 keys of the customer stay the same.
-Set the annotation `bedrock.cloudyfolks.io/adopt-rgw-user: <RGW user name>` on the `ObjectStorageUser` when you create it.
+Set the annotation `bedrock.cloudyfolks.io/adopt-rgw-user: <RGW user name>` on the `BucketUser` when you create it.
 Only `bedrock:bedrock-admins` can set it, only at the create, and it cannot change afterwards.
 Bedrock proves the ownership before it acts.
 The account of the project must hold the user, which Bedrock checks with the IAM call `GetUser` and the root key of that account.
@@ -63,7 +63,7 @@ In both cases Bedrock changes nothing.
 After the proof, Bedrock makes the Rook user with the name of the RGW user, keeps its access keys, and writes them into the Secret `<name>-s3` as always.
 `status.arn` and the inline policy use the RGW user name.
 
-> **Warning:** Deleting an adopted `ObjectStorageUser` deletes the RGW user and its access keys, the same as for any other user.
+> **Warning:** Deleting an adopted `BucketUser` deletes the RGW user and its access keys, the same as for any other user.
 > Anything that still uses those keys stops working.
 > Before you delete the object, move every client to other keys.
 
@@ -83,8 +83,8 @@ You cannot edit this policy. Bedrock replaces it when it differs from the spec.
 ## Create a bucket
 
 ```yaml
-apiVersion: bedrock.cloudyfolks.io/v1alpha1
-kind: ObjectStorageBucket
+apiVersion: storage.cloudyfolks.io/v1alpha1
+kind: Bucket
 metadata:
   name: data
   namespace: acme-prod

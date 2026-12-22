@@ -14,13 +14,13 @@ import (
 	"k8s.io/client-go/kubernetes"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	bedrockapi "github.com/cloudyfolks-io/bedrock/api"
+	iamv1 "github.com/cloudyfolks-io/bedrock/api/iam/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/authn/httpjson"
 	"github.com/cloudyfolks-io/bedrock/internal/authn/secret"
 )
 
 const (
-	bedrockAPIPrefix  = "/apis/bedrock.cloudyfolks.io/v1alpha1/"
 	identityCacheLife = 30 * time.Second
 	maxSubSegments    = 2
 )
@@ -150,7 +150,7 @@ func subresourceAttributes(target subresourceTarget, method string) authorizatio
 	return authorizationv1.ResourceAttributes{
 		Namespace:   target.key.Namespace,
 		Verb:        SubresourceVerb(target.plural, target.subresource, method),
-		Group:       v1alpha1.GroupVersion.Group,
+		Group:       bedrockapi.GroupVersionOfResource(target.plural).Group,
 		Resource:    target.plural,
 		Subresource: target.subresource,
 		Name:        target.key.Name,
@@ -158,10 +158,13 @@ func subresourceAttributes(target subresourceTarget, method string) authorizatio
 }
 
 func parseSubresourcePath(path, rawPath string) (subresourceTarget, bool) {
-	if !strings.HasPrefix(path, bedrockAPIPrefix) || strings.Contains(strings.ToLower(rawPath), "%2f") {
+	rest, underAPIs := strings.CutPrefix(path, "/apis/")
+	group, rest, _ := strings.Cut(rest, "/")
+	rest, atVersion := strings.CutPrefix(rest, "v1alpha1/")
+	if !underAPIs || !bedrockapi.Serves(group) || !atVersion || strings.Contains(strings.ToLower(rawPath), "%2f") {
 		return subresourceTarget{}, false
 	}
-	segments := strings.Split(strings.TrimPrefix(path, bedrockAPIPrefix), "/")
+	segments := strings.Split(rest, "/")
 	for _, segment := range segments {
 		if segment == "" || segment == "." || segment == ".." {
 			return subresourceTarget{}, false
@@ -174,7 +177,8 @@ func parseSubresourcePath(path, rawPath string) (subresourceTarget, bool) {
 		}
 		namespace, segments = segments[1], segments[2:]
 	}
-	if len(segments) < 3 || len(segments)-2 > maxSubSegments {
+	// The API server serves a resource only below its own group.
+	if len(segments) < 3 || len(segments)-2 > maxSubSegments || bedrockapi.GroupVersionOfResource(segments[0]).Group != group {
 		return subresourceTarget{}, false
 	}
 	return subresourceTarget{
@@ -226,9 +230,9 @@ func (c *identityCache) userOf(ctx context.Context, reviews kubernetes.Interface
 func authnUser(principal Principal) User {
 	groups := make([]string, 0, len(principal.Groups))
 	for _, group := range principal.Groups {
-		groups = append(groups, v1alpha1.AuthnPrefix+group)
+		groups = append(groups, iamv1.AuthnPrefix+group)
 	}
-	return User{Name: v1alpha1.AuthnPrefix + principal.Subject, Groups: groups}
+	return User{Name: iamv1.AuthnPrefix + principal.Subject, Groups: groups}
 }
 
 func (c *identityCache) prune() {

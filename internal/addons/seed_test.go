@@ -10,14 +10,14 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/release"
 )
 
 func resetAddonsAndSettings(t *testing.T, c client.Client) {
 	t.Helper()
 	ctx := context.Background()
-	var addons v1alpha1.AddonList
+	var addons platformv1.AddonList
 	if err := c.List(ctx, &addons); err != nil {
 		t.Fatal(err)
 	}
@@ -27,7 +27,7 @@ func resetAddonsAndSettings(t *testing.T, c client.Client) {
 		_ = c.Update(ctx, addon)
 		_ = c.Delete(ctx, addon)
 	}
-	_ = c.DeleteAllOf(ctx, &v1alpha1.Setting{})
+	_ = c.DeleteAllOf(ctx, &platformv1.Setting{})
 }
 
 func newSeedClient(t *testing.T) client.Client {
@@ -38,9 +38,9 @@ func newSeedClient(t *testing.T) client.Client {
 	return c
 }
 
-func getAddon(t *testing.T, c client.Client, name string) v1alpha1.Addon {
+func getAddon(t *testing.T, c client.Client, name string) platformv1.Addon {
 	t.Helper()
-	var addon v1alpha1.Addon
+	var addon platformv1.Addon
 	if err := c.Get(context.Background(), types.NamespacedName{Name: name}, &addon); err != nil {
 		t.Fatal(err)
 	}
@@ -49,7 +49,7 @@ func getAddon(t *testing.T, c client.Client, name string) v1alpha1.Addon {
 
 func setSetting(t *testing.T, c client.Client, key, value string) {
 	t.Helper()
-	setting := &v1alpha1.Setting{ObjectMeta: metav1.ObjectMeta{Name: key}, Spec: v1alpha1.SettingSpec{Value: value}}
+	setting := &platformv1.Setting{ObjectMeta: metav1.ObjectMeta{Name: key}, Spec: platformv1.SettingSpec{Value: value}}
 	if err := c.Create(context.Background(), setting); err != nil {
 		t.Fatal(err)
 	}
@@ -77,7 +77,7 @@ func TestSeedOnlyExposesPackagedLegacyProductAddons(t *testing.T) {
 	}
 	getAddon(t, c, CNPG)
 	for _, name := range []string{PerconaPS, Registry, RegistryNative} {
-		var addon v1alpha1.Addon
+		var addon platformv1.Addon
 		if err := c.Get(ctx, client.ObjectKey{Name: name}, &addon); !apierrors.IsNotFound(err) {
 			t.Fatalf("read %s: got %v, want NotFound", name, err)
 		}
@@ -99,7 +99,7 @@ func TestSeedReadsTheInstallSettings(t *testing.T) {
 func TestSeedNeverOverwritesUserValues(t *testing.T) {
 	c := newSeedClient(t)
 	ctx := context.Background()
-	addon := &v1alpha1.Addon{ObjectMeta: metav1.ObjectMeta{Name: "loki"}, Spec: v1alpha1.AddonSpec{Enabled: true}}
+	addon := &platformv1.Addon{ObjectMeta: metav1.ObjectMeta{Name: "loki"}, Spec: platformv1.AddonSpec{Enabled: true}}
 	addon.Spec.Values = jsonOf([]byte(`{"persistence.size":"5Gi"}`))
 	if err := c.Create(ctx, addon); err != nil {
 		t.Fatal(err)
@@ -118,7 +118,7 @@ func TestSeedNeverOverwritesUserValues(t *testing.T) {
 
 func TestSeedKeepsADisabledKata(t *testing.T) {
 	c := newSeedClient(t)
-	if err := c.Create(context.Background(), &v1alpha1.Addon{ObjectMeta: metav1.ObjectMeta{Name: "kata"}}); err != nil {
+	if err := c.Create(context.Background(), &platformv1.Addon{ObjectMeta: metav1.ObjectMeta{Name: "kata"}}); err != nil {
 		t.Fatal(err)
 	}
 	if err := Seed(context.Background(), c, release.Bundle{}); err != nil {

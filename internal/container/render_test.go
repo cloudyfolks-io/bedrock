@@ -16,26 +16,27 @@ import (
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/utils/ptr"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	computev1 "github.com/cloudyfolks-io/bedrock/api/compute/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/network"
 )
 
 func baseInput() RenderInput {
 	return RenderInput{
-		Container: v1alpha1.Container{
+		Container: computev1.Container{
 			ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: "t1-prod", UID: "uid-1"},
-			Spec: v1alpha1.ContainerSpec{
+			Spec: computev1.ContainerSpec{
 				Image:   "registry.test/web:1",
-				Network: v1alpha1.ContainerNetwork{SubnetRef: "default"},
+				Network: computev1.ContainerNetwork{SubnetRef: "default"},
 			},
 		},
-		Labels:       v1alpha1.TenantLabels("Container", "web", "t1", "prod"),
+		Labels:       commonv1.TenantLabels("Container", "web", "t1", "prod"),
 		NIC:          network.NIC{Namespace: "t1-prod", Subnet: "default"},
 		RuntimeClass: "kata",
 	}
 }
 
-func withSpec(change func(*v1alpha1.ContainerSpec)) RenderInput {
+func withSpec(change func(*computev1.ContainerSpec)) RenderInput {
 	in := baseInput()
 	change(&in.Container.Spec)
 	return in
@@ -68,11 +69,11 @@ func TestRenderDeploymentIdentity(t *testing.T) {
 	if obj.GetAPIVersion() != "apps/v1" || obj.GetKind() != "Deployment" || deployment.Name != "web" || deployment.Namespace != "t1-prod" {
 		t.Fatalf("identity %s %s %s/%s", obj.GetAPIVersion(), obj.GetKind(), deployment.Namespace, deployment.Name)
 	}
-	want := v1alpha1.TenantLabels("Container", "web", "t1", "prod")
+	want := commonv1.TenantLabels("Container", "web", "t1", "prod")
 	if !reflect.DeepEqual(deployment.Labels, want) {
 		t.Fatalf("labels %v", deployment.Labels)
 	}
-	selector := map[string]string{v1alpha1.LabelKind: "Container", v1alpha1.LabelName: "web"}
+	selector := map[string]string{commonv1.LabelKind: "Container", commonv1.LabelName: "web"}
 	if !reflect.DeepEqual(deployment.Spec.Selector.MatchLabels, selector) {
 		t.Fatalf("selector %v", deployment.Spec.Selector.MatchLabels)
 	}
@@ -88,10 +89,10 @@ func TestRenderDeploymentIdentity(t *testing.T) {
 }
 
 func TestRenderDeploymentHasOneContainerNamedApp(t *testing.T) {
-	in := withSpec(func(s *v1alpha1.ContainerSpec) {
+	in := withSpec(func(s *computev1.ContainerSpec) {
 		s.Command = []string{"/bin/web"}
 		s.Args = []string{"--port", "8080"}
-		s.Ports = []v1alpha1.ContainerPort{{Name: "http", Port: 8080, Protocol: "TCP"}, {Port: 53, Protocol: "UDP"}, {Port: 9000}}
+		s.Ports = []computev1.ContainerPort{{Name: "http", Port: 8080, Protocol: "TCP"}, {Port: 53, Protocol: "UDP"}, {Port: 9000}}
 	})
 	deployment, _ := mustDeployment(t, in)
 	app := appContainer(t, deployment)
@@ -175,13 +176,13 @@ func TestRenderDeploymentStrategy(t *testing.T) {
 		want appsv1.DeploymentStrategyType
 	}{
 		{"plain", baseInput(), appsv1.RollingUpdateDeploymentStrategyType},
-		{"address list", withSpec(func(s *v1alpha1.ContainerSpec) { s.Network.Addresses = []string{"10.0.0.9", "10.0.0.10"} }), appsv1.RecreateDeploymentStrategyType},
-		{"pinned", withSpec(func(s *v1alpha1.ContainerSpec) { s.Network.Address = "10.0.0.9" }), appsv1.RecreateDeploymentStrategyType},
-		{"volumes", withSpec(func(s *v1alpha1.ContainerSpec) {
-			s.Volumes = []v1alpha1.ContainerVolume{{VolumeRef: "data", MountPath: "/data"}}
+		{"address list", withSpec(func(s *computev1.ContainerSpec) { s.Network.Addresses = []string{"10.0.0.9", "10.0.0.10"} }), appsv1.RecreateDeploymentStrategyType},
+		{"pinned", withSpec(func(s *computev1.ContainerSpec) { s.Network.Address = "10.0.0.9" }), appsv1.RecreateDeploymentStrategyType},
+		{"volumes", withSpec(func(s *computev1.ContainerSpec) {
+			s.Volumes = []computev1.ContainerVolume{{VolumeRef: "data", MountPath: "/data"}}
 		}), appsv1.RecreateDeploymentStrategyType},
-		{"chosen", withSpec(func(s *v1alpha1.ContainerSpec) { s.Strategy = v1alpha1.ContainerStrategyRecreate }), appsv1.RecreateDeploymentStrategyType},
-		{"chosen-rolling", withSpec(func(s *v1alpha1.ContainerSpec) { s.Strategy = v1alpha1.ContainerStrategyRollingUpdate }), appsv1.RollingUpdateDeploymentStrategyType},
+		{"chosen", withSpec(func(s *computev1.ContainerSpec) { s.Strategy = computev1.ContainerStrategyRecreate }), appsv1.RecreateDeploymentStrategyType},
+		{"chosen-rolling", withSpec(func(s *computev1.ContainerSpec) { s.Strategy = computev1.ContainerStrategyRollingUpdate }), appsv1.RollingUpdateDeploymentStrategyType},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -204,9 +205,9 @@ func TestRenderDeploymentStrategy(t *testing.T) {
 }
 
 func TestRenderDeploymentPinnedRefusesRollingUpdateEvenWhenChosen(t *testing.T) {
-	in := withSpec(func(s *v1alpha1.ContainerSpec) {
+	in := withSpec(func(s *computev1.ContainerSpec) {
 		s.Network.Address = "10.0.0.9"
-		s.Strategy = v1alpha1.ContainerStrategyRollingUpdate
+		s.Strategy = computev1.ContainerStrategyRollingUpdate
 	})
 	deployment, _ := mustDeployment(t, in)
 	if deployment.Spec.Strategy.Type != appsv1.RecreateDeploymentStrategyType {
@@ -221,9 +222,9 @@ func TestRenderDeploymentReplicas(t *testing.T) {
 		want *int32
 	}{
 		{"default", baseInput(), ptr.To(int32(1))},
-		{"three", withSpec(func(s *v1alpha1.ContainerSpec) { s.Replicas = ptr.To(int32(3)) }), ptr.To(int32(3))},
-		{"stopped", withSpec(func(s *v1alpha1.ContainerSpec) { s.Replicas = ptr.To(int32(0)) }), ptr.To(int32(0))},
-		{"autoscaled", withSpec(func(s *v1alpha1.ContainerSpec) { s.Autoscale = &v1alpha1.ContainerAutoscale{Min: 1, Max: 4} }), nil},
+		{"three", withSpec(func(s *computev1.ContainerSpec) { s.Replicas = ptr.To(int32(3)) }), ptr.To(int32(3))},
+		{"stopped", withSpec(func(s *computev1.ContainerSpec) { s.Replicas = ptr.To(int32(0)) }), ptr.To(int32(0))},
+		{"autoscaled", withSpec(func(s *computev1.ContainerSpec) { s.Autoscale = &computev1.ContainerAutoscale{Min: 1, Max: 4} }), nil},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -241,17 +242,17 @@ func TestRenderDeploymentReplicas(t *testing.T) {
 
 func TestRenderDeploymentCopiesTheRestartAnnotation(t *testing.T) {
 	in := baseInput()
-	in.Container.Annotations = map[string]string{v1alpha1.AnnotationRestartedAt: "2026-10-19T10:00:00Z", "other": "x"}
+	in.Container.Annotations = map[string]string{computev1.AnnotationRestartedAt: "2026-10-19T10:00:00Z", "other": "x"}
 	deployment, _ := mustDeployment(t, in)
 	template := deployment.Spec.Template.Annotations
-	if template[v1alpha1.AnnotationRestartedAt] != "2026-10-19T10:00:00Z" {
+	if template[computev1.AnnotationRestartedAt] != "2026-10-19T10:00:00Z" {
 		t.Fatalf("annotations %v", template)
 	}
 	if _, found := template["other"]; found {
 		t.Fatalf("only the restart annotation is copied: %v", template)
 	}
 	deployment, _ = mustDeployment(t, baseInput())
-	if _, found := deployment.Spec.Template.Annotations[v1alpha1.AnnotationRestartedAt]; found {
+	if _, found := deployment.Spec.Template.Annotations[computev1.AnnotationRestartedAt]; found {
 		t.Fatal("no restart annotation, no copy")
 	}
 }
@@ -269,7 +270,7 @@ func TestRenderDeploymentResources(t *testing.T) {
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("resources %v", got)
 	}
-	custom := withSpec(func(s *v1alpha1.ContainerSpec) {
+	custom := withSpec(func(s *computev1.ContainerSpec) {
 		s.Resources.Requests.CPU = ptr.To(resource.MustParse("1"))
 		s.Resources.Limits.CPU = ptr.To(resource.MustParse("2"))
 		s.Resources.Limits.Memory = ptr.To(resource.MustParse("2Gi"))
@@ -282,7 +283,7 @@ func TestRenderDeploymentResources(t *testing.T) {
 }
 
 func TestRenderDeploymentFSGroup(t *testing.T) {
-	deployment, _ := mustDeployment(t, withSpec(func(s *v1alpha1.ContainerSpec) { s.FSGroup = ptr.To(int64(1000)) }))
+	deployment, _ := mustDeployment(t, withSpec(func(s *computev1.ContainerSpec) { s.FSGroup = ptr.To(int64(1000)) }))
 	context := deployment.Spec.Template.Spec.SecurityContext
 	if context == nil || context.FSGroup == nil || *context.FSGroup != 1000 || context.FSGroupChangePolicy == nil || *context.FSGroupChangePolicy != corev1.FSGroupChangeOnRootMismatch {
 		t.Fatalf("security context %+v", context)
@@ -294,11 +295,11 @@ func TestRenderDeploymentFSGroup(t *testing.T) {
 }
 
 func TestRenderDeploymentEnvironment(t *testing.T) {
-	in := withSpec(func(s *v1alpha1.ContainerSpec) {
-		s.Env = []v1alpha1.ContainerEnvVar{
+	in := withSpec(func(s *computev1.ContainerSpec) {
+		s.Env = []computev1.ContainerEnvVar{
 			{Name: "MODE", Value: ptr.To("prod")},
 			{Name: "EMPTY", Value: ptr.To("")},
-			{Name: "TOKEN", ValueFrom: &v1alpha1.ContainerEnvSource{SecretKeyRef: &v1alpha1.ContainerSecretKeyRef{Name: "creds", Key: "token"}}},
+			{Name: "TOKEN", ValueFrom: &computev1.ContainerEnvSource{SecretKeyRef: &computev1.ContainerSecretKeyRef{Name: "creds", Key: "token"}}},
 		}
 	})
 	deployment, _ := mustDeployment(t, in)
@@ -320,10 +321,10 @@ func execProbe(command ...string) *corev1.Probe {
 }
 
 func TestRenderDeploymentExecProbesWriteKubernetesDefaultsInFull(t *testing.T) {
-	in := withSpec(func(s *v1alpha1.ContainerSpec) {
-		s.Probes = &v1alpha1.ContainerProbes{
-			Liveness:  &v1alpha1.ContainerProbe{Exec: &v1alpha1.ContainerExec{Command: []string{"live"}}},
-			Readiness: &v1alpha1.ContainerProbe{Exec: &v1alpha1.ContainerExec{Command: []string{"ready"}}, PeriodSeconds: ptr.To(int32(5)), SuccessThreshold: ptr.To(int32(2))},
+	in := withSpec(func(s *computev1.ContainerSpec) {
+		s.Probes = &computev1.ContainerProbes{
+			Liveness:  &computev1.ContainerProbe{Exec: &computev1.ContainerExec{Command: []string{"live"}}},
+			Readiness: &computev1.ContainerProbe{Exec: &computev1.ContainerExec{Command: []string{"ready"}}, PeriodSeconds: ptr.To(int32(5)), SuccessThreshold: ptr.To(int32(2))},
 		}
 	})
 	deployment, obj := mustDeployment(t, in)
@@ -350,9 +351,9 @@ func TestRenderDeploymentExecProbesWriteKubernetesDefaultsInFull(t *testing.T) {
 }
 
 func TestRenderDeploymentPullSecretsAndVolumes(t *testing.T) {
-	in := withSpec(func(s *v1alpha1.ContainerSpec) {
+	in := withSpec(func(s *computev1.ContainerSpec) {
 		s.ImagePullSecrets = []string{"registry-credentials"}
-		s.Volumes = []v1alpha1.ContainerVolume{{VolumeRef: "data", MountPath: "/data"}, {VolumeRef: "cache.v2", MountPath: "/cache"}}
+		s.Volumes = []computev1.ContainerVolume{{VolumeRef: "data", MountPath: "/data"}, {VolumeRef: "cache.v2", MountPath: "/cache"}}
 	})
 	deployment, _ := mustDeployment(t, in)
 	spec := deployment.Spec.Template.Spec
@@ -391,14 +392,14 @@ func collectKeys(value any, found map[string]bool) {
 }
 
 func fullInput() RenderInput {
-	in := withSpec(func(s *v1alpha1.ContainerSpec) {
+	in := withSpec(func(s *computev1.ContainerSpec) {
 		s.Command = []string{"/bin/web"}
 		s.Args = []string{"a"}
-		s.Env = []v1alpha1.ContainerEnvVar{{Name: "A", Value: ptr.To("1")}}
-		s.Ports = []v1alpha1.ContainerPort{{Port: 80}}
+		s.Env = []computev1.ContainerEnvVar{{Name: "A", Value: ptr.To("1")}}
+		s.Ports = []computev1.ContainerPort{{Port: 80}}
 		s.FSGroup = ptr.To(int64(10))
-		s.Probes = &v1alpha1.ContainerProbes{Liveness: &v1alpha1.ContainerProbe{Exec: &v1alpha1.ContainerExec{Command: []string{"x"}}}}
-		s.Volumes = []v1alpha1.ContainerVolume{{VolumeRef: "data", MountPath: "/data"}}
+		s.Probes = &computev1.ContainerProbes{Liveness: &computev1.ContainerProbe{Exec: &computev1.ContainerExec{Command: []string{"x"}}}}
+		s.Volumes = []computev1.ContainerVolume{{VolumeRef: "data", MountPath: "/data"}}
 		s.ImagePullSecrets = []string{"pull"}
 		s.Network.Address = "10.0.0.9"
 	})
@@ -423,7 +424,7 @@ func TestRenderedPodNeverCarriesAHostField(t *testing.T) {
 
 func TestRenderDeploymentDoesNotChangeItsInput(t *testing.T) {
 	in := fullInput()
-	in.Container.Annotations = map[string]string{v1alpha1.AnnotationRestartedAt: "now"}
+	in.Container.Annotations = map[string]string{computev1.AnnotationRestartedAt: "now"}
 	before, err := json.Marshal(in)
 	if err != nil {
 		t.Fatal(err)
@@ -471,8 +472,8 @@ func TestRenderAutoscalerIsAbsentWithoutAutoscale(t *testing.T) {
 }
 
 func TestRenderAutoscalerDefaultsToEightyPercentCPU(t *testing.T) {
-	hpa := mustAutoscaler(t, withSpec(func(s *v1alpha1.ContainerSpec) { s.Autoscale = &v1alpha1.ContainerAutoscale{Min: 2, Max: 6} }))
-	if hpa.Name != "web" || hpa.Namespace != "t1-prod" || !reflect.DeepEqual(hpa.Labels, v1alpha1.TenantLabels("Container", "web", "t1", "prod")) {
+	hpa := mustAutoscaler(t, withSpec(func(s *computev1.ContainerSpec) { s.Autoscale = &computev1.ContainerAutoscale{Min: 2, Max: 6} }))
+	if hpa.Name != "web" || hpa.Namespace != "t1-prod" || !reflect.DeepEqual(hpa.Labels, commonv1.TenantLabels("Container", "web", "t1", "prod")) {
 		t.Fatalf("meta %+v", hpa.ObjectMeta)
 	}
 	if hpa.Spec.ScaleTargetRef.Kind != "Deployment" || hpa.Spec.ScaleTargetRef.Name != "web" || hpa.Spec.ScaleTargetRef.APIVersion != "apps/v1" {
@@ -491,8 +492,8 @@ func TestRenderAutoscalerDefaultsToEightyPercentCPU(t *testing.T) {
 }
 
 func TestRenderAutoscalerUsesBothTargets(t *testing.T) {
-	hpa := mustAutoscaler(t, withSpec(func(s *v1alpha1.ContainerSpec) {
-		s.Autoscale = &v1alpha1.ContainerAutoscale{Min: 1, Max: 3, CPUPercent: ptr.To(int32(60)), MemoryPercent: ptr.To(int32(70))}
+	hpa := mustAutoscaler(t, withSpec(func(s *computev1.ContainerSpec) {
+		s.Autoscale = &computev1.ContainerAutoscale{Min: 1, Max: 3, CPUPercent: ptr.To(int32(60)), MemoryPercent: ptr.To(int32(70))}
 	}))
 	got := map[corev1.ResourceName]int32{}
 	for _, metric := range hpa.Spec.Metrics {
@@ -501,8 +502,8 @@ func TestRenderAutoscalerUsesBothTargets(t *testing.T) {
 	if !reflect.DeepEqual(got, map[corev1.ResourceName]int32{corev1.ResourceCPU: 60, corev1.ResourceMemory: 70}) {
 		t.Fatalf("metrics %v", got)
 	}
-	memoryOnly := mustAutoscaler(t, withSpec(func(s *v1alpha1.ContainerSpec) {
-		s.Autoscale = &v1alpha1.ContainerAutoscale{Min: 1, Max: 3, MemoryPercent: ptr.To(int32(70))}
+	memoryOnly := mustAutoscaler(t, withSpec(func(s *computev1.ContainerSpec) {
+		s.Autoscale = &computev1.ContainerAutoscale{Min: 1, Max: 3, MemoryPercent: ptr.To(int32(70))}
 	}))
 	if len(memoryOnly.Spec.Metrics) != 1 || memoryOnly.Spec.Metrics[0].Resource.Name != corev1.ResourceMemory {
 		t.Fatalf("a memory target alone has no cpu default: %+v", memoryOnly.Spec.Metrics)

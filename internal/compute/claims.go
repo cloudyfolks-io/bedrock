@@ -6,7 +6,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	computev1 "github.com/cloudyfolks-io/bedrock/api/compute/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/images"
 )
 
@@ -35,21 +35,21 @@ type claimBase struct {
 	StorageClass    string
 }
 
-func ResolveImage(spec v1alpha1.ImageSpec, status v1alpha1.ImageStatus, dataSourceNamespace, wantType string) (ResolvedImage, error) {
+func ResolveImage(spec computev1.ImageSpec, status computev1.ImageStatus, dataSourceNamespace, wantType string) (ResolvedImage, error) {
 	haveType := spec.Type
 	if haveType == "" {
-		haveType = v1alpha1.ImageTypeDisk
+		haveType = computev1.ImageTypeDisk
 	}
 	if haveType != wantType {
 		return ResolvedImage{}, ImageError{Reason: ReasonImageWrongType, Message: fmt.Sprintf("the image is of type %s and %s is needed", haveType, wantType)}
 	}
-	if status.Phase != v1alpha1.ImagePhaseReady || status.DataSource == "" {
+	if status.Phase != computev1.ImagePhaseReady || status.DataSource == "" {
 		return ResolvedImage{}, ImageError{Reason: ReasonImageNotReady, Message: "the image is not ready"}
 	}
 	return ResolvedImage{Namespace: dataSourceNamespace, DataSource: status.DataSource, SizeGi: imageSizeGi(spec, status)}, nil
 }
 
-func imageSizeGi(spec v1alpha1.ImageSpec, status v1alpha1.ImageStatus) int32 {
+func imageSizeGi(spec computev1.ImageSpec, status computev1.ImageStatus) int32 {
 	if status.SizeBytes > 0 {
 		return int32((status.SizeBytes + bytesPerGi - 1) / bytesPerGi)
 	}
@@ -105,7 +105,7 @@ func blankSource() map[string]any {
 	return map[string]any{"source": map[string]any{"blank": map[string]any{}}}
 }
 
-func RootClaim(vm v1alpha1.VirtualMachine, labels map[string]string, image *ResolvedImage) *unstructured.Unstructured {
+func RootClaim(vm computev1.VirtualMachine, labels map[string]string, image *ResolvedImage) *unstructured.Unstructured {
 	source := blankSource()
 	if image != nil {
 		source = sourceRefOf(*image)
@@ -121,7 +121,7 @@ func RootClaim(vm v1alpha1.VirtualMachine, labels map[string]string, image *Reso
 	}, source)
 }
 
-func CDROMClaim(vm v1alpha1.VirtualMachine, labels map[string]string, index int, image ResolvedImage) *unstructured.Unstructured {
+func CDROMClaim(vm computev1.VirtualMachine, labels map[string]string, index int, image ResolvedImage) *unstructured.Unstructured {
 	return dataVolume(claimBase{
 		Namespace:   vm.Namespace,
 		Name:        CDROMClaimName(vm.Name, index),

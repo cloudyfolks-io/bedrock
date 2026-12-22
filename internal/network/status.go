@@ -10,7 +10,8 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	networkv1 "github.com/cloudyfolks-io/bedrock/api/network/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/ssa"
 )
 
@@ -33,7 +34,7 @@ func violationCondition(conditionType string, generation int64, v *Violation) me
 
 func withCondition(existing []metav1.Condition, cond metav1.Condition) []metav1.Condition {
 	conditions := slices.Clone(existing)
-	v1alpha1.SetCondition(&conditions, cond)
+	commonv1.SetCondition(&conditions, cond)
 	return conditions
 }
 
@@ -51,12 +52,12 @@ func withPolicy(existing []metav1.Condition, conditionType string, generation in
 		meta.RemoveStatusCondition(&conditions, conditionType)
 		return conditions
 	}
-	v1alpha1.SetCondition(&conditions, violationCondition(conditionType, generation, breach))
+	commonv1.SetCondition(&conditions, violationCondition(conditionType, generation, breach))
 	return conditions
 }
 
 func applyStatus(ctx context.Context, c client.Client, body client.Object) error {
-	if err := ssa.ApplyStatus(ctx, c, body, v1alpha1.NetworkFieldManager); err != nil {
+	if err := ssa.ApplyStatus(ctx, c, body, networkv1.NetworkFieldManager); err != nil {
 		ctrl.LoggerFrom(ctx).Error(err, "write the status", "object", client.ObjectKeyFromObject(body).String())
 		return err
 	}

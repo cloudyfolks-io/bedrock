@@ -116,7 +116,7 @@ func TestCatalogReaderIsReadOnly(t *testing.T) {
 		t.Fatalf("rules %+v", role.Rules)
 	}
 	rule := role.Rules[0]
-	if !slices.Equal(rule.APIGroups, []string{"bedrock.cloudyfolks.io"}) || !slices.Equal(rule.Resources, []string{"clusterimages"}) || !slices.Equal(rule.Verbs, []string{"get", "list", "watch"}) {
+	if !slices.Equal(rule.APIGroups, []string{"compute.cloudyfolks.io"}) || !slices.Equal(rule.Resources, []string{"clusterimages"}) || !slices.Equal(rule.Verbs, []string{"get", "list", "watch"}) {
 		t.Fatalf("rule %+v", rule)
 	}
 	binding := decodeInto[rbacv1.ClusterRoleBinding](t, bindings[0])

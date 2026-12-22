@@ -5,12 +5,13 @@ import (
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 )
 
 func TestPendingAndSettled(t *testing.T) {
-	applying := []metav1.Condition{{Type: v1alpha1.ConditionProgressing, Status: metav1.ConditionTrue, Reason: v1alpha1.ReasonApplyingRelease}}
-	installed := []metav1.Condition{{Type: v1alpha1.ConditionProgressing, Status: metav1.ConditionFalse, Reason: "Installed"}}
+	applying := []metav1.Condition{{Type: commonv1.ConditionProgressing, Status: metav1.ConditionTrue, Reason: platformv1.ReasonApplyingRelease}}
+	installed := []metav1.Condition{{Type: commonv1.ConditionProgressing, Status: metav1.ConditionFalse, Reason: "Installed"}}
 	for _, tc := range []struct {
 		name             string
 		recorded         string
@@ -25,7 +26,7 @@ func TestPendingAndSettled(t *testing.T) {
 		{"same release, an apply was cut off", "v0.2.0", applying, true, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			cluster := v1alpha1.Cluster{Status: v1alpha1.ClusterStatus{Version: tc.recorded, Conditions: tc.conditions}}
+			cluster := platformv1.Cluster{Status: platformv1.ClusterStatus{Version: tc.recorded, Conditions: tc.conditions}}
 			if got := Pending(cluster, "v0.2.0"); got != tc.pending {
 				t.Errorf("Pending = %t", got)
 			}

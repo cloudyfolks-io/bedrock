@@ -20,7 +20,9 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	networkv1 "github.com/cloudyfolks-io/bedrock/api/network/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/network/fabric"
 	"github.com/cloudyfolks-io/bedrock/internal/network/fabrictest"
 	"github.com/cloudyfolks-io/bedrock/internal/testenv"
@@ -99,7 +101,7 @@ func startChain(t *testing.T) (client.Client, context.Context) {
 
 func putSetting(t *testing.T, c client.Client, key, value string) {
 	t.Helper()
-	requireAccepted(t, c, &v1alpha1.Setting{ObjectMeta: metav1.ObjectMeta{Name: key}, Spec: v1alpha1.SettingSpec{Value: value}})
+	requireAccepted(t, c, &platformv1.Setting{ObjectMeta: metav1.ObjectMeta{Name: key}, Spec: platformv1.SettingSpec{Value: value}})
 }
 
 func eventually(t *testing.T, timeout time.Duration, what string, condition func() bool) {
@@ -117,20 +119,20 @@ func isReady(c client.Client, obj client.Object) bool {
 		return false
 	}
 	switch o := obj.(type) {
-	case *v1alpha1.Network:
-		return v1alpha1.IsConditionTrue(o.Status.Conditions, v1alpha1.ConditionReady) && v1alpha1.IsConditionTrue(o.Status.Conditions, ConditionExternalReady)
-	case *v1alpha1.Subnet:
-		return v1alpha1.IsConditionTrue(o.Status.Conditions, v1alpha1.ConditionReady)
-	case *v1alpha1.SecurityGroup:
-		return v1alpha1.IsConditionTrue(o.Status.Conditions, v1alpha1.ConditionReady)
-	case *v1alpha1.ElasticIP:
-		return v1alpha1.IsConditionTrue(o.Status.Conditions, v1alpha1.ConditionReady)
-	case *v1alpha1.LoadBalancer:
-		return v1alpha1.IsConditionTrue(o.Status.Conditions, v1alpha1.ConditionReady)
-	case *v1alpha1.DNSZone:
-		return v1alpha1.IsConditionTrue(o.Status.Conditions, v1alpha1.ConditionReady)
-	case *v1alpha1.InternetGateway:
-		return v1alpha1.IsConditionTrue(o.Status.Conditions, v1alpha1.ConditionReady)
+	case *networkv1.Network:
+		return commonv1.IsConditionTrue(o.Status.Conditions, commonv1.ConditionReady) && commonv1.IsConditionTrue(o.Status.Conditions, ConditionExternalReady)
+	case *networkv1.Subnet:
+		return commonv1.IsConditionTrue(o.Status.Conditions, commonv1.ConditionReady)
+	case *networkv1.SecurityGroup:
+		return commonv1.IsConditionTrue(o.Status.Conditions, commonv1.ConditionReady)
+	case *networkv1.ElasticIP:
+		return commonv1.IsConditionTrue(o.Status.Conditions, commonv1.ConditionReady)
+	case *networkv1.LoadBalancer:
+		return commonv1.IsConditionTrue(o.Status.Conditions, commonv1.ConditionReady)
+	case *networkv1.DNSZone:
+		return commonv1.IsConditionTrue(o.Status.Conditions, commonv1.ConditionReady)
+	case *networkv1.InternetGateway:
+		return commonv1.IsConditionTrue(o.Status.Conditions, commonv1.ConditionReady)
 	}
 	return false
 }
@@ -145,7 +147,7 @@ func TestManagerProgramsTheWholeChain(t *testing.T) {
 	def := policySubnet(ns, "default", "chain", "10.100.1.0/24")
 	other := policySubnet(ns, "other", "chain", "10.100.2.0/24")
 	other.Spec.DNSZoneRef = "zone1"
-	web := securityGroupOf(ns, "web", []v1alpha1.SecurityGroupRule{tcpRule(80, "0.0.0.0/0")}, nil)
+	web := securityGroupOf(ns, "web", []networkv1.SecurityGroupRule{tcpRule(80, "0.0.0.0/0")}, nil)
 	vm := virtualMachineUsing(ns, "vm1", "web")
 	eip1 := elasticIPOf(ns, "eip1", "")
 	eip1.Spec.Target = vmTarget("vm1")
@@ -155,7 +157,7 @@ func TestManagerProgramsTheWholeChain(t *testing.T) {
 	eip3.Spec.Target = igwTarget("igw1")
 	igw := internetGatewayFor(ns, "igw1", "chain", "eip3")
 	lb := loadBalancerFor(ns, "lb1", "eip2")
-	lb.Spec.Listeners[0].Targets = []v1alpha1.LoadBalancerTarget{{VMRef: "vm1", Port: 8080}}
+	lb.Spec.Listeners[0].Targets = []networkv1.LoadBalancerTarget{{VMRef: "vm1", Port: 8080}}
 	zone := zoneFor(ns, "zone1", dbRecord)
 	for _, obj := range []client.Object{def, other, web, vm} {
 		requireAccepted(t, c, obj)
@@ -217,7 +219,7 @@ func leftovers(t *testing.T, c client.Client, namespace string) []string {
 
 func TestManagerSweepsOrphansAfterAForcedFinalizerRemoval(t *testing.T) {
 	c, ctx := startChain(t)
-	if err := c.Get(ctx, client.ObjectKey{Name: "network.provider-networks"}, &v1alpha1.Setting{}); apierrors.IsNotFound(err) {
+	if err := c.Get(ctx, client.ObjectKey{Name: "network.provider-networks"}, &platformv1.Setting{}); apierrors.IsNotFound(err) {
 		putSetting(t, c, "network.provider-networks", `[{"name":"public","interface":"bond0","cidr":"192.0.2.0/24","gateway":"192.0.2.1"}]`)
 	}
 	ns := newNamespaceIn(t, c, "sweep", "net")
@@ -245,16 +247,16 @@ func TestManagerSweepsOrphansAfterAForcedFinalizerRemoval(t *testing.T) {
 
 func ensureProviderSetting(t *testing.T, c client.Client, ctx context.Context) {
 	t.Helper()
-	if err := c.Get(ctx, client.ObjectKey{Name: "network.provider-networks"}, &v1alpha1.Setting{}); apierrors.IsNotFound(err) {
+	if err := c.Get(ctx, client.ObjectKey{Name: "network.provider-networks"}, &platformv1.Setting{}); apierrors.IsNotFound(err) {
 		putSetting(t, c, "network.provider-networks", `[{"name":"public","interface":"bond0","cidr":"192.0.2.0/24","gateway":"192.0.2.1"}]`)
 	}
 }
 
-func reasonOf(c client.Client, eip *v1alpha1.ElasticIP) string {
+func reasonOf(c client.Client, eip *networkv1.ElasticIP) string {
 	if err := c.Get(context.Background(), client.ObjectKeyFromObject(eip), eip); err != nil {
 		return ""
 	}
-	if cond := meta.FindStatusCondition(eip.Status.Conditions, v1alpha1.ConditionReady); cond != nil {
+	if cond := meta.FindStatusCondition(eip.Status.Conditions, commonv1.ConditionReady); cond != nil {
 		return cond.Reason
 	}
 	return ""
@@ -315,7 +317,7 @@ func TestManagerAppliesAnMTUSettingChangeToAnExistingSubnet(t *testing.T) {
 		_, err := fabricSubnetOf(c, ns, "default")
 		return isReady(c, subnet) && err == nil && fabricSubnetMTU(c, ns, "default") == 0
 	})
-	setting := &v1alpha1.Setting{ObjectMeta: metav1.ObjectMeta{Name: "network.mtu"}, Spec: v1alpha1.SettingSpec{Value: "1400"}}
+	setting := &platformv1.Setting{ObjectMeta: metav1.ObjectMeta{Name: "network.mtu"}, Spec: platformv1.SettingSpec{Value: "1400"}}
 	requireAccepted(t, c, setting)
 	t.Cleanup(func() { _ = c.Delete(context.Background(), setting) })
 	eventually(t, 30*time.Second, "the Fabric Subnet follows the Setting", func() bool {

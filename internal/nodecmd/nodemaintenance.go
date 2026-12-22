@@ -12,7 +12,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/operator"
 )
 
@@ -81,7 +81,7 @@ func RunNodeMaintenance(ctx context.Context, o nodeMaintenanceOptions, deps Node
 	if err != nil {
 		return fail(stderr, clientError(program, err))
 	}
-	var host v1alpha1.Host
+	var host platformv1.Host
 	if err := c.Get(ctx, client.ObjectKey{Name: o.name}, &host); err != nil {
 		return fail(stderr, fmt.Errorf("host %s: %w", o.name, err))
 	}
@@ -121,12 +121,12 @@ func RunNodeMaintenance(ctx context.Context, o nodeMaintenanceOptions, deps Node
 
 // maintenanceDone tells whether the host reached what the action asked
 // for.
-func maintenanceDone(host v1alpha1.Host, on bool) bool {
+func maintenanceDone(host platformv1.Host, on bool) bool {
 	if on {
-		return v1alpha1.InMaintenance(host)
+		return platformv1.InMaintenance(host)
 	}
-	condition := meta.FindStatusCondition(host.Status.Conditions, v1alpha1.ConditionMaintenanceMode)
-	return host.Status.Maintenance == nil && (condition == nil || condition.Reason != v1alpha1.ReasonMaintenanceRefused)
+	condition := meta.FindStatusCondition(host.Status.Conditions, platformv1.ConditionMaintenanceMode)
+	return host.Status.Maintenance == nil && (condition == nil || condition.Reason != platformv1.ReasonMaintenanceRefused)
 }
 
 func followMaintenance(ctx context.Context, c client.Client, o nodeMaintenanceOptions, deps NodeMaintenanceDeps, stdout, stderr io.Writer) int {
@@ -139,11 +139,11 @@ func followMaintenance(ctx context.Context, c client.Client, o nodeMaintenanceOp
 	on := o.action == "on"
 	last := ""
 	for {
-		var host v1alpha1.Host
+		var host platformv1.Host
 		if err := c.Get(ctx, client.ObjectKey{Name: o.name}, &host); err != nil && ctx.Err() == nil {
 			return fail(stderr, err)
 		}
-		condition := meta.FindStatusCondition(host.Status.Conditions, v1alpha1.ConditionMaintenanceMode)
+		condition := meta.FindStatusCondition(host.Status.Conditions, platformv1.ConditionMaintenanceMode)
 		// A condition written before the request (observedGeneration below
 		// it) says nothing about the request.
 		if condition != nil && condition.ObservedGeneration >= host.Generation {
@@ -174,7 +174,7 @@ func followMaintenance(ctx context.Context, c client.Client, o nodeMaintenanceOp
 
 // printMaintenance shows the maintenance of a host: what is asked for,
 // the phase, the progress or the reasons of a refusal, and the times.
-func printMaintenance(w io.Writer, host v1alpha1.Host, now time.Time) {
+func printMaintenance(w io.Writer, host platformv1.Host, now time.Time) {
 	requested := "off"
 	if host.Spec.Maintenance {
 		requested = "on"
@@ -184,9 +184,9 @@ func printMaintenance(w io.Writer, host v1alpha1.Host, now time.Time) {
 	if status != nil {
 		phase = status.Phase
 	}
-	condition := meta.FindStatusCondition(host.Status.Conditions, v1alpha1.ConditionMaintenanceMode)
-	if status == nil && condition != nil && condition.Reason == v1alpha1.ReasonMaintenanceRefused {
-		phase = v1alpha1.ReasonMaintenanceRefused
+	condition := meta.FindStatusCondition(host.Status.Conditions, platformv1.ConditionMaintenanceMode)
+	if status == nil && condition != nil && condition.Reason == platformv1.ReasonMaintenanceRefused {
+		phase = platformv1.ReasonMaintenanceRefused
 	}
 	line := func(key, value string) { fmt.Fprintf(w, "%-10s %s\n", key+":", value) }
 	line("host", host.Name)
@@ -200,7 +200,7 @@ func printMaintenance(w io.Writer, host v1alpha1.Host, now time.Time) {
 			state += " (the operator has not seen the last request yet)"
 		}
 		line("condition", state)
-		if reasons, ok := strings.CutPrefix(condition.Message, refusalPrefix(condition.Message)); ok && condition.Reason == v1alpha1.ReasonMaintenanceRefused {
+		if reasons, ok := strings.CutPrefix(condition.Message, refusalPrefix(condition.Message)); ok && condition.Reason == platformv1.ReasonMaintenanceRefused {
 			fmt.Fprintln(w, "refused:")
 			for _, reason := range strings.Split(reasons, "; ") {
 				fmt.Fprintf(w, "  - %s\n", reason)

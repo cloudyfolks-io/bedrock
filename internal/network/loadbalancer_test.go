@@ -8,20 +8,20 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	networkv1 "github.com/cloudyfolks-io/bedrock/api/network/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/network/fabric"
 )
 
-func listenerSpec(port int32, protocol string, targets ...v1alpha1.LoadBalancerTarget) v1alpha1.LoadBalancerListener {
-	return v1alpha1.LoadBalancerListener{Port: port, Protocol: protocol, Targets: targets}
+func listenerSpec(port int32, protocol string, targets ...networkv1.LoadBalancerTarget) networkv1.LoadBalancerListener {
+	return networkv1.LoadBalancerListener{Port: port, Protocol: protocol, Targets: targets}
 }
 
-func target(vm string, port int32) v1alpha1.LoadBalancerTarget {
-	return v1alpha1.LoadBalancerTarget{VMRef: vm, Port: port}
+func target(vm string, port int32) networkv1.LoadBalancerTarget {
+	return networkv1.LoadBalancerTarget{VMRef: vm, Port: port}
 }
 
 func TestBuildListenersUppercasesProtocolAndDefaultsToTCP(t *testing.T) {
-	got, _, v := BuildListeners([]v1alpha1.LoadBalancerListener{listenerSpec(80, "", target("a", 8080)), listenerSpec(53, "udp", target("a", 5353))}, map[string][]string{"a": {"10.0.0.2"}}, false)
+	got, _, v := BuildListeners([]networkv1.LoadBalancerListener{listenerSpec(80, "", target("a", 8080)), listenerSpec(53, "udp", target("a", 5353))}, map[string][]string{"a": {"10.0.0.2"}}, false)
 	if v != nil || len(got) != 2 || got[0].Protocol != "TCP" || got[1].Protocol != "UDP" {
 		t.Fatalf("listeners %+v violation %+v", got, v)
 	}
@@ -31,14 +31,14 @@ func TestBuildListenersUppercasesProtocolAndDefaultsToTCP(t *testing.T) {
 }
 
 func TestBuildListenersRequireOneTargetPort(t *testing.T) {
-	_, _, v := BuildListeners([]v1alpha1.LoadBalancerListener{listenerSpec(80, "TCP", target("a", 8080), target("b", 9090))}, map[string][]string{"a": {"10.0.0.2"}, "b": {"10.0.0.3"}}, false)
+	_, _, v := BuildListeners([]networkv1.LoadBalancerListener{listenerSpec(80, "TCP", target("a", 8080), target("b", 9090))}, map[string][]string{"a": {"10.0.0.2"}, "b": {"10.0.0.3"}}, false)
 	if v == nil || v.Reason != ReasonTargetPortsDiffer {
 		t.Fatalf("violation %+v", v)
 	}
 }
 
 func TestBuildListenersCollectsMissingAddresses(t *testing.T) {
-	got, missing, v := BuildListeners([]v1alpha1.LoadBalancerListener{listenerSpec(80, "TCP", target("a", 80), target("b", 80)), listenerSpec(81, "TCP", target("b", 81))}, map[string][]string{"a": {"10.0.0.2"}}, false)
+	got, missing, v := BuildListeners([]networkv1.LoadBalancerListener{listenerSpec(80, "TCP", target("a", 80), target("b", 80)), listenerSpec(81, "TCP", target("b", 81))}, map[string][]string{"a": {"10.0.0.2"}}, false)
 	if v != nil || !slices.Equal(missing, []string{"b"}) || len(got[0].Endpoints) != 1 || len(got[1].Endpoints) != 0 {
 		t.Fatalf("listeners %+v missing %v violation %+v", got, missing, v)
 	}
@@ -46,8 +46,8 @@ func TestBuildListenersCollectsMissingAddresses(t *testing.T) {
 
 func TestBuildListenersMapsHealthCheck(t *testing.T) {
 	with := listenerSpec(80, "TCP", target("a", 80))
-	with.HealthCheck = &v1alpha1.LoadBalancerHealthCheck{}
-	got, _, _ := BuildListeners([]v1alpha1.LoadBalancerListener{with, listenerSpec(81, "TCP", target("a", 81))}, map[string][]string{"a": {"10.0.0.2"}}, false)
+	with.HealthCheck = &networkv1.LoadBalancerHealthCheck{}
+	got, _, _ := BuildListeners([]networkv1.LoadBalancerListener{with, listenerSpec(81, "TCP", target("a", 81))}, map[string][]string{"a": {"10.0.0.2"}}, false)
 	if !got[0].HealthCheck || got[1].HealthCheck {
 		t.Fatalf("listeners %+v", got)
 	}
@@ -58,13 +58,13 @@ func TestListenerHealthCheckDefaultAndExplicitValues(t *testing.T) {
 	tcp := listenerSpec(80, "TCP")
 	omitted := listenerSpec(81, "")
 	udp := listenerSpec(53, "UDP")
-	explicit := func(l v1alpha1.LoadBalancerListener, enabled *bool) v1alpha1.LoadBalancerListener {
-		l.HealthCheck = &v1alpha1.LoadBalancerHealthCheck{Enabled: enabled}
+	explicit := func(l networkv1.LoadBalancerListener, enabled *bool) networkv1.LoadBalancerListener {
+		l.HealthCheck = &networkv1.LoadBalancerHealthCheck{Enabled: enabled}
 		return l
 	}
 	cases := []struct {
 		name       string
-		listener   v1alpha1.LoadBalancerListener
+		listener   networkv1.LoadBalancerListener
 		tcpDefault bool
 		want       bool
 	}{
@@ -85,7 +85,7 @@ func TestListenerHealthCheckDefaultAndExplicitValues(t *testing.T) {
 			t.Errorf("%s: %v, want %v", tc.name, got, tc.want)
 		}
 	}
-	got, _, _ := BuildListeners([]v1alpha1.LoadBalancerListener{tcp, udp, explicit(tcp, &off)}, nil, true)
+	got, _, _ := BuildListeners([]networkv1.LoadBalancerListener{tcp, udp, explicit(tcp, &off)}, nil, true)
 	if !got[0].HealthCheck || got[1].HealthCheck || got[2].HealthCheck {
 		t.Fatalf("listeners %+v", got)
 	}

@@ -11,7 +11,9 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	computev1 "github.com/cloudyfolks-io/bedrock/api/compute/v1alpha1"
+	networkv1 "github.com/cloudyfolks-io/bedrock/api/network/v1alpha1"
 )
 
 func requestOf(namespace, name string) reconcile.Request {
@@ -38,11 +40,11 @@ func OwnerRequests(obj client.Object) []reconcile.Request {
 	return []reconcile.Request{{NamespacedName: key}}
 }
 
-func NetworkOfSubnet(subnet v1alpha1.Subnet) []reconcile.Request {
+func NetworkOfSubnet(subnet networkv1.Subnet) []reconcile.Request {
 	return []reconcile.Request{requestOf("", subnet.Spec.NetworkRef)}
 }
 
-func SubnetsOfNetwork(subnets []v1alpha1.Subnet, network string) []reconcile.Request {
+func SubnetsOfNetwork(subnets []networkv1.Subnet, network string) []reconcile.Request {
 	var requests []reconcile.Request
 	for _, s := range subnets {
 		if s.Spec.NetworkRef == network {
@@ -52,29 +54,29 @@ func SubnetsOfNetwork(subnets []v1alpha1.Subnet, network string) []reconcile.Req
 	return requests
 }
 
-func ZonesOfSubnet(subnet v1alpha1.Subnet) []reconcile.Request {
+func ZonesOfSubnet(subnet networkv1.Subnet) []reconcile.Request {
 	if subnet.Spec.DNSZoneRef == "" {
 		return nil
 	}
 	return []reconcile.Request{requestOf(subnet.Namespace, subnet.Spec.DNSZoneRef)}
 }
 
-func SecurityGroupsOfNamespace(groups []v1alpha1.SecurityGroup) []reconcile.Request {
+func SecurityGroupsOfNamespace(groups []networkv1.SecurityGroup) []reconcile.Request {
 	return requestsFrom(groups)
 }
 
-func ReferrersOfGroup(groups []v1alpha1.SecurityGroup, name string) []reconcile.Request {
+func ReferrersOfGroup(groups []networkv1.SecurityGroup, name string) []reconcile.Request {
 	var requests []reconcile.Request
 	for _, g := range groups {
 		rules := slices.Concat(g.Spec.Ingress, g.Spec.Egress)
-		if slices.ContainsFunc(rules, func(r v1alpha1.SecurityGroupRule) bool { return r.SecurityGroupRef == name }) {
+		if slices.ContainsFunc(rules, func(r networkv1.SecurityGroupRule) bool { return r.SecurityGroupRef == name }) {
 			requests = append(requests, requestOf(g.Namespace, g.Name))
 		}
 	}
 	return requests
 }
 
-func GroupsOfVirtualMachine(vm v1alpha1.VirtualMachine) []reconcile.Request {
+func GroupsOfVirtualMachine(vm computev1.VirtualMachine) []reconcile.Request {
 	var names []string
 	for _, n := range vm.Spec.Networks {
 		for _, g := range n.SecurityGroups {
@@ -90,7 +92,7 @@ func GroupsOfVirtualMachine(vm v1alpha1.VirtualMachine) []reconcile.Request {
 	return requests
 }
 
-func GroupsOfContainer(container v1alpha1.Container) []reconcile.Request {
+func GroupsOfContainer(container computev1.Container) []reconcile.Request {
 	requests := make([]reconcile.Request, len(container.Spec.Network.SecurityGroups))
 	for i, name := range container.Spec.Network.SecurityGroups {
 		requests[i] = requestOf(container.Namespace, name)
@@ -99,7 +101,7 @@ func GroupsOfContainer(container v1alpha1.Container) []reconcile.Request {
 }
 
 func containerPodsOnly() predicate.Predicate {
-	return predicate.NewPredicateFuncs(func(obj client.Object) bool { return obj.GetLabels()[v1alpha1.LabelKind] == "Container" })
+	return predicate.NewPredicateFuncs(func(obj client.Object) bool { return obj.GetLabels()[commonv1.LabelKind] == "Container" })
 }
 
 func managedOnly() predicate.Predicate {
@@ -124,7 +126,7 @@ func inNamespaceOf(list func(context.Context, ...client.ListOption) []reconcile.
 
 func elasticIPLister(c client.Reader) func(context.Context, ...client.ListOption) []reconcile.Request {
 	return func(ctx context.Context, opts ...client.ListOption) []reconcile.Request {
-		var list v1alpha1.ElasticIPList
+		var list networkv1.ElasticIPList
 		if err := c.List(ctx, &list, opts...); err != nil {
 			return nil
 		}
@@ -134,7 +136,7 @@ func elasticIPLister(c client.Reader) func(context.Context, ...client.ListOption
 
 func loadBalancerLister(c client.Reader) func(context.Context, ...client.ListOption) []reconcile.Request {
 	return func(ctx context.Context, opts ...client.ListOption) []reconcile.Request {
-		var list v1alpha1.LoadBalancerList
+		var list networkv1.LoadBalancerList
 		if err := c.List(ctx, &list, opts...); err != nil {
 			return nil
 		}
@@ -144,7 +146,7 @@ func loadBalancerLister(c client.Reader) func(context.Context, ...client.ListOpt
 
 func internetGatewayLister(c client.Reader) func(context.Context, ...client.ListOption) []reconcile.Request {
 	return func(ctx context.Context, opts ...client.ListOption) []reconcile.Request {
-		var list v1alpha1.InternetGatewayList
+		var list networkv1.InternetGatewayList
 		if err := c.List(ctx, &list, opts...); err != nil {
 			return nil
 		}
@@ -152,7 +154,7 @@ func internetGatewayLister(c client.Reader) func(context.Context, ...client.List
 	}
 }
 
-func GatewaysOfNetwork(all []v1alpha1.InternetGateway, changed v1alpha1.InternetGateway) []reconcile.Request {
+func GatewaysOfNetwork(all []networkv1.InternetGateway, changed networkv1.InternetGateway) []reconcile.Request {
 	var requests []reconcile.Request
 	for _, other := range all {
 		if other.UID != changed.UID && other.Spec.NetworkRef == changed.Spec.NetworkRef {
@@ -164,7 +166,7 @@ func GatewaysOfNetwork(all []v1alpha1.InternetGateway, changed v1alpha1.Internet
 
 func dnsZoneLister(c client.Reader) func(context.Context, ...client.ListOption) []reconcile.Request {
 	return func(ctx context.Context, opts ...client.ListOption) []reconcile.Request {
-		var list v1alpha1.DNSZoneList
+		var list networkv1.DNSZoneList
 		if err := c.List(ctx, &list, opts...); err != nil {
 			return nil
 		}
@@ -174,7 +176,7 @@ func dnsZoneLister(c client.Reader) func(context.Context, ...client.ListOption) 
 
 func networkLister(c client.Reader) func(context.Context, ...client.ListOption) []reconcile.Request {
 	return func(ctx context.Context, opts ...client.ListOption) []reconcile.Request {
-		var list v1alpha1.NetworkList
+		var list networkv1.NetworkList
 		if err := c.List(ctx, &list, opts...); err != nil {
 			return nil
 		}
@@ -184,7 +186,7 @@ func networkLister(c client.Reader) func(context.Context, ...client.ListOption) 
 
 func subnetLister(c client.Reader) func(context.Context, ...client.ListOption) []reconcile.Request {
 	return func(ctx context.Context, opts ...client.ListOption) []reconcile.Request {
-		var list v1alpha1.SubnetList
+		var list networkv1.SubnetList
 		if err := c.List(ctx, &list, opts...); err != nil {
 			return nil
 		}
@@ -194,7 +196,7 @@ func subnetLister(c client.Reader) func(context.Context, ...client.ListOption) [
 
 func securityGroupLister(c client.Reader) func(context.Context, ...client.ListOption) []reconcile.Request {
 	return func(ctx context.Context, opts ...client.ListOption) []reconcile.Request {
-		var list v1alpha1.SecurityGroupList
+		var list networkv1.SecurityGroupList
 		if err := c.List(ctx, &list, opts...); err != nil {
 			return nil
 		}
@@ -206,7 +208,7 @@ func everything(list func(context.Context, ...client.ListOption) []reconcile.Req
 	return func(ctx context.Context, _ client.Object) []reconcile.Request { return list(ctx) }
 }
 
-func TargetWaiters(all []v1alpha1.ElasticIP, gone v1alpha1.ElasticIP) []reconcile.Request {
+func TargetWaiters(all []networkv1.ElasticIP, gone networkv1.ElasticIP) []reconcile.Request {
 	if gone.Spec.Target == nil {
 		return nil
 	}
@@ -220,11 +222,11 @@ func TargetWaiters(all []v1alpha1.ElasticIP, gone v1alpha1.ElasticIP) []reconcil
 	return requests
 }
 
-func HolderWaiters(all []v1alpha1.ElasticIP, gone v1alpha1.ElasticIP) []reconcile.Request {
+func HolderWaiters(all []networkv1.ElasticIP, gone networkv1.ElasticIP) []reconcile.Request {
 	return append(AddressWaiters(all, gone), TargetWaiters(all, gone)...)
 }
 
-func AddressWaiters(all []v1alpha1.ElasticIP, gone v1alpha1.ElasticIP) []reconcile.Request {
+func AddressWaiters(all []networkv1.ElasticIP, gone networkv1.ElasticIP) []reconcile.Request {
 	var requests []reconcile.Request
 	for _, other := range all {
 		sameAddress := other.Spec.Address != "" && (other.Spec.Address == gone.Spec.Address || other.Spec.Address == gone.Status.Address)

@@ -31,7 +31,7 @@ ADMIN = Path("/var/lib/k0s/pki/admin.conf")
 API_CA = Path("/var/lib/k0s/pki/ca.crt")
 KUBECTL_VIEW = ("config", "view", "--minify", "--raw", "-o", "json")
 CONTAINERD = "unix:///run/k0s/containerd.sock"
-API = "bedrock.cloudyfolks.io/v1alpha1"
+API = "database.cloudyfolks.io/v1alpha1"
 FABRIC = ".fabric.cloudyfolks.io"
 SNAT_CIDRS = ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")
 SETTINGS = {
@@ -246,7 +246,7 @@ def live_runtime(request, local, pins):
     """Read CRI's running image config and match a live containerd task."""
     node, _ = cluster_guard(request, local)
     require_fixture_host()
-    require(get("cluster", "cluster")["status"]["version"] == request["version"]
+    require(get("cluster.platform.cloudyfolks.io", "cluster")["status"]["version"] == request["version"]
             and get("release", request["version"])["spec"]["image"] == pins["bedrock"]["reference"])
     tasks = [line.split() for line in invoke(*ctr("tasks", "ls")).splitlines()[1:]]
     listing = {
@@ -294,7 +294,7 @@ def live_runtime(request, local, pins):
 
 
 def services_identity():
-    network = get("networks.bedrock.cloudyfolks.io", "acme")
+    network = get("networks.network.cloudyfolks.io", "acme")
     status = network["status"]
     identity = IPv4Address(status["servicesIdentity"])
     require(network["spec"]["enableExternal"] is True and status["vpc"] == "acme" and identity in IDENTITIES

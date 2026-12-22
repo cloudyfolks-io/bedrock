@@ -8,14 +8,14 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 )
 
 const retentionSetting = "loki.retention-days"
 
 var registryInputSettings = []string{"registry.host", "registry.storage-class", "registry.bucket", "registry.http-proxy", "registry.replicas", "registry.hold", "database.enabled"}
 
-func kvmOf(host *v1alpha1.Host) *bool {
+func kvmOf(host *platformv1.Host) *bool {
 	if host.Status.Checks == nil {
 		return nil
 	}
@@ -26,11 +26,11 @@ func sameKVM(a, b *bool) bool {
 	return (a == nil && b == nil) || (a != nil && b != nil && *a == *b)
 }
 
-func hostKVMChanged(oldHost, newHost *v1alpha1.Host) bool {
+func hostKVMChanged(oldHost, newHost *platformv1.Host) bool {
 	return !sameKVM(kvmOf(oldHost), kvmOf(newHost))
 }
 
-func hostPreflightInputsChanged(oldHost, newHost *v1alpha1.Host) bool {
+func hostPreflightInputsChanged(oldHost, newHost *platformv1.Host) bool {
 	return hostKVMChanged(oldHost, newHost) || !slices.Equal(oldHost.Spec.Roles, newHost.Spec.Roles)
 }
 
@@ -46,7 +46,7 @@ func readSetting(obj client.Object) bool {
 	return slices.Contains(readSettings(), obj.GetName())
 }
 
-func settingValueChanged(oldSetting, newSetting *v1alpha1.Setting) bool {
+func settingValueChanged(oldSetting, newSetting *platformv1.Setting) bool {
 	return readSetting(newSetting) && oldSetting.Spec.Value != newSetting.Spec.Value
 }
 
@@ -58,13 +58,13 @@ func nodeKVMLabelChanged(oldNode, newNode *corev1.Node) bool {
 
 func hostPreflightPredicate() predicate.Predicate {
 	return predicate.Funcs{UpdateFunc: func(e event.UpdateEvent) bool {
-		return hostPreflightInputsChanged(e.ObjectOld.(*v1alpha1.Host), e.ObjectNew.(*v1alpha1.Host))
+		return hostPreflightInputsChanged(e.ObjectOld.(*platformv1.Host), e.ObjectNew.(*platformv1.Host))
 	}}
 }
 
 func hostKVMPredicate() predicate.Predicate {
 	return predicate.Funcs{UpdateFunc: func(e event.UpdateEvent) bool {
-		return hostKVMChanged(e.ObjectOld.(*v1alpha1.Host), e.ObjectNew.(*v1alpha1.Host))
+		return hostKVMChanged(e.ObjectOld.(*platformv1.Host), e.ObjectNew.(*platformv1.Host))
 	}}
 }
 
@@ -74,7 +74,7 @@ func readSettingPredicate() predicate.Predicate {
 		DeleteFunc:  func(e event.DeleteEvent) bool { return readSetting(e.Object) },
 		GenericFunc: func(e event.GenericEvent) bool { return readSetting(e.Object) },
 		UpdateFunc: func(e event.UpdateEvent) bool {
-			return settingValueChanged(e.ObjectOld.(*v1alpha1.Setting), e.ObjectNew.(*v1alpha1.Setting))
+			return settingValueChanged(e.ObjectOld.(*platformv1.Setting), e.ObjectNew.(*platformv1.Setting))
 		},
 	}
 }

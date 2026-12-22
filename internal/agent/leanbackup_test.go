@@ -18,7 +18,7 @@ import (
 
 	"filippo.io/age"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/backup/seal"
 )
 
@@ -168,7 +168,7 @@ func truncateArchive(work string) error {
 }
 
 func TestEtcdSnapshotLeavesImagesOut(t *testing.T) {
-	createControlPlaneHost(t, "node-a", v1alpha1.RoleControlPlane)
+	createControlPlaneHost(t, "node-a", platformv1.RoleControlPlane)
 	deps := snapshotDeps(t, &fakeK0sBackup{}, at("2026-10-08T02:30:00Z"))
 	if err := RunEtcdSnapshots(context.Background(), k8sClient, deps); err != nil {
 		t.Fatal(err)
@@ -196,7 +196,7 @@ func TestUpgradeBackupKeepsImages(t *testing.T) {
 
 func TestEtcdSnapshotExtractsWithTar(t *testing.T) {
 	requireTar(t)
-	createControlPlaneHost(t, "node-a", v1alpha1.RoleControlPlane)
+	createControlPlaneHost(t, "node-a", platformv1.RoleControlPlane)
 	deps := snapshotDeps(t, &fakeK0sBackup{}, at("2026-10-08T02:30:00Z"))
 	writeFixtureFile(t, filepath.Join(deps.Root, "etc/origin/ovn/ovnnb_db.db"), "nb")
 	if err := RunEtcdSnapshots(context.Background(), k8sClient, deps); err != nil {
@@ -227,7 +227,7 @@ func TestEtcdSnapshotExtractsWithTar(t *testing.T) {
 }
 
 func TestEtcdSnapshotFailingInTheFilterLeavesNothingToCount(t *testing.T) {
-	createControlPlaneHost(t, "node-a", v1alpha1.RoleControlPlane)
+	createControlPlaneHost(t, "node-a", platformv1.RoleControlPlane)
 	deps := snapshotDeps(t, &fakeK0sBackup{}, at("2026-10-08T02:30:00Z"))
 	deps.Exec = &brokenWorkBackup{fakeK0sBackup: fakeK0sBackup{entries: noisyFixture(t)}, damage: truncateArchive}
 	if err := RunEtcdSnapshots(context.Background(), k8sClient, deps); err == nil {

@@ -17,7 +17,13 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	sigyaml "sigs.k8s.io/yaml"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	computev1 "github.com/cloudyfolks-io/bedrock/api/compute/v1alpha1"
+	databasev1 "github.com/cloudyfolks-io/bedrock/api/database/v1alpha1"
+	iamv1 "github.com/cloudyfolks-io/bedrock/api/iam/v1alpha1"
+	networkv1 "github.com/cloudyfolks-io/bedrock/api/network/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
+	registryv1 "github.com/cloudyfolks-io/bedrock/api/registry/v1alpha1"
+	storagev1 "github.com/cloudyfolks-io/bedrock/api/storage/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/release"
 	"github.com/cloudyfolks-io/bedrock/internal/settings"
 	"github.com/cloudyfolks-io/bedrock/internal/ssa"
@@ -50,7 +56,7 @@ func ensureOperatorRole(ctx context.Context, c client.Client, bundle release.Bun
 	}
 	leader, binding := leaderElectionAccess()
 	for _, obj := range []runtime.Object{&leader, &binding, &role} {
-		if err := ssa.Apply(ctx, c, obj, v1alpha1.OperatorFieldManager); err != nil {
+		if err := ssa.Apply(ctx, c, obj, platformv1.OperatorFieldManager); err != nil {
 			return err
 		}
 	}
@@ -123,7 +129,68 @@ func standardVerbsWithoutDelete() []string {
 func fixedRules() []rbacv1.PolicyRule {
 	read := []string{"get", "list", "watch"}
 	return []rbacv1.PolicyRule{
-		{APIGroups: []string{v1alpha1.GroupVersion.Group}, Resources: bedrockResources(), Verbs: standardVerbs()},
+		{APIGroups: []string{platformv1.GroupVersion.Group}, Resources: []string{
+			"addons", "addons/status",
+			"clusterconfigs",
+			"clusters", "clusters/status",
+			"hosts", "hosts/status",
+			"settings", "settings/status",
+		}, Verbs: standardVerbs()},
+		{APIGroups: []string{iamv1.GroupVersion.Group}, Resources: []string{
+			"apitokens", "apitokens/status",
+			"authcodes", "authcodes/status",
+			"authrequests", "authrequests/status",
+			"credentials", "credentials/status",
+			"devicerequests", "devicerequests/status",
+			"groups", "groups/status",
+			"identityproviders", "identityproviders/status",
+			"oauthclients", "oauthclients/status",
+			"projects", "projects/status",
+			"refreshtokens", "refreshtokens/status",
+			"sessions", "sessions/status",
+			"signingkeys", "signingkeys/status",
+			"tenants", "tenants/status",
+			"users", "users/status",
+		}, Verbs: standardVerbs()},
+		{APIGroups: []string{computev1.GroupVersion.Group}, Resources: []string{
+			"buildconfigs",
+			"builds", "builds/status",
+			"clusterimages", "clusterimages/status",
+			"containers", "containers/status",
+			"images", "images/status",
+			"kubernetesclusters", "kubernetesclusters/status",
+			"sshkeys", "sshkeys/status",
+			"virtualmachines", "virtualmachines/status",
+		}, Verbs: standardVerbs()},
+		{APIGroups: []string{networkv1.GroupVersion.Group}, Resources: []string{
+			"dnszones", "dnszones/status",
+			"elasticips", "elasticips/status",
+			"internetgateways", "internetgateways/status",
+			"loadbalancers", "loadbalancers/status",
+			"networkpeerings", "networkpeerings/status",
+			"networks", "networks/status",
+			"securitygroups", "securitygroups/status",
+			"subnets", "subnets/status",
+		}, Verbs: standardVerbs()},
+		{APIGroups: []string{storagev1.GroupVersion.Group}, Resources: []string{
+			"buckets", "buckets/status",
+			"bucketusers", "bucketusers/status",
+			"virtualmachinebackups", "virtualmachinebackups/status",
+			"virtualmachinerestores", "virtualmachinerestores/status",
+			"volumes", "volumes/status",
+			"volumesnapshots", "volumesnapshots/status",
+		}, Verbs: standardVerbs()},
+		{APIGroups: []string{databasev1.GroupVersion.Group}, Resources: []string{
+			"databaseclasses",
+			"databases", "databases/status",
+			"databaseschemas", "databaseschemas/status",
+			"databaseusers", "databaseusers/status",
+			"databaseversions",
+		}, Verbs: standardVerbs()},
+		{APIGroups: []string{registryv1.GroupVersion.Group}, Resources: []string{
+			"registries", "registries/status",
+			"registrycredentials", "registrycredentials/status",
+		}, Verbs: standardVerbs()},
 		{APIGroups: []string{""}, Resources: []string{"nodes"}, Verbs: []string{"get", "list", "patch", "update", "watch"}},
 		{APIGroups: []string{""}, Resources: []string{"pods"}, Verbs: []string{"delete", "get", "list", "watch"}},
 		{APIGroups: []string{""}, Resources: []string{"secrets"}, Verbs: []string{"list", "update"}},
@@ -145,59 +212,6 @@ func fixedRules() []rbacv1.PolicyRule {
 		{APIGroups: []string{vmGVK.Group}, Resources: []string{"virtualmachineinstancemigrations"}, Verbs: []string{"create", "delete", "list", "watch"}},
 		{APIGroups: []string{rbacv1.GroupName}, Resources: []string{"clusterrolebindings", "clusterroles", "rolebindings", "roles"}, Verbs: []string{"bind", "escalate"}},
 		{APIGroups: []string{rbacv1.GroupName}, Resources: []string{"clusterroles"}, Verbs: []string{"patch"}},
-	}
-}
-
-func bedrockResources() []string {
-	return []string{
-		"addons", "addons/status",
-		"apitokens", "apitokens/status",
-		"authcodes", "authcodes/status",
-		"authrequests", "authrequests/status",
-		"buildconfigs",
-		"builds", "builds/status",
-		"clusterconfigs",
-		"clusterimages", "clusterimages/status",
-		"clusters", "clusters/status",
-		"containers", "containers/status",
-		"credentials", "credentials/status",
-		"databaseclasses",
-		"databases", "databases/status",
-		"databaseschemas", "databaseschemas/status",
-		"databaseusers", "databaseusers/status",
-		"databaseversions",
-		"devicerequests", "devicerequests/status",
-		"dnszones", "dnszones/status",
-		"elasticips", "elasticips/status",
-		"groups", "groups/status",
-		"hosts", "hosts/status",
-		"identityproviders", "identityproviders/status",
-		"images", "images/status",
-		"internetgateways", "internetgateways/status",
-		"kubernetesclusters", "kubernetesclusters/status",
-		"loadbalancers", "loadbalancers/status",
-		"networkpeerings", "networkpeerings/status",
-		"networks", "networks/status",
-		"oauthclients", "oauthclients/status",
-		"objectstoragebuckets", "objectstoragebuckets/status",
-		"objectstorageusers", "objectstorageusers/status",
-		"projects", "projects/status",
-		"refreshtokens", "refreshtokens/status",
-		"registries", "registries/status",
-		"registrycredentials", "registrycredentials/status",
-		"securitygroups", "securitygroups/status",
-		"sessions", "sessions/status",
-		"settings", "settings/status",
-		"signingkeys", "signingkeys/status",
-		"sshkeys", "sshkeys/status",
-		"subnets", "subnets/status",
-		"tenants", "tenants/status",
-		"users", "users/status",
-		"virtualmachinebackups", "virtualmachinebackups/status",
-		"virtualmachinerestores", "virtualmachinerestores/status",
-		"virtualmachines", "virtualmachines/status",
-		"volumes", "volumes/status",
-		"volumesnapshots", "volumesnapshots/status",
 	}
 }
 
@@ -235,11 +249,11 @@ func renderedAddonKinds(bundle release.Bundle) ([]schema.GroupVersionKind, error
 }
 
 func sampleAddonInputs(bundle release.Bundle) []AddonInput {
-	cluster := v1alpha1.Cluster{Spec: v1alpha1.ClusterSpec{API: v1alpha1.APISpec{VIP: "10.0.0.10"}}}
-	hosts := []v1alpha1.Host{{
+	cluster := platformv1.Cluster{Spec: platformv1.ClusterSpec{API: platformv1.APISpec{VIP: "10.0.0.10"}}}
+	hosts := []platformv1.Host{{
 		ObjectMeta: metav1.ObjectMeta{Name: "sample"},
-		Spec:       v1alpha1.HostSpec{Roles: []string{v1alpha1.RoleCephOSD}, Storage: v1alpha1.HostStorageSpec{Devices: []string{"/dev/sample"}}},
-		Status:     v1alpha1.HostStatus{Storage: &v1alpha1.HostStorageStatus{Devices: []v1alpha1.DeviceProbe{{Path: "/dev/sample", Block: true}}}},
+		Spec:       platformv1.HostSpec{Roles: []string{platformv1.RoleCephOSD}, Storage: platformv1.HostStorageSpec{Devices: []string{"/dev/sample"}}},
+		Status:     platformv1.HostStatus{Storage: &platformv1.HostStorageStatus{Devices: []platformv1.DeviceProbe{{Path: "/dev/sample", Block: true}}}},
 	}}
 	secret := &corev1.Secret{Data: map[string][]byte{"tls.crt": []byte("crt"), "tls.key": []byte("key")}}
 	ca := &corev1.Secret{Data: map[string][]byte{"ca.crt": []byte("ca"), "tls.crt": []byte("ca"), "tls.key": []byte("key")}}

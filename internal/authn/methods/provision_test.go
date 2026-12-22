@@ -6,7 +6,7 @@ import (
 
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	iamv1 "github.com/cloudyfolks-io/bedrock/api/iam/v1alpha1"
 )
 
 type createRaceClient struct {
@@ -25,7 +25,7 @@ func (c *createRaceClient) Create(ctx context.Context, obj client.Object, opts .
 func TestProvisionUserCreatesOrUpdates(t *testing.T) {
 	identity := ExternalIdentity{Username: "alice", DisplayName: "Alice A", Email: "alice@example.test", Groups: []string{"developers"}}
 	created := ProvisionUser(nil, "corp-ldap", identity)
-	if created.Name != v1alpha1.UserObjectName("alice") || created.Spec.Source != "corp-ldap" {
+	if created.Name != iamv1.UserObjectName("alice") || created.Spec.Source != "corp-ldap" {
 		t.Fatalf("created = %+v", created)
 	}
 	if created.Spec.DisplayName != "Alice A" || created.Spec.Email != "alice@example.test" {
@@ -51,7 +51,7 @@ func TestProvisionUserCreatesOrUpdates(t *testing.T) {
 }
 
 func TestSourceAndSubjectMismatch(t *testing.T) {
-	user := v1alpha1.User{Spec: v1alpha1.UserSpec{Source: "corp-oidc"}, Status: v1alpha1.UserStatus{UpstreamSubject: "sub-1"}}
+	user := iamv1.User{Spec: iamv1.UserSpec{Source: "corp-oidc"}, Status: iamv1.UserStatus{UpstreamSubject: "sub-1"}}
 	if sourceMismatch(user, "corp-oidc") {
 		t.Fatal("the same source must not mismatch")
 	}
@@ -64,7 +64,7 @@ func TestSourceAndSubjectMismatch(t *testing.T) {
 	if !subjectMismatch(user, "sub-2") {
 		t.Fatal("a different subject must mismatch")
 	}
-	fresh := v1alpha1.User{}
+	fresh := iamv1.User{}
 	if subjectMismatch(fresh, "sub-1") {
 		t.Fatal("an empty upstream subject must not mismatch a first bind")
 	}

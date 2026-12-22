@@ -12,7 +12,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/backup/schedule"
 	"github.com/cloudyfolks-io/bedrock/internal/settings"
 )
@@ -28,11 +28,11 @@ const (
 )
 
 func RunEtcdSnapshots(ctx context.Context, c client.Client, deps Deps) (result error) {
-	var own v1alpha1.Host
+	var own platformv1.Host
 	if err := c.Get(ctx, client.ObjectKey{Name: deps.Node}, &own); err != nil {
 		return client.IgnoreNotFound(err)
 	}
-	if !v1alpha1.HostHasRole(own, v1alpha1.RoleControlPlane) {
+	if !platformv1.HostHasRole(own, platformv1.RoleControlPlane) {
 		return nil
 	}
 	defer func() { result = errors.Join(result, writeEtcdSnapshotMetrics(deps.Root)) }()
@@ -100,7 +100,7 @@ func clearSnapshotFailure(dir string) error {
 }
 
 func etcdSchedule(ctx context.Context, c client.Client) (string, error) {
-	var setting v1alpha1.Setting
+	var setting platformv1.Setting
 	err := c.Get(ctx, client.ObjectKey{Name: etcdScheduleKey}, &setting)
 	if err != nil && !apierrors.IsNotFound(err) {
 		return "", err

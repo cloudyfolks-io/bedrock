@@ -13,7 +13,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/encryption"
 )
 
@@ -135,7 +135,7 @@ func driveToRewriting(t *testing.T, c client.Client) {
 		if _, err := encryptionReconciler(c).reconcileEncryption(ctx); err != nil {
 			t.Fatal(err)
 		}
-		if status := currentCluster(t, c).Status.Encryption; status != nil && status.Phase == v1alpha1.RotationRewritingSecrets {
+		if status := currentCluster(t, c).Status.Encryption; status != nil && status.Phase == platformv1.RotationRewritingSecrets {
 			applyGrants(t, c)
 			return
 		}
@@ -149,7 +149,7 @@ func TestARewriteFailureStallsTheRotationWithACondition(t *testing.T) {
 	ctx := context.Background()
 	chain := newConfigChain(t)
 	cluster := newCluster()
-	cluster.Spec.Encryption.Action = v1alpha1.EncryptionActionRotate
+	cluster.Spec.Encryption.Action = platformv1.EncryptionActionRotate
 	createValid(t, c, cluster)
 	createEncryptionSecret(t, c, chain.one)
 	createControlPlane(t, c, "cp-1", encryption.Hash(chain.one), 1)
@@ -163,8 +163,8 @@ func TestARewriteFailureStallsTheRotationWithACondition(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := currentCluster(t, c)
-	condition := meta.FindStatusCondition(got.Status.Conditions, v1alpha1.ConditionEncryptionStalled)
-	if got.Status.Encryption.Phase != v1alpha1.RotationRewritingSecrets || condition == nil || condition.Status != metav1.ConditionTrue || condition.Reason != "SecretsFailed" || !strings.Contains(condition.Message, "stall-a/sb") {
+	condition := meta.FindStatusCondition(got.Status.Conditions, platformv1.ConditionEncryptionStalled)
+	if got.Status.Encryption.Phase != platformv1.RotationRewritingSecrets || condition == nil || condition.Status != metav1.ConditionTrue || condition.Reason != "SecretsFailed" || !strings.Contains(condition.Message, "stall-a/sb") {
 		t.Fatalf("status %+v condition %+v", got.Status.Encryption, condition)
 	}
 	for range 10 {
@@ -177,7 +177,7 @@ func TestARewriteFailureStallsTheRotationWithACondition(t *testing.T) {
 		}
 	}
 	got = currentCluster(t, c)
-	condition = meta.FindStatusCondition(got.Status.Conditions, v1alpha1.ConditionEncryptionStalled)
+	condition = meta.FindStatusCondition(got.Status.Conditions, platformv1.ConditionEncryptionStalled)
 	if got.Status.Encryption.Phase != "" || condition == nil || condition.Status != metav1.ConditionFalse {
 		t.Fatalf("status %+v condition %+v", got.Status.Encryption, condition)
 	}
@@ -188,7 +188,7 @@ func TestAFailedHostSetsTheStalledCondition(t *testing.T) {
 	ctx := context.Background()
 	chain := newConfigChain(t)
 	cluster := newCluster()
-	cluster.Spec.Encryption.Action = v1alpha1.EncryptionActionRotate
+	cluster.Spec.Encryption.Action = platformv1.EncryptionActionRotate
 	createValid(t, c, cluster)
 	createEncryptionSecret(t, c, chain.one)
 	createControlPlane(t, c, "cp-1", encryption.Hash(chain.one), 1)
@@ -198,18 +198,18 @@ func TestAFailedHostSetsTheStalledCondition(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	var host v1alpha1.Host
+	var host platformv1.Host
 	if err := c.Get(ctx, client.ObjectKey{Name: "cp-1"}, &host); err != nil {
 		t.Fatal(err)
 	}
-	host.Status.Encryption.FailedHash = host.Annotations[v1alpha1.AnnotationEncryptionApply]
+	host.Status.Encryption.FailedHash = host.Annotations[platformv1.AnnotationEncryptionApply]
 	if err := c.Status().Update(ctx, &host); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := reconciler.reconcileEncryption(ctx); err != nil {
 		t.Fatal(err)
 	}
-	condition := meta.FindStatusCondition(currentCluster(t, c).Status.Conditions, v1alpha1.ConditionEncryptionStalled)
+	condition := meta.FindStatusCondition(currentCluster(t, c).Status.Conditions, platformv1.ConditionEncryptionStalled)
 	if condition == nil || condition.Status != metav1.ConditionTrue || condition.Reason != "HostFailed" || !strings.Contains(condition.Message, "cp-1") {
 		t.Fatalf("condition %+v", condition)
 	}

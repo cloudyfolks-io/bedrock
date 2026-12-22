@@ -7,13 +7,13 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	databasev1 "github.com/cloudyfolks-io/bedrock/api/database/v1alpha1"
 )
 
-func databaseUser(name string, grants ...v1alpha1.DatabaseGrant) *v1alpha1.DatabaseUser {
-	return &v1alpha1.DatabaseUser{
+func databaseUser(name string, grants ...databasev1.DatabaseGrant) *databasev1.DatabaseUser {
+	return &databasev1.DatabaseUser{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "default"},
-		Spec:       v1alpha1.DatabaseUserSpec{DatabaseRef: "orders", Grants: grants},
+		Spec:       databasev1.DatabaseUserSpec{DatabaseRef: "orders", Grants: grants},
 	}
 }
 
@@ -21,7 +21,7 @@ func TestDatabaseUserValidation(t *testing.T) {
 	c, _ := StartTestEnv(t)
 	ctx := context.Background()
 
-	user := databaseUser("alice", v1alpha1.DatabaseGrant{Database: "app", Level: "readwrite"}, v1alpha1.DatabaseGrant{Database: "orders", Level: "readonly"})
+	user := databaseUser("alice", databasev1.DatabaseGrant{Database: "app", Level: "readwrite"}, databasev1.DatabaseGrant{Database: "orders", Level: "readonly"})
 	user.Spec.Username = "alice_b"
 	createValid(t, c, user)
 	user.Status.Username = "alice_b"
@@ -32,9 +32,9 @@ func TestDatabaseUserValidation(t *testing.T) {
 	}
 	createValid(t, c, databaseUser("nogrants"))
 
-	createInvalid(t, c, databaseUser("badlevel", v1alpha1.DatabaseGrant{Database: "app", Level: "owner"}), "spec.grants")
-	createInvalid(t, c, databaseUser("baddb", v1alpha1.DatabaseGrant{Database: "App-1", Level: "all"}), "spec.grants")
-	createInvalid(t, c, databaseUser("twice", v1alpha1.DatabaseGrant{Database: "app", Level: "all"}, v1alpha1.DatabaseGrant{Database: "app", Level: "readonly"}), "spec.grants")
+	createInvalid(t, c, databaseUser("badlevel", databasev1.DatabaseGrant{Database: "app", Level: "owner"}), "spec.grants")
+	createInvalid(t, c, databaseUser("baddb", databasev1.DatabaseGrant{Database: "App-1", Level: "all"}), "spec.grants")
+	createInvalid(t, c, databaseUser("twice", databasev1.DatabaseGrant{Database: "app", Level: "all"}, databasev1.DatabaseGrant{Database: "app", Level: "readonly"}), "spec.grants")
 	badName := databaseUser("badname")
 	badName.Spec.Username = "Alice-B"
 	createInvalid(t, c, badName, "spec.username")
@@ -60,16 +60,16 @@ func TestDatabaseUserReferenceAndUsernameAreImmutable(t *testing.T) {
 	updateInvalid(t, c, cleared, "username is immutable")
 
 	changed := user.DeepCopy()
-	changed.Spec.Grants = []v1alpha1.DatabaseGrant{{Database: "app", Level: "all"}}
+	changed.Spec.Grants = []databasev1.DatabaseGrant{{Database: "app", Level: "all"}}
 	if err := c.Update(context.Background(), changed); err != nil {
 		t.Fatalf("grants stay mutable: %v", err)
 	}
 }
 
-func databaseSchema(name string) *v1alpha1.DatabaseSchema {
-	return &v1alpha1.DatabaseSchema{
+func databaseSchema(name string) *databasev1.DatabaseSchema {
+	return &databasev1.DatabaseSchema{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "default"},
-		Spec:       v1alpha1.DatabaseSchemaSpec{DatabaseRef: "orders"},
+		Spec:       databasev1.DatabaseSchemaSpec{DatabaseRef: "orders"},
 	}
 }
 

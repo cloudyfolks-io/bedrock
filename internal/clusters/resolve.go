@@ -14,7 +14,10 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	computev1 "github.com/cloudyfolks-io/bedrock/api/compute/v1alpha1"
+	networkv1 "github.com/cloudyfolks-io/bedrock/api/network/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/addons"
 	"github.com/cloudyfolks-io/bedrock/internal/container"
 	"github.com/cloudyfolks-io/bedrock/internal/k0sversion"
@@ -44,7 +47,7 @@ type Resolver struct {
 }
 
 type Resolved struct {
-	Subnet       v1alpha1.Subnet
+	Subnet       networkv1.Subnet
 	VPC          string
 	Address      string
 	AddressIsNew bool
@@ -54,13 +57,13 @@ type Resolved struct {
 	RuntimeClass string
 }
 
-type resolveStep func(ctx context.Context, cluster v1alpha1.KubernetesCluster, in Resolved) (Resolved, *Gate, error)
+type resolveStep func(ctx context.Context, cluster computev1.KubernetesCluster, in Resolved) (Resolved, *Gate, error)
 
 func notFound(err error) bool {
 	return apierrors.IsNotFound(err) || meta.IsNoMatchError(err)
 }
 
-func (r Resolver) Resolve(ctx context.Context, cluster v1alpha1.KubernetesCluster) (Resolved, *Gate, error) {
+func (r Resolver) Resolve(ctx context.Context, cluster computev1.KubernetesCluster) (Resolved, *Gate, error) {
 	var in Resolved
 	steps := []resolveStep{r.stepAddon, r.stepSubnet, r.stepSecurityGroups, r.stepCIDRs, r.stepVersion, r.stepHighAvailability, r.stepAddress, r.stepPodNetwork}
 	for _, step := range steps {
@@ -73,7 +76,7 @@ func (r Resolver) Resolve(ctx context.Context, cluster v1alpha1.KubernetesCluste
 	return in, nil, nil
 }
 
-func (r Resolver) stepPodNetwork(ctx context.Context, cluster v1alpha1.KubernetesCluster, in Resolved) (Resolved, *Gate, error) {
+func (r Resolver) stepPodNetwork(ctx context.Context, cluster computev1.KubernetesCluster, in Resolved) (Resolved, *Gate, error) {
 	cfg, err := network.LoadConfig(ctx, r.Client)
 	if err != nil {
 		return in, nil, err
@@ -106,8 +109,8 @@ func (r Resolver) stepPodNetwork(ctx context.Context, cluster v1alpha1.Kubernete
 	return in, nil, nil
 }
 
-func (r Resolver) stepAddon(ctx context.Context, _ v1alpha1.KubernetesCluster, in Resolved) (Resolved, *Gate, error) {
-	var addon v1alpha1.Addon
+func (r Resolver) stepAddon(ctx context.Context, _ computev1.KubernetesCluster, in Resolved) (Resolved, *Gate, error) {
+	var addon platformv1.Addon
 	err := r.Client.Get(ctx, client.ObjectKey{Name: addons.Clusters}, &addon)
 	if err != nil && !notFound(err) {
 		return in, nil, err
@@ -134,9 +137,9 @@ func (r Resolver) kindsServed(ctx context.Context) error {
 	return err
 }
 
-func (r Resolver) stepSubnet(ctx context.Context, cluster v1alpha1.KubernetesCluster, in Resolved) (Resolved, *Gate, error) {
+func (r Resolver) stepSubnet(ctx context.Context, cluster computev1.KubernetesCluster, in Resolved) (Resolved, *Gate, error) {
 	name := SubnetName(cluster.Spec)
-	var subnet v1alpha1.Subnet
+	var subnet networkv1.Subnet
 	err := r.Client.Get(ctx, client.ObjectKey{Namespace: cluster.Namespace, Name: name}, &subnet)
 	if notFound(err) {
 		return in, gateOf(ReasonSubnetNotFound, "the subnet %q does not exist", name), nil
@@ -144,10 +147,10 @@ func (r Resolver) stepSubnet(ctx context.Context, cluster v1alpha1.KubernetesClu
 	if err != nil {
 		return in, nil, err
 	}
-	if !meta.IsStatusConditionTrue(subnet.Status.Conditions, v1alpha1.ConditionReady) {
+	if !meta.IsStatusConditionTrue(subnet.Status.Conditions, commonv1.ConditionReady) {
 		return in, gateOf(ReasonSubnetNotReady, "the subnet %q is not ready", name), nil
 	}
-	var parent v1alpha1.Network
+	var parent networkv1.Network
 	err = r.Client.Get(ctx, client.ObjectKey{Name: subnet.Spec.NetworkRef}, &parent)
 	if err != nil && !notFound(err) {
 		return in, nil, err
@@ -162,7 +165,7 @@ func (r Resolver) stepSubnet(ctx context.Context, cluster v1alpha1.KubernetesClu
 	return in, nil, nil
 }
 
-func GroupNames(spec v1alpha1.KubernetesClusterSpec) []string {
+func GroupNames(spec computev1.KubernetesClusterSpec) []string {
 	names := slices.Clone(spec.ControlPlane.SecurityGroups)
 	for _, worker := range spec.Workers {
 		names = append(names, worker.SecurityGroups...)
@@ -171,11 +174,11 @@ func GroupNames(spec v1alpha1.KubernetesClusterSpec) []string {
 	return slices.Compact(names)
 }
 
-func (r Resolver) stepSecurityGroups(ctx context.Context, cluster v1alpha1.KubernetesCluster, in Resolved) (Resolved, *Gate, error) {
+func (r Resolver) stepSecurityGroups(ctx context.Context, cluster computev1.KubernetesCluster, in Resolved) (Resolved, *Gate, error) {
 	for _, name := range GroupNames(cluster.Spec) {
-		var group v1alpha1.SecurityGroup
+		var group networkv1.SecurityGroup
 		err := r.Client.Get(ctx, client.ObjectKey{Namespace: cluster.Namespace, Name: name}, &group)
-		if notFound(err) || (err == nil && !meta.IsStatusConditionTrue(group.Status.Conditions, v1alpha1.ConditionReady)) {
+		if notFound(err) || (err == nil && !meta.IsStatusConditionTrue(group.Status.Conditions, commonv1.ConditionReady)) {
 			return in, gateOf(ReasonSecurityGroupNotReady, "the security group %q is not ready", name), nil
 		}
 		if err != nil {
@@ -185,13 +188,13 @@ func (r Resolver) stepSecurityGroups(ctx context.Context, cluster v1alpha1.Kuber
 	return in, nil, nil
 }
 
-func (r Resolver) stepCIDRs(ctx context.Context, cluster v1alpha1.KubernetesCluster, in Resolved) (Resolved, *Gate, error) {
+func (r Resolver) stepCIDRs(ctx context.Context, cluster computev1.KubernetesCluster, in Resolved) (Resolved, *Gate, error) {
 	pod := netip.MustParsePrefix(cluster.Spec.Network.PodCIDR)
 	service := netip.MustParsePrefix(cluster.Spec.Network.ServiceCIDR)
 	if pod.Overlaps(service) {
 		return in, gateOf(ReasonCIDROverlap, "%s", overlapMessage("podCIDR", pod, service)), nil
 	}
-	var subnets v1alpha1.SubnetList
+	var subnets networkv1.SubnetList
 	if err := r.Client.List(ctx, &subnets); err != nil {
 		return in, nil, err
 	}
@@ -212,7 +215,7 @@ var planeSettings = []string{"network.load-balancer.cidr", "network.services.ide
 func (r Resolver) platformPlanes(ctx context.Context) ([]netip.Prefix, error) {
 	var prefixes []netip.Prefix
 	for _, key := range planeSettings {
-		var setting v1alpha1.Setting
+		var setting platformv1.Setting
 		err := r.Client.Get(ctx, client.ObjectKey{Name: key}, &setting)
 		if err != nil && !notFound(err) {
 			return nil, err
@@ -228,7 +231,7 @@ func (r Resolver) platformPlanes(ctx context.Context) ([]netip.Prefix, error) {
 	return prefixes, nil
 }
 
-func sameNetworkSubnets(subnets []v1alpha1.Subnet, networkRef string) []netip.Prefix {
+func sameNetworkSubnets(subnets []networkv1.Subnet, networkRef string) []netip.Prefix {
 	var prefixes []netip.Prefix
 	for _, subnet := range subnets {
 		if subnet.Spec.NetworkRef != networkRef {
@@ -253,7 +256,7 @@ func firstOverlap(prefix netip.Prefix, others ...[]netip.Prefix) (netip.Prefix, 
 }
 
 func (r Resolver) AllowedVersions(ctx context.Context) ([]string, error) {
-	var setting v1alpha1.Setting
+	var setting platformv1.Setting
 	err := r.Client.Get(ctx, client.ObjectKey{Name: VersionsSetting}, &setting)
 	if err != nil && !notFound(err) {
 		return nil, err
@@ -266,7 +269,7 @@ func (r Resolver) AllowedVersions(ctx context.Context) ([]string, error) {
 	return k0sversion.ParseAllowed(value)
 }
 
-func (r Resolver) stepVersion(ctx context.Context, cluster v1alpha1.KubernetesCluster, in Resolved) (Resolved, *Gate, error) {
+func (r Resolver) stepVersion(ctx context.Context, cluster computev1.KubernetesCluster, in Resolved) (Resolved, *Gate, error) {
 	allowed, err := r.AllowedVersions(ctx)
 	if err != nil {
 		return in, gateOf(ReasonVersionNotAllowed, "the Setting %s is not valid: %v", VersionsSetting, err), nil
@@ -282,7 +285,7 @@ func (r Resolver) stepVersion(ctx context.Context, cluster v1alpha1.KubernetesCl
 // workloads, and the tenant management networking that lets the control plane
 // pods reach etcd and the cluster DNS. A control plane that has its API
 // address already keeps running.
-func (r Resolver) stepHighAvailability(ctx context.Context, cluster v1alpha1.KubernetesCluster, in Resolved) (Resolved, *Gate, error) {
+func (r Resolver) stepHighAvailability(ctx context.Context, cluster computev1.KubernetesCluster, in Resolved) (Resolved, *Gate, error) {
 	if !HighlyAvailable(cluster.Spec) || cluster.Status.ControlPlane.Address != "" {
 		return in, nil, nil
 	}
@@ -293,23 +296,23 @@ func (r Resolver) stepHighAvailability(ctx context.Context, cluster v1alpha1.Kub
 	if !cfg.TenantManagement.Enabled {
 		return in, gateOf(ReasonTenantManagementRequired, "a control plane with 3 replicas needs the Setting network.tenant-management.enabled: its pods reach etcd and the cluster DNS on eth0"), nil
 	}
-	var hosts v1alpha1.HostList
+	var hosts platformv1.HostList
 	if err := r.Client.List(ctx, &hosts); err != nil {
 		return in, nil, err
 	}
 	workload := 0
 	for _, host := range hosts.Items {
-		if v1alpha1.HostHasRole(host, v1alpha1.RoleWorkload) {
+		if platformv1.HostHasRole(host, platformv1.RoleWorkload) {
 			workload++
 		}
 	}
-	if workload < int(v1alpha1.ControlPlaneReplicasHighlyAvailable) {
-		return in, gateOf(ReasonNotEnoughHosts, "a control plane with 3 replicas needs 3 hosts with the role %s, and the cluster has %d", v1alpha1.RoleWorkload, workload), nil
+	if workload < int(computev1.ControlPlaneReplicasHighlyAvailable) {
+		return in, gateOf(ReasonNotEnoughHosts, "a control plane with 3 replicas needs 3 hosts with the role %s, and the cluster has %d", platformv1.RoleWorkload, workload), nil
 	}
 	return in, nil, nil
 }
 
-func (r Resolver) stepAddress(ctx context.Context, cluster v1alpha1.KubernetesCluster, in Resolved) (Resolved, *Gate, error) {
+func (r Resolver) stepAddress(ctx context.Context, cluster computev1.KubernetesCluster, in Resolved) (Resolved, *Gate, error) {
 	if HighlyAvailable(cluster.Spec) {
 		return r.stepPodAddresses(ctx, cluster, in)
 	}
@@ -321,7 +324,7 @@ func (r Resolver) stepAddress(ctx context.Context, cluster v1alpha1.KubernetesCl
 	if err != nil {
 		return in, nil, err
 	}
-	var clusters v1alpha1.KubernetesClusterList
+	var clusters computev1.KubernetesClusterList
 	if err := r.Reader.List(ctx, &clusters, client.InNamespace(cluster.Namespace)); err != nil {
 		return in, nil, err
 	}
@@ -352,9 +355,9 @@ func (r Resolver) stepAddress(ctx context.Context, cluster v1alpha1.KubernetesCl
 
 // stepPodAddresses picks the three addresses of the control plane pods on
 // the Subnet. The API address is a Fabric Vip, so it is not picked here.
-func (r Resolver) stepPodAddresses(ctx context.Context, cluster v1alpha1.KubernetesCluster, in Resolved) (Resolved, *Gate, error) {
+func (r Resolver) stepPodAddresses(ctx context.Context, cluster computev1.KubernetesCluster, in Resolved) (Resolved, *Gate, error) {
 	in.Address = cluster.Status.ControlPlane.Address
-	if recorded := cluster.Status.ControlPlane.PodAddresses; len(recorded) == int(v1alpha1.ControlPlaneReplicasHighlyAvailable) {
+	if recorded := cluster.Status.ControlPlane.PodAddresses; len(recorded) == int(computev1.ControlPlaneReplicasHighlyAvailable) {
 		in.PodAddresses = slices.Clone(recorded)
 		return in, nil, nil
 	}
@@ -362,7 +365,7 @@ func (r Resolver) stepPodAddresses(ctx context.Context, cluster v1alpha1.Kuberne
 	if err != nil {
 		return in, nil, err
 	}
-	var clusters v1alpha1.KubernetesClusterList
+	var clusters computev1.KubernetesClusterList
 	if err := r.Reader.List(ctx, &clusters, client.InNamespace(cluster.Namespace)); err != nil {
 		return in, nil, err
 	}
@@ -375,8 +378,8 @@ func (r Resolver) stepPodAddresses(ctx context.Context, cluster v1alpha1.Kuberne
 	if err != nil {
 		return in, gateOf(ReasonSubnetNotReady, "the subnet %q has no valid gateway", in.Subnet.Name), nil
 	}
-	pool := make([]string, 0, v1alpha1.ControlPlaneReplicasHighlyAvailable)
-	for range v1alpha1.ControlPlaneReplicasHighlyAvailable {
+	pool := make([]string, 0, computev1.ControlPlaneReplicasHighlyAvailable)
+	for range computev1.ControlPlaneReplicasHighlyAvailable {
 		addr, err := NextFreeAddress(prefix, gateway, in.Subnet.Spec.ExcludeIPs, taken)
 		var failure *AddressError
 		if errors.As(err, &failure) {
@@ -392,7 +395,7 @@ func (r Resolver) stepPodAddresses(ctx context.Context, cluster v1alpha1.Kuberne
 	return in, nil, nil
 }
 
-func pinnedAddress(cluster v1alpha1.KubernetesCluster, clusters []v1alpha1.KubernetesCluster, in Resolved, wanted string, taken []netip.Addr) (Resolved, *Gate, error) {
+func pinnedAddress(cluster computev1.KubernetesCluster, clusters []computev1.KubernetesCluster, in Resolved, wanted string, taken []netip.Addr) (Resolved, *Gate, error) {
 	if violation := network.CheckNICAddress(in.Subnet, wanted); violation != nil {
 		return in, &Gate{Reason: violation.Reason, Message: violation.Message}, nil
 	}

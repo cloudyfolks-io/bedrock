@@ -12,7 +12,7 @@ import (
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/audit"
 	"github.com/cloudyfolks-io/bedrock/internal/release"
 )
@@ -206,7 +206,7 @@ func TestAlloyAttachesNamespaceMetadataToPodTargets(t *testing.T) {
 func TestAlloyLabelsStreamsWithTheNamespaceTenantAndProject(t *testing.T) {
 	config := configData(t, find(t, lokiObjects(t), "ConfigMap", "alloy"), "config.alloy")
 	pods := config[strings.Index(config, `discovery.relabel "pods" {`):strings.Index(config, `local.file_match "pods" {`)]
-	for label, target := range map[string]string{v1alpha1.LabelTenant: "tenant", v1alpha1.LabelProject: "project"} {
+	for label, target := range map[string]string{commonv1.LabelTenant: "tenant", commonv1.LabelProject: "project"} {
 		if !alloyRule(namespaceMetaLabel(label), target).MatchString(pods) {
 			t.Errorf("no relabel rule from namespace label %s to %s", label, target)
 		}

@@ -15,7 +15,7 @@ import (
 	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	databasev1 "github.com/cloudyfolks-io/bedrock/api/database/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/database/engine"
 	"github.com/cloudyfolks-io/bedrock/internal/database/mysql"
 	"github.com/cloudyfolks-io/bedrock/internal/objectstorage"
@@ -44,7 +44,7 @@ func BackupIdentity() platform.Identity {
 		TargetNamespace: PlatformNamespace,
 		AccessKeyNames:  []string{"ACCESS_KEY_ID", "AWS_ACCESS_KEY_ID"},
 		SecretKeyNames:  []string{"ACCESS_SECRET_KEY", "AWS_SECRET_ACCESS_KEY"},
-		Manager:         v1alpha1.DatabaseFieldManager,
+		Manager:         databasev1.DatabaseFieldManager,
 	}
 }
 
@@ -81,7 +81,7 @@ func annotateBucket(ctx context.Context, c client.Client, bucket string) error {
 			secret.Annotations = map[string]string{}
 		}
 		secret.Annotations[annotationBucket] = bucket
-		return c.Patch(ctx, &secret, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}), client.FieldOwner(v1alpha1.DatabaseFieldManager))
+		return c.Patch(ctx, &secret, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}), client.FieldOwner(databasev1.DatabaseFieldManager))
 	})
 }
 
@@ -93,7 +93,7 @@ func BackupCredentials(ctx context.Context, c client.Reader) (s3.Credentials, er
 	return BackupStore{}.Credentials(secret), nil
 }
 
-func BackupSpecOf(cfg Config, store BackupStore, backup v1alpha1.DatabaseBackupSpec) engine.BackupSpec {
+func BackupSpecOf(cfg Config, store BackupStore, backup databasev1.DatabaseBackupSpec) engine.BackupSpec {
 	retention := cfg.RetentionDays
 	if backup.RetentionDays != nil {
 		retention = int(*backup.RetentionDays)
@@ -104,7 +104,7 @@ func BackupSpecOf(cfg Config, store BackupStore, backup v1alpha1.DatabaseBackupS
 	}
 }
 
-func RetentionRefusal(cfg Config, backup v1alpha1.DatabaseBackupSpec) *Refusal {
+func RetentionRefusal(cfg Config, backup databasev1.DatabaseBackupSpec) *Refusal {
 	if backup.RetentionDays == nil {
 		return nil
 	}
@@ -115,11 +115,11 @@ func RetentionRefusal(cfg Config, backup v1alpha1.DatabaseBackupSpec) *Refusal {
 	return refusal(ReasonRetentionOutOfRange, "backup.retentionDays must be from %d to %d", cfg.RetentionMin, cfg.RetentionMax)
 }
 
-func SizeSampleDue(previous *v1alpha1.DatabaseBackupStatus, now time.Time) bool {
+func SizeSampleDue(previous *databasev1.DatabaseBackupStatus, now time.Time) bool {
 	return previous == nil || previous.SizeSampledAt == nil || now.Sub(previous.SizeSampledAt.Time) >= SizeSampleInterval
 }
 
-func ListBackups(ctx context.Context, c client.Reader, db v1alpha1.Database) ([]*unstructured.Unstructured, error) {
+func ListBackups(ctx context.Context, c client.Reader, db databasev1.Database) ([]*unstructured.Unstructured, error) {
 	gvk, supported := backupGVK(db.Spec.Engine)
 	if !supported {
 		return nil, nil
@@ -151,8 +151,8 @@ func timeField(obj *unstructured.Unstructured, fields ...string) *metav1.Time {
 	return &metav1.Time{Time: parsed.UTC()}
 }
 
-func BackupStatusOf(backups []*unstructured.Unstructured, sizeBytes int64, sampledAt *metav1.Time) *v1alpha1.DatabaseBackupStatus {
-	items := make([]v1alpha1.DatabaseBackupItem, 0, len(backups))
+func BackupStatusOf(backups []*unstructured.Unstructured, sizeBytes int64, sampledAt *metav1.Time) *databasev1.DatabaseBackupStatus {
+	items := make([]databasev1.DatabaseBackupItem, 0, len(backups))
 	var completed []metav1.Time
 	for _, backup := range backups {
 		item := backupItemOf(backup)
@@ -166,7 +166,7 @@ func BackupStatusOf(backups []*unstructured.Unstructured, sizeBytes int64, sampl
 	if len(items) > maxBackupItems {
 		items = items[:maxBackupItems]
 	}
-	status := &v1alpha1.DatabaseBackupStatus{Items: items, SizeBytes: sizeBytes, SizeSampledAt: sampledAt}
+	status := &databasev1.DatabaseBackupStatus{Items: items, SizeBytes: sizeBytes, SizeSampledAt: sampledAt}
 	if len(completed) > 0 {
 		sort.Slice(completed, func(i, j int) bool { return completed[i].Before(&completed[j]) })
 		status.LastAt = &completed[len(completed)-1]
@@ -174,8 +174,8 @@ func BackupStatusOf(backups []*unstructured.Unstructured, sizeBytes int64, sampl
 	return status
 }
 
-func nativeRecoveryWindow(ctx context.Context, c client.Reader, db v1alpha1.Database, project Project, spec engine.BackupSpec, lastAt *metav1.Time, now time.Time) (*metav1.Time, *metav1.Time) {
-	if db.Spec.Engine != v1alpha1.DatabaseEnginePostgreSQL || !spec.Enabled || db.UID == "" ||
+func nativeRecoveryWindow(ctx context.Context, c client.Reader, db databasev1.Database, project Project, spec engine.BackupSpec, lastAt *metav1.Time, now time.Time) (*metav1.Time, *metav1.Time) {
+	if db.Spec.Engine != databasev1.DatabaseEnginePostgreSQL || !spec.Enabled || db.UID == "" ||
 		db.CreationTimestamp.IsZero() || spec.Bucket == "" || spec.Endpoint == "" || spec.SecretName == "" {
 		return nil, nil
 	}
@@ -230,7 +230,7 @@ func nativeRecoveryWindow(ctx context.Context, c client.Reader, db v1alpha1.Data
 	}
 	first, _, _ := unstructured.NestedString(store.Object, "status", "serverRecoveryWindow", server, "firstRecoverabilityPoint")
 	lower := from.Time.Truncate(time.Microsecond)
-	if !v1alpha1.HasDatabaseTimePrecision(first) {
+	if !databasev1.HasDatabaseTimePrecision(first) {
 		lower = lower.Add(time.Microsecond)
 	}
 	upper := to.Time.Truncate(time.Microsecond)
@@ -240,7 +240,7 @@ func nativeRecoveryWindow(ctx context.Context, c client.Reader, db v1alpha1.Data
 	return &metav1.Time{Time: lower}, &metav1.Time{Time: upper}
 }
 
-func backupItemOf(backup *unstructured.Unstructured) v1alpha1.DatabaseBackupItem {
+func backupItemOf(backup *unstructured.Unstructured) databasev1.DatabaseBackupItem {
 	if backup.GetKind() != mysql.BackupGVK.Kind {
 		phase, _, _ := unstructured.NestedString(backup.Object, "status", "phase")
 		// CNPG sets startedAt of a plugin backup only on success, so a failed backup sorts by its reconcile or create time.
@@ -251,11 +251,11 @@ func backupItemOf(backup *unstructured.Unstructured) v1alpha1.DatabaseBackupItem
 		if created := backup.GetCreationTimestamp(); started == nil && !created.IsZero() {
 			started = &metav1.Time{Time: created.UTC()}
 		}
-		return v1alpha1.DatabaseBackupItem{ID: backup.GetName(), Phase: phase, StartedAt: started, CompletedAt: timeField(backup, "stoppedAt")}
+		return databasev1.DatabaseBackupItem{ID: backup.GetName(), Phase: phase, StartedAt: started, CompletedAt: timeField(backup, "stoppedAt")}
 	}
 	completed, failed := mysql.BackupState(backup)
 	created := backup.GetCreationTimestamp()
-	item := v1alpha1.DatabaseBackupItem{ID: backup.GetName(), Phase: "running", StartedAt: &created}
+	item := databasev1.DatabaseBackupItem{ID: backup.GetName(), Phase: "running", StartedAt: &created}
 	switch {
 	case failed:
 		item.Phase = "failed"
@@ -291,7 +291,7 @@ func expiredMySQLBackups(name string, backups []*unstructured.Unstructured, cuto
 	return expired
 }
 
-func newer(a, b v1alpha1.DatabaseBackupItem) bool {
+func newer(a, b databasev1.DatabaseBackupItem) bool {
 	switch {
 	case a.StartedAt == nil || b.StartedAt == nil:
 		return a.StartedAt != nil && b.StartedAt == nil || a.StartedAt == nil && b.StartedAt == nil && a.ID < b.ID
@@ -301,7 +301,7 @@ func newer(a, b v1alpha1.DatabaseBackupItem) bool {
 	return a.StartedAt.After(b.StartedAt.Time)
 }
 
-func SampleBackupSize(ctx context.Context, c client.Reader, store BackupStore, cfg Config, db v1alpha1.Database, now time.Time) (int64, *metav1.Time, error) {
+func SampleBackupSize(ctx context.Context, c client.Reader, store BackupStore, cfg Config, db databasev1.Database, now time.Time) (int64, *metav1.Time, error) {
 	previous := db.Status.Backup
 	if !SizeSampleDue(previous, now) {
 		return previous.SizeBytes, previous.SizeSampledAt, nil
@@ -317,14 +317,14 @@ func SampleBackupSize(ctx context.Context, c client.Reader, store BackupStore, c
 	return usage.Bytes, &metav1.Time{Time: now.UTC()}, nil
 }
 
-func keptSize(previous *v1alpha1.DatabaseBackupStatus) int64 {
+func keptSize(previous *databasev1.DatabaseBackupStatus) int64 {
 	if previous == nil {
 		return 0
 	}
 	return previous.SizeBytes
 }
 
-func keptTime(previous *v1alpha1.DatabaseBackupStatus) *metav1.Time {
+func keptTime(previous *databasev1.DatabaseBackupStatus) *metav1.Time {
 	if previous == nil {
 		return nil
 	}

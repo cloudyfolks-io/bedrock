@@ -9,7 +9,7 @@ kind: ClusterRole
 metadata:
   name: bedrock-registry-token
 rules:
-  - apiGroups: [bedrock.cloudyfolks.io]
+  - apiGroups: [registry.cloudyfolks.io]
     resources: [registries, registrycredentials]
     verbs: [get, list, watch]
   - apiGroups: [""]

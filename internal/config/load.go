@@ -19,7 +19,8 @@ import (
 	"k8s.io/apimachinery/pkg/util/validation"
 	"sigs.k8s.io/yaml"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/cephx"
 	"github.com/cloudyfolks-io/bedrock/internal/dnsname"
 	"github.com/cloudyfolks-io/bedrock/internal/settings"
@@ -38,23 +39,23 @@ var (
 	adoptMonitorID = regexp.MustCompile(`^[a-z]+$`)
 )
 
-func Load(path string) (v1alpha1.ClusterConfig, error) {
+func Load(path string) (platformv1.ClusterConfig, error) {
 	raw, err := os.ReadFile(path)
 	if err != nil {
-		return v1alpha1.ClusterConfig{}, err
+		return platformv1.ClusterConfig{}, err
 	}
-	var cfg v1alpha1.ClusterConfig
+	var cfg platformv1.ClusterConfig
 	if err := yaml.UnmarshalStrict(raw, &cfg); err != nil {
-		return v1alpha1.ClusterConfig{}, fmt.Errorf("parse %s: %w", path, err)
+		return platformv1.ClusterConfig{}, fmt.Errorf("parse %s: %w", path, err)
 	}
 	cfg = withBundleBesides(WithDefaults(cfg), filepath.Dir(path))
 	if err := Validate(cfg); err != nil {
-		return v1alpha1.ClusterConfig{}, err
+		return platformv1.ClusterConfig{}, err
 	}
 	return cfg, nil
 }
 
-func withBundleBesides(cfg v1alpha1.ClusterConfig, dir string) v1alpha1.ClusterConfig {
+func withBundleBesides(cfg platformv1.ClusterConfig, dir string) platformv1.ClusterConfig {
 	out := *cfg.DeepCopy()
 	out.Spec.Registry.Bundle = resolvePath(dir, out.Spec.Registry.Bundle)
 	return out
@@ -67,7 +68,7 @@ func resolvePath(dir, path string) string {
 	return filepath.Join(dir, path)
 }
 
-func WithDefaults(cfg v1alpha1.ClusterConfig) v1alpha1.ClusterConfig {
+func WithDefaults(cfg platformv1.ClusterConfig) platformv1.ClusterConfig {
 	out := *cfg.DeepCopy()
 	out.Spec.API.VIPMode = fallback(out.Spec.API.VIPMode, "arp")
 	out.Spec.Platform.TLSMode = fallback(out.Spec.Platform.TLSMode, "SelfSigned")
@@ -96,7 +97,7 @@ func WithDefaults(cfg v1alpha1.ClusterConfig) v1alpha1.ClusterConfig {
 	return out
 }
 
-func WithCephxCipher(cfg v1alpha1.ClusterConfig, kernel string) v1alpha1.ClusterConfig {
+func WithCephxCipher(cfg platformv1.ClusterConfig, kernel string) platformv1.ClusterConfig {
 	out := *cfg.DeepCopy()
 	if out.Spec.Storage.CephxCipher == "" {
 		out.Spec.Storage.CephxCipher = pickCephxCipher(out.Spec.Storage.Adopt, kernel)
@@ -104,7 +105,7 @@ func WithCephxCipher(cfg v1alpha1.ClusterConfig, kernel string) v1alpha1.Cluster
 	return out
 }
 
-func pickCephxCipher(adopt *v1alpha1.AdoptSpec, kernel string) string {
+func pickCephxCipher(adopt *platformv1.AdoptSpec, kernel string) string {
 	if adopt == nil {
 		return cephx.ForKernel(kernel)
 	}
@@ -142,9 +143,9 @@ func fallback(value, def string) string {
 	return value
 }
 
-func Validate(cfg v1alpha1.ClusterConfig) error {
-	if cfg.APIVersion != v1alpha1.GroupVersion.String() {
-		return fmt.Errorf("apiVersion must be %s", v1alpha1.GroupVersion.String())
+func Validate(cfg platformv1.ClusterConfig) error {
+	if cfg.APIVersion != platformv1.GroupVersion.String() {
+		return fmt.Errorf("apiVersion must be %s", platformv1.GroupVersion.String())
 	}
 	if cfg.Kind != "ClusterConfig" {
 		return fmt.Errorf("kind must be ClusterConfig")
@@ -220,14 +221,14 @@ func Validate(cfg v1alpha1.ClusterConfig) error {
 		return fmt.Errorf("spec.roles needs at least one role")
 	}
 	for _, role := range s.Roles {
-		if !v1alpha1.ValidRole(role) {
+		if !platformv1.ValidRole(role) {
 			return fmt.Errorf("unknown role %q", role)
 		}
 	}
-	if !slices.Contains(s.Roles, v1alpha1.RoleControlPlane) {
+	if !slices.Contains(s.Roles, platformv1.RoleControlPlane) {
 		return fmt.Errorf("the first node must carry the control-plane role")
 	}
-	if !slices.Contains(s.Roles, v1alpha1.RoleCephOSD) {
+	if !slices.Contains(s.Roles, platformv1.RoleCephOSD) {
 		return fmt.Errorf("the first node must carry the ceph-osd role")
 	}
 	return nil
@@ -245,7 +246,7 @@ func refuseStorageVlan(vlan int32) error {
 
 var legInterfacePattern = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,15}$`)
 
-func validateManagementNetwork(network v1alpha1.ClusterNetworkSpec, vip string, networks Networks) error {
+func validateManagementNetwork(network platformv1.ClusterNetworkSpec, vip string, networks Networks) error {
 	if cidr := network.ManagementCIDR; cidr != "" {
 		if _, err := netip.ParsePrefix(cidr); err != nil {
 			return fmt.Errorf("spec.network.managementCIDR: %w", err)
@@ -305,7 +306,7 @@ func vlanParent(name string) string {
 	return parent
 }
 
-func validateClusterServices(cfg v1alpha1.ClusterConfig) error {
+func validateClusterServices(cfg platformv1.ClusterConfig) error {
 	values := SettingValues(cfg)
 	fields := []struct{ field, key string }{
 		{"spec.dns.upstreams", "dns.upstreams"},
@@ -322,7 +323,7 @@ func validateClusterServices(cfg v1alpha1.ClusterConfig) error {
 	return nil
 }
 
-func validateAdopt(storage v1alpha1.StorageSpec) error {
+func validateAdopt(storage platformv1.StorageSpec) error {
 	adopt := storage.Adopt
 	if adopt == nil {
 		return nil
@@ -336,7 +337,7 @@ func validateAdopt(storage v1alpha1.StorageSpec) error {
 	if !filepath.IsAbs(adopt.KeyFile) {
 		return fmt.Errorf("storage.adopt.keyFile: not an absolute path")
 	}
-	if message := v1alpha1.AdoptPoolNameProblem(adopt.Pools); message != "" {
+	if message := platformv1.AdoptPoolNameProblem(adopt.Pools); message != "" {
 		return errors.New(message)
 	}
 	if err := validateAdoptCephx(adopt.Cephx); err != nil {
@@ -375,7 +376,7 @@ func validateAdoptCephx(raw *runtime.RawExtension) error {
 	return nil
 }
 
-func validateAdoptHosts(hosts []v1alpha1.AdoptHost) error {
+func validateAdoptHosts(hosts []platformv1.AdoptHost) error {
 	seenDevices := map[string]bool{}
 	for i, host := range hosts {
 		field := fmt.Sprintf("storage.adopt.hosts[%d]", i)
@@ -385,7 +386,7 @@ func validateAdoptHosts(hosts []v1alpha1.AdoptHost) error {
 		if len(validation.IsDNS1123Label(host.Node)) > 0 {
 			return fmt.Errorf("%s.node: not a DNS-1123 label", field)
 		}
-		if slices.ContainsFunc(hosts[:i], func(earlier v1alpha1.AdoptHost) bool { return earlier.Node == host.Node }) {
+		if slices.ContainsFunc(hosts[:i], func(earlier platformv1.AdoptHost) bool { return earlier.Node == host.Node }) {
 			return fmt.Errorf("%s.node: duplicate %q", field, host.Node)
 		}
 		for j, device := range host.Devices {
@@ -401,7 +402,7 @@ func validateAdoptHosts(hosts []v1alpha1.AdoptHost) error {
 	return nil
 }
 
-func validateAdoptMonitors(adopt v1alpha1.AdoptSpec) error {
+func validateAdoptMonitors(adopt platformv1.AdoptSpec) error {
 	if !slices.Contains([]int{1, 3, 5}, len(adopt.Monitors)) {
 		return fmt.Errorf("storage.adopt.monitors: need 1, 3 or 5 monitors, got %d", len(adopt.Monitors))
 	}
@@ -424,7 +425,7 @@ func validateAdoptMonitors(adopt v1alpha1.AdoptSpec) error {
 	return nil
 }
 
-func validateAdoptMonitor(field string, monitor v1alpha1.AdoptMonitor, hosts []v1alpha1.AdoptHost) error {
+func validateAdoptMonitor(field string, monitor platformv1.AdoptMonitor, hosts []platformv1.AdoptHost) error {
 	if !adoptMonitorID.MatchString(monitor.ID) {
 		return fmt.Errorf("%s.id: not made of lowercase letters", field)
 	}
@@ -438,7 +439,7 @@ func validateAdoptMonitor(field string, monitor v1alpha1.AdoptMonitor, hosts []v
 	if len(validation.IsDNS1123Label(monitor.Node)) > 0 {
 		return fmt.Errorf("%s.node: not a DNS-1123 label", field)
 	}
-	if !slices.ContainsFunc(hosts, func(host v1alpha1.AdoptHost) bool { return host.Node == monitor.Node }) {
+	if !slices.ContainsFunc(hosts, func(host platformv1.AdoptHost) bool { return host.Node == monitor.Node }) {
 		return fmt.Errorf("%s.node: %q is not in storage.adopt.hosts", field, monitor.Node)
 	}
 	return nil
@@ -454,7 +455,7 @@ func validatePlatformHost(host string) error {
 	return nil
 }
 
-func validateKMSEndpoint(kms *v1alpha1.KMSSpec) error {
+func validateKMSEndpoint(kms *platformv1.KMSSpec) error {
 	if kms == nil {
 		return nil
 	}
@@ -465,12 +466,12 @@ func validateKMSEndpoint(kms *v1alpha1.KMSSpec) error {
 	return nil
 }
 
-func ToCluster(cfg v1alpha1.ClusterConfig) v1alpha1.Cluster {
-	return v1alpha1.Cluster{
-		ObjectMeta: metav1.ObjectMeta{Name: v1alpha1.ClusterName, Labels: map[string]string{v1alpha1.LabelKind: "Cluster", v1alpha1.LabelName: v1alpha1.ClusterName}},
-		Spec: v1alpha1.ClusterSpec{
+func ToCluster(cfg platformv1.ClusterConfig) platformv1.Cluster {
+	return platformv1.Cluster{
+		ObjectMeta: metav1.ObjectMeta{Name: platformv1.ClusterName, Labels: map[string]string{commonv1.LabelKind: "Cluster", commonv1.LabelName: platformv1.ClusterName}},
+		Spec: platformv1.ClusterSpec{
 			API:            cfg.Spec.API,
-			Registry:       v1alpha1.RegistrySpec{Mirror: cfg.Spec.Registry.Mirror},
+			Registry:       platformv1.RegistrySpec{Mirror: cfg.Spec.Registry.Mirror},
 			Encryption:     *cfg.Spec.Encryption.DeepCopy(),
 			PodCIDR:        NetworksOf(cfg).Pod,
 			ServiceCIDR:    NetworksOf(cfg).Service,
@@ -478,12 +479,12 @@ func ToCluster(cfg v1alpha1.ClusterConfig) v1alpha1.Cluster {
 			PodMTU:         cfg.Spec.Network.PodMTU,
 			ManagementCIDR: cfg.Spec.Network.ManagementCIDR,
 			TenantLegs:     cfg.DeepCopy().Spec.Network.TenantLegs,
-			Storage:        v1alpha1.ClusterStorageSpec{Adopt: adoptWithoutKeyFile(cfg.Spec.Storage.Adopt)},
+			Storage:        platformv1.ClusterStorageSpec{Adopt: adoptWithoutKeyFile(cfg.Spec.Storage.Adopt)},
 		},
 	}
 }
 
-func adoptWithoutKeyFile(adopt *v1alpha1.AdoptSpec) *v1alpha1.AdoptSpec {
+func adoptWithoutKeyFile(adopt *platformv1.AdoptSpec) *platformv1.AdoptSpec {
 	if adopt == nil {
 		return nil
 	}
@@ -492,14 +493,14 @@ func adoptWithoutKeyFile(adopt *v1alpha1.AdoptSpec) *v1alpha1.AdoptSpec {
 	return out
 }
 
-func ToHost(cfg v1alpha1.ClusterConfig, nodeName string) v1alpha1.Host {
-	return v1alpha1.Host{
-		ObjectMeta: metav1.ObjectMeta{Name: nodeName, Labels: map[string]string{v1alpha1.LabelKind: "Host", v1alpha1.LabelName: nodeName}},
-		Spec: v1alpha1.HostSpec{
+func ToHost(cfg platformv1.ClusterConfig, nodeName string) platformv1.Host {
+	return platformv1.Host{
+		ObjectMeta: metav1.ObjectMeta{Name: nodeName, Labels: map[string]string{commonv1.LabelKind: "Host", commonv1.LabelName: nodeName}},
+		Spec: platformv1.HostSpec{
 			Roles:             slices.Clone(cfg.Spec.Roles),
-			Management:        v1alpha1.ManagementSpec{Enabled: cfg.Spec.Host.Management},
+			Management:        platformv1.ManagementSpec{Enabled: cfg.Spec.Host.Management},
 			MaintenanceWindow: cfg.Spec.Host.MaintenanceWindow,
-			Storage:           v1alpha1.HostStorageSpec{Devices: slices.Concat(cfg.Spec.Storage.Devices, v1alpha1.AdoptHostDevices(cfg.Spec.Storage.Adopt, nodeName))},
+			Storage:           platformv1.HostStorageSpec{Devices: slices.Concat(cfg.Spec.Storage.Devices, platformv1.AdoptHostDevices(cfg.Spec.Storage.Adopt, nodeName))},
 		},
 	}
 }
@@ -515,7 +516,7 @@ func addonSettingValues(addons map[string]bool) map[string]string {
 	return values
 }
 
-func SettingValues(cfg v1alpha1.ClusterConfig) map[string]string {
+func SettingValues(cfg platformv1.ClusterConfig) map[string]string {
 	values := map[string]string{
 		"platform.host":                 cfg.Spec.Platform.Host,
 		"platform.tls-mode":             cfg.Spec.Platform.TLSMode,
@@ -541,24 +542,24 @@ func SettingValues(cfg v1alpha1.ClusterConfig) map[string]string {
 	return values
 }
 
-func ToSettings(cfg v1alpha1.ClusterConfig) []v1alpha1.Setting {
+func ToSettings(cfg platformv1.ClusterConfig) []platformv1.Setting {
 	values := SettingValues(cfg)
 	keys := make([]string, 0, len(values))
 	for k := range values {
 		keys = append(keys, k)
 	}
 	slices.Sort(keys)
-	out := make([]v1alpha1.Setting, 0, len(keys))
+	out := make([]platformv1.Setting, 0, len(keys))
 	for _, key := range keys {
-		out = append(out, v1alpha1.Setting{
-			ObjectMeta: metav1.ObjectMeta{Name: key, Labels: map[string]string{v1alpha1.LabelKind: "Setting", v1alpha1.LabelName: key}},
-			Spec:       v1alpha1.SettingSpec{Value: values[key]},
+		out = append(out, platformv1.Setting{
+			ObjectMeta: metav1.ObjectMeta{Name: key, Labels: map[string]string{commonv1.LabelKind: "Setting", commonv1.LabelName: key}},
+			Spec:       platformv1.SettingSpec{Value: values[key]},
 		})
 	}
 	return out
 }
 
-func providerNetworksValue(cfg v1alpha1.ClusterConfig) string {
+func providerNetworksValue(cfg platformv1.ClusterConfig) string {
 	value, _ := settings.EncodeProviderNetworks(cfg.Spec.Network.Fabric.ProviderNetworks)
 	return value
 }

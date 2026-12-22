@@ -3,15 +3,17 @@ package tenancy
 import (
 	"testing"
 
+	bedrockapi "github.com/cloudyfolks-io/bedrock/api"
+
 	authorizationv1 "k8s.io/api/authorization/v1"
 )
 
 func TestProjectRolesCoverTheDatabaseKinds(t *testing.T) {
 	c := projectRoleEnv(t)
-	const bedrock = "bedrock.cloudyfolks.io"
+
 	for _, resource := range []string{"databases", "databaseusers", "databaseschemas"} {
 		for _, verb := range []string{"get", "list", "watch"} {
-			attributes := authorizationv1.ResourceAttributes{Group: bedrock, Resource: resource, Verb: verb, Namespace: "acme-shop"}
+			attributes := authorizationv1.ResourceAttributes{Group: bedrockapi.GroupVersionOfResource(resource).Group, Resource: resource, Verb: verb, Namespace: "acme-shop"}
 			for _, user := range []string{"bedrock:vera", "bedrock:eddie", "bedrock:olga"} {
 				if !allowed(t, c, user, attributes) {
 					t.Errorf("%s may not %s %s", user, verb, resource)
@@ -19,7 +21,7 @@ func TestProjectRolesCoverTheDatabaseKinds(t *testing.T) {
 			}
 		}
 		for _, verb := range []string{"create", "update", "patch", "delete"} {
-			attributes := authorizationv1.ResourceAttributes{Group: bedrock, Resource: resource, Verb: verb, Namespace: "acme-shop"}
+			attributes := authorizationv1.ResourceAttributes{Group: bedrockapi.GroupVersionOfResource(resource).Group, Resource: resource, Verb: verb, Namespace: "acme-shop"}
 			for user, want := range map[string]bool{"bedrock:vera": false, "bedrock:eddie": true, "bedrock:olga": true} {
 				if allowed(t, c, user, attributes) != want {
 					t.Errorf("%s %s %s: want %v", user, verb, resource, want)
@@ -29,7 +31,7 @@ func TestProjectRolesCoverTheDatabaseKinds(t *testing.T) {
 	}
 	for _, resource := range []string{"databaseversions", "databaseclasses"} {
 		for _, verb := range []string{"create", "update", "patch", "delete"} {
-			attributes := authorizationv1.ResourceAttributes{Group: bedrock, Resource: resource, Verb: verb}
+			attributes := authorizationv1.ResourceAttributes{Group: bedrockapi.GroupVersionOfResource(resource).Group, Resource: resource, Verb: verb}
 			for _, user := range []string{"bedrock:vera", "bedrock:eddie", "bedrock:olga"} {
 				if allowed(t, c, user, attributes) {
 					t.Errorf("%s may %s %s", user, verb, resource)
@@ -43,7 +45,7 @@ func TestNoProjectRoleWritesTheStatusOfTheDatabaseKinds(t *testing.T) {
 	c := projectRoleEnv(t)
 	for _, resource := range []string{"databases", "databaseusers", "databaseschemas"} {
 		for _, verb := range []string{"create", "update", "patch", "delete"} {
-			attributes := authorizationv1.ResourceAttributes{Group: "bedrock.cloudyfolks.io", Resource: resource, Subresource: "status", Verb: verb, Namespace: "acme-shop"}
+			attributes := authorizationv1.ResourceAttributes{Group: bedrockapi.GroupVersionOfResource(resource).Group, Resource: resource, Subresource: "status", Verb: verb, Namespace: "acme-shop"}
 			for _, user := range []string{"bedrock:vera", "bedrock:eddie", "bedrock:olga"} {
 				if allowed(t, c, user, attributes) {
 					t.Errorf("%s may %s %s/status", user, verb, resource)

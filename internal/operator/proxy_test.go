@@ -10,7 +10,8 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/release"
 )
 
@@ -46,7 +47,7 @@ func TestRenderProxyObjects(t *testing.T) {
 		t.Fatalf("rendered %+v", out)
 	}
 	for _, obj := range out.Objects {
-		if obj.GetNamespace() != release.SystemNamespace || obj.GetLabels()[v1alpha1.LabelKind] != obj.GetKind() || obj.GetLabels()[v1alpha1.LabelName] != obj.GetName() {
+		if obj.GetNamespace() != release.SystemNamespace || obj.GetLabels()[commonv1.LabelKind] != obj.GetKind() || obj.GetLabels()[commonv1.LabelName] != obj.GetName() {
 			t.Fatalf("object %s %s meta %s %v", obj.GetKind(), obj.GetName(), obj.GetNamespace(), obj.GetLabels())
 		}
 	}
@@ -211,7 +212,7 @@ func TestAddonInputReadsTheProxyDeployment(t *testing.T) {
 	if err := c.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: release.SystemNamespace}}); err != nil {
 		t.Fatal(err)
 	}
-	cluster := v1alpha1.Cluster{ObjectMeta: metav1.ObjectMeta{Name: v1alpha1.ClusterName}}
+	cluster := platformv1.Cluster{ObjectMeta: metav1.ObjectMeta{Name: platformv1.ClusterName}}
 	r := &AddonReconciler{Client: c}
 	in, err := r.input(ctx, cluster)
 	if err != nil || in.ProxyInstalled {

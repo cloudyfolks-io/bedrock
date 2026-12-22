@@ -19,7 +19,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	sigyaml "sigs.k8s.io/yaml"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	computev1 "github.com/cloudyfolks-io/bedrock/api/compute/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/network"
 )
 
@@ -98,7 +99,7 @@ func TestReconcileAppliesTheControlPlaneWithTheRecordedAddress(t *testing.T) {
 		t.Error("no token request before the control plane is ready")
 	}
 	status := h.cluster("prod").Status
-	if status.Phase != v1alpha1.KubernetesClusterPhaseProvisioning || status.Endpoint != "https://10.100.0.10:6443" {
+	if status.Phase != computev1.KubernetesClusterPhaseProvisioning || status.Endpoint != "https://10.100.0.10:6443" {
 		t.Errorf("status %+v", status)
 	}
 }
@@ -154,7 +155,7 @@ func TestAPinnedAddressInUseIsRefusedAndCreatesNothing(t *testing.T) {
 
 func TestAddonOffReportsAddonDisabledAndCreatesNothing(t *testing.T) {
 	h := newHarness(t)
-	var addon v1alpha1.Addon
+	var addon platformv1.Addon
 	if err := h.client.Get(context.Background(), client.ObjectKey{Name: "clusters"}, &addon); err != nil {
 		t.Fatal(err)
 	}
@@ -173,7 +174,7 @@ func TestAddonOffReportsAddonDisabledAndCreatesNothing(t *testing.T) {
 			t.Fatalf("the addon is off, yet %v", h.eventsSince(mark))
 		}
 	}
-	if h.cluster("prod").Status.Phase != v1alpha1.KubernetesClusterPhasePending {
+	if h.cluster("prod").Status.Phase != computev1.KubernetesClusterPhasePending {
 		t.Errorf("phase %q", h.cluster("prod").Status.Phase)
 	}
 }
@@ -189,7 +190,7 @@ func TestANamespaceWithoutProjectLabelsIsRefused(t *testing.T) {
 	if _, err := h.r.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKey{Namespace: "plain", Name: "prod"}}); err != nil {
 		t.Fatal(err)
 	}
-	var fresh v1alpha1.KubernetesCluster
+	var fresh computev1.KubernetesCluster
 	if err := h.client.Get(context.Background(), client.ObjectKey{Namespace: "plain", Name: "prod"}, &fresh); err != nil {
 		t.Fatal(err)
 	}
@@ -270,9 +271,9 @@ func TestTokenFlowOrderAndNoTokenInTheVM(t *testing.T) {
 	}
 }
 
-func twoWorkerCluster(name string) *v1alpha1.KubernetesCluster {
+func twoWorkerCluster(name string) *computev1.KubernetesCluster {
 	cluster := testCluster2(name)
-	cluster.Spec.Workers = []v1alpha1.KubernetesWorker{testWorker("a"), testWorker("b")}
+	cluster.Spec.Workers = []computev1.KubernetesWorker{testWorker("a"), testWorker("b")}
 	return cluster
 }
 
@@ -382,27 +383,27 @@ func TestSuspendStopsTheWorkersAndResumeStartsThem(t *testing.T) {
 	}
 	h.setVMPhase("prod-a", "Running")
 	h.reconcile("prod")
-	if got := h.cluster("prod").Status.Phase; got != v1alpha1.KubernetesClusterPhaseReady {
+	if got := h.cluster("prod").Status.Phase; got != computev1.KubernetesClusterPhaseReady {
 		t.Fatalf("phase %s", got)
 	}
-	h.setSpec("prod", func(c *v1alpha1.KubernetesCluster) { c.Spec.Suspended = true })
+	h.setSpec("prod", func(c *computev1.KubernetesCluster) { c.Spec.Suspended = true })
 	h.reconcile("prod")
 	vm, _ = h.vm("prod-a")
 	if vm.Spec.Running {
 		t.Fatal("suspend must stop the worker")
 	}
-	if got := h.cluster("prod").Status.Phase; got != v1alpha1.KubernetesClusterPhaseProvisioning {
+	if got := h.cluster("prod").Status.Phase; got != computev1.KubernetesClusterPhaseProvisioning {
 		t.Fatalf("suspending phase %s", got)
 	}
 	h.setVMPhase("prod-a", "Stopped")
 	h.reconcile("prod")
-	if got := h.cluster("prod").Status.Phase; got != v1alpha1.KubernetesClusterPhaseSuspended {
+	if got := h.cluster("prod").Status.Phase; got != computev1.KubernetesClusterPhaseSuspended {
 		t.Fatalf("suspended phase %s", got)
 	}
 	if _, found := h.k0smotronCluster("prod"); !found {
 		t.Fatal("the control plane keeps running")
 	}
-	h.setSpec("prod", func(c *v1alpha1.KubernetesCluster) { c.Spec.Suspended = false })
+	h.setSpec("prod", func(c *computev1.KubernetesCluster) { c.Spec.Suspended = false })
 	h.reconcile("prod")
 	vm, _ = h.vm("prod-a")
 	if !vm.Spec.Running {
@@ -422,7 +423,7 @@ func TestAReadyClusterReportsItsWorkersAndKubeconfig(t *testing.T) {
 	h.setVMPhase("prod-a", "Running")
 	h.reconcile("prod")
 	status := h.cluster("prod").Status
-	if status.Phase != v1alpha1.KubernetesClusterPhaseReady || !status.ControlPlane.Ready || status.KubeconfigSecret != "prod-kubeconfig" {
+	if status.Phase != computev1.KubernetesClusterPhaseReady || !status.ControlPlane.Ready || status.KubeconfigSecret != "prod-kubeconfig" {
 		t.Fatalf("status %+v", status)
 	}
 	if len(status.Workers) != 1 || status.Workers[0].VM != "prod-a" || status.Workers[0].Phase != "Running" {
@@ -448,7 +449,7 @@ func TestTheControlPlaneIsNotReadyWithoutTheKubeconfig(t *testing.T) {
 }
 
 func TestAForeignVMWithTheWorkerNameIsAConflict(t *testing.T) {
-	h := newHarness(t, &v1alpha1.VirtualMachine{ObjectMeta: metav1.ObjectMeta{Namespace: fixtureNamespace, Name: "prod-a"}, Spec: v1alpha1.VirtualMachineSpec{InstanceType: "u1.nano", RootDisk: v1alpha1.VMRootDisk{SizeGi: 1}}})
+	h := newHarness(t, &computev1.VirtualMachine{ObjectMeta: metav1.ObjectMeta{Namespace: fixtureNamespace, Name: "prod-a"}, Spec: computev1.VirtualMachineSpec{InstanceType: "u1.nano", RootDisk: computev1.VMRootDisk{SizeGi: 1}}})
 	h.create(testCluster2("prod"))
 	provisioned(t, h, "prod")
 	h.reconcile("prod")
@@ -511,7 +512,7 @@ func TestClusterOfPodMapsOnlyPodsOfAStatefulSetOfTheCluster(t *testing.T) {
 }
 func TestUsesFilters(t *testing.T) {
 	cluster := testCluster2("prod")
-	cluster.Spec.Workers = []v1alpha1.KubernetesWorker{testWorker("a")}
+	cluster.Spec.Workers = []computev1.KubernetesWorker{testWorker("a")}
 	if !usesSubnet(*cluster, "default") || usesSubnet(*cluster, "other") {
 		t.Error("subnet filter")
 	}
@@ -649,7 +650,7 @@ func TestAStuckTokenRequestOfARemovedWorkerSetsACondition(t *testing.T) {
 	if err := h.client.Update(context.Background(), request); err != nil {
 		t.Fatal(err)
 	}
-	h.setSpec("prod", func(c *v1alpha1.KubernetesCluster) { c.Spec.Workers = c.Spec.Workers[1:] })
+	h.setSpec("prod", func(c *computev1.KubernetesCluster) { c.Spec.Workers = c.Spec.Workers[1:] })
 	h.reconcile("prod")
 	if _, reason := h.readyReason("prod"); reason == ReasonWorkerCleanupPending {
 		t.Fatal("a fresh deletion is not stuck")

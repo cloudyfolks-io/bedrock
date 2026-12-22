@@ -13,7 +13,9 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	iamv1 "github.com/cloudyfolks-io/bedrock/api/iam/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/settings"
 	"github.com/cloudyfolks-io/bedrock/internal/ssa"
 )
@@ -55,8 +57,8 @@ func podNetworkBinding(policy podNetworkPolicy, actions []admissionregistrationv
 	binding := &admissionregistrationv1.ValidatingAdmissionPolicyBinding{
 		TypeMeta: metav1.TypeMeta{APIVersion: admissionregistrationv1.SchemeGroupVersion.String(), Kind: "ValidatingAdmissionPolicyBinding"},
 		ObjectMeta: metav1.ObjectMeta{Name: policy.name, Labels: map[string]string{
-			v1alpha1.LabelKind: "ValidatingAdmissionPolicyBinding",
-			v1alpha1.LabelName: policy.name,
+			commonv1.LabelKind: "ValidatingAdmissionPolicyBinding",
+			commonv1.LabelName: policy.name,
 		}},
 		Spec: admissionregistrationv1.ValidatingAdmissionPolicyBindingSpec{PolicyName: policy.name, ValidationActions: actions},
 	}
@@ -97,7 +99,7 @@ func (r *PodNetworkAdmissionReconciler) Reconcile(ctx context.Context, _ reconci
 		return reconcile.Result{}, r.remove(ctx)
 	}
 	for _, binding := range bindings {
-		if err := ssa.Apply(ctx, r.Client, binding, v1alpha1.TenancyFieldManager); err != nil {
+		if err := ssa.Apply(ctx, r.Client, binding, iamv1.TenancyFieldManager); err != nil {
 			return reconcile.Result{}, err
 		}
 	}
@@ -123,7 +125,7 @@ func (r *PodNetworkAdmissionReconciler) SetupWithManager(mgr ctrl.Manager) error
 	binding := predicate.NewPredicateFuncs(func(obj client.Object) bool { return isPodNetworkBinding(obj.GetName()) })
 	return ctrl.NewControllerManagedBy(mgr).
 		Named(podNetworkAdmissionID).
-		Watches(&v1alpha1.Setting{}, handler.EnqueueRequestsFromMapFunc(toPodNetworkAdmission), builder.WithPredicates(setting)).
+		Watches(&platformv1.Setting{}, handler.EnqueueRequestsFromMapFunc(toPodNetworkAdmission), builder.WithPredicates(setting)).
 		Watches(&admissionregistrationv1.ValidatingAdmissionPolicyBinding{}, handler.EnqueueRequestsFromMapFunc(toPodNetworkAdmission), builder.WithPredicates(binding)).
 		Complete(r)
 }

@@ -9,25 +9,26 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	iamv1 "github.com/cloudyfolks-io/bedrock/api/iam/v1alpha1"
+	networkv1 "github.com/cloudyfolks-io/bedrock/api/network/v1alpha1"
 )
 
-func projectsOfTenant(tenant string, projects []v1alpha1.Project) []v1alpha1.Project {
-	return slices.DeleteFunc(slices.Clone(projects), func(project v1alpha1.Project) bool {
+func projectsOfTenant(tenant string, projects []iamv1.Project) []iamv1.Project {
+	return slices.DeleteFunc(slices.Clone(projects), func(project iamv1.Project) bool {
 		return project.Spec.TenantRef != tenant
 	})
 }
 
-func networksOfTenant(tenant string, networks []v1alpha1.Network) []v1alpha1.Network {
-	return slices.DeleteFunc(slices.Clone(networks), func(network v1alpha1.Network) bool {
+func networksOfTenant(tenant string, networks []networkv1.Network) []networkv1.Network {
+	return slices.DeleteFunc(slices.Clone(networks), func(network networkv1.Network) bool {
 		return network.Spec.TenantRef != tenant
 	})
 }
 
-func projectNamespaces(tenant string, projects []v1alpha1.Project) []string {
+func projectNamespaces(tenant string, projects []iamv1.Project) []string {
 	namespaces := make([]string, 0, len(projects))
 	for _, project := range projects {
-		namespaces = append(namespaces, v1alpha1.ProjectNamespace(tenant, project.Name))
+		namespaces = append(namespaces, iamv1.ProjectNamespace(tenant, project.Name))
 	}
 	return namespaces
 }
@@ -45,7 +46,7 @@ func countElasticIPs(ctx context.Context, reader client.Reader, namespaces []str
 		return 0, nil
 	}
 	list := &metav1.PartialObjectMetadataList{}
-	list.SetGroupVersionKind(v1alpha1.GroupVersion.WithKind("ElasticIPList"))
+	list.SetGroupVersionKind(networkv1.GroupVersion.WithKind("ElasticIPList"))
 	if err := reader.List(ctx, list); err != nil {
 		return 0, err
 	}
@@ -59,7 +60,7 @@ func countElasticIPs(ctx context.Context, reader client.Reader, namespaces []str
 }
 
 func tenantOfProject(_ context.Context, obj client.Object) []reconcile.Request {
-	project, ok := obj.(*v1alpha1.Project)
+	project, ok := obj.(*iamv1.Project)
 	if !ok {
 		return nil
 	}
@@ -67,7 +68,7 @@ func tenantOfProject(_ context.Context, obj client.Object) []reconcile.Request {
 }
 
 func tenantOfNetwork(_ context.Context, obj client.Object) []reconcile.Request {
-	network, ok := obj.(*v1alpha1.Network)
+	network, ok := obj.(*networkv1.Network)
 	if !ok {
 		return nil
 	}

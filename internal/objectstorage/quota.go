@@ -7,7 +7,7 @@ import (
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	storagev1 "github.com/cloudyfolks-io/bedrock/api/storage/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/objectstorage/s3"
 )
 
@@ -25,10 +25,10 @@ type quotaState struct {
 
 type observation struct {
 	quota *quotaState
-	usage *v1alpha1.ObjectStorageBucketUsage
+	usage *storagev1.BucketUsage
 }
 
-func quotaOf(bucket *v1alpha1.ObjectStorageBucket) (bytes, objects int64, err error) {
+func quotaOf(bucket *storagev1.Bucket) (bytes, objects int64, err error) {
 	quota := bucket.Spec.Quota
 	if quota.Bytes != nil {
 		bytes = quota.Bytes.Value()
@@ -42,7 +42,7 @@ func quotaOf(bucket *v1alpha1.ObjectStorageBucket) (bytes, objects int64, err er
 	return bytes, objects, nil
 }
 
-func (r *BucketReconciler) observe(ctx context.Context, bucket *v1alpha1.ObjectStorageBucket, name string) (observation, error) {
+func (r *BucketReconciler) observe(ctx context.Context, bucket *storagev1.Bucket, name string) (observation, error) {
 	bytes, objects, err := quotaOf(bucket)
 	if err != nil {
 		return observation{quota: &quotaState{reason: reasonQuotaInvalid, message: err.Error()}}, nil
@@ -64,7 +64,7 @@ func (r *BucketReconciler) observe(ctx context.Context, bucket *v1alpha1.ObjectS
 	return observation{quota: quota, usage: r.sampleUsage(ctx, bucket, keys, name)}, nil
 }
 
-func (r *BucketReconciler) reconcileQuota(ctx context.Context, bucket *v1alpha1.ObjectStorageBucket, keys s3.Credentials, name string, bytes, objects int64, wanted string, pending bool) *quotaState {
+func (r *BucketReconciler) reconcileQuota(ctx context.Context, bucket *storagev1.Bucket, keys s3.Credentials, name string, bytes, objects int64, wanted string, pending bool) *quotaState {
 	if !pending {
 		return &quotaState{ok: true, reason: "Applied"}
 	}
@@ -85,7 +85,7 @@ func (r *BucketReconciler) reconcileQuota(ctx context.Context, bucket *v1alpha1.
 	return &quotaState{ok: true, reason: "Applied"}
 }
 
-func (r *BucketReconciler) sampleUsage(ctx context.Context, bucket *v1alpha1.ObjectStorageBucket, keys s3.Credentials, name string) *v1alpha1.ObjectStorageBucketUsage {
+func (r *BucketReconciler) sampleUsage(ctx context.Context, bucket *storagev1.Bucket, keys s3.Credentials, name string) *storagev1.BucketUsage {
 	now := r.now()
 	if last := bucket.Status.Usage; last != nil && now.Sub(last.SampledAt.Time) < usageInterval {
 		return nil
@@ -94,7 +94,7 @@ func (r *BucketReconciler) sampleUsage(ctx context.Context, bucket *v1alpha1.Obj
 	if err != nil {
 		return nil
 	}
-	return &v1alpha1.ObjectStorageBucketUsage{Bytes: stats.Bytes, Objects: stats.Objects, SampledAt: metav1.NewTime(now)}
+	return &storagev1.BucketUsage{Bytes: stats.Bytes, Objects: stats.Objects, SampledAt: metav1.NewTime(now)}
 }
 
 func (r *BucketReconciler) now() time.Time {

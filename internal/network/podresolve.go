@@ -7,7 +7,7 @@ import (
 
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 )
 
 type PodRoute struct {
@@ -23,8 +23,8 @@ func ResolvePodNIC(ctx context.Context, reader client.Reader, cfg Config, nic NI
 	if nic.Class != NetworkClassWorkload && nic.Class != NetworkClassManaged {
 		return nic, fmt.Errorf("the pod network class must be workload or managed")
 	}
-	var cluster v1alpha1.Cluster
-	if err := reader.Get(ctx, client.ObjectKey{Name: v1alpha1.ClusterName}, &cluster); err != nil {
+	var cluster platformv1.Cluster
+	if err := reader.Get(ctx, client.ObjectKey{Name: platformv1.ClusterName}, &cluster); err != nil {
 		return nic, err
 	}
 	ranges := ClusterRangesOf(cluster)

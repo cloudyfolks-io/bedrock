@@ -15,7 +15,8 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	iamv1 "github.com/cloudyfolks-io/bedrock/api/iam/v1alpha1"
 )
 
 func projectWorld(t *testing.T) (client.Client, *rest.Config) {
@@ -27,16 +28,16 @@ func projectWorld(t *testing.T) (client.Client, *rest.Config) {
 	return c, cfg
 }
 
-func fetchProject(t *testing.T, c client.Client, name string) *v1alpha1.Project {
+func fetchProject(t *testing.T, c client.Client, name string) *iamv1.Project {
 	t.Helper()
-	project := &v1alpha1.Project{}
+	project := &iamv1.Project{}
 	if !getInto(t, c, name, project) {
 		return nil
 	}
 	return project
 }
 
-func projectReady(t *testing.T, c client.Client, name string, check func(*v1alpha1.Project) bool) {
+func projectReady(t *testing.T, c client.Client, name string, check func(*iamv1.Project) bool) {
 	t.Helper()
 	waitFor(t, func() bool {
 		project := fetchProject(t, c, name)
@@ -44,8 +45,8 @@ func projectReady(t *testing.T, c client.Client, name string, check func(*v1alph
 	})
 }
 
-func hasCondition(conditionType string, status metav1.ConditionStatus, reason string) func(*v1alpha1.Project) bool {
-	return func(project *v1alpha1.Project) bool {
+func hasCondition(conditionType string, status metav1.ConditionStatus, reason string) func(*iamv1.Project) bool {
+	return func(project *iamv1.Project) bool {
 		for _, condition := range project.Status.Conditions {
 			if condition.Type == conditionType {
 				return condition.Status == status && (reason == "" || condition.Reason == reason)
@@ -97,7 +98,7 @@ func TestProjectAddsTheTenantOwnerReference(t *testing.T) {
 	c, _ := projectWorld(t)
 	tenant := tenantWith("acme", "10.100.0.0/16")
 	mustCreate(t, c, tenant, projectFor("shop", "acme"))
-	projectReady(t, c, "shop", func(project *v1alpha1.Project) bool { return len(project.OwnerReferences) == 1 })
+	projectReady(t, c, "shop", func(project *iamv1.Project) bool { return len(project.OwnerReferences) == 1 })
 	ref := fetchProject(t, c, "shop").OwnerReferences[0]
 	if ref.Kind != "Tenant" || ref.UID != tenant.UID || ref.Name != "acme" || (ref.Controller != nil && *ref.Controller) {
 		t.Fatalf("reference = %+v", ref)
@@ -118,7 +119,7 @@ func TestProjectCreatesALabelledNamespace(t *testing.T) {
 	if controllerReferenceUID(namespace.OwnerReferences, "Project") != string(project.UID) {
 		t.Fatalf("owners = %v", namespace.OwnerReferences)
 	}
-	projectReady(t, c, "shop", func(p *v1alpha1.Project) bool { return p.Status.Namespace == "acme-shop" })
+	projectReady(t, c, "shop", func(p *iamv1.Project) bool { return p.Status.Namespace == "acme-shop" })
 }
 
 func TestProjectCreatesTheDefaultNetworkPolicy(t *testing.T) {
@@ -142,10 +143,10 @@ func TestProjectRefusesAForeignNamespace(t *testing.T) {
 	c, _ := projectWorld(t)
 	mustCreate(t, c, namespaceNamed("acme-shop", map[string]string{"team": "x"}), tenantWith("acme", "10.100.0.0/16"), projectFor("shop", "acme"))
 	projectReady(t, c, "shop", hasCondition(ConditionNamespaceReady, metav1.ConditionFalse, ReasonNamespaceConflict))
-	projectReady(t, c, "shop", hasCondition(v1alpha1.ConditionDegraded, metav1.ConditionTrue, ""))
+	projectReady(t, c, "shop", hasCondition(commonv1.ConditionDegraded, metav1.ConditionTrue, ""))
 	namespace := &corev1.Namespace{}
 	getInto(t, c, "acme-shop", namespace)
-	if namespace.Labels["team"] != "x" || namespace.Labels[v1alpha1.LabelTenant] != "" {
+	if namespace.Labels["team"] != "x" || namespace.Labels[commonv1.LabelTenant] != "" {
 		t.Fatalf("labels = %v", namespace.Labels)
 	}
 	if _, found := namespace.Labels[GatingLabel]; found || len(namespace.OwnerReferences) != 0 {
@@ -163,7 +164,7 @@ func TestProjectRefusesKubeSystem(t *testing.T) {
 	projectReady(t, c, "system", hasCondition(ConditionNamespaceReady, metav1.ConditionFalse, ReasonNamespaceConflict))
 	namespace := &corev1.Namespace{}
 	getInto(t, c, "kube-system", namespace)
-	if namespace.Labels[v1alpha1.LabelTenant] != "" || len(namespace.OwnerReferences) != 0 {
+	if namespace.Labels[commonv1.LabelTenant] != "" || len(namespace.OwnerReferences) != 0 {
 		t.Fatalf("kube-system changed: %+v", namespace.ObjectMeta)
 	}
 }
@@ -182,7 +183,7 @@ func TestProjectRefusesATerminatingNamespace(t *testing.T) {
 		return c.Update(context.Background(), project) == nil
 	})
 	projectReady(t, c, "shop", hasCondition(ConditionNamespaceReady, metav1.ConditionFalse, ReasonNamespaceTerminating))
-	projectReady(t, c, "shop", hasCondition(v1alpha1.ConditionProgressing, metav1.ConditionTrue, ""))
+	projectReady(t, c, "shop", hasCondition(commonv1.ConditionProgressing, metav1.ConditionTrue, ""))
 }
 
 func TestProjectOverTheCountCeilingIsNotProvisioned(t *testing.T) {
@@ -190,7 +191,7 @@ func TestProjectOverTheCountCeilingIsNotProvisioned(t *testing.T) {
 	tenant := tenantWith("acme", "10.100.0.0/16")
 	tenant.Spec.Quota.Projects = ptr.To(int32(1))
 	mustCreate(t, c, tenant, projectFor("a-first", "acme"))
-	projectReady(t, c, "a-first", func(p *v1alpha1.Project) bool { return p.Status.Namespace == "acme-a-first" })
+	projectReady(t, c, "a-first", func(p *iamv1.Project) bool { return p.Status.Namespace == "acme-a-first" })
 	mustCreate(t, c, projectFor("b-second", "acme"))
 	projectReady(t, c, "b-second", hasCondition(ConditionAdmitted, metav1.ConditionFalse, ReasonProjectQuotaExceeded))
 	if getInto(t, c, "acme-b-second", &corev1.Namespace{}) {
@@ -209,7 +210,7 @@ func TestProvisionedProjectSurvivesALoweredCeiling(t *testing.T) {
 	tenant.Spec.Quota.Projects = ptr.To(int32(2))
 	mustCreate(t, c, tenant, projectFor("one", "acme"), projectFor("two", "acme"))
 	for _, name := range []string{"one", "two"} {
-		projectReady(t, c, name, func(p *v1alpha1.Project) bool { return p.Status.Namespace != "" })
+		projectReady(t, c, name, func(p *iamv1.Project) bool { return p.Status.Namespace != "" })
 	}
 	waitFor(t, func() bool {
 		if !getInto(t, c, "acme", tenant) {
@@ -232,18 +233,18 @@ func TestProjectMustSetEveryCeilingedResource(t *testing.T) {
 	c, _ := projectWorld(t)
 	cases := []struct {
 		tenant  string
-		ceiling v1alpha1.TenantQuota
+		ceiling iamv1.TenantQuota
 	}{
-		{"cpucap", v1alpha1.TenantQuota{CPU: quantity("8")}},
-		{"memcap", v1alpha1.TenantQuota{Memory: quantity("16Gi")}},
-		{"diskcap", v1alpha1.TenantQuota{Storage: quantity("200Gi")}},
+		{"cpucap", iamv1.TenantQuota{CPU: quantity("8")}},
+		{"memcap", iamv1.TenantQuota{Memory: quantity("16Gi")}},
+		{"diskcap", iamv1.TenantQuota{Storage: quantity("200Gi")}},
 	}
 	for _, c2 := range cases {
 		tenant := tenantWith(c2.tenant, "10.100.0.0/16")
 		tenant.Spec.Quota = c2.ceiling
 		mustCreate(t, c, tenant, projectFor("p"+c2.tenant, c2.tenant))
 		projectReady(t, c, "p"+c2.tenant, hasCondition(ConditionAdmitted, metav1.ConditionFalse, ReasonQuotaRequired))
-		projectReady(t, c, "p"+c2.tenant, hasCondition(v1alpha1.ConditionReady, metav1.ConditionFalse, ReasonQuotaRequired))
+		projectReady(t, c, "p"+c2.tenant, hasCondition(commonv1.ConditionReady, metav1.ConditionFalse, ReasonQuotaRequired))
 		if getInto(t, c, c2.tenant+"-p"+c2.tenant, &corev1.Namespace{}) {
 			t.Fatalf("%s: namespace created without the required quota", c2.tenant)
 		}
@@ -252,7 +253,7 @@ func TestProjectMustSetEveryCeilingedResource(t *testing.T) {
 
 func TestProjectDoesNotProvisionUnderADeletingTenant(t *testing.T) {
 	c, _ := projectWorld(t)
-	tenant := withFinalizer(tenantWith("acme", "10.100.0.0/16"), "test/hold").(*v1alpha1.Tenant)
+	tenant := withFinalizer(tenantWith("acme", "10.100.0.0/16"), "test/hold").(*iamv1.Tenant)
 	mustCreate(t, c, tenant)
 	if err := c.Delete(context.Background(), tenant); err != nil {
 		t.Fatal(err)

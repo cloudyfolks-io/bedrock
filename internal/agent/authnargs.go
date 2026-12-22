@@ -10,7 +10,7 @@ import (
 
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/audit"
 	"github.com/cloudyfolks-io/bedrock/internal/authn/apiserver"
 )
@@ -18,7 +18,7 @@ import (
 const authnConfigFlag = "--authentication-config"
 
 func EnableAuthnArgs(ctx context.Context, c client.Client, deps Deps) error {
-	var own v1alpha1.Host
+	var own platformv1.Host
 	if err := c.Get(ctx, client.ObjectKey{Name: deps.Node}, &own); err != nil {
 		return client.IgnoreNotFound(err)
 	}
@@ -35,7 +35,7 @@ func EnableAuthnArgs(ctx context.Context, c client.Client, deps Deps) error {
 	if wanted, _ := authnRestartWanted(deps.Root, service); !wanted {
 		return nil
 	}
-	if !v1alpha1.AuthnRestartGrantFresh(own, deps.Now()) {
+	if !platformv1.AuthnRestartGrantFresh(own, deps.Now()) {
 		return nil
 	}
 	return restartForAuthn(ctx, deps)

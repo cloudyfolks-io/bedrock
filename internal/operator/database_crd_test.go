@@ -7,20 +7,20 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	databasev1 "github.com/cloudyfolks-io/bedrock/api/database/v1alpha1"
 )
 
-func newDatabase(name, engine string) *v1alpha1.Database {
-	return &v1alpha1.Database{
+func newDatabase(name, engine string) *databasev1.Database {
+	return &databasev1.Database{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "default"},
-		Spec: v1alpha1.DatabaseSpec{
+		Spec: databasev1.DatabaseSpec{
 			Engine: engine, Version: "17", Class: "small", StorageGi: 10,
-			Backup: v1alpha1.DatabaseBackupSpec{Enabled: engine != "valkey"},
+			Backup: databasev1.DatabaseBackupSpec{Enabled: engine != "valkey"},
 		},
 	}
 }
 
-func reload(t *testing.T, c client.Client, obj *v1alpha1.Database) {
+func reload(t *testing.T, c client.Client, obj *databasev1.Database) {
 	t.Helper()
 	if err := c.Get(context.Background(), client.ObjectKeyFromObject(obj), obj); err != nil {
 		t.Fatal(err)
@@ -39,11 +39,11 @@ func TestDatabaseValidation(t *testing.T) {
 		t.Fatalf("defaults not applied: %+v", good.Spec)
 	}
 
-	good.Status.Phase = v1alpha1.DatabasePhaseReady
-	good.Status.Addresses = []v1alpha1.DatabaseAddress{{Subnet: "default", IP: "10.0.0.5", Port: 5432}}
+	good.Status.Phase = databasev1.DatabasePhaseReady
+	good.Status.Addresses = []databasev1.DatabaseAddress{{Subnet: "default", IP: "10.0.0.5", Port: 5432}}
 	good.Status.Instances = 1
-	good.Status.Backup = &v1alpha1.DatabaseBackupStatus{SizeBytes: 12, Items: []v1alpha1.DatabaseBackupItem{{ID: "b1", Phase: "completed"}}}
-	good.Status.Stats = &v1alpha1.DatabaseStats{Connections: 3}
+	good.Status.Backup = &databasev1.DatabaseBackupStatus{SizeBytes: 12, Items: []databasev1.DatabaseBackupItem{{ID: "b1", Phase: "completed"}}}
+	good.Status.Stats = &databasev1.DatabaseStats{Connections: 3}
 	if err := c.Status().Update(ctx, good); err != nil {
 		t.Fatalf("status must be writable through the status subresource: %v", err)
 	}
@@ -78,13 +78,13 @@ func TestDatabaseValkeyHasNoBackups(t *testing.T) {
 	withBackup.Spec.Backup.Enabled = true
 	createInvalid(t, c, withBackup, "a Valkey database has no backups")
 	withRestore := newDatabase("cache-restore", "valkey")
-	withRestore.Spec.Restore = &v1alpha1.DatabaseRestore{SourceUID: "abc"}
+	withRestore.Spec.Restore = &databasev1.DatabaseRestore{SourceUID: "abc"}
 	createInvalid(t, c, withRestore, "a Valkey database has no restore")
 	mysqlRestore := newDatabase("sql-restore", "mysql")
-	mysqlRestore.Spec.Restore = &v1alpha1.DatabaseRestore{SourceUID: "abc"}
+	mysqlRestore.Spec.Restore = &databasev1.DatabaseRestore{SourceUID: "abc"}
 	createValid(t, c, mysqlRestore)
 	defaulted := newDatabase("cache-default", "valkey")
-	defaulted.Spec.Backup = v1alpha1.DatabaseBackupSpec{}
+	defaulted.Spec.Backup = databasev1.DatabaseBackupSpec{}
 	createValid(t, c, defaulted)
 	reload(t, c, defaulted)
 	if defaulted.Spec.Backup.Enabled {
@@ -107,7 +107,7 @@ func TestDatabaseImmutableFields(t *testing.T) {
 	updateInvalid(t, c, subnet, "subnetRef is immutable")
 
 	restore := db.DeepCopy()
-	restore.Spec.Restore = &v1alpha1.DatabaseRestore{SourceUID: "abc"}
+	restore.Spec.Restore = &databasev1.DatabaseRestore{SourceUID: "abc"}
 	updateInvalid(t, c, restore, "restore is immutable")
 
 	allowed := db.DeepCopy()
@@ -135,7 +135,7 @@ func TestDatabaseRestoreIsImmutableOnceSet(t *testing.T) {
 	c, _ := StartTestEnv(t)
 
 	db := newDatabase("restored", "postgresql")
-	db.Spec.Restore = &v1alpha1.DatabaseRestore{SourceUID: "11111111-2222-3333-4444-555555555555"}
+	db.Spec.Restore = &databasev1.DatabaseRestore{SourceUID: "11111111-2222-3333-4444-555555555555"}
 	createValid(t, c, db)
 
 	changed := db.DeepCopy()
@@ -169,11 +169,11 @@ func TestDatabaseEndpointAddressFormat(t *testing.T) {
 
 	for name, address := range map[string]string{"not-ip": "database", "ipv6": "fd00::5", "range": "10.0.0.256", "cidr": "10.0.0.5/24"} {
 		db := newDatabase("pin-"+name, "postgresql")
-		db.Spec.Endpoint = &v1alpha1.DatabaseEndpointSpec{Address: address}
+		db.Spec.Endpoint = &databasev1.DatabaseEndpointSpec{Address: address}
 		createInvalid(t, c, db, "endpoint.address")
 	}
 	pinned := newDatabase("pin-ok", "postgresql")
-	pinned.Spec.Endpoint = &v1alpha1.DatabaseEndpointSpec{Address: "10.0.0.5"}
+	pinned.Spec.Endpoint = &databasev1.DatabaseEndpointSpec{Address: "10.0.0.5"}
 	createValid(t, c, pinned)
 	reload(t, c, pinned)
 	if pinned.Spec.Endpoint == nil || pinned.Spec.Endpoint.Address != "10.0.0.5" {
@@ -185,7 +185,7 @@ func TestDatabaseEndpointAddressIsImmutable(t *testing.T) {
 	c, _ := StartTestEnv(t)
 
 	pinned := newDatabase("pin-fixed", "postgresql")
-	pinned.Spec.Endpoint = &v1alpha1.DatabaseEndpointSpec{Address: "10.0.0.5"}
+	pinned.Spec.Endpoint = &databasev1.DatabaseEndpointSpec{Address: "10.0.0.5"}
 	createValid(t, c, pinned)
 
 	moved := pinned.DeepCopy()
@@ -198,7 +198,7 @@ func TestDatabaseEndpointAddressIsImmutable(t *testing.T) {
 	plain := newDatabase("pin-late", "postgresql")
 	createValid(t, c, plain)
 	late := plain.DeepCopy()
-	late.Spec.Endpoint = &v1alpha1.DatabaseEndpointSpec{Address: "10.0.0.7"}
+	late.Spec.Endpoint = &databasev1.DatabaseEndpointSpec{Address: "10.0.0.7"}
 	updateInvalid(t, c, late, "endpoint is immutable")
 }
 

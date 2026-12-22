@@ -17,12 +17,12 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	registryv1 "github.com/cloudyfolks-io/bedrock/api/registry/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/platform"
 	"github.com/cloudyfolks-io/bedrock/internal/registry/harbor"
 )
 
-func readyRegistry(name, project string) *v1alpha1.Registry {
+func readyRegistry(name, project string) *registryv1.Registry {
 	reg := registryFor(name, project)
 	reg.Status.ProjectName = project
 	reg.Status.Host = "registry.example.com"
@@ -30,10 +30,10 @@ func readyRegistry(name, project string) *v1alpha1.Registry {
 	return reg
 }
 
-func credentialFor(name, permission string) *v1alpha1.RegistryCredential {
-	return &v1alpha1.RegistryCredential{
+func credentialFor(name, permission string) *registryv1.RegistryCredential {
+	return &registryv1.RegistryCredential{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: tenantNamespace},
-		Spec:       v1alpha1.RegistryCredentialSpec{RegistryRef: v1alpha1.RegistryReference{Name: "images"}, Permission: permission},
+		Spec:       registryv1.RegistryCredentialSpec{RegistryRef: registryv1.RegistryReference{Name: "images"}, Permission: permission},
 	}
 }
 
@@ -56,16 +56,16 @@ func reconcileCredential(t *testing.T, r *CredentialReconciler, name string) ctr
 	return got
 }
 
-func fetchCredential(t *testing.T, c client.Client, name string) *v1alpha1.RegistryCredential {
+func fetchCredential(t *testing.T, c client.Client, name string) *registryv1.RegistryCredential {
 	t.Helper()
-	var credential v1alpha1.RegistryCredential
+	var credential registryv1.RegistryCredential
 	if err := c.Get(context.Background(), client.ObjectKey{Namespace: tenantNamespace, Name: name}, &credential); err != nil {
 		t.Fatal(err)
 	}
 	return &credential
 }
 
-func credentialReady(credential *v1alpha1.RegistryCredential) metav1.Condition {
+func credentialReady(credential *registryv1.RegistryCredential) metav1.Condition {
 	for _, condition := range credential.Status.Conditions {
 		if condition.Type == "Ready" {
 			return condition
@@ -226,7 +226,7 @@ func TestCredentialDeleteRemovesTheRobotAndTheFinalizer(t *testing.T) {
 		t.Fatal(err)
 	}
 	reconcileCredential(t, r, "ci")
-	var gone v1alpha1.RegistryCredential
+	var gone registryv1.RegistryCredential
 	err := c.Get(context.Background(), client.ObjectKey{Namespace: tenantNamespace, Name: "ci"}, &gone)
 	if !apierrors.IsNotFound(err) || len(state.project("acme-images").robots) != 0 {
 		t.Fatalf("object error %v robots %d", err, len(state.project("acme-images").robots))
@@ -244,7 +244,7 @@ func TestCredentialDeleteAfterTheProjectIsGone(t *testing.T) {
 		t.Fatal(err)
 	}
 	reconcileCredential(t, r, "ci")
-	var gone v1alpha1.RegistryCredential
+	var gone registryv1.RegistryCredential
 	if err := c.Get(context.Background(), client.ObjectKey{Namespace: tenantNamespace, Name: "ci"}, &gone); !apierrors.IsNotFound(err) {
 		t.Fatalf("the object stayed: %v", err)
 	}
@@ -354,7 +354,7 @@ func TestCredentialRotatedAfterAdoptionSurvivesARegistryBlip(t *testing.T) {
 	}
 	reconcileCredential(t, r, "ci")
 	password := string(dockerSecret(t, c, "ci").Data["password"])
-	var registry v1alpha1.Registry
+	var registry registryv1.Registry
 	if err := c.Get(context.Background(), client.ObjectKey{Namespace: tenantNamespace, Name: "images"}, &registry); err != nil {
 		t.Fatal(err)
 	}

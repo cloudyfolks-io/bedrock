@@ -27,7 +27,7 @@ func TestDocsDescribeEveryReason(t *testing.T) {
 
 func TestDocsNameTheSettingAndTheSubresources(t *testing.T) {
 	text := containersDoc(t)
-	for _, name := range []string{RuntimeSetting, "containers/logs", "containers/exec", "containers/restart", "count/containers.bedrock.cloudyfolks.io", RuntimeNone} {
+	for _, name := range []string{RuntimeSetting, "containers/logs", "containers/exec", "containers/restart", "count/containers.compute.cloudyfolks.io", RuntimeNone} {
 		if !strings.Contains(text, name) {
 			t.Errorf("docs/containers.md does not mention %s", name)
 		}

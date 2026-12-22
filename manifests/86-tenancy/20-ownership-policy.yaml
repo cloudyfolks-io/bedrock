@@ -9,10 +9,14 @@ spec:
   failurePolicy: Fail
   matchConstraints:
     resourceRules:
-      - apiGroups: [bedrock.cloudyfolks.io]
+      - apiGroups: [iam.cloudyfolks.io]
         apiVersions: [v1alpha1]
         operations: [CREATE, UPDATE, DELETE]
-        resources: [projects, networks]
+        resources: [projects]
+      - apiGroups: [network.cloudyfolks.io]
+        apiVersions: [v1alpha1]
+        operations: [CREATE, UPDATE, DELETE]
+        resources: [networks]
   matchConditions:
     - name: bedrock-identity
       expression: "request.userInfo.username.startsWith('bedrock:')"
@@ -20,10 +24,10 @@ spec:
     - name: tenantRef
       expression: "request.operation == 'DELETE' ? oldObject.spec.tenantRef : object.spec.tenantRef"
   validations:
-    - expression: "authorizer.group('bedrock.cloudyfolks.io').resource('tenants').name(variables.tenantRef).check('manage').allowed()"
+    - expression: "authorizer.group('iam.cloudyfolks.io').resource('tenants').name(variables.tenantRef).check('manage').allowed()"
       messageExpression: "'the user may not manage tenant ' + variables.tenantRef"
       reason: Forbidden
-    - expression: "request.operation != 'UPDATE' || authorizer.group('bedrock.cloudyfolks.io').resource('tenants').name(oldObject.spec.tenantRef).check('manage').allowed()"
+    - expression: "request.operation != 'UPDATE' || authorizer.group('iam.cloudyfolks.io').resource('tenants').name(oldObject.spec.tenantRef).check('manage').allowed()"
       messageExpression: "'the user may not manage tenant ' + oldObject.spec.tenantRef"
       reason: Forbidden
     - expression: "request.resource.resource != 'networks' || request.operation == 'DELETE' || object.metadata.name == variables.tenantRef || object.metadata.name.startsWith(variables.tenantRef + '-')"

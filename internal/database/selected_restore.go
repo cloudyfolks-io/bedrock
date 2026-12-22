@@ -8,7 +8,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	databasev1 "github.com/cloudyfolks-io/bedrock/api/database/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/database/engine"
 	"github.com/cloudyfolks-io/bedrock/internal/database/postgres"
 	"github.com/cloudyfolks-io/bedrock/internal/platform"
@@ -18,7 +18,7 @@ import (
 var errChangedPostgresRestore = errors.New("the existing PostgreSQL bootstrap differs from the UID-bound backup selection")
 
 func (r *Reconciler) checkExistingPostgresRestore(ctx context.Context, in *flow) error {
-	if in.db.Spec.Engine != v1alpha1.DatabaseEnginePostgreSQL {
+	if in.db.Spec.Engine != databasev1.DatabaseEnginePostgreSQL {
 		return nil
 	}
 	selected := in.source != nil && in.source.Postgres != nil
@@ -75,11 +75,11 @@ func (r *Reconciler) applySelectedPostgresStore(ctx context.Context, in *flow, d
 func applyObservedEngineObject(ctx context.Context, c client.Client, desired, current *unstructured.Unstructured) error {
 	obj := desired.DeepCopy()
 	if current == nil {
-		return c.Create(ctx, obj, client.FieldOwner(v1alpha1.DatabaseFieldManager))
+		return c.Create(ctx, obj, client.FieldOwner(databasev1.DatabaseFieldManager))
 	}
 	if current.GetResourceVersion() == "" {
 		return errors.New("the observed engine object has no resource version")
 	}
 	obj.SetResourceVersion(current.GetResourceVersion())
-	return ssa.Apply(ctx, c, obj, v1alpha1.DatabaseFieldManager)
+	return ssa.Apply(ctx, c, obj, databasev1.DatabaseFieldManager)
 }

@@ -15,7 +15,9 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	bedrockapi "github.com/cloudyfolks-io/bedrock/api"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
+	storagev1 "github.com/cloudyfolks-io/bedrock/api/storage/v1alpha1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
@@ -206,7 +208,7 @@ func TestPublicEndpointFallsBackToTheServiceURL(t *testing.T) {
 func endpointWorld(t *testing.T, values map[string]string) (client.Client, *EndpointReconciler) {
 	t.Helper()
 	scheme := runtime.NewScheme()
-	if err := v1alpha1.AddToScheme(scheme); err != nil {
+	if err := bedrockapi.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
 	}
 	if err := corev1.AddToScheme(scheme); err != nil {
@@ -214,7 +216,7 @@ func endpointWorld(t *testing.T, values map[string]string) (client.Client, *Endp
 	}
 	builder := fake.NewClientBuilder().WithScheme(scheme)
 	for key, value := range values {
-		builder = builder.WithObjects(&v1alpha1.Setting{ObjectMeta: metav1.ObjectMeta{Name: key}, Spec: v1alpha1.SettingSpec{Value: value}})
+		builder = builder.WithObjects(&platformv1.Setting{ObjectMeta: metav1.ObjectMeta{Name: key}, Spec: platformv1.SettingSpec{Value: value}})
 	}
 	c := builder.Build()
 	return c, &EndpointReconciler{Client: c}
@@ -240,7 +242,7 @@ func TestEndpointReconcilerMakesAndRemovesTheObjects(t *testing.T) {
 	if !endpointExists(t, c, "cert-manager.io/v1", "Certificate") || !endpointExists(t, c, "traefik.io/v1alpha1", "IngressRoute") {
 		t.Fatal("the objects were not made")
 	}
-	var setting v1alpha1.Setting
+	var setting platformv1.Setting
 	if err := c.Get(context.Background(), client.ObjectKey{Name: "objectstorage.public-host"}, &setting); err != nil {
 		t.Fatal(err)
 	}
@@ -264,7 +266,7 @@ func TestEndpointReconcilerDeletesTheCertificateWhenATLSSecretIsSet(t *testing.T
 	if !endpointExists(t, c, "cert-manager.io/v1", "Certificate") {
 		t.Fatal("no certificate before the TLS secret")
 	}
-	setting := &v1alpha1.Setting{ObjectMeta: metav1.ObjectMeta{Name: "objectstorage.tls-secret"}, Spec: v1alpha1.SettingSpec{Value: "s3-wildcard"}}
+	setting := &platformv1.Setting{ObjectMeta: metav1.ObjectMeta{Name: "objectstorage.tls-secret"}, Spec: platformv1.SettingSpec{Value: "s3-wildcard"}}
 	if err := c.Create(context.Background(), setting); err != nil {
 		t.Fatal(err)
 	}
@@ -315,7 +317,7 @@ func TestBucketStatusShowsThePublicEndpoint(t *testing.T) {
 	rules := Rules{PublicHost: "s3.example.test", MaxBuckets: 100}
 	r := bucketReconcilerWith(url, rules)
 	accountReady(t, "acme-prod")
-	createBucket(t, "acme-prod", "data", v1alpha1.ObjectStorageBucketSpec{})
+	createBucket(t, "acme-prod", "data", storagev1.BucketSpec{})
 	settle(t, r, "acme-prod", "data")
 	if got := readBucket(t, "acme-prod", "data").Status.Endpoint; got != "https://s3.example.test" {
 		t.Fatalf("endpoint %q", got)
@@ -327,7 +329,7 @@ func TestUserSecretShowsThePublicEndpoint(t *testing.T) {
 	_, iamURL := newFakeIAM(t)
 	r := userReconcilerAt(iamURL)
 	r.Rules = rulesOf(Rules{PublicHost: "s3.example.test", MaxBuckets: 100})
-	readyUser(t, r, "acme-prod", "app", v1alpha1.ObjectStorageUserSpec{Permission: "read"})
+	readyUser(t, r, "acme-prod", "app", storagev1.BucketUserSpec{Permission: "read"})
 	secret, found := readSecret(t, "acme-prod", "app-s3")
 	if !found || string(secret.Data["Endpoint"]) != "https://s3.example.test" {
 		t.Fatalf("secret %+v", secret)
@@ -464,7 +466,7 @@ func TestEndpointReconcilerRemovesTheMiddlewareWhenTheSettingIsOff(t *testing.T)
 	if _, found := middlewareOf(t, c); !found {
 		t.Fatal("no middleware before the setting is emptied")
 	}
-	setting := &v1alpha1.Setting{ObjectMeta: metav1.ObjectMeta{Name: "objectstorage.rate-limit"}, Spec: v1alpha1.SettingSpec{Value: "off"}}
+	setting := &platformv1.Setting{ObjectMeta: metav1.ObjectMeta{Name: "objectstorage.rate-limit"}, Spec: platformv1.SettingSpec{Value: "off"}}
 	if err := c.Create(context.Background(), setting); err != nil {
 		t.Fatal(err)
 	}

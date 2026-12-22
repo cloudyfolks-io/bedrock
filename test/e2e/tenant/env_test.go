@@ -22,14 +22,13 @@ import (
 )
 
 const (
-	bedrockGroupVersion = "bedrock.cloudyfolks.io/v1alpha1"
-	requestTimeout      = time.Minute
-	pollInterval        = 3 * time.Second
+	requestTimeout = time.Minute
+	pollInterval   = 3 * time.Second
 )
 
 var (
-	bedrockVirtualMachine = schema.GroupVersionKind{Group: "bedrock.cloudyfolks.io", Version: "v1alpha1", Kind: "VirtualMachine"}
-	bedrockSetting        = schema.GroupVersionKind{Group: "bedrock.cloudyfolks.io", Version: "v1alpha1", Kind: "Setting"}
+	bedrockVirtualMachine = schema.GroupVersionKind{Group: "compute.cloudyfolks.io", Version: "v1alpha1", Kind: "VirtualMachine"}
+	bedrockSetting        = schema.GroupVersionKind{Group: "platform.cloudyfolks.io", Version: "v1alpha1", Kind: "Setting"}
 	kubevirtInstance      = schema.GroupVersionKind{Group: "kubevirt.io", Version: "v1", Kind: "VirtualMachineInstance"}
 	kubevirtMigration     = schema.GroupVersionKind{Group: "kubevirt.io", Version: "v1", Kind: "VirtualMachineInstanceMigration"}
 	kubevirtSnapshot      = schema.GroupVersionKind{Group: "snapshot.kubevirt.io", Version: "v1beta1", Kind: "VirtualMachineSnapshot"}
@@ -128,7 +127,7 @@ func (e env) consoleURL(path string) string {
 }
 
 func (e env) vmPath(subresource string) string {
-	return "/apis/bedrock.cloudyfolks.io/v1alpha1/namespaces/" + e.namespace + "/virtualmachines/" + e.vm + "/" + subresource
+	return "/apis/compute.cloudyfolks.io/v1alpha1/namespaces/" + e.namespace + "/virtualmachines/" + e.vm + "/" + subresource
 }
 
 func (e env) bearer(t *testing.T, token, method, rawURL string) (int, []byte) {

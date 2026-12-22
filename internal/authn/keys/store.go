@@ -13,7 +13,8 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	iamv1 "github.com/cloudyfolks-io/bedrock/api/iam/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/authn/secret"
 	"github.com/cloudyfolks-io/bedrock/internal/release"
 )
@@ -24,7 +25,7 @@ const (
 )
 
 func Load(ctx context.Context, c client.Reader) ([]Key, error) {
-	var list v1alpha1.SigningKeyList
+	var list iamv1.SigningKeyList
 	if err := c.List(ctx, &list, client.InNamespace(release.SystemNamespace)); err != nil {
 		return nil, err
 	}
@@ -41,12 +42,12 @@ func Load(ctx context.Context, c client.Reader) ([]Key, error) {
 	return loaded, nil
 }
 
-func Usable(ctx context.Context, c client.Reader, item v1alpha1.SigningKey) (bool, error) {
+func Usable(ctx context.Context, c client.Reader, item iamv1.SigningKey) (bool, error) {
 	_, ok, err := resolve(ctx, c, item)
 	return ok, err
 }
 
-func resolve(ctx context.Context, c client.Reader, item v1alpha1.SigningKey) (Key, bool, error) {
+func resolve(ctx context.Context, c client.Reader, item iamv1.SigningKey) (Key, bool, error) {
 	var stored corev1.Secret
 	err := c.Get(ctx, client.ObjectKey{Namespace: release.SystemNamespace, Name: item.Spec.SecretRef}, &stored)
 	if apierrors.IsNotFound(err) {
@@ -67,24 +68,24 @@ func Save(ctx context.Context, c client.Client, key Key) error {
 	if err != nil {
 		return err
 	}
-	signing := v1alpha1.SigningKey{
+	signing := iamv1.SigningKey{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      key.ID,
 			Namespace: release.SystemNamespace,
-			Labels:    map[string]string{v1alpha1.LabelKind: "SigningKey", v1alpha1.LabelName: key.ID},
+			Labels:    map[string]string{commonv1.LabelKind: "SigningKey", commonv1.LabelName: key.ID},
 		},
-		Spec: v1alpha1.SigningKeySpec{
-			Algorithm:   v1alpha1.AlgorithmES256,
+		Spec: iamv1.SigningKeySpec{
+			Algorithm:   iamv1.AlgorithmES256,
 			SecretRef:   key.ID,
 			NotBefore:   metav1.NewTime(key.NotBefore),
 			RetireAfter: metav1.NewTime(key.RetireAfter),
 		},
 	}
-	owner := client.FieldOwner(v1alpha1.AuthnFieldManager)
+	owner := client.FieldOwner(iamv1.AuthnFieldManager)
 	if err := c.Create(ctx, &signing, owner); err != nil {
 		return err
 	}
-	signing.TypeMeta = metav1.TypeMeta{APIVersion: v1alpha1.GroupVersion.String(), Kind: "SigningKey"}
+	signing.TypeMeta = metav1.TypeMeta{APIVersion: iamv1.GroupVersion.String(), Kind: "SigningKey"}
 	if err := c.Create(ctx, secret.Object(&signing, key.ID, map[string][]byte{secretKey: encoded}), owner); err != nil {
 		return errors.Join(err, c.Delete(ctx, &signing))
 	}
@@ -95,7 +96,7 @@ func Delete(ctx context.Context, c client.Client, key Key) error {
 	meta := metav1.ObjectMeta{Name: key.ID, Namespace: release.SystemNamespace}
 	return errors.Join(
 		client.IgnoreNotFound(c.Delete(ctx, &corev1.Secret{ObjectMeta: meta})),
-		client.IgnoreNotFound(c.Delete(ctx, &v1alpha1.SigningKey{ObjectMeta: meta})),
+		client.IgnoreNotFound(c.Delete(ctx, &iamv1.SigningKey{ObjectMeta: meta})),
 	)
 }
 

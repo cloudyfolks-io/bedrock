@@ -128,7 +128,7 @@ func dialConsole(ctx context.Context, cfg *rest.Config, proxy *url.URL, namespac
 	if err != nil {
 		return nil, err
 	}
-	target := proxy.JoinPath("apis/bedrock.cloudyfolks.io/v1alpha1/namespaces", namespace, "virtualmachines", name, "console", console)
+	target := proxy.JoinPath("apis/compute.cloudyfolks.io/v1alpha1/namespaces", namespace, "virtualmachines", name, "console", console)
 	target.Scheme = "wss"
 	dialer := websocket.Dialer{Proxy: http.ProxyFromEnvironment, TLSClientConfig: tlsConfig, HandshakeTimeout: handshakeTimeout}
 	if cfg.Proxy != nil {
@@ -184,7 +184,7 @@ func refusal(response *http.Response, namespace, name, console, flags string) er
 	case http.StatusForbidden:
 		hint = fmt.Sprintf("You need get on virtualmachines/console/%s in the namespace %s: ask for the role editor or owner of the project", console, namespace)
 	case http.StatusNotFound:
-		hint = fmt.Sprintf("See the virtual machines with kubectl get virtualmachines.bedrock.cloudyfolks.io -n %s%s", namespace, flags)
+		hint = fmt.Sprintf("See the virtual machines with kubectl get virtualmachines.compute.cloudyfolks.io -n %s%s", namespace, flags)
 	}
 	return fmt.Errorf("console of %s/%s refused: %d %s\n%s", namespace, name, response.StatusCode, detail, hint)
 }

@@ -7,17 +7,17 @@ import (
 
 	"k8s.io/apimachinery/pkg/types"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	storagev1 "github.com/cloudyfolks-io/bedrock/api/storage/v1alpha1"
 )
 
-func fixtureUser(spec v1alpha1.ObjectStorageUserSpec) *v1alpha1.ObjectStorageUser {
-	user := &v1alpha1.ObjectStorageUser{Spec: spec}
+func fixtureUser(spec storagev1.BucketUserSpec) *storagev1.BucketUser {
+	user := &storagev1.BucketUser{Spec: spec}
 	user.Name, user.Namespace, user.UID = "app", "acme-prod", types.UID("uid-1")
 	return user
 }
 
-func fixtureBucket(spec v1alpha1.ObjectStorageBucketSpec) *v1alpha1.ObjectStorageBucket {
-	bucket := &v1alpha1.ObjectStorageBucket{Spec: spec}
+func fixtureBucket(spec storagev1.BucketSpec) *storagev1.Bucket {
+	bucket := &storagev1.Bucket{Spec: spec}
 	bucket.Name, bucket.Namespace, bucket.UID = "data", "acme-prod", types.UID("uid-2")
 	return bucket
 }
@@ -67,7 +67,7 @@ func TestCredentialsSecretName(t *testing.T) {
 }
 
 func TestCephUser(t *testing.T) {
-	user := fixtureUser(v1alpha1.ObjectStorageUserSpec{DisplayName: "App", Permission: "read"})
+	user := fixtureUser(storagev1.BucketUserSpec{DisplayName: "App", Permission: "read"})
 	got := CephUser(user, Project{Namespace: "acme-prod", Tenant: "acme", Name: "prod"})
 	want := map[string]any{
 		"apiVersion": "ceph.rook.io/v1",
@@ -75,7 +75,7 @@ func TestCephUser(t *testing.T) {
 		"metadata": map[string]any{
 			"name":        "acme-prod.app",
 			"namespace":   "rook-ceph",
-			"labels":      labelsOf("ObjectStorageUser", "app"),
+			"labels":      labelsOf("BucketUser", "app"),
 			"annotations": map[string]any{"bedrock.cloudyfolks.io/owner-uid": "uid-1", "bedrock.cloudyfolks.io/owner-namespace": "acme-prod"},
 		},
 		"spec": map[string]any{
@@ -90,7 +90,7 @@ func TestCephUser(t *testing.T) {
 }
 
 func TestCephUserSuspended(t *testing.T) {
-	user := fixtureUser(v1alpha1.ObjectStorageUserSpec{Permission: "read", Suspended: true})
+	user := fixtureUser(storagev1.BucketUserSpec{Permission: "read", Suspended: true})
 	spec := CephUser(user, Project{Namespace: "acme-prod", Tenant: "acme", Name: "prod"}).Object["spec"].(map[string]any)
 	if mask, found := spec["opMask"]; !found || !reflect.DeepEqual(mask, []any{}) {
 		t.Fatalf("spec %+v", spec)
@@ -108,7 +108,7 @@ func TestS3BucketName(t *testing.T) {
 		{"cut at a dash", "acme-prod", strings.Repeat("a", 52) + "-bcd", "", "acme-prod-" + strings.Repeat("a", 52)},
 	}
 	for _, tc := range cases {
-		bucket := fixtureBucket(v1alpha1.ObjectStorageBucketSpec{BucketName: tc.chosen})
+		bucket := fixtureBucket(storagev1.BucketSpec{BucketName: tc.chosen})
 		bucket.Namespace, bucket.Name = tc.namespace, tc.object
 		if got := S3BucketName(bucket); got != tc.want || len(got) > 63 {
 			t.Fatalf("%s: got %q", tc.name, got)

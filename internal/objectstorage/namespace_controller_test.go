@@ -13,7 +13,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/event"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	storagev1 "github.com/cloudyfolks-io/bedrock/api/storage/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/platform"
 )
 
@@ -33,8 +33,8 @@ func ownedRook(t *testing.T, apiVersionKind [2]string, name string, owner platfo
 func goneProjectObjects(t *testing.T, gone string) {
 	t.Helper()
 	ownedRook(t, [2]string{"ceph.rook.io/v1", "CephObjectStoreAccount"}, gone, platform.Owner{Kind: "Namespace", Name: gone, UID: types.UID("old"), Tenant: "gone", Project: "prod"})
-	ownedRook(t, [2]string{"ceph.rook.io/v1", "CephObjectStoreUser"}, gone+".app", platform.Owner{Kind: "ObjectStorageUser", Name: "app", Namespace: gone, UID: types.UID("old"), Tenant: "gone", Project: "prod"})
-	ownedRook(t, [2]string{"ceph.rook.io/v1", "CephObjectStoreUser"}, "acme-prod.app", platform.Owner{Kind: "ObjectStorageUser", Name: "app", Namespace: "acme-prod", UID: types.UID("live"), Tenant: "acme", Project: "prod"})
+	ownedRook(t, [2]string{"ceph.rook.io/v1", "CephObjectStoreUser"}, gone+".app", platform.Owner{Kind: "BucketUser", Name: "app", Namespace: gone, UID: types.UID("old"), Tenant: "gone", Project: "prod"})
+	ownedRook(t, [2]string{"ceph.rook.io/v1", "CephObjectStoreUser"}, "acme-prod.app", platform.Owner{Kind: "BucketUser", Name: "app", Namespace: "acme-prod", UID: types.UID("live"), Tenant: "acme", Project: "prod"})
 	ownedRook(t, [2]string{"ceph.rook.io/v1", "CephObjectStoreAccount"}, "acme-prod", platform.Owner{Kind: "Namespace", Name: "acme-prod", UID: types.UID("live"), Tenant: "acme", Project: "prod"})
 	ownedRook(t, [2]string{"ceph.rook.io/v1", "CephObjectStoreUser"}, "bedrock-admin", platform.Owner{})
 }
@@ -90,7 +90,7 @@ func TestNamespaceWaitsForTheTenantObjects(t *testing.T) {
 	fresh(t)
 	goneProjectObjects(t, "waiting-prod")
 	createNamespaceNamed(t, "waiting-prod")
-	createUser(t, "waiting-prod", "app", v1alpha1.ObjectStorageUserSpec{Permission: "read"})
+	createUser(t, "waiting-prod", "app", storagev1.BucketUserSpec{Permission: "read"})
 	deleteNamespaceRecord(t, "waiting-prod")
 	if result := reconcileNamespace(t, "waiting-prod"); result.RequeueAfter == 0 {
 		t.Fatalf("result %+v", result)
@@ -98,7 +98,7 @@ func TestNamespaceWaitsForTheTenantObjects(t *testing.T) {
 	if !rookNames(t, "CephObjectStoreAccount")["waiting-prod"] {
 		t.Fatal("the account was removed while a user remained")
 	}
-	if err := testClient.Delete(context.Background(), &v1alpha1.ObjectStorageUser{ObjectMeta: metav1.ObjectMeta{Name: "app", Namespace: "waiting-prod"}}); err != nil {
+	if err := testClient.Delete(context.Background(), &storagev1.BucketUser{ObjectMeta: metav1.ObjectMeta{Name: "app", Namespace: "waiting-prod"}}); err != nil {
 		t.Fatal(err)
 	}
 	if result := reconcileNamespace(t, "waiting-prod"); result.RequeueAfter != 0 {
@@ -127,7 +127,7 @@ func deleteNamespaceRecord(t *testing.T, name string) {
 
 func TestOwnerExists(t *testing.T) {
 	fresh(t)
-	createUser(t, "acme-prod", "app", v1alpha1.ObjectStorageUserSpec{Permission: "read"})
+	createUser(t, "acme-prod", "app", storagev1.BucketUserSpec{Permission: "read"})
 	user := readUser(t, "acme-prod", "app")
 	project := loadedProject(t, "acme-prod")
 	exists := OwnerExists(testClient)
@@ -136,9 +136,9 @@ func TestOwnerExists(t *testing.T) {
 		owner platform.Owner
 		want  bool
 	}{
-		{"live user", platform.Owner{Kind: "ObjectStorageUser", Name: "app", Namespace: "acme-prod", UID: user.UID}, true},
-		{"recreated user", platform.Owner{Kind: "ObjectStorageUser", Name: "app", Namespace: "acme-prod", UID: types.UID("old")}, false},
-		{"missing user", platform.Owner{Kind: "ObjectStorageUser", Name: "none", Namespace: "acme-prod", UID: user.UID}, false},
+		{"live user", platform.Owner{Kind: "BucketUser", Name: "app", Namespace: "acme-prod", UID: user.UID}, true},
+		{"recreated user", platform.Owner{Kind: "BucketUser", Name: "app", Namespace: "acme-prod", UID: types.UID("old")}, false},
+		{"missing user", platform.Owner{Kind: "BucketUser", Name: "none", Namespace: "acme-prod", UID: user.UID}, false},
 		{"live namespace", platform.Owner{Kind: "Namespace", Name: "acme-prod", UID: project.UID}, true},
 		{"recreated namespace", platform.Owner{Kind: "Namespace", Name: "acme-prod", UID: types.UID("old")}, false},
 		{"missing namespace", platform.Owner{Kind: "Namespace", Name: "vanished-prod", UID: project.UID}, false},

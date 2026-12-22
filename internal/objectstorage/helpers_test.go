@@ -16,7 +16,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	storagev1 "github.com/cloudyfolks-io/bedrock/api/storage/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/objectstorage/s3"
 )
 
@@ -128,7 +128,7 @@ func makeRookUserReady(t *testing.T, name string) {
 	createRookKeys(t, name, fakeRookKeys())
 }
 
-func readyUser(t *testing.T, r *UserReconciler, namespace, name string, spec v1alpha1.ObjectStorageUserSpec) {
+func readyUser(t *testing.T, r *UserReconciler, namespace, name string, spec storagev1.BucketUserSpec) {
 	t.Helper()
 	createStore(t, "Ready")
 	createUser(t, namespace, name, spec)

@@ -20,7 +20,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	sigyaml "sigs.k8s.io/yaml"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	computev1 "github.com/cloudyfolks-io/bedrock/api/compute/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/network"
 	"github.com/cloudyfolks-io/bedrock/internal/network/fabric"
 	"github.com/cloudyfolks-io/bedrock/internal/network/fabrictest"
@@ -30,9 +31,9 @@ const testVIP = "100.69.0.7"
 
 var testPool = []string{"10.100.0.10", "10.100.0.11", "10.100.0.12"}
 
-func haCluster() v1alpha1.KubernetesCluster {
+func haCluster() computev1.KubernetesCluster {
 	cluster := testCluster()
-	cluster.Spec.ControlPlane.Replicas = ptr.To(v1alpha1.ControlPlaneReplicasHighlyAvailable)
+	cluster.Spec.ControlPlane.Replicas = ptr.To(computev1.ControlPlaneReplicasHighlyAvailable)
 	return cluster
 }
 
@@ -146,7 +147,7 @@ func TestRenderHighlyAvailablePatchesAttachBothStatefulSets(t *testing.T) {
 
 func TestRenderSingleControlPlaneStaysOnKine(t *testing.T) {
 	cluster := testCluster()
-	cluster.Spec.ControlPlane.Replicas = ptr.To(v1alpha1.ControlPlaneReplicasSingle)
+	cluster.Spec.ControlPlane.Replicas = ptr.To(computev1.ControlPlaneReplicasSingle)
 	obj, err := RenderControlPlane(ControlPlaneInput{Cluster: cluster, Labels: testLabels, Address: "10.100.0.10"})
 	if err != nil {
 		t.Fatal(err)
@@ -271,8 +272,8 @@ func TestClusterOfPodMapsTheEtcdPods(t *testing.T) {
 func TestAnotherClustersPodAddressesAreTaken(t *testing.T) {
 	other := haCluster()
 	other.Name = "other"
-	other.Status.ControlPlane = v1alpha1.KubernetesControlPlaneStatus{Address: testVIP, PodAddresses: testPool}
-	taken := takenAddresses(nil, []v1alpha1.KubernetesCluster{other}, testCluster())
+	other.Status.ControlPlane = computev1.KubernetesControlPlaneStatus{Address: testVIP, PodAddresses: testPool}
+	taken := takenAddresses(nil, []computev1.KubernetesCluster{other}, testCluster())
 	for _, address := range testPool {
 		if !slices.Contains(taken, netipOf(t, address)) {
 			t.Fatalf("taken %v", taken)
@@ -282,20 +283,20 @@ func TestAnotherClustersPodAddressesAreTaken(t *testing.T) {
 
 func haObjects(hosts int, tenantManagement bool) []client.Object {
 	objects := []client.Object{
-		&v1alpha1.Cluster{ObjectMeta: metav1.ObjectMeta{Name: v1alpha1.ClusterName}, Spec: v1alpha1.ClusterSpec{ManagementCIDR: "192.0.2.0/24"}},
-		&v1alpha1.Setting{ObjectMeta: metav1.ObjectMeta{Name: ReplicasSetting}, Spec: v1alpha1.SettingSpec{Value: "3"}},
+		&platformv1.Cluster{ObjectMeta: metav1.ObjectMeta{Name: platformv1.ClusterName}, Spec: platformv1.ClusterSpec{ManagementCIDR: "192.0.2.0/24"}},
+		&platformv1.Setting{ObjectMeta: metav1.ObjectMeta{Name: ReplicasSetting}, Spec: platformv1.SettingSpec{Value: "3"}},
 		fabricPlane(fixtureNetwork),
 	}
 	if tenantManagement {
-		objects = append(objects, &v1alpha1.Setting{ObjectMeta: metav1.ObjectMeta{Name: "network.tenant-management.enabled"}, Spec: v1alpha1.SettingSpec{Value: "true"}})
+		objects = append(objects, &platformv1.Setting{ObjectMeta: metav1.ObjectMeta{Name: "network.tenant-management.enabled"}, Spec: platformv1.SettingSpec{Value: "true"}})
 	}
 	for index := range hosts {
-		objects = append(objects, &v1alpha1.Host{
+		objects = append(objects, &platformv1.Host{
 			ObjectMeta: metav1.ObjectMeta{Name: "host-" + string(rune('a'+index))},
-			Spec:       v1alpha1.HostSpec{Roles: []string{v1alpha1.RoleControlPlane, v1alpha1.RoleWorkload}},
+			Spec:       platformv1.HostSpec{Roles: []string{platformv1.RoleControlPlane, platformv1.RoleWorkload}},
 		})
 	}
-	objects = append(objects, &v1alpha1.Host{ObjectMeta: metav1.ObjectMeta{Name: "storage"}, Spec: v1alpha1.HostSpec{Roles: []string{v1alpha1.RoleCephOSD}}})
+	objects = append(objects, &platformv1.Host{ObjectMeta: metav1.ObjectMeta{Name: "storage"}, Spec: platformv1.HostSpec{Roles: []string{platformv1.RoleCephOSD}}})
 	return objects
 }
 
@@ -510,7 +511,7 @@ func TestAHighlyAvailableControlPlaneIsReadyWithAQuorum(t *testing.T) {
 			if status.ControlPlane.Ready != tc.ready || status.ControlPlane.ReadyReplicas != int32(len(tc.control)) {
 				t.Fatalf("status %+v", status.ControlPlane)
 			}
-			if tc.ready != (status.Phase == v1alpha1.KubernetesClusterPhaseReady) {
+			if tc.ready != (status.Phase == computev1.KubernetesClusterPhaseReady) {
 				t.Fatalf("phase %s", status.Phase)
 			}
 		})

@@ -13,7 +13,9 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	computev1 "github.com/cloudyfolks-io/bedrock/api/compute/v1alpha1"
+	storagev1 "github.com/cloudyfolks-io/bedrock/api/storage/v1alpha1"
 )
 
 func conflictOnce(base client.WithWatch) (client.Client, *int) {
@@ -74,10 +76,10 @@ func TestVMStatusWriteFailureIsReturned(t *testing.T) {
 func TestVolumeWritesRetryAfterAConflict(t *testing.T) {
 	base, plain := watchClient(t)
 	ns := uniqueNamespace(t, plain)
-	newVolume(t, plain, ns, "data1", func(v *v1alpha1.Volume) {})
+	newVolume(t, plain, ns, "data1", func(v *storagev1.Volume) {})
 	wrapped, calls := conflictOnce(base)
 	reconcileVolume(t, wrapped, ns, "data1")
-	var volume v1alpha1.Volume
+	var volume storagev1.Volume
 	must(t, plain.Get(context.Background(), client.ObjectKey{Namespace: ns, Name: "data1"}, &volume))
 	if *calls < 2 || !containsString(volume.Finalizers, FinalizerVolumeInUse) {
 		t.Fatalf("the finalizer was lost (calls %d)", *calls)
@@ -87,7 +89,7 @@ func TestVolumeWritesRetryAfterAConflict(t *testing.T) {
 	wrapped, calls = conflictOnce(base)
 	reconcileVolume(t, wrapped, ns, "data1")
 	must(t, plain.Get(context.Background(), client.ObjectKey{Namespace: ns, Name: "data1"}, &volume))
-	if *calls < 2 || volume.Status.Phase != v1alpha1.VolumePhaseAvailable {
+	if *calls < 2 || volume.Status.Phase != computev1.VolumePhaseAvailable {
 		t.Fatalf("the status was lost (calls %d)", *calls)
 	}
 }
@@ -95,13 +97,13 @@ func TestVolumeWritesRetryAfterAConflict(t *testing.T) {
 func TestVolumeDoesNotPublishBoundForANewerSpec(t *testing.T) {
 	base, plain := watchClient(t)
 	ns := uniqueNamespace(t, plain)
-	newVolume(t, plain, ns, "data1", func(v *v1alpha1.Volume) {})
+	newVolume(t, plain, ns, "data1", func(v *storagev1.Volume) {})
 	reconcileVolume(t, plain, ns, "data1")
 	createPVC(t, plain, ns, "data1", 10, "block")
 	setDataVolumePhase(t, plain, ns, "data1", "Succeeded")
 	wrapped := interceptor.NewClient(base, interceptor.Funcs{
 		SubResourceUpdate: func(ctx context.Context, c client.Client, subResource string, obj client.Object, opts ...client.SubResourceUpdateOption) error {
-			var current v1alpha1.Volume
+			var current storagev1.Volume
 			if err := c.Get(ctx, client.ObjectKeyFromObject(obj), &current); err != nil {
 				return err
 			}
@@ -141,7 +143,7 @@ func TestSSHKeyStatusWriteRetriesAfterAConflict(t *testing.T) {
 	key := newSSHKey(t, plain, ed25519Key(t))
 	wrapped, calls := conflictOnce(base)
 	got := reconcileSSHKey(t, wrapped, key)
-	if *calls < 2 || meta.FindStatusCondition(got.Status.Conditions, v1alpha1.ConditionReady) == nil {
+	if *calls < 2 || meta.FindStatusCondition(got.Status.Conditions, commonv1.ConditionReady) == nil {
 		t.Fatalf("the status was lost (calls %d)", *calls)
 	}
 }

@@ -22,7 +22,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	bedrockapi "github.com/cloudyfolks-io/bedrock/api"
+	iamv1 "github.com/cloudyfolks-io/bedrock/api/iam/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/authn/methods"
 	"github.com/cloudyfolks-io/bedrock/internal/release"
 )
@@ -33,7 +34,7 @@ func startAuthnRBACEnv(t *testing.T) (client.Client, *rest.Config) {
 	if err := clientgoscheme.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
 	}
-	if err := v1alpha1.AddToScheme(scheme); err != nil {
+	if err := bedrockapi.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
 	}
 	env := &envtest.Environment{
@@ -89,7 +90,7 @@ func authnServiceAccountClient(t *testing.T, cfg *rest.Config) client.Client {
 	if err := clientgoscheme.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
 	}
-	if err := v1alpha1.AddToScheme(scheme); err != nil {
+	if err := bedrockapi.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
 	}
 	impersonated := rest.CopyConfig(cfg)
@@ -166,7 +167,7 @@ func TestBedrockAuthnServiceAccountRBAC(t *testing.T) {
 	}
 	credentialSecret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{
 		Namespace: release.SystemNamespace,
-		Name:      v1alpha1.CredentialName(alice.Name, v1alpha1.MethodPassword),
+		Name:      iamv1.CredentialName(alice.Name, iamv1.MethodPassword),
 	}}
 	if err := authn.Delete(ctx, credentialSecret); err != nil {
 		t.Fatalf("the bedrock-authn service account must delete a Credential Secret: %v", err)
@@ -176,7 +177,7 @@ func TestBedrockAuthnServiceAccountRBAC(t *testing.T) {
 func TestBedrockAuthnServiceAccountCannotDeleteAPITokensByCollection(t *testing.T) {
 	_, cfg := startAuthnRBACEnv(t)
 	authn := authnServiceAccountClient(t, cfg)
-	err := authn.DeleteAllOf(context.Background(), &v1alpha1.APIToken{}, client.InNamespace(release.SystemNamespace))
+	err := authn.DeleteAllOf(context.Background(), &iamv1.APIToken{}, client.InNamespace(release.SystemNamespace))
 	if !apierrors.IsForbidden(err) {
 		t.Fatalf("nothing deletes API tokens by collection, so the role must not allow it: %v", err)
 	}

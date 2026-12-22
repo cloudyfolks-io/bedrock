@@ -21,7 +21,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/k0s"
 	"github.com/cloudyfolks-io/bedrock/internal/release"
 	"github.com/cloudyfolks-io/bedrock/internal/settings"
@@ -190,7 +190,7 @@ func (r *OVNTLSRenewer) reader() client.Reader {
 }
 
 func (r *OVNTLSRenewer) enabled(ctx context.Context) (bool, error) {
-	var setting v1alpha1.Setting
+	var setting platformv1.Setting
 	err := r.Client.Get(ctx, client.ObjectKey{Name: settings.OVNTLSAutoRenew}, &setting)
 	if err != nil && !apierrors.IsNotFound(err) {
 		return false, err
@@ -427,8 +427,8 @@ func (r *OVNTLSRenewer) ovnSSLEnabled(ctx context.Context) (bool, error) {
 
 // fabricProblem says why the OVN members are not all up, or "".
 func (r *OVNTLSRenewer) fabricProblem(ctx context.Context) (string, error) {
-	var cluster v1alpha1.Cluster
-	err := r.Client.Get(ctx, client.ObjectKey{Name: v1alpha1.ClusterName}, &cluster)
+	var cluster platformv1.Cluster
+	err := r.Client.Get(ctx, client.ObjectKey{Name: platformv1.ClusterName}, &cluster)
 	if err != nil && !apierrors.IsNotFound(err) {
 		return "", err
 	}

@@ -18,7 +18,7 @@
       "namespace": "acme-web",
       "ownerReferences": [
         {
-          "apiVersion": "bedrock.cloudyfolks.io/v1alpha1",
+          "apiVersion": "database.cloudyfolks.io/v1alpha1",
           "blockOwnerDeletion": true,
           "controller": true,
           "kind": "Database",
@@ -44,7 +44,7 @@
       "namespace": "acme-web",
       "ownerReferences": [
         {
-          "apiVersion": "bedrock.cloudyfolks.io/v1alpha1",
+          "apiVersion": "database.cloudyfolks.io/v1alpha1",
           "blockOwnerDeletion": true,
           "controller": true,
           "kind": "Database",
@@ -107,7 +107,7 @@
       "namespace": "acme-web",
       "ownerReferences": [
         {
-          "apiVersion": "bedrock.cloudyfolks.io/v1alpha1",
+          "apiVersion": "database.cloudyfolks.io/v1alpha1",
           "blockOwnerDeletion": true,
           "controller": true,
           "kind": "Database",

@@ -9,7 +9,8 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	computev1 "github.com/cloudyfolks-io/bedrock/api/compute/v1alpha1"
+	storagev1 "github.com/cloudyfolks-io/bedrock/api/storage/v1alpha1"
 )
 
 func TestRetainedSnapshotWithoutItsSourceVolume(t *testing.T) {
@@ -25,9 +26,9 @@ func TestRetainedSnapshotWithoutItsSourceVolume(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()
 			ns := uniqueNamespace(t, c)
-			snapshot := &v1alpha1.VolumeSnapshot{
+			snapshot := &storagev1.VolumeSnapshot{
 				ObjectMeta: metav1.ObjectMeta{Name: "snap1", Namespace: ns},
-				Spec:       v1alpha1.VolumeSnapshotSpec{VolumeRef: "deleted-source"},
+				Spec:       storagev1.VolumeSnapshotSpec{VolumeRef: "deleted-source"},
 			}
 			createObject(t, c, snapshot)
 			contentName := ns + "-content"
@@ -71,8 +72,8 @@ func TestRetainedSnapshotWithoutItsSourceVolume(t *testing.T) {
 			if observed.Status.SizeBytes != 10<<30 {
 				t.Fatalf("restored size %d", observed.Status.SizeBytes)
 			}
-			newVolume(t, c, ns, "restore", func(volume *v1alpha1.Volume) {
-				volume.Spec.Source = &v1alpha1.VolumeDataSource{SnapshotRef: snapshot.Name}
+			newVolume(t, c, ns, "restore", func(volume *storagev1.Volume) {
+				volume.Spec.Source = &storagev1.VolumeDataSource{SnapshotRef: snapshot.Name}
 				volume.Spec.StorageClass = tc.name + "-class"
 			})
 			reconcileVolume(t, c, ns, "restore")
@@ -101,11 +102,11 @@ func TestRetainedSnapshotWithoutItsSourceVolume(t *testing.T) {
 			must(t, c.Update(ctx, csi))
 			reconcileSnapshot(t, r, ns)
 			observed = requireSnapshotReason(t, c, ns, "VolumeNotFound")
-			if observed.Status.Phase == v1alpha1.VolumeSnapshotPhaseReady {
+			if observed.Status.Phase == computev1.VolumeSnapshotPhaseReady {
 				t.Fatal("a replacement owner retained restore access")
 			}
-			newVolume(t, c, ns, "after-replacement", func(volume *v1alpha1.Volume) {
-				volume.Spec.Source = &v1alpha1.VolumeDataSource{SnapshotRef: snapshot.Name}
+			newVolume(t, c, ns, "after-replacement", func(volume *storagev1.Volume) {
+				volume.Spec.Source = &storagev1.VolumeDataSource{SnapshotRef: snapshot.Name}
 			})
 			requireVolumeReason(t, reconcileVolume(t, c, ns, "after-replacement"), ReasonSourceNotReady)
 			csi = requirePresent(t, c, csiSnapshotGVK, ns, snapshot.Name)

@@ -17,7 +17,7 @@ import (
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	networkv1 "github.com/cloudyfolks-io/bedrock/api/network/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/network/fabric"
 )
 
@@ -42,7 +42,7 @@ type Rule struct {
 	PortMax       int
 }
 
-func SecurityGroupGenerationProgrammed(ctx context.Context, live client.Reader, group *v1alpha1.SecurityGroup) (bool, error) {
+func SecurityGroupGenerationProgrammed(ctx context.Context, live client.Reader, group *networkv1.SecurityGroup) (bool, error) {
 	name := FabricName(group.Namespace, group.Name)
 	observed, err := getObject(ctx, live, fabric.SecurityGroupGVK, name)
 	if apierrors.IsNotFound(err) {
@@ -70,12 +70,12 @@ func SecurityGroupGenerationProgrammed(ctx context.Context, live client.Reader, 
 	return reflect.DeepEqual(observed.Object["spec"], desired.Object["spec"]), nil
 }
 
-func NormalizeRules(spec []v1alpha1.SecurityGroupRule) []Rule {
+func NormalizeRules(spec []networkv1.SecurityGroupRule) []Rule {
 	rules := make([]Rule, len(spec))
 	for i, r := range spec {
 		protocol := r.Protocol
 		if protocol == "" {
-			protocol = v1alpha1.SecurityGroupProtocolAll
+			protocol = networkv1.SecurityGroupProtocolAll
 		}
 		rule := Rule{CIDR: r.CIDR, SecurityGroup: r.SecurityGroupRef, Protocol: protocol, PortMin: int(r.Port), PortMax: int(r.Port)}
 		if r.EndPort != 0 {
@@ -94,11 +94,11 @@ func validateRule(index int, r Rule) *Violation {
 	if (r.CIDR == "") == (r.SecurityGroup == "") {
 		return invalidRule(index, "set exactly one of cidr and securityGroupRef")
 	}
-	if !slices.Contains([]string{v1alpha1.SecurityGroupProtocolAll, v1alpha1.SecurityGroupProtocolICMP, v1alpha1.SecurityGroupProtocolTCP, v1alpha1.SecurityGroupProtocolUDP}, r.Protocol) {
+	if !slices.Contains([]string{networkv1.SecurityGroupProtocolAll, networkv1.SecurityGroupProtocolICMP, networkv1.SecurityGroupProtocolTCP, networkv1.SecurityGroupProtocolUDP}, r.Protocol) {
 		return invalidRule(index, "the protocol %q is not supported", r.Protocol)
 	}
 	hasPorts := r.PortMin != 0 || r.PortMax != 0
-	if hasPorts && r.Protocol != v1alpha1.SecurityGroupProtocolTCP && r.Protocol != v1alpha1.SecurityGroupProtocolUDP {
+	if hasPorts && r.Protocol != networkv1.SecurityGroupProtocolTCP && r.Protocol != networkv1.SecurityGroupProtocolUDP {
 		return invalidRule(index, "ports need the tcp or udp protocol")
 	}
 	if hasPorts && (r.PortMin < 1 || r.PortMax > maxPort || r.PortMin > r.PortMax) {
@@ -142,7 +142,7 @@ func EgressOrDefault(egress []fabric.SGRule) []fabric.SGRule {
 	if len(egress) > 0 {
 		return egress
 	}
-	return []fabric.SGRule{{IPVersion: ruleIPVersion, Protocol: v1alpha1.SecurityGroupProtocolAll, RemoteType: remoteAddress, RemoteAddress: allAddresses, Policy: rulePolicy, Priority: rulePriority}}
+	return []fabric.SGRule{{IPVersion: ruleIPVersion, Protocol: networkv1.SecurityGroupProtocolAll, RemoteType: remoteAddress, RemoteAddress: allAddresses, Policy: rulePolicy, Priority: rulePriority}}
 }
 
 func policyPeer(r Rule) networkingv1.NetworkPolicyPeer {
@@ -155,9 +155,9 @@ func policyPeer(r Rule) networkingv1.NetworkPolicyPeer {
 func policyPorts(r Rule) []networkingv1.NetworkPolicyPort {
 	protocol := corev1.ProtocolTCP
 	switch r.Protocol {
-	case v1alpha1.SecurityGroupProtocolAll:
+	case networkv1.SecurityGroupProtocolAll:
 		return nil
-	case v1alpha1.SecurityGroupProtocolUDP:
+	case networkv1.SecurityGroupProtocolUDP:
 		protocol = corev1.ProtocolUDP
 	}
 	port := networkingv1.NetworkPolicyPort{Protocol: ptr.To(protocol)}
@@ -172,7 +172,7 @@ func policyPorts(r Rule) []networkingv1.NetworkPolicyPort {
 }
 
 func expressible(rules []Rule) []Rule {
-	return slices.DeleteFunc(slices.Clone(rules), func(r Rule) bool { return r.Protocol == v1alpha1.SecurityGroupProtocolICMP })
+	return slices.DeleteFunc(slices.Clone(rules), func(r Rule) bool { return r.Protocol == networkv1.SecurityGroupProtocolICMP })
 }
 
 func ingressRules(rules []Rule) []networkingv1.NetworkPolicyIngressRule {

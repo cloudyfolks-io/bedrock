@@ -15,7 +15,7 @@ import (
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/host"
 	"github.com/cloudyfolks-io/bedrock/internal/k0s"
 )
@@ -24,9 +24,9 @@ var certificateDirs = []string{"var/lib/k0s/pki", "var/lib/k0s/pki/etcd"}
 
 var kubeletCertificates = []string{"var/lib/kubelet/pki/kubelet-client-current.pem", "var/lib/kubelet/pki/kubelet-server-current.pem"}
 
-func hostChecks(ctx context.Context, deps Deps) *v1alpha1.HostChecks {
+func hostChecks(ctx context.Context, deps Deps) *platformv1.HostChecks {
 	space, _ := deps.DiskSpace(filepath.Join(deps.Root, "var", "lib"))
-	return &v1alpha1.HostChecks{
+	return &platformv1.HostChecks{
 		TimeSynced:                    bounded(ctx, deps.ProbeTimeout, func(c context.Context) bool { return timeSynced(c, deps.Exec) }),
 		VarLibFreeBytes:               int64(space.FreeBytes),
 		VarLibSizeBytes:               int64(space.SizeBytes),

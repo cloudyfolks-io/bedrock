@@ -5,7 +5,7 @@ import (
 
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	storagev1 "github.com/cloudyfolks-io/bedrock/api/storage/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/objectstorage/s3"
 	"github.com/cloudyfolks-io/bedrock/internal/platform"
 )
@@ -21,5 +21,5 @@ func adminCapabilities() map[string]any {
 }
 
 func EnsureAdminUser(ctx context.Context, c client.Client) (s3.Credentials, bool, error) {
-	return platform.EnsureStoreUser(ctx, c, Store(), AdminUserName, v1alpha1.ObjectStorageFieldManager, adminCapabilities())
+	return platform.EnsureStoreUser(ctx, c, Store(), AdminUserName, storagev1.ObjectStorageFieldManager, adminCapabilities())
 }

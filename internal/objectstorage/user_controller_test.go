@@ -14,7 +14,8 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	storagev1 "github.com/cloudyfolks-io/bedrock/api/storage/v1alpha1"
 )
 
 func createStore(t *testing.T, phase string) {
@@ -41,17 +42,17 @@ func setRookPhase(t *testing.T, obj *unstructured.Unstructured, phase string) {
 	}
 }
 
-func createUser(t *testing.T, namespace, name string, spec v1alpha1.ObjectStorageUserSpec) {
+func createUser(t *testing.T, namespace, name string, spec storagev1.BucketUserSpec) {
 	t.Helper()
-	user := &v1alpha1.ObjectStorageUser{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace}, Spec: spec}
+	user := &storagev1.BucketUser{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace}, Spec: spec}
 	if err := testClient.Create(context.Background(), user); err != nil {
 		t.Fatal(err)
 	}
 }
 
-func createBucket(t *testing.T, namespace, name string, spec v1alpha1.ObjectStorageBucketSpec) {
+func createBucket(t *testing.T, namespace, name string, spec storagev1.BucketSpec) {
 	t.Helper()
-	bucket := &v1alpha1.ObjectStorageBucket{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace}, Spec: spec}
+	bucket := &storagev1.Bucket{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace}, Spec: spec}
 	if err := testClient.Create(context.Background(), bucket); err != nil {
 		t.Fatal(err)
 	}
@@ -65,9 +66,9 @@ func reconcileUserWith(t *testing.T, r *UserReconciler, namespace, name string) 
 	}
 }
 
-func readUser(t *testing.T, namespace, name string) *v1alpha1.ObjectStorageUser {
+func readUser(t *testing.T, namespace, name string) *storagev1.BucketUser {
 	t.Helper()
-	var user v1alpha1.ObjectStorageUser
+	var user storagev1.BucketUser
 	if err := testClient.Get(context.Background(), client.ObjectKey{Namespace: namespace, Name: name}, &user); err != nil {
 		t.Fatal(err)
 	}
@@ -84,7 +85,7 @@ func requireCondition(t *testing.T, conditions []metav1.Condition, conditionType
 
 func requireUserReason(t *testing.T, namespace, name string, status metav1.ConditionStatus, reason string) {
 	t.Helper()
-	requireCondition(t, readUser(t, namespace, name).Status.Conditions, v1alpha1.ConditionReady, status, reason)
+	requireCondition(t, readUser(t, namespace, name).Status.Conditions, commonv1.ConditionReady, status, reason)
 }
 
 func countRook(t *testing.T, gvk schema.GroupVersionKind, namespace string) int {
@@ -113,7 +114,7 @@ func readSecret(t *testing.T, namespace, name string) (*corev1.Secret, bool) {
 func TestUserWaitsForTheStore(t *testing.T) {
 	fresh(t)
 	r := userReconcilerAt("http://unused.invalid")
-	createUser(t, "acme-prod", "app", v1alpha1.ObjectStorageUserSpec{Permission: "read"})
+	createUser(t, "acme-prod", "app", storagev1.BucketUserSpec{Permission: "read"})
 	reconcileUserWith(t, r, "acme-prod", "app")
 	requireUserReason(t, "acme-prod", "app", metav1.ConditionFalse, "StoreNotInstalled")
 	createStore(t, "Progressing")
@@ -128,7 +129,7 @@ func TestUserWaitsForTheAccountAndTheRookUser(t *testing.T) {
 	fresh(t)
 	r := userReconcilerAt("http://unused.invalid")
 	createStore(t, "Ready")
-	createUser(t, "acme-prod", "app", v1alpha1.ObjectStorageUserSpec{Permission: "read"})
+	createUser(t, "acme-prod", "app", storagev1.BucketUserSpec{Permission: "read"})
 	reconcileUserWith(t, r, "acme-prod", "app")
 	requireUserReason(t, "acme-prod", "app", metav1.ConditionFalse, "AccountPending")
 	if countRook(t, cephObjectStoreUserGVK, StoreNamespace) != 0 {
@@ -150,7 +151,7 @@ func TestUserMakesTheRookUserInTheRookNamespace(t *testing.T) {
 	fresh(t)
 	r := userReconcilerAt("http://unused.invalid")
 	createStore(t, "Ready")
-	createUser(t, "acme-prod", "app", v1alpha1.ObjectStorageUserSpec{Permission: "read", DisplayName: "App"})
+	createUser(t, "acme-prod", "app", storagev1.BucketUserSpec{Permission: "read", DisplayName: "App"})
 	reconcileUserWith(t, r, "acme-prod", "app")
 	readyAccountOf(t, "acme-prod")
 	reconcileUserWith(t, r, "acme-prod", "app")
@@ -171,7 +172,7 @@ func TestUserMakesTheRookUserInTheRookNamespace(t *testing.T) {
 		t.Fatalf("spec %+v", rgw.Object["spec"])
 	}
 	labels := rgw.GetLabels()
-	if labels["bedrock.cloudyfolks.io/kind"] != "ObjectStorageUser" || labels["bedrock.cloudyfolks.io/name"] != "app" || labels["bedrock.cloudyfolks.io/tenant"] != "acme" || labels["bedrock.cloudyfolks.io/project"] != "prod" {
+	if labels["bedrock.cloudyfolks.io/kind"] != "BucketUser" || labels["bedrock.cloudyfolks.io/name"] != "app" || labels["bedrock.cloudyfolks.io/tenant"] != "acme" || labels["bedrock.cloudyfolks.io/project"] != "prod" {
 		t.Fatalf("labels %+v", labels)
 	}
 	if rgw.GetAnnotations()["bedrock.cloudyfolks.io/owner-uid"] != string(user.UID) || rgw.GetAnnotations()["bedrock.cloudyfolks.io/owner-namespace"] != "acme-prod" {
@@ -183,10 +184,10 @@ func TestUserCopiesOnlyItsKeysAndWritesThePolicy(t *testing.T) {
 	fresh(t)
 	iam, url := newFakeIAM(t)
 	r := userReconcilerAt(url)
-	createBucket(t, "acme-prod", "data", v1alpha1.ObjectStorageBucketSpec{})
-	readyUser(t, r, "acme-prod", "app", v1alpha1.ObjectStorageUserSpec{Permission: "readWrite", Buckets: []string{"data"}})
+	createBucket(t, "acme-prod", "data", storagev1.BucketSpec{})
+	readyUser(t, r, "acme-prod", "app", storagev1.BucketUserSpec{Permission: "readWrite", Buckets: []string{"data"}})
 	user := readUser(t, "acme-prod", "app")
-	requireCondition(t, user.Status.Conditions, v1alpha1.ConditionReady, metav1.ConditionTrue, "Ready")
+	requireCondition(t, user.Status.Conditions, commonv1.ConditionReady, metav1.ConditionTrue, "Ready")
 	if user.Status.CredentialsSecret != "app-s3" || user.Status.ARN != "arn:aws:iam::RGW00000000000000001:user/acme-prod.app" {
 		t.Fatalf("status %+v", user.Status)
 	}
@@ -197,7 +198,7 @@ func TestUserCopiesOnlyItsKeysAndWritesThePolicy(t *testing.T) {
 	if string(secret.Data["AccessKey"]) != "AK" || string(secret.Data["SecretKey"]) != "SK" || string(secret.Data["Endpoint"]) != url {
 		t.Fatalf("secret data %q", secret.Data)
 	}
-	if len(secret.Data) != 3 || secret.Labels["bedrock.cloudyfolks.io/kind"] != "ObjectStorageUser" || !metav1.IsControlledBy(secret, user) {
+	if len(secret.Data) != 3 || secret.Labels["bedrock.cloudyfolks.io/kind"] != "BucketUser" || !metav1.IsControlledBy(secret, user) {
 		t.Fatalf("secret %+v", secret.ObjectMeta)
 	}
 	var secrets corev1.SecretList
@@ -222,7 +223,7 @@ func TestUserSkipsThePutWhenThePolicyIsCurrent(t *testing.T) {
 	fresh(t)
 	iam, url := newFakeIAM(t)
 	r := userReconcilerAt(url)
-	readyUser(t, r, "acme-prod", "app", v1alpha1.ObjectStorageUserSpec{Permission: "read"})
+	readyUser(t, r, "acme-prod", "app", storagev1.BucketUserSpec{Permission: "read"})
 	iam.take()
 	reconcileUserWith(t, r, "acme-prod", "app")
 	if actions := iam.take(); !reflect.DeepEqual(actions, []string{"GetUserPolicy acme-prod.app"}) {
@@ -234,20 +235,20 @@ func TestUserPolicyFollowsTheBucketsOfTheProject(t *testing.T) {
 	fresh(t)
 	iam, url := newFakeIAM(t)
 	r := userReconcilerAt(url)
-	readyUser(t, r, "acme-prod", "app", v1alpha1.ObjectStorageUserSpec{Permission: "read"})
+	readyUser(t, r, "acme-prod", "app", storagev1.BucketUserSpec{Permission: "read"})
 	only, _ := UserPolicy("read", nil)
 	if got := iam.policy("acme-prod.app"); got != only {
 		t.Fatalf("policy %s", got)
 	}
-	createBucket(t, "acme-prod", "data", v1alpha1.ObjectStorageBucketSpec{})
-	createBucket(t, "acme-prod", "logs", v1alpha1.ObjectStorageBucketSpec{BucketName: "acme-logs"})
-	createBucket(t, "beta-prod", "other", v1alpha1.ObjectStorageBucketSpec{})
+	createBucket(t, "acme-prod", "data", storagev1.BucketSpec{})
+	createBucket(t, "acme-prod", "logs", storagev1.BucketSpec{BucketName: "acme-logs"})
+	createBucket(t, "beta-prod", "other", storagev1.BucketSpec{})
 	reconcileUserWith(t, r, "acme-prod", "app")
 	both, _ := UserPolicy("read", []string{"acme-prod-data", "acme-logs"})
 	if got := iam.policy("acme-prod.app"); got != both {
 		t.Fatalf("policy after create %s", got)
 	}
-	if err := testClient.Delete(context.Background(), &v1alpha1.ObjectStorageBucket{ObjectMeta: metav1.ObjectMeta{Name: "data", Namespace: "acme-prod"}}); err != nil {
+	if err := testClient.Delete(context.Background(), &storagev1.Bucket{ObjectMeta: metav1.ObjectMeta{Name: "data", Namespace: "acme-prod"}}); err != nil {
 		t.Fatal(err)
 	}
 	reconcileUserWith(t, r, "acme-prod", "app")
@@ -261,9 +262,9 @@ func TestUserPolicyListsOnlyTheNamedBuckets(t *testing.T) {
 	fresh(t)
 	iam, url := newFakeIAM(t)
 	r := userReconcilerAt(url)
-	createBucket(t, "acme-prod", "data", v1alpha1.ObjectStorageBucketSpec{})
-	createBucket(t, "acme-prod", "logs", v1alpha1.ObjectStorageBucketSpec{})
-	readyUser(t, r, "acme-prod", "app", v1alpha1.ObjectStorageUserSpec{Permission: "read", Buckets: []string{"logs", "missing"}})
+	createBucket(t, "acme-prod", "data", storagev1.BucketSpec{})
+	createBucket(t, "acme-prod", "logs", storagev1.BucketSpec{})
+	readyUser(t, r, "acme-prod", "app", storagev1.BucketUserSpec{Permission: "read", Buckets: []string{"logs", "missing"}})
 	want, _ := UserPolicy("read", []string{"acme-prod-logs"})
 	if got := iam.policy("acme-prod.app"); got != want {
 		t.Fatalf("policy %s", got)
@@ -274,7 +275,7 @@ func TestUserSuspendAndResume(t *testing.T) {
 	fresh(t)
 	_, url := newFakeIAM(t)
 	r := userReconcilerAt(url)
-	readyUser(t, r, "acme-prod", "app", v1alpha1.ObjectStorageUserSpec{Permission: "read"})
+	readyUser(t, r, "acme-prod", "app", storagev1.BucketUserSpec{Permission: "read"})
 	if mask, found, _ := unstructured.NestedSlice(mustRookUser(t, "acme-prod.app").Object, "spec", "opMask"); found {
 		t.Fatalf("opMask %v before suspend", mask)
 	}
@@ -312,7 +313,7 @@ func TestUserDeleteRemovesPolicyRookUserAndSecret(t *testing.T) {
 	fresh(t)
 	iam, url := newFakeIAM(t)
 	r := userReconcilerAt(url)
-	readyUser(t, r, "acme-prod", "app", v1alpha1.ObjectStorageUserSpec{Permission: "read"})
+	readyUser(t, r, "acme-prod", "app", storagev1.BucketUserSpec{Permission: "read"})
 	if err := testClient.Delete(context.Background(), readUser(t, "acme-prod", "app")); err != nil {
 		t.Fatal(err)
 	}
@@ -327,7 +328,7 @@ func TestUserDeleteRemovesPolicyRookUserAndSecret(t *testing.T) {
 	if _, found := readSecret(t, "acme-prod", "app-s3"); found {
 		t.Fatal("the Secret is still there")
 	}
-	var gone v1alpha1.ObjectStorageUser
+	var gone storagev1.BucketUser
 	err := testClient.Get(context.Background(), client.ObjectKey{Namespace: "acme-prod", Name: "app"}, &gone)
 	if !apierrors.IsNotFound(err) {
 		t.Fatalf("user still there: %v", err)
@@ -341,13 +342,13 @@ func TestUserDeleteWithoutAnAccountStillFinishes(t *testing.T) {
 	fresh(t)
 	r := userReconcilerAt("http://unused.invalid")
 	createStore(t, "Ready")
-	createUser(t, "acme-prod", "app", v1alpha1.ObjectStorageUserSpec{Permission: "read"})
+	createUser(t, "acme-prod", "app", storagev1.BucketUserSpec{Permission: "read"})
 	reconcileUserWith(t, r, "acme-prod", "app")
 	if err := testClient.Delete(context.Background(), readUser(t, "acme-prod", "app")); err != nil {
 		t.Fatal(err)
 	}
 	reconcileUserWith(t, r, "acme-prod", "app")
-	var gone v1alpha1.ObjectStorageUser
+	var gone storagev1.BucketUser
 	if err := testClient.Get(context.Background(), client.ObjectKey{Namespace: "acme-prod", Name: "app"}, &gone); !apierrors.IsNotFound(err) {
 		t.Fatalf("user still there: %v", err)
 	}
@@ -367,7 +368,7 @@ func TestUserWithoutAnAccountRefIsLegacy(t *testing.T) {
 	if err := testClient.Create(context.Background(), legacy); err != nil {
 		t.Fatal(err)
 	}
-	createUser(t, "acme-prod", "app", v1alpha1.ObjectStorageUserSpec{Permission: "read"})
+	createUser(t, "acme-prod", "app", storagev1.BucketUserSpec{Permission: "read"})
 	reconcileUserWith(t, r, "acme-prod", "app")
 	requireUserReason(t, "acme-prod", "app", metav1.ConditionFalse, "LegacyUser")
 	if countRook(t, cephObjectStoreAccountGVK, StoreNamespace) != 0 {
@@ -395,7 +396,7 @@ func TestUserInTheProjectNamespaceIsLegacy(t *testing.T) {
 	if err := testClient.Create(context.Background(), old); err != nil {
 		t.Fatal(err)
 	}
-	createUser(t, "acme-prod", "app", v1alpha1.ObjectStorageUserSpec{Permission: "read"})
+	createUser(t, "acme-prod", "app", storagev1.BucketUserSpec{Permission: "read"})
 	reconcileUserWith(t, r, "acme-prod", "app")
 	requireUserReason(t, "acme-prod", "app", metav1.ConditionFalse, "LegacyUser")
 }
@@ -404,8 +405,8 @@ func TestUserSameNameInTwoProjects(t *testing.T) {
 	fresh(t)
 	r := userReconcilerAt("http://unused.invalid")
 	createStore(t, "Ready")
-	createUser(t, "acme-prod", "app", v1alpha1.ObjectStorageUserSpec{Permission: "read"})
-	createUser(t, "beta-prod", "app", v1alpha1.ObjectStorageUserSpec{Permission: "read"})
+	createUser(t, "acme-prod", "app", storagev1.BucketUserSpec{Permission: "read"})
+	createUser(t, "beta-prod", "app", storagev1.BucketUserSpec{Permission: "read"})
 	reconcileUserWith(t, r, "acme-prod", "app")
 	reconcileUserWith(t, r, "beta-prod", "app")
 	readyAccountOf(t, "acme-prod")
@@ -427,7 +428,7 @@ func TestUserOutsideAProjectNamespace(t *testing.T) {
 	fresh(t)
 	r := userReconcilerAt("http://unused.invalid")
 	createStore(t, "Ready")
-	createUser(t, unlabeledNamespace, "app", v1alpha1.ObjectStorageUserSpec{Permission: "read"})
+	createUser(t, unlabeledNamespace, "app", storagev1.BucketUserSpec{Permission: "read"})
 	reconcileUserWith(t, r, unlabeledNamespace, "app")
 	requireUserReason(t, unlabeledNamespace, "app", metav1.ConditionFalse, "NamespaceNotProject")
 }
@@ -442,7 +443,7 @@ func TestUserReportsAnUnavailableStore(t *testing.T) {
 func readyUserWithoutPolicy(t *testing.T, r *UserReconciler) {
 	t.Helper()
 	createStore(t, "Ready")
-	createUser(t, "acme-prod", "app", v1alpha1.ObjectStorageUserSpec{Permission: "read"})
+	createUser(t, "acme-prod", "app", storagev1.BucketUserSpec{Permission: "read"})
 	reconcileUserWith(t, r, "acme-prod", "app")
 	readyAccountOf(t, "acme-prod")
 	reconcileUserWith(t, r, "acme-prod", "app")
@@ -454,10 +455,10 @@ func TestUserStatusIsWrittenByTheAreaManager(t *testing.T) {
 	fresh(t)
 	r := userReconcilerAt("http://unused.invalid")
 	createStore(t, "Ready")
-	createUser(t, "acme-prod", "app", v1alpha1.ObjectStorageUserSpec{Permission: "read"})
+	createUser(t, "acme-prod", "app", storagev1.BucketUserSpec{Permission: "read"})
 	reconcileUserWith(t, r, "acme-prod", "app")
 	for _, entry := range readUser(t, "acme-prod", "app").ManagedFields {
-		if entry.Subresource == "status" && entry.Manager == v1alpha1.ObjectStorageFieldManager {
+		if entry.Subresource == "status" && entry.Manager == storagev1.ObjectStorageFieldManager {
 			return
 		}
 	}
@@ -466,11 +467,11 @@ func TestUserStatusIsWrittenByTheAreaManager(t *testing.T) {
 
 func TestBucketEventsEnqueueEveryUserOfTheNamespace(t *testing.T) {
 	fresh(t)
-	createUser(t, "acme-prod", "app", v1alpha1.ObjectStorageUserSpec{Permission: "read"})
-	createUser(t, "acme-prod", "ci", v1alpha1.ObjectStorageUserSpec{Permission: "read"})
-	createUser(t, "beta-prod", "other", v1alpha1.ObjectStorageUserSpec{Permission: "read"})
+	createUser(t, "acme-prod", "app", storagev1.BucketUserSpec{Permission: "read"})
+	createUser(t, "acme-prod", "ci", storagev1.BucketUserSpec{Permission: "read"})
+	createUser(t, "beta-prod", "other", storagev1.BucketUserSpec{Permission: "read"})
 	r := userReconcilerAt("http://unused.invalid")
-	requests := r.usersOfBucket(context.Background(), &v1alpha1.ObjectStorageBucket{ObjectMeta: metav1.ObjectMeta{Name: "data", Namespace: "acme-prod"}})
+	requests := r.usersOfBucket(context.Background(), &storagev1.Bucket{ObjectMeta: metav1.ObjectMeta{Name: "data", Namespace: "acme-prod"}})
 	got := map[string]bool{}
 	for _, request := range requests {
 		got[request.String()] = true

@@ -6,7 +6,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	computev1 "github.com/cloudyfolks-io/bedrock/api/compute/v1alpha1"
 )
 
 type World struct {
@@ -21,7 +21,7 @@ type World struct {
 	AllDataSources []unstructured.Unstructured
 	DataVolumes    []unstructured.Unstructured
 	Claims         []corev1.PersistentVolumeClaim
-	Prev           v1alpha1.ImageStatus
+	Prev           computev1.ImageStatus
 }
 
 type Plan struct {
@@ -40,7 +40,7 @@ func Decide(s Subject, w World, now time.Time) Plan {
 	return plan
 }
 
-func keepPrevious(r Result, prev v1alpha1.ImageStatus) Result {
+func keepPrevious(r Result, prev computev1.ImageStatus) Result {
 	if r.DataSource == "" {
 		r.DataSource, r.Digest, r.SizeBytes = prev.DataSource, prev.Digest, prev.SizeBytes
 	}
@@ -52,11 +52,11 @@ func keepPrevious(r Result, prev v1alpha1.ImageStatus) Result {
 
 func requeueOf(phase string) time.Duration {
 	switch phase {
-	case v1alpha1.ImagePhasePending, v1alpha1.ImagePhaseImporting:
+	case computev1.ImagePhasePending, computev1.ImagePhaseImporting:
 		return 10 * time.Second
-	case v1alpha1.ImagePhaseWaitingForUpload:
+	case computev1.ImagePhaseWaitingForUpload:
 		return 30 * time.Second
-	case v1alpha1.ImagePhaseFailed:
+	case computev1.ImagePhaseFailed:
 		return time.Minute
 	default:
 		return 0

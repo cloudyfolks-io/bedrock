@@ -7,7 +7,7 @@ import (
 	"slices"
 	"time"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	iamv1 "github.com/cloudyfolks-io/bedrock/api/iam/v1alpha1"
 )
 
 const (
@@ -29,7 +29,7 @@ func Generate(random io.Reader, notBefore time.Time) (Key, error) {
 		return Key{}, err
 	}
 	start := notBefore.UTC().Truncate(time.Second)
-	return Key{ID: v1alpha1.SigningKeyName(start), Private: private, NotBefore: start, RetireAfter: start.Add(Lifetime)}, nil
+	return Key{ID: iamv1.SigningKeyName(start), Private: private, NotBefore: start, RetireAfter: start.Add(Lifetime)}, nil
 }
 
 func Signing(keys []Key, now time.Time) (Key, bool) {

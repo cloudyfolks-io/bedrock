@@ -206,7 +206,7 @@ def verify_worker(source, proof, assets):
     worker_handle = binding(root_claim, proof["root_claim_uid"], proof["root_volume"], proof["root_volume_uid"], "Block")
     require(source_handle != worker_handle and source["volume_uid"] != proof["root_volume_uid"])
     dv = parent("datavolume", root_claim)
-    catalog = parent("clusterimages.bedrock.cloudyfolks.io", "ubuntu-24.04")
+    catalog = parent("clusterimages.compute.cloudyfolks.io", "ubuntu-24.04")
     require(dv["status"]["phase"] == "Succeeded" and dv["spec"]["sourceRef"] ==
             {"kind": "DataSource", "namespace": "bedrock-images", "name": catalog["status"]["dataSource"]} and
             catalog["status"]["phase"] == "Ready" and catalog["metadata"]["generation"] == catalog["status"]["observedGeneration"] and

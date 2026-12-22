@@ -8,7 +8,8 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/settings"
 )
 
@@ -17,7 +18,7 @@ type SettingReconciler struct {
 }
 
 func (r *SettingReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
-	var setting v1alpha1.Setting
+	var setting platformv1.Setting
 	if err := r.Client.Get(ctx, req.NamespacedName, &setting); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
@@ -33,7 +34,7 @@ func (r *SettingReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 	return ctrl.Result{}, r.Client.Status().Update(ctx, &setting)
 }
 
-func settingStatus(setting v1alpha1.Setting, effective map[string]string) v1alpha1.SettingStatus {
+func settingStatus(setting platformv1.Setting, effective map[string]string) platformv1.SettingStatus {
 	status := setting.Status
 	status.Conditions = slices.Clone(setting.Status.Conditions)
 	status.ObservedGeneration = setting.Generation
@@ -41,7 +42,7 @@ func settingStatus(setting v1alpha1.Setting, effective map[string]string) v1alph
 	if !known {
 		status.Default = ""
 		status.Applied = ""
-		v1alpha1.SetCondition(&status.Conditions, metav1.Condition{Type: v1alpha1.ConditionReady, Status: metav1.ConditionFalse, Reason: "UnknownKey", Message: "no such setting in the catalog", ObservedGeneration: setting.Generation})
+		commonv1.SetCondition(&status.Conditions, metav1.Condition{Type: commonv1.ConditionReady, Status: metav1.ConditionFalse, Reason: "UnknownKey", Message: "no such setting in the catalog", ObservedGeneration: setting.Generation})
 		return status
 	}
 	status.Default = def.Default
@@ -51,11 +52,11 @@ func settingStatus(setting v1alpha1.Setting, effective map[string]string) v1alph
 	}
 	if err != nil {
 		status.Applied = ""
-		v1alpha1.SetCondition(&status.Conditions, metav1.Condition{Type: v1alpha1.ConditionReady, Status: metav1.ConditionFalse, Reason: "Invalid", Message: err.Error(), ObservedGeneration: setting.Generation})
+		commonv1.SetCondition(&status.Conditions, metav1.Condition{Type: commonv1.ConditionReady, Status: metav1.ConditionFalse, Reason: "Invalid", Message: err.Error(), ObservedGeneration: setting.Generation})
 		return status
 	}
 	status.Applied = effectiveValue(setting.Spec.Value, def.Default)
-	v1alpha1.SetCondition(&status.Conditions, metav1.Condition{Type: v1alpha1.ConditionReady, Status: metav1.ConditionTrue, Reason: "Valid", ObservedGeneration: setting.Generation})
+	commonv1.SetCondition(&status.Conditions, metav1.Condition{Type: commonv1.ConditionReady, Status: metav1.ConditionTrue, Reason: "Valid", ObservedGeneration: setting.Generation})
 	return status
 }
 
@@ -66,7 +67,7 @@ func effectiveValue(value, fallback string) string {
 	return value
 }
 
-func statusEqual(a, b v1alpha1.SettingStatus) bool {
+func statusEqual(a, b platformv1.SettingStatus) bool {
 	if a.ObservedGeneration != b.ObservedGeneration || a.Default != b.Default || a.Applied != b.Applied || len(a.Conditions) != len(b.Conditions) {
 		return false
 	}
@@ -79,5 +80,5 @@ func statusEqual(a, b v1alpha1.SettingStatus) bool {
 }
 
 func (r *SettingReconciler) SetupWithManager(mgr ctrl.Manager) error {
-	return ctrl.NewControllerManagedBy(mgr).For(&v1alpha1.Setting{}).Complete(r)
+	return ctrl.NewControllerManagedBy(mgr).For(&platformv1.Setting{}).Complete(r)
 }

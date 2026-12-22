@@ -16,7 +16,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/yaml"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/release"
 )
 
@@ -48,7 +48,7 @@ type rookMonMapping struct {
 	Node map[string]rookMonNode `json:"node"`
 }
 
-func loadRookMonSecret(adopt v1alpha1.AdoptSpec) (*corev1.Secret, error) {
+func loadRookMonSecret(adopt platformv1.AdoptSpec) (*corev1.Secret, error) {
 	keys, err := readRookKeys(adopt.KeyFile, adopt.FSID)
 	if err != nil {
 		return nil, err
@@ -132,7 +132,7 @@ func rookMonSecret(keys rookKeys) *corev1.Secret {
 	}
 }
 
-func rookMonEndpoints(monitors []v1alpha1.AdoptMonitor) (*corev1.ConfigMap, error) {
+func rookMonEndpoints(monitors []platformv1.AdoptMonitor) (*corev1.ConfigMap, error) {
 	endpoints := make([]string, 0, len(monitors))
 	mapping := rookMonMapping{Node: map[string]rookMonNode{}}
 	maxIndex := 0
@@ -163,7 +163,7 @@ func monitorIndex(id string) int {
 	return index - 1
 }
 
-func rookIdentityHook(c client.Client, adopt *v1alpha1.AdoptSpec, preloaded *corev1.Secret) func(context.Context, release.Group) error {
+func rookIdentityHook(c client.Client, adopt *platformv1.AdoptSpec, preloaded *corev1.Secret) func(context.Context, release.Group) error {
 	if adopt == nil {
 		return release.SkipHook
 	}
@@ -175,7 +175,7 @@ func rookIdentityHook(c client.Client, adopt *v1alpha1.AdoptSpec, preloaded *cor
 	}
 }
 
-func ensureRookIdentity(ctx context.Context, c client.Client, adopt v1alpha1.AdoptSpec, preloaded *corev1.Secret) error {
+func ensureRookIdentity(ctx context.Context, c client.Client, adopt platformv1.AdoptSpec, preloaded *corev1.Secret) error {
 	adopted, err := rookSecretAdopted(ctx, c, adopt.FSID)
 	if err != nil {
 		return err
@@ -196,7 +196,7 @@ func ensureRookIdentity(ctx context.Context, c client.Client, adopt v1alpha1.Ado
 	return client.IgnoreAlreadyExists(c.Create(ctx, endpoints, client.FieldOwner(initFieldOwner)))
 }
 
-func rookSecretToWrite(adopt v1alpha1.AdoptSpec, preloaded *corev1.Secret) (*corev1.Secret, error) {
+func rookSecretToWrite(adopt platformv1.AdoptSpec, preloaded *corev1.Secret) (*corev1.Secret, error) {
 	if preloaded != nil {
 		return preloaded, nil
 	}

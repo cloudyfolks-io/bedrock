@@ -13,7 +13,8 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	iamv1 "github.com/cloudyfolks-io/bedrock/api/iam/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/ssa"
 )
 
@@ -52,19 +53,19 @@ func accessWithheld() Step {
 	return Step{Reason: ReasonQuotaUnavailable, Message: "member access waits until the project quota is enforced"}
 }
 
-func (r *ProjectReconciler) ensureQuota(ctx context.Context, project v1alpha1.Project, decision Decision) (Step, corev1.ResourceList, quotaState) {
+func (r *ProjectReconciler) ensureQuota(ctx context.Context, project iamv1.Project, decision Decision) (Step, corev1.ResourceList, quotaState) {
 	var applyErr error
 	if decision.QuotaAllowed {
-		applyErr = ssa.Apply(ctx, r.Client, WithOwner(DesiredQuota(project), &project, projectGVK), v1alpha1.TenancyFieldManager)
+		applyErr = ssa.Apply(ctx, r.Client, WithOwner(DesiredQuota(project), &project, projectGVK), iamv1.TenancyFieldManager)
 	}
 	used, state := r.usedQuota(ctx, project)
 	return quotaStep(decision, applyErr), used, state
 }
 
-func (r *ProjectReconciler) usedQuota(ctx context.Context, project v1alpha1.Project) (corev1.ResourceList, quotaState) {
+func (r *ProjectReconciler) usedQuota(ctx context.Context, project iamv1.Project) (corev1.ResourceList, quotaState) {
 	existing := &unstructured.Unstructured{}
 	existing.SetGroupVersionKind(QuotaGVK)
-	key := client.ObjectKey{Namespace: v1alpha1.ProjectNamespace(project.Spec.TenantRef, project.Name), Name: QuotaName}
+	key := client.ObjectKey{Namespace: iamv1.ProjectNamespace(project.Spec.TenantRef, project.Name), Name: QuotaName}
 	err := r.Reader.Get(ctx, key, existing)
 	switch {
 	case err == nil:
@@ -75,7 +76,7 @@ func (r *ProjectReconciler) usedQuota(ctx context.Context, project v1alpha1.Proj
 	return nil, quotaUnknown
 }
 
-func (r *ProjectReconciler) withholdAccess(ctx context.Context, project v1alpha1.Project) Step {
+func (r *ProjectReconciler) withholdAccess(ctx context.Context, project iamv1.Project) Step {
 	if err := r.deleteStaleBindings(ctx, project, nil); err != nil {
 		return failedStep(err)
 	}
@@ -93,19 +94,19 @@ func parseUsed(quota *unstructured.Unstructured) corev1.ResourceList {
 	return used
 }
 
-func (r *ProjectReconciler) ensureAccess(ctx context.Context, project v1alpha1.Project, tenant v1alpha1.Tenant) Step {
+func (r *ProjectReconciler) ensureAccess(ctx context.Context, project iamv1.Project, tenant iamv1.Tenant) Step {
 	desired := DesiredRoleBindings(project, tenant.Spec.Owners)
 	applyErrs := make([]error, 0, len(desired))
 	for _, binding := range desired {
-		applyErrs = append(applyErrs, ssa.Apply(ctx, r.Client, WithOwner(&binding, &project, projectGVK), v1alpha1.TenancyFieldManager))
+		applyErrs = append(applyErrs, ssa.Apply(ctx, r.Client, WithOwner(&binding, &project, projectGVK), iamv1.TenancyFieldManager))
 	}
 	return accessStep(errors.Join(append(applyErrs, r.deleteStaleBindings(ctx, project, desired))...))
 }
 
-func (r *ProjectReconciler) deleteStaleBindings(ctx context.Context, project v1alpha1.Project, desired []rbacv1.RoleBinding) error {
+func (r *ProjectReconciler) deleteStaleBindings(ctx context.Context, project iamv1.Project, desired []rbacv1.RoleBinding) error {
 	var existing rbacv1.RoleBindingList
-	selector := client.MatchingLabels{v1alpha1.LabelKind: projectGVK.Kind, v1alpha1.LabelName: project.Name}
-	if err := r.Reader.List(ctx, &existing, client.InNamespace(v1alpha1.ProjectNamespace(project.Spec.TenantRef, project.Name)), selector); err != nil {
+	selector := client.MatchingLabels{commonv1.LabelKind: projectGVK.Kind, commonv1.LabelName: project.Name}
+	if err := r.Reader.List(ctx, &existing, client.InNamespace(iamv1.ProjectNamespace(project.Spec.TenantRef, project.Name)), selector); err != nil {
 		return err
 	}
 	wanted := make([]string, 0, len(desired))

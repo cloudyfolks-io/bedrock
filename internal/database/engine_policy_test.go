@@ -6,7 +6,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	databasev1 "github.com/cloudyfolks-io/bedrock/api/database/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/database/engine"
 )
 
@@ -15,7 +15,7 @@ func TestTheEngineNetworkPolicySelectsEveryEngineByRole(t *testing.T) {
 	if policy.Spec.PodSelector.MatchLabels[LabelRole] != RoleEngine || len(policy.Spec.PodSelector.MatchLabels) != 1 {
 		t.Fatalf("selector %v", policy.Spec.PodSelector.MatchLabels)
 	}
-	one, err := EnginePolicyObject(v1alpha1.Database{ObjectMeta: metav1.ObjectMeta{UID: "u1"}})
+	one, err := EnginePolicyObject(databasev1.Database{ObjectMeta: metav1.ObjectMeta{UID: "u1"}})
 	must(t, err)
 	selector, _, _ := unstructured.NestedStringMap(one.Object, "spec", "podSelector", "matchLabels")
 	if selector[LabelRole] != RoleEngine || selector[LabelInstance] != "db-u1" || len(selector) != 2 {

@@ -9,11 +9,11 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	networkv1 "github.com/cloudyfolks-io/bedrock/api/network/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/network/fabric"
 )
 
-func CheckNICAddress(subnet v1alpha1.Subnet, address string) *Violation {
+func CheckNICAddress(subnet networkv1.Subnet, address string) *Violation {
 	prefix, prefixErr := netip.ParsePrefix(subnet.Spec.CIDR)
 	addr, addrErr := netip.ParseAddr(address)
 	if prefixErr != nil || addrErr != nil || !prefix.Contains(addr) {

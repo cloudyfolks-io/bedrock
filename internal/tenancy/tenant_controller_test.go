@@ -14,17 +14,20 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	iamv1 "github.com/cloudyfolks-io/bedrock/api/iam/v1alpha1"
+	networkv1 "github.com/cloudyfolks-io/bedrock/api/network/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 )
 
-func acmeWithOwners(owners ...v1alpha1.SubjectRef) *v1alpha1.Tenant {
+func acmeWithOwners(owners ...iamv1.SubjectRef) *iamv1.Tenant {
 	tenant := tenantWith("acme", "10.100.0.0/16")
 	tenant.Spec.Owners = owners
 	return tenant
 }
 
-func defaultOwners() []v1alpha1.SubjectRef {
-	return []v1alpha1.SubjectRef{{Kind: "User", Name: "alice"}, {Kind: "Group", Name: "ops"}, {Kind: "Group", Name: "system:masters"}}
+func defaultOwners() []iamv1.SubjectRef {
+	return []iamv1.SubjectRef{{Kind: "User", Name: "alice"}, {Kind: "Group", Name: "ops"}, {Kind: "Group", Name: "system:masters"}}
 }
 
 func tenantWorld(t *testing.T) (client.Client, *rest.Config) {
@@ -54,12 +57,12 @@ func TestTenantCreatesNetworkRoleAndBinding(t *testing.T) {
 	c, _ := tenantWorld(t)
 	tenant := acmeWithOwners(defaultOwners()...)
 	mustCreate(t, c, tenant)
-	network := &v1alpha1.Network{}
+	network := &networkv1.Network{}
 	waitFor(t, func() bool { return getInto(t, c, "acme", network) })
 	if !network.Spec.EnableExternal {
 		t.Fatalf("a new default Network must be routed: %+v", network.Spec)
 	}
-	if network.Spec.TenantRef != "acme" || network.Spec.CIDR != "" || !reflect.DeepEqual(network.Spec.CIDRs, []string{"10.100.0.0/16"}) || !reflect.DeepEqual(network.Labels, v1alpha1.TenantLabels("Tenant", "acme", "acme", "")) {
+	if network.Spec.TenantRef != "acme" || network.Spec.CIDR != "" || !reflect.DeepEqual(network.Spec.CIDRs, []string{"10.100.0.0/16"}) || !reflect.DeepEqual(network.Labels, commonv1.TenantLabels("Tenant", "acme", "acme", "")) {
 		t.Fatalf("network = %+v", network)
 	}
 	if controllerReferenceUID(network.OwnerReferences, "Tenant") != string(tenant.UID) {
@@ -79,11 +82,11 @@ func TestTenantCreatesNetworkRoleAndBinding(t *testing.T) {
 
 func TestTenantDoesNotRouteAnExistingDefaultNetwork(t *testing.T) {
 	c, _ := tenantWorld(t)
-	existing := &v1alpha1.Network{ObjectMeta: metav1.ObjectMeta{Name: "acme"}, Spec: v1alpha1.NetworkSpec{TenantRef: "acme", CIDRs: []string{"10.100.0.0/16"}}}
+	existing := &networkv1.Network{ObjectMeta: metav1.ObjectMeta{Name: "acme"}, Spec: networkv1.NetworkSpec{TenantRef: "acme", CIDRs: []string{"10.100.0.0/16"}}}
 	mustCreate(t, c, existing)
 	tenant := acmeWithOwners(defaultOwners()...)
 	mustCreate(t, c, tenant)
-	network := &v1alpha1.Network{}
+	network := &networkv1.Network{}
 	waitFor(t, func() bool {
 		return getInto(t, c, "acme", network) && controllerReferenceUID(network.OwnerReferences, "Tenant") == string(tenant.UID)
 	})
@@ -94,11 +97,11 @@ func TestTenantDoesNotRouteAnExistingDefaultNetwork(t *testing.T) {
 
 func TestTenantKeepsAnExistingRoutedDefaultNetworkRouted(t *testing.T) {
 	c, _ := tenantWorld(t)
-	existing := &v1alpha1.Network{ObjectMeta: metav1.ObjectMeta{Name: "acme"}, Spec: v1alpha1.NetworkSpec{TenantRef: "acme", CIDRs: []string{"10.100.0.0/16"}, EnableExternal: true}}
+	existing := &networkv1.Network{ObjectMeta: metav1.ObjectMeta{Name: "acme"}, Spec: networkv1.NetworkSpec{TenantRef: "acme", CIDRs: []string{"10.100.0.0/16"}, EnableExternal: true}}
 	mustCreate(t, c, existing)
 	tenant := acmeWithOwners(defaultOwners()...)
 	mustCreate(t, c, tenant)
-	network := &v1alpha1.Network{}
+	network := &networkv1.Network{}
 	waitFor(t, func() bool {
 		return getInto(t, c, "acme", network) && controllerReferenceUID(network.OwnerReferences, "Tenant") == string(tenant.UID)
 	})
@@ -109,11 +112,11 @@ func TestTenantKeepsAnExistingRoutedDefaultNetworkRouted(t *testing.T) {
 
 func TestTenantLeavesAnOldDefaultNetworkWithOnlyCIDR(t *testing.T) {
 	c, _ := tenantWorld(t)
-	old := &v1alpha1.Network{ObjectMeta: metav1.ObjectMeta{Name: "acme"}, Spec: v1alpha1.NetworkSpec{TenantRef: "acme", CIDR: "10.100.0.0/16"}}
+	old := &networkv1.Network{ObjectMeta: metav1.ObjectMeta{Name: "acme"}, Spec: networkv1.NetworkSpec{TenantRef: "acme", CIDR: "10.100.0.0/16"}}
 	mustCreate(t, c, old)
 	tenant := acmeWithOwners(defaultOwners()...)
 	mustCreate(t, c, tenant)
-	network := &v1alpha1.Network{}
+	network := &networkv1.Network{}
 	waitFor(t, func() bool {
 		return getInto(t, c, "acme", network) && controllerReferenceUID(network.OwnerReferences, "Tenant") == string(tenant.UID)
 	})
@@ -124,11 +127,11 @@ func TestTenantLeavesAnOldDefaultNetworkWithOnlyCIDR(t *testing.T) {
 
 func TestTenantKeepsTheRangesOfAMovedDefaultNetwork(t *testing.T) {
 	c, _ := tenantWorld(t)
-	moved := &v1alpha1.Network{ObjectMeta: metav1.ObjectMeta{Name: "acme"}, Spec: v1alpha1.NetworkSpec{TenantRef: "acme", CIDRs: []string{"10.100.0.0/16", "172.16.0.0/16"}}}
+	moved := &networkv1.Network{ObjectMeta: metav1.ObjectMeta{Name: "acme"}, Spec: networkv1.NetworkSpec{TenantRef: "acme", CIDRs: []string{"10.100.0.0/16", "172.16.0.0/16"}}}
 	mustCreate(t, c, moved)
 	tenant := acmeWithOwners(defaultOwners()...)
 	mustCreate(t, c, tenant)
-	network := &v1alpha1.Network{}
+	network := &networkv1.Network{}
 	waitFor(t, func() bool {
 		return getInto(t, c, "acme", network) && controllerReferenceUID(network.OwnerReferences, "Tenant") == string(tenant.UID)
 	})
@@ -161,7 +164,7 @@ func TestTenantFollowsOwnerChanges(t *testing.T) {
 		if !getInto(t, c, "acme", tenant) {
 			return false
 		}
-		tenant.Spec.Owners = []v1alpha1.SubjectRef{{Kind: "User", Name: "bob"}}
+		tenant.Spec.Owners = []iamv1.SubjectRef{{Kind: "User", Name: "bob"}}
 		return c.Update(context.Background(), tenant) == nil
 	})
 	want := []rbacv1.Subject{{APIGroup: rbacv1.GroupName, Kind: "User", Name: "bedrock:bob"}}
@@ -170,7 +173,7 @@ func TestTenantFollowsOwnerChanges(t *testing.T) {
 		return getInto(t, c, "tenant:acme:owner", binding) && reflect.DeepEqual(binding.Subjects, want)
 	})
 	waitFor(t, func() bool {
-		fresh := &v1alpha1.Tenant{}
+		fresh := &iamv1.Tenant{}
 		if !getInto(t, c, "acme", fresh) {
 			return false
 		}
@@ -183,7 +186,7 @@ func TestTenantRepairsDrift(t *testing.T) {
 	c, _ := tenantWorld(t)
 	mustCreate(t, c, acmeWithOwners(defaultOwners()...))
 	ctx := context.Background()
-	binding, role, network := &rbacv1.ClusterRoleBinding{}, &rbacv1.ClusterRole{}, &v1alpha1.Network{}
+	binding, role, network := &rbacv1.ClusterRoleBinding{}, &rbacv1.ClusterRole{}, &networkv1.Network{}
 	waitFor(t, func() bool {
 		return getInto(t, c, "tenant:acme:owner", binding) && getInto(t, c, "tenant:acme:owner", role) && getInto(t, c, "acme", network)
 	})
@@ -217,9 +220,9 @@ func TestTenantWaitsForTheNetwork(t *testing.T) {
 		return getInto(t, c, "acme", tenant) && len(tenant.Status.Conditions) > 0
 	})
 	requireCondition(t, tenant.Status.Conditions, ConditionNetworkReady, metav1.ConditionFalse, ReasonWaitingForNetwork)
-	requireCondition(t, tenant.Status.Conditions, v1alpha1.ConditionReady, metav1.ConditionFalse, ReasonWaitingForNetwork)
-	requireCondition(t, tenant.Status.Conditions, v1alpha1.ConditionProgressing, metav1.ConditionTrue, "")
-	network := &v1alpha1.Network{}
+	requireCondition(t, tenant.Status.Conditions, commonv1.ConditionReady, metav1.ConditionFalse, ReasonWaitingForNetwork)
+	requireCondition(t, tenant.Status.Conditions, commonv1.ConditionProgressing, metav1.ConditionTrue, "")
+	network := &networkv1.Network{}
 	waitFor(t, func() bool { return getInto(t, c, "acme", network) })
 	network.Status.VPC = "vpc-acme"
 	network.Status.Conditions = []metav1.Condition{{Type: "Ready", Status: metav1.ConditionTrue, Reason: "Ready", LastTransitionTime: metav1.Now()}}
@@ -227,7 +230,7 @@ func TestTenantWaitsForTheNetwork(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitFor(t, func() bool {
-		return getInto(t, c, "acme", tenant) && tenant.Status.VPC == "vpc-acme" && v1alpha1.IsConditionTrue(tenant.Status.Conditions, v1alpha1.ConditionReady)
+		return getInto(t, c, "acme", tenant) && tenant.Status.VPC == "vpc-acme" && commonv1.IsConditionTrue(tenant.Status.Conditions, commonv1.ConditionReady)
 	})
 	requireCondition(t, tenant.Status.Conditions, ConditionNetworkReady, metav1.ConditionTrue, ReasonAvailable)
 }
@@ -268,10 +271,10 @@ func TestOwnerRoleListsProjectsAndNetworksByName(t *testing.T) {
 	})
 }
 
-func setProjectUsage(t *testing.T, c client.Client, name string, usage v1alpha1.ProjectQuota) {
+func setProjectUsage(t *testing.T, c client.Client, name string, usage iamv1.ProjectQuota) {
 	t.Helper()
 	waitFor(t, func() bool {
-		project := &v1alpha1.Project{}
+		project := &iamv1.Project{}
 		if !getInto(t, c, name, project) {
 			return false
 		}
@@ -283,9 +286,9 @@ func setProjectUsage(t *testing.T, c client.Client, name string, usage v1alpha1.
 func TestTenantUsageSumsProjectUsage(t *testing.T) {
 	c, _ := tenantWorld(t)
 	mustCreate(t, c, acmeWithOwners(defaultOwners()...), projectFor("web", "acme"), projectFor("data", "acme"))
-	setProjectUsage(t, c, "web", v1alpha1.ProjectQuota{CPU: quantity("2"), Memory: quantity("4Gi")})
-	setProjectUsage(t, c, "data", v1alpha1.ProjectQuota{CPU: quantity("3")})
-	tenant := &v1alpha1.Tenant{}
+	setProjectUsage(t, c, "web", iamv1.ProjectQuota{CPU: quantity("2"), Memory: quantity("4Gi")})
+	setProjectUsage(t, c, "data", iamv1.ProjectQuota{CPU: quantity("3")})
+	tenant := &iamv1.Tenant{}
 	waitFor(t, func() bool {
 		usage := tenant.Status.Usage
 		return getInto(t, c, "acme", tenant) && usage.CPU != nil && usage.CPU.String() == "5" && usage.Memory.String() == "4Gi" && *usage.Projects == 2
@@ -301,7 +304,7 @@ func TestTenantCountsElasticIPs(t *testing.T) {
 	if _, err := reconciler.Reconcile(context.Background(), reconcile.Request{NamespacedName: client.ObjectKey{Name: "acme"}}); err != nil {
 		t.Fatal(err)
 	}
-	tenant := &v1alpha1.Tenant{}
+	tenant := &iamv1.Tenant{}
 	waitFor(t, func() bool { return getInto(t, c, "acme", tenant) && tenant.Status.Usage.ElasticIPs != nil })
 	if *tenant.Status.Usage.ElasticIPs != 2 {
 		t.Fatalf("elasticIPs = %d", *tenant.Status.Usage.ElasticIPs)
@@ -383,7 +386,7 @@ func TestTenantDeletionRemovesEverythingInOrder(t *testing.T) {
 	c, _ := tenantWorld(t)
 	tenant := acmeWithOwners(defaultOwners()...)
 	mustCreate(t, c, tenant, withFinalizer(projectFor("web", "acme"), "test/hold"))
-	network, role := &v1alpha1.Network{}, &rbacv1.ClusterRole{}
+	network, role := &networkv1.Network{}, &rbacv1.ClusterRole{}
 	waitFor(t, func() bool {
 		return getInto(t, c, "acme", network) && getInto(t, c, "tenant:acme:owner", role) && getInto(t, c, "acme", tenant) && len(tenant.Finalizers) == 1
 	})
@@ -391,19 +394,19 @@ func TestTenantDeletionRemovesEverythingInOrder(t *testing.T) {
 	if err := c.Delete(context.Background(), tenant); err != nil {
 		t.Fatal(err)
 	}
-	web := &v1alpha1.Project{}
+	web := &iamv1.Project{}
 	waitFor(t, func() bool { return isDeleting(t, c, "web", web) })
 	requireNever(t, 1500*time.Millisecond, func() bool {
-		return isDeleting(t, c, "acme", &v1alpha1.Network{}) || !getInto(t, c, "tenant:acme:owner", &rbacv1.ClusterRole{})
+		return isDeleting(t, c, "acme", &networkv1.Network{}) || !getInto(t, c, "tenant:acme:owner", &rbacv1.ClusterRole{})
 	})
 	releaseHold(t, c, web)
 	waitFor(t, func() bool { return isDeleting(t, c, "acme", network) })
 	requireNever(t, 1500*time.Millisecond, func() bool {
-		return !getInto(t, c, "tenant:acme:owner", &rbacv1.ClusterRole{}) || !getInto(t, c, "acme", &v1alpha1.Tenant{})
+		return !getInto(t, c, "tenant:acme:owner", &rbacv1.ClusterRole{}) || !getInto(t, c, "acme", &iamv1.Tenant{})
 	})
 	releaseHold(t, c, network)
 	waitFor(t, func() bool {
-		return !getInto(t, c, "tenant:acme:owner", &rbacv1.ClusterRole{}) && !getInto(t, c, "tenant:acme:owner", &rbacv1.ClusterRoleBinding{}) && !getInto(t, c, "acme", &v1alpha1.Tenant{})
+		return !getInto(t, c, "tenant:acme:owner", &rbacv1.ClusterRole{}) && !getInto(t, c, "tenant:acme:owner", &rbacv1.ClusterRoleBinding{}) && !getInto(t, c, "acme", &iamv1.Tenant{})
 	})
 }
 
@@ -412,12 +415,12 @@ func TestTenantWaitsForProjectNamespaces(t *testing.T) {
 	tenant := acmeWithOwners(defaultOwners()...)
 	mustCreate(t, c, tenant)
 	waitFor(t, func() bool { return getInto(t, c, "acme", tenant) && len(tenant.Finalizers) == 1 })
-	namespace := namespaceNamed("acme-web", map[string]string{v1alpha1.LabelTenant: "acme"})
+	namespace := namespaceNamed("acme-web", map[string]string{commonv1.LabelTenant: "acme"})
 	mustCreate(t, c, namespace)
 	if err := c.Delete(context.Background(), tenant); err != nil {
 		t.Fatal(err)
 	}
-	requireNever(t, 1500*time.Millisecond, func() bool { return isDeleting(t, c, "acme", &v1alpha1.Network{}) })
+	requireNever(t, 1500*time.Millisecond, func() bool { return isDeleting(t, c, "acme", &networkv1.Network{}) })
 	if err := c.Delete(context.Background(), namespace); err != nil {
 		t.Fatal(err)
 	}
@@ -425,14 +428,14 @@ func TestTenantWaitsForProjectNamespaces(t *testing.T) {
 		namespace.Spec.Finalizers = nil
 		_ = c.SubResource("finalize").Update(context.Background(), namespace)
 	}
-	waitFor(t, func() bool { return !getInto(t, c, "acme", &v1alpha1.Tenant{}) })
+	waitFor(t, func() bool { return !getInto(t, c, "acme", &iamv1.Tenant{}) })
 }
 
 func TestTenantShowsWhatBlocksItsTeardown(t *testing.T) {
 	c, _ := tenantWorld(t)
 	tenant := acmeWithOwners(defaultOwners()...)
 	mustCreate(t, c, tenant, withFinalizer(projectFor("web", "acme"), "test/hold"))
-	network := &v1alpha1.Network{}
+	network := &networkv1.Network{}
 	waitFor(t, func() bool {
 		return getInto(t, c, "acme", network) && getInto(t, c, "acme", tenant) && len(tenant.Finalizers) == 1
 	})
@@ -441,17 +444,17 @@ func TestTenantShowsWhatBlocksItsTeardown(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitFor(t, func() bool {
-		return getInto(t, c, "acme", tenant) && conditionReason(tenant.Status.Conditions, v1alpha1.ConditionReady) == ReasonWaitingForProjects
+		return getInto(t, c, "acme", tenant) && conditionReason(tenant.Status.Conditions, commonv1.ConditionReady) == ReasonWaitingForProjects
 	})
-	if message := conditionOf(t, tenant.Status.Conditions, v1alpha1.ConditionReady).Message; message != "1 projects remain" {
+	if message := conditionOf(t, tenant.Status.Conditions, commonv1.ConditionReady).Message; message != "1 projects remain" {
 		t.Fatalf("message = %q", message)
 	}
-	requireCondition(t, tenant.Status.Conditions, v1alpha1.ConditionReady, metav1.ConditionFalse, ReasonWaitingForProjects)
-	releaseHold(t, c, &v1alpha1.Project{ObjectMeta: metav1.ObjectMeta{Name: "web"}})
+	requireCondition(t, tenant.Status.Conditions, commonv1.ConditionReady, metav1.ConditionFalse, ReasonWaitingForProjects)
+	releaseHold(t, c, &iamv1.Project{ObjectMeta: metav1.ObjectMeta{Name: "web"}})
 	waitFor(t, func() bool {
-		return getInto(t, c, "acme", tenant) && conditionReason(tenant.Status.Conditions, v1alpha1.ConditionReady) == ReasonWaitingForNetwork
+		return getInto(t, c, "acme", tenant) && conditionReason(tenant.Status.Conditions, commonv1.ConditionReady) == ReasonWaitingForNetwork
 	})
-	if message := conditionOf(t, tenant.Status.Conditions, v1alpha1.ConditionReady).Message; message != "1 networks remain" {
+	if message := conditionOf(t, tenant.Status.Conditions, commonv1.ConditionReady).Message; message != "1 networks remain" {
 		t.Fatalf("message = %q", message)
 	}
 	releaseHold(t, c, network)
@@ -460,26 +463,26 @@ func TestTenantShowsWhatBlocksItsTeardown(t *testing.T) {
 func TestTenantStatusListsTheTenantProviderNetworks(t *testing.T) {
 	c, _ := startEnv(t)
 	value := `[{"name":"public-b","role":"tenant","interface":"b","cidr":"192.0.2.0/24","gateway":"192.0.2.1"},{"name":"public-a","interface":"a","cidr":"198.51.100.0/24","gateway":"198.51.100.1"},{"name":"mgmt","role":"platform","interface":"m","cidr":"203.0.113.0/24","gateway":"203.0.113.1"}]`
-	mustCreate(t, c, &v1alpha1.Setting{ObjectMeta: metav1.ObjectMeta{Name: "network.provider-networks"}, Spec: v1alpha1.SettingSpec{Value: value}}, acmeWithOwners(defaultOwners()...))
+	mustCreate(t, c, &platformv1.Setting{ObjectMeta: metav1.ObjectMeta{Name: "network.provider-networks"}, Spec: platformv1.SettingSpec{Value: value}}, acmeWithOwners(defaultOwners()...))
 	reconciler := &TenantReconciler{Client: c, Reader: c}
 	if _, err := reconciler.Reconcile(context.Background(), reconcile.Request{NamespacedName: client.ObjectKey{Name: "acme"}}); err != nil {
 		t.Fatal(err)
 	}
-	tenant := &v1alpha1.Tenant{}
+	tenant := &iamv1.Tenant{}
 	if !getInto(t, c, "acme", tenant) || !reflect.DeepEqual(tenant.Status.ProviderNetworks, []string{"public-a", "public-b"}) {
 		t.Fatalf("status %+v", tenant.Status.ProviderNetworks)
 	}
 }
 
-func providerNetworksSetting(value string) *v1alpha1.Setting {
-	return &v1alpha1.Setting{ObjectMeta: metav1.ObjectMeta{Name: "network.provider-networks"}, Spec: v1alpha1.SettingSpec{Value: value}}
+func providerNetworksSetting(value string) *platformv1.Setting {
+	return &platformv1.Setting{ObjectMeta: metav1.ObjectMeta{Name: "network.provider-networks"}, Spec: platformv1.SettingSpec{Value: value}}
 }
 
 func TestTenantStatusFollowsTheProviderNetworksSetting(t *testing.T) {
 	c, _ := tenantWorld(t)
 	setting := providerNetworksSetting(`[{"name":"public-a","interface":"a","cidr":"198.51.100.0/24","gateway":"198.51.100.1"}]`)
 	mustCreate(t, c, setting, acmeWithOwners(defaultOwners()...))
-	tenant := &v1alpha1.Tenant{}
+	tenant := &iamv1.Tenant{}
 	waitFor(t, func() bool {
 		return getInto(t, c, "acme", tenant) && reflect.DeepEqual(tenant.Status.ProviderNetworks, []string{"public-a"})
 	})
@@ -502,7 +505,7 @@ func TestTenantReportsAnInvalidProviderNetworksSetting(t *testing.T) {
 	if _, err := reconciler.Reconcile(context.Background(), reconcile.Request{NamespacedName: client.ObjectKey{Name: "acme"}}); err != nil {
 		t.Fatal(err)
 	}
-	tenant := &v1alpha1.Tenant{}
+	tenant := &iamv1.Tenant{}
 	if !getInto(t, c, "acme", tenant) {
 		t.Fatal("tenant not found")
 	}

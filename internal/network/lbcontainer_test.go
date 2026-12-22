@@ -16,20 +16,22 @@ import (
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	computev1 "github.com/cloudyfolks-io/bedrock/api/compute/v1alpha1"
+	networkv1 "github.com/cloudyfolks-io/bedrock/api/network/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/network/fabric"
 	"github.com/cloudyfolks-io/bedrock/internal/network/fabrictest"
 )
 
-func containerTargetOf(name string, port int32) v1alpha1.LoadBalancerTarget {
-	return v1alpha1.LoadBalancerTarget{ContainerRef: name, Port: port}
+func containerTargetOf(name string, port int32) networkv1.LoadBalancerTarget {
+	return networkv1.LoadBalancerTarget{ContainerRef: name, Port: port}
 }
 
 func (f externalFixture) addContainer(t *testing.T, name string) {
 	t.Helper()
-	requireAccepted(t, f.c, &v1alpha1.Container{
+	requireAccepted(t, f.c, &computev1.Container{
 		ObjectMeta: metav1.ObjectMeta{Namespace: f.namespace, Name: name},
-		Spec:       v1alpha1.ContainerSpec{Image: "registry.test/web:1", Network: v1alpha1.ContainerNetwork{SubnetRef: "default"}},
+		Spec:       computev1.ContainerSpec{Image: "registry.test/web:1", Network: computev1.ContainerNetwork{SubnetRef: "default"}},
 	})
 }
 
@@ -46,7 +48,7 @@ func (f externalFixture) addLoosePod(t *testing.T, container, pod, address strin
 func (f externalFixture) ownerChain(t *testing.T, container string) *appsv1.ReplicaSet {
 	t.Helper()
 	ctx := context.Background()
-	var owner v1alpha1.Container
+	var owner computev1.Container
 	if err := f.c.Get(ctx, client.ObjectKey{Namespace: f.namespace, Name: container}, &owner); err != nil {
 		return nil
 	}
@@ -68,7 +70,7 @@ func (f externalFixture) ownerChain(t *testing.T, container string) *appsv1.Repl
 	var set appsv1.ReplicaSet
 	if err := f.c.Get(ctx, client.ObjectKey{Namespace: f.namespace, Name: container + "-rs"}, &set); apierrors.IsNotFound(err) {
 		set = appsv1.ReplicaSet{
-			ObjectMeta: metav1.ObjectMeta{Namespace: f.namespace, Name: container + "-rs", Labels: map[string]string{v1alpha1.LabelKind: "Container", v1alpha1.LabelName: container}, OwnerReferences: controlled("Deployment", deployment.Name, deployment.UID)},
+			ObjectMeta: metav1.ObjectMeta{Namespace: f.namespace, Name: container + "-rs", Labels: map[string]string{commonv1.LabelKind: "Container", commonv1.LabelName: container}, OwnerReferences: controlled("Deployment", deployment.Name, deployment.UID)},
 			Spec:       appsv1.ReplicaSetSpec{Selector: &metav1.LabelSelector{MatchLabels: labels}, Template: template},
 		}
 		if err := f.c.Create(ctx, &set); err != nil {
@@ -83,7 +85,7 @@ func (f externalFixture) createPod(t *testing.T, container, pod, address string,
 	ctx := context.Background()
 	withServiceAccount(t, f.c, f.namespace)
 	body := podFor(f.namespace, pod, nil)
-	body.Labels = map[string]string{v1alpha1.LabelKind: "Container", v1alpha1.LabelName: container}
+	body.Labels = map[string]string{commonv1.LabelKind: "Container", commonv1.LabelName: container}
 	if set := f.ownerChain(t, container); owned && set != nil {
 		body.OwnerReferences = []metav1.OwnerReference{{APIVersion: "apps/v1", Kind: "ReplicaSet", Name: set.Name, UID: set.UID, Controller: ptr.To(true)}}
 	}
@@ -115,10 +117,10 @@ func (f externalFixture) removePod(t *testing.T, pod string) {
 	}
 }
 
-func (f externalFixture) setListeners(t *testing.T, name string, listeners ...v1alpha1.LoadBalancerListener) {
+func (f externalFixture) setListeners(t *testing.T, name string, listeners ...networkv1.LoadBalancerListener) {
 	t.Helper()
 	ctx := context.Background()
-	var lb v1alpha1.LoadBalancer
+	var lb networkv1.LoadBalancer
 	if err := f.c.Get(ctx, client.ObjectKey{Namespace: f.namespace, Name: name}, &lb); err != nil {
 		t.Fatal(err)
 	}
@@ -132,7 +134,7 @@ func newContainerLBFixture(t *testing.T) externalFixture {
 	t.Helper()
 	f := newExternalFixture(t)
 	lb := loadBalancerFor(f.namespace, "lb1", "ip1")
-	lb.Spec.Listeners = []v1alpha1.LoadBalancerListener{{Port: 80, Protocol: "TCP", Targets: []v1alpha1.LoadBalancerTarget{containerTargetOf("web", 8080)}}}
+	lb.Spec.Listeners = []networkv1.LoadBalancerListener{{Port: 80, Protocol: "TCP", Targets: []networkv1.LoadBalancerTarget{containerTargetOf("web", 8080)}}}
 	requireAccepted(t, f.c, lb)
 	f.createEIP(t, "ip1", "", lbTarget("lb1"))
 	reconcileElasticIP(t, f.c, f.namespace, "ip1")
@@ -192,7 +194,7 @@ func TestLoadBalancerEndpointsFollowARollingUpdate(t *testing.T) {
 
 func idleOf(t *testing.T, f externalFixture) *metav1.Condition {
 	t.Helper()
-	var lb v1alpha1.LoadBalancer
+	var lb networkv1.LoadBalancer
 	if err := f.c.Get(context.Background(), client.ObjectKey{Namespace: f.namespace, Name: "lb1"}, &lb); err != nil {
 		t.Fatal(err)
 	}
@@ -245,7 +247,7 @@ func TestLoadBalancerNeverTargetsALooselyLabeledPod(t *testing.T) {
 }
 
 func TestOwnedPodsFollowTheOwnerChain(t *testing.T) {
-	container := v1alpha1.Container{ObjectMeta: metav1.ObjectMeta{Name: "web", UID: "c1"}}
+	container := computev1.Container{ObjectMeta: metav1.ObjectMeta{Name: "web", UID: "c1"}}
 	owner := func(kind, name string, uid types.UID) []metav1.OwnerReference {
 		return []metav1.OwnerReference{{Kind: kind, Name: name, UID: uid, Controller: ptr.To(true)}}
 	}
@@ -272,7 +274,7 @@ func TestLoadBalancerCombinesAContainerAndAVMInOneListener(t *testing.T) {
 	f := newContainerLBFixture(t)
 	f.addVM(t, "vm1", "", "10.100.1.5")
 	f.addPod(t, "web", "web-1-a", "10.100.1.9", true)
-	f.setListeners(t, "lb1", v1alpha1.LoadBalancerListener{Port: 80, Protocol: "TCP", Targets: []v1alpha1.LoadBalancerTarget{{VMRef: "vm1", Port: 8080}, containerTargetOf("web", 8080)}})
+	f.setListeners(t, "lb1", networkv1.LoadBalancerListener{Port: 80, Protocol: "TCP", Targets: []networkv1.LoadBalancerTarget{{VMRef: "vm1", Port: 8080}, containerTargetOf("web", 8080)}})
 	reconcileLoadBalancer(t, f.c, f.namespace, "lb1", knowsEverything)
 	if got := endpointsOf(tcpRuleOf(t, f)); !slices.Equal(got, []string{"10.100.1.5", "10.100.1.9"}) {
 		t.Fatalf("endpoints %v", got)
@@ -281,7 +283,7 @@ func TestLoadBalancerCombinesAContainerAndAVMInOneListener(t *testing.T) {
 
 func TestLoadBalancerWithAMissingContainer(t *testing.T) {
 	f := newContainerLBFixture(t)
-	f.setListeners(t, "lb1", v1alpha1.LoadBalancerListener{Port: 80, Protocol: "TCP", Targets: []v1alpha1.LoadBalancerTarget{containerTargetOf("ghost", 8080)}})
+	f.setListeners(t, "lb1", networkv1.LoadBalancerListener{Port: 80, Protocol: "TCP", Targets: []networkv1.LoadBalancerTarget{containerTargetOf("ghost", 8080)}})
 	reconcileLoadBalancer(t, f.c, f.namespace, "lb1", knowsEverything)
 	requireLB(t, f.c, f.namespace, "lb1", metav1.ConditionFalse, ReasonTargetNotFound)
 }
@@ -291,7 +293,7 @@ func TestLoadBalancerInternalPathResolvesContainers(t *testing.T) {
 	f.addContainer(t, "web")
 	f.addPod(t, "web", "web-1-a", "10.100.1.9", true)
 	lb := loadBalancerFor(f.namespace, "lb1", "")
-	lb.Spec.Listeners = []v1alpha1.LoadBalancerListener{{Port: 80, Protocol: "TCP", Targets: []v1alpha1.LoadBalancerTarget{containerTargetOf("web", 8080)}}}
+	lb.Spec.Listeners = []networkv1.LoadBalancerListener{{Port: 80, Protocol: "TCP", Targets: []networkv1.LoadBalancerTarget{containerTargetOf("web", 8080)}}}
 	requireAccepted(t, f.c, lb)
 	ctx := context.Background()
 	reconcileLoadBalancer(t, f.c, f.namespace, "lb1", knowsEverything)
@@ -312,18 +314,18 @@ func TestLoadBalancerTargetNeedsExactlyOneRef(t *testing.T) {
 	c := cleanEnv(t)
 	ns := newNamespace(t, unique(t, "t"), "p")
 	both := loadBalancerFor(ns, "both", "")
-	both.Spec.Listeners = []v1alpha1.LoadBalancerListener{{Port: 80, Protocol: "TCP", Targets: []v1alpha1.LoadBalancerTarget{{VMRef: "vm", ContainerRef: "web", Port: 80}}}}
+	both.Spec.Listeners = []networkv1.LoadBalancerListener{{Port: 80, Protocol: "TCP", Targets: []networkv1.LoadBalancerTarget{{VMRef: "vm", ContainerRef: "web", Port: 80}}}}
 	requireRejected(t, c, both, "set exactly one of vmRef and containerRef")
 	neither := loadBalancerFor(ns, "neither", "")
-	neither.Spec.Listeners = []v1alpha1.LoadBalancerListener{{Port: 80, Protocol: "TCP", Targets: []v1alpha1.LoadBalancerTarget{{Port: 80}}}}
+	neither.Spec.Listeners = []networkv1.LoadBalancerListener{{Port: 80, Protocol: "TCP", Targets: []networkv1.LoadBalancerTarget{{Port: 80}}}}
 	requireRejected(t, c, neither, "set exactly one of vmRef and containerRef")
 	container := loadBalancerFor(ns, "container", "")
-	container.Spec.Listeners = []v1alpha1.LoadBalancerListener{{Port: 80, Protocol: "TCP", Targets: []v1alpha1.LoadBalancerTarget{containerTargetOf("web", 80)}}}
+	container.Spec.Listeners = []networkv1.LoadBalancerListener{{Port: 80, Protocol: "TCP", Targets: []networkv1.LoadBalancerTarget{containerTargetOf("web", 80)}}}
 	requireAccepted(t, c, container)
 }
 
 func TestBuildListenersCollectsContainerEndpoints(t *testing.T) {
-	spec := []v1alpha1.LoadBalancerListener{
+	spec := []networkv1.LoadBalancerListener{
 		listenerSpec(80, "TCP", containerTargetOf("web", 8080), target("a", 8080)),
 		listenerSpec(81, "TCP", containerTargetOf("idle", 81)),
 		listenerSpec(82, "TCP", containerTargetOf("web", 82), target("gone", 82)),
@@ -349,9 +351,9 @@ func TestTargetKey(t *testing.T) {
 }
 
 func TestGroupsOfContainer(t *testing.T) {
-	requests := GroupsOfContainer(v1alpha1.Container{
+	requests := GroupsOfContainer(computev1.Container{
 		ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: "web"},
-		Spec:       v1alpha1.ContainerSpec{Network: v1alpha1.ContainerNetwork{SecurityGroups: []string{"a", "b"}}},
+		Spec:       computev1.ContainerSpec{Network: computev1.ContainerNetwork{SecurityGroups: []string{"a", "b"}}},
 	})
 	if len(requests) != 2 || requests[0].Namespace != "ns" || requests[0].Name != "a" || requests[1].Name != "b" {
 		t.Fatalf("requests %v", requests)
@@ -363,11 +365,11 @@ func TestSecurityGroupDeletionWaitsForContainers(t *testing.T) {
 	ctx := context.Background()
 	group := securityGroupOf(ns, "web", nil, nil)
 	requireAccepted(t, c, group)
-	container := &v1alpha1.Container{
+	container := &computev1.Container{
 		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "web"},
-		Spec: v1alpha1.ContainerSpec{
+		Spec: computev1.ContainerSpec{
 			Image:   "registry.test/web:1",
-			Network: v1alpha1.ContainerNetwork{SubnetRef: "default", SecurityGroups: []string{"web"}},
+			Network: computev1.ContainerNetwork{SubnetRef: "default", SecurityGroups: []string{"web"}},
 		},
 	}
 	requireAccepted(t, c, container)
@@ -379,11 +381,11 @@ func TestSecurityGroupDeletionWaitsForContainers(t *testing.T) {
 		t.Fatalf("result %+v", result)
 	}
 	requireGroupCondition(t, c, ns, "web", metav1.ConditionFalse, ReasonInUse)
-	var held v1alpha1.SecurityGroup
+	var held networkv1.SecurityGroup
 	if err := c.Get(ctx, client.ObjectKeyFromObject(group), &held); err != nil {
 		t.Fatal(err)
 	}
-	if message := meta.FindStatusCondition(held.Status.Conditions, v1alpha1.ConditionReady).Message; !strings.Contains(message, "Container/web") {
+	if message := meta.FindStatusCondition(held.Status.Conditions, commonv1.ConditionReady).Message; !strings.Contains(message, "Container/web") {
 		t.Fatalf("message %q", message)
 	}
 	if _, err := fabricGroup(c, ns, "web"); err != nil {
@@ -396,7 +398,7 @@ func TestSecurityGroupDeletionWaitsForContainers(t *testing.T) {
 	if _, err := fabricGroup(c, ns, "web"); !apierrors.IsNotFound(err) {
 		t.Fatalf("the Fabric group must be deleted: %v", err)
 	}
-	if err := c.Get(ctx, client.ObjectKeyFromObject(group), &v1alpha1.SecurityGroup{}); !apierrors.IsNotFound(err) {
+	if err := c.Get(ctx, client.ObjectKeyFromObject(group), &networkv1.SecurityGroup{}); !apierrors.IsNotFound(err) {
 		t.Fatalf("the finalizer must be gone: %v", err)
 	}
 }

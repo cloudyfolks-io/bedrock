@@ -238,7 +238,7 @@ Write one `cluster.yaml` and use the same file on every adopt host.
 `bedrock init` and `bedrock join --adopt-config` both read it.
 
 ```yaml
-apiVersion: bedrock.cloudyfolks.io/v1alpha1
+apiVersion: platform.cloudyfolks.io/v1alpha1
 kind: ClusterConfig
 metadata:
   name: cluster
@@ -453,7 +453,7 @@ Act only when a reason does not change for 30 minutes.
 
 ```sh
 export KUBECONFIG=/var/lib/k0s/pki/admin.conf
-kubectl get cluster cluster -o jsonpath='{range .status.conditions[*]}{.type}{"\t"}{.status}{"\t"}{.reason}{"\t"}{.message}{"\n"}{end}'
+kubectl get cluster.platform.cloudyfolks.io cluster -o jsonpath='{range .status.conditions[*]}{.type}{"\t"}{.status}{"\t"}{.reason}{"\t"}{.message}{"\n"}{end}'
 ```
 
 | Reason | Meaning | What to do |
@@ -467,7 +467,7 @@ kubectl get cluster cluster -o jsonpath='{range .status.conditions[*]}{.type}{"\
 | `RenameFailed` | A rename command failed, a name was not found, or a target name already exists. The message names the command or the name. | Fix the cause. See "Rename by hand". If the message ends with `target exists`, a pool or a CephFS with the Bedrock name is already there. Do not delete a pool. Find out who created it. Then fix the names by hand. |
 | `Adopted` | The pools, the CephFS and the RGW realm have the Bedrock names. Bedrock renders the pools and the classes. | Do "After the adoption". |
 
-If you change `adopt.pools` after an error, edit the Cluster object: `kubectl edit cluster cluster`.
+If you change `adopt.pools` after an error, edit the Cluster object: `kubectl edit cluster.platform.cloudyfolks.io cluster`.
 
 ### Run Ceph commands in the new cluster
 
@@ -559,7 +559,7 @@ kubectl -n rook-ceph exec deploy/rook-ceph-operator -- sh -c 'radosgw-admin --co
    The command deletes the file only when the wait succeeds.
 
    ```sh
-   kubectl wait --for=condition=StorageAdopted cluster/cluster --timeout=60m && rm -f /root/ceph-keys.yaml
+   kubectl wait --for=condition=StorageAdopted cluster.platform.cloudyfolks.io/cluster --timeout=60m && rm -f /root/ceph-keys.yaml
    ```
 
 2. Unset `noout`. All OSDs are up. The flag keeps the health at `HEALTH_WARN`.
@@ -573,7 +573,7 @@ kubectl -n rook-ceph exec deploy/rook-ceph-operator -- sh -c 'radosgw-admin --co
 3. Wait for the storage gate. The condition `StorageReady` must become `True`.
 
    ```sh
-   kubectl wait --for=condition=StorageReady cluster/cluster --timeout=60m
+   kubectl wait --for=condition=StorageReady cluster.platform.cloudyfolks.io/cluster --timeout=60m
    ```
 
 4. Check your data. Compare each item with the records of section 1, step 8 and section 4, step 2.

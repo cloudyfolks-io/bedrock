@@ -24,7 +24,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	bedrockapi "github.com/cloudyfolks-io/bedrock/api"
+	iamv1 "github.com/cloudyfolks-io/bedrock/api/iam/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/authn/keys"
 	"github.com/cloudyfolks-io/bedrock/internal/authn/methods"
 	"github.com/cloudyfolks-io/bedrock/internal/authn/policy"
@@ -80,12 +81,12 @@ func (h *hookClient) afterNextGet(match func(client.Object) bool, hook func()) {
 }
 
 func isAuthRequest(obj client.Object) bool {
-	_, ok := obj.(*v1alpha1.AuthRequest)
+	_, ok := obj.(*iamv1.AuthRequest)
 	return ok
 }
 
 func isCredential(obj client.Object) bool {
-	_, ok := obj.(*v1alpha1.Credential)
+	_, ok := obj.(*iamv1.Credential)
 	return ok
 }
 
@@ -101,18 +102,18 @@ type fakeUpstream struct {
 	completes []upstreamCall
 }
 
-func (f *fakeUpstream) Name() string { return v1alpha1.MethodOIDC }
+func (f *fakeUpstream) Name() string { return iamv1.MethodOIDC }
 
 func (f *fakeUpstream) Kind() methods.Kind { return methods.Primary }
 
-func (f *fakeUpstream) Begin(_ context.Context, flow methods.Flow, _ v1alpha1.User) (methods.Challenge, error) {
+func (f *fakeUpstream) Begin(_ context.Context, flow methods.Flow, _ iamv1.User) (methods.Challenge, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.begins = append(f.begins, flow)
 	return methods.Challenge{Type: methods.ChallengeRedirect, Redirect: "https://dex.example.test/authorize"}, nil
 }
 
-func (f *fakeUpstream) Complete(_ context.Context, flow methods.Flow, _ v1alpha1.User, answer methods.Answer) (methods.Result, error) {
+func (f *fakeUpstream) Complete(_ context.Context, flow methods.Flow, _ iamv1.User, answer methods.Answer) (methods.Result, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.completes = append(f.completes, upstreamCall{flow: flow, answer: answer})
@@ -120,7 +121,7 @@ func (f *fakeUpstream) Complete(_ context.Context, flow methods.Flow, _ v1alpha1
 	return methods.Result{Subject: &subject}, nil
 }
 
-func (f *fakeUpstream) Enroll(context.Context, v1alpha1.User, methods.Answer) (methods.Enrollment, error) {
+func (f *fakeUpstream) Enroll(context.Context, iamv1.User, methods.Answer) (methods.Enrollment, error) {
 	return methods.Enrollment{}, errors.New("the upstream method has no enrollment")
 }
 
@@ -142,7 +143,7 @@ func startTestEnv(t *testing.T) client.Client {
 	if err := clientgoscheme.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
 	}
-	if err := v1alpha1.AddToScheme(scheme); err != nil {
+	if err := bedrockapi.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
 	}
 	env := &envtest.Environment{
@@ -212,20 +213,20 @@ func newHarnessWithSAxess(t *testing.T, limiter, lookups *methods.RateLimiter, s
 		Lookups:  lookups,
 		SAxess:   saxess,
 		Callback: func(_ context.Context, id string) string { return "/oauth/v2/authorize/callback?id=" + id },
-		LDAPDial: func(context.Context, v1alpha1.IdentityProvider, []byte) (methods.LDAPConn, error) {
+		LDAPDial: func(context.Context, iamv1.IdentityProvider, []byte) (methods.LDAPConn, error) {
 			dials.Add(1)
 			return nil, errNoDirectory
 		},
 	}
 	server := httptest.NewTLSServer(Handler(deps))
 	t.Cleanup(server.Close)
-	create(t, c, &v1alpha1.OAuthClient{
+	create(t, c, &iamv1.OAuthClient{
 		ObjectMeta: metav1.ObjectMeta{Name: "bedrock-cli", Namespace: release.SystemNamespace},
-		Spec: v1alpha1.OAuthClientSpec{
+		Spec: iamv1.OAuthClientSpec{
 			ClientID:     "bedrock-cli",
 			Public:       true,
 			RedirectURIs: []string{"http://127.0.0.1/callback"},
-			GrantTypes:   []string{v1alpha1.GrantAuthorizationCode, v1alpha1.GrantRefreshToken, v1alpha1.GrantDeviceCode},
+			GrantTypes:   []string{iamv1.GrantAuthorizationCode, iamv1.GrantRefreshToken, iamv1.GrantDeviceCode},
 		},
 	})
 	return harness{client: c, store: st, server: server, deps: deps, upstream: upstream, reader: reader, handler: handlerClient, ldapDials: dials}
@@ -246,9 +247,9 @@ func createAuthRequest(t *testing.T, c client.Client) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	create(t, c, &v1alpha1.AuthRequest{
+	create(t, c, &iamv1.AuthRequest{
 		ObjectMeta: metav1.ObjectMeta{Name: id, Namespace: release.SystemNamespace},
-		Spec: v1alpha1.AuthRequestSpec{
+		Spec: iamv1.AuthRequestSpec{
 			ClientID:            "bedrock-cli",
 			RedirectURI:         "http://127.0.0.1:43123/callback",
 			Scopes:              []string{"openid", "offline_access"},
@@ -262,11 +263,11 @@ func createAuthRequest(t *testing.T, c client.Client) string {
 	return id
 }
 
-func createLocalUser(t *testing.T, c client.Client, username string) *v1alpha1.User {
+func createLocalUser(t *testing.T, c client.Client, username string) *iamv1.User {
 	t.Helper()
-	user := &v1alpha1.User{
-		ObjectMeta: metav1.ObjectMeta{Name: v1alpha1.UserObjectName(username), Namespace: release.SystemNamespace},
-		Spec:       v1alpha1.UserSpec{Username: username, Methods: []string{v1alpha1.MethodPassword}},
+	user := &iamv1.User{
+		ObjectMeta: metav1.ObjectMeta{Name: iamv1.UserObjectName(username), Namespace: release.SystemNamespace},
+		Spec:       iamv1.UserSpec{Username: username, Methods: []string{iamv1.MethodPassword}},
 	}
 	create(t, c, user)
 	if err := methods.SetPassword(context.Background(), c, rand.Reader, *user, testPassword); err != nil {
@@ -275,9 +276,9 @@ func createLocalUser(t *testing.T, c client.Client, username string) *v1alpha1.U
 	return user
 }
 
-func storedRequest(t *testing.T, c client.Client, id string) v1alpha1.AuthRequest {
+func storedRequest(t *testing.T, c client.Client, id string) iamv1.AuthRequest {
 	t.Helper()
-	var request v1alpha1.AuthRequest
+	var request iamv1.AuthRequest
 	if err := c.Get(context.Background(), client.ObjectKey{Namespace: release.SystemNamespace, Name: id}, &request); err != nil {
 		t.Fatal(err)
 	}

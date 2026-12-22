@@ -1,12 +1,12 @@
 {
-  "apiVersion": "bedrock.cloudyfolks.io/v1alpha1",
+  "apiVersion": "storage.cloudyfolks.io/v1alpha1",
   "kind": "VolumeSnapshotList",
   "metadata": {
     "resourceVersion": "100"
   },
   "items": [
     {
-      "apiVersion": "bedrock.cloudyfolks.io/v1alpha1",
+      "apiVersion": "storage.cloudyfolks.io/v1alpha1",
       "kind": "VolumeSnapshot",
       "metadata": {
         "name": "data-1-snap",

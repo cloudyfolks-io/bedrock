@@ -31,7 +31,7 @@ Apply an `IdentityProvider`. Replace every `<...>` with the platform's
 own values:
 
 ```yaml
-apiVersion: bedrock.cloudyfolks.io/v1alpha1
+apiVersion: iam.cloudyfolks.io/v1alpha1
 kind: IdentityProvider
 metadata:
   name: ldap-check

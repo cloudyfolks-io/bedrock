@@ -17,7 +17,8 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	computev1 "github.com/cloudyfolks-io/bedrock/api/compute/v1alpha1"
 )
 
 var fixedNow = time.Date(2026, 10, 19, 12, 0, 0, 0, time.UTC)
@@ -33,9 +34,9 @@ func reconcileContainer(t *testing.T, r *Reconciler, namespace, name string) ctr
 	return result
 }
 
-func getContainer(t *testing.T, c client.Client, namespace, name string) v1alpha1.Container {
+func getContainer(t *testing.T, c client.Client, namespace, name string) computev1.Container {
 	t.Helper()
-	var container v1alpha1.Container
+	var container computev1.Container
 	must(t, c.Get(context.Background(), client.ObjectKey{Namespace: namespace, Name: name}, &container))
 	return container
 }
@@ -55,11 +56,11 @@ func requireNoDeployment(t *testing.T, c client.Client, namespace, name string) 
 	}
 }
 
-func readyOf(container v1alpha1.Container) *metav1.Condition {
-	return meta.FindStatusCondition(container.Status.Conditions, v1alpha1.ConditionReady)
+func readyOf(container computev1.Container) *metav1.Condition {
+	return meta.FindStatusCondition(container.Status.Conditions, commonv1.ConditionReady)
 }
 
-func requireReady(t *testing.T, container v1alpha1.Container, status metav1.ConditionStatus, reason string) {
+func requireReady(t *testing.T, container computev1.Container, status metav1.ConditionStatus, reason string) {
 	t.Helper()
 	cond := readyOf(container)
 	if cond == nil || cond.Status != status || cond.Reason != reason {
@@ -79,9 +80,9 @@ func markDeploymentRunning(t *testing.T, c client.Client, namespace, name string
 func TestReconcileCreatesTheDeployment(t *testing.T) {
 	c, _ := startEnv(t)
 	ns := seedPlatform(t, c)
-	container := createContainer(t, c, ns, "web", func(s *v1alpha1.ContainerSpec) {
+	container := createContainer(t, c, ns, "web", func(s *computev1.ContainerSpec) {
 		s.Network.SecurityGroups = []string{"web"}
-		s.Ports = []v1alpha1.ContainerPort{{Port: 8080}}
+		s.Ports = []computev1.ContainerPort{{Port: 8080}}
 	})
 	result := reconcileContainer(t, newReconciler(c), ns, "web")
 	deployment := getDeployment(t, c, ns, "web")
@@ -89,12 +90,12 @@ func TestReconcileCreatesTheDeployment(t *testing.T) {
 	if owner == nil || owner.Kind != "Container" || owner.UID != getContainer(t, c, ns, "web").UID {
 		t.Fatalf("owner %+v", owner)
 	}
-	if deployment.Labels[v1alpha1.LabelKind] != "Container" || deployment.Labels[v1alpha1.LabelProject] != "web" || deployment.Labels[v1alpha1.LabelTenant] != "acme" {
+	if deployment.Labels[commonv1.LabelKind] != "Container" || deployment.Labels[commonv1.LabelProject] != "web" || deployment.Labels[commonv1.LabelTenant] != "acme" {
 		t.Fatalf("labels %v", deployment.Labels)
 	}
 	managed := false
 	for _, entry := range deployment.ManagedFields {
-		managed = managed || entry.Manager == v1alpha1.ContainerFieldManager
+		managed = managed || entry.Manager == computev1.ContainerFieldManager
 	}
 	if !managed {
 		t.Fatal("the deployment has no bedrock-container field manager")
@@ -109,7 +110,7 @@ func TestReconcileCreatesTheDeployment(t *testing.T) {
 		t.Fatalf("no autoscale, no autoscaler: %d", len(list.Items))
 	}
 	status := getContainer(t, c, ns, container.Name)
-	if status.Status.Phase != v1alpha1.ContainerPhasePending || status.Status.Deployment != "web" || status.Status.ObservedGeneration != status.Generation {
+	if status.Status.Phase != computev1.ContainerPhasePending || status.Status.Deployment != "web" || status.Status.ObservedGeneration != status.Generation {
 		t.Fatalf("status %+v", status.Status)
 	}
 	requireReady(t, status, metav1.ConditionFalse, ReasonDeploying)
@@ -121,13 +122,13 @@ func TestReconcileCreatesTheDeployment(t *testing.T) {
 func TestReconcileReportsRunningThenStopThenStart(t *testing.T) {
 	c, _ := startEnv(t)
 	ns := seedPlatform(t, c)
-	createContainer(t, c, ns, "web", func(s *v1alpha1.ContainerSpec) { s.Replicas = ptr.To(int32(2)) })
+	createContainer(t, c, ns, "web", func(s *computev1.ContainerSpec) { s.Replicas = ptr.To(int32(2)) })
 	r := newReconciler(c)
 	reconcileContainer(t, r, ns, "web")
 	markDeploymentRunning(t, c, ns, "web", 2)
 	reconcileContainer(t, r, ns, "web")
 	running := getContainer(t, c, ns, "web")
-	if running.Status.Phase != v1alpha1.ContainerPhaseRunning || running.Status.ReadyReplicas != 2 || running.Status.Replicas != 2 {
+	if running.Status.Phase != computev1.ContainerPhaseRunning || running.Status.ReadyReplicas != 2 || running.Status.Replicas != 2 {
 		t.Fatalf("status %+v", running.Status)
 	}
 	requireReady(t, running, metav1.ConditionTrue, ReasonRunning)
@@ -139,7 +140,7 @@ func TestReconcileReportsRunningThenStopThenStart(t *testing.T) {
 		t.Fatalf("replicas %v", got)
 	}
 	stopped := getContainer(t, c, ns, "web")
-	if stopped.Status.Phase != v1alpha1.ContainerPhaseStopped {
+	if stopped.Status.Phase != computev1.ContainerPhaseStopped {
 		t.Fatalf("status %+v", stopped.Status)
 	}
 	requireReady(t, stopped, metav1.ConditionTrue, ReasonStopped)
@@ -155,7 +156,7 @@ func TestReconcileReportsRunningThenStopThenStart(t *testing.T) {
 		t.Fatalf("replicas %v", got)
 	}
 	starting := getContainer(t, c, ns, "web")
-	if starting.Status.Phase != v1alpha1.ContainerPhasePending {
+	if starting.Status.Phase != computev1.ContainerPhasePending {
 		t.Fatalf("status %+v", starting.Status)
 	}
 	requireReady(t, starting, metav1.ConditionFalse, ReasonDeploying)
@@ -196,11 +197,11 @@ func TestReconcileRestartAnnotationReachesThePodTemplate(t *testing.T) {
 	reconcileContainer(t, r, ns, "web")
 	before := getDeployment(t, c, ns, "web")
 	current := getContainer(t, c, ns, "web")
-	current.Annotations = map[string]string{v1alpha1.AnnotationRestartedAt: "2026-10-19T10:00:00Z"}
+	current.Annotations = map[string]string{computev1.AnnotationRestartedAt: "2026-10-19T10:00:00Z"}
 	must(t, c.Update(context.Background(), &current))
 	reconcileContainer(t, r, ns, "web")
 	after := getDeployment(t, c, ns, "web")
-	if after.Spec.Template.Annotations[v1alpha1.AnnotationRestartedAt] != "2026-10-19T10:00:00Z" || after.Generation == before.Generation {
+	if after.Spec.Template.Annotations[computev1.AnnotationRestartedAt] != "2026-10-19T10:00:00Z" || after.Generation == before.Generation {
 		t.Fatalf("annotations %v generation %d -> %d", after.Spec.Template.Annotations, before.Generation, after.Generation)
 	}
 }
@@ -208,8 +209,8 @@ func TestReconcileRestartAnnotationReachesThePodTemplate(t *testing.T) {
 func TestReconcileAutoscaleOwnsTheReplicas(t *testing.T) {
 	c, _ := startEnv(t)
 	ns := seedPlatform(t, c)
-	createContainer(t, c, ns, "web", func(s *v1alpha1.ContainerSpec) {
-		s.Autoscale = &v1alpha1.ContainerAutoscale{Min: 2, Max: 5, CPUPercent: ptr.To(int32(60))}
+	createContainer(t, c, ns, "web", func(s *computev1.ContainerSpec) {
+		s.Autoscale = &computev1.ContainerAutoscale{Min: 2, Max: 5, CPUPercent: ptr.To(int32(60))}
 	})
 	r := newReconciler(c)
 	reconcileContainer(t, r, ns, "web")
@@ -220,12 +221,12 @@ func TestReconcileAutoscaleOwnsTheReplicas(t *testing.T) {
 	}
 	deployment := getDeployment(t, c, ns, "web")
 	for _, entry := range deployment.ManagedFields {
-		if entry.Manager == v1alpha1.ContainerFieldManager && entry.FieldsV1 != nil && strings.Contains(string(entry.FieldsV1.Raw), `"f:replicas"`) {
+		if entry.Manager == computev1.ContainerFieldManager && entry.FieldsV1 != nil && strings.Contains(string(entry.FieldsV1.Raw), `"f:replicas"`) {
 			t.Fatal("the controller must leave replicas to the autoscaler")
 		}
 	}
 	status := getContainer(t, c, ns, "web")
-	if status.Status.Phase != v1alpha1.ContainerPhasePending {
+	if status.Status.Phase != computev1.ContainerPhasePending {
 		t.Fatalf("status %+v", status.Status)
 	}
 
@@ -277,7 +278,7 @@ func TestReconcileOutsideAProjectNamespace(t *testing.T) {
 func TestReconcileRefusesAnInvalidSpec(t *testing.T) {
 	c, _ := startEnv(t)
 	ns := seedPlatform(t, c)
-	createContainer(t, c, ns, "web", func(s *v1alpha1.ContainerSpec) { s.Image = "registry.test/web 1" })
+	createContainer(t, c, ns, "web", func(s *computev1.ContainerSpec) { s.Image = "registry.test/web 1" })
 	reconcileContainer(t, newReconciler(c), ns, "web")
 	requireReady(t, getContainer(t, c, ns, "web"), metav1.ConditionFalse, ReasonInvalidSpec)
 	requireNoDeployment(t, c, ns, "web")
@@ -310,7 +311,7 @@ func TestReconcileWithTheRuntimeSettingNoneUsesNoRuntimeClass(t *testing.T) {
 func TestReconcileReadsPodsForAddressesAndFatalReasons(t *testing.T) {
 	c, _ := startEnv(t)
 	ns := seedPlatform(t, c)
-	createContainer(t, c, ns, "web", func(s *v1alpha1.ContainerSpec) { s.Replicas = ptr.To(int32(2)) })
+	createContainer(t, c, ns, "web", func(s *computev1.ContainerSpec) { s.Replicas = ptr.To(int32(2)) })
 	r := newReconciler(c)
 	reconcileContainer(t, r, ns, "web")
 	prefix := "default." + ns + ".fabric.cloudyfolks.io/"
@@ -355,7 +356,7 @@ func TestReconcileLeavesADeletedContainerAlone(t *testing.T) {
 func TestReconcileShowsAQuotaRefusalAtOnce(t *testing.T) {
 	c, _ := startEnv(t)
 	ns := seedPlatform(t, c)
-	createContainer(t, c, ns, "web", func(s *v1alpha1.ContainerSpec) { s.Replicas = ptr.To(int32(3)) })
+	createContainer(t, c, ns, "web", func(s *computev1.ContainerSpec) { s.Replicas = ptr.To(int32(3)) })
 	r := newReconciler(c)
 	reconcileContainer(t, r, ns, "web")
 	deployment := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "web"}}
@@ -394,12 +395,12 @@ func TestResourceQuotaRefusesAContainerOverTheCount(t *testing.T) {
 	ns := seedPlatform(t, c)
 	quota := &corev1.ResourceQuota{
 		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "project-quota"},
-		Spec:       corev1.ResourceQuotaSpec{Hard: corev1.ResourceList{"count/containers.bedrock.cloudyfolks.io": resource.MustParse("1")}},
+		Spec:       corev1.ResourceQuotaSpec{Hard: corev1.ResourceList{"count/containers.compute.cloudyfolks.io": resource.MustParse("1")}},
 	}
 	createObject(t, c, quota)
 	createContainer(t, c, ns, "first", noMutation)
 	quota.Status.Hard = quota.Spec.Hard
-	quota.Status.Used = corev1.ResourceList{"count/containers.bedrock.cloudyfolks.io": resource.MustParse("1")}
+	quota.Status.Used = corev1.ResourceList{"count/containers.compute.cloudyfolks.io": resource.MustParse("1")}
 	must(t, c.Status().Update(context.Background(), quota))
 	second := fixtureContainer(ns, "second")
 	var err error

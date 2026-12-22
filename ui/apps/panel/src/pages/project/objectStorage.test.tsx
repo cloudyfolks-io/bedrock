@@ -3,8 +3,8 @@ import userEvent from "@testing-library/user-event";
 import { Route, Routes } from "react-router";
 import { describe, expect, it, vi } from "vitest";
 import type { Check, KubeList } from "../../api/types";
-import buckets from "../../fixtures/objectstoragebuckets.json";
-import users from "../../fixtures/objectstorageusers.json";
+import buckets from "../../fixtures/buckets.json";
+import users from "../../fixtures/bucketusers.json";
 import { definitionFor } from "../../resources/registry";
 import { ResourceListPage } from "../../resources/ResourceListPage";
 import { validateBucket } from "../../resources/validators";
@@ -14,7 +14,6 @@ import { renderPanel } from "../../test/renderPanel";
 import ObjectUsersPage from "./ObjectUsersPage";
 
 const projects = { projects: [{ name: "web", displayName: "Web", tenant: "acme", namespace: "acme-web" }] };
-const ns = "/apis/bedrock.cloudyfolks.io/v1alpha1/namespaces/acme-web";
 const secretPath = "/api/v1/namespaces/acme-web/secrets/object-user-app";
 
 function secret(extra: Record<string, string> = {}) {
@@ -27,7 +26,7 @@ function renderUsers(allow: (check: Check) => boolean = () => true, api: Record<
     <Routes>
       <Route path="/p/:project/object-users" element={<ObjectUsersPage />} />
     </Routes>,
-    { route: "/p/web/object-users", allow, api: { ...openApiRoutes(), "GET /proxy/v1/projects": { body: projects }, [`GET ${ns}/objectstorageusers`]: { body: users as unknown as KubeList }, ...api } },
+    { route: "/p/web/object-users", allow, api: { ...openApiRoutes(), "GET /proxy/v1/projects": { body: projects }, [`GET /apis/storage.cloudyfolks.io/v1alpha1/namespaces/acme-web/bucketusers`]: { body: users as unknown as KubeList }, ...api } },
   );
 }
 
@@ -40,7 +39,7 @@ describe("Buckets", () => {
 
   it("lists buckets with their name, endpoint, quota and usage", async () => {
     const user = userEvent.setup();
-    const def = definitionFor("objectstoragebuckets");
+    const def = definitionFor("buckets");
     if (!def) {
       throw new Error("missing definition");
     }
@@ -48,7 +47,7 @@ describe("Buckets", () => {
       <Routes>
         <Route path="/p/:project/buckets" element={<ResourceListPage def={def} />} />
       </Routes>,
-      { route: "/p/web/buckets", api: { ...openApiRoutes(), "GET /proxy/v1/projects": { body: projects }, [`GET ${ns}/objectstoragebuckets`]: { body: buckets as unknown as KubeList } } },
+      { route: "/p/web/buckets", api: { ...openApiRoutes(), "GET /proxy/v1/projects": { body: projects }, [`GET /apis/storage.cloudyfolks.io/v1alpha1/namespaces/acme-web/buckets`]: { body: buckets as unknown as KubeList } } },
     );
     const row = (await screen.findByRole("link", { name: "assets" })).closest("tr") as HTMLElement;
     const ltr = Array.from(row.querySelectorAll('bdi[dir="ltr"]')).map((element) => element.textContent);

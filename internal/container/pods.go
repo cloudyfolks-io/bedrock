@@ -10,12 +10,12 @@ import (
 	"k8s.io/apimachinery/pkg/util/validation"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	computev1 "github.com/cloudyfolks-io/bedrock/api/compute/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/network"
 )
 
-func loadContainer(ctx context.Context, c client.Client, key client.ObjectKey) (v1alpha1.Container, error) {
-	var container v1alpha1.Container
+func loadContainer(ctx context.Context, c client.Client, key client.ObjectKey) (computev1.Container, error) {
+	var container computev1.Container
 	if len(validation.IsDNS1123Label(key.Namespace)) > 0 || len(validation.IsDNS1123Label(key.Name)) > 0 {
 		return container, badRequest("the namespace and the name must be DNS labels")
 	}
@@ -29,7 +29,7 @@ func loadContainer(ctx context.Context, c client.Client, key client.ObjectKey) (
 	return container, nil
 }
 
-func podsOf(ctx context.Context, c client.Client, container v1alpha1.Container) ([]corev1.Pod, error) {
+func podsOf(ctx context.Context, c client.Client, container computev1.Container) ([]corev1.Pod, error) {
 	owned, err := network.PodsOfContainer(ctx, c, container)
 	if err != nil {
 		return nil, internalError(err)

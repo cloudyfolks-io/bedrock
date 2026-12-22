@@ -17,7 +17,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	computev1 "github.com/cloudyfolks-io/bedrock/api/compute/v1alpha1"
 )
 
 const (
@@ -27,7 +28,7 @@ const (
 
 type deleteStep struct {
 	Message string
-	Run     func(ctx context.Context, cluster v1alpha1.KubernetesCluster) (bool, error)
+	Run     func(ctx context.Context, cluster computev1.KubernetesCluster) (bool, error)
 }
 
 func (r *Reconciler) deleteSteps() []deleteStep {
@@ -39,8 +40,8 @@ func (r *Reconciler) deleteSteps() []deleteStep {
 	}
 }
 
-func (r *Reconciler) finalize(ctx context.Context, cluster v1alpha1.KubernetesCluster) (ctrl.Result, error) {
-	if !controllerutil.ContainsFinalizer(&cluster, v1alpha1.KubernetesClusterFinalizer) {
+func (r *Reconciler) finalize(ctx context.Context, cluster computev1.KubernetesCluster) (ctrl.Result, error) {
+	if !controllerutil.ContainsFinalizer(&cluster, computev1.KubernetesClusterFinalizer) {
 		return ctrl.Result{}, nil
 	}
 	for _, step := range r.deleteSteps() {
@@ -58,38 +59,38 @@ func (r *Reconciler) finalize(ctx context.Context, cluster v1alpha1.KubernetesCl
 	return ctrl.Result{}, r.releaseFinalizer(ctx, cluster)
 }
 
-func (r *Reconciler) releaseFinalizer(ctx context.Context, cluster v1alpha1.KubernetesCluster) error {
+func (r *Reconciler) releaseFinalizer(ctx context.Context, cluster computev1.KubernetesCluster) error {
 	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
-		var current v1alpha1.KubernetesCluster
+		var current computev1.KubernetesCluster
 		if err := r.reader().Get(ctx, client.ObjectKeyFromObject(&cluster), &current); err != nil {
 			return client.IgnoreNotFound(err)
 		}
-		if !controllerutil.RemoveFinalizer(&current, v1alpha1.KubernetesClusterFinalizer) {
+		if !controllerutil.RemoveFinalizer(&current, computev1.KubernetesClusterFinalizer) {
 			return nil
 		}
 		return client.IgnoreNotFound(r.Client.Update(ctx, &current))
 	})
 }
 
-func (r *Reconciler) ensureFinalizer(ctx context.Context, cluster v1alpha1.KubernetesCluster) error {
-	if controllerutil.ContainsFinalizer(&cluster, v1alpha1.KubernetesClusterFinalizer) {
+func (r *Reconciler) ensureFinalizer(ctx context.Context, cluster computev1.KubernetesCluster) error {
+	if controllerutil.ContainsFinalizer(&cluster, computev1.KubernetesClusterFinalizer) {
 		return nil
 	}
 	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
-		var current v1alpha1.KubernetesCluster
+		var current computev1.KubernetesCluster
 		if err := r.reader().Get(ctx, client.ObjectKeyFromObject(&cluster), &current); err != nil {
 			return err
 		}
-		if !controllerutil.AddFinalizer(&current, v1alpha1.KubernetesClusterFinalizer) {
+		if !controllerutil.AddFinalizer(&current, computev1.KubernetesClusterFinalizer) {
 			return nil
 		}
 		return r.Client.Update(ctx, &current)
 	})
 }
 
-func (r *Reconciler) writeDeleting(ctx context.Context, cluster v1alpha1.KubernetesCluster, message string) error {
+func (r *Reconciler) writeDeleting(ctx context.Context, cluster computev1.KubernetesCluster, message string) error {
 	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
-		var current v1alpha1.KubernetesCluster
+		var current computev1.KubernetesCluster
 		if err := r.reader().Get(ctx, client.ObjectKeyFromObject(&cluster), &current); err != nil {
 			return client.IgnoreNotFound(err)
 		}
@@ -98,16 +99,16 @@ func (r *Reconciler) writeDeleting(ctx context.Context, cluster v1alpha1.Kuberne
 		if equality.Semantic.DeepEqual(current.Status, desired.Status) {
 			return nil
 		}
-		return r.Client.Status().Update(ctx, desired, client.FieldOwner(v1alpha1.KubernetesClusterFieldManager))
+		return r.Client.Status().Update(ctx, desired, client.FieldOwner(computev1.KubernetesClusterFieldManager))
 	})
 }
 
-func DeletingStatus(cluster v1alpha1.KubernetesCluster, message string, now time.Time) v1alpha1.KubernetesClusterStatus {
+func DeletingStatus(cluster computev1.KubernetesCluster, message string, now time.Time) computev1.KubernetesClusterStatus {
 	status := *cluster.Status.DeepCopy()
 	status.ObservedGeneration = cluster.Generation
-	status.Phase = v1alpha1.KubernetesClusterPhaseDeleting
+	status.Phase = computev1.KubernetesClusterPhaseDeleting
 	condition := metav1.Condition{
-		Type: v1alpha1.ConditionReady, Status: metav1.ConditionFalse, Reason: ReasonDeleting, Message: message,
+		Type: commonv1.ConditionReady, Status: metav1.ConditionFalse, Reason: ReasonDeleting, Message: message,
 		ObservedGeneration: cluster.Generation, LastTransitionTime: metav1.NewTime(now),
 	}
 	for _, previous := range cluster.Status.Conditions {
@@ -119,12 +120,12 @@ func DeletingStatus(cluster v1alpha1.KubernetesCluster, message string, now time
 	return status
 }
 
-func (r *Reconciler) clusterVMs(ctx context.Context, cluster v1alpha1.KubernetesCluster) ([]v1alpha1.VirtualMachine, error) {
-	var list v1alpha1.VirtualMachineList
+func (r *Reconciler) clusterVMs(ctx context.Context, cluster computev1.KubernetesCluster) ([]computev1.VirtualMachine, error) {
+	var list computev1.VirtualMachineList
 	if err := r.Client.List(ctx, &list, client.InNamespace(cluster.Namespace), client.MatchingLabels{LabelCluster: cluster.Name}); err != nil {
 		return nil, err
 	}
-	var owned []v1alpha1.VirtualMachine
+	var owned []computev1.VirtualMachine
 	for _, vm := range list.Items {
 		if metav1.IsControlledBy(&vm, &cluster) {
 			owned = append(owned, vm)
@@ -133,7 +134,7 @@ func (r *Reconciler) clusterVMs(ctx context.Context, cluster v1alpha1.Kubernetes
 	return owned, nil
 }
 
-func (r *Reconciler) deleteWorkerVMs(ctx context.Context, cluster v1alpha1.KubernetesCluster) (bool, error) {
+func (r *Reconciler) deleteWorkerVMs(ctx context.Context, cluster computev1.KubernetesCluster) (bool, error) {
 	vms, err := r.clusterVMs(ctx, cluster)
 	if err != nil {
 		return false, err
@@ -148,7 +149,7 @@ func (r *Reconciler) deleteWorkerVMs(ctx context.Context, cluster v1alpha1.Kuber
 	return len(vms) == 0, nil
 }
 
-func workerNamesOf(cluster v1alpha1.KubernetesCluster, vms []v1alpha1.VirtualMachine) []string {
+func workerNamesOf(cluster computev1.KubernetesCluster, vms []computev1.VirtualMachine) []string {
 	names := make([]string, 0, len(cluster.Spec.Workers)+len(vms))
 	for _, worker := range cluster.Spec.Workers {
 		names = append(names, worker.Name)
@@ -160,7 +161,7 @@ func workerNamesOf(cluster v1alpha1.KubernetesCluster, vms []v1alpha1.VirtualMac
 	return slices.Compact(slices.DeleteFunc(names, func(name string) bool { return name == "" }))
 }
 
-func (r *Reconciler) removeTokens(ctx context.Context, cluster v1alpha1.KubernetesCluster) (bool, error) {
+func (r *Reconciler) removeTokens(ctx context.Context, cluster computev1.KubernetesCluster) (bool, error) {
 	vms, err := r.clusterVMs(ctx, cluster)
 	if err != nil {
 		return false, err
@@ -180,14 +181,14 @@ func (r *Reconciler) removeTokens(ctx context.Context, cluster v1alpha1.Kubernet
 	return true, nil
 }
 
-func (r *Reconciler) removeWorkerLeftovers(ctx context.Context, cluster v1alpha1.KubernetesCluster, worker string) error {
+func (r *Reconciler) removeWorkerLeftovers(ctx context.Context, cluster computev1.KubernetesCluster, worker string) error {
 	if err := r.forceDeleteTokenRequest(ctx, cluster, worker); err != nil {
 		return err
 	}
 	return r.deleteCloudInit(ctx, cluster, worker)
 }
 
-func (r *Reconciler) deleteCloudInit(ctx context.Context, cluster v1alpha1.KubernetesCluster, worker string) error {
+func (r *Reconciler) deleteCloudInit(ctx context.Context, cluster computev1.KubernetesCluster, worker string) error {
 	if err := r.deleteLegacyJoinSecret(ctx, cluster, worker); err != nil {
 		return err
 	}
@@ -202,7 +203,7 @@ func (r *Reconciler) deleteCloudInit(ctx context.Context, cluster v1alpha1.Kuber
 	return deleteExact(ctx, r.Client, &secret)
 }
 
-func (r *Reconciler) tokenRequest(ctx context.Context, cluster v1alpha1.KubernetesCluster, worker string) (*unstructured.Unstructured, bool, error) {
+func (r *Reconciler) tokenRequest(ctx context.Context, cluster computev1.KubernetesCluster, worker string) (*unstructured.Unstructured, bool, error) {
 	request := &unstructured.Unstructured{}
 	request.SetGroupVersionKind(joinTokenGVK)
 	err := r.Client.Get(ctx, client.ObjectKey{Namespace: cluster.Namespace, Name: WorkerName(cluster.Name, worker)}, request)
@@ -212,7 +213,7 @@ func (r *Reconciler) tokenRequest(ctx context.Context, cluster v1alpha1.Kubernet
 	return request, err == nil, err
 }
 
-func (r *Reconciler) deleteTokenRequest(ctx context.Context, cluster v1alpha1.KubernetesCluster, worker string) error {
+func (r *Reconciler) deleteTokenRequest(ctx context.Context, cluster computev1.KubernetesCluster, worker string) error {
 	request, found, err := r.tokenRequest(ctx, cluster, worker)
 	if err != nil || !found || !request.GetDeletionTimestamp().IsZero() {
 		return err
@@ -220,7 +221,7 @@ func (r *Reconciler) deleteTokenRequest(ctx context.Context, cluster v1alpha1.Ku
 	return client.IgnoreNotFound(r.Client.Delete(ctx, request))
 }
 
-func (r *Reconciler) forceDeleteTokenRequest(ctx context.Context, cluster v1alpha1.KubernetesCluster, worker string) error {
+func (r *Reconciler) forceDeleteTokenRequest(ctx context.Context, cluster computev1.KubernetesCluster, worker string) error {
 	request, found, err := r.tokenRequest(ctx, cluster, worker)
 	if err != nil || !found {
 		return err
@@ -235,12 +236,12 @@ func (r *Reconciler) forceDeleteTokenRequest(ctx context.Context, cluster v1alph
 	return client.IgnoreNotFound(r.Client.Delete(ctx, request))
 }
 
-func (r *Reconciler) deleteControlPlane(ctx context.Context, cluster v1alpha1.KubernetesCluster) (bool, error) {
+func (r *Reconciler) deleteControlPlane(ctx context.Context, cluster computev1.KubernetesCluster) (bool, error) {
 	gone, err := r.deleteK0smotronCluster(ctx, cluster)
 	if err != nil || !gone {
 		return false, err
 	}
-	for _, check := range []func(context.Context, v1alpha1.KubernetesCluster) (bool, error){r.statefulSetGone, r.claimGone, r.etcdGone} {
+	for _, check := range []func(context.Context, computev1.KubernetesCluster) (bool, error){r.statefulSetGone, r.claimGone, r.etcdGone} {
 		absent, err := check(ctx, cluster)
 		if err != nil || !absent {
 			return false, err
@@ -249,7 +250,7 @@ func (r *Reconciler) deleteControlPlane(ctx context.Context, cluster v1alpha1.Ku
 	return true, nil
 }
 
-func (r *Reconciler) deleteK0smotronCluster(ctx context.Context, cluster v1alpha1.KubernetesCluster) (bool, error) {
+func (r *Reconciler) deleteK0smotronCluster(ctx context.Context, cluster computev1.KubernetesCluster) (bool, error) {
 	existing := &unstructured.Unstructured{}
 	existing.SetGroupVersionKind(clusterGVK)
 	err := r.Client.Get(ctx, client.ObjectKey{Namespace: cluster.Namespace, Name: cluster.Name}, existing)
@@ -270,7 +271,7 @@ func (r *Reconciler) deleteK0smotronCluster(ctx context.Context, cluster v1alpha
 	return false, nil
 }
 
-func (r *Reconciler) statefulSetGone(ctx context.Context, cluster v1alpha1.KubernetesCluster) (bool, error) {
+func (r *Reconciler) statefulSetGone(ctx context.Context, cluster computev1.KubernetesCluster) (bool, error) {
 	err := r.Client.Get(ctx, client.ObjectKey{Namespace: cluster.Namespace, Name: StatefulSetName(cluster.Name)}, &appsv1.StatefulSet{})
 	if apierrors.IsNotFound(err) {
 		return true, nil
@@ -278,11 +279,11 @@ func (r *Reconciler) statefulSetGone(ctx context.Context, cluster v1alpha1.Kuber
 	return false, err
 }
 
-func (r *Reconciler) claimGone(ctx context.Context, cluster v1alpha1.KubernetesCluster) (bool, error) {
+func (r *Reconciler) claimGone(ctx context.Context, cluster computev1.KubernetesCluster) (bool, error) {
 	return r.claimsGone(ctx, cluster, []string{ControlPlaneClaimName(cluster.Name)})
 }
 
-func (r *Reconciler) claimsGone(ctx context.Context, cluster v1alpha1.KubernetesCluster, names []string) (bool, error) {
+func (r *Reconciler) claimsGone(ctx context.Context, cluster computev1.KubernetesCluster, names []string) (bool, error) {
 	for _, name := range names {
 		err := r.Client.Get(ctx, client.ObjectKey{Namespace: cluster.Namespace, Name: name}, &corev1.PersistentVolumeClaim{})
 		if err == nil || !apierrors.IsNotFound(err) {
@@ -294,7 +295,7 @@ func (r *Reconciler) claimsGone(ctx context.Context, cluster v1alpha1.Kubernetes
 
 // etcdGone waits for the etcd StatefulSet of a highly available control
 // plane and the claims of its members. The StatefulSet deletes its claims.
-func (r *Reconciler) etcdGone(ctx context.Context, cluster v1alpha1.KubernetesCluster) (bool, error) {
+func (r *Reconciler) etcdGone(ctx context.Context, cluster computev1.KubernetesCluster) (bool, error) {
 	if !HighlyAvailable(cluster.Spec) {
 		return true, nil
 	}
@@ -313,7 +314,7 @@ func requestWorkers(requests *unstructured.UnstructuredList) []string {
 	return names
 }
 
-func (r *Reconciler) listTokenRequests(ctx context.Context, cluster v1alpha1.KubernetesCluster) (*unstructured.UnstructuredList, error) {
+func (r *Reconciler) listTokenRequests(ctx context.Context, cluster computev1.KubernetesCluster) (*unstructured.UnstructuredList, error) {
 	requests := &unstructured.UnstructuredList{}
 	requests.SetGroupVersionKind(joinTokenGVK.GroupVersion().WithKind("JoinTokenRequestList"))
 	err := r.Client.List(ctx, requests, client.InNamespace(cluster.Namespace), client.MatchingLabels{LabelCluster: cluster.Name})
@@ -323,12 +324,12 @@ func (r *Reconciler) listTokenRequests(ctx context.Context, cluster v1alpha1.Kub
 	return requests, nil
 }
 
-func (r *Reconciler) staleWorkers(ctx context.Context, cluster v1alpha1.KubernetesCluster, vms []v1alpha1.VirtualMachine) ([]string, error) {
+func (r *Reconciler) staleWorkers(ctx context.Context, cluster computev1.KubernetesCluster, vms []computev1.VirtualMachine) ([]string, error) {
 	requests, err := r.listTokenRequests(ctx, cluster)
 	if err != nil {
 		return nil, err
 	}
-	names := workerNamesOf(v1alpha1.KubernetesCluster{}, vms)
+	names := workerNamesOf(computev1.KubernetesCluster{}, vms)
 	names = append(names, requestWorkers(requests)...)
 	wanted := make([]string, len(cluster.Spec.Workers))
 	for i, worker := range cluster.Spec.Workers {
@@ -339,7 +340,7 @@ func (r *Reconciler) staleWorkers(ctx context.Context, cluster v1alpha1.Kubernet
 	return names, nil
 }
 
-func (r *Reconciler) pruneWorkers(ctx context.Context, cluster v1alpha1.KubernetesCluster) (bool, *Gate, error) {
+func (r *Reconciler) pruneWorkers(ctx context.Context, cluster computev1.KubernetesCluster) (bool, *Gate, error) {
 	vms, err := r.clusterVMs(ctx, cluster)
 	if err != nil {
 		return false, nil, err
@@ -363,8 +364,8 @@ func (r *Reconciler) pruneWorkers(ctx context.Context, cluster v1alpha1.Kubernet
 	return pending, stuck, nil
 }
 
-func (r *Reconciler) pruneWorker(ctx context.Context, cluster v1alpha1.KubernetesCluster, worker string, vms []v1alpha1.VirtualMachine) (bool, *Gate, error) {
-	index := slices.IndexFunc(vms, func(vm v1alpha1.VirtualMachine) bool { return vm.Labels[LabelWorker] == worker })
+func (r *Reconciler) pruneWorker(ctx context.Context, cluster computev1.KubernetesCluster, worker string, vms []computev1.VirtualMachine) (bool, *Gate, error) {
+	index := slices.IndexFunc(vms, func(vm computev1.VirtualMachine) bool { return vm.Labels[LabelWorker] == worker })
 	if index >= 0 {
 		if vms[index].DeletionTimestamp.IsZero() {
 			return true, nil, client.IgnoreNotFound(r.Client.Delete(ctx, &vms[index]))
@@ -380,7 +381,7 @@ func (r *Reconciler) pruneWorker(ctx context.Context, cluster v1alpha1.Kubernete
 	return false, r.stuckTokenRequest(ctx, cluster, worker), nil
 }
 
-func (r *Reconciler) stuckTokenRequest(ctx context.Context, cluster v1alpha1.KubernetesCluster, worker string) *Gate {
+func (r *Reconciler) stuckTokenRequest(ctx context.Context, cluster computev1.KubernetesCluster, worker string) *Gate {
 	request, found, err := r.tokenRequest(ctx, cluster, worker)
 	if err != nil || !found || request.GetDeletionTimestamp().IsZero() || r.now().Sub(request.GetDeletionTimestamp().Time) < cleanupGrace {
 		return nil

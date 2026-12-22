@@ -16,12 +16,12 @@ import (
 	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	iamv1 "github.com/cloudyfolks-io/bedrock/api/iam/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/authn/policy"
 	"github.com/cloudyfolks-io/bedrock/internal/release"
 )
 
-type RelyingParties func(ctx context.Context, provider v1alpha1.IdentityProvider, redirectURI string) (rp.RelyingParty, error)
+type RelyingParties func(ctx context.Context, provider iamv1.IdentityProvider, redirectURI string) (rp.RelyingParty, error)
 
 type expectedNonceKey struct{}
 
@@ -34,8 +34,8 @@ func expectedNonce(ctx context.Context) string {
 	return nonce
 }
 
-func DefaultRelyingParties(httpClient func(caBundle []byte) *http.Client, clientSecret func(ctx context.Context, provider v1alpha1.IdentityProvider) (string, error)) RelyingParties {
-	return func(ctx context.Context, provider v1alpha1.IdentityProvider, redirectURI string) (rp.RelyingParty, error) {
+func DefaultRelyingParties(httpClient func(caBundle []byte) *http.Client, clientSecret func(ctx context.Context, provider iamv1.IdentityProvider) (string, error)) RelyingParties {
+	return func(ctx context.Context, provider iamv1.IdentityProvider, redirectURI string) (rp.RelyingParty, error) {
 		secret, err := clientSecret(ctx, provider)
 		if err != nil {
 			return nil, err
@@ -48,7 +48,7 @@ func DefaultRelyingParties(httpClient func(caBundle []byte) *http.Client, client
 	}
 }
 
-func oidcScopes(spec v1alpha1.OIDCProvider) []string {
+func oidcScopes(spec iamv1.OIDCProvider) []string {
 	if len(spec.Scopes) > 0 {
 		return spec.Scopes
 	}
@@ -103,7 +103,7 @@ func claimStrings(v any) []string {
 	return out
 }
 
-func ClaimsIdentity(provider v1alpha1.OIDCProvider, claims map[string]any) (ExternalIdentity, error) {
+func ClaimsIdentity(provider iamv1.OIDCProvider, claims map[string]any) (ExternalIdentity, error) {
 	usernameClaim := stringOr(provider.UsernameClaim, "preferred_username")
 	emailClaim := stringOr(provider.EmailClaim, "email")
 	nameClaim := stringOr(provider.NameClaim, "name")
@@ -112,7 +112,7 @@ func ClaimsIdentity(provider v1alpha1.OIDCProvider, claims map[string]any) (Exte
 	if raw == "" {
 		return ExternalIdentity{}, errors.New("methods: oidc claims missing the username claim")
 	}
-	username, err := v1alpha1.NormalizeUsername(raw)
+	username, err := iamv1.NormalizeUsername(raw)
 	if err != nil {
 		return ExternalIdentity{}, err
 	}
@@ -150,42 +150,42 @@ func NewOIDC(c client.Client, relyingParty RelyingParties) Method {
 	return oidcMethod{client: c, relyingParty: relyingParty}
 }
 
-func (m oidcMethod) Name() string { return v1alpha1.MethodOIDC }
+func (m oidcMethod) Name() string { return iamv1.MethodOIDC }
 
 func (m oidcMethod) Kind() Kind { return Primary }
 
-func (m oidcMethod) enabledProvider(ctx context.Context, name string) (v1alpha1.IdentityProvider, error) {
-	var provider v1alpha1.IdentityProvider
+func (m oidcMethod) enabledProvider(ctx context.Context, name string) (iamv1.IdentityProvider, error) {
+	var provider iamv1.IdentityProvider
 	if err := m.client.Get(ctx, client.ObjectKey{Namespace: release.SystemNamespace, Name: name}, &provider); err != nil {
-		return v1alpha1.IdentityProvider{}, err
+		return iamv1.IdentityProvider{}, err
 	}
 	oidcConfig := provider.Spec.OIDC
-	if provider.Spec.Disabled || provider.DeletionTimestamp != nil || provider.Spec.Type != v1alpha1.IdentityProviderTypeOIDC || oidcConfig == nil ||
+	if provider.Spec.Disabled || provider.DeletionTimestamp != nil || provider.Spec.Type != iamv1.IdentityProviderTypeOIDC || oidcConfig == nil ||
 		strings.TrimSpace(oidcConfig.Issuer) == "" || strings.TrimSpace(oidcConfig.ClientID) == "" {
-		return v1alpha1.IdentityProvider{}, errors.New("methods: oidc provider is unavailable")
+		return iamv1.IdentityProvider{}, errors.New("methods: oidc provider is unavailable")
 	}
 	return provider, nil
 }
 
-func (m oidcMethod) setup(ctx context.Context, flow Flow) (context.Context, v1alpha1.IdentityProvider, UpstreamCookie, rp.RelyingParty, error) {
+func (m oidcMethod) setup(ctx context.Context, flow Flow) (context.Context, iamv1.IdentityProvider, UpstreamCookie, rp.RelyingParty, error) {
 	provider, err := m.enabledProvider(ctx, flow.AuthRequest.Status.Login.Provider)
 	if err != nil {
-		return ctx, v1alpha1.IdentityProvider{}, UpstreamCookie{}, nil, err
+		return ctx, iamv1.IdentityProvider{}, UpstreamCookie{}, nil, err
 	}
 	cookie, err := DecodeUpstream(flow.AuthRequest.Status.Login.Upstream)
 	if err != nil {
-		return ctx, v1alpha1.IdentityProvider{}, UpstreamCookie{}, nil, err
+		return ctx, iamv1.IdentityProvider{}, UpstreamCookie{}, nil, err
 	}
 	ctx = withExpectedNonce(ctx, cookie.Nonce)
 	redirectURI := UpstreamRedirectURI(op.IssuerFromContext(ctx), provider.Name)
 	party, err := m.relyingParty(ctx, provider, redirectURI)
 	if err != nil {
-		return ctx, v1alpha1.IdentityProvider{}, UpstreamCookie{}, nil, err
+		return ctx, iamv1.IdentityProvider{}, UpstreamCookie{}, nil, err
 	}
 	return ctx, provider, cookie, party, nil
 }
 
-func (m oidcMethod) Begin(ctx context.Context, flow Flow, user v1alpha1.User) (Challenge, error) {
+func (m oidcMethod) Begin(ctx context.Context, flow Flow, user iamv1.User) (Challenge, error) {
 	_, _, cookie, party, err := m.setup(ctx, flow)
 	if err != nil {
 		return Challenge{}, err
@@ -194,7 +194,7 @@ func (m oidcMethod) Begin(ctx context.Context, flow Flow, user v1alpha1.User) (C
 	return Challenge{Type: ChallengeRedirect, Redirect: authURL}, nil
 }
 
-func (m oidcMethod) Complete(ctx context.Context, flow Flow, user v1alpha1.User, answer Answer) (Result, error) {
+func (m oidcMethod) Complete(ctx context.Context, flow Flow, user iamv1.User, answer Answer) (Result, error) {
 	setupCtx, provider, cookie, party, err := m.setup(ctx, flow)
 	if err != nil {
 		return Result{Failure: FailureProviderError}, nil
@@ -217,7 +217,7 @@ func (m oidcMethod) Complete(ctx context.Context, flow Flow, user v1alpha1.User,
 		return Result{Failure: FailureProviderError}, nil
 	}
 	identity.Groups = policy.MapGroups(current.Spec.GroupMapping, identity.Groups)
-	var existing *v1alpha1.User
+	var existing *iamv1.User
 	if user.Name != "" {
 		existing = &user
 	}
@@ -232,13 +232,13 @@ func (m oidcMethod) Complete(ctx context.Context, flow Flow, user v1alpha1.User,
 	return Result{Subject: &Subject{User: provisioned, AMR: amr}}, nil
 }
 
-func (m oidcMethod) provision(ctx context.Context, existing *v1alpha1.User, providerName string, identity ExternalIdentity) (v1alpha1.User, error) {
+func (m oidcMethod) provision(ctx context.Context, existing *iamv1.User, providerName string, identity ExternalIdentity) (iamv1.User, error) {
 	if existing == nil {
 		created := ProvisionUser(nil, providerName, identity)
-		created.Spec.Methods = appendMethod(created.Spec.Methods, v1alpha1.MethodOIDC)
+		created.Spec.Methods = appendMethod(created.Spec.Methods, iamv1.MethodOIDC)
 		result, existed, err := CreateOrExistingUser(ctx, m.client, created)
 		if err != nil {
-			return v1alpha1.User{}, err
+			return iamv1.User{}, err
 		}
 		if !existed {
 			return m.setSubject(ctx, result, identity.Subject)
@@ -246,55 +246,55 @@ func (m oidcMethod) provision(ctx context.Context, existing *v1alpha1.User, prov
 		existing = &result
 	}
 	if sourceMismatch(*existing, providerName) || subjectMismatch(*existing, identity.Subject) {
-		return v1alpha1.User{}, errUserConflict
+		return iamv1.User{}, errUserConflict
 	}
 	return m.updateUser(ctx, existing.Name, providerName, identity)
 }
 
-func (m oidcMethod) setSubject(ctx context.Context, user v1alpha1.User, subject string) (v1alpha1.User, error) {
+func (m oidcMethod) setSubject(ctx context.Context, user iamv1.User, subject string) (iamv1.User, error) {
 	user.Status.UpstreamSubject = subject
-	if err := m.client.Status().Update(ctx, &user, client.FieldOwner(v1alpha1.AuthnFieldManager)); err != nil {
-		return v1alpha1.User{}, err
+	if err := m.client.Status().Update(ctx, &user, client.FieldOwner(iamv1.AuthnFieldManager)); err != nil {
+		return iamv1.User{}, err
 	}
 	return user, nil
 }
 
-func (m oidcMethod) updateUser(ctx context.Context, name, providerName string, identity ExternalIdentity) (v1alpha1.User, error) {
-	var updated v1alpha1.User
+func (m oidcMethod) updateUser(ctx context.Context, name, providerName string, identity ExternalIdentity) (iamv1.User, error) {
+	var updated iamv1.User
 	err := retry.RetryOnConflict(conflictRetryBackoff, func() error {
-		var fresh v1alpha1.User
+		var fresh iamv1.User
 		if err := m.client.Get(ctx, client.ObjectKey{Namespace: release.SystemNamespace, Name: name}, &fresh); err != nil {
 			return err
 		}
 		next := ProvisionUser(&fresh, providerName, identity)
-		next.Spec.Methods = appendMethod(next.Spec.Methods, v1alpha1.MethodOIDC)
-		if err := m.client.Update(ctx, &next, client.FieldOwner(v1alpha1.AuthnFieldManager)); err != nil {
+		next.Spec.Methods = appendMethod(next.Spec.Methods, iamv1.MethodOIDC)
+		if err := m.client.Update(ctx, &next, client.FieldOwner(iamv1.AuthnFieldManager)); err != nil {
 			return err
 		}
 		updated = next
 		return nil
 	})
 	if err != nil {
-		return v1alpha1.User{}, err
+		return iamv1.User{}, err
 	}
 	err = retry.RetryOnConflict(conflictRetryBackoff, func() error {
-		var fresh v1alpha1.User
+		var fresh iamv1.User
 		if err := m.client.Get(ctx, client.ObjectKey{Namespace: release.SystemNamespace, Name: name}, &fresh); err != nil {
 			return err
 		}
 		fresh.Status.UpstreamSubject = identity.Subject
-		if err := m.client.Status().Update(ctx, &fresh, client.FieldOwner(v1alpha1.AuthnFieldManager)); err != nil {
+		if err := m.client.Status().Update(ctx, &fresh, client.FieldOwner(iamv1.AuthnFieldManager)); err != nil {
 			return err
 		}
 		updated = fresh
 		return nil
 	})
 	if err != nil {
-		return v1alpha1.User{}, err
+		return iamv1.User{}, err
 	}
 	return updated, nil
 }
 
-func (m oidcMethod) Enroll(ctx context.Context, user v1alpha1.User, input Answer) (Enrollment, error) {
+func (m oidcMethod) Enroll(ctx context.Context, user iamv1.User, input Answer) (Enrollment, error) {
 	return Enrollment{}, errors.New("methods: oidc has no enrollment step")
 }

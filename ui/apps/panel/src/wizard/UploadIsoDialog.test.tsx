@@ -9,7 +9,7 @@ it("acknowledges ISO creation before the upload is ready", async () => {
   let release = () => {};
   const gate = new Promise<void>((resolve) => { release = resolve; });
   const uploaded = vi.fn();
-  const path = "/apis/bedrock.cloudyfolks.io/v1alpha1/namespaces/acme-web/images";
+  const path = "/apis/compute.cloudyfolks.io/v1alpha1/namespaces/acme-web/images";
   const metadata = { name: "installer", namespace: "acme-web" };
   renderPanel(<UploadIsoDialog namespace="acme-web" onClose={() => {}} onUploaded={uploaded} />, {
     api: {

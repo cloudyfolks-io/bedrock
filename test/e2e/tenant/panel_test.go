@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	computev1 "github.com/cloudyfolks-io/bedrock/api/compute/v1alpha1"
 	"github.com/gorilla/websocket"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -26,7 +26,7 @@ const (
 	streamSubprotocol = "bedrock.stream.v1"
 	settingName       = "loki.retention-days"
 	eventTimeout      = 15 * time.Second
-	settingsPath      = "/apis/bedrock.cloudyfolks.io/v1alpha1/settings"
+	settingsPath      = "/apis/platform.cloudyfolks.io/v1alpha1/settings"
 )
 
 type sessionAnswer struct {
@@ -136,7 +136,7 @@ func requireSession(t *testing.T, e env, c *loginClient) sessionAnswer {
 
 func requireAuthz(t *testing.T, e env, c *loginClient, csrf string) {
 	t.Helper()
-	body := `{"checks":[{"verb":"delete","group":"bedrock.cloudyfolks.io","resource":"hosts"},{"verb":"get","resource":"nodes"}]}`
+	body := `{"checks":[{"verb":"delete","group":"platform.cloudyfolks.io","resource":"hosts"},{"verb":"get","resource":"nodes"}]}`
 	status, data := c.request(t, e, http.MethodPost, "/proxy/v1/authz", csrf, "application/json", body)
 	requireStatus(t, "authz", status, http.StatusOK, data)
 	answer := decode[authzAnswer](t, "authz", data)
@@ -169,21 +169,21 @@ func requireInventory(t *testing.T, e env, c *loginClient, project, viewerToken 
 		t.Fatal("inventory fixture differs from the approved VM")
 	}
 	query := url.Values{"limit": {"50"}, "fieldSelector": {"metadata.name=" + e.vm}}
-	clusterList := "/apis/" + bedrockGroupVersion + "/virtualmachines?" + query.Encode()
+	clusterList := "/apis/" + computev1.GroupVersion.String() + "/virtualmachines?" + query.Encode()
 	status, body = c.request(t, e, http.MethodGet, clusterList, "", "", "")
 	requireStatus(t, "admin cluster VM list", status, http.StatusOK, body)
-	list := decode[v1alpha1.VirtualMachineList](t, "admin inventory", body)
-	if !slices.ContainsFunc(list.Items, func(item v1alpha1.VirtualMachine) bool {
+	list := decode[computev1.VirtualMachineList](t, "admin inventory", body)
+	if !slices.ContainsFunc(list.Items, func(item computev1.VirtualMachine) bool {
 		return item.UID == want.GetUID() && item.Name == want.GetName() && item.Namespace == want.GetNamespace()
 	}) {
 		t.Fatalf("the admin inventory omits VM %s/%s", e.namespace, e.vm)
 	}
 	status, body = e.bearer(t, viewerToken, http.MethodGet, e.apiURL(clusterList))
 	requireStatus(t, "project viewer cluster VM list", status, http.StatusForbidden, body)
-	projectList := "/apis/" + bedrockGroupVersion + "/namespaces/" + e.namespace + "/virtualmachines?" + query.Encode()
+	projectList := "/apis/" + computev1.GroupVersion.String() + "/namespaces/" + e.namespace + "/virtualmachines?" + query.Encode()
 	status, body = e.bearer(t, viewerToken, http.MethodGet, e.apiURL(projectList))
 	requireStatus(t, "project viewer namespace VM list", status, http.StatusOK, body)
-	list = decode[v1alpha1.VirtualMachineList](t, "viewer inventory", body)
+	list = decode[computev1.VirtualMachineList](t, "viewer inventory", body)
 	if len(list.Items) != 1 || list.Items[0].UID != want.GetUID() {
 		t.Fatalf("the project inventory does not match VM %s/%s", e.namespace, e.vm)
 	}
@@ -274,7 +274,7 @@ func requireStreamEvent(t *testing.T, e env, c *loginClient, previous string, pr
 	if hello := readFrame(t, conn, time.Now().Add(eventTimeout)); hello.Type != "hello" {
 		t.Fatalf("first stream frame is %q, want hello", hello.Type)
 	}
-	subscribe := subscribeFrame{Op: "subscribe", ID: "s1", Group: "bedrock.cloudyfolks.io", Version: "v1alpha1", Resource: "settings", ResourceVersion: listResourceVersion(t, e, c)}
+	subscribe := subscribeFrame{Op: "subscribe", ID: "s1", Group: "platform.cloudyfolks.io", Version: "v1alpha1", Resource: "settings", ResourceVersion: listResourceVersion(t, e, c)}
 	if err := conn.WriteJSON(subscribe); err != nil {
 		t.Fatalf("subscribe: %v", err)
 	}
@@ -381,9 +381,9 @@ func TestPanelLoginAndStream(t *testing.T) {
 	})
 
 	t.Run("the API host accepts the bearer and refuses junk", func(t *testing.T) {
-		status, body := e.bearer(t, adminToken, http.MethodGet, e.apiURL("/apis/bedrock.cloudyfolks.io/v1alpha1/hosts"))
+		status, body := e.bearer(t, adminToken, http.MethodGet, e.apiURL("/apis/platform.cloudyfolks.io/v1alpha1/hosts"))
 		requireStatus(t, "api with the admin token", status, http.StatusOK, body)
-		status, body = e.bearer(t, "junk", http.MethodGet, e.apiURL("/apis/bedrock.cloudyfolks.io/v1alpha1/hosts"))
+		status, body = e.bearer(t, "junk", http.MethodGet, e.apiURL("/apis/platform.cloudyfolks.io/v1alpha1/hosts"))
 		requireStatus(t, "api with junk", status, http.StatusUnauthorized, body)
 		status, body = e.bearer(t, adminToken, http.MethodGet, e.apiURL("/oauth/login"))
 		requireStatus(t, "oauth login on the API host", status, http.StatusNotFound, body)

@@ -16,7 +16,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	sigyaml "sigs.k8s.io/yaml"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	bedrockapi "github.com/cloudyfolks-io/bedrock/api"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 )
 
 func k0sClusterConfig(proxy map[string]any) *unstructured.Unstructured {
@@ -34,10 +35,10 @@ func k0sClusterConfig(proxy map[string]any) *unstructured.Unstructured {
 func nodePortReconciler(t *testing.T, cidr string, objects ...client.Object) (*ClusterReconciler, client.Client) {
 	t.Helper()
 	scheme := runtime.NewScheme()
-	if err := v1alpha1.AddToScheme(scheme); err != nil {
+	if err := bedrockapi.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
 	}
-	cluster := &v1alpha1.Cluster{ObjectMeta: metav1.ObjectMeta{Name: v1alpha1.ClusterName}, Spec: v1alpha1.ClusterSpec{ManagementCIDR: cidr}}
+	cluster := &platformv1.Cluster{ObjectMeta: metav1.ObjectMeta{Name: platformv1.ClusterName}, Spec: platformv1.ClusterSpec{ManagementCIDR: cidr}}
 	objects = append(objects, cluster)
 	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(objects...).WithStatusSubresource(cluster).Build()
 	return &ClusterReconciler{Client: c, APIReader: c}, c
@@ -56,8 +57,8 @@ func liveKubeProxy(t *testing.T, c client.Client) map[string]any {
 
 func clusterConditionOf(t *testing.T, c client.Client, conditionType string) *metav1.Condition {
 	t.Helper()
-	var cluster v1alpha1.Cluster
-	if err := c.Get(context.Background(), client.ObjectKey{Name: v1alpha1.ClusterName}, &cluster); err != nil {
+	var cluster platformv1.Cluster
+	if err := c.Get(context.Background(), client.ObjectKey{Name: platformv1.ClusterName}, &cluster); err != nil {
 		t.Fatal(err)
 	}
 	return meta.FindStatusCondition(cluster.Status.Conditions, conditionType)
@@ -65,7 +66,7 @@ func clusterConditionOf(t *testing.T, c client.Client, conditionType string) *me
 
 func nodePortCondition(t *testing.T, c client.Client) *metav1.Condition {
 	t.Helper()
-	return clusterConditionOf(t, c, v1alpha1.ConditionNodePortsScoped)
+	return clusterConditionOf(t, c, platformv1.ConditionNodePortsScoped)
 }
 
 func TestNodePortScopePatchesOnlyTheAddresses(t *testing.T) {
@@ -213,7 +214,7 @@ func TestNodePortScopeReportsAMissingK0sKind(t *testing.T) {
 type noKindReader struct{ client.Client }
 
 func (r noKindReader) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
-	if _, isCluster := obj.(*v1alpha1.Cluster); isCluster {
+	if _, isCluster := obj.(*platformv1.Cluster); isCluster {
 		return r.Client.Get(ctx, key, obj, opts...)
 	}
 	return &meta.NoKindMatchError{GroupKind: k0sClusterConfigGVK.GroupKind()}

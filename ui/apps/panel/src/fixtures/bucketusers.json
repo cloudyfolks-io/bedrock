@@ -1,0 +1,66 @@
+{
+  "apiVersion": "storage.cloudyfolks.io/v1alpha1",
+  "kind": "BucketUserList",
+  "metadata": {
+    "resourceVersion": "100"
+  },
+  "items": [
+    {
+      "apiVersion": "storage.cloudyfolks.io/v1alpha1",
+      "kind": "BucketUser",
+      "metadata": {
+        "name": "app",
+        "uid": "uid-bucketuser-app",
+        "resourceVersion": "100",
+        "creationTimestamp": "2026-10-01T10:00:00Z",
+        "namespace": "acme-web"
+      },
+      "spec": {
+        "displayName": "App user",
+        "permission": "readWrite",
+        "buckets": ["assets", "logs"]
+      },
+      "status": {
+        "credentialsSecret": "object-user-app",
+        "arn": "arn:aws:iam::RGW00000000000000001:user/acme-web.app",
+        "conditions": [
+          {
+            "type": "Ready",
+            "status": "True",
+            "reason": "Ready",
+            "message": "",
+            "lastTransitionTime": "2026-10-01T10:00:00Z"
+          }
+        ]
+      }
+    },
+    {
+      "apiVersion": "storage.cloudyfolks.io/v1alpha1",
+      "kind": "BucketUser",
+      "metadata": {
+        "name": "ci",
+        "uid": "uid-bucketuser-ci",
+        "resourceVersion": "100",
+        "creationTimestamp": "2026-10-01T10:00:00Z",
+        "namespace": "acme-web"
+      },
+      "spec": {
+        "displayName": "CI user",
+        "permission": "read",
+        "suspended": true
+      },
+      "status": {
+        "credentialsSecret": "object-user-ci",
+        "conditions": [
+          {
+            "type": "Ready",
+            "status": "True",
+            "reason": "Ready",
+            "message": "",
+            "lastTransitionTime": "2026-10-01T10:00:00Z"
+          }
+        ]
+      }
+    }
+  ]
+}

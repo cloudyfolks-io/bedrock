@@ -12,10 +12,14 @@ spec:
     kind: ConfigMap
   matchConstraints:
     resourceRules:
-      - apiGroups: [bedrock.cloudyfolks.io]
+      - apiGroups: [compute.cloudyfolks.io]
         apiVersions: [v1alpha1]
         operations: [CREATE, UPDATE]
-        resources: [virtualmachines, volumes]
+        resources: [virtualmachines]
+      - apiGroups: [storage.cloudyfolks.io]
+        apiVersions: [v1alpha1]
+        operations: [CREATE, UPDATE]
+        resources: [volumes]
       - apiGroups: [""]
         apiVersions: [v1]
         operations: [CREATE]

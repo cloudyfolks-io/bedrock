@@ -10,7 +10,7 @@ import type { FakeRoute } from "../../test/fakeApi";
 import { renderPanel } from "../../test/renderPanel";
 import AddonsPage from "./AddonsPage";
 
-const path = "/apis/bedrock.cloudyfolks.io/v1alpha1/addons";
+const path = "/apis/platform.cloudyfolks.io/v1alpha1/addons";
 
 function PendingWrites() {
   const writes = usePendingWrites(useHttp());

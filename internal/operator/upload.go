@@ -4,7 +4,8 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/release"
 )
 
@@ -20,7 +21,7 @@ const (
 	uploadPathPrefix       = "/v1beta1/upload"
 )
 
-var uploadAddon = Addon{Name: "upload", Condition: v1alpha1.ConditionUploadReady, Render: RenderUpload}
+var uploadAddon = Addon{Name: "upload", Condition: platformv1.ConditionUploadReady, Render: RenderUpload}
 
 func RenderUpload(in AddonInput) (Rendered, error) {
 	host := in.Settings["platform.host"]
@@ -85,7 +86,7 @@ func uploadObject(apiVersion, kind, name string, fields map[string]any) *unstruc
 		"metadata": map[string]any{
 			"name":      name,
 			"namespace": uploadNamespace,
-			"labels":    map[string]any{v1alpha1.LabelKind: kind, v1alpha1.LabelName: name},
+			"labels":    map[string]any{commonv1.LabelKind: kind, commonv1.LabelName: name},
 		},
 	}
 	for key, value := range fields {

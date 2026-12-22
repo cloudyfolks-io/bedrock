@@ -4,7 +4,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	computev1 "github.com/cloudyfolks-io/bedrock/api/compute/v1alpha1"
 )
 
 type buildTier struct {
@@ -14,16 +14,16 @@ type buildTier struct {
 }
 
 var buildTiers = map[string]buildTier{
-	v1alpha1.BuildSizeSmall:  {cpu: "1", memory: "2Gi", scratch: "5Gi"},
-	v1alpha1.BuildSizeMedium: {cpu: "2", memory: "4Gi", scratch: "10Gi"},
-	v1alpha1.BuildSizeLarge:  {cpu: "4", memory: "8Gi", scratch: "20Gi"},
+	computev1.BuildSizeSmall:  {cpu: "1", memory: "2Gi", scratch: "5Gi"},
+	computev1.BuildSizeMedium: {cpu: "2", memory: "4Gi", scratch: "10Gi"},
+	computev1.BuildSizeLarge:  {cpu: "4", memory: "8Gi", scratch: "20Gi"},
 }
 
 func tierOf(size string) buildTier {
 	if tier, found := buildTiers[size]; found {
 		return tier
 	}
-	return buildTiers[v1alpha1.BuildSizeMedium]
+	return buildTiers[computev1.BuildSizeMedium]
 }
 
 func (t buildTier) scratchLimit() resource.Quantity {

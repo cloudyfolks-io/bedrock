@@ -13,7 +13,7 @@ import (
 
 	"k8s.io/apimachinery/pkg/util/validation"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 )
 
 const (
@@ -225,27 +225,27 @@ func tableIDsValue(v string) error {
 	return err
 }
 
-var providerRoles = []string{"", v1alpha1.ProviderRoleTenant, v1alpha1.ProviderRolePlatform, v1alpha1.ProviderRoleTransit, v1alpha1.ProviderRoleServices}
+var providerRoles = []string{"", platformv1.ProviderRoleTenant, platformv1.ProviderRolePlatform, platformv1.ProviderRoleTransit, platformv1.ProviderRoleServices}
 
 func providerNetworksValue(v string) error {
 	_, err := DecodeProviderNetworks(v)
 	return err
 }
 
-func DecodeProviderNetworks(raw string) ([]v1alpha1.ProviderNetworkSpec, error) {
+func DecodeProviderNetworks(raw string) ([]platformv1.ProviderNetworkSpec, error) {
 	if raw == "" {
 		return nil, nil
 	}
 	decoder := json.NewDecoder(bytes.NewReader([]byte(raw)))
 	decoder.DisallowUnknownFields()
-	var list []v1alpha1.ProviderNetworkSpec
+	var list []platformv1.ProviderNetworkSpec
 	if err := decoder.Decode(&list); err != nil {
 		return nil, fmt.Errorf("provider networks must be a JSON list: %w", err)
 	}
 	return list, ValidateProviderNetworks(list)
 }
 
-func EncodeProviderNetworks(list []v1alpha1.ProviderNetworkSpec) (string, error) {
+func EncodeProviderNetworks(list []platformv1.ProviderNetworkSpec) (string, error) {
 	if len(list) == 0 {
 		return "", nil
 	}
@@ -253,7 +253,7 @@ func EncodeProviderNetworks(list []v1alpha1.ProviderNetworkSpec) (string, error)
 	return string(raw), err
 }
 
-func ValidateProviderNetworks(list []v1alpha1.ProviderNetworkSpec) error {
+func ValidateProviderNetworks(list []platformv1.ProviderNetworkSpec) error {
 	seen := map[string]bool{}
 	for _, pn := range list {
 		if seen[pn.Name] {
@@ -270,7 +270,7 @@ func ValidateProviderNetworks(list []v1alpha1.ProviderNetworkSpec) error {
 	return validateProviderNames(list)
 }
 
-func validateProviderNames(list []v1alpha1.ProviderNetworkSpec) error {
+func validateProviderNames(list []platformv1.ProviderNetworkSpec) error {
 	byInterface := map[string]string{}
 	byName := map[string]string{}
 	for _, pn := range list {
@@ -298,7 +298,7 @@ func validateProviderNames(list []v1alpha1.ProviderNetworkSpec) error {
 	return nil
 }
 
-func validateProviderNetwork(pn v1alpha1.ProviderNetworkSpec) error {
+func validateProviderNetwork(pn platformv1.ProviderNetworkSpec) error {
 	if err := dnsLabelValue(pn.Name); err != nil || pn.Name == "" || len(pn.Name) > maxProviderNameLength {
 		return fmt.Errorf("name must be a DNS label of at most %d characters", maxProviderNameLength)
 	}
@@ -333,7 +333,7 @@ var vlanInterfacePattern = regexp.MustCompile(`^[a-zA-Z0-9_-]+\.[0-9]{1,4}$`)
 // validateVlanInterfaces checks the host VLAN interfaces that Fabric keeps
 // on the provider interface: each is <interface>.<id> on this interface,
 // with an id that no provider network uses on it.
-func validateVlanInterfaces(pn v1alpha1.ProviderNetworkSpec) error {
+func validateVlanInterfaces(pn platformv1.ProviderNetworkSpec) error {
 	if len(pn.VlanInterfaces) > maxVlanInterfaces {
 		return fmt.Errorf("vlanInterfaces has %d entries, at most %d", len(pn.VlanInterfaces), maxVlanInterfaces)
 	}
@@ -356,7 +356,7 @@ func validateVlanInterfaces(pn v1alpha1.ProviderNetworkSpec) error {
 // validateVlanInterfaceIDs refuses a kept host VLAN interface whose VLAN id
 // a provider network on the same interface also uses: OVS would switch the
 // VLAN both to the host interface and to the provider network.
-func validateVlanInterfaceIDs(list []v1alpha1.ProviderNetworkSpec) error {
+func validateVlanInterfaceIDs(list []platformv1.ProviderNetworkSpec) error {
 	for _, pn := range list {
 		for _, name := range pn.VlanInterfaces {
 			_, id, _ := strings.Cut(name, ".")

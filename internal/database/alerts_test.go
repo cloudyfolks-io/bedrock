@@ -13,7 +13,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/util/yaml"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/database/engine"
 	"github.com/cloudyfolks-io/bedrock/internal/database/mysql"
 	"github.com/cloudyfolks-io/bedrock/internal/database/valkey"
@@ -157,7 +157,7 @@ func TestAlertsSelectTheDatabasePlatformNamespaceOnly(t *testing.T) {
 }
 
 func TestAlertsJoinTheLabelsThatTheRenderersSet(t *testing.T) {
-	managedBy, instance, name := labelKey(LabelManagedBy), labelKey(LabelInstance), labelKey(v1alpha1.LabelName)
+	managedBy, instance, name := labelKey(LabelManagedBy), labelKey(LabelInstance), labelKey(commonv1.LabelName)
 	for _, a := range allAlerts(t) {
 		for _, want := range []string{
 			"kube_pod_labels{", managedBy + `=~"bedrock|percona-server-mysql-operator"`,
@@ -178,7 +178,7 @@ func TestAlertsJoinTheLabelsThatTheRenderersSet(t *testing.T) {
 func rendererPodLabels(t *testing.T) map[string]map[string]string {
 	t.Helper()
 	labels := map[string]string{
-		v1alpha1.LabelKind: Kind, v1alpha1.LabelName: "orders", LabelManagedBy: ManagedBy, LabelInstance: "uid-1",
+		commonv1.LabelKind: Kind, commonv1.LabelName: "orders", LabelManagedBy: ManagedBy, LabelInstance: "uid-1",
 	}
 	podLabels := map[string]string{LabelComponent: ComponentEngine}
 	for key, value := range labels {
@@ -208,7 +208,7 @@ func rendererPodLabels(t *testing.T) map[string]map[string]string {
 
 func TestRendererPodLabelsCarryTheInstanceAndTheDatabaseName(t *testing.T) {
 	for engineName, labels := range rendererPodLabels(t) {
-		if labels[LabelInstance] != "uid-1" || labels[v1alpha1.LabelName] != "orders" {
+		if labels[LabelInstance] != "uid-1" || labels[commonv1.LabelName] != "orders" {
 			t.Errorf("%s: the pod labels %v do not name the database", engineName, labels)
 		}
 	}

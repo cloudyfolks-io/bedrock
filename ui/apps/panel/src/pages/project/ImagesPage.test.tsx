@@ -9,7 +9,6 @@ import { renderPanel } from "../../test/renderPanel";
 import ImagesPage from "./ImagesPage";
 
 const projects = { projects: [{ name: "web", displayName: "Web", tenant: "acme", namespace: "acme-web" }] };
-const api = "/apis/bedrock.cloudyfolks.io/v1alpha1";
 
 function render() {
   return renderPanel(
@@ -18,7 +17,7 @@ function render() {
     </Routes>,
     {
       route: "/p/web/images",
-      api: { "GET /proxy/v1/projects": { body: projects }, [`GET ${api}/namespaces/acme-web/images`]: { body: images as unknown as KubeList }, [`GET ${api}/clusterimages`]: { body: clusterImages as unknown as KubeList } },
+      api: { "GET /proxy/v1/projects": { body: projects }, [`GET /apis/compute.cloudyfolks.io/v1alpha1/namespaces/acme-web/images`]: { body: images as unknown as KubeList }, [`GET /apis/compute.cloudyfolks.io/v1alpha1/clusterimages`]: { body: clusterImages as unknown as KubeList } },
     },
   );
 }

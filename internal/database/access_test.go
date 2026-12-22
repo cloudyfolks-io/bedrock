@@ -15,7 +15,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	databasev1 "github.com/cloudyfolks-io/bedrock/api/database/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/database/exec"
 	"github.com/cloudyfolks-io/bedrock/internal/database/postgres"
 )
@@ -40,7 +41,7 @@ func (f *fakeEngine) run(_ context.Context, script string) (string, error) {
 }
 
 func (f *fakeEngine) factory() EngineFactory {
-	return func(_ context.Context, db v1alpha1.Database) (Engine, error) {
+	return func(_ context.Context, db databasev1.Database) (Engine, error) {
 		return Engine{Kind: db.Spec.Engine, Run: f.run, Timeout: 2 * time.Minute}, nil
 	}
 }
@@ -69,16 +70,16 @@ func (f *fakeEngine) reset() {
 	f.scripts = nil
 }
 
-func readyDatabase(t *testing.T, c client.Client) *v1alpha1.Database {
+func readyDatabase(t *testing.T, c client.Client) *databasev1.Database {
 	t.Helper()
 	namespace := projectNamespace(t, c)
-	db := &v1alpha1.Database{ObjectMeta: metav1.ObjectMeta{Name: "orders", Namespace: namespace}, Spec: newSpec()}
+	db := &databasev1.Database{ObjectMeta: metav1.ObjectMeta{Name: "orders", Namespace: namespace}, Spec: newSpec()}
 	create(t, c, db)
 	markEngineReady(t, c, db, true)
 	return db
 }
 
-func markEngineReady(t *testing.T, c client.Client, db *v1alpha1.Database, ready bool) {
+func markEngineReady(t *testing.T, c client.Client, db *databasev1.Database, ready bool) {
 	t.Helper()
 	ctx := context.Background()
 	must(t, c.Get(ctx, client.ObjectKeyFromObject(db), db))
@@ -86,16 +87,16 @@ func markEngineReady(t *testing.T, c client.Client, db *v1alpha1.Database, ready
 	if !ready {
 		status = metav1.ConditionFalse
 	}
-	v1alpha1.SetCondition(&db.Status.Conditions, metav1.Condition{Type: ConditionEngineReady, Status: status, Reason: "Test"})
-	db.Status.Addresses = []v1alpha1.DatabaseAddress{{Subnet: "default", IP: "10.100.0.2", Port: 5432}}
+	commonv1.SetCondition(&db.Status.Conditions, metav1.Condition{Type: ConditionEngineReady, Status: status, Reason: "Test"})
+	db.Status.Addresses = []databasev1.DatabaseAddress{{Subnet: "default", IP: "10.100.0.2", Port: 5432}}
 	must(t, c.Status().Update(ctx, db))
 }
 
-func newUser(t *testing.T, c client.Client, db *v1alpha1.Database, name string, edit func(*v1alpha1.DatabaseUser)) *v1alpha1.DatabaseUser {
+func newUser(t *testing.T, c client.Client, db *databasev1.Database, name string, edit func(*databasev1.DatabaseUser)) *databasev1.DatabaseUser {
 	t.Helper()
-	user := &v1alpha1.DatabaseUser{
+	user := &databasev1.DatabaseUser{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: db.Namespace},
-		Spec:       v1alpha1.DatabaseUserSpec{DatabaseRef: db.Name, Grants: []v1alpha1.DatabaseGrant{{Database: "app", Level: "readwrite"}}},
+		Spec:       databasev1.DatabaseUserSpec{DatabaseRef: db.Name, Grants: []databasev1.DatabaseGrant{{Database: "app", Level: "readwrite"}}},
 	}
 	if edit != nil {
 		edit(user)
@@ -104,14 +105,14 @@ func newUser(t *testing.T, c client.Client, db *v1alpha1.Database, name string, 
 	return user
 }
 
-func reconcileUser(t *testing.T, c client.Client, engine *fakeEngine, user *v1alpha1.DatabaseUser) ctrl.Result {
+func reconcileUser(t *testing.T, c client.Client, engine *fakeEngine, user *databasev1.DatabaseUser) ctrl.Result {
 	t.Helper()
 	result, err := (&UserReconciler{Client: c, Engine: engine.factory()}).Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(user)})
 	must(t, err)
 	return result
 }
 
-func reloadUser(t *testing.T, c client.Client, user *v1alpha1.DatabaseUser) *v1alpha1.DatabaseUser {
+func reloadUser(t *testing.T, c client.Client, user *databasev1.DatabaseUser) *databasev1.DatabaseUser {
 	t.Helper()
 	must(t, c.Get(context.Background(), client.ObjectKeyFromObject(user), user))
 	return user
@@ -119,7 +120,7 @@ func reloadUser(t *testing.T, c client.Client, user *v1alpha1.DatabaseUser) *v1a
 
 func readyReasonOf(conditions []metav1.Condition) (string, metav1.ConditionStatus) {
 	for _, condition := range conditions {
-		if condition.Type == v1alpha1.ConditionReady {
+		if condition.Type == commonv1.ConditionReady {
 			return condition.Reason, condition.Status
 		}
 	}
@@ -146,7 +147,7 @@ func TestUserIsMadeWithCredentialsAndAVerifier(t *testing.T) {
 		string(secret.Data["uri"]) != "postgresql://alice:"+password+"@10.100.0.2:5432/app" {
 		t.Fatalf("secret %v", secret.Data)
 	}
-	if len(secret.OwnerReferences) != 1 || secret.Labels[v1alpha1.LabelKind] != "DatabaseUser" || !passwordSynced(t, c, user, password) {
+	if len(secret.OwnerReferences) != 1 || secret.Labels[commonv1.LabelKind] != "DatabaseUser" || !passwordSynced(t, c, user, password) {
 		t.Fatalf("secret meta %v %v", secret.OwnerReferences, secret.Annotations)
 	}
 	if engine.count(`CREATE ROLE "alice" LOGIN`) != 1 || engine.count(`GRANT "app_rw" TO "alice"`) != 1 {
@@ -172,7 +173,7 @@ func TestUserNameRules(t *testing.T) {
 	if reason, _ := readyReasonOf(reloadUser(t, c, hyphen).Status.Conditions); reason != ReasonInvalidSpec {
 		t.Fatalf("hyphen name: %s", reason)
 	}
-	named := newUser(t, c, db, "alice-c", func(u *v1alpha1.DatabaseUser) { u.Spec.Username = "alice_c" })
+	named := newUser(t, c, db, "alice-c", func(u *databasev1.DatabaseUser) { u.Spec.Username = "alice_c" })
 	reconcileUser(t, c, engine, named)
 	if reason, _ := readyReasonOf(reloadUser(t, c, named).Status.Conditions); reason != ReasonReady || named.Status.Username != "alice_c" {
 		t.Fatalf("spec.username: %s %+v", reason, named.Status)
@@ -191,7 +192,7 @@ func TestUserWaitsForTheDatabaseTheAddressAndTheGrantDatabase(t *testing.T) {
 	c, engine := startEnv(t), &fakeEngine{}
 	db := readyDatabase(t, c)
 
-	orphan := &v1alpha1.DatabaseUser{ObjectMeta: metav1.ObjectMeta{Name: "alice", Namespace: db.Namespace}, Spec: v1alpha1.DatabaseUserSpec{DatabaseRef: "missing"}}
+	orphan := &databasev1.DatabaseUser{ObjectMeta: metav1.ObjectMeta{Name: "alice", Namespace: db.Namespace}, Spec: databasev1.DatabaseUserSpec{DatabaseRef: "missing"}}
 	create(t, c, orphan)
 	reconcileUser(t, c, engine, orphan)
 	if reason, _ := readyReasonOf(reloadUser(t, c, orphan).Status.Conditions); reason != ReasonDatabaseNotFound {
@@ -214,8 +215,8 @@ func TestUserWaitsForTheDatabaseTheAddressAndTheGrantDatabase(t *testing.T) {
 	}
 	markEngineReady(t, c, db, true)
 
-	carol := newUser(t, c, db, "carol", func(u *v1alpha1.DatabaseUser) {
-		u.Spec.Grants = []v1alpha1.DatabaseGrant{{Database: "orders", Level: "readonly"}}
+	carol := newUser(t, c, db, "carol", func(u *databasev1.DatabaseUser) {
+		u.Spec.Grants = []databasev1.DatabaseGrant{{Database: "orders", Level: "readonly"}}
 	})
 	result := reconcileUser(t, c, engine, carol)
 	if reason, _ := readyReasonOf(reloadUser(t, c, carol).Status.Conditions); reason != ReasonGrantDatabaseNotFound || result.RequeueAfter == 0 {
@@ -224,7 +225,7 @@ func TestUserWaitsForTheDatabaseTheAddressAndTheGrantDatabase(t *testing.T) {
 	if engine.count("CREATE ROLE") != 0 {
 		t.Fatal("a role was made before its grant database exists")
 	}
-	schema := &v1alpha1.DatabaseSchema{ObjectMeta: metav1.ObjectMeta{Name: "orders", Namespace: db.Namespace}, Spec: v1alpha1.DatabaseSchemaSpec{DatabaseRef: db.Name}}
+	schema := &databasev1.DatabaseSchema{ObjectMeta: metav1.ObjectMeta{Name: "orders", Namespace: db.Namespace}, Spec: databasev1.DatabaseSchemaSpec{DatabaseRef: db.Name}}
 	create(t, c, schema)
 	reconcileSchema(t, c, engine, schema)
 	reconcileUser(t, c, engine, carol)
@@ -244,7 +245,7 @@ func TestUserGrantChangeRunsOnlyTheGrantScript(t *testing.T) {
 	reconcileUser(t, c, engine, user)
 	engine.reset()
 	reloadUser(t, c, user)
-	user.Spec.Grants = []v1alpha1.DatabaseGrant{{Database: "app", Level: "readonly"}}
+	user.Spec.Grants = []databasev1.DatabaseGrant{{Database: "app", Level: "readonly"}}
 	must(t, c.Update(context.Background(), user))
 	reconcileUser(t, c, engine, user)
 	if engine.count("CREATE ROLE") != 0 || engine.count(`REVOKE "app_ro", "app_rw", "app_all" FROM "alice"`) != 1 || engine.count(`GRANT "app_ro" TO "alice"`) != 1 {
@@ -266,7 +267,7 @@ func TestUserPasswordResetFollowsTheAnnotationOnly(t *testing.T) {
 	engine.reset()
 
 	reloadUser(t, c, user)
-	user.Annotations = map[string]string{v1alpha1.AnnotationResetPassword: "one"}
+	user.Annotations = map[string]string{databasev1.AnnotationResetPassword: "one"}
 	must(t, c.Update(context.Background(), user))
 	reconcileUser(t, c, engine, user)
 	secret := getSecret(t, c, db.Namespace, "alice-db")
@@ -328,14 +329,14 @@ func TestUserReportsAnUnavailableEngineWithoutAnError(t *testing.T) {
 	}
 }
 
-func deleteAndReconcileUser(t *testing.T, c client.Client, engine *fakeEngine, user *v1alpha1.DatabaseUser) {
+func deleteAndReconcileUser(t *testing.T, c client.Client, engine *fakeEngine, user *databasev1.DatabaseUser) {
 	t.Helper()
 	must(t, c.Delete(context.Background(), user))
 	reconcileUser(t, c, engine, user)
 }
 
-func userGone(c client.Client, user *v1alpha1.DatabaseUser) bool {
-	err := c.Get(context.Background(), client.ObjectKeyFromObject(user), &v1alpha1.DatabaseUser{})
+func userGone(c client.Client, user *databasev1.DatabaseUser) bool {
+	err := c.Get(context.Background(), client.ObjectKeyFromObject(user), &databasev1.DatabaseUser{})
 	return apierrors.IsNotFound(err)
 }
 
@@ -399,16 +400,16 @@ func TestUserDeleteWithoutARoleOrWithoutADatabaseNeedsNoSQL(t *testing.T) {
 	}
 }
 
-func reconcileSchema(t *testing.T, c client.Client, engine *fakeEngine, schema *v1alpha1.DatabaseSchema) ctrl.Result {
+func reconcileSchema(t *testing.T, c client.Client, engine *fakeEngine, schema *databasev1.DatabaseSchema) ctrl.Result {
 	t.Helper()
 	result, err := (&SchemaReconciler{Client: c, Engine: engine.factory()}).Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(schema)})
 	must(t, err)
 	return result
 }
 
-func newSchema(t *testing.T, c client.Client, db *v1alpha1.Database, name string, edit func(*v1alpha1.DatabaseSchema)) *v1alpha1.DatabaseSchema {
+func newSchema(t *testing.T, c client.Client, db *databasev1.Database, name string, edit func(*databasev1.DatabaseSchema)) *databasev1.DatabaseSchema {
 	t.Helper()
-	schema := &v1alpha1.DatabaseSchema{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: db.Namespace}, Spec: v1alpha1.DatabaseSchemaSpec{DatabaseRef: db.Name}}
+	schema := &databasev1.DatabaseSchema{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: db.Namespace}, Spec: databasev1.DatabaseSchemaSpec{DatabaseRef: db.Name}}
 	if edit != nil {
 		edit(schema)
 	}
@@ -416,14 +417,14 @@ func newSchema(t *testing.T, c client.Client, db *v1alpha1.Database, name string
 	return schema
 }
 
-func reloadSchema(t *testing.T, c client.Client, schema *v1alpha1.DatabaseSchema) *v1alpha1.DatabaseSchema {
+func reloadSchema(t *testing.T, c client.Client, schema *databasev1.DatabaseSchema) *databasev1.DatabaseSchema {
 	t.Helper()
 	must(t, c.Get(context.Background(), client.ObjectKeyFromObject(schema), schema))
 	return schema
 }
 
-func schemaGone(c client.Client, schema *v1alpha1.DatabaseSchema) bool {
-	return apierrors.IsNotFound(c.Get(context.Background(), client.ObjectKeyFromObject(schema), &v1alpha1.DatabaseSchema{}))
+func schemaGone(c client.Client, schema *databasev1.DatabaseSchema) bool {
+	return apierrors.IsNotFound(c.Get(context.Background(), client.ObjectKeyFromObject(schema), &databasev1.DatabaseSchema{}))
 }
 
 func TestSchemaMakesTheDatabaseOnceAndDefaultsToRetain(t *testing.T) {
@@ -449,7 +450,7 @@ func TestSchemaMakesTheDatabaseOnceAndDefaultsToRetain(t *testing.T) {
 func TestSchemaNameRulesAndConflicts(t *testing.T) {
 	c, engine := startEnv(t), &fakeEngine{}
 	db := readyDatabase(t, c)
-	for name, edit := range map[string]func(*v1alpha1.DatabaseSchema){
+	for name, edit := range map[string]func(*databasev1.DatabaseSchema){
 		"app":        nil,
 		"postgres":   nil,
 		"has-hyphen": nil,
@@ -460,12 +461,12 @@ func TestSchemaNameRulesAndConflicts(t *testing.T) {
 			t.Errorf("%s: %s", name, reason)
 		}
 	}
-	named := newSchema(t, c, db, "has-hyphen-too", func(s *v1alpha1.DatabaseSchema) { s.Spec.Name = "shop_data" })
+	named := newSchema(t, c, db, "has-hyphen-too", func(s *databasev1.DatabaseSchema) { s.Spec.Name = "shop_data" })
 	reconcileSchema(t, c, engine, named)
 	if reason, _ := readyReasonOf(reloadSchema(t, c, named).Status.Conditions); reason != ReasonReady || named.Status.Name != "shop_data" {
 		t.Fatalf("spec.name: %s %+v", reason, named.Status)
 	}
-	duplicate := newSchema(t, c, db, "shop-copy", func(s *v1alpha1.DatabaseSchema) { s.Spec.Name = "shop_data" })
+	duplicate := newSchema(t, c, db, "shop-copy", func(s *databasev1.DatabaseSchema) { s.Spec.Name = "shop_data" })
 	engine.reset()
 	reconcileSchema(t, c, engine, duplicate)
 	if reason, _ := readyReasonOf(reloadSchema(t, c, duplicate).Status.Conditions); reason != ReasonNameConflict || len(engine.scripts) != 0 {
@@ -482,7 +483,7 @@ func TestSchemaAdoptsADatabaseThatAlreadyExists(t *testing.T) {
 		return "", nil
 	}}
 	db := readyDatabase(t, c)
-	schema := newSchema(t, c, db, "orders", func(s *v1alpha1.DatabaseSchema) { s.Annotations = adoptAnnotation() })
+	schema := newSchema(t, c, db, "orders", func(s *databasev1.DatabaseSchema) { s.Annotations = adoptAnnotation() })
 	reconcileSchema(t, c, engine, schema)
 	if reason, _ := readyReasonOf(reloadSchema(t, c, schema).Status.Conditions); reason != ReasonReady || schema.Status.Name != "orders" {
 		t.Fatalf("status %+v", schema.Status)
@@ -506,7 +507,7 @@ func TestSchemaDeleteWithRetainRemovesTheObjectOnly(t *testing.T) {
 func TestSchemaDeleteWithDeleteDropsTheDatabase(t *testing.T) {
 	c, engine := startEnv(t), &fakeEngine{}
 	db := readyDatabase(t, c)
-	schema := newSchema(t, c, db, "orders", func(s *v1alpha1.DatabaseSchema) { s.Spec.DeletionPolicy = "Delete" })
+	schema := newSchema(t, c, db, "orders", func(s *databasev1.DatabaseSchema) { s.Spec.DeletionPolicy = "Delete" })
 	reconcileSchema(t, c, engine, schema)
 	engine.reset()
 	must(t, c.Delete(context.Background(), schema))
@@ -520,7 +521,7 @@ func TestSchemaDeleteWithDeleteDropsTheDatabase(t *testing.T) {
 func TestSchemaDeleteWithDeleteAndAGoneDatabaseNeedsNoSQL(t *testing.T) {
 	c, engine := startEnv(t), &fakeEngine{}
 	db := readyDatabase(t, c)
-	schema := newSchema(t, c, db, "orders", func(s *v1alpha1.DatabaseSchema) { s.Spec.DeletionPolicy = "Delete" })
+	schema := newSchema(t, c, db, "orders", func(s *databasev1.DatabaseSchema) { s.Spec.DeletionPolicy = "Delete" })
 	reconcileSchema(t, c, engine, schema)
 	engine.reset()
 	must(t, c.Delete(context.Background(), db))
@@ -559,14 +560,14 @@ func (s *stderrExecutor) Exec(_ context.Context, request exec.Request) (exec.Res
 	return exec.Result{}, nil
 }
 
-func realStderrFactory(executor exec.Executor, db *v1alpha1.Database) EngineFactory {
+func realStderrFactory(executor exec.Executor, db *databasev1.Database) EngineFactory {
 	pod := &corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{Name: "primary", Namespace: PlatformNamespace, Labels: map[string]string{"cnpg.io/cluster": Name(db.UID), "cnpg.io/instanceRole": "primary"}},
 		Status:     corev1.PodStatus{Phase: corev1.PodRunning, Conditions: []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}}},
 	}
 	runner := exec.Runner{Pods: fake.NewClientBuilder().WithObjects(pod).Build(), Executor: executor, Locks: &exec.Locks{}, Timeout: 5 * time.Second}
 	target := postgres.Target(PlatformNamespace, Name(db.UID))
-	return func(context.Context, v1alpha1.Database) (Engine, error) {
+	return func(context.Context, databasev1.Database) (Engine, error) {
 		return Engine{Timeout: 2 * time.Minute, Run: func(ctx context.Context, script string) (string, error) {
 			return runner.Run(ctx, Name(db.UID), target, script)
 		}}, nil
@@ -577,7 +578,7 @@ func TestSchemaOfAnExistingDatabaseIsAdoptedWithTheRealSQLState(t *testing.T) {
 	c := startEnv(t)
 	db := readyDatabase(t, c)
 	executor := &stderrExecutor{stderr: `ERROR:  42P04: database "shop" already exists` + "\nLOCATION:  createdb, dbcommands.c:500"}
-	schema := newSchema(t, c, db, "shop", func(s *v1alpha1.DatabaseSchema) { s.Annotations = adoptAnnotation() })
+	schema := newSchema(t, c, db, "shop", func(s *databasev1.DatabaseSchema) { s.Annotations = adoptAnnotation() })
 	result, err := (&SchemaReconciler{Client: c, Engine: realStderrFactory(executor, db)}).Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(schema)})
 	must(t, err)
 	reloadSchema(t, c, schema)
@@ -616,7 +617,7 @@ func TestUserSecretWithoutAnnotationsDoesNotPanicAndIsHealed(t *testing.T) {
 	secret.Annotations = nil
 	must(t, c.Update(context.Background(), &secret))
 	reloadUser(t, c, user)
-	user.Annotations = map[string]string{v1alpha1.AnnotationResetPassword: "one"}
+	user.Annotations = map[string]string{databasev1.AnnotationResetPassword: "one"}
 	must(t, c.Update(context.Background(), user))
 	reconcileUser(t, c, engine, user)
 	healed := getSecret(t, c, db.Namespace, "alice-db")

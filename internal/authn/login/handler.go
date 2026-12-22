@@ -16,7 +16,8 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	iamv1 "github.com/cloudyfolks-io/bedrock/api/iam/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/authn/httpjson"
 	"github.com/cloudyfolks-io/bedrock/internal/authn/methods"
 	"github.com/cloudyfolks-io/bedrock/internal/authn/policy"
@@ -57,7 +58,7 @@ type Deps struct {
 
 type decoration struct {
 	challenge methods.Challenge
-	status    v1alpha1.AuthRequestStatus
+	status    iamv1.AuthRequestStatus
 	cookies   []func(http.ResponseWriter)
 }
 
@@ -117,7 +118,7 @@ func start(w http.ResponseWriter, r *http.Request, deps Deps) {
 	respond(w, r, deps, bound, Start(facts))
 }
 
-func restart(w http.ResponseWriter, r *http.Request, deps Deps, request v1alpha1.AuthRequest) {
+func restart(w http.ResponseWriter, r *http.Request, deps Deps, request iamv1.AuthRequest) {
 	_, value, ok := loginCookie(r)
 	if !ok || !isBound(request, value) {
 		httpjson.WriteError(w, http.StatusConflict, "already_started")
@@ -154,7 +155,7 @@ func startDevice(w http.ResponseWriter, r *http.Request, deps Deps) {
 		return
 	}
 	request := deviceAuthRequest(id, device, store.NormalizeUserCode(body.UserCode))
-	if err := deps.Client.Create(ctx, &request, client.FieldOwner(v1alpha1.AuthnFieldManager)); err != nil {
+	if err := deps.Client.Create(ctx, &request, client.FieldOwner(iamv1.AuthnFieldManager)); err != nil {
 		internal(w, r, err)
 		return
 	}
@@ -180,7 +181,7 @@ func current(w http.ResponseWriter, r *http.Request, deps Deps) {
 	resumeLogin(w, r, deps, request)
 }
 
-func resumeLogin(w http.ResponseWriter, r *http.Request, deps Deps, request v1alpha1.AuthRequest) {
+func resumeLogin(w http.ResponseWriter, r *http.Request, deps Deps, request iamv1.AuthRequest) {
 	if err := checkSAxessLogin(r.Context(), deps, request, request.Status.Login); err != nil {
 		writeCommitError(w, r, err)
 		return
@@ -260,17 +261,17 @@ func callback(w http.ResponseWriter, r *http.Request, deps Deps) {
 	http.Redirect(w, r, afterUpstream(challenge, request.Name), http.StatusSeeOther)
 }
 
-func upstreamAnswer(r *http.Request, deps Deps, request v1alpha1.AuthRequest, upstream string) (Step, v1alpha1.AuthRequest, error) {
+func upstreamAnswer(r *http.Request, deps Deps, request iamv1.AuthRequest, upstream string) (Step, iamv1.AuthRequest, error) {
 	query := r.URL.Query()
 	flow := flowOf(r, deps, withUpstream(request, upstream))
 	if query.Has("error") || query.Get("code") == "" {
-		return afterResult(r.Context(), deps, request, v1alpha1.MethodOIDC, methods.Result{Failure: methods.FailureProviderError}, flow.Now)
+		return afterResult(r.Context(), deps, request, iamv1.MethodOIDC, methods.Result{Failure: methods.FailureProviderError}, flow.Now)
 	}
-	given := methods.Answer{Type: v1alpha1.MethodOIDC, Provider: r.PathValue("name"), Code: query.Get("code")}
-	return runMethod(r.Context(), deps, request, flow, v1alpha1.MethodOIDC, given)
+	given := methods.Answer{Type: iamv1.MethodOIDC, Provider: r.PathValue("name"), Code: query.Get("code")}
+	return runMethod(r.Context(), deps, request, flow, iamv1.MethodOIDC, given)
 }
 
-func dispatch(r *http.Request, deps Deps, request v1alpha1.AuthRequest, given methods.Answer) (Step, v1alpha1.AuthRequest, error) {
+func dispatch(r *http.Request, deps Deps, request iamv1.AuthRequest, given methods.Answer) (Step, iamv1.AuthRequest, error) {
 	ctx := r.Context()
 	state := request.Status.Login
 	if err := checkSAxessLogin(ctx, deps, request, state); err != nil {
@@ -295,13 +296,13 @@ func dispatch(r *http.Request, deps Deps, request v1alpha1.AuthRequest, given me
 	case state.Step == methods.ChallengeTOTP && wantsRecovery(given) && given.Code == "":
 		return toRecovery(state), request, nil
 	case state.Step == methods.ChallengeTOTP && wantsRecovery(given):
-		return runMethod(ctx, deps, request, flow, v1alpha1.MethodRecovery, given)
+		return runMethod(ctx, deps, request, flow, iamv1.MethodRecovery, given)
 	case state.Step == methods.ChallengeTOTP && given.Type == methods.ChallengeTOTP:
-		return runMethod(ctx, deps, request, flow, v1alpha1.MethodTOTP, given)
+		return runMethod(ctx, deps, request, flow, iamv1.MethodTOTP, given)
 	case state.Step == methods.ChallengeRecovery && given.Type == methods.ChallengeRecovery:
-		return runMethod(ctx, deps, request, flow, v1alpha1.MethodRecovery, given)
+		return runMethod(ctx, deps, request, flow, iamv1.MethodRecovery, given)
 	case state.Step == methods.ChallengeTOTPEnroll && given.Type == methods.ChallengeTOTPEnroll:
-		return runMethod(ctx, deps, request, flow, v1alpha1.MethodTOTP, given)
+		return runMethod(ctx, deps, request, flow, iamv1.MethodTOTP, given)
 	case state.Step == stepRecoveryCodes && given.Type == methods.ChallengeTOTPEnroll:
 		facts, err := subjectFacts(ctx, deps, request)
 		return afterRecoveryCodes(state, facts), request, err
@@ -313,7 +314,7 @@ func dispatch(r *http.Request, deps Deps, request v1alpha1.AuthRequest, given me
 	return Step{}, request, errUnexpectedAnswer
 }
 
-func runMethod(ctx context.Context, deps Deps, request v1alpha1.AuthRequest, flow methods.Flow, name string, given methods.Answer) (Step, v1alpha1.AuthRequest, error) {
+func runMethod(ctx context.Context, deps Deps, request iamv1.AuthRequest, flow methods.Flow, name string, given methods.Answer) (Step, iamv1.AuthRequest, error) {
 	method, err := registered(deps, name)
 	if err != nil {
 		return Step{}, request, err
@@ -336,14 +337,14 @@ func AttemptKey(clientIP, username string) string {
 	return clientIP + "|" + secret.SHA256Hex(username)
 }
 
-func attemptUser(request v1alpha1.AuthRequest) string {
+func attemptUser(request iamv1.AuthRequest) string {
 	if request.Status.Login.Username != "" {
 		return request.Status.Login.Username
 	}
 	return request.Status.Subject
 }
 
-func afterResult(ctx context.Context, deps Deps, request v1alpha1.AuthRequest, name string, result methods.Result, now time.Time) (Step, v1alpha1.AuthRequest, error) {
+func afterResult(ctx context.Context, deps Deps, request iamv1.AuthRequest, name string, result methods.Result, now time.Time) (Step, iamv1.AuthRequest, error) {
 	if result.Subject == nil {
 		facts, err := subjectFacts(ctx, deps, request)
 		return AfterMethod(request.Status.Login, name, result, facts), request, err
@@ -353,7 +354,7 @@ func afterResult(ctx context.Context, deps Deps, request v1alpha1.AuthRequest, n
 	return AfterMethod(updated.Status.Login, name, result, facts), updated, err
 }
 
-func respond(w http.ResponseWriter, r *http.Request, deps Deps, request v1alpha1.AuthRequest, step Step) {
+func respond(w http.ResponseWriter, r *http.Request, deps Deps, request iamv1.AuthRequest, step Step) {
 	challenge, err := commit(w, r, deps, request, step)
 	if err != nil {
 		writeCommitError(w, r, err)
@@ -362,7 +363,7 @@ func respond(w http.ResponseWriter, r *http.Request, deps Deps, request v1alpha1
 	httpjson.Write(w, http.StatusOK, challenge)
 }
 
-func commit(w http.ResponseWriter, r *http.Request, deps Deps, request v1alpha1.AuthRequest, step Step) (methods.Challenge, error) {
+func commit(w http.ResponseWriter, r *http.Request, deps Deps, request iamv1.AuthRequest, step Step) (methods.Challenge, error) {
 	state := step.State
 	if request.Status.Login.Primary == ChallengeSAxess {
 		state = request.Status.Login
@@ -391,7 +392,7 @@ func commit(w http.ResponseWriter, r *http.Request, deps Deps, request v1alpha1.
 	return withCSRF(next.challenge, csrf), nil
 }
 
-func savedWith(saved v1alpha1.AuthRequest, csrfHash string) error {
+func savedWith(saved iamv1.AuthRequest, csrfHash string) error {
 	switch {
 	case saved.Status.Login.CSRFHash == csrfHash:
 		return nil
@@ -401,7 +402,7 @@ func savedWith(saved v1alpha1.AuthRequest, csrfHash string) error {
 	return errLoginChanged
 }
 
-func decorate(r *http.Request, deps Deps, request v1alpha1.AuthRequest, step Step) (decoration, error) {
+func decorate(r *http.Request, deps Deps, request iamv1.AuthRequest, step Step) (decoration, error) {
 	status := *request.Status.DeepCopy()
 	status.Login = step.State
 	switch {
@@ -421,7 +422,7 @@ func decorate(r *http.Request, deps Deps, request v1alpha1.AuthRequest, step Ste
 	return decoration{challenge: step.Challenge, status: status}, nil
 }
 
-func finish(r *http.Request, deps Deps, request v1alpha1.AuthRequest, step Step, status v1alpha1.AuthRequestStatus) (decoration, error) {
+func finish(r *http.Request, deps Deps, request iamv1.AuthRequest, step Step, status iamv1.AuthRequestStatus) (decoration, error) {
 	ctx := r.Context()
 	subject, err := sessionSubject(ctx, deps, request)
 	if err != nil {
@@ -450,7 +451,7 @@ func finish(r *http.Request, deps Deps, request v1alpha1.AuthRequest, step Step,
 	}, nil
 }
 
-func approveDevice(ctx context.Context, deps Deps, request v1alpha1.AuthRequest, step Step, status v1alpha1.AuthRequestStatus) (decoration, error) {
+func approveDevice(ctx context.Context, deps Deps, request iamv1.AuthRequest, step Step, status iamv1.AuthRequestStatus) (decoration, error) {
 	subject, err := sessionSubject(ctx, deps, request)
 	if err != nil {
 		return decoration{}, err
@@ -467,7 +468,7 @@ func approveDevice(ctx context.Context, deps Deps, request v1alpha1.AuthRequest,
 	}, nil
 }
 
-func beginUpstream(r *http.Request, deps Deps, request v1alpha1.AuthRequest, step Step, status v1alpha1.AuthRequestStatus) (decoration, error) {
+func beginUpstream(r *http.Request, deps Deps, request iamv1.AuthRequest, step Step, status iamv1.AuthRequestStatus) (decoration, error) {
 	method, err := registered(deps, step.Begin)
 	if err != nil {
 		return decoration{}, err
@@ -479,7 +480,7 @@ func beginUpstream(r *http.Request, deps Deps, request v1alpha1.AuthRequest, ste
 	encoded := methods.EncodeUpstream(cookie)
 	flowRequest := request.DeepCopy()
 	flowRequest.Status.Login = step.State
-	challenge, err := method.Begin(r.Context(), flowOf(r, deps, withUpstream(*flowRequest, encoded)), v1alpha1.User{})
+	challenge, err := method.Begin(r.Context(), flowOf(r, deps, withUpstream(*flowRequest, encoded)), iamv1.User{})
 	if err != nil {
 		return decoration{}, err
 	}
@@ -492,8 +493,8 @@ func beginUpstream(r *http.Request, deps Deps, request v1alpha1.AuthRequest, ste
 	}, nil
 }
 
-func enrollTOTP(ctx context.Context, deps Deps, request v1alpha1.AuthRequest, step Step, status v1alpha1.AuthRequestStatus) (decoration, error) {
-	method, err := registered(deps, v1alpha1.MethodTOTP)
+func enrollTOTP(ctx context.Context, deps Deps, request iamv1.AuthRequest, step Step, status iamv1.AuthRequestStatus) (decoration, error) {
+	method, err := registered(deps, iamv1.MethodTOTP)
 	if err != nil {
 		return decoration{}, err
 	}
@@ -517,8 +518,8 @@ func enrollTOTP(ctx context.Context, deps Deps, request v1alpha1.AuthRequest, st
 	return decoration{challenge: challenge, status: status}, nil
 }
 
-func recoveryCodes(ctx context.Context, deps Deps, request v1alpha1.AuthRequest, step Step, status v1alpha1.AuthRequestStatus) (decoration, error) {
-	method, err := registered(deps, v1alpha1.MethodRecovery)
+func recoveryCodes(ctx context.Context, deps Deps, request iamv1.AuthRequest, step Step, status iamv1.AuthRequestStatus) (decoration, error) {
+	method, err := registered(deps, iamv1.MethodRecovery)
 	if err != nil {
 		return decoration{}, err
 	}
@@ -536,8 +537,8 @@ func recoveryCodes(ctx context.Context, deps Deps, request v1alpha1.AuthRequest,
 }
 
 func dropPendingTOTP(ctx context.Context, c client.Client, user string) (bool, error) {
-	var credential v1alpha1.Credential
-	err := c.Get(ctx, objectKey(v1alpha1.CredentialName(user, v1alpha1.MethodTOTP)), &credential)
+	var credential iamv1.Credential
+	err := c.Get(ctx, objectKey(iamv1.CredentialName(user, iamv1.MethodTOTP)), &credential)
 	switch {
 	case apierrors.IsNotFound(err):
 		return true, nil
@@ -566,7 +567,7 @@ func dropPendingTOTP(ctx context.Context, c client.Client, user string) (bool, e
 	return true, nil
 }
 
-func loadFacts(ctx context.Context, deps Deps, request v1alpha1.AuthRequest, user *v1alpha1.User) (Facts, error) {
+func loadFacts(ctx context.Context, deps Deps, request iamv1.AuthRequest, user *iamv1.User) (Facts, error) {
 	settings, err := deps.Settings(ctx)
 	if err != nil {
 		return Facts{}, err
@@ -575,7 +576,7 @@ func loadFacts(ctx context.Context, deps Deps, request v1alpha1.AuthRequest, use
 	if err != nil {
 		return Facts{}, err
 	}
-	var oauth v1alpha1.OAuthClient
+	var oauth iamv1.OAuthClient
 	if err := deps.Client.Get(ctx, objectKey(request.Spec.ClientID), &oauth); err != nil {
 		return Facts{}, err
 	}
@@ -595,7 +596,7 @@ func loadFacts(ctx context.Context, deps Deps, request v1alpha1.AuthRequest, use
 	return Facts{User: user, Groups: groups, Client: oauth, Settings: settings, Enrolled: enrolled, Providers: providers, Device: device, SAxess: saxess}, nil
 }
 
-func subjectFacts(ctx context.Context, deps Deps, request v1alpha1.AuthRequest) (Facts, error) {
+func subjectFacts(ctx context.Context, deps Deps, request iamv1.AuthRequest) (Facts, error) {
 	if request.Status.Subject == "" {
 		return loadFacts(ctx, deps, request, nil)
 	}
@@ -606,7 +607,7 @@ func subjectFacts(ctx context.Context, deps Deps, request v1alpha1.AuthRequest) 
 	return loadFacts(ctx, deps, request, &user)
 }
 
-func usernameFacts(ctx context.Context, deps Deps, flow methods.Flow, request v1alpha1.AuthRequest, username string) (Facts, error) {
+func usernameFacts(ctx context.Context, deps Deps, flow methods.Flow, request iamv1.AuthRequest, username string) (Facts, error) {
 	user, err := userByUsername(ctx, deps.Client, username)
 	if err != nil {
 		return Facts{}, err
@@ -627,46 +628,46 @@ func usernameFacts(ctx context.Context, deps Deps, flow methods.Flow, request v1
 	return withLDAPProvider(facts, provider), nil
 }
 
-func known(user v1alpha1.User) *v1alpha1.User {
+func known(user iamv1.User) *iamv1.User {
 	if user.Name == "" {
 		return nil
 	}
 	return &user
 }
 
-func methodUser(ctx context.Context, deps Deps, request v1alpha1.AuthRequest) (v1alpha1.User, error) {
+func methodUser(ctx context.Context, deps Deps, request iamv1.AuthRequest) (iamv1.User, error) {
 	if request.Status.Subject != "" {
 		return loginUser(ctx, deps, request)
 	}
 	return userByUsername(ctx, deps.Client, request.Status.Login.Username)
 }
 
-func loginUser(ctx context.Context, deps Deps, request v1alpha1.AuthRequest) (v1alpha1.User, error) {
+func loginUser(ctx context.Context, deps Deps, request iamv1.AuthRequest) (iamv1.User, error) {
 	user, err := deps.Store.User(ctx, request.Status.Subject)
 	if err != nil {
-		return v1alpha1.User{}, err
+		return iamv1.User{}, err
 	}
 	return user, checkSAxessUser(request.Status.Login, user)
 }
 
-func userByUsername(ctx context.Context, c client.Client, username string) (v1alpha1.User, error) {
+func userByUsername(ctx context.Context, c client.Client, username string) (iamv1.User, error) {
 	if username == "" {
-		return v1alpha1.User{}, nil
+		return iamv1.User{}, nil
 	}
-	var user v1alpha1.User
-	err := c.Get(ctx, objectKey(v1alpha1.UserObjectName(username)), &user)
+	var user iamv1.User
+	err := c.Get(ctx, objectKey(iamv1.UserObjectName(username)), &user)
 	switch {
 	case apierrors.IsNotFound(err):
-		return v1alpha1.User{}, nil
+		return iamv1.User{}, nil
 	case err != nil:
-		return v1alpha1.User{}, err
+		return iamv1.User{}, err
 	case user.Spec.Username != username:
-		return v1alpha1.User{}, nil
+		return iamv1.User{}, nil
 	}
 	return user, nil
 }
 
-func sessionSubject(ctx context.Context, deps Deps, request v1alpha1.AuthRequest) (methods.Subject, error) {
+func sessionSubject(ctx context.Context, deps Deps, request iamv1.AuthRequest) (methods.Subject, error) {
 	subject, err := deps.Store.Subject(ctx, request.Status.Subject)
 	if err != nil {
 		return methods.Subject{}, err
@@ -674,25 +675,25 @@ func sessionSubject(ctx context.Context, deps Deps, request v1alpha1.AuthRequest
 	if err := checkSAxessUser(request.Status.Login, subject.User); err != nil {
 		return methods.Subject{}, err
 	}
-	if request.Status.Login.Primary == ChallengeSAxess && !slices.Contains(subject.Groups, v1alpha1.GroupAdmins) {
+	if request.Status.Login.Primary == ChallengeSAxess && !slices.Contains(subject.Groups, iamv1.GroupAdmins) {
 		return methods.Subject{}, errSAxessUser
 	}
 	return methods.Subject{User: subject.User, Groups: subject.Groups, AMR: slices.Clone(request.Status.AMR)}, nil
 }
 
-func enabledProviders(ctx context.Context, c client.Client) ([]v1alpha1.IdentityProvider, error) {
-	var list v1alpha1.IdentityProviderList
+func enabledProviders(ctx context.Context, c client.Client) ([]iamv1.IdentityProvider, error) {
+	var list iamv1.IdentityProviderList
 	if err := c.List(ctx, &list, client.InNamespace(release.SystemNamespace)); err != nil {
 		return nil, err
 	}
-	return slices.DeleteFunc(list.Items, func(provider v1alpha1.IdentityProvider) bool { return provider.Spec.Disabled }), nil
+	return slices.DeleteFunc(list.Items, func(provider iamv1.IdentityProvider) bool { return provider.Spec.Disabled }), nil
 }
 
-func enrolledMethods(ctx context.Context, c client.Client, user *v1alpha1.User) ([]string, error) {
+func enrolledMethods(ctx context.Context, c client.Client, user *iamv1.User) ([]string, error) {
 	if user == nil {
 		return nil, nil
 	}
-	var list v1alpha1.CredentialList
+	var list iamv1.CredentialList
 	if err := c.List(ctx, &list, client.InNamespace(release.SystemNamespace), client.MatchingFields{"spec.userRef": user.Name}); err != nil {
 		return nil, err
 	}
@@ -706,11 +707,11 @@ func enrolledMethods(ctx context.Context, c client.Client, user *v1alpha1.User) 
 	return enrolled, nil
 }
 
-func deviceRequest(ctx context.Context, c client.Client, name string) (*v1alpha1.DeviceRequest, error) {
+func deviceRequest(ctx context.Context, c client.Client, name string) (*iamv1.DeviceRequest, error) {
 	if name == "" {
 		return nil, nil
 	}
-	var device v1alpha1.DeviceRequest
+	var device iamv1.DeviceRequest
 	err := c.Get(ctx, objectKey(name), &device)
 	switch {
 	case apierrors.IsNotFound(err):
@@ -721,36 +722,36 @@ func deviceRequest(ctx context.Context, c client.Client, name string) (*v1alpha1
 	return &device, nil
 }
 
-func loadRequest(ctx context.Context, deps Deps, id string) (v1alpha1.AuthRequest, error) {
+func loadRequest(ctx context.Context, deps Deps, id string) (iamv1.AuthRequest, error) {
 	found, err := deps.Store.AuthRequestByID(ctx, id)
 	if err != nil {
-		return v1alpha1.AuthRequest{}, err
+		return iamv1.AuthRequest{}, err
 	}
 	request, ok := found.(store.AuthRequest)
 	if !ok {
-		return v1alpha1.AuthRequest{}, fmt.Errorf("login: unexpected auth request type %T", found)
+		return iamv1.AuthRequest{}, fmt.Errorf("login: unexpected auth request type %T", found)
 	}
 	return request.Object, nil
 }
 
-func boundRequest(w http.ResponseWriter, r *http.Request, deps Deps) (v1alpha1.AuthRequest, bool) {
+func boundRequest(w http.ResponseWriter, r *http.Request, deps Deps) (iamv1.AuthRequest, bool) {
 	id, value, ok := loginCookie(r)
 	if !ok {
 		httpjson.WriteError(w, http.StatusUnauthorized, "no_login")
-		return v1alpha1.AuthRequest{}, false
+		return iamv1.AuthRequest{}, false
 	}
 	request, err := loadRequest(r.Context(), deps, id)
 	if err != nil {
 		httpjson.Write(w, http.StatusOK, expired())
-		return v1alpha1.AuthRequest{}, false
+		return iamv1.AuthRequest{}, false
 	}
 	if !isBound(request, value) {
 		httpjson.WriteError(w, http.StatusUnauthorized, "no_login")
-		return v1alpha1.AuthRequest{}, false
+		return iamv1.AuthRequest{}, false
 	}
 	if request.Status.Done {
 		httpjson.Write(w, http.StatusOK, expired())
-		return v1alpha1.AuthRequest{}, false
+		return iamv1.AuthRequest{}, false
 	}
 	return request, true
 }
@@ -764,12 +765,12 @@ func loginCookie(r *http.Request) (string, string, bool) {
 	return id, cookie.Value, found && id != "" && rest != ""
 }
 
-func isBound(request v1alpha1.AuthRequest, value string) bool {
+func isBound(request iamv1.AuthRequest, value string) bool {
 	return request.Status.CookieHash != "" && secret.Equal(request.Status.CookieHash, secret.SHA256Hex(value))
 }
 
-func bindCookie(hash string) func(v1alpha1.AuthRequest) v1alpha1.AuthRequest {
-	return func(current v1alpha1.AuthRequest) v1alpha1.AuthRequest {
+func bindCookie(hash string) func(iamv1.AuthRequest) iamv1.AuthRequest {
+	return func(current iamv1.AuthRequest) iamv1.AuthRequest {
 		if current.Status.CookieHash != "" || current.Status.Done {
 			return current
 		}
@@ -779,8 +780,8 @@ func bindCookie(hash string) func(v1alpha1.AuthRequest) v1alpha1.AuthRequest {
 	}
 }
 
-func withStatus(expected string, status v1alpha1.AuthRequestStatus, csrfHash string) func(v1alpha1.AuthRequest) v1alpha1.AuthRequest {
-	return func(current v1alpha1.AuthRequest) v1alpha1.AuthRequest {
+func withStatus(expected string, status iamv1.AuthRequestStatus, csrfHash string) func(iamv1.AuthRequest) iamv1.AuthRequest {
+	return func(current iamv1.AuthRequest) iamv1.AuthRequest {
 		if current.Status.Done || current.Status.Login.CSRFHash != expected {
 			return current
 		}
@@ -791,7 +792,7 @@ func withStatus(expected string, status v1alpha1.AuthRequestStatus, csrfHash str
 	}
 }
 
-func withSubject(request v1alpha1.AuthRequest, subject methods.Subject, now time.Time) v1alpha1.AuthRequest {
+func withSubject(request iamv1.AuthRequest, subject methods.Subject, now time.Time) iamv1.AuthRequest {
 	next := request.DeepCopy()
 	next.Status.Subject = subject.User.Name
 	next.Status.AMR = union(request.Status.AMR, subject.AMR)
@@ -801,13 +802,13 @@ func withSubject(request v1alpha1.AuthRequest, subject methods.Subject, now time
 	return *next
 }
 
-func withUpstream(request v1alpha1.AuthRequest, encoded string) v1alpha1.AuthRequest {
+func withUpstream(request iamv1.AuthRequest, encoded string) iamv1.AuthRequest {
 	next := request.DeepCopy()
 	next.Status.Login.Upstream = encoded
 	return *next
 }
 
-func upstreamMatches(request v1alpha1.AuthRequest, raw, provider, state string) bool {
+func upstreamMatches(request iamv1.AuthRequest, raw, provider, state string) bool {
 	cookie, err := methods.DecodeUpstream(raw)
 	login := request.Status.Login
 	return err == nil &&
@@ -826,14 +827,14 @@ func afterUpstream(challenge methods.Challenge, id string) string {
 	return "/login/?authRequest=" + url.QueryEscape(id)
 }
 
-func deviceAuthRequest(id string, device v1alpha1.DeviceRequest, userCode string) v1alpha1.AuthRequest {
-	return v1alpha1.AuthRequest{
+func deviceAuthRequest(id string, device iamv1.DeviceRequest, userCode string) iamv1.AuthRequest {
+	return iamv1.AuthRequest{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      id,
 			Namespace: release.SystemNamespace,
-			Labels:    map[string]string{v1alpha1.LabelKind: "AuthRequest", v1alpha1.LabelName: id},
+			Labels:    map[string]string{commonv1.LabelKind: "AuthRequest", commonv1.LabelName: id},
 		},
-		Spec: v1alpha1.AuthRequestSpec{
+		Spec: iamv1.AuthRequestSpec{
 			ClientID:      device.Spec.ClientID,
 			Scopes:        slices.Clone(device.Spec.Scopes),
 			State:         formatUserCode(userCode),
@@ -850,20 +851,20 @@ func formatUserCode(normalized string) string {
 	return normalized[:4] + "-" + normalized[4:]
 }
 
-func settled(device v1alpha1.DeviceRequest) bool {
-	return device.Status.State == v1alpha1.DeviceStateApproved || device.Status.State == v1alpha1.DeviceStateDenied
+func settled(device iamv1.DeviceRequest) bool {
+	return device.Status.State == iamv1.DeviceStateApproved || device.Status.State == iamv1.DeviceStateDenied
 }
 
-func isDeviceAnswer(state v1alpha1.LoginState, given methods.Answer) bool {
+func isDeviceAnswer(state iamv1.LoginState, given methods.Answer) bool {
 	return state.Step == methods.ChallengeDeviceConfirm && given.Type == methods.ChallengeDeviceConfirm && given.Approve != nil
 }
 
 func wantsRecovery(given methods.Answer) bool {
-	return given.Type == methods.ChallengeRecovery || given.Method == v1alpha1.MethodRecovery
+	return given.Type == methods.ChallengeRecovery || given.Method == iamv1.MethodRecovery
 }
 
-func isLDAP(provider v1alpha1.IdentityProvider) bool {
-	return provider.Spec.Type == v1alpha1.MethodLDAP
+func isLDAP(provider iamv1.IdentityProvider) bool {
+	return provider.Spec.Type == iamv1.MethodLDAP
 }
 
 func withLDAPProvider(facts Facts, provider string) Facts {
@@ -896,7 +897,7 @@ func withUserCode(challenge methods.Challenge, userCode string) methods.Challeng
 }
 
 func usernameOf(raw string) string {
-	normalized, err := v1alpha1.NormalizeUsername(raw)
+	normalized, err := iamv1.NormalizeUsername(raw)
 	if err != nil {
 		return strings.TrimSpace(raw)
 	}
@@ -929,7 +930,7 @@ func newUpstreamCookie(random io.Reader, id string) (methods.UpstreamCookie, err
 	return methods.UpstreamCookie{Verifier: verifier, Nonce: nonce, State: id}, nil
 }
 
-func flowOf(r *http.Request, deps Deps, request v1alpha1.AuthRequest) methods.Flow {
+func flowOf(r *http.Request, deps Deps, request iamv1.AuthRequest) methods.Flow {
 	return methods.Flow{AuthRequest: request, ClientIP: ClientIP(r), Now: deps.Clock()}
 }
 
@@ -946,7 +947,7 @@ func objectKey(name string) client.ObjectKey {
 }
 
 func expired() methods.Challenge {
-	return failed(v1alpha1.LoginState{}, errorExpired).Challenge
+	return failed(iamv1.LoginState{}, errorExpired).Challenge
 }
 
 func writeCommitError(w http.ResponseWriter, r *http.Request, err error) {
@@ -956,7 +957,7 @@ func writeCommitError(w http.ResponseWriter, r *http.Request, err error) {
 	case errors.Is(err, errLoginChanged):
 		httpjson.WriteError(w, http.StatusForbidden, "csrf")
 	case errors.Is(err, errSAxessUser):
-		httpjson.Write(w, http.StatusOK, failed(v1alpha1.LoginState{}, methods.FailureInvalidCredentials).Challenge)
+		httpjson.Write(w, http.StatusOK, failed(iamv1.LoginState{}, methods.FailureInvalidCredentials).Challenge)
 	default:
 		internal(w, r, err)
 	}

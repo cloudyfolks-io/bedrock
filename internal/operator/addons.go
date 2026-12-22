@@ -23,7 +23,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/authn/apiserver"
 	"github.com/cloudyfolks-io/bedrock/internal/release"
 	"github.com/cloudyfolks-io/bedrock/internal/settings"
@@ -36,8 +37,8 @@ const (
 )
 
 type AddonInput struct {
-	Cluster        v1alpha1.Cluster
-	Hosts          []v1alpha1.Host
+	Cluster        platformv1.Cluster
+	Hosts          []platformv1.Host
 	Settings       map[string]string
 	Bundle         release.Bundle
 	CustomTLS      *corev1.Secret
@@ -89,10 +90,10 @@ type AddonReconciler struct {
 }
 
 func (r *AddonReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
-	if req.Name != v1alpha1.ClusterName {
+	if req.Name != platformv1.ClusterName {
 		return ctrl.Result{}, nil
 	}
-	var cluster v1alpha1.Cluster
+	var cluster platformv1.Cluster
 	if err := r.Client.Get(ctx, req.NamespacedName, &cluster); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
@@ -118,9 +119,9 @@ func (r *AddonReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 			conditions = append(conditions, other)
 		}
 	}
-	if err := writeClusterStatus(ctx, r.Client, func(s *v1alpha1.ClusterStatus) {
+	if err := writeClusterStatus(ctx, r.Client, func(s *platformv1.ClusterStatus) {
 		for _, condition := range conditions {
-			v1alpha1.SetCondition(&s.Conditions, condition)
+			commonv1.SetCondition(&s.Conditions, condition)
 		}
 	}); err != nil {
 		return ctrl.Result{}, err
@@ -131,8 +132,8 @@ func (r *AddonReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 	return ctrl.Result{RequeueAfter: r.Interval}, nil
 }
 
-func (r *AddonReconciler) input(ctx context.Context, cluster v1alpha1.Cluster) (AddonInput, error) {
-	var hosts v1alpha1.HostList
+func (r *AddonReconciler) input(ctx context.Context, cluster platformv1.Cluster) (AddonInput, error) {
+	var hosts platformv1.HostList
 	if err := r.Client.List(ctx, &hosts); err != nil {
 		return AddonInput{}, err
 	}
@@ -231,7 +232,7 @@ func deploymentExists(ctx context.Context, c client.Reader, key client.ObjectKey
 }
 
 func settingValues(ctx context.Context, c client.Client) (map[string]string, error) {
-	var list v1alpha1.SettingList
+	var list platformv1.SettingList
 	if err := c.List(ctx, &list); err != nil {
 		return nil, err
 	}
@@ -269,7 +270,7 @@ func (r *AddonReconciler) applyRendered(ctx context.Context, addon Addon, render
 			err = dropStaleStorageClass(ctx, r.Client, obj)
 		}
 		if err == nil {
-			err = ssa.Apply(ctx, r.Client, obj, v1alpha1.OperatorFieldManager)
+			err = ssa.Apply(ctx, r.Client, obj, platformv1.OperatorFieldManager)
 		}
 		if meta.IsNoMatchError(err) {
 			return addonCondition(addon, metav1.ConditionFalse, "MissingCRD", fmt.Sprintf("%s %s: %v", obj.GetKind(), obj.GetName(), err)), false
@@ -345,16 +346,16 @@ func addonCondition(addon Addon, status metav1.ConditionStatus, reason, message 
 
 func enqueueCluster() handler.EventHandler {
 	return handler.EnqueueRequestsFromMapFunc(func(_ context.Context, _ client.Object) []reconcile.Request {
-		return []reconcile.Request{{NamespacedName: types.NamespacedName{Name: v1alpha1.ClusterName}}}
+		return []reconcile.Request{{NamespacedName: types.NamespacedName{Name: platformv1.ClusterName}}}
 	})
 }
 
 func (r *AddonReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		Named("addons").
-		For(&v1alpha1.Cluster{}).
-		Watches(&v1alpha1.Host{}, enqueueCluster()).
-		Watches(&v1alpha1.Setting{}, enqueueCluster()).
+		For(&platformv1.Cluster{}).
+		Watches(&platformv1.Host{}, enqueueCluster()).
+		Watches(&platformv1.Setting{}, enqueueCluster()).
 		Watches(&corev1.Node{}, enqueueCluster(), builder.WithPredicates(release.NodeAddressesChanged())).
 		Complete(r)
 }

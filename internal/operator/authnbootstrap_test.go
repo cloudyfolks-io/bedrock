@@ -15,7 +15,9 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	iamv1 "github.com/cloudyfolks-io/bedrock/api/iam/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/authn/apiserver"
 	"github.com/cloudyfolks-io/bedrock/internal/release"
 )
@@ -51,7 +53,7 @@ func TestEnsureAuthnMaterialCreatesAbsentSecrets(t *testing.T) {
 		t.Fatal(err)
 	}
 	ca := readSecret(t, c, caKey)
-	if ca.Type != corev1.SecretTypeTLS || ca.Labels[v1alpha1.LabelKind] != "PlatformCA" || ca.Labels[v1alpha1.LabelName] != apiserver.CASecretName {
+	if ca.Type != corev1.SecretTypeTLS || ca.Labels[commonv1.LabelKind] != "PlatformCA" || ca.Labels[commonv1.LabelName] != apiserver.CASecretName {
 		t.Fatalf("CA secret type %s labels %v", ca.Type, ca.Labels)
 	}
 	if !bytes.Equal(ca.Data["ca.crt"], ca.Data["tls.crt"]) {
@@ -65,7 +67,7 @@ func TestEnsureAuthnMaterialCreatesAbsentSecrets(t *testing.T) {
 		t.Fatalf("CA %v valid until %v", pair.Leaf.IsCA, pair.Leaf.NotAfter)
 	}
 	token := readSecret(t, c, tokenKey)
-	want := map[string]string{v1alpha1.LabelAuthn: "true", v1alpha1.LabelKind: "WebhookToken", v1alpha1.LabelName: apiserver.TokenSecretName}
+	want := map[string]string{commonv1.LabelAuthn: "true", commonv1.LabelKind: "WebhookToken", commonv1.LabelName: apiserver.TokenSecretName}
 	for key, value := range want {
 		if token.Labels[key] != value {
 			t.Fatalf("token labels %v", token.Labels)
@@ -75,7 +77,7 @@ func TestEnsureAuthnMaterialCreatesAbsentSecrets(t *testing.T) {
 		t.Fatalf("token type %s length %d", token.Type, len(token.Data["token"]))
 	}
 	for _, secret := range []corev1.Secret{ca, token} {
-		if len(secret.ManagedFields) != 1 || secret.ManagedFields[0].Manager != v1alpha1.AuthnFieldManager {
+		if len(secret.ManagedFields) != 1 || secret.ManagedFields[0].Manager != iamv1.AuthnFieldManager {
 			t.Fatalf("%s field managers %v", secret.Name, secret.ManagedFields)
 		}
 	}
@@ -209,9 +211,9 @@ func TestAddonReconcileEnsuresAuthnMaterial(t *testing.T) {
 	c, _ := StartTestEnv(t)
 	authnNamespaces(t, c)
 	ctx := context.Background()
-	createClusterWithStatus(t, ctx, c, v1alpha1.ClusterStatus{Version: "v1"})
-	r := &AddonReconciler{Client: c, Bundle: release.Bundle{Spec: v1alpha1.ReleaseSpec{Version: "v1"}}, Interval: time.Second, ReadyInterval: time.Second}
-	if _, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKey{Name: v1alpha1.ClusterName}}); err != nil {
+	createClusterWithStatus(t, ctx, c, platformv1.ClusterStatus{Version: "v1"})
+	r := &AddonReconciler{Client: c, Bundle: release.Bundle{Spec: platformv1.ReleaseSpec{Version: "v1"}}, Interval: time.Second, ReadyInterval: time.Second}
+	if _, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKey{Name: platformv1.ClusterName}}); err != nil {
 		t.Fatal(err)
 	}
 	readSecret(t, c, caKey)
@@ -241,7 +243,7 @@ func TestInstallEnsuresAuthnMaterialBeforeTheAuthnGroup(t *testing.T) {
 	c, _ := StartTestEnv(t)
 	authnNamespaces(t, c)
 	ctx := context.Background()
-	createClusterWithStatus(t, ctx, c, v1alpha1.ClusterStatus{})
+	createClusterWithStatus(t, ctx, c, platformv1.ClusterStatus{})
 	bundle := testBundle(t)
 	bundle.Groups[len(bundle.Groups)-1].Name = authnGroup
 	r := &ClusterReconciler{Client: c, Bundle: bundle, Gates: release.Gates{}, Interval: 100 * time.Millisecond, GroupTimeout: 10 * time.Second}
@@ -249,7 +251,7 @@ func TestInstallEnsuresAuthnMaterialBeforeTheAuthnGroup(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := r.applyRelease(ctx, v1alpha1.Cluster{}, "", vars); err != nil {
+	if _, err := r.applyRelease(ctx, platformv1.Cluster{}, "", vars); err != nil {
 		t.Fatal(err)
 	}
 	readSecret(t, c, caKey)

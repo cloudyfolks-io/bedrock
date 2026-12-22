@@ -8,7 +8,7 @@ export interface RestoreChoice {
 
 export function restoreBody(backup: KubeObject, choice: RestoreChoice): KubeObject {
   return {
-    apiVersion: "bedrock.cloudyfolks.io/v1alpha1",
+    apiVersion: "storage.cloudyfolks.io/v1alpha1",
     kind: "VirtualMachineRestore",
     metadata: { name: `${backup.metadata.name}-${choice.suffix}`, ...(backup.metadata.namespace === undefined ? {} : { namespace: backup.metadata.namespace }) },
     spec: {

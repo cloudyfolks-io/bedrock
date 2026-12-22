@@ -10,7 +10,7 @@ import (
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/host"
 )
 
@@ -54,20 +54,20 @@ func diskExec(signatures map[string]string, copies ...string) *host.FakeExec {
 
 func createDiskHost(t *testing.T, name string, devices ...string) {
 	t.Helper()
-	h := &v1alpha1.Host{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: v1alpha1.HostSpec{Roles: []string{v1alpha1.RoleCephOSD}, Storage: v1alpha1.HostStorageSpec{Devices: devices}}}
+	h := &platformv1.Host{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: platformv1.HostSpec{Roles: []string{platformv1.RoleCephOSD}, Storage: platformv1.HostStorageSpec{Devices: devices}}}
 	if err := k8sClient.Create(context.Background(), h); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { k8sClient.Delete(context.Background(), h) })
 }
 
-func deviceProbes(t *testing.T, name string) map[string]v1alpha1.DeviceProbe {
+func deviceProbes(t *testing.T, name string) map[string]platformv1.DeviceProbe {
 	t.Helper()
 	status := getHost(t, name).Status.Storage
 	if status == nil {
 		t.Fatal("the agent reports no device probe")
 	}
-	probes := map[string]v1alpha1.DeviceProbe{}
+	probes := map[string]platformv1.DeviceProbe{}
 	for _, probe := range status.Devices {
 		probes[probe.Path] = probe
 	}
@@ -102,7 +102,7 @@ func TestTickReportsTheProbeOfEachStorageDevice(t *testing.T) {
 	if len(probes) != 6 {
 		t.Fatalf("probes %+v, want one per device", probes)
 	}
-	clean := v1alpha1.DeviceProbe{Path: "/dev/sdb", Block: true}
+	clean := platformv1.DeviceProbe{Path: "/dev/sdb", Block: true}
 	if got := probes["/dev/sdb"]; got.Signature != "" || got.BlueStoreCopyAt != "" || got.Error != "" || !got.Block || !got.ProbedAt.Time.Equal(first) {
 		t.Fatalf("clean disk %+v, want %+v probed at %s", got, clean, first)
 	}
@@ -163,9 +163,9 @@ func TestTickReportsTheProbeOfEachStorageDevice(t *testing.T) {
 }
 
 func TestOnlyReportsChangedIgnoresTheDeviceProbes(t *testing.T) {
-	previous := &v1alpha1.Host{}
+	previous := &platformv1.Host{}
 	next := previous.DeepCopy()
-	next.Status.Storage = &v1alpha1.HostStorageStatus{Devices: []v1alpha1.DeviceProbe{{Path: "/dev/sdb", Signature: "xfs"}}}
+	next.Status.Storage = &platformv1.HostStorageStatus{Devices: []platformv1.DeviceProbe{{Path: "/dev/sdb", Signature: "xfs"}}}
 	if !onlyReportsChanged(previous, next) {
 		t.Fatal("a new probe result of the agent itself must not wake the agent")
 	}

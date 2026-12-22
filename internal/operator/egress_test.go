@@ -6,7 +6,7 @@ import (
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/release"
 )
 
@@ -66,8 +66,8 @@ const (
 	derivedNoProxy = "10.16.0.0/16,10.96.0.0/12,cluster.local,.cluster.local,.svc,localhost,127.0.0.1,10.0.10.10"
 )
 
-func testCluster() v1alpha1.Cluster {
-	return v1alpha1.Cluster{Spec: v1alpha1.ClusterSpec{API: v1alpha1.APISpec{VIP: testVIP}}}
+func testCluster() platformv1.Cluster {
+	return platformv1.Cluster{Spec: platformv1.ClusterSpec{API: platformv1.APISpec{VIP: testVIP}}}
 }
 
 func TestRenderEgressKeepsClusterTrafficOffTheProxyWithAnEmptySetting(t *testing.T) {

@@ -39,8 +39,8 @@ ip() {{
 }}
 kubectl() {{
   case "$*" in
-    'get cluster cluster -o jsonpath={{.spec.managementCIDR}}') echo -n '{cluster.get("managementCIDR", "")}' ;;
-    'get cluster cluster -o jsonpath={{.spec.api.vip}}') echo -n '{cluster.get("vip", "")}' ;;
+    'get cluster.platform.cloudyfolks.io cluster -o jsonpath={{.spec.managementCIDR}}') echo -n '{cluster.get("managementCIDR", "")}' ;;
+    'get cluster.platform.cloudyfolks.io cluster -o jsonpath={{.spec.api.vip}}') echo -n '{cluster.get("vip", "")}' ;;
     *'external-gw}}'*) echo -n true ;;
     'get nodes -l fabric.cloudyfolks.io/external-gw=true -o jsonpath='*) printf '%s\\n' {' '.join(nodes)} ;;
     '-n kube-system get daemonset fabric-frr -o jsonpath={{.status.numberReady}}') echo -n {ready} ;;

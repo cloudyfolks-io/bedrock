@@ -15,7 +15,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	computev1 "github.com/cloudyfolks-io/bedrock/api/compute/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/kinds"
 )
 
@@ -30,7 +31,7 @@ type ClusterImageReconciler struct {
 }
 
 func (r *ImageReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
-	var img v1alpha1.Image
+	var img computev1.Image
 	if err := r.Client.Get(ctx, req.NamespacedName, &img); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
@@ -51,7 +52,7 @@ func (r *ImageReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 }
 
 func (r *ClusterImageReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
-	var img v1alpha1.ClusterImage
+	var img computev1.ClusterImage
 	if err := r.Client.Get(ctx, req.NamespacedName, &img); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
@@ -66,11 +67,11 @@ func (r *ClusterImageReconciler) Reconcile(ctx context.Context, req ctrl.Request
 	return ctrl.Result{RequeueAfter: plan.Requeue}, errors.Join(err, writeStatus(ctx, r.Client, &img, clusterImageStatus, plan.Result, now))
 }
 
-func imageStatus(img *v1alpha1.Image) *v1alpha1.ImageStatus {
+func imageStatus(img *computev1.Image) *computev1.ImageStatus {
 	return &img.Status
 }
 
-func clusterImageStatus(img *v1alpha1.ClusterImage) *v1alpha1.ImageStatus {
+func clusterImageStatus(img *computev1.ClusterImage) *computev1.ImageStatus {
 	return &img.Status
 }
 
@@ -79,13 +80,13 @@ func SetupWithManager(mgr ctrl.Manager) error {
 }
 
 func setupControllers(mgr ctrl.Manager) error {
-	images := ownedKinds(ctrl.NewControllerManagedBy(mgr).Named("image").For(&v1alpha1.Image{})).
-		Watches(&v1alpha1.Setting{}, handler.EnqueueRequestsFromMapFunc(enqueueImages(mgr.GetClient())), builder.WithPredicates(platformSettings()))
+	images := ownedKinds(ctrl.NewControllerManagedBy(mgr).Named("image").For(&computev1.Image{})).
+		Watches(&platformv1.Setting{}, handler.EnqueueRequestsFromMapFunc(enqueueImages(mgr.GetClient())), builder.WithPredicates(platformSettings()))
 	if err := images.Complete(&ImageReconciler{Client: mgr.GetClient(), Now: time.Now}); err != nil {
 		return err
 	}
-	clusterImages := ownedKinds(ctrl.NewControllerManagedBy(mgr).Named("clusterimage").For(&v1alpha1.ClusterImage{})).
-		Watches(&v1alpha1.Setting{}, handler.EnqueueRequestsFromMapFunc(enqueueClusterImages(mgr.GetClient())), builder.WithPredicates(platformSettings()))
+	clusterImages := ownedKinds(ctrl.NewControllerManagedBy(mgr).Named("clusterimage").For(&computev1.ClusterImage{})).
+		Watches(&platformv1.Setting{}, handler.EnqueueRequestsFromMapFunc(enqueueClusterImages(mgr.GetClient())), builder.WithPredicates(platformSettings()))
 	return clusterImages.Complete(&ClusterImageReconciler{Client: mgr.GetClient(), Now: time.Now})
 }
 
@@ -97,7 +98,7 @@ func platformSettings() predicate.Predicate {
 
 func enqueueImages(c client.Reader) handler.MapFunc {
 	return func(ctx context.Context, _ client.Object) []reconcile.Request {
-		var list v1alpha1.ImageList
+		var list computev1.ImageList
 		if err := c.List(ctx, &list); err != nil {
 			return nil
 		}
@@ -111,7 +112,7 @@ func enqueueImages(c client.Reader) handler.MapFunc {
 
 func enqueueClusterImages(c client.Reader) handler.MapFunc {
 	return func(ctx context.Context, _ client.Object) []reconcile.Request {
-		var list v1alpha1.ClusterImageList
+		var list computev1.ClusterImageList
 		if err := c.List(ctx, &list); err != nil {
 			return nil
 		}

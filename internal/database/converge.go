@@ -16,7 +16,9 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	databasev1 "github.com/cloudyfolks-io/bedrock/api/database/v1alpha1"
+	networkv1 "github.com/cloudyfolks-io/bedrock/api/network/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/database/engine"
 	"github.com/cloudyfolks-io/bedrock/internal/database/exec"
 	"github.com/cloudyfolks-io/bedrock/internal/database/mysql"
@@ -39,20 +41,20 @@ type Observed struct {
 	GateReady     bool
 	EndpointReady bool
 	Instances     int32
-	Backup        *v1alpha1.DatabaseBackupStatus
+	Backup        *databasev1.DatabaseBackupStatus
 	Refusal       *Refusal
 	Upgrading     bool
 	Image         string
-	Applied       *v1alpha1.DatabaseApplied
-	Stats         *v1alpha1.DatabaseStats
+	Applied       *databasev1.DatabaseApplied
+	Stats         *databasev1.DatabaseStats
 }
 
 type flow struct {
 	cfg         Config
-	db          *v1alpha1.Database
+	db          *databasev1.Database
 	project     Project
 	catalog     Catalog
-	subnet      v1alpha1.Subnet
+	subnet      networkv1.Subnet
 	pods        Pods
 	port        int
 	legacy      *legacyEndpoint
@@ -79,7 +81,7 @@ type mysqlRuntime struct {
 	overhead corev1.ResourceList
 }
 
-func (r *Reconciler) converge(ctx context.Context, cfg Config, project Project, db *v1alpha1.Database) (Observed, error) {
+func (r *Reconciler) converge(ctx context.Context, cfg Config, project Project, db *databasev1.Database) (Observed, error) {
 	in := &flow{cfg: cfg, db: db, project: project}
 	refused, err := r.prepare(ctx, in)
 	if err != nil {
@@ -132,7 +134,7 @@ func (r *Reconciler) prepare(ctx context.Context, in *flow) (*Refusal, error) {
 	return nil, nil
 }
 
-func (r *Reconciler) clusterOf(ctx context.Context, db v1alpha1.Database) (*unstructured.Unstructured, bool, error) {
+func (r *Reconciler) clusterOf(ctx context.Context, db databasev1.Database) (*unstructured.Unstructured, bool, error) {
 	primary := &unstructured.Unstructured{}
 	primary.SetGroupVersionKind(primaryGVK(db.Spec.Engine))
 	err := r.Live.Get(ctx, client.ObjectKey{Namespace: PlatformNamespace, Name: Name(db.UID)}, primary)
@@ -142,8 +144,8 @@ func (r *Reconciler) clusterOf(ctx context.Context, db v1alpha1.Database) (*unst
 	return primary, err == nil, err
 }
 
-func resolveMySQLRuntime(ctx context.Context, c client.Reader, db v1alpha1.Database, cluster *unstructured.Unstructured, configured string) (mysqlRuntime, *Refusal, error) {
-	if db.Spec.Engine != v1alpha1.DatabaseEngineMySQL {
+func resolveMySQLRuntime(ctx context.Context, c client.Reader, db databasev1.Database, cluster *unstructured.Unstructured, configured string) (mysqlRuntime, *Refusal, error) {
+	if db.Spec.Engine != databasev1.DatabaseEngineMySQL {
 		return mysqlRuntime{}, nil, nil
 	}
 	if cluster != nil {
@@ -318,14 +320,14 @@ func (r *Reconciler) prepareRestore(ctx context.Context, in *flow) (*Refusal, er
 			return refused, err
 		}
 	}
-	if in.db.Spec.Engine != v1alpha1.DatabaseEngineMySQL {
+	if in.db.Spec.Engine != databasev1.DatabaseEngineMySQL {
 		return nil, nil
 	}
 	return r.prepareMySQLRestore(ctx, in)
 }
 
-func (r *Reconciler) checkSourceUsers(ctx context.Context, db v1alpha1.Database) (*Refusal, error) {
-	if db.Spec.Engine != v1alpha1.DatabaseEngineMySQL {
+func (r *Reconciler) checkSourceUsers(ctx context.Context, db databasev1.Database) (*Refusal, error) {
+	if db.Spec.Engine != databasev1.DatabaseEngineMySQL {
 		return nil, nil
 	}
 	_, found, err := SourceUsers(ctx, r.Live, db.Spec.Restore.SourceUID)
@@ -471,7 +473,7 @@ func restoreOf(in *flow) *engine.RestoreSpec {
 		return restore
 	}
 	restore.Backup = in.source
-	if in.db.Spec.Engine != v1alpha1.DatabaseEngineMySQL {
+	if in.db.Spec.Engine != databasev1.DatabaseEngineMySQL {
 		return restore
 	}
 	clusterReady := in.cluster != nil && mysql.Health(in.cluster).Ready
@@ -482,8 +484,8 @@ func restoreOf(in *flow) *engine.RestoreSpec {
 	return restore
 }
 
-func awaitsRestore(db v1alpha1.Database) bool {
-	return db.Spec.Engine == v1alpha1.DatabaseEngineMySQL && db.Spec.Restore != nil && db.Annotations[annotationReadyOnce] != "true"
+func awaitsRestore(db databasev1.Database) bool {
+	return db.Spec.Engine == databasev1.DatabaseEngineMySQL && db.Spec.Restore != nil && db.Annotations[annotationReadyOnce] != "true"
 }
 
 func (r *Reconciler) applyEngine(ctx context.Context, in *flow) error {
@@ -503,7 +505,7 @@ func (r *Reconciler) applyEngine(ctx context.Context, in *flow) error {
 		} else if primary {
 			err = applyObservedEngineObject(ctx, r.Client, obj, in.cluster)
 		} else {
-			err = ssa.Apply(ctx, r.Client, obj, v1alpha1.DatabaseFieldManager)
+			err = ssa.Apply(ctx, r.Client, obj, databasev1.DatabaseFieldManager)
 		}
 		if meta.IsNoMatchError(err) && obj.GroupVersionKind() == PodMonitorGVK {
 			continue
@@ -515,7 +517,7 @@ func (r *Reconciler) applyEngine(ctx context.Context, in *flow) error {
 	if err := ApplyPlan(ctx, r.Client, in.db.Spec.Engine, spec, in.plan, r.now()); err != nil {
 		return err
 	}
-	if in.db.Spec.Engine == v1alpha1.DatabaseEnginePostgreSQL {
+	if in.db.Spec.Engine == databasev1.DatabaseEnginePostgreSQL {
 		if err := r.applyHibernation(ctx, *in.db); err != nil {
 			return err
 		}
@@ -523,7 +525,7 @@ func (r *Reconciler) applyEngine(ctx context.Context, in *flow) error {
 	return markAppliedVersion(ctx, r.Client, in.db)
 }
 
-func (r *Reconciler) applyHibernation(ctx context.Context, db v1alpha1.Database) error {
+func (r *Reconciler) applyHibernation(ctx context.Context, db databasev1.Database) error {
 	cluster := &unstructured.Unstructured{}
 	cluster.SetGroupVersionKind(ClusterGVK)
 	if err := r.Live.Get(ctx, client.ObjectKey{Namespace: PlatformNamespace, Name: Name(db.UID)}, cluster); err != nil {
@@ -538,7 +540,7 @@ func (r *Reconciler) applyHibernation(ctx context.Context, db v1alpha1.Database)
 		return nil
 	}
 	patch := postgres.SuspendPatch(Name(db.UID), db.Spec.Suspended)
-	return r.Client.Patch(ctx, cluster, client.RawPatch("application/merge-patch+json", patch.Body), client.FieldOwner(v1alpha1.DatabaseFieldManager))
+	return r.Client.Patch(ctx, cluster, client.RawPatch("application/merge-patch+json", patch.Body), client.FieldOwner(databasev1.DatabaseFieldManager))
 }
 
 func certificateRevision(ctx context.Context, c client.Reader, key client.ObjectKey) (int64, error) {
@@ -564,7 +566,7 @@ func (r *Reconciler) applyGate(ctx context.Context, in *flow) error {
 		return err
 	}
 	for _, obj := range objects {
-		if err := ssa.Apply(ctx, r.Client, obj, v1alpha1.DatabaseFieldManager); err != nil {
+		if err := ssa.Apply(ctx, r.Client, obj, databasev1.DatabaseFieldManager); err != nil {
 			return fmt.Errorf("%s %s: %w", obj.GetKind(), obj.GetName(), err)
 		}
 	}
@@ -581,7 +583,7 @@ func (r *Reconciler) applyProxy(ctx context.Context, in *flow, vip string) (*Ref
 	case err != nil:
 		return nil, fmt.Errorf("allocate the proxy address: %w", err)
 	}
-	var existing v1alpha1.SecurityGroup
+	var existing networkv1.SecurityGroup
 	switch err := r.Live.Get(ctx, client.ObjectKey{Namespace: in.db.Namespace, Name: SecurityGroupName(in.db.UID)}, &existing); {
 	case err == nil && !metav1.IsControlledBy(&existing, in.db):
 		return refusal(ReasonNameTaken, "the SecurityGroup %s exists and this database does not own it", existing.Name), nil
@@ -593,18 +595,18 @@ func (r *Reconciler) applyProxy(ctx context.Context, in *flow, vip string) (*Ref
 		gateSource = ""
 	}
 	desired := SecurityGroupObject(proxyDatabase(in), in.project, in.subnet, gateSource, in.port)
-	if err := ssa.Apply(ctx, r.Client, desired, v1alpha1.DatabaseFieldManager); err != nil {
+	if err := ssa.Apply(ctx, r.Client, desired, databasev1.DatabaseFieldManager); err != nil {
 		return nil, fmt.Errorf("apply the security group: %w", err)
 	}
 	host, port := customerEndpoint(*in.db, address, int32(in.port))
 	if err := EnsureAdminCopy(ctx, r.Client, *in.db, in.project, host, port, in.customerCA); err != nil {
 		return nil, fmt.Errorf("copy the admin secret: %w", err)
 	}
-	var group v1alpha1.SecurityGroup
+	var group networkv1.SecurityGroup
 	if err := r.Live.Get(ctx, client.ObjectKey{Namespace: in.db.Namespace, Name: SecurityGroupName(in.db.UID)}, &group); err != nil {
 		return nil, err
 	}
-	if !meta.IsStatusConditionTrue(group.Status.Conditions, v1alpha1.ConditionReady) {
+	if !meta.IsStatusConditionTrue(group.Status.Conditions, commonv1.ConditionReady) {
 		return nil, nil
 	}
 	if in.legacy != nil {
@@ -628,15 +630,15 @@ func (r *Reconciler) applyProxy(ctx context.Context, in *flow, vip string) (*Ref
 		if conflict, err := r.foreign(ctx, obj, *in.db); err != nil || conflict != nil {
 			return conflict, err
 		}
-		if err := ssa.Apply(ctx, r.Client, obj, v1alpha1.DatabaseFieldManager); err != nil {
+		if err := ssa.Apply(ctx, r.Client, obj, databasev1.DatabaseFieldManager); err != nil {
 			return nil, fmt.Errorf("%s %s: %w", obj.GetKind(), obj.GetName(), err)
 		}
 	}
 	return r.applyLegacyFrontend(ctx, in, address)
 }
 
-func (r *Reconciler) legacySecurityGroupReady(ctx context.Context, db v1alpha1.Database, group, desired *v1alpha1.SecurityGroup) (bool, error) {
-	ready := meta.FindStatusCondition(group.Status.Conditions, v1alpha1.ConditionReady)
+func (r *Reconciler) legacySecurityGroupReady(ctx context.Context, db databasev1.Database, group, desired *networkv1.SecurityGroup) (bool, error) {
+	ready := meta.FindStatusCondition(group.Status.Conditions, commonv1.ConditionReady)
 	if !ownedByDatabase(group, db) || !group.DeletionTimestamp.IsZero() || !reflect.DeepEqual(group.Spec, desired.Spec) ||
 		group.Status.ObservedGeneration != group.Generation || ready == nil || ready.Status != metav1.ConditionTrue || ready.ObservedGeneration != group.Generation {
 		return false, nil
@@ -644,7 +646,7 @@ func (r *Reconciler) legacySecurityGroupReady(ctx context.Context, db v1alpha1.D
 	return network.SecurityGroupGenerationProgrammed(ctx, r.Live, group)
 }
 
-func (r *Reconciler) foreign(ctx context.Context, desired *unstructured.Unstructured, db v1alpha1.Database) (*Refusal, error) {
+func (r *Reconciler) foreign(ctx context.Context, desired *unstructured.Unstructured, db databasev1.Database) (*Refusal, error) {
 	existing := &unstructured.Unstructured{}
 	existing.SetGroupVersionKind(desired.GroupVersionKind())
 	err := r.Live.Get(ctx, client.ObjectKeyFromObject(desired), existing)
@@ -773,7 +775,7 @@ func engineStepReason(err error) string {
 	return "a setup step failed"
 }
 
-func (r *Reconciler) observeBackup(ctx context.Context, in *flow, ready bool) *v1alpha1.DatabaseBackupStatus {
+func (r *Reconciler) observeBackup(ctx context.Context, in *flow, ready bool) *databasev1.DatabaseBackupStatus {
 	db := *in.db
 	backups, err := r.listBackups(ctx, in)
 	if err != nil {
@@ -789,7 +791,7 @@ func (r *Reconciler) observeBackup(ctx context.Context, in *flow, ready bool) *v
 		if request == nil {
 			return nil
 		}
-		return &v1alpha1.DatabaseBackupStatus{Request: request}
+		return &databasev1.DatabaseBackupStatus{Request: request}
 	}
 	r.pruneMySQLBackups(ctx, in, backups)
 	size, sampledAt := int64(0), (*metav1.Time)(nil)
@@ -808,7 +810,7 @@ func (r *Reconciler) observeBackup(ctx context.Context, in *flow, ready bool) *v
 
 func (r *Reconciler) pruneMySQLBackups(ctx context.Context, in *flow, backups []*unstructured.Unstructured) {
 	retention := BackupSpecOf(in.cfg, r.Store, in.db.Spec.Backup).RetentionDays
-	if in.db.Spec.Engine != v1alpha1.DatabaseEngineMySQL || retention <= 0 {
+	if in.db.Spec.Engine != databasev1.DatabaseEngineMySQL || retention <= 0 {
 		return
 	}
 	// An upgrade can still count a pre-upgrade backup younger than database.upgrade.backup-max-age.
@@ -816,7 +818,7 @@ func (r *Reconciler) pruneMySQLBackups(ctx context.Context, in *flow, backups []
 	for _, backup := range expiredMySQLBackups(Name(in.db.UID), backups, r.now().Add(-keep)) {
 		before := backup.DeepCopy()
 		if controllerutil.AddFinalizer(backup, mysql.FinalizerDeleteBackup) {
-			if err := r.Client.Patch(ctx, backup, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}), client.FieldOwner(v1alpha1.DatabaseFieldManager)); err != nil {
+			if err := r.Client.Patch(ctx, backup, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}), client.FieldOwner(databasev1.DatabaseFieldManager)); err != nil {
 				continue
 			}
 		}
@@ -824,7 +826,7 @@ func (r *Reconciler) pruneMySQLBackups(ctx context.Context, in *flow, backups []
 	}
 }
 
-func (r *Reconciler) startRequestedBackup(ctx context.Context, in *flow, plan BackupRequestPlan) *v1alpha1.DatabaseBackupRequest {
+func (r *Reconciler) startRequestedBackup(ctx context.Context, in *flow, plan BackupRequestPlan) *databasev1.DatabaseBackupRequest {
 	if plan.Create == "" {
 		return plan.Status
 	}
@@ -833,20 +835,20 @@ func (r *Reconciler) startRequestedBackup(ctx context.Context, in *flow, plan Ba
 		return plan.Status
 	}
 	backup.SetAnnotations(map[string]string{annotationBackupRequestedAt: plan.Status.At.UTC().Format(time.RFC3339)})
-	if err := client.IgnoreAlreadyExists(r.Client.Create(ctx, backup, client.FieldOwner(v1alpha1.DatabaseFieldManager))); err != nil {
+	if err := client.IgnoreAlreadyExists(r.Client.Create(ctx, backup, client.FieldOwner(databasev1.DatabaseFieldManager))); err != nil {
 		return plan.Status
 	}
 	started := *plan.Status
-	started.Phase = v1alpha1.DatabaseBackupRequestRunning
+	started.Phase = databasev1.DatabaseBackupRequestRunning
 	return &started
 }
 
-func statsDue(db v1alpha1.Database, now time.Time) bool {
+func statsDue(db databasev1.Database, now time.Time) bool {
 	return StatsRequeueIn(db.Status.Stats, now) == 0
 }
 
 func requeueFor(verdict Verdict) time.Duration {
-	if verdict.Phase == v1alpha1.DatabasePhaseReady || verdict.Phase == v1alpha1.DatabasePhaseSuspended {
+	if verdict.Phase == databasev1.DatabasePhaseReady || verdict.Phase == databasev1.DatabasePhaseSuspended {
 		return readyRequeue
 	}
 	return progressRequeue

@@ -10,7 +10,7 @@ import (
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	computev1 "github.com/cloudyfolks-io/bedrock/api/compute/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/settings"
 )
 
@@ -126,11 +126,11 @@ type renewalInput struct {
 	Healthy       bool
 	OtherRenewing string
 	View          certificateView
-	Current       *v1alpha1.KubernetesCertificateRenewal
+	Current       *computev1.KubernetesCertificateRenewal
 }
 
 type renewalStep struct {
-	Renewal  *v1alpha1.KubernetesCertificateRenewal
+	Renewal  *computev1.KubernetesCertificateRenewal
 	Finished bool
 	Delete   []string
 	Poke     bool
@@ -141,7 +141,7 @@ type renewalStep struct {
 
 // changed tells if the step moves the renewal to another phase. The new
 // phase is written before any action of it.
-func (s renewalStep) changed(current *v1alpha1.KubernetesCertificateRenewal) bool {
+func (s renewalStep) changed(current *computev1.KubernetesCertificateRenewal) bool {
 	if s.Finished || (current == nil) != (s.Renewal == nil) {
 		return true
 	}
@@ -250,7 +250,7 @@ func stale(pods []podState, uids []string) []string {
 
 func allPods(podState) bool { return true }
 
-func withPhase(current *v1alpha1.KubernetesCertificateRenewal, phase string, now time.Time, pods []string) *v1alpha1.KubernetesCertificateRenewal {
+func withPhase(current *computev1.KubernetesCertificateRenewal, phase string, now time.Time, pods []string) *computev1.KubernetesCertificateRenewal {
 	next := current.DeepCopy()
 	next.Phase = phase
 	next.PhaseStartedAt = &metav1.Time{Time: now}
@@ -259,7 +259,7 @@ func withPhase(current *v1alpha1.KubernetesCertificateRenewal, phase string, now
 	return next
 }
 
-func waiting(current *v1alpha1.KubernetesCertificateRenewal, format string, args ...any) renewalStep {
+func waiting(current *computev1.KubernetesCertificateRenewal, format string, args ...any) renewalStep {
 	message := fmt.Sprintf(format, args...)
 	next := current.DeepCopy()
 	if next != nil {
@@ -289,9 +289,9 @@ func nextRenewal(in renewalInput) renewalStep {
 			return waiting(nil, "%s; the k0smotron controller is not available", reason)
 		}
 		now := metav1.NewTime(in.Now)
-		renewal := &v1alpha1.KubernetesCertificateRenewal{Phase: v1alpha1.KubernetesRenewalSecrets, StartedAt: now, PhaseStartedAt: &now, Message: reason}
+		renewal := &computev1.KubernetesCertificateRenewal{Phase: computev1.KubernetesRenewalSecrets, StartedAt: now, PhaseStartedAt: &now, Message: reason}
 		if !in.HighlyAvailable {
-			renewal.Phase, renewal.Pods = v1alpha1.KubernetesRenewalControlPlane, uidsOf(in.View.ControlPlane, allPods)
+			renewal.Phase, renewal.Pods = computev1.KubernetesRenewalControlPlane, uidsOf(in.View.ControlPlane, allPods)
 		}
 		return renewalStep{Renewal: renewal}
 	}
@@ -299,9 +299,9 @@ func nextRenewal(in renewalInput) renewalStep {
 		return waiting(current, "the Setting %s is false", certificateSettingKey)
 	}
 	switch current.Phase {
-	case v1alpha1.KubernetesRenewalSecrets:
+	case computev1.KubernetesRenewalSecrets:
 		return renewSecrets(in)
-	case v1alpha1.KubernetesRenewalEtcd:
+	case computev1.KubernetesRenewalEtcd:
 		return rollEtcd(in)
 	default:
 		return rollControlPlane(in)
@@ -334,7 +334,7 @@ func renewSecrets(in renewalInput) renewalStep {
 	}
 	renewed := leafCreated(in.View)
 	older := uidsOf(in.View.Etcd, func(pod podState) bool { return pod.Created.Before(renewed) })
-	return renewalStep{Renewal: withPhase(current, v1alpha1.KubernetesRenewalEtcd, in.Now, older)}
+	return renewalStep{Renewal: withPhase(current, computev1.KubernetesRenewalEtcd, in.Now, older)}
 }
 
 // rollEtcd replaces every etcd member that was older than the newest etcd
@@ -352,7 +352,7 @@ func rollEtcd(in renewalInput) renewalStep {
 		return waiting(current, "the StatefulSet of %s rolls out a new revision", rolling)
 	}
 	if len(old) == 0 {
-		return renewalStep{Renewal: withPhase(current, v1alpha1.KubernetesRenewalControlPlane, in.Now, uidsOf(in.View.ControlPlane, allPods))}
+		return renewalStep{Renewal: withPhase(current, computev1.KubernetesRenewalControlPlane, in.Now, uidsOf(in.View.ControlPlane, allPods))}
 	}
 	step := waiting(current, "replacing the etcd member %s", old[0])
 	step.Evict = old[0]
@@ -400,19 +400,19 @@ func rollControlPlane(in renewalInput) renewalStep {
 
 // certificateStatuses lists the end dates of the Secrets and of the k0s
 // certificates in the control plane pods.
-func certificateStatuses(view certificateView) []v1alpha1.KubernetesCertificateStatus {
-	var statuses []v1alpha1.KubernetesCertificateStatus
+func certificateStatuses(view certificateView) []computev1.KubernetesCertificateStatus {
+	var statuses []computev1.KubernetesCertificateStatus
 	for _, secret := range slices.Concat(view.Leaf, view.CAs) {
 		if secret.Exists && !secret.NotAfter.IsZero() {
-			statuses = append(statuses, v1alpha1.KubernetesCertificateStatus{Name: secret.Name, Kind: v1alpha1.KubernetesCertificateSecret, NotAfter: metav1.NewTime(secret.NotAfter.UTC())})
+			statuses = append(statuses, computev1.KubernetesCertificateStatus{Name: secret.Name, Kind: computev1.KubernetesCertificateSecret, NotAfter: metav1.NewTime(secret.NotAfter.UTC())})
 		}
 	}
 	for _, pod := range view.ControlPlane {
 		if pod.Exists && !pod.Started.IsZero() {
-			statuses = append(statuses, v1alpha1.KubernetesCertificateStatus{Name: pod.Name, Kind: v1alpha1.KubernetesCertificatePod, NotAfter: metav1.NewTime(pod.k0sNotAfter().UTC())})
+			statuses = append(statuses, computev1.KubernetesCertificateStatus{Name: pod.Name, Kind: computev1.KubernetesCertificatePod, NotAfter: metav1.NewTime(pod.k0sNotAfter().UTC())})
 		}
 	}
-	slices.SortFunc(statuses, func(a, b v1alpha1.KubernetesCertificateStatus) int { return strings.Compare(a.Name, b.Name) })
+	slices.SortFunc(statuses, func(a, b computev1.KubernetesCertificateStatus) int { return strings.Compare(a.Name, b.Name) })
 	return statuses
 }
 
@@ -425,9 +425,9 @@ func renewalCondition(step renewalStep) *metav1.Condition {
 		if message == "" {
 			message = "phase " + step.Renewal.Phase
 		}
-		return &metav1.Condition{Type: v1alpha1.ConditionCertificatesRenewing, Status: metav1.ConditionTrue, Reason: step.Renewal.Phase, Message: message}
+		return &metav1.Condition{Type: computev1.ConditionCertificatesRenewing, Status: metav1.ConditionTrue, Reason: step.Renewal.Phase, Message: message}
 	case step.Waiting != "":
-		return &metav1.Condition{Type: v1alpha1.ConditionCertificatesRenewing, Status: metav1.ConditionFalse, Reason: ReasonRenewalWaiting, Message: step.Waiting}
+		return &metav1.Condition{Type: computev1.ConditionCertificatesRenewing, Status: metav1.ConditionFalse, Reason: ReasonRenewalWaiting, Message: step.Waiting}
 	}
 	return nil
 }

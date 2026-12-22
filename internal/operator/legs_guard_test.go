@@ -9,7 +9,7 @@ import (
 	"k8s.io/client-go/tools/record"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 )
 
 func legsGuardReconciler(t *testing.T) (*ClusterReconciler, client.Client, *record.FakeRecorder) {
@@ -20,10 +20,10 @@ func legsGuardReconciler(t *testing.T) (*ClusterReconciler, client.Client, *reco
 	return r, c, recorder
 }
 
-func setTenantLegs(t *testing.T, c client.Client, legs []v1alpha1.TenantLegSpec) {
+func setTenantLegs(t *testing.T, c client.Client, legs []platformv1.TenantLegSpec) {
 	t.Helper()
-	var cluster v1alpha1.Cluster
-	if err := c.Get(context.Background(), client.ObjectKey{Name: v1alpha1.ClusterName}, &cluster); err != nil {
+	var cluster platformv1.Cluster
+	if err := c.Get(context.Background(), client.ObjectKey{Name: platformv1.ClusterName}, &cluster); err != nil {
 		t.Fatal(err)
 	}
 	cluster.Spec.TenantLegs = legs
@@ -34,7 +34,7 @@ func setTenantLegs(t *testing.T, c client.Client, legs []v1alpha1.TenantLegSpec)
 
 func legsGuardedCondition(t *testing.T, c client.Client) *metav1.Condition {
 	t.Helper()
-	return clusterConditionOf(t, c, v1alpha1.ConditionTenantLegsGuarded)
+	return clusterConditionOf(t, c, platformv1.ConditionTenantLegsGuarded)
 }
 
 func TestTenantLegsGuardedFollowsTheList(t *testing.T) {
@@ -46,7 +46,7 @@ func TestTenantLegsGuardedFollowsTheList(t *testing.T) {
 	if got := legsGuardedCondition(t, c); got != nil {
 		t.Fatalf("a cluster that never had legs has no condition: %+v", got)
 	}
-	setTenantLegs(t, c, []v1alpha1.TenantLegSpec{{Interface: "br-public.30"}})
+	setTenantLegs(t, c, []platformv1.TenantLegSpec{{Interface: "br-public.30"}})
 	if err := r.reconcileTenantLegs(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -73,7 +73,7 @@ func TestTenantLegsGuardedFollowsTheList(t *testing.T) {
 func TestTenantLegsRemovalWarnsOnce(t *testing.T) {
 	r, c, recorder := legsGuardReconciler(t)
 	ctx := context.Background()
-	setTenantLegs(t, c, []v1alpha1.TenantLegSpec{{Interface: "br-public.30"}})
+	setTenantLegs(t, c, []platformv1.TenantLegSpec{{Interface: "br-public.30"}})
 	if err := r.reconcileTenantLegs(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -91,7 +91,7 @@ func TestTenantLegsRemovalWarnsOnce(t *testing.T) {
 func TestTenantLegsReturnGuardsAgain(t *testing.T) {
 	r, c, _ := legsGuardReconciler(t)
 	ctx := context.Background()
-	setTenantLegs(t, c, []v1alpha1.TenantLegSpec{{Interface: "br-public.30"}})
+	setTenantLegs(t, c, []platformv1.TenantLegSpec{{Interface: "br-public.30"}})
 	if err := r.reconcileTenantLegs(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -99,7 +99,7 @@ func TestTenantLegsReturnGuardsAgain(t *testing.T) {
 	if err := r.reconcileTenantLegs(ctx); err != nil {
 		t.Fatal(err)
 	}
-	setTenantLegs(t, c, []v1alpha1.TenantLegSpec{{Interface: "br-public.30"}})
+	setTenantLegs(t, c, []platformv1.TenantLegSpec{{Interface: "br-public.30"}})
 	if err := r.reconcileTenantLegs(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -108,13 +108,13 @@ func TestTenantLegsReturnGuardsAgain(t *testing.T) {
 	}
 }
 
-func managedHost(name string, applied metav1.ConditionStatus) *v1alpha1.Host {
-	return &v1alpha1.Host{
+func managedHost(name string, applied metav1.ConditionStatus) *platformv1.Host {
+	return &platformv1.Host{
 		ObjectMeta: metav1.ObjectMeta{Name: name},
-		Spec:       v1alpha1.HostSpec{Management: v1alpha1.ManagementSpec{Enabled: true}},
-		Status: v1alpha1.HostStatus{Conditions: []metav1.Condition{
-			{Type: v1alpha1.ConditionManagementApplied, Status: applied, Reason: "r"},
-			{Type: v1alpha1.ConditionTenantLegsPresent, Status: metav1.ConditionTrue, Reason: "Present"},
+		Spec:       platformv1.HostSpec{Management: platformv1.ManagementSpec{Enabled: true}},
+		Status: platformv1.HostStatus{Conditions: []metav1.Condition{
+			{Type: platformv1.ConditionManagementApplied, Status: applied, Reason: "r"},
+			{Type: platformv1.ConditionTenantLegsPresent, Status: metav1.ConditionTrue, Reason: "Present"},
 		}},
 	}
 }
@@ -122,12 +122,12 @@ func managedHost(name string, applied metav1.ConditionStatus) *v1alpha1.Host {
 func TestTenantLegsGuardedNeedsEveryHostToApplyTheGuard(t *testing.T) {
 	r, c, _ := legsGuardReconciler(t)
 	ctx := context.Background()
-	for _, host := range []*v1alpha1.Host{managedHost("node-a", metav1.ConditionTrue), managedHost("node-b", metav1.ConditionFalse)} {
+	for _, host := range []*platformv1.Host{managedHost("node-a", metav1.ConditionTrue), managedHost("node-b", metav1.ConditionFalse)} {
 		if err := c.Create(ctx, host); err != nil {
 			t.Fatal(err)
 		}
 	}
-	setTenantLegs(t, c, []v1alpha1.TenantLegSpec{{Interface: "br-public.30"}})
+	setTenantLegs(t, c, []platformv1.TenantLegSpec{{Interface: "br-public.30"}})
 	if err := r.reconcileTenantLegs(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -135,7 +135,7 @@ func TestTenantLegsGuardedNeedsEveryHostToApplyTheGuard(t *testing.T) {
 	if got == nil || got.Status != metav1.ConditionFalse || got.Reason != "HostsNotGuarded" || !strings.Contains(got.Message, "node-b") || strings.Contains(got.Message, "node-a") {
 		t.Fatalf("condition %+v", got)
 	}
-	var node v1alpha1.Host
+	var node platformv1.Host
 	if err := c.Get(ctx, client.ObjectKey{Name: "node-b"}, &node); err != nil {
 		t.Fatal(err)
 	}
@@ -158,18 +158,18 @@ func TestTenantLegsGuardedNeedsPresentLegsOnManagedHosts(t *testing.T) {
 		wantStatus metav1.ConditionStatus
 		wantReason string
 	}{
-		{"not reported yet", []metav1.Condition{{Type: v1alpha1.ConditionManagementApplied, Status: metav1.ConditionTrue, Reason: "r"}}, metav1.ConditionFalse, "HostsNotGuarded"},
+		{"not reported yet", []metav1.Condition{{Type: platformv1.ConditionManagementApplied, Status: metav1.ConditionTrue, Reason: "r"}}, metav1.ConditionFalse, "HostsNotGuarded"},
 		{"guard failed", []metav1.Condition{
-			{Type: v1alpha1.ConditionManagementApplied, Status: metav1.ConditionTrue, Reason: "r"},
-			{Type: v1alpha1.ConditionTenantLegsPresent, Status: metav1.ConditionFalse, Reason: "GuardFailed"},
+			{Type: platformv1.ConditionManagementApplied, Status: metav1.ConditionTrue, Reason: "r"},
+			{Type: platformv1.ConditionTenantLegsPresent, Status: metav1.ConditionFalse, Reason: "GuardFailed"},
 		}, metav1.ConditionFalse, "HostsNotGuarded"},
 		{"missing interface", []metav1.Condition{
-			{Type: v1alpha1.ConditionManagementApplied, Status: metav1.ConditionTrue, Reason: "r"},
-			{Type: v1alpha1.ConditionTenantLegsPresent, Status: metav1.ConditionFalse, Reason: "LegInterfaceMissing", Message: "br-public.30"},
+			{Type: platformv1.ConditionManagementApplied, Status: metav1.ConditionTrue, Reason: "r"},
+			{Type: platformv1.ConditionTenantLegsPresent, Status: metav1.ConditionFalse, Reason: "LegInterfaceMissing", Message: "br-public.30"},
 		}, metav1.ConditionFalse, "LegInterfaceMissing"},
 		{"all present", []metav1.Condition{
-			{Type: v1alpha1.ConditionManagementApplied, Status: metav1.ConditionTrue, Reason: "r"},
-			{Type: v1alpha1.ConditionTenantLegsPresent, Status: metav1.ConditionTrue, Reason: "Present"},
+			{Type: platformv1.ConditionManagementApplied, Status: metav1.ConditionTrue, Reason: "r"},
+			{Type: platformv1.ConditionTenantLegsPresent, Status: metav1.ConditionTrue, Reason: "Present"},
 		}, metav1.ConditionTrue, "Guarded"},
 	}
 	for _, tc := range cases {
@@ -180,7 +180,7 @@ func TestTenantLegsGuardedNeedsPresentLegsOnManagedHosts(t *testing.T) {
 			if err := c.Create(context.Background(), host); err != nil {
 				t.Fatal(err)
 			}
-			setTenantLegs(t, c, []v1alpha1.TenantLegSpec{{Interface: "br-public.30"}})
+			setTenantLegs(t, c, []platformv1.TenantLegSpec{{Interface: "br-public.30"}})
 			if err := r.reconcileTenantLegs(context.Background()); err != nil {
 				t.Fatal(err)
 			}
@@ -195,11 +195,11 @@ func TestTenantLegsGuardedNeedsPresentLegsOnManagedHosts(t *testing.T) {
 	}
 }
 
-func unmanagedHost(name string) *v1alpha1.Host {
-	return &v1alpha1.Host{
+func unmanagedHost(name string) *platformv1.Host {
+	return &platformv1.Host{
 		ObjectMeta: metav1.ObjectMeta{Name: name},
-		Status: v1alpha1.HostStatus{Conditions: []metav1.Condition{
-			{Type: v1alpha1.ConditionManagementApplied, Status: metav1.ConditionFalse, Reason: "ManagementDisabled"},
+		Status: platformv1.HostStatus{Conditions: []metav1.Condition{
+			{Type: platformv1.ConditionManagementApplied, Status: metav1.ConditionFalse, Reason: "ManagementDisabled"},
 		}},
 	}
 }
@@ -207,14 +207,14 @@ func unmanagedHost(name string) *v1alpha1.Host {
 func TestTenantLegsGuardedNeedsManagementOnEveryHost(t *testing.T) {
 	cases := []struct {
 		name       string
-		hosts      []*v1alpha1.Host
+		hosts      []*platformv1.Host
 		wantStatus metav1.ConditionStatus
 		wantNamed  []string
 		wantAbsent []string
 	}{
-		{"unmanaged host", []*v1alpha1.Host{unmanagedHost("node-a")}, metav1.ConditionFalse, []string{"host node-a: management disabled"}, nil},
-		{"managed guarded and unmanaged", []*v1alpha1.Host{managedHost("node-a", metav1.ConditionTrue), unmanagedHost("node-b")}, metav1.ConditionFalse, []string{"host node-b: management disabled"}, []string{"node-a"}},
-		{"all managed and guarded", []*v1alpha1.Host{managedHost("node-a", metav1.ConditionTrue), managedHost("node-b", metav1.ConditionTrue)}, metav1.ConditionTrue, nil, nil},
+		{"unmanaged host", []*platformv1.Host{unmanagedHost("node-a")}, metav1.ConditionFalse, []string{"host node-a: management disabled"}, nil},
+		{"managed guarded and unmanaged", []*platformv1.Host{managedHost("node-a", metav1.ConditionTrue), unmanagedHost("node-b")}, metav1.ConditionFalse, []string{"host node-b: management disabled"}, []string{"node-a"}},
+		{"all managed and guarded", []*platformv1.Host{managedHost("node-a", metav1.ConditionTrue), managedHost("node-b", metav1.ConditionTrue)}, metav1.ConditionTrue, nil, nil},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -224,7 +224,7 @@ func TestTenantLegsGuardedNeedsManagementOnEveryHost(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			setTenantLegs(t, c, []v1alpha1.TenantLegSpec{{Interface: "br-public.30"}})
+			setTenantLegs(t, c, []platformv1.TenantLegSpec{{Interface: "br-public.30"}})
 			if err := r.reconcileTenantLegs(context.Background()); err != nil {
 				t.Fatal(err)
 			}
@@ -252,16 +252,16 @@ func TestTenantLegsGuardedNeedsManagementOnEveryHost(t *testing.T) {
 func TestTenantLegsRemovalReplacesAFalseConditionOfTheOldList(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
-		hosts  []*v1alpha1.Host
+		hosts  []*platformv1.Host
 		reason string
 	}{
-		{"host not guarded", []*v1alpha1.Host{managedHost("node-a", metav1.ConditionFalse)}, "HostsNotGuarded"},
-		{"interface missing", []*v1alpha1.Host{{
+		{"host not guarded", []*platformv1.Host{managedHost("node-a", metav1.ConditionFalse)}, "HostsNotGuarded"},
+		{"interface missing", []*platformv1.Host{{
 			ObjectMeta: metav1.ObjectMeta{Name: "node-a"},
-			Spec:       v1alpha1.HostSpec{Management: v1alpha1.ManagementSpec{Enabled: true}},
-			Status: v1alpha1.HostStatus{Conditions: []metav1.Condition{
-				{Type: v1alpha1.ConditionManagementApplied, Status: metav1.ConditionTrue, Reason: "r"},
-				{Type: v1alpha1.ConditionTenantLegsPresent, Status: metav1.ConditionFalse, Reason: "LegInterfaceMissing", Message: "br-public.30"},
+			Spec:       platformv1.HostSpec{Management: platformv1.ManagementSpec{Enabled: true}},
+			Status: platformv1.HostStatus{Conditions: []metav1.Condition{
+				{Type: platformv1.ConditionManagementApplied, Status: metav1.ConditionTrue, Reason: "r"},
+				{Type: platformv1.ConditionTenantLegsPresent, Status: metav1.ConditionFalse, Reason: "LegInterfaceMissing", Message: "br-public.30"},
 			}},
 		}}, "LegInterfaceMissing"},
 	} {
@@ -273,7 +273,7 @@ func TestTenantLegsRemovalReplacesAFalseConditionOfTheOldList(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			setTenantLegs(t, c, []v1alpha1.TenantLegSpec{{Interface: "br-public.30"}})
+			setTenantLegs(t, c, []platformv1.TenantLegSpec{{Interface: "br-public.30"}})
 			if err := r.reconcileTenantLegs(ctx); err != nil {
 				t.Fatal(err)
 			}

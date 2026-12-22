@@ -12,7 +12,8 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	computev1 "github.com/cloudyfolks-io/bedrock/api/compute/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/network"
 )
 
@@ -59,7 +60,7 @@ type Status struct {
 	Replicas  int32
 	Ready     int32
 	Addresses []string
-	Pods      []v1alpha1.ContainerPodStatus
+	Pods      []computev1.ContainerPodStatus
 }
 
 func Decide(deployment DeploymentStatus, pods []PodView) Status {
@@ -70,44 +71,44 @@ func Decide(deployment DeploymentStatus, pods []PodView) Status {
 		Pods:      podStatusesOf(pods),
 	}
 	if deployment.Desired == 0 {
-		status.Phase, status.Reason, status.Message = v1alpha1.ContainerPhaseStopped, ReasonStopped, "the container is stopped"
+		status.Phase, status.Reason, status.Message = computev1.ContainerPhaseStopped, ReasonStopped, "the container is stopped"
 		return status
 	}
 	if deployment.QuotaMessage != "" {
-		status.Phase, status.Reason, status.Message = v1alpha1.ContainerPhasePending, ReasonQuotaExceeded, deployment.QuotaMessage
+		status.Phase, status.Reason, status.Message = computev1.ContainerPhasePending, ReasonQuotaExceeded, deployment.QuotaMessage
 		return status
 	}
 	if gated, ok := firstQuotaGated(pods); ok {
-		status.Phase, status.Reason, status.Message = v1alpha1.ContainerPhasePending, ReasonQuotaExceeded, fmt.Sprintf("the quota of the project holds the pod %s: read the events of the pod", gated.Name)
+		status.Phase, status.Reason, status.Message = computev1.ContainerPhasePending, ReasonQuotaExceeded, fmt.Sprintf("the quota of the project holds the pod %s: read the events of the pod", gated.Name)
 		return status
 	}
 	fatal, hasFatal := firstFatal(pods)
 	switch {
 	case deployment.ProgressingFalse:
-		status.Phase, status.Reason, status.Message = v1alpha1.ContainerPhaseFailed, ReasonFailed, deployment.ProgressMessage
+		status.Phase, status.Reason, status.Message = computev1.ContainerPhaseFailed, ReasonFailed, deployment.ProgressMessage
 		if hasFatal {
 			status.Reason, status.Message = fatalReason(fatal), fatal.WaitingMessage
 		}
 	case hasFatal:
-		status.Phase, status.Reason, status.Message = v1alpha1.ContainerPhasePending, fatalReason(fatal), fatal.WaitingMessage
+		status.Phase, status.Reason, status.Message = computev1.ContainerPhasePending, fatalReason(fatal), fatal.WaitingMessage
 	case deployment.Exists && deployment.Settled && deployment.Ready == deployment.Desired && deployment.Updated == deployment.Desired && deployment.Replicas == deployment.Desired:
-		status.Phase, status.Reason, status.Message = v1alpha1.ContainerPhaseRunning, ReasonRunning, fmt.Sprintf("%d of %d replicas are ready", deployment.Ready, deployment.Desired)
+		status.Phase, status.Reason, status.Message = computev1.ContainerPhaseRunning, ReasonRunning, fmt.Sprintf("%d of %d replicas are ready", deployment.Ready, deployment.Desired)
 	default:
-		status.Phase, status.Reason, status.Message = v1alpha1.ContainerPhasePending, ReasonDeploying, fmt.Sprintf("%d of %d replicas are ready", deployment.Ready, deployment.Desired)
+		status.Phase, status.Reason, status.Message = computev1.ContainerPhasePending, ReasonDeploying, fmt.Sprintf("%d of %d replicas are ready", deployment.Ready, deployment.Desired)
 	}
 	return status
 }
 
 const maxListedPods = 50
 
-func podStatusesOf(pods []PodView) []v1alpha1.ContainerPodStatus {
+func podStatusesOf(pods []PodView) []computev1.ContainerPodStatus {
 	ordered := slices.SortedFunc(slices.Values(pods), func(a, b PodView) int { return cmp.Compare(a.Name, b.Name) })
 	if len(ordered) > maxListedPods {
 		ordered = ordered[:maxListedPods]
 	}
-	var out []v1alpha1.ContainerPodStatus
+	var out []computev1.ContainerPodStatus
 	for _, pod := range ordered {
-		out = append(out, v1alpha1.ContainerPodStatus{Name: pod.Name, Phase: pod.Phase, Ready: pod.Ready, Node: pod.Node, StartedAt: pod.StartedAt})
+		out = append(out, computev1.ContainerPodStatus{Name: pod.Name, Phase: pod.Phase, Ready: pod.Ready, Node: pod.Node, StartedAt: pod.StartedAt})
 	}
 	return out
 }
@@ -158,7 +159,7 @@ func addressesOf(pods []PodView) []string {
 	return out
 }
 
-func DeploymentStatusOf(c v1alpha1.Container, deployment *appsv1.Deployment) DeploymentStatus {
+func DeploymentStatusOf(c computev1.Container, deployment *appsv1.Deployment) DeploymentStatus {
 	status := DeploymentStatus{Desired: desiredOf(c, deployment)}
 	if deployment == nil {
 		return status
@@ -179,7 +180,7 @@ func DeploymentStatusOf(c v1alpha1.Container, deployment *appsv1.Deployment) Dep
 	return status
 }
 
-func desiredOf(c v1alpha1.Container, deployment *appsv1.Deployment) int32 {
+func desiredOf(c computev1.Container, deployment *appsv1.Deployment) int32 {
 	if c.Spec.Autoscale == nil {
 		if c.Spec.Replicas == nil {
 			return 1
@@ -232,19 +233,19 @@ func podAddress(pod corev1.Pod, subnet string) string {
 
 func readyCondition(status Status, gate *Gate) metav1.Condition {
 	if gate != nil {
-		return metav1.Condition{Type: v1alpha1.ConditionReady, Status: metav1.ConditionFalse, Reason: gate.Reason, Message: gate.Message}
+		return metav1.Condition{Type: commonv1.ConditionReady, Status: metav1.ConditionFalse, Reason: gate.Reason, Message: gate.Message}
 	}
 	ready := metav1.ConditionFalse
-	if status.Phase == v1alpha1.ContainerPhaseRunning || status.Phase == v1alpha1.ContainerPhaseStopped {
+	if status.Phase == computev1.ContainerPhaseRunning || status.Phase == computev1.ContainerPhaseStopped {
 		ready = metav1.ConditionTrue
 	}
-	return metav1.Condition{Type: v1alpha1.ConditionReady, Status: ready, Reason: status.Reason, Message: status.Message}
+	return metav1.Condition{Type: commonv1.ConditionReady, Status: ready, Reason: status.Reason, Message: status.Message}
 }
 
-func StatusOf(c v1alpha1.Container, gate *Gate, decided Status, deploymentName string, now time.Time) v1alpha1.ContainerStatus {
+func StatusOf(c computev1.Container, gate *Gate, decided Status, deploymentName string, now time.Time) computev1.ContainerStatus {
 	phase := decided.Phase
 	if gate != nil {
-		phase = v1alpha1.ContainerPhasePending
+		phase = computev1.ContainerPhasePending
 	}
 	condition := readyCondition(decided, gate)
 	condition.ObservedGeneration = c.Generation
@@ -254,8 +255,8 @@ func StatusOf(c v1alpha1.Container, gate *Gate, decided Status, deploymentName s
 			condition.LastTransitionTime = previous.LastTransitionTime
 		}
 	}
-	return v1alpha1.ContainerStatus{
-		CommonStatus:  v1alpha1.CommonStatus{ObservedGeneration: c.Generation, Conditions: []metav1.Condition{condition}},
+	return computev1.ContainerStatus{
+		CommonStatus:  commonv1.CommonStatus{ObservedGeneration: c.Generation, Conditions: []metav1.Condition{condition}},
 		Phase:         phase,
 		Replicas:      decided.Replicas,
 		ReadyReplicas: decided.Ready,

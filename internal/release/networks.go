@@ -8,7 +8,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/config"
 )
 
@@ -36,8 +36,8 @@ func WithNetworks(vars map[string]string, networks config.Networks) map[string]s
 // creates the Cluster, and on a cluster that never recorded them, they are
 // the defaults; init sets its own networks with WithNetworks.
 func ClusterNetworks(ctx context.Context, c client.Reader) (config.Networks, error) {
-	var cluster v1alpha1.Cluster
-	err := c.Get(ctx, client.ObjectKey{Name: v1alpha1.ClusterName}, &cluster)
+	var cluster platformv1.Cluster
+	err := c.Get(ctx, client.ObjectKey{Name: platformv1.ClusterName}, &cluster)
 	if errors.IsNotFound(err) || meta.IsNoMatchError(err) {
 		return config.DefaultNetworks(), nil
 	}

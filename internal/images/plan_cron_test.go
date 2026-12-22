@@ -7,12 +7,12 @@ import (
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	computev1 "github.com/cloudyfolks-io/bedrock/api/compute/v1alpha1"
 )
 
 func cronSubject() Subject {
 	spec := registrySpec("quay.io/containerdisks/ubuntu:24.04")
-	spec.Refresh = &v1alpha1.ImageRefresh{Schedule: "0 3 * * *", Keep: 2}
+	spec.Refresh = &computev1.ImageRefresh{Schedule: "0 3 * * *", Keep: 2}
 	return ubuntuSubject(spec)
 }
 
@@ -73,7 +73,7 @@ func TestDecideCronKeepsPinnedDataSourcesForKeptVersions(t *testing.T) {
 			dataSourceNamed("ubuntu-aaaaaaaaaaaa", true),
 			dataSourceNamed("ubuntu-dead00000000", true),
 		},
-		Prev: v1alpha1.ImageStatus{Versions: []v1alpha1.ImageVersion{
+		Prev: computev1.ImageStatus{Versions: []computev1.ImageVersion{
 			{Digest: "sha256:gone", DataSource: "ubuntu-dead00000000"},
 			{Digest: "sha256:a", DataSource: "ubuntu-aaaaaaaaaaaa"},
 		}},

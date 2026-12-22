@@ -6,7 +6,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 )
 
 func nested(t *testing.T, obj *unstructured.Unstructured, path ...string) map[string]any {
@@ -28,7 +28,7 @@ func renderedStorage(t *testing.T, in AddonInput) []*unstructured.Unstructured {
 }
 
 func TestRenderStorageSizesTheOSDsAsGuaranteed(t *testing.T) {
-	objects := renderedStorage(t, storageInput([]v1alpha1.Host{osdHost("a", "/dev/sdb")}, "1"))
+	objects := renderedStorage(t, storageInput([]platformv1.Host{osdHost("a", "/dev/sdb")}, "1"))
 	cluster := findObject(objects, "CephCluster", "rook-ceph")
 	osd := nested(t, cluster, "spec", "resources", "osd")
 	requests, limits := osd["requests"].(map[string]any), osd["limits"].(map[string]any)
@@ -48,7 +48,7 @@ func TestRenderStorageSizesTheOSDsAsGuaranteed(t *testing.T) {
 }
 
 func TestRenderStorageKeepsTheLegacyBlocklistTuning(t *testing.T) {
-	cluster := findObject(renderedStorage(t, storageInput([]v1alpha1.Host{osdHost("a", "/dev/sdb")}, "1")), "CephCluster", "rook-ceph")
+	cluster := findObject(renderedStorage(t, storageInput([]platformv1.Host{osdHost("a", "/dev/sdb")}, "1")), "CephCluster", "rook-ceph")
 	global := nested(t, cluster, "spec", "cephConfig", "global")
 	if global["rbd_blocklist_on_break_lock"] != "false" || global["rbd_blocklist_expire_seconds"] != "60" {
 		t.Fatalf("global %v", global)
@@ -59,7 +59,7 @@ func TestRenderStorageKeepsTheLegacyBlocklistTuning(t *testing.T) {
 }
 
 func TestRenderStorageSizesTheFilesystemAndTheGateway(t *testing.T) {
-	objects := renderedStorage(t, storageInput([]v1alpha1.Host{osdHost("a", "/dev/sdb")}, "1"))
+	objects := renderedStorage(t, storageInput([]platformv1.Host{osdHost("a", "/dev/sdb")}, "1"))
 	mds := nested(t, findObject(objects, "CephFilesystem", "bedrock-fs"), "spec", "metadataServer", "resources")
 	if mds["limits"].(map[string]any)["memory"] != "4Gi" || mds["requests"].(map[string]any)["memory"] != "2Gi" {
 		t.Fatalf("mds %v", mds)
@@ -81,7 +81,7 @@ func TestRenderStorageSizesTheFilesystemAndTheGateway(t *testing.T) {
 }
 
 func TestRenderStorageUsesTheSizeSettings(t *testing.T) {
-	in := storageInput([]v1alpha1.Host{osdHost("a", "/dev/sdb")}, "1")
+	in := storageInput([]platformv1.Host{osdHost("a", "/dev/sdb")}, "1")
 	in.Settings["storage.osd-memory"] = "8Gi"
 	in.Settings["storage.osd-memory-target"] = "6Gi"
 	in.Settings["storage.mon-memory"] = "4Gi"
@@ -100,7 +100,7 @@ func TestRenderStorageUsesTheSizeSettings(t *testing.T) {
 }
 
 func TestRenderStorageRefusesATargetAtOrAboveTheOSDMemory(t *testing.T) {
-	in := storageInput([]v1alpha1.Host{osdHost("a", "/dev/sdb")}, "1")
+	in := storageInput([]platformv1.Host{osdHost("a", "/dev/sdb")}, "1")
 	in.Settings["storage.osd-memory-target"] = "5Gi"
 	if _, err := RenderStorage(in); err == nil {
 		t.Fatal("a target equal to the limit must be refused")
@@ -125,9 +125,9 @@ func TestRenderStorageAdoptedClusterGetsTheSameSizing(t *testing.T) {
 // at start, before the CephCluster that makes Rook start them.
 func TestRenderStorageClosesIdleMonitorSessionsFromTheFirstConnection(t *testing.T) {
 	for name, in := range map[string]AddonInput{
-		"fresh":    storageInput([]v1alpha1.Host{osdHost("a", "/dev/sdb")}, "1"),
-		"adopted":  adoptInput(v1alpha1.ReasonAdopted),
-		"adopting": adoptInput(v1alpha1.ReasonWaitingForQuorum),
+		"fresh":    storageInput([]platformv1.Host{osdHost("a", "/dev/sdb")}, "1"),
+		"adopted":  adoptInput(platformv1.ReasonAdopted),
+		"adopting": adoptInput(platformv1.ReasonWaitingForQuorum),
 	} {
 		t.Run(name, func(t *testing.T) {
 			objects := renderedStorage(t, in)

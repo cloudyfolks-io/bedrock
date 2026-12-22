@@ -4,10 +4,10 @@ import (
 	"slices"
 	"sort"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	iamv1 "github.com/cloudyfolks-io/bedrock/api/iam/v1alpha1"
 )
 
-func EffectiveGroups(user v1alpha1.User, groups []v1alpha1.Group) []string {
+func EffectiveGroups(user iamv1.User, groups []iamv1.Group) []string {
 	set := map[string]struct{}{}
 	for _, name := range user.Spec.Groups {
 		set[name] = struct{}{}
@@ -25,7 +25,7 @@ func EffectiveGroups(user v1alpha1.User, groups []v1alpha1.Group) []string {
 	return result
 }
 
-func SecondFactorRequired(s Settings, user v1alpha1.User, groups []v1alpha1.Group, client v1alpha1.OAuthClient) bool {
+func SecondFactorRequired(s Settings, user iamv1.User, groups []iamv1.Group, client iamv1.OAuthClient) bool {
 	if s.RequireSecondFactor || client.Spec.RequireSecondFactor {
 		return true
 	}
@@ -42,7 +42,7 @@ func SecondFactorSatisfied(amr []string) bool {
 	return slices.Contains(amr, "otp") || slices.Contains(amr, "mfa") || slices.Contains(amr, "hwk")
 }
 
-func MapGroups(mapping []v1alpha1.GroupMapping, external []string) []string {
+func MapGroups(mapping []iamv1.GroupMapping, external []string) []string {
 	byExternal := make(map[string]string, len(mapping))
 	for _, m := range mapping {
 		byExternal[m.External] = m.Group

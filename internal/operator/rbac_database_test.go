@@ -6,7 +6,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	bedrockapi "github.com/cloudyfolks-io/bedrock/api"
 	"github.com/cloudyfolks-io/bedrock/internal/database"
 )
 
@@ -30,12 +30,12 @@ func TestOperatorRoleCoversDatabases(t *testing.T) {
 		{"networking.k8s.io", "networkpolicies"},
 		{"apps", "deployments"},
 		{"cert-manager.io", "certificates"},
-		{"bedrock.cloudyfolks.io", "securitygroups"},
-		{"bedrock.cloudyfolks.io", "databases"},
-		{"bedrock.cloudyfolks.io", "databaseusers"},
-		{"bedrock.cloudyfolks.io", "databaseschemas"},
-		{"bedrock.cloudyfolks.io", "databaseversions"},
-		{"bedrock.cloudyfolks.io", "databaseclasses"},
+		{"network.cloudyfolks.io", "securitygroups"},
+		{"database.cloudyfolks.io", "databases"},
+		{"database.cloudyfolks.io", "databaseusers"},
+		{"database.cloudyfolks.io", "databaseschemas"},
+		{"database.cloudyfolks.io", "databaseversions"},
+		{"database.cloudyfolks.io", "databaseclasses"},
 	}
 	for _, resource := range resources {
 		for _, verb := range standard {
@@ -51,7 +51,7 @@ func TestOperatorRoleCoversDatabases(t *testing.T) {
 		t.Error("the role must not watch Secrets")
 	}
 	for _, resource := range []string{"databases/status", "databaseusers/status", "databaseschemas/status"} {
-		if !allows(role, "bedrock.cloudyfolks.io", resource, "update") {
+		if !allows(role, bedrockapi.GroupVersionOfResource(resource).Group, resource, "update") {
 			t.Errorf("missing update on %s", resource)
 		}
 	}
@@ -101,7 +101,7 @@ func TestOperatorRoleCoversEveryTypeTheDatabaseControllersCache(t *testing.T) {
 	if err := clientgoscheme.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
 	}
-	if err := v1alpha1.AddToScheme(scheme); err != nil {
+	if err := bedrockapi.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
 	}
 	for _, object := range database.CachedTypes() {
@@ -140,9 +140,9 @@ func TestOperatorRoleCoversMySQLValkeyAndEveryWatchedKind(t *testing.T) {
 		}
 	}
 	for _, resource := range [][2]string{
-		{"apps", "deployments"}, {"bedrock.cloudyfolks.io", "securitygroups"}, {"bedrock.cloudyfolks.io", "subnets"},
-		{"bedrock.cloudyfolks.io", "settings"}, {"bedrock.cloudyfolks.io", "addons"}, {"bedrock.cloudyfolks.io", "databases"},
-		{"bedrock.cloudyfolks.io", "databaseusers"}, {"bedrock.cloudyfolks.io", "databaseschemas"},
+		{"apps", "deployments"}, {"network.cloudyfolks.io", "securitygroups"}, {"network.cloudyfolks.io", "subnets"},
+		{"platform.cloudyfolks.io", "settings"}, {"platform.cloudyfolks.io", "addons"}, {"database.cloudyfolks.io", "databases"},
+		{"database.cloudyfolks.io", "databaseusers"}, {"database.cloudyfolks.io", "databaseschemas"},
 	} {
 		for _, verb := range []string{"list", "watch"} {
 			if !allows(role, resource[0], resource[1], verb) {

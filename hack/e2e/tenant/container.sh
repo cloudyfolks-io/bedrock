@@ -135,7 +135,7 @@ SCRIPT
 
 container_proof_vm() {
   cat <<VM
-apiVersion: bedrock.cloudyfolks.io/v1alpha1
+apiVersion: compute.cloudyfolks.io/v1alpha1
 kind: VirtualMachine
 metadata:
   name: proof-vm
@@ -324,7 +324,7 @@ container_network_spec() {
 container_manifest() {
   local name=$1 extra=$2 address=${3:-}
   cat <<CONTAINER
-apiVersion: bedrock.cloudyfolks.io/v1alpha1
+apiVersion: compute.cloudyfolks.io/v1alpha1
 kind: Container
 metadata:
   name: $name
@@ -396,7 +396,7 @@ container_volume() {
     return 0
   fi
   kubectl -n "$NS" apply -f - <<VOLUME
-apiVersion: bedrock.cloudyfolks.io/v1alpha1
+apiVersion: storage.cloudyfolks.io/v1alpha1
 kind: Volume
 metadata:
   name: cdata
@@ -406,7 +406,7 @@ spec:
 VOLUME
   wait_jsonpath 180 Available -n "$NS" get volume cdata -o jsonpath='{.status.phase}'
   kubectl -n "$NS" apply -f - <<CONTAINER
-apiVersion: bedrock.cloudyfolks.io/v1alpha1
+apiVersion: compute.cloudyfolks.io/v1alpha1
 kind: Container
 metadata:
   name: stateful
@@ -422,7 +422,7 @@ CONTAINER
   wait_jsonpath 300 Running -n "$NS" get container stateful -o jsonpath='{.status.phase}'
   expect_equal Container/stateful "$(kubectl -n "$NS" get volume cdata -o jsonpath='{.status.attachedTo}')" "volume holder"
   kubectl -n "$NS" apply -f - <<CONTAINER
-apiVersion: bedrock.cloudyfolks.io/v1alpha1
+apiVersion: compute.cloudyfolks.io/v1alpha1
 kind: Container
 metadata:
   name: rival
@@ -470,7 +470,7 @@ container_load_balancer() {
   test -n "$subnet"
   wait_gone 10 vips.fabric.cloudyfolks.io "$subnet"
   kubectl -n "$NS" apply -f - <<BALANCER
-apiVersion: bedrock.cloudyfolks.io/v1alpha1
+apiVersion: network.cloudyfolks.io/v1alpha1
 kind: LoadBalancer
 metadata:
   name: clb
@@ -483,7 +483,7 @@ spec:
         - containerRef: web
           port: 8080
 ---
-apiVersion: bedrock.cloudyfolks.io/v1alpha1
+apiVersion: network.cloudyfolks.io/v1alpha1
 kind: ElasticIP
 metadata:
   name: clbip
@@ -493,14 +493,14 @@ spec:
     kind: LoadBalancer
     name: clb
 BALANCER
-  wait_reason 180 loadbalancer clb Ready Programmed -n "$NS"
+  wait_reason 180 loadbalancer.network.cloudyfolks.io clb Ready Programmed -n "$NS"
   address=$(elastic_ip_address clbip)
   expect_contains "$(ovn_nbctl list Load_Balancer)" "\"$address:8080\"" "container load balancer vip"
   for pod_address in $(container_pod_addresses web); do
     expect_contains "$(ovn_nbctl list Load_Balancer)" "$pod_address:8080" "container load balancer endpoint"
   done
-  wait_not_empty 180 -n "$NS" get loadbalancer clb -o jsonpath='{.status.internalAddress}'
-  internal=$(kubectl -n "$NS" get loadbalancer clb -o jsonpath='{.status.internalAddress}')
+  wait_not_empty 180 -n "$NS" get loadbalancer.network.cloudyfolks.io clb -o jsonpath='{.status.internalAddress}'
+  internal=$(kubectl -n "$NS" get loadbalancer.network.cloudyfolks.io clb -o jsonpath='{.status.internalAddress}')
   retry_until 180 container_lb_has_vip "$internal"
   expect_equal "$(lb_default_health_check)" "$(fabric_by_label switch-lb-rules LoadBalancer clb -o jsonpath='{.items[*].metadata.annotations.fabric\.cloudyfolks\.io/service_health_check}')" "internal companion health checks"
   container_lb_probe_vip_check "$subnet"
@@ -532,16 +532,16 @@ container_lb_has_endpoints() {
 container_scale_to_zero() {
   kubectl -n "$NS" patch container web --type merge -p '{"spec":{"replicas":0}}'
   wait_jsonpath 180 Stopped -n "$NS" get container web -o jsonpath='{.status.phase}'
-  wait_condition 120 loadbalancer clb Idle True -n "$NS"
-  wait_reason 120 loadbalancer clb Idle NoReadyPods -n "$NS"
-  wait_condition 120 loadbalancer clb Ready True -n "$NS"
+  wait_condition 120 loadbalancer.network.cloudyfolks.io clb Idle True -n "$NS"
+  wait_reason 120 loadbalancer.network.cloudyfolks.io clb Idle NoReadyPods -n "$NS"
+  wait_condition 120 loadbalancer.network.cloudyfolks.io clb Ready True -n "$NS"
   wait_empty 120 get router-lb-rules.fabric.cloudyfolks.io -l bedrock.cloudyfolks.io/name=clb
   kubectl -n "$NS" patch container web --type merge -p '{"spec":{"replicas":2}}'
   wait_jsonpath 300 Running -n "$NS" get container web -o jsonpath='{.status.phase}'
   retry_until 180 container_lb_has_endpoints
-  wait_reason 180 loadbalancer clb Ready Programmed -n "$NS"
-  wait_jsonpath 60 "" -n "$NS" get loadbalancer clb -o jsonpath='{.status.conditions[?(@.type=="Idle")].status}'
-  kubectl -n "$NS" delete loadbalancer clb
+  wait_reason 180 loadbalancer.network.cloudyfolks.io clb Ready Programmed -n "$NS"
+  wait_jsonpath 60 "" -n "$NS" get loadbalancer.network.cloudyfolks.io clb -o jsonpath='{.status.conditions[?(@.type=="Idle")].status}'
+  kubectl -n "$NS" delete loadbalancer.network.cloudyfolks.io clb
   wait_empty 180 get router-lb-rules.fabric.cloudyfolks.io -l bedrock.cloudyfolks.io/name=clb
   kubectl -n "$NS" delete elasticip clbip
   wait_gone 120 vips.fabric.cloudyfolks.io "$(fabric_by_label subnets Subnet default -o jsonpath='{.items[0].metadata.name}')"

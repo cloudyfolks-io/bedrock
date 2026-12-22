@@ -6,7 +6,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 )
 
 func TestMTUViolation(t *testing.T) {
@@ -33,20 +33,20 @@ func TestMTUViolation(t *testing.T) {
 	}
 }
 
-func nodeAndHost(name, address string, links ...v1alpha1.LinkInfo) (corev1.Node, v1alpha1.Host) {
+func nodeAndHost(name, address string, links ...platformv1.LinkInfo) (corev1.Node, platformv1.Host) {
 	node := corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: name}}
 	node.Status.Addresses = []corev1.NodeAddress{{Type: corev1.NodeInternalIP, Address: address}}
-	host := v1alpha1.Host{ObjectMeta: metav1.ObjectMeta{Name: name}}
+	host := platformv1.Host{ObjectMeta: metav1.ObjectMeta{Name: name}}
 	host.Status.Inventory.Links = links
 	return node, host
 }
 
 func TestUnderlayMTUIsTheTunnelInterfaceNotOtherNICs(t *testing.T) {
 	node, host := nodeAndHost("a", "10.0.10.5",
-		v1alpha1.LinkInfo{Name: "eno2", MTU: 1500, Addresses: []string{"192.168.0.5"}},
-		v1alpha1.LinkInfo{Name: "bond0.10", MTU: 9000, Addresses: []string{"10.0.10.5"}},
+		platformv1.LinkInfo{Name: "eno2", MTU: 1500, Addresses: []string{"192.168.0.5"}},
+		platformv1.LinkInfo{Name: "bond0.10", MTU: 9000, Addresses: []string{"10.0.10.5"}},
 	)
-	underlay := UnderlayMTU([]corev1.Node{node}, []v1alpha1.Host{host})
+	underlay := UnderlayMTU([]corev1.Node{node}, []platformv1.Host{host})
 	if underlay != 9000 {
 		t.Fatalf("UnderlayMTU = %d, want 9000", underlay)
 	}
@@ -56,9 +56,9 @@ func TestUnderlayMTUIsTheTunnelInterfaceNotOtherNICs(t *testing.T) {
 }
 
 func TestUnderlayMTUIsTheSmallestTunnelInterface(t *testing.T) {
-	nodeA, hostA := nodeAndHost("a", "10.0.0.1", v1alpha1.LinkInfo{Name: "bond0", MTU: 9000, Addresses: []string{"10.0.0.1"}})
-	nodeB, hostB := nodeAndHost("b", "10.0.0.2", v1alpha1.LinkInfo{Name: "eth0", MTU: 1500, Addresses: []string{"10.0.0.2"}})
-	underlay := UnderlayMTU([]corev1.Node{nodeA, nodeB}, []v1alpha1.Host{hostA, hostB})
+	nodeA, hostA := nodeAndHost("a", "10.0.0.1", platformv1.LinkInfo{Name: "bond0", MTU: 9000, Addresses: []string{"10.0.0.1"}})
+	nodeB, hostB := nodeAndHost("b", "10.0.0.2", platformv1.LinkInfo{Name: "eth0", MTU: 1500, Addresses: []string{"10.0.0.2"}})
+	underlay := UnderlayMTU([]corev1.Node{nodeA, nodeB}, []platformv1.Host{hostA, hostB})
 	if underlay != 1500 {
 		t.Fatalf("UnderlayMTU = %d, want 1500", underlay)
 	}
@@ -68,9 +68,9 @@ func TestUnderlayMTUIsTheSmallestTunnelInterface(t *testing.T) {
 }
 
 func TestUnderlayMTUIsUnknownWhenOneNodeHasNoTunnelLink(t *testing.T) {
-	nodeA, hostA := nodeAndHost("a", "10.0.0.1", v1alpha1.LinkInfo{Name: "eth0", MTU: 1500, Addresses: []string{"10.0.0.1"}})
+	nodeA, hostA := nodeAndHost("a", "10.0.0.1", platformv1.LinkInfo{Name: "eth0", MTU: 1500, Addresses: []string{"10.0.0.1"}})
 	nodeB, hostB := nodeAndHost("b", "10.0.0.2")
-	if got := UnderlayMTU([]corev1.Node{nodeA, nodeB}, []v1alpha1.Host{hostA, hostB}); got != 0 {
+	if got := UnderlayMTU([]corev1.Node{nodeA, nodeB}, []platformv1.Host{hostA, hostB}); got != 0 {
 		t.Fatalf("UnderlayMTU = %d, want 0", got)
 	}
 	if got := UnderlayMTU(nil, nil); got != 0 {

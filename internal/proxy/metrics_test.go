@@ -1,6 +1,9 @@
 package proxy
 
 import (
+	computev1 "github.com/cloudyfolks-io/bedrock/api/compute/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
+	storagev1 "github.com/cloudyfolks-io/bedrock/api/storage/v1alpha1"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -162,12 +165,12 @@ func TestMetricsScopeFollowsRBAC(t *testing.T) {
 	metricsRequest(fx.handler, "volume.used", "acme-web", "data", rangeStart, rangeEnd, "60")
 	metricsRequest(fx.handler, "host.cpu", "", "node1", rangeStart, rangeEnd, "60")
 	metricsRequest(fx.handler, "ceph.used", "", "", rangeStart, rangeEnd, "60")
-	group := "bedrock.cloudyfolks.io"
+	compute, storage, platform := computev1.GroupVersion.Group, storagev1.GroupVersion.Group, platformv1.GroupVersion.Group
 	want := []authorizationv1.ResourceAttributes{
-		{Verb: "get", Group: group, Resource: "virtualmachines", Namespace: "acme-web", Name: "vm1"},
-		{Verb: "get", Group: group, Resource: "volumes", Namespace: "acme-web", Name: "data"},
-		{Verb: "get", Group: group, Resource: "hosts", Name: "node1"},
-		{Verb: "get", Group: group, Resource: "clusters", Name: "cluster"},
+		{Verb: "get", Group: compute, Resource: "virtualmachines", Namespace: "acme-web", Name: "vm1"},
+		{Verb: "get", Group: storage, Resource: "volumes", Namespace: "acme-web", Name: "data"},
+		{Verb: "get", Group: platform, Resource: "hosts", Name: "node1"},
+		{Verb: "get", Group: platform, Resource: "clusters", Name: "cluster"},
 	}
 	got := fx.api.reviews()
 	if len(got) != len(want) {

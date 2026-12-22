@@ -10,26 +10,26 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 )
 
 func TestCRDsRoundTrip(t *testing.T) {
 	c, _ := StartTestEnv(t)
 	ctx := context.Background()
 
-	setting := &v1alpha1.Setting{ObjectMeta: metav1.ObjectMeta{Name: "platform.host"}, Spec: v1alpha1.SettingSpec{Value: "lab.example"}}
+	setting := &platformv1.Setting{ObjectMeta: metav1.ObjectMeta{Name: "platform.host"}, Spec: platformv1.SettingSpec{Value: "lab.example"}}
 	if err := c.Create(ctx, setting); err != nil {
 		t.Fatal(err)
 	}
-	host := &v1alpha1.Host{ObjectMeta: metav1.ObjectMeta{Name: "node-1"}, Spec: v1alpha1.HostSpec{Roles: []string{v1alpha1.RoleControlPlane}}}
+	host := &platformv1.Host{ObjectMeta: metav1.ObjectMeta{Name: "node-1"}, Spec: platformv1.HostSpec{Roles: []string{platformv1.RoleControlPlane}}}
 	if err := c.Create(ctx, host); err != nil {
 		t.Fatal(err)
 	}
-	bad := &v1alpha1.Host{ObjectMeta: metav1.ObjectMeta{Name: "node-2"}, Spec: v1alpha1.HostSpec{Roles: []string{"storage"}}}
+	bad := &platformv1.Host{ObjectMeta: metav1.ObjectMeta{Name: "node-2"}, Spec: platformv1.HostSpec{Roles: []string{"storage"}}}
 	if err := c.Create(ctx, bad); err == nil {
 		t.Fatal("invalid role must be rejected by the CRD schema")
 	}
-	var got v1alpha1.Setting
+	var got platformv1.Setting
 	if err := c.Get(ctx, client.ObjectKey{Name: "platform.host"}, &got); err != nil {
 		t.Fatal(err)
 	}
@@ -41,9 +41,9 @@ func TestCRDsRoundTrip(t *testing.T) {
 func TestClusterJoinCIDRDefaultsAndIsImmutable(t *testing.T) {
 	c, _ := StartTestEnv(t)
 	ctx := context.Background()
-	cluster := &v1alpha1.Cluster{
-		ObjectMeta: metav1.ObjectMeta{Name: v1alpha1.ClusterName},
-		Spec:       v1alpha1.ClusterSpec{API: v1alpha1.APISpec{VIP: "10.0.0.10"}},
+	cluster := &platformv1.Cluster{
+		ObjectMeta: metav1.ObjectMeta{Name: platformv1.ClusterName},
+		Spec:       platformv1.ClusterSpec{API: platformv1.APISpec{VIP: "10.0.0.10"}},
 	}
 	if err := c.Create(ctx, cluster); err != nil {
 		t.Fatal(err)
@@ -81,24 +81,24 @@ func TestClusterPodMTUMustBeFrom576To9000(t *testing.T) {
 	}
 }
 
-func clusterWithEncryption(encryption v1alpha1.EncryptionSpec) *v1alpha1.Cluster {
-	return &v1alpha1.Cluster{
-		ObjectMeta: metav1.ObjectMeta{Name: v1alpha1.ClusterName},
-		Spec:       v1alpha1.ClusterSpec{API: v1alpha1.APISpec{VIP: "10.0.0.10"}, Encryption: encryption},
+func clusterWithEncryption(encryption platformv1.EncryptionSpec) *platformv1.Cluster {
+	return &platformv1.Cluster{
+		ObjectMeta: metav1.ObjectMeta{Name: platformv1.ClusterName},
+		Spec:       platformv1.ClusterSpec{API: platformv1.APISpec{VIP: "10.0.0.10"}, Encryption: encryption},
 	}
 }
 
-func currentCluster(t *testing.T, c client.Client) *v1alpha1.Cluster {
+func currentCluster(t *testing.T, c client.Client) *platformv1.Cluster {
 	t.Helper()
-	var cluster v1alpha1.Cluster
-	if err := c.Get(context.Background(), client.ObjectKey{Name: v1alpha1.ClusterName}, &cluster); err != nil {
+	var cluster platformv1.Cluster
+	if err := c.Get(context.Background(), client.ObjectKey{Name: platformv1.ClusterName}, &cluster); err != nil {
 		t.Fatal(err)
 	}
 	return &cluster
 }
 
-func kmsEncryption(endpoint string) v1alpha1.EncryptionSpec {
-	return v1alpha1.EncryptionSpec{KMS: &v1alpha1.KMSSpec{Endpoint: endpoint}}
+func kmsEncryption(endpoint string) platformv1.EncryptionSpec {
+	return platformv1.EncryptionSpec{KMS: &platformv1.KMSSpec{Endpoint: endpoint}}
 }
 
 func TestClusterKMSIsImmutable(t *testing.T) {
@@ -111,7 +111,7 @@ func TestClusterKMSIsImmutable(t *testing.T) {
 	updateInvalid(t, c, changed, "encryption.kms is set at install and is immutable")
 
 	removed := currentCluster(t, c)
-	removed.Spec.Encryption = v1alpha1.EncryptionSpec{}
+	removed.Spec.Encryption = platformv1.EncryptionSpec{}
 	updateInvalid(t, c, removed, "encryption.kms is set at install and is immutable")
 
 	window := currentCluster(t, c)
@@ -124,7 +124,7 @@ func TestClusterKMSIsImmutable(t *testing.T) {
 func TestClusterKMSCannotBeAdded(t *testing.T) {
 	c, _ := StartTestEnv(t)
 	ctx := context.Background()
-	createValid(t, c, clusterWithEncryption(v1alpha1.EncryptionSpec{}))
+	createValid(t, c, clusterWithEncryption(platformv1.EncryptionSpec{}))
 
 	added := currentCluster(t, c)
 	added.Spec.Encryption = kmsEncryption("unix:///run/kms/kms.sock")
@@ -144,8 +144,8 @@ func TestClusterKMSEndpointPattern(t *testing.T) {
 
 const adoptImmutableMessage = "storage.adopt cannot be added or removed after install and its fsid is immutable"
 
-func clusterWithAdopt(adopt *v1alpha1.AdoptSpec) *v1alpha1.Cluster {
-	cluster := clusterWithEncryption(v1alpha1.EncryptionSpec{})
+func clusterWithAdopt(adopt *platformv1.AdoptSpec) *platformv1.Cluster {
+	cluster := clusterWithEncryption(platformv1.EncryptionSpec{})
 	cluster.Spec.Storage.Adopt = adopt
 	return cluster
 }
@@ -160,13 +160,13 @@ func TestClusterAdoptKeepsItsFSID(t *testing.T) {
 	updateInvalid(t, c, fsid, adoptImmutableMessage)
 
 	removed := currentCluster(t, c)
-	removed.Spec.Storage = v1alpha1.ClusterStorageSpec{}
+	removed.Spec.Storage = platformv1.ClusterStorageSpec{}
 	updateInvalid(t, c, removed, adoptImmutableMessage)
 
-	changes := map[string]func(*v1alpha1.AdoptSpec){
-		"block pool": func(adopt *v1alpha1.AdoptSpec) { adopt.Pools.Block = "other-block" },
-		"device":     func(adopt *v1alpha1.AdoptSpec) { adopt.Hosts[0].Devices = []string{"/dev/disk/by-id/wwn-0x9"} },
-		"cephx": func(adopt *v1alpha1.AdoptSpec) {
+	changes := map[string]func(*platformv1.AdoptSpec){
+		"block pool": func(adopt *platformv1.AdoptSpec) { adopt.Pools.Block = "other-block" },
+		"device":     func(adopt *platformv1.AdoptSpec) { adopt.Hosts[0].Devices = []string{"/dev/disk/by-id/wwn-0x9"} },
+		"cephx": func(adopt *platformv1.AdoptSpec) {
 			adopt.Cephx = &runtime.RawExtension{Raw: []byte(`{"daemon":{"keyType":"aes"}}`)}
 		},
 	}
@@ -187,15 +187,15 @@ func TestClusterAdoptKeepsItsFSID(t *testing.T) {
 func storedClusterWithoutStorage(t *testing.T, c client.Client) *unstructured.Unstructured {
 	t.Helper()
 	stored := &unstructured.Unstructured{Object: map[string]any{
-		"apiVersion": v1alpha1.GroupVersion.String(),
+		"apiVersion": platformv1.GroupVersion.String(),
 		"kind":       "Cluster",
-		"metadata":   map[string]any{"name": v1alpha1.ClusterName},
+		"metadata":   map[string]any{"name": platformv1.ClusterName},
 		"spec":       map[string]any{"api": map[string]any{"vip": "10.0.0.10"}},
 	}}
 	createValid(t, c, stored)
 	current := &unstructured.Unstructured{}
 	current.SetGroupVersionKind(stored.GroupVersionKind())
-	if err := c.Get(context.Background(), client.ObjectKey{Name: v1alpha1.ClusterName}, current); err != nil {
+	if err := c.Get(context.Background(), client.ObjectKey{Name: platformv1.ClusterName}, current); err != nil {
 		t.Fatal(err)
 	}
 	if _, found, _ := unstructured.NestedMap(current.Object, "spec", "storage"); found {

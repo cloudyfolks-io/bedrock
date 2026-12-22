@@ -21,7 +21,8 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/release"
 )
 
@@ -49,11 +50,11 @@ func testBundleUsingMasterIPs(t *testing.T) release.Bundle {
 	return bundle
 }
 
-func newCluster() *v1alpha1.Cluster {
-	return &v1alpha1.Cluster{ObjectMeta: metav1.ObjectMeta{Name: v1alpha1.ClusterName}, Spec: v1alpha1.ClusterSpec{API: v1alpha1.APISpec{VIP: "10.0.0.10", VIPMode: "arp"}}}
+func newCluster() *platformv1.Cluster {
+	return &platformv1.Cluster{ObjectMeta: metav1.ObjectMeta{Name: platformv1.ClusterName}, Spec: platformv1.ClusterSpec{API: platformv1.APISpec{VIP: "10.0.0.10", VIPMode: "arp"}}}
 }
 
-func createClusterWithStatus(t *testing.T, ctx context.Context, c client.Client, status v1alpha1.ClusterStatus) {
+func createClusterWithStatus(t *testing.T, ctx context.Context, c client.Client, status platformv1.ClusterStatus) {
 	t.Helper()
 	cluster := newCluster()
 	if err := c.Create(ctx, cluster); err != nil {
@@ -65,10 +66,10 @@ func createClusterWithStatus(t *testing.T, ctx context.Context, c client.Client,
 	}
 }
 
-func getCluster(t *testing.T, ctx context.Context, c client.Client) v1alpha1.Cluster {
+func getCluster(t *testing.T, ctx context.Context, c client.Client) platformv1.Cluster {
 	t.Helper()
-	var cluster v1alpha1.Cluster
-	if err := c.Get(ctx, client.ObjectKey{Name: v1alpha1.ClusterName}, &cluster); err != nil {
+	var cluster platformv1.Cluster
+	if err := c.Get(ctx, client.ObjectKey{Name: platformv1.ClusterName}, &cluster); err != nil {
 		t.Fatal(err)
 	}
 	return cluster
@@ -108,14 +109,14 @@ func TestClusterReconcilerInstallsEmbeddedRelease(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitFor(t, func() bool {
-		var got v1alpha1.Cluster
-		if err := c.Get(ctx, client.ObjectKey{Name: v1alpha1.ClusterName}, &got); err != nil {
+		var got platformv1.Cluster
+		if err := c.Get(ctx, client.ObjectKey{Name: platformv1.ClusterName}, &got); err != nil {
 			return false
 		}
-		return got.Status.Version == "v0.1.0-test" && v1alpha1.IsConditionTrue(got.Status.Conditions, v1alpha1.ConditionAvailable)
+		return got.Status.Version == "v0.1.0-test" && commonv1.IsConditionTrue(got.Status.Conditions, platformv1.ConditionAvailable)
 	})
-	var got v1alpha1.Cluster
-	if err := c.Get(ctx, client.ObjectKey{Name: v1alpha1.ClusterName}, &got); err != nil {
+	var got platformv1.Cluster
+	if err := c.Get(ctx, client.ObjectKey{Name: platformv1.ClusterName}, &got); err != nil {
 		t.Fatal(err)
 	}
 	if len(got.Status.Components) != 2 || !got.Status.Components[0].Available || !got.Status.Components[1].Available {
@@ -208,7 +209,7 @@ func TestRouteFollowsTheRecordedVersion(t *testing.T) {
 		{"v0.1.0-rc.1", "v0.1.0", routeApply},
 		{"v0.1.0", "v0.1.0-rc.1", routeOlder},
 	} {
-		cluster := v1alpha1.Cluster{Status: v1alpha1.ClusterStatus{Version: c.recorded}}
+		cluster := platformv1.Cluster{Status: platformv1.ClusterStatus{Version: c.recorded}}
 		if got := route(cluster, c.embedded); got != c.want {
 			t.Errorf("recorded %q, embedded %q: route %s, want %s", c.recorded, c.embedded, got, c.want)
 		}
@@ -222,10 +223,10 @@ func TestClusterReconcilerLeavesASteadyClusterAlone(t *testing.T) {
 	if err := c.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: release.SystemNamespace}}); err != nil {
 		t.Fatal(err)
 	}
-	createClusterWithStatus(t, ctx, c, v1alpha1.ClusterStatus{Version: "v0.1.0-test"})
+	createClusterWithStatus(t, ctx, c, platformv1.ClusterStatus{Version: "v0.1.0-test"})
 	startClusterReconciler(t, ctx, cfg, &ClusterReconciler{Bundle: testBundle(t), Gates: release.Gates{}, Interval: 200 * time.Millisecond, GroupTimeout: 20 * time.Second})
 	waitFor(t, func() bool {
-		return v1alpha1.IsConditionTrue(getCluster(t, ctx, c).Status.Conditions, v1alpha1.ConditionAvailable)
+		return commonv1.IsConditionTrue(getCluster(t, ctx, c).Status.Conditions, platformv1.ConditionAvailable)
 	})
 	var alpha corev1.ConfigMap
 	if err := c.Get(ctx, client.ObjectKey{Namespace: "release-test", Name: "alpha"}, &alpha); err == nil {
@@ -240,14 +241,14 @@ func TestClusterReconcilerAppliesANewerEmbeddedRelease(t *testing.T) {
 	if err := c.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: release.SystemNamespace}}); err != nil {
 		t.Fatal(err)
 	}
-	createClusterWithStatus(t, ctx, c, v1alpha1.ClusterStatus{Version: "v0.0.9"})
+	createClusterWithStatus(t, ctx, c, platformv1.ClusterStatus{Version: "v0.0.9"})
 	startClusterReconciler(t, ctx, cfg, &ClusterReconciler{Bundle: rbacBundle(t), Gates: release.Gates{}, Interval: 200 * time.Millisecond, GroupTimeout: 20 * time.Second})
 	waitFor(t, func() bool { return getCluster(t, ctx, c).Status.Version == "v0.1.0-test" })
 	got := getCluster(t, ctx, c)
 	if got.Status.Release == nil || got.Status.Release.Version != "v0.1.0-test" {
 		t.Fatalf("published release %+v", got.Status.Release)
 	}
-	progressing := meta.FindStatusCondition(got.Status.Conditions, v1alpha1.ConditionProgressing)
+	progressing := meta.FindStatusCondition(got.Status.Conditions, commonv1.ConditionProgressing)
 	if progressing == nil || progressing.Status != metav1.ConditionFalse || got.ReleaseBeingApplied() {
 		t.Fatalf("Progressing %+v", progressing)
 	}
@@ -271,11 +272,11 @@ func TestClusterReconcilerRefusesAnOlderEmbeddedRelease(t *testing.T) {
 	if err := c.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: release.SystemNamespace}}); err != nil {
 		t.Fatal(err)
 	}
-	createClusterWithStatus(t, ctx, c, v1alpha1.ClusterStatus{Version: "v0.2.0"})
+	createClusterWithStatus(t, ctx, c, platformv1.ClusterStatus{Version: "v0.2.0"})
 	startClusterReconciler(t, ctx, cfg, &ClusterReconciler{Bundle: rbacBundle(t), Gates: release.Gates{}, Interval: 200 * time.Millisecond, GroupTimeout: 20 * time.Second})
 	waitFor(t, func() bool {
-		progressing := meta.FindStatusCondition(getCluster(t, ctx, c).Status.Conditions, v1alpha1.ConditionProgressing)
-		return progressing != nil && progressing.Status == metav1.ConditionFalse && progressing.Reason == v1alpha1.ReasonOlderOperator && strings.Contains(progressing.Message, "v0.2.0")
+		progressing := meta.FindStatusCondition(getCluster(t, ctx, c).Status.Conditions, commonv1.ConditionProgressing)
+		return progressing != nil && progressing.Status == metav1.ConditionFalse && progressing.Reason == platformv1.ReasonOlderOperator && strings.Contains(progressing.Message, "v0.2.0")
 	})
 	if got := getCluster(t, ctx, c).Status.Version; got != "v0.2.0" {
 		t.Fatalf("the recorded version changed to %s", got)
@@ -292,7 +293,7 @@ func TestClusterReconcilerResumesAnApplyAfterARestart(t *testing.T) {
 	if err := c.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: release.SystemNamespace}}); err != nil {
 		t.Fatal(err)
 	}
-	createClusterWithStatus(t, ctx, c, v1alpha1.ClusterStatus{Version: "v0.0.9"})
+	createClusterWithStatus(t, ctx, c, platformv1.ClusterStatus{Version: "v0.0.9"})
 	var blocked atomic.Bool
 	blocked.Store(true)
 	gate := func(*unstructured.Unstructured) release.Readiness {
@@ -304,12 +305,12 @@ func TestClusterReconcilerResumesAnApplyAfterARestart(t *testing.T) {
 	operator := func() *ClusterReconciler {
 		return &ClusterReconciler{Client: c, APIReader: c, Bundle: rbacBundle(t), Gates: release.Gates{schema.GroupKind{Kind: "ConfigMap"}: gate}, Interval: 100 * time.Millisecond, GroupTimeout: time.Second}
 	}
-	request := ctrl.Request{NamespacedName: client.ObjectKey{Name: v1alpha1.ClusterName}}
+	request := ctrl.Request{NamespacedName: client.ObjectKey{Name: platformv1.ClusterName}}
 	if _, err := operator().Reconcile(ctx, request); err == nil {
 		t.Fatal("a group that never gets ready must fail the apply")
 	}
 	failed := getCluster(t, ctx, c)
-	if failed.Status.Version != "v0.0.9" || !failed.ReleaseBeingApplied() || !v1alpha1.IsConditionTrue(failed.Status.Conditions, v1alpha1.ConditionDegraded) {
+	if failed.Status.Version != "v0.0.9" || !failed.ReleaseBeingApplied() || !commonv1.IsConditionTrue(failed.Status.Conditions, commonv1.ConditionDegraded) {
 		t.Fatalf("a failed apply keeps the recorded version and says it is applying: %+v", failed.Status)
 	}
 	if len(failed.Status.Components) != 2 || !failed.Status.Components[1].Degraded {
@@ -321,7 +322,7 @@ func TestClusterReconcilerResumesAnApplyAfterARestart(t *testing.T) {
 		t.Fatalf("the restarted operator finishes the apply: %v", err)
 	}
 	done := getCluster(t, ctx, c)
-	if done.Status.Version != "v0.1.0-test" || done.ReleaseBeingApplied() || v1alpha1.IsConditionTrue(done.Status.Conditions, v1alpha1.ConditionDegraded) {
+	if done.Status.Version != "v0.1.0-test" || done.ReleaseBeingApplied() || commonv1.IsConditionTrue(done.Status.Conditions, commonv1.ConditionDegraded) {
 		t.Fatalf("status %+v", done.Status)
 	}
 	if _, err := operator().Reconcile(ctx, request); err != nil {
@@ -335,12 +336,12 @@ func TestClusterReconcilerBacksOffAnApplyThatKeepsFailing(t *testing.T) {
 	if err := c.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: release.SystemNamespace}}); err != nil {
 		t.Fatal(err)
 	}
-	createClusterWithStatus(t, ctx, c, v1alpha1.ClusterStatus{Version: "v0.0.9"})
+	createClusterWithStatus(t, ctx, c, platformv1.ClusterStatus{Version: "v0.0.9"})
 	gate := func(*unstructured.Unstructured) release.Readiness {
 		return release.Readiness{Message: "blocked by test"}
 	}
 	operator := &ClusterReconciler{Client: c, APIReader: c, Bundle: rbacBundle(t), Gates: release.Gates{schema.GroupKind{Kind: "ConfigMap"}: gate}, Interval: 50 * time.Millisecond, GroupTimeout: 500 * time.Millisecond}
-	request := ctrl.Request{NamespacedName: client.ObjectKey{Name: v1alpha1.ClusterName}}
+	request := ctrl.Request{NamespacedName: client.ObjectKey{Name: platformv1.ClusterName}}
 	for range 2 {
 		if result, err := operator.Reconcile(ctx, request); err == nil || result.RequeueAfter != 0 {
 			t.Fatalf("a failing apply must return the error, so the controller backs off: %+v %v", result, err)
@@ -365,7 +366,7 @@ func TestClusterReconcilerRecordsTheReleaseOfASteadyCluster(t *testing.T) {
 	if err := c.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: release.SystemNamespace}}); err != nil {
 		t.Fatal(err)
 	}
-	createClusterWithStatus(t, ctx, c, v1alpha1.ClusterStatus{Version: "v0.1.0-test"})
+	createClusterWithStatus(t, ctx, c, platformv1.ClusterStatus{Version: "v0.1.0-test"})
 	startClusterReconciler(t, ctx, cfg, &ClusterReconciler{Bundle: testBundle(t), Gates: release.Gates{}, Interval: 200 * time.Millisecond, GroupTimeout: 20 * time.Second})
 	waitFor(t, func() bool {
 		published := getCluster(t, ctx, c).Status.Release
@@ -374,10 +375,10 @@ func TestClusterReconcilerRecordsTheReleaseOfASteadyCluster(t *testing.T) {
 }
 
 func TestSettleResetsTheOlderOperatorCondition(t *testing.T) {
-	var status v1alpha1.ClusterStatus
-	setCondition(&status, v1alpha1.ConditionProgressing, metav1.ConditionFalse, v1alpha1.ReasonOlderOperator, "this operator carries release v0.1.0", 1)
+	var status platformv1.ClusterStatus
+	setCondition(&status, commonv1.ConditionProgressing, metav1.ConditionFalse, platformv1.ReasonOlderOperator, "this operator carries release v0.1.0", 1)
 	got := settle(status, 2)
-	progressing := meta.FindStatusCondition(got.Conditions, v1alpha1.ConditionProgressing)
+	progressing := meta.FindStatusCondition(got.Conditions, commonv1.ConditionProgressing)
 	if progressing == nil || progressing.Status != metav1.ConditionFalse || progressing.Reason != reasonInstalled || progressing.Message != "" {
 		t.Fatalf("Progressing %+v", progressing)
 	}
@@ -406,7 +407,7 @@ func TestClusterReconcilerRetriesAnInstallThatFailed(t *testing.T) {
 	}
 	waitFor(t, func() bool {
 		failed := getCluster(t, ctx, c)
-		return v1alpha1.IsConditionTrue(failed.Status.Conditions, v1alpha1.ConditionDegraded) && len(failed.Status.Components) == 2 && failed.Status.Components[1].Degraded
+		return commonv1.IsConditionTrue(failed.Status.Conditions, commonv1.ConditionDegraded) && len(failed.Status.Components) == 2 && failed.Status.Components[1].Degraded
 	})
 	if failed := getCluster(t, ctx, c); failed.Status.Version != "" {
 		t.Fatalf("status %+v", failed.Status)
@@ -415,7 +416,7 @@ func TestClusterReconcilerRetriesAnInstallThatFailed(t *testing.T) {
 	blocked.Store(false)
 	waitFor(t, func() bool {
 		got := getCluster(t, ctx, c)
-		return got.Status.Version == "v0.1.0-test" && !v1alpha1.IsConditionTrue(got.Status.Conditions, v1alpha1.ConditionDegraded)
+		return got.Status.Version == "v0.1.0-test" && !commonv1.IsConditionTrue(got.Status.Conditions, commonv1.ConditionDegraded)
 	})
 }
 
@@ -440,12 +441,12 @@ func TestClusterReconcilerWaitsForMasterNodes(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitFor(t, func() bool {
-		var got v1alpha1.Cluster
-		if err := c.Get(ctx, client.ObjectKey{Name: v1alpha1.ClusterName}, &got); err != nil {
+		var got platformv1.Cluster
+		if err := c.Get(ctx, client.ObjectKey{Name: platformv1.ClusterName}, &got); err != nil {
 			return false
 		}
 		for _, cond := range got.Status.Conditions {
-			if cond.Type == v1alpha1.ConditionProgressing && cond.Status == metav1.ConditionTrue && cond.Reason == "WaitingForMasterNodes" {
+			if cond.Type == commonv1.ConditionProgressing && cond.Status == metav1.ConditionTrue && cond.Reason == "WaitingForMasterNodes" {
 				return true
 			}
 		}
@@ -478,14 +479,14 @@ func TestClusterReconcilerInstallsWithoutMasterNodesWhenBundleDoesNotNeedThem(t 
 		t.Fatal(err)
 	}
 	waitFor(t, func() bool {
-		var got v1alpha1.Cluster
-		if err := c.Get(ctx, client.ObjectKey{Name: v1alpha1.ClusterName}, &got); err != nil {
+		var got platformv1.Cluster
+		if err := c.Get(ctx, client.ObjectKey{Name: platformv1.ClusterName}, &got); err != nil {
 			return false
 		}
-		return v1alpha1.IsConditionTrue(got.Status.Conditions, v1alpha1.ConditionAvailable)
+		return commonv1.IsConditionTrue(got.Status.Conditions, platformv1.ConditionAvailable)
 	})
-	var got v1alpha1.Cluster
-	if err := c.Get(ctx, client.ObjectKey{Name: v1alpha1.ClusterName}, &got); err != nil {
+	var got platformv1.Cluster
+	if err := c.Get(ctx, client.ObjectKey{Name: platformv1.ClusterName}, &got); err != nil {
 		t.Fatal(err)
 	}
 	for _, cond := range got.Status.Conditions {
@@ -498,23 +499,23 @@ func TestClusterReconcilerInstallsWithoutMasterNodesWhenBundleDoesNotNeedThem(t 
 func TestWriteClusterStatusKeepsAnAdoptedReason(t *testing.T) {
 	c, _ := StartTestEnv(t)
 	ctx := context.Background()
-	adopted := metav1.Condition{Type: v1alpha1.ConditionStorageAdopted, Status: metav1.ConditionTrue, Reason: v1alpha1.ReasonAdopted, LastTransitionTime: metav1.Now()}
-	createClusterWithStatus(t, ctx, c, v1alpha1.ClusterStatus{Version: "v1", Conditions: []metav1.Condition{adopted}})
-	stale := metav1.Condition{Type: v1alpha1.ConditionStorageAdopted, Status: metav1.ConditionFalse, Reason: v1alpha1.ReasonWaitingForQuorum, Message: "stale"}
-	ready := metav1.Condition{Type: v1alpha1.ConditionStorageReady, Status: metav1.ConditionFalse, Reason: "Progressing"}
-	err := writeClusterStatus(ctx, c, func(s *v1alpha1.ClusterStatus) {
-		v1alpha1.SetCondition(&s.Conditions, stale)
-		v1alpha1.SetCondition(&s.Conditions, ready)
+	adopted := metav1.Condition{Type: platformv1.ConditionStorageAdopted, Status: metav1.ConditionTrue, Reason: platformv1.ReasonAdopted, LastTransitionTime: metav1.Now()}
+	createClusterWithStatus(t, ctx, c, platformv1.ClusterStatus{Version: "v1", Conditions: []metav1.Condition{adopted}})
+	stale := metav1.Condition{Type: platformv1.ConditionStorageAdopted, Status: metav1.ConditionFalse, Reason: platformv1.ReasonWaitingForQuorum, Message: "stale"}
+	ready := metav1.Condition{Type: platformv1.ConditionStorageReady, Status: metav1.ConditionFalse, Reason: "Progressing"}
+	err := writeClusterStatus(ctx, c, func(s *platformv1.ClusterStatus) {
+		commonv1.SetCondition(&s.Conditions, stale)
+		commonv1.SetCondition(&s.Conditions, ready)
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	conditions := getCluster(t, ctx, c).Status.Conditions
-	got := meta.FindStatusCondition(conditions, v1alpha1.ConditionStorageAdopted)
-	if got == nil || got.Status != metav1.ConditionTrue || got.Reason != v1alpha1.ReasonAdopted || got.Message != "" {
+	got := meta.FindStatusCondition(conditions, platformv1.ConditionStorageAdopted)
+	if got == nil || got.Status != metav1.ConditionTrue || got.Reason != platformv1.ReasonAdopted || got.Message != "" {
 		t.Fatalf("StorageAdopted %+v", got)
 	}
-	if other := meta.FindStatusCondition(conditions, v1alpha1.ConditionStorageReady); other == nil || other.Reason != "Progressing" {
+	if other := meta.FindStatusCondition(conditions, platformv1.ConditionStorageReady); other == nil || other.Reason != "Progressing" {
 		t.Fatalf("StorageReady %+v", other)
 	}
 }
@@ -522,14 +523,14 @@ func TestWriteClusterStatusKeepsAnAdoptedReason(t *testing.T) {
 func TestWriteClusterStatusMovesAnUnadoptedReason(t *testing.T) {
 	c, _ := StartTestEnv(t)
 	ctx := context.Background()
-	waiting := metav1.Condition{Type: v1alpha1.ConditionStorageAdopted, Status: metav1.ConditionFalse, Reason: v1alpha1.ReasonWaitingForQuorum, LastTransitionTime: metav1.Now()}
-	createClusterWithStatus(t, ctx, c, v1alpha1.ClusterStatus{Version: "v1", Conditions: []metav1.Condition{waiting}})
-	next := metav1.Condition{Type: v1alpha1.ConditionStorageAdopted, Status: metav1.ConditionTrue, Reason: v1alpha1.ReasonAdopted}
-	if err := writeClusterStatus(ctx, c, func(s *v1alpha1.ClusterStatus) { v1alpha1.SetCondition(&s.Conditions, next) }); err != nil {
+	waiting := metav1.Condition{Type: platformv1.ConditionStorageAdopted, Status: metav1.ConditionFalse, Reason: platformv1.ReasonWaitingForQuorum, LastTransitionTime: metav1.Now()}
+	createClusterWithStatus(t, ctx, c, platformv1.ClusterStatus{Version: "v1", Conditions: []metav1.Condition{waiting}})
+	next := metav1.Condition{Type: platformv1.ConditionStorageAdopted, Status: metav1.ConditionTrue, Reason: platformv1.ReasonAdopted}
+	if err := writeClusterStatus(ctx, c, func(s *platformv1.ClusterStatus) { commonv1.SetCondition(&s.Conditions, next) }); err != nil {
 		t.Fatal(err)
 	}
-	got := meta.FindStatusCondition(getCluster(t, ctx, c).Status.Conditions, v1alpha1.ConditionStorageAdopted)
-	if got == nil || got.Reason != v1alpha1.ReasonAdopted {
+	got := meta.FindStatusCondition(getCluster(t, ctx, c).Status.Conditions, platformv1.ConditionStorageAdopted)
+	if got == nil || got.Reason != platformv1.ReasonAdopted {
 		t.Fatalf("StorageAdopted %+v", got)
 	}
 }

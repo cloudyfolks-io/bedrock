@@ -7,14 +7,14 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/utils/ptr"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	computev1 "github.com/cloudyfolks-io/bedrock/api/compute/v1alpha1"
 )
 
 func TestValidateContainerAcceptsAGoodSpec(t *testing.T) {
 	c := baseInput().Container
-	c.Spec.Ports = []v1alpha1.ContainerPort{{Name: "http", Port: 80}, {Name: "metrics", Port: 9090}}
-	c.Spec.Volumes = []v1alpha1.ContainerVolume{{VolumeRef: "data", MountPath: "/data"}}
-	c.Spec.Probes = &v1alpha1.ContainerProbes{Liveness: &v1alpha1.ContainerProbe{Exec: &v1alpha1.ContainerExec{Command: []string{"true"}}}}
+	c.Spec.Ports = []computev1.ContainerPort{{Name: "http", Port: 80}, {Name: "metrics", Port: 9090}}
+	c.Spec.Volumes = []computev1.ContainerVolume{{VolumeRef: "data", MountPath: "/data"}}
+	c.Spec.Probes = &computev1.ContainerProbes{Liveness: &computev1.ContainerProbe{Exec: &computev1.ContainerExec{Command: []string{"true"}}}}
 	if issues := ValidateContainer(c); len(issues) != 0 {
 		t.Fatalf("issues %+v", issues)
 	}
@@ -23,31 +23,31 @@ func TestValidateContainerAcceptsAGoodSpec(t *testing.T) {
 func TestValidateContainerFindsWhatCELCannotCheck(t *testing.T) {
 	cases := []struct {
 		name   string
-		mutate func(*v1alpha1.ContainerSpec)
+		mutate func(*computev1.ContainerSpec)
 		field  string
 		text   string
 	}{
-		{"image-space", func(s *v1alpha1.ContainerSpec) { s.Image = "registry.test/web 1" }, "spec.image", "no spaces"},
-		{"image-flag", func(s *v1alpha1.ContainerSpec) { s.Image = "--privileged" }, "spec.image", "no spaces"},
-		{"port-name-twice", func(s *v1alpha1.ContainerSpec) {
-			s.Ports = []v1alpha1.ContainerPort{{Name: "web", Port: 80}, {Name: "web", Port: 81}}
+		{"image-space", func(s *computev1.ContainerSpec) { s.Image = "registry.test/web 1" }, "spec.image", "no spaces"},
+		{"image-flag", func(s *computev1.ContainerSpec) { s.Image = "--privileged" }, "spec.image", "no spaces"},
+		{"port-name-twice", func(s *computev1.ContainerSpec) {
+			s.Ports = []computev1.ContainerPort{{Name: "web", Port: 80}, {Name: "web", Port: 81}}
 		}, "spec.ports[1].name", "used twice"},
-		{"zero-cpu", func(s *v1alpha1.ContainerSpec) { s.Resources.Requests.CPU = ptr.To(resource.MustParse("0")) }, "spec.resources.requests.cpu", "above zero"},
-		{"zero-memory", func(s *v1alpha1.ContainerSpec) { s.Resources.Limits.Memory = ptr.To(resource.MustParse("0")) }, "spec.resources.limits.memory", "above zero"},
-		{"liveness-threshold", func(s *v1alpha1.ContainerSpec) {
-			s.Probes = &v1alpha1.ContainerProbes{Liveness: &v1alpha1.ContainerProbe{Exec: &v1alpha1.ContainerExec{Command: []string{"x"}}, SuccessThreshold: ptr.To(int32(2))}}
+		{"zero-cpu", func(s *computev1.ContainerSpec) { s.Resources.Requests.CPU = ptr.To(resource.MustParse("0")) }, "spec.resources.requests.cpu", "above zero"},
+		{"zero-memory", func(s *computev1.ContainerSpec) { s.Resources.Limits.Memory = ptr.To(resource.MustParse("0")) }, "spec.resources.limits.memory", "above zero"},
+		{"liveness-threshold", func(s *computev1.ContainerSpec) {
+			s.Probes = &computev1.ContainerProbes{Liveness: &computev1.ContainerProbe{Exec: &computev1.ContainerExec{Command: []string{"x"}}, SuccessThreshold: ptr.To(int32(2))}}
 		}, "spec.probes.liveness.successThreshold", "must be 1"},
-		{"empty-command-word", func(s *v1alpha1.ContainerSpec) {
-			s.Probes = &v1alpha1.ContainerProbes{Readiness: &v1alpha1.ContainerProbe{Exec: &v1alpha1.ContainerExec{Command: []string{""}}}}
+		{"empty-command-word", func(s *computev1.ContainerSpec) {
+			s.Probes = &computev1.ContainerProbes{Readiness: &computev1.ContainerProbe{Exec: &computev1.ContainerExec{Command: []string{""}}}}
 		}, "spec.probes.readiness.exec.command", "must not be empty"},
-		{"mount-dotdot", func(s *v1alpha1.ContainerSpec) {
-			s.Volumes = []v1alpha1.ContainerVolume{{VolumeRef: "data", MountPath: "/data/../etc"}}
+		{"mount-dotdot", func(s *computev1.ContainerSpec) {
+			s.Volumes = []computev1.ContainerVolume{{VolumeRef: "data", MountPath: "/data/../etc"}}
 		}, "spec.volumes[0].mountPath", "clean absolute path"},
-		{"mount-proc", func(s *v1alpha1.ContainerSpec) {
-			s.Volumes = []v1alpha1.ContainerVolume{{VolumeRef: "data", MountPath: "/proc/x"}}
+		{"mount-proc", func(s *computev1.ContainerSpec) {
+			s.Volumes = []computev1.ContainerVolume{{VolumeRef: "data", MountPath: "/proc/x"}}
 		}, "spec.volumes[0].mountPath", "inside /proc"},
-		{"mount-dev", func(s *v1alpha1.ContainerSpec) {
-			s.Volumes = []v1alpha1.ContainerVolume{{VolumeRef: "data", MountPath: "/dev"}}
+		{"mount-dev", func(s *computev1.ContainerSpec) {
+			s.Volumes = []computev1.ContainerVolume{{VolumeRef: "data", MountPath: "/dev"}}
 		}, "spec.volumes[0].mountPath", "inside /proc"},
 	}
 	for _, tc := range cases {

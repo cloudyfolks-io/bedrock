@@ -16,7 +16,7 @@ import (
 	"k8s.io/apimachinery/pkg/util/version"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/release"
 )
 
@@ -37,7 +37,7 @@ const (
 	coreGroup         = "bedrock"
 	operatorName      = "bedrock-operator"
 	operatorContainer = "operator"
-	hostCRD           = "hosts.bedrock.cloudyfolks.io"
+	hostCRD           = "hosts.platform.cloudyfolks.io"
 )
 
 // CoreRollout moves the cluster to the release of this agent. The agent of a
@@ -68,8 +68,8 @@ func (r *CoreRollout) Run(ctx context.Context, deps Deps) error {
 	if err != nil {
 		return err
 	}
-	var cluster v1alpha1.Cluster
-	if err := c.Get(ctx, client.ObjectKey{Name: v1alpha1.ClusterName}, &cluster); err != nil {
+	var cluster platformv1.Cluster
+	if err := c.Get(ctx, client.ObjectKey{Name: platformv1.ClusterName}, &cluster); err != nil {
 		return client.IgnoreNotFound(fmt.Errorf("read the Cluster: %w", err))
 	}
 	recorded := cluster.Status.Version
@@ -107,7 +107,7 @@ func (r *CoreRollout) Run(ctx context.Context, deps Deps) error {
 		r.note(deps, "is applied, the operator has not recorded it yet")
 		return nil
 	}
-	var hosts v1alpha1.HostList
+	var hosts platformv1.HostList
 	if err := c.List(ctx, &hosts); err != nil {
 		return fmt.Errorf("list the hosts: %w", err)
 	}
@@ -132,7 +132,7 @@ func (r *CoreRollout) Run(ctx context.Context, deps Deps) error {
 // the new version. An older operator that is still applying its release can
 // put its CRDs back. The generation of the CRD shows that, unless it happens
 // before the agent reads it, so the apply is also repeated now and then.
-func (r *CoreRollout) keepCRDs(ctx context.Context, c client.Client, deps Deps, dir string, cluster v1alpha1.Cluster) error {
+func (r *CoreRollout) keepCRDs(ctx context.Context, c client.Client, deps Deps, dir string, cluster platformv1.Cluster) error {
 	generation, err := crdGeneration(ctx, c, hostCRD)
 	if err != nil {
 		return err
@@ -158,7 +158,7 @@ func (r *CoreRollout) keepCRDs(ctx context.Context, c client.Client, deps Deps, 
 	return nil
 }
 
-func (r *CoreRollout) apply(ctx context.Context, c client.Client, deps Deps, dir string, cluster v1alpha1.Cluster) error {
+func (r *CoreRollout) apply(ctx context.Context, c client.Client, deps Deps, dir string, cluster platformv1.Cluster) error {
 	bundle, vars, err := keptRelease(ctx, c, dir, cluster)
 	if err != nil {
 		return err
@@ -170,7 +170,7 @@ func (r *CoreRollout) apply(ctx context.Context, c client.Client, deps Deps, dir
 	return release.ApplyGroup(ctx, c, bundle, vars, coreGroup)
 }
 
-func keptRelease(ctx context.Context, c client.Client, dir string, cluster v1alpha1.Cluster) (release.Bundle, map[string]string, error) {
+func keptRelease(ctx context.Context, c client.Client, dir string, cluster platformv1.Cluster) (release.Bundle, map[string]string, error) {
 	bundle, err := release.Load(os.DirFS(dir))
 	if err != nil {
 		return release.Bundle{}, nil, fmt.Errorf("%s: %w", dir, err)
@@ -211,9 +211,9 @@ func (r *CoreRollout) note(deps Deps, state string) {
 	}
 }
 
-func newerController(hosts []v1alpha1.Host, agentVersion string) string {
+func newerController(hosts []platformv1.Host, agentVersion string) string {
 	for _, h := range hosts {
-		if v1alpha1.HostHasRole(h, v1alpha1.RoleControlPlane) && release.IsDowngrade(h.Status.AgentVersion, agentVersion) {
+		if platformv1.HostHasRole(h, platformv1.RoleControlPlane) && release.IsDowngrade(h.Status.AgentVersion, agentVersion) {
 			return h.Name + " runs the newer " + h.Status.AgentVersion
 		}
 	}
@@ -225,11 +225,11 @@ func newerController(hosts []v1alpha1.Host, agentVersion string) string {
 // No host may be in maintenance, because the components roll next. That does
 // not count when no maintenance can end: a failing release would then block
 // the one that replaces it.
-func rolloutBlocker(hosts []v1alpha1.Host, agentVersion, k0sVersion string, maintenanceEnds bool) string {
+func rolloutBlocker(hosts []platformv1.Host, agentVersion, k0sVersion string, maintenanceEnds bool) string {
 	var old, maintained []string
 	controllers, upgraded := 0, 0
 	for _, h := range hosts {
-		controller := v1alpha1.HostHasRole(h, v1alpha1.RoleControlPlane)
+		controller := platformv1.HostHasRole(h, platformv1.RoleControlPlane)
 		if controller {
 			controllers++
 		}

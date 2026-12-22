@@ -2,12 +2,12 @@ import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it } from "vitest";
 import { FakeXhr } from "../test/fakeXhr";
-import { choose, ns, renderWizard } from "./testSupport";
+import { choose, renderWizard } from "./testSupport";
 import IsoWizard from "./IsoWizard";
 
 const path = "/p/:project/vms/new-iso";
 const isoImage = (name: string, phase = "Ready") => ({
-  apiVersion: "bedrock.cloudyfolks.io/v1alpha1",
+  apiVersion: "compute.cloudyfolks.io/v1alpha1",
   kind: "Image",
   metadata: { name, namespace: "acme-web", uid: `uid-${name}`, resourceVersion: "1" },
   spec: { type: "iso", source: { upload: {} } },
@@ -24,7 +24,7 @@ describe("IsoWizard", () => {
 
   it("lists only ready ISO images and offers an upload", async () => {
     const user = userEvent.setup();
-    renderWizard(<IsoWizard />, path, { api: { [`GET ${ns}/images`]: { body: imageList(isoImage("ubuntu-iso"), isoImage("pending-iso", "Importing")) } } });
+    renderWizard(<IsoWizard />, path, { api: { [`GET /apis/compute.cloudyfolks.io/v1alpha1/namespaces/acme-web/images`]: { body: imageList(isoImage("ubuntu-iso"), isoImage("pending-iso", "Importing")) } } });
     await user.type(await screen.findByLabelText("Name"), "win-1");
     await next(user);
     await user.click(await screen.findByRole("combobox", { name: /Installation ISO/ }));
@@ -36,7 +36,7 @@ describe("IsoWizard", () => {
   it.each(["images", "upload"])("explains the empty picker when %s creation is not permitted", async (permission) => {
     const user = userEvent.setup();
     renderWizard(<IsoWizard />, path, {
-      api: { [`GET ${ns}/images`]: { body: imageList(isoImage("pending-iso", "Importing")) } },
+      api: { [`GET /apis/compute.cloudyfolks.io/v1alpha1/namespaces/acme-web/images`]: { body: imageList(isoImage("pending-iso", "Importing")) } },
       allow: (check) => !(check.resource === "images" && check.verb === "create" && (check.subresource ?? "images") === permission),
     });
     await user.type(await screen.findByLabelText("Name"), "win-1");
@@ -50,7 +50,7 @@ describe("IsoWizard", () => {
   it("Windows preferences add the virtio-win cdrom and default the firmware, then submit and open the console", async () => {
     const user = userEvent.setup();
     const { api } = renderWizard(<IsoWizard />, path, {
-      api: { [`GET ${ns}/images`]: { body: imageList(isoImage("win-iso")) }, [`POST ${ns}/virtualmachines`]: { status: 201, body: {} } },
+      api: { [`GET /apis/compute.cloudyfolks.io/v1alpha1/namespaces/acme-web/images`]: { body: imageList(isoImage("win-iso")) }, [`POST /apis/compute.cloudyfolks.io/v1alpha1/namespaces/acme-web/virtualmachines`]: { status: 201, body: {} } },
     });
     await user.type(await screen.findByLabelText("Name"), "win-1");
     await next(user);
@@ -87,10 +87,10 @@ describe("IsoWizard", () => {
     let ready = false;
     renderWizard(<IsoWizard />, path, {
       api: {
-        [`GET ${ns}/images`]: () => ({ body: ready ? imageList(isoImage("fresh-iso")) : imageList() }),
-        [`POST ${ns}/images`]: { status: 201, body: {} },
-        [`GET ${ns}/images/fresh-iso`]: { body: isoImage("fresh-iso", "WaitingForUpload") },
-        [`POST ${ns}/images/fresh-iso/upload`]: { body: grant },
+        [`GET /apis/compute.cloudyfolks.io/v1alpha1/namespaces/acme-web/images`]: () => ({ body: ready ? imageList(isoImage("fresh-iso")) : imageList() }),
+        [`POST /apis/compute.cloudyfolks.io/v1alpha1/namespaces/acme-web/images`]: { status: 201, body: {} },
+        [`GET /apis/compute.cloudyfolks.io/v1alpha1/namespaces/acme-web/images/fresh-iso`]: { body: isoImage("fresh-iso", "WaitingForUpload") },
+        [`POST /apis/compute.cloudyfolks.io/v1alpha1/namespaces/acme-web/images/fresh-iso/upload`]: { body: grant },
       },
     });
     await user.type(await screen.findByLabelText("Name"), "win-1");

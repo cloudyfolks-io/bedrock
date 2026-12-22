@@ -21,7 +21,9 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	bedrockapi "github.com/cloudyfolks-io/bedrock/api"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/testenv"
 )
 
@@ -40,7 +42,7 @@ func testScheme(t testing.TB) *runtime.Scheme {
 	if err := clientgoscheme.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
 	}
-	if err := v1alpha1.AddToScheme(scheme); err != nil {
+	if err := bedrockapi.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
 	}
 	return scheme
@@ -97,7 +99,7 @@ func projectNamespace(t testing.TB, c client.Client) string {
 	name := "acme-web-" + nextSequence()
 	create(t, c, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{
 		Name:   name,
-		Labels: map[string]string{v1alpha1.LabelTenant: "acme", v1alpha1.LabelProject: "web"},
+		Labels: map[string]string{commonv1.LabelTenant: "acme", commonv1.LabelProject: "web"},
 	}})
 	return name
 }
@@ -106,10 +108,10 @@ func setSetting(t testing.TB, c client.Client, key, value string) {
 	t.Helper()
 	ctx := context.Background()
 	must(t, retry.RetryOnConflict(retry.DefaultRetry, func() error {
-		var setting v1alpha1.Setting
+		var setting platformv1.Setting
 		err := c.Get(ctx, client.ObjectKey{Name: key}, &setting)
 		if apierrors.IsNotFound(err) {
-			return c.Create(ctx, &v1alpha1.Setting{ObjectMeta: metav1.ObjectMeta{Name: key}, Spec: v1alpha1.SettingSpec{Value: value}})
+			return c.Create(ctx, &platformv1.Setting{ObjectMeta: metav1.ObjectMeta{Name: key}, Spec: platformv1.SettingSpec{Value: value}})
 		}
 		if err != nil {
 			return err
@@ -117,17 +119,17 @@ func setSetting(t testing.TB, c client.Client, key, value string) {
 		setting.Spec.Value = value
 		return c.Update(ctx, &setting)
 	}))
-	t.Cleanup(func() { _ = c.Delete(ctx, &v1alpha1.Setting{ObjectMeta: metav1.ObjectMeta{Name: key}}) })
+	t.Cleanup(func() { _ = c.Delete(ctx, &platformv1.Setting{ObjectMeta: metav1.ObjectMeta{Name: key}}) })
 }
 
 func setAddon(t testing.TB, c client.Client, name string, enabled bool) {
 	t.Helper()
 	ctx := context.Background()
 	must(t, retry.RetryOnConflict(retry.DefaultRetry, func() error {
-		var addon v1alpha1.Addon
+		var addon platformv1.Addon
 		err := c.Get(ctx, client.ObjectKey{Name: name}, &addon)
 		if apierrors.IsNotFound(err) {
-			return c.Create(ctx, &v1alpha1.Addon{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: v1alpha1.AddonSpec{Enabled: enabled}})
+			return c.Create(ctx, &platformv1.Addon{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: platformv1.AddonSpec{Enabled: enabled}})
 		}
 		if err != nil {
 			return err
@@ -135,7 +137,7 @@ func setAddon(t testing.TB, c client.Client, name string, enabled bool) {
 		addon.Spec.Enabled = enabled
 		return c.Update(ctx, &addon)
 	}))
-	t.Cleanup(func() { _ = c.Delete(ctx, &v1alpha1.Addon{ObjectMeta: metav1.ObjectMeta{Name: name}}) })
+	t.Cleanup(func() { _ = c.Delete(ctx, &platformv1.Addon{ObjectMeta: metav1.ObjectMeta{Name: name}}) })
 }
 
 func eventually(t testing.TB, what string, check func() bool) {

@@ -11,22 +11,23 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	bedrockapi "github.com/cloudyfolks-io/bedrock/api"
+	databasev1 "github.com/cloudyfolks-io/bedrock/api/database/v1alpha1"
 )
 
 const catalogImage = "ghcr.io/cloudnative-pg/postgresql:17.9-minimal-trixie@sha256:3c9f2df53e15f3fff0aee630beffe73936590333b7fd80f2239bf59b22a9852e"
 
-func catalogVersion(name string) *v1alpha1.DatabaseVersion {
-	return &v1alpha1.DatabaseVersion{
+func catalogVersion(name string) *databasev1.DatabaseVersion {
+	return &databasev1.DatabaseVersion{
 		ObjectMeta: metav1.ObjectMeta{Name: name},
-		Spec:       v1alpha1.DatabaseVersionSpec{Engine: "postgresql", Major: "17", Image: catalogImage, Port: 5432, Enabled: true},
+		Spec:       databasev1.DatabaseVersionSpec{Engine: "postgresql", Major: "17", Image: catalogImage, Port: 5432, Enabled: true},
 	}
 }
 
-func catalogClass(name string) *v1alpha1.DatabaseClass {
-	return &v1alpha1.DatabaseClass{
+func catalogClass(name string) *databasev1.DatabaseClass {
+	return &databasev1.DatabaseClass{
 		ObjectMeta: metav1.ObjectMeta{Name: name},
-		Spec: v1alpha1.DatabaseClassSpec{
+		Spec: databasev1.DatabaseClassSpec{
 			CPU: resource.MustParse("500m"), Memory: resource.MustParse("1Gi"),
 			MinStorageGi: 5, MaxStorageGi: 50, Enabled: true,
 		},
@@ -82,12 +83,12 @@ func TestAdminCanManageTheDatabaseCatalog(t *testing.T) {
 func TestEveryAuthenticatedUserCanReadTheDatabaseCatalog(t *testing.T) {
 	c, _ := startEnv(t)
 	applyFile(t, c, manifestPath("86-tenancy", "90-database-catalog-policy.yaml"))
-	const bedrock = "bedrock.cloudyfolks.io"
+
 	allowed := func(resource, verb string) bool {
 		review := &authorizationv1.SubjectAccessReview{Spec: authorizationv1.SubjectAccessReviewSpec{
 			User:               "bedrock:vera",
 			Groups:             []string{"system:authenticated"},
-			ResourceAttributes: &authorizationv1.ResourceAttributes{Group: bedrock, Resource: resource, Verb: verb},
+			ResourceAttributes: &authorizationv1.ResourceAttributes{Group: bedrockapi.GroupVersionOfResource(resource).Group, Resource: resource, Verb: verb},
 		}}
 		if err := c.Create(context.Background(), review); err != nil {
 			t.Fatal(err)

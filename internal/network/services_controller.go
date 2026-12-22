@@ -11,14 +11,15 @@ import (
 	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	networkv1 "github.com/cloudyfolks-io/bedrock/api/network/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/network/fabric"
 	"github.com/cloudyfolks-io/bedrock/internal/ssa"
 )
 
 var planeKinds = []schema.GroupVersionKind{fabric.OvnSnatRuleGVK, fabric.OvnEipGVK}
 
-func (r *NetworkReconciler) attachServices(ctx context.Context, network *v1alpha1.Network, cfg Config, external External) (*Violation, error) {
+func (r *NetworkReconciler) attachServices(ctx context.Context, network *networkv1.Network, cfg Config, external External) (*Violation, error) {
 	if !network.Spec.EnableExternal {
 		return nil, r.dropServicesIdentity(ctx, network)
 	}
@@ -40,14 +41,14 @@ func (r *NetworkReconciler) attachServices(ctx context.Context, network *v1alpha
 		}
 	}
 	for _, object := range plane.All() {
-		if err := ssa.Apply(ctx, r.Client, object, v1alpha1.NetworkFieldManager); err != nil {
+		if err := ssa.Apply(ctx, r.Client, object, networkv1.NetworkFieldManager); err != nil {
 			return nil, err
 		}
 	}
 	return nil, nil
 }
 
-func (r *NetworkReconciler) servicesIdentity(ctx context.Context, network *v1alpha1.Network, cfg Config) (string, *Violation, error) {
+func (r *NetworkReconciler) servicesIdentity(ctx context.Context, network *networkv1.Network, cfg Config) (string, *Violation, error) {
 	if recorded := network.Status.ServicesIdentity; recorded != "" {
 		return recorded, nil, nil
 	}
@@ -70,8 +71,8 @@ func (r *NetworkReconciler) servicesIdentity(ctx context.Context, network *v1alp
 	return recorded, nil, err
 }
 
-func (r *NetworkReconciler) usedIdentities(ctx context.Context, network *v1alpha1.Network, cfg Config) ([]string, error) {
-	var networks v1alpha1.NetworkList
+func (r *NetworkReconciler) usedIdentities(ctx context.Context, network *networkv1.Network, cfg Config) ([]string, error) {
+	var networks networkv1.NetworkList
 	if err := r.live().List(ctx, &networks); err != nil {
 		return nil, err
 	}
@@ -97,7 +98,7 @@ func (r *NetworkReconciler) usedIdentities(ctx context.Context, network *v1alpha
 	return used, nil
 }
 
-func (r *NetworkReconciler) ownedIdentity(ctx context.Context, network *v1alpha1.Network, cfg Config, used []string) (string, error) {
+func (r *NetworkReconciler) ownedIdentity(ctx context.Context, network *networkv1.Network, cfg Config, used []string) (string, error) {
 	eip, err := getObject(ctx, r.live(), fabric.OvnEipGVK, ServicesIdentityName(VpcName(network.Name)))
 	if client.IgnoreNotFound(err) != nil {
 		return "", err
@@ -113,7 +114,7 @@ func (r *NetworkReconciler) ownedIdentity(ctx context.Context, network *v1alpha1
 	return address.String(), nil
 }
 
-func (r *NetworkReconciler) recordIdentity(ctx context.Context, network *v1alpha1.Network, identity string) (string, error) {
+func (r *NetworkReconciler) recordIdentity(ctx context.Context, network *networkv1.Network, identity string) (string, error) {
 	claimed := identity
 	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		if err := r.live().Get(ctx, client.ObjectKeyFromObject(network), network); err != nil {
@@ -125,7 +126,7 @@ func (r *NetworkReconciler) recordIdentity(ctx context.Context, network *v1alpha
 		}
 		before := network.DeepCopy()
 		network.Status.ServicesIdentity = identity
-		return r.Client.Status().Patch(ctx, network, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}), client.FieldOwner(v1alpha1.NetworkFieldManager))
+		return r.Client.Status().Patch(ctx, network, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}), client.FieldOwner(networkv1.NetworkFieldManager))
 	})
 	return claimed, err
 }
@@ -135,8 +136,8 @@ func specText(u *unstructured.Unstructured, field string) string {
 	return value
 }
 
-func (r *NetworkReconciler) ownedPlane(ctx context.Context, network *v1alpha1.Network) ([]*unstructured.Unstructured, error) {
-	selector := client.MatchingLabels{v1alpha1.LabelKind: "Network", v1alpha1.LabelName: network.Name}
+func (r *NetworkReconciler) ownedPlane(ctx context.Context, network *networkv1.Network) ([]*unstructured.Unstructured, error) {
+	selector := client.MatchingLabels{commonv1.LabelKind: "Network", commonv1.LabelName: network.Name}
 	var owned []*unstructured.Unstructured
 	for _, gvk := range planeKinds {
 		items, err := listObjects(ctx, r.Client, gvk, selector)
@@ -155,7 +156,7 @@ func (r *NetworkReconciler) ownedPlane(ctx context.Context, network *v1alpha1.Ne
 	return owned, nil
 }
 
-func (r *NetworkReconciler) dropServicesIdentity(ctx context.Context, network *v1alpha1.Network) error {
+func (r *NetworkReconciler) dropServicesIdentity(ctx context.Context, network *networkv1.Network) error {
 	owned, err := r.ownedPlane(ctx, network)
 	if err != nil {
 		return err
@@ -171,7 +172,7 @@ func (r *NetworkReconciler) dropServicesIdentity(ctx context.Context, network *v
 	return nil
 }
 
-func (r *NetworkReconciler) deleteServicesPlane(ctx context.Context, network *v1alpha1.Network) (bool, error) {
+func (r *NetworkReconciler) deleteServicesPlane(ctx context.Context, network *networkv1.Network) (bool, error) {
 	owned, err := r.ownedPlane(ctx, network)
 	if err != nil {
 		return false, err

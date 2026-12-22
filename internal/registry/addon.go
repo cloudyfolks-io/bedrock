@@ -22,7 +22,9 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
+	registryv1 "github.com/cloudyfolks-io/bedrock/api/registry/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/addons"
 	bedrockconfig "github.com/cloudyfolks-io/bedrock/internal/config"
 	"github.com/cloudyfolks-io/bedrock/internal/objectstorage"
@@ -54,7 +56,7 @@ type result struct {
 }
 
 func (r *AddonReconciler) Reconcile(ctx context.Context, _ ctrl.Request) (ctrl.Result, error) {
-	var addon v1alpha1.Addon
+	var addon platformv1.Addon
 	err := r.Client.Get(ctx, client.ObjectKey{Name: addons.Registry}, &addon)
 	if apierrors.IsNotFound(err) || (err == nil && !addon.Spec.Enabled) {
 		return ctrl.Result{RequeueAfter: steadyRequeue}, nil
@@ -142,7 +144,7 @@ func (r *AddonReconciler) random() io.Reader {
 
 func (r *AddonReconciler) apply(ctx context.Context, objects ...*unstructured.Unstructured) error {
 	for _, obj := range objects {
-		if err := ssa.Apply(ctx, r.Client, obj, v1alpha1.RegistryFieldManager); err != nil {
+		if err := ssa.Apply(ctx, r.Client, obj, registryv1.RegistryFieldManager); err != nil {
 			return fmt.Errorf("apply %s %s: %w", obj.GetKind(), obj.GetName(), err)
 		}
 	}
@@ -160,8 +162,8 @@ func (r *AddonReconciler) applyEgressPolicy(ctx context.Context, config Config) 
 			addresses = append(addresses, address.Address)
 		}
 	}
-	var cluster v1alpha1.Cluster
-	if err := r.Client.Get(ctx, client.ObjectKey{Name: v1alpha1.ClusterName}, &cluster); client.IgnoreNotFound(err) != nil {
+	var cluster platformv1.Cluster
+	if err := r.Client.Get(ctx, client.ObjectKey{Name: platformv1.ClusterName}, &cluster); client.IgnoreNotFound(err) != nil {
 		return err
 	}
 	return r.apply(ctx, JobserviceEgressPolicy(config, bedrockconfig.ClusterNetworksOf(cluster.Spec).List(), addresses))
@@ -201,7 +203,7 @@ func (r *AddonReconciler) pruneRoutes(ctx context.Context, desired []*unstructur
 }
 
 func (r *AddonReconciler) enabledAddons(ctx context.Context) (map[string]bool, error) {
-	var list v1alpha1.AddonList
+	var list platformv1.AddonList
 	if err := r.Client.List(ctx, &list); err != nil {
 		return nil, err
 	}
@@ -212,7 +214,7 @@ func (r *AddonReconciler) enabledAddons(ctx context.Context) (map[string]bool, e
 	return enabled, nil
 }
 
-func (r *AddonReconciler) report(ctx context.Context, addon v1alpha1.Addon, out result) error {
+func (r *AddonReconciler) report(ctx context.Context, addon platformv1.Addon, out result) error {
 	status := metav1.ConditionFalse
 	if out.ready {
 		status = metav1.ConditionTrue
@@ -221,18 +223,18 @@ func (r *AddonReconciler) report(ctx context.Context, addon v1alpha1.Addon, out 
 	return setAddonCondition(ctx, r.Client, addon, desired)
 }
 
-func setAddonCondition(ctx context.Context, c client.Client, addon v1alpha1.Addon, desired metav1.Condition) error {
+func setAddonCondition(ctx context.Context, c client.Client, addon platformv1.Addon, desired metav1.Condition) error {
 	if same(meta.FindStatusCondition(addon.Status.Conditions, desired.Type), desired) {
 		return nil
 	}
 	conditions := []metav1.Condition{}
-	v1alpha1.SetCondition(&conditions, desired)
-	status := &v1alpha1.Addon{
-		TypeMeta:   metav1.TypeMeta{APIVersion: v1alpha1.GroupVersion.String(), Kind: "Addon"},
+	commonv1.SetCondition(&conditions, desired)
+	status := &platformv1.Addon{
+		TypeMeta:   metav1.TypeMeta{APIVersion: platformv1.GroupVersion.String(), Kind: "Addon"},
 		ObjectMeta: metav1.ObjectMeta{Name: addon.Name},
-		Status:     v1alpha1.AddonStatus{CommonStatus: v1alpha1.CommonStatus{Conditions: conditions}},
+		Status:     platformv1.AddonStatus{CommonStatus: commonv1.CommonStatus{Conditions: conditions}},
 	}
-	return ssa.ApplyStatus(ctx, c, status, v1alpha1.RegistryFieldManager)
+	return ssa.ApplyStatus(ctx, c, status, registryv1.RegistryFieldManager)
 }
 
 func same(live *metav1.Condition, desired metav1.Condition) bool {
@@ -249,8 +251,8 @@ func (r *AddonReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		return []reconcile.Request{{NamespacedName: client.ObjectKey{Name: addons.Registry}}}
 	})
 	return ctrl.NewControllerManagedBy(mgr).Named("registry-addon").
-		For(&v1alpha1.Addon{}, builder.WithPredicates(predicate.GenerationChangedPredicate{})).
-		Watches(&v1alpha1.Setting{}, toRegistry, builder.WithPredicates(predicate.NewPredicateFuncs(watchedSetting))).
+		For(&platformv1.Addon{}, builder.WithPredicates(predicate.GenerationChangedPredicate{})).
+		Watches(&platformv1.Setting{}, toRegistry, builder.WithPredicates(predicate.NewPredicateFuncs(watchedSetting))).
 		Complete(r)
 }
 

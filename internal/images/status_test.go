@@ -9,7 +9,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	computev1 "github.com/cloudyfolks-io/bedrock/api/compute/v1alpha1"
 )
 
 func dataVolumeIn(phase, progress string, conditions ...map[string]any) *unstructured.Unstructured {
@@ -151,16 +151,16 @@ func TestDigestOfClaim(t *testing.T) {
 	claim := &corev1.PersistentVolumeClaim{}
 	claim.UID = types.UID("abc")
 	cases := map[string]struct {
-		spec  v1alpha1.ImageSpec
+		spec  computev1.ImageSpec
 		claim *corev1.PersistentVolumeClaim
 		want  string
 	}{
 		"pinned registry": {registrySpec(cirrosRef), claim, "sha256:ebdb8d8b9b480f6ee7664ed3fdde8428767664f507d98f94090edeff04d7ebf2"},
 		"tag registry":    {registrySpec("r/i:1"), claim, "uid:abc"},
-		"http sha256":     {v1alpha1.ImageSpec{Source: v1alpha1.ImageSource{HTTP: &v1alpha1.ImageHTTPSource{URL: "https://e/a", Checksum: "sha256:fff"}}}, claim, "sha256:fff"},
-		"http md5":        {v1alpha1.ImageSpec{Source: v1alpha1.ImageSource{HTTP: &v1alpha1.ImageHTTPSource{URL: "https://e/a", Checksum: "md5:fff"}}}, claim, "uid:abc"},
-		"upload":          {v1alpha1.ImageSpec{Source: v1alpha1.ImageSource{Upload: &v1alpha1.ImageUploadSource{}}}, claim, "uid:abc"},
-		"volume":          {v1alpha1.ImageSpec{Source: v1alpha1.ImageSource{VolumeRef: &v1alpha1.ImageVolumeSource{Name: "v"}}}, claim, "uid:abc"},
+		"http sha256":     {computev1.ImageSpec{Source: computev1.ImageSource{HTTP: &computev1.ImageHTTPSource{URL: "https://e/a", Checksum: "sha256:fff"}}}, claim, "sha256:fff"},
+		"http md5":        {computev1.ImageSpec{Source: computev1.ImageSource{HTTP: &computev1.ImageHTTPSource{URL: "https://e/a", Checksum: "md5:fff"}}}, claim, "uid:abc"},
+		"upload":          {computev1.ImageSpec{Source: computev1.ImageSource{Upload: &computev1.ImageUploadSource{}}}, claim, "uid:abc"},
+		"volume":          {computev1.ImageSpec{Source: computev1.ImageSource{VolumeRef: &computev1.ImageVolumeSource{Name: "v"}}}, claim, "uid:abc"},
 		"no claim":        {registrySpec(cirrosRef), nil, ""},
 	}
 	for name, tc := range cases {
@@ -183,7 +183,7 @@ func TestSnapshotReadyAndRestoreBytes(t *testing.T) {
 
 func TestBuildStatusReadyCondition(t *testing.T) {
 	now := metav1.NewTime(time.Date(2026, 10, 8, 12, 0, 0, 0, time.UTC))
-	prev := v1alpha1.ImageStatus{Phase: "Pending", DataSource: "old"}
+	prev := computev1.ImageStatus{Phase: "Pending", DataSource: "old"}
 
 	ready := BuildStatus(prev, 4, Result{Phase: "Ready", DataSource: "ubuntu", Digest: "sha:a", SizeBytes: 7, Progress: "100%"}, now)
 	cond := ready.Conditions[0]

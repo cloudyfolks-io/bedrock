@@ -7,7 +7,8 @@ import (
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	computev1 "github.com/cloudyfolks-io/bedrock/api/compute/v1alpha1"
 )
 
 const (
@@ -122,43 +123,43 @@ func count(workers []WorkerView, test func(WorkerView) bool) int {
 func DecideCluster(controlPlane ControlPlaneView, workers []WorkerView, suspended bool) Status {
 	if !controlPlane.Ready {
 		if controlPlane.Replicas > 1 {
-			return Status{v1alpha1.KubernetesClusterPhaseProvisioning, ReasonControlPlaneNotReady, fmt.Sprintf("%d of %d control plane pods are ready, or etcd or the kubeconfig is not ready: the control plane needs %d", controlPlane.ReadyReplicas, controlPlane.Replicas, Quorum(controlPlane.Replicas))}
+			return Status{computev1.KubernetesClusterPhaseProvisioning, ReasonControlPlaneNotReady, fmt.Sprintf("%d of %d control plane pods are ready, or etcd or the kubeconfig is not ready: the control plane needs %d", controlPlane.ReadyReplicas, controlPlane.Replicas, Quorum(controlPlane.Replicas))}
 		}
-		return Status{v1alpha1.KubernetesClusterPhaseProvisioning, ReasonControlPlaneNotReady, "the control plane pod is not ready"}
+		return Status{computev1.KubernetesClusterPhaseProvisioning, ReasonControlPlaneNotReady, "the control plane pod is not ready"}
 	}
 	isFailed := func(w WorkerView) bool { return w.Exists && w.Phase == vmPhaseFailed }
 	if failed := count(workers, isFailed); failed > 0 {
-		return Status{v1alpha1.KubernetesClusterPhaseFailed, ReasonWorkerFailed, withDetails(fmt.Sprintf("%d of %d workers failed", failed, len(workers)), workerDetails(workers, isFailed))}
+		return Status{computev1.KubernetesClusterPhaseFailed, ReasonWorkerFailed, withDetails(fmt.Sprintf("%d of %d workers failed", failed, len(workers)), workerDetails(workers, isFailed))}
 	}
 	if suspended {
 		return decideSuspended(workers)
 	}
 	if up := count(workers, isUp); up < len(workers) {
 		notUp := func(w WorkerView) bool { return !isUp(w) }
-		return Status{v1alpha1.KubernetesClusterPhaseProvisioning, ReasonWorkersNotReady, withDetails(fmt.Sprintf("%d of %d workers are running", up, len(workers)), workerDetails(workers, notUp))}
+		return Status{computev1.KubernetesClusterPhaseProvisioning, ReasonWorkersNotReady, withDetails(fmt.Sprintf("%d of %d workers are running", up, len(workers)), workerDetails(workers, notUp))}
 	}
 	if controlPlane.ReadyReplicas < controlPlane.Replicas {
-		return Status{v1alpha1.KubernetesClusterPhaseReady, ReasonReady, fmt.Sprintf("the control plane (%d of %d pods) and %d workers are ready", controlPlane.ReadyReplicas, controlPlane.Replicas, len(workers))}
+		return Status{computev1.KubernetesClusterPhaseReady, ReasonReady, fmt.Sprintf("the control plane (%d of %d pods) and %d workers are ready", controlPlane.ReadyReplicas, controlPlane.Replicas, len(workers))}
 	}
-	return Status{v1alpha1.KubernetesClusterPhaseReady, ReasonReady, fmt.Sprintf("the control plane and %d workers are ready", len(workers))}
+	return Status{computev1.KubernetesClusterPhaseReady, ReasonReady, fmt.Sprintf("the control plane and %d workers are ready", len(workers))}
 }
 
 func decideSuspended(workers []WorkerView) Status {
 	if stopped := count(workers, isStopped); stopped < len(workers) {
-		return Status{v1alpha1.KubernetesClusterPhaseProvisioning, ReasonSuspending, fmt.Sprintf("%d of %d workers are stopped", stopped, len(workers))}
+		return Status{computev1.KubernetesClusterPhaseProvisioning, ReasonSuspending, fmt.Sprintf("%d of %d workers are stopped", stopped, len(workers))}
 	}
-	return Status{v1alpha1.KubernetesClusterPhaseSuspended, ReasonSuspended, "every worker is stopped and the control plane runs"}
+	return Status{computev1.KubernetesClusterPhaseSuspended, ReasonSuspended, "every worker is stopped and the control plane runs"}
 }
 
 func readyCondition(decided Status, gate *Gate) metav1.Condition {
 	if gate != nil {
-		return metav1.Condition{Type: v1alpha1.ConditionReady, Status: metav1.ConditionFalse, Reason: gate.Reason, Message: gate.Message}
+		return metav1.Condition{Type: commonv1.ConditionReady, Status: metav1.ConditionFalse, Reason: gate.Reason, Message: gate.Message}
 	}
 	status := metav1.ConditionFalse
-	if decided.Phase == v1alpha1.KubernetesClusterPhaseReady || decided.Phase == v1alpha1.KubernetesClusterPhaseSuspended {
+	if decided.Phase == computev1.KubernetesClusterPhaseReady || decided.Phase == computev1.KubernetesClusterPhaseSuspended {
 		status = metav1.ConditionTrue
 	}
-	return metav1.Condition{Type: v1alpha1.ConditionReady, Status: status, Reason: decided.Reason, Message: decided.Message}
+	return metav1.Condition{Type: commonv1.ConditionReady, Status: status, Reason: decided.Reason, Message: decided.Message}
 }
 
 type Observed struct {
@@ -169,11 +170,11 @@ type Observed struct {
 	Certificates     CertificatesObserved
 }
 
-func StatusOf(cluster v1alpha1.KubernetesCluster, gate *Gate, observed Observed, address string, now time.Time) v1alpha1.KubernetesClusterStatus {
+func StatusOf(cluster computev1.KubernetesCluster, gate *Gate, observed Observed, address string, now time.Time) computev1.KubernetesClusterStatus {
 	decided := DecideCluster(observed.ControlPlane, observed.Workers, cluster.Spec.Suspended)
 	phase := decided.Phase
 	if gate != nil {
-		phase = v1alpha1.KubernetesClusterPhasePending
+		phase = computev1.KubernetesClusterPhasePending
 	}
 	condition := readyCondition(decided, gate)
 	condition.ObservedGeneration = cluster.Generation
@@ -183,10 +184,10 @@ func StatusOf(cluster v1alpha1.KubernetesCluster, gate *Gate, observed Observed,
 			condition.LastTransitionTime = previous.LastTransitionTime
 		}
 	}
-	status := v1alpha1.KubernetesClusterStatus{
-		CommonStatus: v1alpha1.CommonStatus{ObservedGeneration: cluster.Generation, Conditions: []metav1.Condition{condition}},
+	status := computev1.KubernetesClusterStatus{
+		CommonStatus: commonv1.CommonStatus{ObservedGeneration: cluster.Generation, Conditions: []metav1.Condition{condition}},
 		Phase:        phase,
-		ControlPlane: v1alpha1.KubernetesControlPlaneStatus{
+		ControlPlane: computev1.KubernetesControlPlaneStatus{
 			Address: address, PodAddresses: cluster.Status.ControlPlane.PodAddresses,
 			Ready: observed.ControlPlane.Ready, ReadyReplicas: observed.ControlPlane.ReadyReplicas,
 		},
@@ -204,12 +205,12 @@ func StatusOf(cluster v1alpha1.KubernetesCluster, gate *Gate, observed Observed,
 
 // certificateStatus writes the certificates and the renewal. Without a new
 // observation it keeps what the status holds.
-func certificateStatus(status *v1alpha1.KubernetesClusterStatus, cluster v1alpha1.KubernetesCluster, observed CertificatesObserved, now time.Time) {
+func certificateStatus(status *computev1.KubernetesClusterStatus, cluster computev1.KubernetesCluster, observed CertificatesObserved, now time.Time) {
 	previous := cluster.Status
 	if !observed.Observed {
 		status.Certificates, status.CertificateRenewal, status.CertificatesRenewedAt = previous.Certificates, previous.CertificateRenewal, previous.CertificatesRenewedAt
 		for _, condition := range previous.Conditions {
-			if condition.Type == v1alpha1.ConditionCertificatesRenewing {
+			if condition.Type == computev1.ConditionCertificatesRenewing {
 				status.Conditions = append(status.Conditions, condition)
 			}
 		}
@@ -230,10 +231,10 @@ func certificateStatus(status *v1alpha1.KubernetesClusterStatus, cluster v1alpha
 	status.Conditions = append(status.Conditions, condition)
 }
 
-func workerStatuses(observed Observed) []v1alpha1.KubernetesWorkerStatus {
-	statuses := make([]v1alpha1.KubernetesWorkerStatus, 0, len(observed.Workers))
+func workerStatuses(observed Observed) []computev1.KubernetesWorkerStatus {
+	statuses := make([]computev1.KubernetesWorkerStatus, 0, len(observed.Workers))
 	for _, worker := range observed.Workers {
-		status := v1alpha1.KubernetesWorkerStatus{Name: worker.Name, Phase: workerPending}
+		status := computev1.KubernetesWorkerStatus{Name: worker.Name, Phase: workerPending}
 		if worker.Exists {
 			status.VM = observed.VMNames[worker.Name]
 			if worker.Phase != "" {

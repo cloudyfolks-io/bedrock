@@ -6,18 +6,22 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	"fmt"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"strings"
 
-	authenticationv1 "k8s.io/api/authentication/v1"
-	authorizationv1 "k8s.io/api/authorization/v1"
-	corev1 "k8s.io/api/core/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	"sigs.k8s.io/controller-runtime/pkg/client"
+	registryv1 "github.com/cloudyfolks-io/bedrock/api/registry/v1alpha1"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	authenticationv1 "k8s.io/api/authentication/v1"
+
+	authorizationv1 "k8s.io/api/authorization/v1"
+
+	corev1 "k8s.io/api/core/v1"
+
 	"github.com/cloudyfolks-io/bedrock/internal/addons"
 	"github.com/cloudyfolks-io/bedrock/internal/registry/token"
 	"github.com/cloudyfolks-io/bedrock/internal/registry/tokenserver"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
 // Directory authenticates registry logins against the cluster.
@@ -45,7 +49,7 @@ var absentVerifier = func() []byte {
 	return raw
 }()
 
-func bindingOf(ctx context.Context, reader client.Reader, registry *v1alpha1.Registry) (token.Binding, error) {
+func bindingOf(ctx context.Context, reader client.Reader, registry *registryv1.Registry) (token.Binding, error) {
 	var namespace corev1.Namespace
 	if err := reader.Get(ctx, client.ObjectKey{Name: registry.Namespace}, &namespace); err != nil {
 		return token.Binding{}, err
@@ -63,7 +67,7 @@ func (d *Directory) Authenticate(ctx context.Context, username, password string)
 func (d *Directory) robot(ctx context.Context, login, password string) (tokenserver.Identity, error) {
 	presented := sha256.Sum256([]byte(password))
 	stored := absentVerifier
-	var credential v1alpha1.RegistryCredential
+	var credential registryv1.RegistryCredential
 	namespace, name, wellFormed := strings.Cut(login, "+")
 	if wellFormed && namespace != "" && name != "" {
 		err := d.Reader.Get(ctx, client.ObjectKey{Namespace: namespace, Name: name}, &credential)
@@ -88,7 +92,7 @@ func (d *Directory) robot(ctx context.Context, login, password string) (tokenser
 	}
 
 	owned := token.Authorizer(func(string) (string, error) { return "", nil })
-	var registry v1alpha1.Registry
+	var registry registryv1.Registry
 	err := d.Reader.Get(ctx, client.ObjectKey{Namespace: namespace, Name: credential.Spec.RegistryRef.Name}, &registry)
 	switch {
 	case apierrors.IsNotFound(err):
@@ -135,13 +139,12 @@ func (d *Directory) user(ctx context.Context, bearer string) (tokenserver.Identi
 		}
 		return access.Status.Allowed && !access.Status.Denied, nil
 	}
-	group := v1alpha1.GroupVersion.Group
 	return tokenserver.Identity{
 		Subject: user.Username,
 		Authorize: func(repositoryNamespace string) (string, error) {
 			if repositoryNamespace == SeedNamespace {
 				// Whoever may change the add-on may change the shared images.
-				admin, err := allowed(authorizationv1.ResourceAttributes{Group: group, Resource: "addons", Name: addons.RegistryNative, Verb: "update"})
+				admin, err := allowed(authorizationv1.ResourceAttributes{Group: platformv1.GroupVersion.Group, Resource: "addons", Name: addons.RegistryNative, Verb: "update"})
 				if err != nil {
 					return "", err
 				}
@@ -158,7 +161,7 @@ func (d *Directory) user(ctx context.Context, bearer string) (tokenserver.Identi
 				{"delete", token.PermissionManage}, {"update", token.PermissionPushPull}, {"get", token.PermissionPull},
 			} {
 				ok, err := allowed(authorizationv1.ResourceAttributes{
-					Group: group, Resource: "registries", Namespace: registry.Namespace, Name: registry.Name, Verb: grant.verb,
+					Group: registryv1.GroupVersion.Group, Resource: "registries", Namespace: registry.Namespace, Name: registry.Name, Verb: grant.verb,
 				})
 				if err != nil {
 					return "", err
@@ -175,11 +178,11 @@ func (d *Directory) user(ctx context.Context, bearer string) (tokenserver.Identi
 // registryOf finds the live Registry that owns a repository namespace. The
 // label can be forged by whoever may edit a Registry, so each candidate is
 // checked against the namespace that its own UIDs give.
-func (d *Directory) registryOf(ctx context.Context, repositoryNamespace string) (*v1alpha1.Registry, error) {
+func (d *Directory) registryOf(ctx context.Context, repositoryNamespace string) (*registryv1.Registry, error) {
 	if !strings.HasPrefix(repositoryNamespace, "br-") {
 		return nil, nil
 	}
-	var candidates v1alpha1.RegistryList
+	var candidates registryv1.RegistryList
 	if err := d.Reader.List(ctx, &candidates, client.MatchingLabels{LabelRepositoryNamespace: repositoryNamespace}); err != nil {
 		return nil, err
 	}

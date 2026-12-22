@@ -6,7 +6,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	bedrockapi "github.com/cloudyfolks-io/bedrock/api"
+	iamv1 "github.com/cloudyfolks-io/bedrock/api/iam/v1alpha1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -17,12 +18,12 @@ func TestBedrockInviteBindsImmutableUser(t *testing.T) {
 	ctx := context.Background()
 	backend, state, _ := newTestBackend()
 	scheme := runtime.NewScheme()
-	if err := v1alpha1.AddToScheme(scheme); err != nil {
+	if err := bedrockapi.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
 	}
-	user := &v1alpha1.User{
+	user := &iamv1.User{
 		ObjectMeta: metav1.ObjectMeta{Namespace: "bedrock-system", Name: "operator", UID: "first-uid"},
-		Spec:       v1alpha1.UserSpec{Email: "operator@example.com", Groups: []string{v1alpha1.GroupAdmins}},
+		Spec:       iamv1.UserSpec{Email: "operator@example.com", Groups: []string{iamv1.GroupAdmins}},
 	}
 	reader := fake.NewClientBuilder().WithScheme(scheme).WithObjects(user).Build()
 	invite, err := backend.CreateBedrockInvite(ctx, reader, client.ObjectKeyFromObject(user), time.Minute)

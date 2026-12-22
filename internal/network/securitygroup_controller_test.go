@@ -13,15 +13,17 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	computev1 "github.com/cloudyfolks-io/bedrock/api/compute/v1alpha1"
+	networkv1 "github.com/cloudyfolks-io/bedrock/api/network/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/network/fabric"
 	"github.com/cloudyfolks-io/bedrock/internal/network/fabrictest"
 )
 
-func securityGroupOf(namespace, name string, ingress, egress []v1alpha1.SecurityGroupRule) *v1alpha1.SecurityGroup {
-	return &v1alpha1.SecurityGroup{
+func securityGroupOf(namespace, name string, ingress, egress []networkv1.SecurityGroupRule) *networkv1.SecurityGroup {
+	return &networkv1.SecurityGroup{
 		ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name},
-		Spec:       v1alpha1.SecurityGroupSpec{Ingress: ingress, Egress: egress},
+		Spec:       networkv1.SecurityGroupSpec{Ingress: ingress, Egress: egress},
 	}
 }
 
@@ -43,11 +45,11 @@ func reconcileDefaultGroup(t *testing.T, c client.Client, namespace string) {
 
 func requireGroupCondition(t *testing.T, c client.Client, namespace, name string, status metav1.ConditionStatus, reason string) {
 	t.Helper()
-	var group v1alpha1.SecurityGroup
+	var group networkv1.SecurityGroup
 	if err := c.Get(context.Background(), client.ObjectKey{Namespace: namespace, Name: name}, &group); err != nil {
 		t.Fatal(err)
 	}
-	requireCondition(t, group.Status.Conditions, v1alpha1.ConditionReady, status, reason)
+	requireCondition(t, group.Status.Conditions, commonv1.ConditionReady, status, reason)
 }
 
 func fabricGroup(c client.Client, namespace, name string) (*unstructured.Unstructured, error) {
@@ -68,7 +70,7 @@ func groupFixture(t *testing.T) (client.Client, string) {
 func TestSecurityGroupReconcilerAppliesFabricGroupAndPolicy(t *testing.T) {
 	c, ns := groupFixture(t)
 	requireAccepted(t, c, policySubnet(ns, "default", "net", "10.100.1.0/24"))
-	requireAccepted(t, c, securityGroupOf(ns, "web", []v1alpha1.SecurityGroupRule{tcpRule(8080, "0.0.0.0/0")}, nil))
+	requireAccepted(t, c, securityGroupOf(ns, "web", []networkv1.SecurityGroupRule{tcpRule(8080, "0.0.0.0/0")}, nil))
 	if result := reconcileSecurityGroup(t, c, ns, "web"); result.RequeueAfter != waitRequeue {
 		t.Fatalf("result %+v", result)
 	}
@@ -99,7 +101,7 @@ func TestSecurityGroupReconcilerAppliesFabricGroupAndPolicy(t *testing.T) {
 
 func TestSecurityGroupReferenceToMissingGroup(t *testing.T) {
 	c, ns := groupFixture(t)
-	requireAccepted(t, c, securityGroupOf(ns, "db", []v1alpha1.SecurityGroupRule{{Protocol: "tcp", Port: 5432, SecurityGroupRef: "web"}}, nil))
+	requireAccepted(t, c, securityGroupOf(ns, "db", []networkv1.SecurityGroupRule{{Protocol: "tcp", Port: 5432, SecurityGroupRef: "web"}}, nil))
 	reconcileSecurityGroup(t, c, ns, "db")
 	requireGroupCondition(t, c, ns, "db", metav1.ConditionFalse, ReasonRefNotFound)
 	if _, err := fabricGroup(c, ns, "db"); !apierrors.IsNotFound(err) {
@@ -112,7 +114,7 @@ func TestSecurityGroupReferenceToMissingGroup(t *testing.T) {
 
 func TestSecurityGroupInvalidRulesApplyNothing(t *testing.T) {
 	c, ns := groupFixture(t)
-	requireAccepted(t, c, securityGroupOf(ns, "v6", []v1alpha1.SecurityGroupRule{{CIDR: "fd00::/64"}}, nil))
+	requireAccepted(t, c, securityGroupOf(ns, "v6", []networkv1.SecurityGroupRule{{CIDR: "fd00::/64"}}, nil))
 	reconcileSecurityGroup(t, c, ns, "v6")
 	requireGroupCondition(t, c, ns, "v6", metav1.ConditionFalse, ReasonUnsupported)
 	if _, err := fabricGroup(c, ns, "v6"); !apierrors.IsNotFound(err) {
@@ -123,8 +125,8 @@ func TestSecurityGroupInvalidRulesApplyNothing(t *testing.T) {
 func TestSecurityGroupCycleConverges(t *testing.T) {
 	c, ns := groupFixture(t)
 	ctx := context.Background()
-	requireAccepted(t, c, securityGroupOf(ns, "a", []v1alpha1.SecurityGroupRule{{Protocol: "tcp", Port: 1, SecurityGroupRef: "b"}}, nil))
-	requireAccepted(t, c, securityGroupOf(ns, "b", []v1alpha1.SecurityGroupRule{{Protocol: "tcp", Port: 2, SecurityGroupRef: "a"}}, nil))
+	requireAccepted(t, c, securityGroupOf(ns, "a", []networkv1.SecurityGroupRule{{Protocol: "tcp", Port: 1, SecurityGroupRef: "b"}}, nil))
+	requireAccepted(t, c, securityGroupOf(ns, "b", []networkv1.SecurityGroupRule{{Protocol: "tcp", Port: 2, SecurityGroupRef: "a"}}, nil))
 	for _, name := range []string{"a", "b", "a", "b"} {
 		reconcileSecurityGroup(t, c, ns, name)
 	}
@@ -146,7 +148,7 @@ func TestSecurityGroupCycleConverges(t *testing.T) {
 
 func TestSecurityGroupReferencesItself(t *testing.T) {
 	c, ns := groupFixture(t)
-	requireAccepted(t, c, securityGroupOf(ns, "self", []v1alpha1.SecurityGroupRule{{SecurityGroupRef: "self"}}, nil))
+	requireAccepted(t, c, securityGroupOf(ns, "self", []networkv1.SecurityGroupRule{{SecurityGroupRef: "self"}}, nil))
 	reconcileSecurityGroup(t, c, ns, "self")
 	requireGroupCondition(t, c, ns, "self", metav1.ConditionFalse, ReasonFabricNotReady)
 }
@@ -165,15 +167,15 @@ func TestSecurityGroupPolicyFollowsNamespaceSubnets(t *testing.T) {
 	}
 }
 
-func virtualMachineUsing(namespace, name string, groups ...string) *v1alpha1.VirtualMachine {
-	return &v1alpha1.VirtualMachine{
+func virtualMachineUsing(namespace, name string, groups ...string) *computev1.VirtualMachine {
+	return &computev1.VirtualMachine{
 		ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name},
-		Spec: v1alpha1.VirtualMachineSpec{
+		Spec: computev1.VirtualMachineSpec{
 			InstanceType: "u1.medium", Preference: "ubuntu",
-			Image:    &v1alpha1.ImageRef{Name: "ubuntu-24.04", Scope: v1alpha1.ImageScopeCluster},
-			RootDisk: v1alpha1.VMRootDisk{SizeGi: 40},
-			Networks: []v1alpha1.VMNetwork{{SubnetRef: "default", SecurityGroups: groups}},
-			Running:  true, EvictionStrategy: v1alpha1.EvictionStrategyLiveMigrate,
+			Image:    &commonv1.ImageRef{Name: "ubuntu-24.04", Scope: commonv1.ImageScopeCluster},
+			RootDisk: computev1.VMRootDisk{SizeGi: 40},
+			Networks: []computev1.VMNetwork{{SubnetRef: "default", SecurityGroups: groups}},
+			Running:  true, EvictionStrategy: computev1.EvictionStrategyLiveMigrate,
 		},
 	}
 }
@@ -206,7 +208,7 @@ func TestSecurityGroupDeletionWaitsForVirtualMachines(t *testing.T) {
 	if _, err := policyOf(c, ns, "web"); !apierrors.IsNotFound(err) {
 		t.Fatalf("the policy must be deleted: %v", err)
 	}
-	if err := c.Get(ctx, client.ObjectKeyFromObject(group), &v1alpha1.SecurityGroup{}); !apierrors.IsNotFound(err) {
+	if err := c.Get(ctx, client.ObjectKeyFromObject(group), &networkv1.SecurityGroup{}); !apierrors.IsNotFound(err) {
 		t.Fatalf("the finalizer must be gone: %v", err)
 	}
 }
@@ -216,7 +218,7 @@ func TestSecurityGroupDeletingAReferencedGroupMakesTheReferrerNotReady(t *testin
 	ctx := context.Background()
 	web := securityGroupOf(ns, "web", nil, nil)
 	requireAccepted(t, c, web)
-	requireAccepted(t, c, securityGroupOf(ns, "db", []v1alpha1.SecurityGroupRule{{Protocol: "tcp", Port: 5432, SecurityGroupRef: "web"}}, nil))
+	requireAccepted(t, c, securityGroupOf(ns, "db", []networkv1.SecurityGroupRule{{Protocol: "tcp", Port: 5432, SecurityGroupRef: "web"}}, nil))
 	reconcileSecurityGroup(t, c, ns, "web")
 	reconcileSecurityGroup(t, c, ns, "db")
 	if err := c.Delete(ctx, web); err != nil {
@@ -246,7 +248,7 @@ func TestDefaultGroupReconcilerCreatesTheGroupPerProjectNamespace(t *testing.T) 
 	if egress, _, _ := unstructured.NestedSlice(group.Object, "spec", "egressRules"); len(egress) != 1 {
 		t.Fatalf("group %v", group.Object["spec"])
 	}
-	if group.GetLabels()[v1alpha1.LabelProject] != "prod" || group.GetLabels()[LabelManaged] != "true" {
+	if group.GetLabels()[commonv1.LabelProject] != "prod" || group.GetLabels()[LabelManaged] != "true" {
 		t.Fatalf("labels %v", group.GetLabels())
 	}
 	if _, err := getObject(context.Background(), c, fabric.SecurityGroupGVK, DefaultSecurityGroupName(bare)); !apierrors.IsNotFound(err) {

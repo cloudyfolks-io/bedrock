@@ -55,8 +55,8 @@ func ruleKeys(rules []rbacv1.PolicyRule) []string {
 func TestProxyBaseRoleGrantsExactlyTheNeededRules(t *testing.T) {
 	got := ruleKeys(proxyBaseRole(t).Rules)
 	want := []string{
-		"bedrock.cloudyfolks.io|settings|get|platform.host",
-		"bedrock.cloudyfolks.io|projects|list|",
+		"platform.cloudyfolks.io|settings|get|platform.host",
+		"iam.cloudyfolks.io|projects|list|",
 	}
 	want = append(want, ruleKeys(compute.ProxyRules())...)
 	want = append(want, ruleKeys(container.ProxyRules())...)

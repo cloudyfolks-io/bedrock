@@ -1,12 +1,12 @@
 {
-  "apiVersion": "bedrock.cloudyfolks.io/v1alpha1",
+  "apiVersion": "network.cloudyfolks.io/v1alpha1",
   "kind": "NetworkList",
   "metadata": {
     "resourceVersion": "100"
   },
   "items": [
     {
-      "apiVersion": "bedrock.cloudyfolks.io/v1alpha1",
+      "apiVersion": "network.cloudyfolks.io/v1alpha1",
       "kind": "Network",
       "metadata": {
         "name": "acme",
@@ -33,7 +33,7 @@
       }
     },
     {
-      "apiVersion": "bedrock.cloudyfolks.io/v1alpha1",
+      "apiVersion": "network.cloudyfolks.io/v1alpha1",
       "kind": "Network",
       "metadata": {
         "name": "beta",

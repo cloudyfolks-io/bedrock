@@ -4,7 +4,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	networkv1 "github.com/cloudyfolks-io/bedrock/api/network/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/network/fabric"
 )
 
@@ -39,7 +39,7 @@ func TestPlanVpcKeepsPeeringsWhenTheExternalPlanFails(t *testing.T) {
 
 func TestPlanVpcPutsTheRoutesOfTheNetworkBeforeThePeerRoutes(t *testing.T) {
 	in := vpcInput(t, false, map[string]string{}, 0)
-	in.Network.Spec.StaticRoutes = []v1alpha1.NetworkStaticRoute{{CIDR: "10.2.0.0/16", NextHop: "10.100.0.9"}, {CIDR: "10.60.0.0/16", NextHop: "10.100.0.8"}}
+	in.Network.Spec.StaticRoutes = []networkv1.NetworkStaticRoute{{CIDR: "10.2.0.0/16", NextHop: "10.100.0.9"}, {CIDR: "10.60.0.0/16", NextHop: "10.100.0.8"}}
 	in.Peers = []PeerLink{linkTo("b", "169.254.0.1/30", "169.254.0.2", "10.2.0.0/16", "10.3.0.0/16")}
 	spec, _ := PlanVpc(in)
 	want := []fabric.StaticRoute{{CIDR: "10.2.0.0/16", NextHop: "10.100.0.9"}, {CIDR: "10.60.0.0/16", NextHop: "10.100.0.8"}, {CIDR: "10.3.0.0/16", NextHop: "169.254.0.2"}}

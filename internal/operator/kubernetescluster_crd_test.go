@@ -10,31 +10,32 @@ import (
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	computev1 "github.com/cloudyfolks-io/bedrock/api/compute/v1alpha1"
 )
 
-func validWorker(name string) v1alpha1.KubernetesWorker {
-	return v1alpha1.KubernetesWorker{
+func validWorker(name string) computev1.KubernetesWorker {
+	return computev1.KubernetesWorker{
 		Name:           name,
-		Image:          v1alpha1.ImageRef{Name: "ubuntu-24.04"},
+		Image:          commonv1.ImageRef{Name: "ubuntu-24.04"},
 		SecurityGroups: []string{"k8s"},
 	}
 }
 
-func validKubernetesCluster(name string) *v1alpha1.KubernetesCluster {
-	return &v1alpha1.KubernetesCluster{
+func validKubernetesCluster(name string) *computev1.KubernetesCluster {
+	return &computev1.KubernetesCluster{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "default"},
-		Spec: v1alpha1.KubernetesClusterSpec{
+		Spec: computev1.KubernetesClusterSpec{
 			Version:      "v1.36.3+k0s.1",
-			ControlPlane: v1alpha1.KubernetesControlPlane{SecurityGroups: []string{"k8s"}},
-			Workers:      []v1alpha1.KubernetesWorker{validWorker("a"), validWorker("b")},
+			ControlPlane: computev1.KubernetesControlPlane{SecurityGroups: []string{"k8s"}},
+			Workers:      []computev1.KubernetesWorker{validWorker("a"), validWorker("b")},
 		},
 	}
 }
 
-func getKubernetesCluster(t *testing.T, c client.Client, name string) *v1alpha1.KubernetesCluster {
+func getKubernetesCluster(t *testing.T, c client.Client, name string) *computev1.KubernetesCluster {
 	t.Helper()
-	var fresh v1alpha1.KubernetesCluster
+	var fresh computev1.KubernetesCluster
 	if err := c.Get(context.Background(), client.ObjectKey{Namespace: "default", Name: name}, &fresh); err != nil {
 		t.Fatal(err)
 	}
@@ -70,11 +71,11 @@ func TestKubernetesClusterStatusSubresource(t *testing.T) {
 	c, _ := StartTestEnv(t)
 	cluster := validKubernetesCluster("status")
 	createValid(t, c, cluster)
-	cluster.Status.Phase = v1alpha1.KubernetesClusterPhaseReady
-	cluster.Status.ControlPlane = v1alpha1.KubernetesControlPlaneStatus{Address: "10.0.0.10", Ready: true}
+	cluster.Status.Phase = computev1.KubernetesClusterPhaseReady
+	cluster.Status.ControlPlane = computev1.KubernetesControlPlaneStatus{Address: "10.0.0.10", Ready: true}
 	cluster.Status.Endpoint = "https://10.0.0.10:6443"
 	cluster.Status.KubeconfigSecret = "status-kubeconfig"
-	cluster.Status.Workers = []v1alpha1.KubernetesWorkerStatus{{Name: "a", Phase: "Running", VM: "status-a"}}
+	cluster.Status.Workers = []computev1.KubernetesWorkerStatus{{Name: "a", Phase: "Running", VM: "status-a"}}
 	if err := c.Status().Update(context.Background(), cluster); err != nil {
 		t.Fatalf("status must be writable through the status subresource: %v", err)
 	}
@@ -87,42 +88,42 @@ func TestKubernetesClusterRefusesWrongValues(t *testing.T) {
 	longName := strings.Repeat("a", 41)
 	cases := []struct {
 		name   string
-		mutate func(*v1alpha1.KubernetesCluster)
+		mutate func(*computev1.KubernetesCluster)
 		want   string
 	}{
-		{"version-without-suffix", func(x *v1alpha1.KubernetesCluster) { x.Spec.Version = "v1.36.3" }, "spec.version"},
-		{"version-with-dash", func(x *v1alpha1.KubernetesCluster) { x.Spec.Version = "v1.36.3-k0s.1" }, "spec.version"},
-		{"version-without-v", func(x *v1alpha1.KubernetesCluster) { x.Spec.Version = "1.36.3+k0s.1" }, "spec.version"},
-		{"no-control-plane-groups", func(x *v1alpha1.KubernetesCluster) { x.Spec.ControlPlane.SecurityGroups = nil }, "securityGroups"},
-		{"empty-control-plane-groups", func(x *v1alpha1.KubernetesCluster) { x.Spec.ControlPlane.SecurityGroups = []string{} }, "securityGroups"},
-		{"control-plane-address-not-ip", func(x *v1alpha1.KubernetesCluster) { x.Spec.ControlPlane.Address = "host" }, "address must be an IPv4 address"},
-		{"control-plane-address-ipv6", func(x *v1alpha1.KubernetesCluster) { x.Spec.ControlPlane.Address = "fd00::1" }, "address must be an IPv4 address"},
-		{"pod-cidr", func(x *v1alpha1.KubernetesCluster) { x.Spec.Network.PodCIDR = "100.64.0.0" }, "podCIDR must be an IPv4 CIDR"},
-		{"service-cidr-ipv6", func(x *v1alpha1.KubernetesCluster) { x.Spec.Network.ServiceCIDR = "fd00::/64" }, "serviceCIDR must be an IPv4 CIDR"},
-		{"worker-no-groups", func(x *v1alpha1.KubernetesCluster) { x.Spec.Workers[0].SecurityGroups = nil }, "securityGroups"},
-		{"worker-name-upper", func(x *v1alpha1.KubernetesCluster) { x.Spec.Workers[0].Name = "Big" }, "spec.workers[0].name"},
-		{"worker-cores-low", func(x *v1alpha1.KubernetesCluster) { x.Spec.Workers[0].Compute.Cores = -1 }, "cores"},
-		{"worker-cores-high", func(x *v1alpha1.KubernetesCluster) { x.Spec.Workers[0].Compute.Cores = 17 }, "cores"},
-		{"worker-memory-low", func(x *v1alpha1.KubernetesCluster) { x.Spec.Workers[0].Compute.MemoryMiB = 1023 }, "memoryMiB"},
-		{"worker-memory-high", func(x *v1alpha1.KubernetesCluster) { x.Spec.Workers[0].Compute.MemoryMiB = 65537 }, "memoryMiB"},
-		{"worker-disk-low", func(x *v1alpha1.KubernetesCluster) { x.Spec.Workers[0].RootDisk.SizeGi = -5 }, "sizeGi"},
-		{"worker-disk-high", func(x *v1alpha1.KubernetesCluster) { x.Spec.Workers[0].RootDisk.SizeGi = 501 }, "sizeGi"},
-		{"worker-address", func(x *v1alpha1.KubernetesCluster) { x.Spec.Workers[0].Address = "nope" }, "address must be an IPv4 address"},
-		{"worker-ssh-keys", func(x *v1alpha1.KubernetesCluster) {
+		{"version-without-suffix", func(x *computev1.KubernetesCluster) { x.Spec.Version = "v1.36.3" }, "spec.version"},
+		{"version-with-dash", func(x *computev1.KubernetesCluster) { x.Spec.Version = "v1.36.3-k0s.1" }, "spec.version"},
+		{"version-without-v", func(x *computev1.KubernetesCluster) { x.Spec.Version = "1.36.3+k0s.1" }, "spec.version"},
+		{"no-control-plane-groups", func(x *computev1.KubernetesCluster) { x.Spec.ControlPlane.SecurityGroups = nil }, "securityGroups"},
+		{"empty-control-plane-groups", func(x *computev1.KubernetesCluster) { x.Spec.ControlPlane.SecurityGroups = []string{} }, "securityGroups"},
+		{"control-plane-address-not-ip", func(x *computev1.KubernetesCluster) { x.Spec.ControlPlane.Address = "host" }, "address must be an IPv4 address"},
+		{"control-plane-address-ipv6", func(x *computev1.KubernetesCluster) { x.Spec.ControlPlane.Address = "fd00::1" }, "address must be an IPv4 address"},
+		{"pod-cidr", func(x *computev1.KubernetesCluster) { x.Spec.Network.PodCIDR = "100.64.0.0" }, "podCIDR must be an IPv4 CIDR"},
+		{"service-cidr-ipv6", func(x *computev1.KubernetesCluster) { x.Spec.Network.ServiceCIDR = "fd00::/64" }, "serviceCIDR must be an IPv4 CIDR"},
+		{"worker-no-groups", func(x *computev1.KubernetesCluster) { x.Spec.Workers[0].SecurityGroups = nil }, "securityGroups"},
+		{"worker-name-upper", func(x *computev1.KubernetesCluster) { x.Spec.Workers[0].Name = "Big" }, "spec.workers[0].name"},
+		{"worker-cores-low", func(x *computev1.KubernetesCluster) { x.Spec.Workers[0].Compute.Cores = -1 }, "cores"},
+		{"worker-cores-high", func(x *computev1.KubernetesCluster) { x.Spec.Workers[0].Compute.Cores = 17 }, "cores"},
+		{"worker-memory-low", func(x *computev1.KubernetesCluster) { x.Spec.Workers[0].Compute.MemoryMiB = 1023 }, "memoryMiB"},
+		{"worker-memory-high", func(x *computev1.KubernetesCluster) { x.Spec.Workers[0].Compute.MemoryMiB = 65537 }, "memoryMiB"},
+		{"worker-disk-low", func(x *computev1.KubernetesCluster) { x.Spec.Workers[0].RootDisk.SizeGi = -5 }, "sizeGi"},
+		{"worker-disk-high", func(x *computev1.KubernetesCluster) { x.Spec.Workers[0].RootDisk.SizeGi = 501 }, "sizeGi"},
+		{"worker-address", func(x *computev1.KubernetesCluster) { x.Spec.Workers[0].Address = "nope" }, "address must be an IPv4 address"},
+		{"worker-ssh-keys", func(x *computev1.KubernetesCluster) {
 			for i := 0; i < 11; i++ {
 				x.Spec.Workers[0].SSHKeys = append(x.Spec.Workers[0].SSHKeys, "key"+strings.Repeat("a", i+1))
 			}
 		}, "sshKeys"},
-		{"workers-above-fifty", func(x *v1alpha1.KubernetesCluster) {
+		{"workers-above-fifty", func(x *computev1.KubernetesCluster) {
 			x.Spec.Workers = nil
 			for i := 0; i < 51; i++ {
 				x.Spec.Workers = append(x.Spec.Workers, validWorker(fmt.Sprintf("w%d", i)))
 			}
 		}, "Too many"},
-		{"worker-name-twice", func(x *v1alpha1.KubernetesCluster) { x.Spec.Workers = append(x.Spec.Workers, validWorker("a")) }, "Duplicate value"},
-		{"worker-image-name-empty", func(x *v1alpha1.KubernetesCluster) { x.Spec.Workers[0].Image.Name = "" }, "image"},
-		{"control-plane-two-replicas", func(x *v1alpha1.KubernetesCluster) { x.Spec.ControlPlane.Replicas = ptr.To(int32(2)) }, "spec.controlPlane.replicas"},
-		{"control-plane-three-replicas-with-address", func(x *v1alpha1.KubernetesCluster) {
+		{"worker-name-twice", func(x *computev1.KubernetesCluster) { x.Spec.Workers = append(x.Spec.Workers, validWorker("a")) }, "Duplicate value"},
+		{"worker-image-name-empty", func(x *computev1.KubernetesCluster) { x.Spec.Workers[0].Image.Name = "" }, "image"},
+		{"control-plane-two-replicas", func(x *computev1.KubernetesCluster) { x.Spec.ControlPlane.Replicas = ptr.To(int32(2)) }, "spec.controlPlane.replicas"},
+		{"control-plane-three-replicas-with-address", func(x *computev1.KubernetesCluster) {
 			x.Spec.ControlPlane.Replicas = ptr.To(int32(3))
 			x.Spec.ControlPlane.Address = "10.0.0.10"
 		}, "a control plane with 3 replicas gets its address from the load balancer plane"},
@@ -145,16 +146,16 @@ func TestKubernetesClusterRefusesWrongValues(t *testing.T) {
 func TestKubernetesClusterNameAndWorkerNameFitTheVMName(t *testing.T) {
 	c, _ := StartTestEnv(t)
 	cluster := validKubernetesCluster(strings.Repeat("c", 40))
-	cluster.Spec.Workers = []v1alpha1.KubernetesWorker{validWorker(strings.Repeat("w", 11))}
+	cluster.Spec.Workers = []computev1.KubernetesWorker{validWorker(strings.Repeat("w", 11))}
 	createValid(t, c, cluster)
 	tooLong := validKubernetesCluster(strings.Repeat("d", 40))
-	tooLong.Spec.Workers = []v1alpha1.KubernetesWorker{validWorker(strings.Repeat("w", 12))}
+	tooLong.Spec.Workers = []computev1.KubernetesWorker{validWorker(strings.Repeat("w", 12))}
 	createInvalid(t, c, tooLong, "the cluster name, a dash and a worker name must have at most 52 characters")
 	shortName := validKubernetesCluster("short")
-	shortName.Spec.Workers = []v1alpha1.KubernetesWorker{validWorker(strings.Repeat("w", 46)), validWorker("ok")}
+	shortName.Spec.Workers = []computev1.KubernetesWorker{validWorker(strings.Repeat("w", 46)), validWorker("ok")}
 	createValid(t, c, shortName)
 	shortTooLong := validKubernetesCluster("shorter")
-	shortTooLong.Spec.Workers = []v1alpha1.KubernetesWorker{validWorker("ok"), validWorker(strings.Repeat("w", 45))}
+	shortTooLong.Spec.Workers = []computev1.KubernetesWorker{validWorker("ok"), validWorker(strings.Repeat("w", 45))}
 	createInvalid(t, c, shortTooLong, "the cluster name, a dash and a worker name must have at most 52 characters")
 }
 
@@ -164,11 +165,11 @@ func TestKubernetesClusterAcceptsTheLimits(t *testing.T) {
 	cluster.Spec.Workers = nil
 	for i := 0; i < 50; i++ {
 		worker := validWorker(fmt.Sprintf("w%d", i))
-		worker.Compute = v1alpha1.KubernetesWorkerCompute{Cores: 16, MemoryMiB: 65536}
+		worker.Compute = computev1.KubernetesWorkerCompute{Cores: 16, MemoryMiB: 65536}
 		worker.RootDisk.SizeGi = 500
 		cluster.Spec.Workers = append(cluster.Spec.Workers, worker)
 	}
-	cluster.Spec.Workers[0].Compute = v1alpha1.KubernetesWorkerCompute{Cores: 1, MemoryMiB: 1024}
+	cluster.Spec.Workers[0].Compute = computev1.KubernetesWorkerCompute{Cores: 1, MemoryMiB: 1024}
 	cluster.Spec.Workers[0].RootDisk.SizeGi = 20
 	for i := 0; i < 10; i++ {
 		cluster.Spec.Workers[0].SSHKeys = append(cluster.Spec.Workers[0].SSHKeys, "key"+strings.Repeat("a", i+1))
@@ -186,18 +187,18 @@ func TestKubernetesClusterImmutableFields(t *testing.T) {
 
 	cases := []struct {
 		name   string
-		mutate func(*v1alpha1.KubernetesCluster)
+		mutate func(*computev1.KubernetesCluster)
 		want   string
 	}{
-		{"version", func(x *v1alpha1.KubernetesCluster) { x.Spec.Version = "v1.36.4+k0s.0" }, "version is immutable"},
-		{"subnet", func(x *v1alpha1.KubernetesCluster) { x.Spec.Network.SubnetRef = "other" }, "network is immutable"},
-		{"pod-cidr", func(x *v1alpha1.KubernetesCluster) { x.Spec.Network.PodCIDR = "100.66.0.0/16" }, "network is immutable"},
-		{"service-cidr", func(x *v1alpha1.KubernetesCluster) { x.Spec.Network.ServiceCIDR = "100.67.0.0/16" }, "network is immutable"},
-		{"control-plane-address", func(x *v1alpha1.KubernetesCluster) { x.Spec.ControlPlane.Address = "10.0.0.11" }, "address is immutable"},
-		{"control-plane-address-removed", func(x *v1alpha1.KubernetesCluster) { x.Spec.ControlPlane.Address = "" }, "address is immutable"},
-		{"worker-address", func(x *v1alpha1.KubernetesCluster) { x.Spec.Workers[0].Address = "10.0.0.21" }, "a worker address is immutable"},
-		{"worker-address-removed", func(x *v1alpha1.KubernetesCluster) { x.Spec.Workers[0].Address = "" }, "a worker address is immutable"},
-		{"worker-address-added", func(x *v1alpha1.KubernetesCluster) { x.Spec.Workers[1].Address = "10.0.0.22" }, "a worker address is immutable"},
+		{"version", func(x *computev1.KubernetesCluster) { x.Spec.Version = "v1.36.4+k0s.0" }, "version is immutable"},
+		{"subnet", func(x *computev1.KubernetesCluster) { x.Spec.Network.SubnetRef = "other" }, "network is immutable"},
+		{"pod-cidr", func(x *computev1.KubernetesCluster) { x.Spec.Network.PodCIDR = "100.66.0.0/16" }, "network is immutable"},
+		{"service-cidr", func(x *computev1.KubernetesCluster) { x.Spec.Network.ServiceCIDR = "100.67.0.0/16" }, "network is immutable"},
+		{"control-plane-address", func(x *computev1.KubernetesCluster) { x.Spec.ControlPlane.Address = "10.0.0.11" }, "address is immutable"},
+		{"control-plane-address-removed", func(x *computev1.KubernetesCluster) { x.Spec.ControlPlane.Address = "" }, "address is immutable"},
+		{"worker-address", func(x *computev1.KubernetesCluster) { x.Spec.Workers[0].Address = "10.0.0.21" }, "a worker address is immutable"},
+		{"worker-address-removed", func(x *computev1.KubernetesCluster) { x.Spec.Workers[0].Address = "" }, "a worker address is immutable"},
+		{"worker-address-added", func(x *computev1.KubernetesCluster) { x.Spec.Workers[1].Address = "10.0.0.22" }, "a worker address is immutable"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -249,7 +250,7 @@ func TestKubernetesClusterWithoutWorkersCanGainAndLoseThem(t *testing.T) {
 	cluster.Spec.Workers = nil
 	createValid(t, c, cluster)
 	fresh := getKubernetesCluster(t, c, "no-workers")
-	fresh.Spec.Workers = []v1alpha1.KubernetesWorker{validWorker("a")}
+	fresh.Spec.Workers = []computev1.KubernetesWorker{validWorker("a")}
 	if err := c.Update(ctx, fresh); err != nil {
 		t.Fatalf("a cluster without workers must accept a worker: %v", err)
 	}

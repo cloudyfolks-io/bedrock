@@ -11,7 +11,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/ssa"
 )
 
@@ -92,7 +92,7 @@ func WriteInventory(ctx context.Context, c client.Client, inv Inventory) error {
 	}
 	cm := &corev1.ConfigMap{
 		TypeMeta:   metav1.TypeMeta{APIVersion: "v1", Kind: "ConfigMap"},
-		ObjectMeta: metav1.ObjectMeta{Namespace: SystemNamespace, Name: InventoryConfigMapName, Labels: map[string]string{v1alpha1.LabelKind: "Inventory", v1alpha1.LabelName: InventoryConfigMapName}},
+		ObjectMeta: metav1.ObjectMeta{Namespace: SystemNamespace, Name: InventoryConfigMapName, Labels: map[string]string{commonv1.LabelKind: "Inventory", commonv1.LabelName: InventoryConfigMapName}},
 		Data:       map[string]string{inventoryKey: string(raw)},
 	}
 	return ssa.Apply(ctx, c, cm, FieldManager)

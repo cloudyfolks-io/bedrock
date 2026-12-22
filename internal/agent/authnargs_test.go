@@ -13,7 +13,7 @@ import (
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/authn/apiserver"
 	"github.com/cloudyfolks-io/bedrock/internal/host"
 )
@@ -50,7 +50,7 @@ func apiserverCmdline(t *testing.T, root string, args ...string) {
 func newAuthnArgsFixture(t *testing.T, node, role string) authnArgsFixture {
 	t.Helper()
 	h := hostWithRole(node, role)
-	h.Annotations = map[string]string{v1alpha1.AnnotationAuthnRestart: time.Now().UTC().Format(time.RFC3339)}
+	h.Annotations = map[string]string{platformv1.AnnotationAuthnRestart: time.Now().UTC().Format(time.RFC3339)}
 	if err := k8sClient.Create(context.Background(), &h); err != nil {
 		t.Fatal(err)
 	}
@@ -105,13 +105,13 @@ func (f authnArgsFixture) restarts() int {
 
 func (f authnArgsFixture) setGrant(t *testing.T, value *string) {
 	t.Helper()
-	var current v1alpha1.Host
+	var current platformv1.Host
 	if err := k8sClient.Get(context.Background(), client.ObjectKey{Name: f.node}, &current); err != nil {
 		t.Fatal(err)
 	}
 	current.Annotations = map[string]string{}
 	if value != nil {
-		current.Annotations[v1alpha1.AnnotationAuthnRestart] = *value
+		current.Annotations[platformv1.AnnotationAuthnRestart] = *value
 	}
 	if err := k8sClient.Update(context.Background(), &current); err != nil {
 		t.Fatal(err)
@@ -119,7 +119,7 @@ func (f authnArgsFixture) setGrant(t *testing.T, value *string) {
 }
 
 func TestEnableAuthnArgsRestartsTheControllerOnce(t *testing.T) {
-	f := newAuthnArgsFixture(t, "cp-args-once", v1alpha1.RoleControlPlane)
+	f := newAuthnArgsFixture(t, "cp-args-once", platformv1.RoleControlPlane)
 	deps := f.restartsWithFlags(t)
 	if err := EnableAuthnArgs(context.Background(), k8sClient, deps); err != nil {
 		t.Fatal(err)
@@ -140,7 +140,7 @@ func TestEnableAuthnArgsRestartsTheControllerOnce(t *testing.T) {
 }
 
 func TestEnableAuthnArgsNeverLoopsRestarts(t *testing.T) {
-	f := newAuthnArgsFixture(t, "cp-args-loop", v1alpha1.RoleControlPlane)
+	f := newAuthnArgsFixture(t, "cp-args-loop", platformv1.RoleControlPlane)
 	deps := f.deps
 	deps.Exec = restartHost{FakeExec: f.exec, onRestart: func() { fakeAPIServer(t, deps.Root, time.Now().Add(time.Minute)) }}
 	if err := EnableAuthnArgs(context.Background(), k8sClient, deps); err != nil {
@@ -157,7 +157,7 @@ func TestEnableAuthnArgsNeverLoopsRestarts(t *testing.T) {
 }
 
 func TestEnableAuthnArgsRetriesAFailedRestartOnALaterTick(t *testing.T) {
-	f := newAuthnArgsFixture(t, "cp-args-retry", v1alpha1.RoleControlPlane)
+	f := newAuthnArgsFixture(t, "cp-args-retry", platformv1.RoleControlPlane)
 	f.exec.Errors = map[string]error{restartCall: errors.New("unit busy")}
 	if err := EnableAuthnArgs(context.Background(), k8sClient, f.deps); err == nil || !strings.Contains(err.Error(), "unit busy") {
 		t.Fatalf("error %v", err)
@@ -176,7 +176,7 @@ func TestEnableAuthnArgsRetriesAFailedRestartOnALaterTick(t *testing.T) {
 }
 
 func TestEnableAuthnArgsWaitsForTheOperatorGrant(t *testing.T) {
-	stale := time.Now().Add(-v1alpha1.AuthnRestartGrantLifetime - time.Minute).UTC().Format(time.RFC3339)
+	stale := time.Now().Add(-platformv1.AuthnRestartGrantLifetime - time.Minute).UTC().Format(time.RFC3339)
 	cases := map[string]*string{
 		"no grant":         nil,
 		"stale grant":      &stale,
@@ -184,7 +184,7 @@ func TestEnableAuthnArgsWaitsForTheOperatorGrant(t *testing.T) {
 	}
 	for name, grant := range cases {
 		t.Run(name, func(t *testing.T) {
-			f := newAuthnArgsFixture(t, "cp-args-"+strings.ReplaceAll(name, " ", "-"), v1alpha1.RoleControlPlane)
+			f := newAuthnArgsFixture(t, "cp-args-"+strings.ReplaceAll(name, " ", "-"), platformv1.RoleControlPlane)
 			f.setGrant(t, grant)
 			deps := f.restartsWithFlags(t)
 			if err := EnableAuthnArgs(context.Background(), k8sClient, deps); err != nil {
@@ -210,13 +210,13 @@ func TestEnableAuthnArgsLeavesOtherHosts(t *testing.T) {
 		node, role string
 		change     func(t *testing.T, f authnArgsFixture)
 	}{
-		"worker": {"wk-args", v1alpha1.RoleWorkload, func(*testing.T, authnArgsFixture) {}},
-		"no authn files": {"cp-args-nofiles", v1alpha1.RoleControlPlane, func(t *testing.T, f authnArgsFixture) {
+		"worker": {"wk-args", platformv1.RoleWorkload, func(*testing.T, authnArgsFixture) {}},
+		"no authn files": {"cp-args-nofiles", platformv1.RoleControlPlane, func(t *testing.T, f authnArgsFixture) {
 			if err := os.Remove(filepath.Join(f.deps.Root, "etc/bedrock/authn/webhook.kubeconfig")); err != nil {
 				t.Fatal(err)
 			}
 		}},
-		"flags already running": {"cp-args-running", v1alpha1.RoleControlPlane, func(t *testing.T, f authnArgsFixture) {
+		"flags already running": {"cp-args-running", platformv1.RoleControlPlane, func(t *testing.T, f authnArgsFixture) {
 			apiserverCmdline(t, f.deps.Root, "--authentication-config=/etc/bedrock/authn/authentication.yaml")
 		}},
 	}
@@ -235,7 +235,7 @@ func TestEnableAuthnArgsLeavesOtherHosts(t *testing.T) {
 }
 
 func controllerService() k0sService {
-	return k0sServiceOf(hostWithRole("any", v1alpha1.RoleControlPlane))
+	return k0sServiceOf(hostWithRole("any", platformv1.RoleControlPlane))
 }
 
 func (f authnArgsFixture) runsWithFlagAndConfig(t *testing.T) {
@@ -270,7 +270,7 @@ func TestAuthnRestartWanted(t *testing.T) {
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
-			f := newAuthnArgsFixture(t, "cp-wanted-"+strings.ReplaceAll(strings.SplitN(name, ":", 2)[0], " ", "-"), v1alpha1.RoleControlPlane)
+			f := newAuthnArgsFixture(t, "cp-wanted-"+strings.ReplaceAll(strings.SplitN(name, ":", 2)[0], " ", "-"), platformv1.RoleControlPlane)
 			tc.change(t, f)
 			wanted, known := authnRestartWanted(f.deps.Root, controllerService())
 			if wanted != tc.want || !known {
@@ -278,15 +278,15 @@ func TestAuthnRestartWanted(t *testing.T) {
 			}
 		})
 	}
-	f := newAuthnArgsFixture(t, "wk-wanted", v1alpha1.RoleWorkload)
+	f := newAuthnArgsFixture(t, "wk-wanted", platformv1.RoleWorkload)
 	touch(t, filepath.Join(f.deps.Root, "etc/bedrock/authn/webhook.kubeconfig"), time.Now())
-	if wanted, _ := authnRestartWanted(f.deps.Root, k0sServiceOf(hostWithRole("wk", v1alpha1.RoleWorkload))); wanted {
+	if wanted, _ := authnRestartWanted(f.deps.Root, k0sServiceOf(hostWithRole("wk", platformv1.RoleWorkload))); wanted {
 		t.Fatal("a worker never restarts for authn")
 	}
 }
 
 func TestAuthnRestartWantedIsUnknownWithoutAKubeAPIServer(t *testing.T) {
-	f := newAuthnArgsFixture(t, "cp-unknown-state", v1alpha1.RoleControlPlane)
+	f := newAuthnArgsFixture(t, "cp-unknown-state", platformv1.RoleControlPlane)
 	if err := os.RemoveAll(filepath.Join(f.deps.Root, "proc")); err != nil {
 		t.Fatal(err)
 	}
@@ -302,7 +302,7 @@ func TestAuthnRestartWantedIsUnknownWithoutAKubeAPIServer(t *testing.T) {
 }
 
 func TestEnableAuthnArgsRestartsForAChangedWebhook(t *testing.T) {
-	f := newAuthnArgsFixture(t, "cp-args-webhook", v1alpha1.RoleControlPlane)
+	f := newAuthnArgsFixture(t, "cp-args-webhook", platformv1.RoleControlPlane)
 	f.runsWithFlagAndConfig(t)
 	touch(t, filepath.Join(f.deps.Root, "etc/bedrock/authn/webhook.kubeconfig"), time.Now())
 	deps := f.restartsWithFlags(t)
@@ -330,7 +330,7 @@ func TestEnableAuthnArgsRestartsForAChangedWebhook(t *testing.T) {
 }
 
 func TestAuthnRestartProblemWaitsForTheWebhookFile(t *testing.T) {
-	f := newAuthnArgsFixture(t, "cp-problem-webhook", v1alpha1.RoleControlPlane)
+	f := newAuthnArgsFixture(t, "cp-problem-webhook", platformv1.RoleControlPlane)
 	f.runsWithFlagAndConfig(t)
 	webhook := filepath.Join(f.deps.Root, "etc/bedrock/authn/webhook.kubeconfig")
 	touch(t, webhook, time.Now())

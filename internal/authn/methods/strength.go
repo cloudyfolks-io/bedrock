@@ -4,7 +4,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	iamv1 "github.com/cloudyfolks-io/bedrock/api/iam/v1alpha1"
 )
 
 const minPasswordLength = 12
@@ -25,7 +25,7 @@ var (
 )
 
 // CheckPassword has no upper limit: argon2id reads the whole password.
-func CheckPassword(user v1alpha1.User, password string) error {
+func CheckPassword(user iamv1.User, password string) error {
 	if utf8.RuneCountInString(password) < minPasswordLength {
 		return ErrPasswordTooShort
 	}

@@ -9,7 +9,8 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	computev1 "github.com/cloudyfolks-io/bedrock/api/compute/v1alpha1"
+	networkv1 "github.com/cloudyfolks-io/bedrock/api/network/v1alpha1"
 )
 
 func takenOf(addresses ...string) map[netip.Addr]bool {
@@ -22,7 +23,7 @@ func takenOf(addresses ...string) map[netip.Addr]bool {
 
 func TestLowestFreeAddress(t *testing.T) {
 	cases := map[string]struct {
-		subnet v1alpha1.Subnet
+		subnet networkv1.Subnet
 		taken  map[netip.Addr]bool
 		want   string
 	}{
@@ -43,7 +44,7 @@ func TestLowestFreeAddress(t *testing.T) {
 }
 
 func TestLowestFreeAddressOfAFullSubnet(t *testing.T) {
-	subnet := v1alpha1.Subnet{Spec: v1alpha1.SubnetSpec{CIDR: "10.100.0.0/30"}}
+	subnet := networkv1.Subnet{Spec: networkv1.SubnetSpec{CIDR: "10.100.0.0/30"}}
 	got, err := LowestFreeAddress(subnet, takenOf())
 	if err != nil || got != "10.100.0.2" {
 		t.Fatalf("got %q %v", got, err)
@@ -51,7 +52,7 @@ func TestLowestFreeAddressOfAFullSubnet(t *testing.T) {
 	if _, err := LowestFreeAddress(subnet, takenOf("10.100.0.2")); !errors.Is(err, ErrNoFreeAddress) {
 		t.Fatalf("err %v", err)
 	}
-	if _, err := LowestFreeAddress(v1alpha1.Subnet{Spec: v1alpha1.SubnetSpec{CIDR: "nonsense"}}, takenOf()); err == nil {
+	if _, err := LowestFreeAddress(networkv1.Subnet{Spec: networkv1.SubnetSpec{CIDR: "nonsense"}}, takenOf()); err == nil {
 		t.Fatal("a bad CIDR was accepted")
 	}
 }
@@ -60,7 +61,7 @@ func TestTakenAddressesReadFabricIPsMachinesContainersAndReservations(t *testing
 	c, _ := testEnv(t)
 	ctx := context.Background()
 	namespace := newNamespace(t, unique(t, "alloc"), "p")
-	subnet := v1alpha1.Subnet{ObjectMeta: metav1.ObjectMeta{Name: "default", Namespace: namespace}, Spec: v1alpha1.SubnetSpec{NetworkRef: "n", CIDR: "10.100.0.0/24"}}
+	subnet := networkv1.Subnet{ObjectMeta: metav1.ObjectMeta{Name: "default", Namespace: namespace}, Spec: networkv1.SubnetSpec{NetworkRef: "n", CIDR: "10.100.0.0/24"}}
 
 	ip := fabricIP(unique(t, "ip"), namespace, "pod-1", "10.100.0.2")
 	ip.SetLabels(map[string]string{labelFabricSubnet: FabricName(namespace, "default")})
@@ -71,12 +72,12 @@ func TestTakenAddressesReadFabricIPsMachinesContainersAndReservations(t *testing
 			t.Fatal(err)
 		}
 	}
-	machine := &v1alpha1.VirtualMachine{ObjectMeta: metav1.ObjectMeta{Name: "vm", Namespace: namespace}, Spec: v1alpha1.VirtualMachineSpec{
-		InstanceType: "small", RootDisk: v1alpha1.VMRootDisk{SizeGi: 10},
-		Networks: []v1alpha1.VMNetwork{{SubnetRef: "default", Address: "10.100.0.4"}, {SubnetRef: "other", Address: "10.100.0.5"}},
+	machine := &computev1.VirtualMachine{ObjectMeta: metav1.ObjectMeta{Name: "vm", Namespace: namespace}, Spec: computev1.VirtualMachineSpec{
+		InstanceType: "small", RootDisk: computev1.VMRootDisk{SizeGi: 10},
+		Networks: []computev1.VMNetwork{{SubnetRef: "default", Address: "10.100.0.4"}, {SubnetRef: "other", Address: "10.100.0.5"}},
 	}}
-	pinned := &v1alpha1.Container{ObjectMeta: metav1.ObjectMeta{Name: "pinned", Namespace: namespace}, Spec: v1alpha1.ContainerSpec{Image: "x", Network: v1alpha1.ContainerNetwork{Address: "10.100.0.6"}}}
-	elsewhere := &v1alpha1.Container{ObjectMeta: metav1.ObjectMeta{Name: "elsewhere", Namespace: namespace}, Spec: v1alpha1.ContainerSpec{Image: "x", Network: v1alpha1.ContainerNetwork{SubnetRef: "other", Address: "10.100.0.7"}}}
+	pinned := &computev1.Container{ObjectMeta: metav1.ObjectMeta{Name: "pinned", Namespace: namespace}, Spec: computev1.ContainerSpec{Image: "x", Network: computev1.ContainerNetwork{Address: "10.100.0.6"}}}
+	elsewhere := &computev1.Container{ObjectMeta: metav1.ObjectMeta{Name: "elsewhere", Namespace: namespace}, Spec: computev1.ContainerSpec{Image: "x", Network: computev1.ContainerNetwork{SubnetRef: "other", Address: "10.100.0.7"}}}
 	for _, obj := range []client.Object{machine, pinned, elsewhere} {
 		if err := c.Create(ctx, obj); err != nil {
 			t.Fatal(err)

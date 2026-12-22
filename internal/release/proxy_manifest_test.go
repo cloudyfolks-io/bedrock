@@ -1,6 +1,7 @@
 package release
 
 import (
+	bedrockapi "github.com/cloudyfolks-io/bedrock/api"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -84,7 +85,7 @@ type crdKind struct {
 func bedrockKinds(t *testing.T) []crdKind {
 	t.Helper()
 	dir := filepath.Join("..", "..", "manifests", "00-crds")
-	files, err := filepath.Glob(filepath.Join(dir, "bedrock.cloudyfolks.io_*.yaml"))
+	files, err := filepath.Glob(filepath.Join(dir, "*.cloudyfolks.io_*.yaml"))
 	if err != nil || len(files) == 0 {
 		t.Fatalf("CRD files: %v, %v", files, err)
 	}
@@ -193,16 +194,19 @@ func TestProxyNamespaceComesFirst(t *testing.T) {
 	}
 }
 
+func groupOf(resource string) string {
+	return bedrockapi.GroupVersionOfResource(resource).Group
+}
+
 func TestProxyBaseRoleHoldsNoAuthnKindsAndNoBroadWrites(t *testing.T) {
 	objects := proxyManifest(t, "10-rbac.yaml")
 	base := rulesOf(findObject(t, objects, "ClusterRole", "bedrock-proxy-base"))
-	group := "bedrock.cloudyfolks.io"
 	for _, kind := range bedrockKinds(t) {
 		if !slices.Contains(authnPlurals, kind.plural) {
 			continue
 		}
 		for _, verb := range []string{"get", "list", "watch", "patch", "update", "create", "delete"} {
-			if allows(base, group, kind.plural, verb) {
+			if allows(base, groupOf(kind.plural), kind.plural, verb) {
 				t.Errorf("the base role allows %s on the authn kind %s", verb, kind.plural)
 			}
 		}
@@ -210,7 +214,7 @@ func TestProxyBaseRoleHoldsNoAuthnKindsAndNoBroadWrites(t *testing.T) {
 	for _, kind := range bedrockKinds(t) {
 		for _, resource := range []string{kind.plural, kind.plural + "/status"} {
 			for _, verb := range []string{"watch", "update", "delete", "deletecollection"} {
-				if allows(base, group, resource, verb) {
+				if allows(base, groupOf(resource), resource, verb) {
 					t.Errorf("the base role allows %s on %s", verb, resource)
 				}
 			}
@@ -218,17 +222,17 @@ func TestProxyBaseRoleHoldsNoAuthnKindsAndNoBroadWrites(t *testing.T) {
 	}
 	for _, resource := range []string{"hosts", "clusters", "clusterconfigs", "addons", "tenants"} {
 		for _, verb := range []string{"get", "list", "patch"} {
-			if allows(base, group, resource, verb) {
+			if allows(base, groupOf(resource), resource, verb) {
 				t.Errorf("the base role allows %s on %s", verb, resource)
 			}
 		}
 	}
-	if !allows(base, group, "projects", "list") || !allows(base, group, "settings", "get") {
+	if !allows(base, groupOf("projects"), "projects", "list") || !allows(base, groupOf("settings"), "settings", "get") {
 		t.Error("the base role needs projects list and settings get for the proxy itself")
 	}
 	local := rulesOf(findObject(t, objects, "Role", "bedrock-proxy"))
 	for _, plural := range []string{"sessions", "users"} {
-		if !allows(local, group, plural, "get") || allows(local, group, plural, "list") {
+		if !allows(local, groupOf(plural), plural, "get") || allows(local, groupOf(plural), plural, "list") {
 			t.Errorf("Role bedrock-proxy must allow only get on %s", plural)
 		}
 	}

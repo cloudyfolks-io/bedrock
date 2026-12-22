@@ -8,17 +8,17 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/validation"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	databasev1 "github.com/cloudyfolks-io/bedrock/api/database/v1alpha1"
 )
 
 const digitUID = "865fc718-4387-45ac-aa66-45e11af2a021"
 
 func TestAUidThatStartsWithADigitStillGivesValidObjectNamesAndKeepsTheBackupPathOnTheUid(t *testing.T) {
-	db := v1alpha1.Database{
+	db := databasev1.Database{
 		ObjectMeta: metav1.ObjectMeta{Name: "orders", Namespace: "acme-web", UID: digitUID},
-		Spec:       v1alpha1.DatabaseSpec{Engine: v1alpha1.DatabaseEnginePostgreSQL, Version: "17", StorageGi: 10, Backup: v1alpha1.DatabaseBackupSpec{Enabled: true}},
+		Spec:       databasev1.DatabaseSpec{Engine: databasev1.DatabaseEnginePostgreSQL, Version: "17", StorageGi: 10, Backup: databasev1.DatabaseBackupSpec{Enabled: true}},
 	}
-	class := v1alpha1.DatabaseClass{Spec: v1alpha1.DatabaseClassSpec{CPU: resource.MustParse("500m"), Memory: resource.MustParse("1Gi")}}
+	class := databasev1.DatabaseClass{Spec: databasev1.DatabaseClassSpec{CPU: resource.MustParse("500m"), Memory: resource.MustParse("1Gi")}}
 	r := &Reconciler{}
 	spec := r.specOf(&flow{db: &db, project: goldenProject(), cfg: Config{BackupBucket: "backups"}, catalog: Catalog{Class: class}})
 	objects, err := renderFor(db.Spec.Engine, spec)

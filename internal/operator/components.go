@@ -17,7 +17,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/release"
 	"github.com/cloudyfolks-io/bedrock/internal/roles"
 )
@@ -88,7 +88,7 @@ func prepareComponentRollout(env rolloutEnv) func(context.Context, release.Group
 	}
 }
 
-func componentHook(env rolloutEnv, cluster v1alpha1.Cluster) func(context.Context, release.Group) error {
+func componentHook(env rolloutEnv, cluster platformv1.Cluster) func(context.Context, release.Group) error {
 	return func(ctx context.Context, group release.Group) error {
 		switch group.Name {
 		case "rook-csi":
@@ -323,7 +323,7 @@ func podReady(pod corev1.Pod) bool {
 	return false
 }
 
-func waitForAddon(ctx context.Context, env rolloutEnv, cluster v1alpha1.Cluster, addon Addon) error {
+func waitForAddon(ctx context.Context, env rolloutEnv, cluster platformv1.Cluster, addon Addon) error {
 	reconciler := &AddonReconciler{Client: env.Client, Bundle: env.Bundle}
 	err := waitUntil(ctx, env.PollInterval, func(ctx context.Context) (bool, string, error) {
 		input, err := reconciler.input(ctx, cluster)

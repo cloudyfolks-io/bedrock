@@ -8,7 +8,8 @@ import (
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	computev1 "github.com/cloudyfolks-io/bedrock/api/compute/v1alpha1"
 )
 
 func worker(name, phase string) WorkerView {
@@ -24,21 +25,21 @@ func TestDecideClusterTable(t *testing.T) {
 		phase     string
 		reason    string
 	}{
-		{"control plane pending", ControlPlaneView{}, nil, false, v1alpha1.KubernetesClusterPhaseProvisioning, ReasonControlPlaneNotReady},
-		{"control plane pending with workers", ControlPlaneView{}, []WorkerView{worker("a", "Running")}, false, v1alpha1.KubernetesClusterPhaseProvisioning, ReasonControlPlaneNotReady},
-		{"no workers", ControlPlaneView{Ready: true}, nil, false, v1alpha1.KubernetesClusterPhaseReady, ReasonReady},
-		{"worker without a VM", ControlPlaneView{Ready: true}, []WorkerView{worker("a", "")}, false, v1alpha1.KubernetesClusterPhaseProvisioning, ReasonWorkersNotReady},
-		{"worker starting", ControlPlaneView{Ready: true}, []WorkerView{worker("a", "Starting")}, false, v1alpha1.KubernetesClusterPhaseProvisioning, ReasonWorkersNotReady},
-		{"one of two running", ControlPlaneView{Ready: true}, []WorkerView{worker("a", "Running"), worker("b", "Starting")}, false, v1alpha1.KubernetesClusterPhaseProvisioning, ReasonWorkersNotReady},
-		{"all running", ControlPlaneView{Ready: true}, []WorkerView{worker("a", "Running"), worker("b", "Running")}, false, v1alpha1.KubernetesClusterPhaseReady, ReasonReady},
-		{"migrating counts as running", ControlPlaneView{Ready: true}, []WorkerView{worker("a", "Migrating")}, false, v1alpha1.KubernetesClusterPhaseReady, ReasonReady},
-		{"worker failed", ControlPlaneView{Ready: true}, []WorkerView{worker("a", "Running"), worker("b", "Failed")}, false, v1alpha1.KubernetesClusterPhaseFailed, ReasonWorkerFailed},
-		{"worker stopped by someone", ControlPlaneView{Ready: true}, []WorkerView{worker("a", "Stopped")}, false, v1alpha1.KubernetesClusterPhaseProvisioning, ReasonWorkersNotReady},
-		{"suspending", ControlPlaneView{Ready: true}, []WorkerView{worker("a", "Stopped"), worker("b", "Stopping")}, true, v1alpha1.KubernetesClusterPhaseProvisioning, ReasonSuspending},
-		{"suspended", ControlPlaneView{Ready: true}, []WorkerView{worker("a", "Stopped"), worker("b", "Stopped")}, true, v1alpha1.KubernetesClusterPhaseSuspended, ReasonSuspended},
-		{"suspended without workers", ControlPlaneView{Ready: true}, nil, true, v1alpha1.KubernetesClusterPhaseSuspended, ReasonSuspended},
-		{"suspended with a missing VM", ControlPlaneView{Ready: true}, []WorkerView{worker("a", "Stopped"), worker("b", "")}, true, v1alpha1.KubernetesClusterPhaseProvisioning, ReasonSuspending},
-		{"suspended but the control plane is down", ControlPlaneView{}, []WorkerView{worker("a", "Stopped")}, true, v1alpha1.KubernetesClusterPhaseProvisioning, ReasonControlPlaneNotReady},
+		{"control plane pending", ControlPlaneView{}, nil, false, computev1.KubernetesClusterPhaseProvisioning, ReasonControlPlaneNotReady},
+		{"control plane pending with workers", ControlPlaneView{}, []WorkerView{worker("a", "Running")}, false, computev1.KubernetesClusterPhaseProvisioning, ReasonControlPlaneNotReady},
+		{"no workers", ControlPlaneView{Ready: true}, nil, false, computev1.KubernetesClusterPhaseReady, ReasonReady},
+		{"worker without a VM", ControlPlaneView{Ready: true}, []WorkerView{worker("a", "")}, false, computev1.KubernetesClusterPhaseProvisioning, ReasonWorkersNotReady},
+		{"worker starting", ControlPlaneView{Ready: true}, []WorkerView{worker("a", "Starting")}, false, computev1.KubernetesClusterPhaseProvisioning, ReasonWorkersNotReady},
+		{"one of two running", ControlPlaneView{Ready: true}, []WorkerView{worker("a", "Running"), worker("b", "Starting")}, false, computev1.KubernetesClusterPhaseProvisioning, ReasonWorkersNotReady},
+		{"all running", ControlPlaneView{Ready: true}, []WorkerView{worker("a", "Running"), worker("b", "Running")}, false, computev1.KubernetesClusterPhaseReady, ReasonReady},
+		{"migrating counts as running", ControlPlaneView{Ready: true}, []WorkerView{worker("a", "Migrating")}, false, computev1.KubernetesClusterPhaseReady, ReasonReady},
+		{"worker failed", ControlPlaneView{Ready: true}, []WorkerView{worker("a", "Running"), worker("b", "Failed")}, false, computev1.KubernetesClusterPhaseFailed, ReasonWorkerFailed},
+		{"worker stopped by someone", ControlPlaneView{Ready: true}, []WorkerView{worker("a", "Stopped")}, false, computev1.KubernetesClusterPhaseProvisioning, ReasonWorkersNotReady},
+		{"suspending", ControlPlaneView{Ready: true}, []WorkerView{worker("a", "Stopped"), worker("b", "Stopping")}, true, computev1.KubernetesClusterPhaseProvisioning, ReasonSuspending},
+		{"suspended", ControlPlaneView{Ready: true}, []WorkerView{worker("a", "Stopped"), worker("b", "Stopped")}, true, computev1.KubernetesClusterPhaseSuspended, ReasonSuspended},
+		{"suspended without workers", ControlPlaneView{Ready: true}, nil, true, computev1.KubernetesClusterPhaseSuspended, ReasonSuspended},
+		{"suspended with a missing VM", ControlPlaneView{Ready: true}, []WorkerView{worker("a", "Stopped"), worker("b", "")}, true, computev1.KubernetesClusterPhaseProvisioning, ReasonSuspending},
+		{"suspended but the control plane is down", ControlPlaneView{}, []WorkerView{worker("a", "Stopped")}, true, computev1.KubernetesClusterPhaseProvisioning, ReasonControlPlaneNotReady},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -60,13 +61,13 @@ func TestStatusOfReadyCluster(t *testing.T) {
 	}
 	observed.KubeconfigSecret = "prod-kubeconfig"
 	status := StatusOf(cluster, nil, observed, "10.100.0.10", epoch)
-	if status.Phase != v1alpha1.KubernetesClusterPhaseReady || status.ObservedGeneration != 4 {
+	if status.Phase != computev1.KubernetesClusterPhaseReady || status.ObservedGeneration != 4 {
 		t.Fatalf("status %+v", status)
 	}
 	if status.ControlPlane.Address != "10.100.0.10" || !status.ControlPlane.Ready || status.Endpoint != "https://10.100.0.10:6443" || status.KubeconfigSecret != "prod-kubeconfig" {
 		t.Errorf("status %+v", status)
 	}
-	if len(status.Workers) != 1 || status.Workers[0] != (v1alpha1.KubernetesWorkerStatus{Name: "a", Phase: "Running", VM: "prod-a"}) {
+	if len(status.Workers) != 1 || status.Workers[0] != (computev1.KubernetesWorkerStatus{Name: "a", Phase: "Running", VM: "prod-a"}) {
 		t.Errorf("workers %+v", status.Workers)
 	}
 	condition := status.Conditions[0]
@@ -78,7 +79,7 @@ func TestStatusOfReadyCluster(t *testing.T) {
 func TestStatusOfAGatedClusterIsPendingAndKeepsTheAddress(t *testing.T) {
 	cluster := testCluster()
 	status := StatusOf(cluster, &Gate{Reason: ReasonSubnetNotReady, Message: "m"}, Observed{}, "10.100.0.10", epoch)
-	if status.Phase != v1alpha1.KubernetesClusterPhasePending || status.ControlPlane.Address != "10.100.0.10" || status.Endpoint == "" {
+	if status.Phase != computev1.KubernetesClusterPhasePending || status.ControlPlane.Address != "10.100.0.10" || status.Endpoint == "" {
 		t.Fatalf("status %+v", status)
 	}
 	condition := status.Conditions[0]
@@ -156,7 +157,7 @@ func TestTheClusterConditionCarriesTheReasonOfTheWorkerVM(t *testing.T) {
 	oneWorker(t, h)
 	vm, _ := h.vm("prod-a")
 	vm.Status.Phase = "Starting"
-	vm.Status.Conditions = []metav1.Condition{{Type: v1alpha1.ConditionReady, Status: metav1.ConditionFalse, Reason: "NameConflict", Message: `the name of the Secret "prod-a-cloudinit" is used by an object that this resource does not own`, LastTransitionTime: metav1.Now()}}
+	vm.Status.Conditions = []metav1.Condition{{Type: commonv1.ConditionReady, Status: metav1.ConditionFalse, Reason: "NameConflict", Message: `the name of the Secret "prod-a-cloudinit" is used by an object that this resource does not own`, LastTransitionTime: metav1.Now()}}
 	if err := h.client.Status().Update(context.Background(), &vm); err != nil {
 		t.Fatal(err)
 	}

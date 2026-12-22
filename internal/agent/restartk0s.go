@@ -17,7 +17,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/k0s"
 )
 
@@ -82,11 +82,11 @@ func RestartK0s(ctx context.Context, c client.Client, deps Deps, controller, wit
 // fresh as the operator that wrote it.
 func requireDrained(ctx context.Context, c client.Client, node string) error {
 	const override = "; --without-maintenance restarts anyway, and VMs on this host can stop"
-	var own v1alpha1.Host
+	var own platformv1.Host
 	if err := c.Get(ctx, client.ObjectKey{Name: node}, &own); err != nil {
 		return fmt.Errorf("cannot read the Host %s: %w"+override, node, err)
 	}
-	if !v1alpha1.InMaintenance(own) {
+	if !platformv1.InMaintenance(own) {
 		return fmt.Errorf("the host %s is not in maintenance and drained; run bedrock node maintenance on %s --wait on a controller"+override, node, node)
 	}
 	var pods corev1.PodList
@@ -124,7 +124,7 @@ func requireImported(ctx context.Context, deps Deps, unit string, out io.Writer)
 		pending = appendMissing(pending, tarball.linkName())
 	}
 	if len(pending) > 0 {
-		return fmt.Errorf("bedrock-agent still imports %d image files, such as %s; try again when it is done. If it does not end, see the condition %s of the Host; systemctl restart %s restarts without this check", len(pending), pending[0], v1alpha1.ConditionImagesImported, unit)
+		return fmt.Errorf("bedrock-agent still imports %d image files, such as %s; try again when it is done. If it does not end, see the condition %s of the Host; systemctl restart %s restarts without this check", len(pending), pending[0], platformv1.ConditionImagesImported, unit)
 	}
 	return nil
 }
@@ -132,13 +132,13 @@ func requireImported(ctx context.Context, deps Deps, unit string, out io.Writer)
 // handOffController refuses a restart that the other controllers cannot
 // cover, and then moves the API VIP and the etcd leadership to them.
 func handOffController(ctx context.Context, c client.Client, deps Deps, out io.Writer) error {
-	var hosts v1alpha1.HostList
+	var hosts platformv1.HostList
 	if err := c.List(ctx, &hosts); err != nil {
 		return fmt.Errorf("cannot list the hosts: %w", err)
 	}
 	var others []string
 	for _, h := range hosts.Items {
-		if h.Name != deps.Node && v1alpha1.HostHasRole(h, v1alpha1.RoleControlPlane) {
+		if h.Name != deps.Node && platformv1.HostHasRole(h, platformv1.RoleControlPlane) {
 			others = append(others, h.Name)
 		}
 	}

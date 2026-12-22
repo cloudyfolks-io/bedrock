@@ -20,7 +20,9 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	computev1 "github.com/cloudyfolks-io/bedrock/api/compute/v1alpha1"
+	bedrockstoragev1 "github.com/cloudyfolks-io/bedrock/api/storage/v1alpha1"
 )
 
 const sizeBytesAnnotation = "bedrock.cloudyfolks.io/size-bytes"
@@ -74,7 +76,7 @@ func (r *VolumeSnapshotReconciler) now() time.Time {
 }
 
 func (r *VolumeSnapshotReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
-	var snapshot v1alpha1.VolumeSnapshot
+	var snapshot bedrockstoragev1.VolumeSnapshot
 	if err := r.Client.Get(ctx, req.NamespacedName, &snapshot); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
@@ -95,7 +97,7 @@ func (r *VolumeSnapshotReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 	return ctrl.Result{RequeueAfter: done.Requeue}, r.writeStatus(ctx, snapshot, done)
 }
 
-func (r *VolumeSnapshotReconciler) converge(ctx context.Context, snapshot v1alpha1.VolumeSnapshot) (snapshotOutcome, error) {
+func (r *VolumeSnapshotReconciler) converge(ctx context.Context, snapshot bedrockstoragev1.VolumeSnapshot) (snapshotOutcome, error) {
 	var ns corev1.Namespace
 	if err := r.Client.Get(ctx, client.ObjectKey{Name: snapshot.Namespace}, &ns); err != nil {
 		return snapshotOutcome{}, err
@@ -131,15 +133,15 @@ func (r *VolumeSnapshotReconciler) converge(ctx context.Context, snapshot v1alph
 	return r.observe(ctx, snapshot)
 }
 
-func (r *VolumeSnapshotReconciler) observeRetained(ctx context.Context, snapshot v1alpha1.VolumeSnapshot, missing *Gate) (snapshotOutcome, error) {
-	unavailable := snapshotOutcome{Gate: missing, Phase: v1alpha1.VolumeSnapshotPhasePending}
+func (r *VolumeSnapshotReconciler) observeRetained(ctx context.Context, snapshot bedrockstoragev1.VolumeSnapshot, missing *Gate) (snapshotOutcome, error) {
+	unavailable := snapshotOutcome{Gate: missing, Phase: computev1.VolumeSnapshotPhasePending}
 	csi := emptyOf(csiSnapshotGVK)
 	if err := r.Client.Get(ctx, client.ObjectKeyFromObject(&snapshot), csi); err != nil {
 		return unavailable, client.IgnoreNotFound(err)
 	}
 	owner := metav1.GetControllerOf(csi)
 	if owner == nil || owner.UID != snapshot.UID || owner.Name != snapshot.Name ||
-		owner.Kind != "VolumeSnapshot" || owner.APIVersion != v1alpha1.GroupVersion.String() ||
+		owner.Kind != "VolumeSnapshot" || owner.APIVersion != bedrockstoragev1.GroupVersion.String() ||
 		csi.GetUID() == "" || csi.GetDeletionTimestamp() != nil {
 		return unavailable, nil
 	}
@@ -181,7 +183,7 @@ func (r *VolumeSnapshotReconciler) observeRetained(ctx context.Context, snapshot
 	}
 	for _, child := range []*unstructured.Unstructured{csi, content} {
 		if message, _, _ := unstructured.NestedString(child.Object, "status", "error", "message"); message != "" {
-			return snapshotOutcome{Phase: v1alpha1.VolumeSnapshotPhaseFailed, Message: "the storage driver reported a snapshot error"}, nil
+			return snapshotOutcome{Phase: computev1.VolumeSnapshotPhaseFailed, Message: "the storage driver reported a snapshot error"}, nil
 		}
 	}
 	restore, _, _ := unstructured.NestedString(csi.Object, "status", "restoreSize")
@@ -191,19 +193,19 @@ func (r *VolumeSnapshotReconciler) observeRetained(ctx context.Context, snapshot
 	for _, reported := range []int64{quantity.Value(), contentSize, parseSizeAnnotation(content.GetAnnotations()[sizeBytesAnnotation])} {
 		if reported > 0 {
 			if size > 0 && size != reported {
-				return snapshotOutcome{Gate: gateOf(ReasonSourceNotReady, "the retained snapshot sizes disagree"), Phase: v1alpha1.VolumeSnapshotPhasePending}, nil
+				return snapshotOutcome{Gate: gateOf(ReasonSourceNotReady, "the retained snapshot sizes disagree"), Phase: computev1.VolumeSnapshotPhasePending}, nil
 			}
 			size = reported
 		}
 	}
 	if size <= 0 {
-		return snapshotOutcome{Gate: gateOf(ReasonSourceNotReady, "the retained snapshot has no restore size"), Phase: v1alpha1.VolumeSnapshotPhasePending}, nil
+		return snapshotOutcome{Gate: gateOf(ReasonSourceNotReady, "the retained snapshot has no restore size"), Phase: computev1.VolumeSnapshotPhasePending}, nil
 	}
-	return snapshotOutcome{Phase: v1alpha1.VolumeSnapshotPhaseReady, SizeBytes: size}, nil
+	return snapshotOutcome{Phase: computev1.VolumeSnapshotPhaseReady, SizeBytes: size}, nil
 }
 
-func (r *VolumeSnapshotReconciler) provisionerOf(ctx context.Context, snapshot v1alpha1.VolumeSnapshot) (string, *Gate, error) {
-	var volume v1alpha1.Volume
+func (r *VolumeSnapshotReconciler) provisionerOf(ctx context.Context, snapshot bedrockstoragev1.VolumeSnapshot) (string, *Gate, error) {
+	var volume bedrockstoragev1.Volume
 	err := r.Client.Get(ctx, client.ObjectKey{Namespace: snapshot.Namespace, Name: snapshot.Spec.VolumeRef}, &volume)
 	if apierrors.IsNotFound(err) {
 		return "", gateOf(ReasonVolumeNotFound, "the volume %q does not exist", snapshot.Spec.VolumeRef), nil
@@ -227,7 +229,7 @@ func (r *VolumeSnapshotReconciler) provisionerOf(ctx context.Context, snapshot v
 	return class.Provisioner, nil, err
 }
 
-func csiSnapshot(snapshot v1alpha1.VolumeSnapshot, labels map[string]string, class string) *unstructured.Unstructured {
+func csiSnapshot(snapshot bedrockstoragev1.VolumeSnapshot, labels map[string]string, class string) *unstructured.Unstructured {
 	obj := &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": "snapshot.storage.k8s.io/v1",
 		"kind":       "VolumeSnapshot",
@@ -242,14 +244,14 @@ func csiSnapshot(snapshot v1alpha1.VolumeSnapshot, labels map[string]string, cla
 	return obj
 }
 
-func (r *VolumeSnapshotReconciler) observe(ctx context.Context, snapshot v1alpha1.VolumeSnapshot) (snapshotOutcome, error) {
+func (r *VolumeSnapshotReconciler) observe(ctx context.Context, snapshot bedrockstoragev1.VolumeSnapshot) (snapshotOutcome, error) {
 	csi := emptyOf(csiSnapshotGVK)
 	if err := r.Client.Get(ctx, client.ObjectKeyFromObject(&snapshot), csi); err != nil {
 		return snapshotOutcome{}, err
 	}
 	if message, _, _ := unstructured.NestedString(csi.Object, "status", "error", "message"); message != "" {
 		logf.FromContext(ctx).Info("the storage driver reported a snapshot error", "snapshot", client.ObjectKeyFromObject(&snapshot), "message", message)
-		return snapshotOutcome{Phase: v1alpha1.VolumeSnapshotPhaseFailed, Message: "the storage driver could not create the snapshot"}, nil
+		return snapshotOutcome{Phase: computev1.VolumeSnapshotPhaseFailed, Message: "the storage driver could not create the snapshot"}, nil
 	}
 	if ready, _, _ := unstructured.NestedBool(csi.Object, "status", "readyToUse"); ready {
 		restore, _, _ := unstructured.NestedString(csi.Object, "status", "restoreSize")
@@ -264,9 +266,9 @@ func (r *VolumeSnapshotReconciler) observe(ctx context.Context, snapshot v1alpha
 				return snapshotOutcome{}, err
 			}
 		}
-		return snapshotOutcome{Phase: v1alpha1.VolumeSnapshotPhaseReady, SizeBytes: bytes}, nil
+		return snapshotOutcome{Phase: computev1.VolumeSnapshotPhaseReady, SizeBytes: bytes}, nil
 	}
-	return snapshotOutcome{Phase: v1alpha1.VolumeSnapshotPhasePending}, nil
+	return snapshotOutcome{Phase: computev1.VolumeSnapshotPhasePending}, nil
 }
 
 func parseSizeAnnotation(value string) int64 {
@@ -292,7 +294,7 @@ func (r *VolumeSnapshotReconciler) contentSizeBytes(ctx context.Context, csi *un
 	return parseSizeAnnotation(content.GetAnnotations()[sizeBytesAnnotation])
 }
 
-func (r *VolumeSnapshotReconciler) sourceSizeBytes(ctx context.Context, snapshot v1alpha1.VolumeSnapshot) (int64, error) {
+func (r *VolumeSnapshotReconciler) sourceSizeBytes(ctx context.Context, snapshot bedrockstoragev1.VolumeSnapshot) (int64, error) {
 	var pvc corev1.PersistentVolumeClaim
 	err := r.Client.Get(ctx, client.ObjectKey{Namespace: snapshot.Namespace, Name: snapshot.Spec.VolumeRef}, &pvc)
 	if client.IgnoreNotFound(err) != nil {
@@ -303,7 +305,7 @@ func (r *VolumeSnapshotReconciler) sourceSizeBytes(ctx context.Context, snapshot
 			return capacity.Value(), nil
 		}
 	}
-	var volume v1alpha1.Volume
+	var volume bedrockstoragev1.Volume
 	err = r.Client.Get(ctx, client.ObjectKey{Namespace: snapshot.Namespace, Name: snapshot.Spec.VolumeRef}, &volume)
 	if client.IgnoreNotFound(err) != nil {
 		return 0, err
@@ -311,16 +313,16 @@ func (r *VolumeSnapshotReconciler) sourceSizeBytes(ctx context.Context, snapshot
 	return int64(volume.Spec.SizeGi) << 30, nil
 }
 
-func snapshotCondition(snapshot v1alpha1.VolumeSnapshot, done snapshotOutcome) metav1.Condition {
-	cond := metav1.Condition{Type: v1alpha1.ConditionReady, ObservedGeneration: snapshot.Generation}
+func snapshotCondition(snapshot bedrockstoragev1.VolumeSnapshot, done snapshotOutcome) metav1.Condition {
+	cond := metav1.Condition{Type: commonv1.ConditionReady, ObservedGeneration: snapshot.Generation}
 	switch {
 	case done.Gate != nil:
 		cond.Status, cond.Reason, cond.Message = metav1.ConditionFalse, done.Gate.Reason, done.Gate.Message
-	case done.Phase == v1alpha1.VolumeSnapshotPhaseReady && done.SizeBytes <= 0:
+	case done.Phase == computev1.VolumeSnapshotPhaseReady && done.SizeBytes <= 0:
 		cond.Status, cond.Reason, cond.Message = metav1.ConditionTrue, "SizeUnknown", "the snapshot is ready but its size is not known"
-	case done.Phase == v1alpha1.VolumeSnapshotPhaseReady:
+	case done.Phase == computev1.VolumeSnapshotPhaseReady:
 		cond.Status, cond.Reason, cond.Message = metav1.ConditionTrue, "Ready", "the snapshot is ready"
-	case done.Phase == v1alpha1.VolumeSnapshotPhaseFailed:
+	case done.Phase == computev1.VolumeSnapshotPhaseFailed:
 		cond.Status, cond.Reason, cond.Message = metav1.ConditionFalse, "Failed", done.Message
 	default:
 		cond.Status, cond.Reason, cond.Message = metav1.ConditionFalse, "Pending", "the snapshot is not ready yet"
@@ -328,9 +330,9 @@ func snapshotCondition(snapshot v1alpha1.VolumeSnapshot, done snapshotOutcome) m
 	return cond
 }
 
-func (r *VolumeSnapshotReconciler) writeStatus(ctx context.Context, snapshot v1alpha1.VolumeSnapshot, done snapshotOutcome) error {
+func (r *VolumeSnapshotReconciler) writeStatus(ctx context.Context, snapshot bedrockstoragev1.VolumeSnapshot, done snapshotOutcome) error {
 	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
-		var current v1alpha1.VolumeSnapshot
+		var current bedrockstoragev1.VolumeSnapshot
 		if err := r.Client.Get(ctx, client.ObjectKeyFromObject(&snapshot), &current); err != nil {
 			return client.IgnoreNotFound(err)
 		}
@@ -339,20 +341,20 @@ func (r *VolumeSnapshotReconciler) writeStatus(ctx context.Context, snapshot v1a
 		if done.Phase != "" {
 			desired.Status.Phase, desired.Status.SizeBytes = done.Phase, done.SizeBytes
 		} else if desired.Status.Phase == "" {
-			desired.Status.Phase = v1alpha1.VolumeSnapshotPhasePending
+			desired.Status.Phase = computev1.VolumeSnapshotPhasePending
 		}
 		desired.Status.Conditions = mergeConditions(current.Status.Conditions, []metav1.Condition{snapshotCondition(current, done)}, r.now())
 		if equality.Semantic.DeepEqual(current.Status, desired.Status) {
 			return nil
 		}
-		return r.Client.Status().Update(ctx, desired, client.FieldOwner(v1alpha1.ComputeFieldManager))
+		return r.Client.Status().Update(ctx, desired, client.FieldOwner(computev1.ComputeFieldManager))
 	})
 }
 
 func (r *VolumeSnapshotReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		Named("compute-volumesnapshot").
-		For(&v1alpha1.VolumeSnapshot{}).
+		For(&bedrockstoragev1.VolumeSnapshot{}).
 		Owns(emptyOf(csiSnapshotGVK)).
 		Watches(emptyOf(csiSnapshotContentGVK), handler.EnqueueRequestsFromMapFunc(snapshotContentOwner)).
 		Complete(r)

@@ -24,9 +24,9 @@ func TestOperatorRoleAllowsContainers(t *testing.T) {
 	}
 	for _, candidate := range []rbacv1.ClusterRole{role, committed} {
 		for _, want := range []struct{ group, resource, verb string }{
-			{"bedrock.cloudyfolks.io", "containers", "get"},
-			{"bedrock.cloudyfolks.io", "containers/status", "patch"},
-			{"bedrock.cloudyfolks.io", "containers/finalizers", "update"},
+			{"compute.cloudyfolks.io", "containers", "get"},
+			{"compute.cloudyfolks.io", "containers/status", "patch"},
+			{"compute.cloudyfolks.io", "containers/finalizers", "update"},
 			{"apps", "deployments", "create"},
 			{"apps", "deployments", "list"},
 			{"apps", "deployments", "watch"},
@@ -41,15 +41,15 @@ func TestOperatorRoleAllowsContainers(t *testing.T) {
 			{"node.k8s.io", "runtimeclasses", "watch"},
 			{"", "pods", "list"},
 			{"", "secrets", "get"},
-			{"bedrock.cloudyfolks.io", "builds", "get"},
-			{"bedrock.cloudyfolks.io", "builds/status", "patch"},
-			{"bedrock.cloudyfolks.io", "builds/finalizers", "update"},
+			{"compute.cloudyfolks.io", "builds", "get"},
+			{"compute.cloudyfolks.io", "builds/status", "patch"},
+			{"compute.cloudyfolks.io", "builds/finalizers", "update"},
 			{"batch", "jobs", "create"},
 			{"batch", "jobs", "delete"},
 			{"batch", "jobs", "list"},
 			{"batch", "jobs", "watch"},
 			{"", "configmaps", "patch"},
-			{"bedrock.cloudyfolks.io", "addons", "get"},
+			{"platform.cloudyfolks.io", "addons", "get"},
 		} {
 			if !allows(candidate, want.group, want.resource, want.verb) {
 				t.Errorf("the role must allow %s %s/%s (run the release rbac command)", want.verb, want.group, want.resource)

@@ -11,7 +11,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	storagev1 "github.com/cloudyfolks-io/bedrock/api/storage/v1alpha1"
 )
 
 const (
@@ -19,10 +19,10 @@ const (
 	adoptUserMessage    = "only an administrator may set the adopt-rgw-user annotation, when the user is created, and it cannot change afterwards"
 )
 
-func adoptingUser(name, rgwUser string) *v1alpha1.ObjectStorageUser {
-	user := &v1alpha1.ObjectStorageUser{
+func adoptingUser(name, rgwUser string) *storagev1.BucketUser {
+	user := &storagev1.BucketUser{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "t-acme"},
-		Spec:       v1alpha1.ObjectStorageUserSpec{Permission: "read"},
+		Spec:       storagev1.BucketUserSpec{Permission: "read"},
 	}
 	if rgwUser != "" {
 		user.Annotations = map[string]string{adoptUserAnnotation: rgwUser}
@@ -34,7 +34,7 @@ func userAdoptWorld(t *testing.T) (admin, alice, root client.Client) {
 	t.Helper()
 	admin, cfg := startEnv(t)
 	mustCreate(t, admin,
-		&rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: "user-writer"}, Rules: []rbacv1.PolicyRule{{APIGroups: []string{"bedrock.cloudyfolks.io"}, Resources: []string{"objectstorageusers"}, Verbs: []string{"create", "update", "get"}}}},
+		&rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: "user-writer"}, Rules: []rbacv1.PolicyRule{{APIGroups: []string{"storage.cloudyfolks.io"}, Resources: []string{"bucketusers"}, Verbs: []string{"create", "update", "get"}}}},
 		&rbacv1.ClusterRoleBinding{
 			ObjectMeta: metav1.ObjectMeta{Name: "user-writer"},
 			RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: "user-writer"},
@@ -85,7 +85,7 @@ func TestAdminCannotAddOrChangeTheAdoptionLater(t *testing.T) {
 	held := adoptingUser("held", "k-1111")
 	mustCreate(t, admin, held)
 	for name, actor := range map[string]client.Client{"alice": alice, "root": root} {
-		var latest v1alpha1.ObjectStorageUser
+		var latest storagev1.BucketUser
 		if err := admin.Get(context.Background(), client.ObjectKeyFromObject(held), &latest); err != nil {
 			t.Fatal(err)
 		}
@@ -99,7 +99,7 @@ func TestAdminCannotAddOrChangeTheAdoptionLater(t *testing.T) {
 func TestAdoptedUserKeepsOtherChanges(t *testing.T) {
 	admin, alice, _ := userAdoptWorld(t)
 	mustCreate(t, admin, adoptingUser("held", "k-1111"))
-	var latest v1alpha1.ObjectStorageUser
+	var latest storagev1.BucketUser
 	if err := admin.Get(context.Background(), client.ObjectKey{Namespace: "t-acme", Name: "held"}, &latest); err != nil {
 		t.Fatal(err)
 	}

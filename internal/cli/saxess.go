@@ -11,7 +11,7 @@ import (
 	"k8s.io/apimachinery/pkg/util/validation"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	iamv1 "github.com/cloudyfolks-io/bedrock/api/iam/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/release"
 	"github.com/cloudyfolks-io/bedrock/internal/saxess"
 )
@@ -50,7 +50,7 @@ func runSAxess(ctx context.Context, args []string, newClient func(string) (clien
 	if err := flags.Parse(args[2:]); err != nil {
 		return 2
 	}
-	username, err := v1alpha1.NormalizeUsername(args[1])
+	username, err := iamv1.NormalizeUsername(args[1])
 	if err != nil || flags.NArg() != 0 || !validSAxessSecretName(*stateSecret) ||
 		(op != "invite" && deviceID == "") || (op == "approve-device" && publicKey == "") {
 		flags.Usage()
@@ -62,7 +62,7 @@ func runSAxess(ctx context.Context, args []string, newClient func(string) (clien
 		return fail(stderr, err)
 	}
 	backend := newSAxessBackend(c, *stateSecret)
-	key := client.ObjectKey{Namespace: release.SystemNamespace, Name: v1alpha1.UserObjectName(username)}
+	key := client.ObjectKey{Namespace: release.SystemNamespace, Name: iamv1.UserObjectName(username)}
 	if op == "invite" {
 		invite, err := backend.CreateBedrockInvite(ctx, c, key, 10*time.Minute)
 		if err != nil {
@@ -74,7 +74,7 @@ func runSAxess(ctx context.Context, args []string, newClient func(string) (clien
 		return 0
 	}
 
-	var user v1alpha1.User
+	var user iamv1.User
 	if err := c.Get(ctx, key, &user); err != nil {
 		return fail(stderr, err)
 	}

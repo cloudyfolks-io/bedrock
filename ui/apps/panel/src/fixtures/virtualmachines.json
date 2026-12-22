@@ -1,12 +1,12 @@
 {
-  "apiVersion": "bedrock.cloudyfolks.io/v1alpha1",
+  "apiVersion": "compute.cloudyfolks.io/v1alpha1",
   "kind": "VirtualMachineList",
   "metadata": {
     "resourceVersion": "100"
   },
   "items": [
     {
-      "apiVersion": "bedrock.cloudyfolks.io/v1alpha1",
+      "apiVersion": "compute.cloudyfolks.io/v1alpha1",
       "kind": "VirtualMachine",
       "metadata": {
         "name": "db-1",
@@ -59,7 +59,7 @@
       }
     },
     {
-      "apiVersion": "bedrock.cloudyfolks.io/v1alpha1",
+      "apiVersion": "compute.cloudyfolks.io/v1alpha1",
       "kind": "VirtualMachine",
       "metadata": {
         "name": "old",
@@ -112,7 +112,7 @@
       }
     },
     {
-      "apiVersion": "bedrock.cloudyfolks.io/v1alpha1",
+      "apiVersion": "compute.cloudyfolks.io/v1alpha1",
       "kind": "VirtualMachine",
       "metadata": {
         "name": "web-1",
@@ -176,8 +176,8 @@
           "version": "7.1"
         },
         "console": {
-          "vncPath": "/apis/bedrock.cloudyfolks.io/v1alpha1/namespaces/acme-web/virtualmachines/web-1/console/vnc",
-          "serialPath": "/apis/bedrock.cloudyfolks.io/v1alpha1/namespaces/acme-web/virtualmachines/web-1/console/serial"
+          "vncPath": "/apis/compute.cloudyfolks.io/v1alpha1/namespaces/acme-web/virtualmachines/web-1/console/vnc",
+          "serialPath": "/apis/compute.cloudyfolks.io/v1alpha1/namespaces/acme-web/virtualmachines/web-1/console/serial"
         },
         "elasticIP": "web-ip"
       }

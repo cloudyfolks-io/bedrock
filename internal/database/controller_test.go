@@ -13,21 +13,22 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	databasev1 "github.com/cloudyfolks-io/bedrock/api/database/v1alpha1"
 )
 
-func newSpec() v1alpha1.DatabaseSpec {
-	return v1alpha1.DatabaseSpec{
-		Engine: v1alpha1.DatabaseEnginePostgreSQL, Version: "17", Class: "small", StorageGi: 10,
-		Backup: v1alpha1.DatabaseBackupSpec{Enabled: true},
+func newSpec() databasev1.DatabaseSpec {
+	return databasev1.DatabaseSpec{
+		Engine: databasev1.DatabaseEnginePostgreSQL, Version: "17", Class: "small", StorageGi: 10,
+		Backup: databasev1.DatabaseBackupSpec{Enabled: true},
 	}
 }
 
 func mustQuantity(value string) resource.Quantity { return resource.MustParse(value) }
 
-func newDatabase(t testing.TB, c client.Client, namespace, name string, edit func(*v1alpha1.DatabaseSpec)) *v1alpha1.Database {
+func newDatabase(t testing.TB, c client.Client, namespace, name string, edit func(*databasev1.DatabaseSpec)) *databasev1.Database {
 	t.Helper()
-	db := &v1alpha1.Database{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace}, Spec: newSpec()}
+	db := &databasev1.Database{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace}, Spec: newSpec()}
 	if edit != nil {
 		edit(&db.Spec)
 	}
@@ -35,18 +36,18 @@ func newDatabase(t testing.TB, c client.Client, namespace, name string, edit fun
 	return db
 }
 
-func reconcileOnce(t testing.TB, c client.Client, db *v1alpha1.Database) ctrl.Result {
+func reconcileOnce(t testing.TB, c client.Client, db *databasev1.Database) ctrl.Result {
 	t.Helper()
 	result, err := (&Reconciler{Client: c, Live: c}).Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(db)})
 	must(t, err)
 	return result
 }
 
-func readyReason(t testing.TB, c client.Client, db *v1alpha1.Database) string {
+func readyReason(t testing.TB, c client.Client, db *databasev1.Database) string {
 	t.Helper()
-	var current v1alpha1.Database
+	var current databasev1.Database
 	must(t, c.Get(context.Background(), client.ObjectKeyFromObject(db), &current))
-	ready := meta.FindStatusCondition(current.Status.Conditions, v1alpha1.ConditionReady)
+	ready := meta.FindStatusCondition(current.Status.Conditions, commonv1.ConditionReady)
 	if ready == nil || ready.Status != metav1.ConditionFalse || ready.Message == "" {
 		t.Fatalf("ready condition %+v", ready)
 	}
@@ -62,7 +63,7 @@ func TestDatabaseShowsDatabaseDisabledWhileTheSettingIsOff(t *testing.T) {
 	if reason := readyReason(t, c, db); reason != ReasonDatabaseDisabled {
 		t.Fatalf("reason %s", reason)
 	}
-	var current v1alpha1.Database
+	var current databasev1.Database
 	must(t, c.Get(context.Background(), client.ObjectKeyFromObject(db), &current))
 	if controllerutil.ContainsFinalizer(&current, Finalizer) {
 		t.Fatal("a disabled database got a finalizer")
@@ -89,8 +90,8 @@ func TestDatabaseOfAnotherEngineShowsEngineNotAvailable(t *testing.T) {
 	c := startEnv(t)
 	setSetting(t, c, "database.enabled", "true")
 	setAddon(t, c, "cnpg", true)
-	db := newDatabase(t, c, projectNamespace(t, c), "cache", func(spec *v1alpha1.DatabaseSpec) {
-		spec.Engine = v1alpha1.DatabaseEngineMySQL
+	db := newDatabase(t, c, projectNamespace(t, c), "cache", func(spec *databasev1.DatabaseSpec) {
+		spec.Engine = databasev1.DatabaseEngineMySQL
 	})
 	reconcileOnce(t, c, db)
 	if reason := readyReason(t, c, db); reason != ReasonEngineNotAvailable {

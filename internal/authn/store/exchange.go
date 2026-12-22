@@ -8,14 +8,14 @@ import (
 	"github.com/zitadel/oidc/v3/pkg/oidc"
 	"github.com/zitadel/oidc/v3/pkg/op"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	iamv1 "github.com/cloudyfolks-io/bedrock/api/iam/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/authn/policy"
 )
 
 const exchangeLifetime = time.Hour
 
-func ExchangeAllowed(client v1alpha1.OAuthClient, audiences []string) bool {
-	if client.Spec.Public || client.Spec.TokenExchange == nil || len(audiences) == 0 || !slices.Contains(client.Spec.GrantTypes, v1alpha1.GrantTokenExchange) {
+func ExchangeAllowed(client iamv1.OAuthClient, audiences []string) bool {
+	if client.Spec.Public || client.Spec.TokenExchange == nil || len(audiences) == 0 || !slices.Contains(client.Spec.GrantTypes, iamv1.GrantTokenExchange) {
 		return false
 	}
 	for _, audience := range audiences {
@@ -39,7 +39,7 @@ func (s *Store) ValidateTokenExchangeRequest(ctx context.Context, request op.Tok
 	if err != nil {
 		return oidc.ErrInvalidClient().WithParent(err)
 	}
-	if oauth.Spec.Public || !slices.Contains(oauth.Spec.GrantTypes, v1alpha1.GrantTokenExchange) {
+	if oauth.Spec.Public || !slices.Contains(oauth.Spec.GrantTypes, iamv1.GrantTokenExchange) {
 		return oidc.ErrUnauthorizedClient().WithDescription("the client may not exchange tokens")
 	}
 	if !ExchangeAllowed(oauth, request.GetAudience()) {
@@ -96,7 +96,7 @@ func (s *Store) SetIntrospectionFromToken(ctx context.Context, response *oidc.In
 	return nil
 }
 
-func exchangeClaims(user v1alpha1.User, subjectClaims map[string]any, clientID string) map[string]any {
+func exchangeClaims(user iamv1.User, subjectClaims map[string]any, clientID string) map[string]any {
 	claims := Claims(user, stringsOf(subjectClaims["groups"]), stringsOf(subjectClaims["amr"]), "")
 	claims["act"] = map[string]any{"sub": clientID}
 	return claims

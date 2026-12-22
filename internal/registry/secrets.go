@@ -11,7 +11,8 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	registryv1 "github.com/cloudyfolks-io/bedrock/api/registry/v1alpha1"
 )
 
 const (
@@ -143,12 +144,12 @@ func ensureSecret(ctx context.Context, c client.Client, spec secretSpec, random 
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      spec.name,
 			Namespace: Namespace,
-			Labels:    map[string]string{v1alpha1.LabelKind: "RegistrySecret", v1alpha1.LabelName: spec.name, managedByLabel: managedByValue},
+			Labels:    map[string]string{commonv1.LabelKind: "RegistrySecret", commonv1.LabelName: spec.name, managedByLabel: managedByValue},
 		},
 		Type: spec.kind,
 		Data: bytesOf(values),
 	}
-	if err := c.Create(ctx, secret, client.FieldOwner(v1alpha1.RegistryFieldManager)); err != nil && !apierrors.IsAlreadyExists(err) {
+	if err := c.Create(ctx, secret, client.FieldOwner(registryv1.RegistryFieldManager)); err != nil && !apierrors.IsAlreadyExists(err) {
 		return err
 	}
 	return nil

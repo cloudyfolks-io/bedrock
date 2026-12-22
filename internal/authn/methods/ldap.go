@@ -12,12 +12,12 @@ import (
 	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	iamv1 "github.com/cloudyfolks-io/bedrock/api/iam/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/authn/policy"
 	"github.com/cloudyfolks-io/bedrock/internal/release"
 )
 
-func UserFilter(search v1alpha1.LDAPUserSearch, username string) string {
+func UserFilter(search iamv1.LDAPUserSearch, username string) string {
 	filter := search.Filter
 	if filter == "" {
 		filter = "(objectClass=person)"
@@ -25,7 +25,7 @@ func UserFilter(search v1alpha1.LDAPUserSearch, username string) string {
 	return fmt.Sprintf("(&%s(%s=%s))", filter, search.UsernameAttribute, ldap.EscapeFilter(username))
 }
 
-func GroupFilter(search v1alpha1.LDAPGroupSearch, userDN string) string {
+func GroupFilter(search iamv1.LDAPGroupSearch, userDN string) string {
 	filter := search.Filter
 	if filter == "" {
 		filter = "(objectClass=groupOfNames)"
@@ -42,7 +42,7 @@ func appendMethod(methods []string, method string) []string {
 	return append(append([]string{}, methods...), method)
 }
 
-func providerSecrets(ctx context.Context, c client.Client, provider v1alpha1.IdentityProvider) ([]byte, string, error) {
+func providerSecrets(ctx context.Context, c client.Client, provider iamv1.IdentityProvider) ([]byte, string, error) {
 	var sec corev1.Secret
 	if err := c.Get(ctx, client.ObjectKey{Namespace: release.SystemNamespace, Name: provider.Spec.SecretRef}, &sec); err != nil {
 		return nil, "", err
@@ -63,7 +63,7 @@ func commonName(dn string) (string, bool) {
 	return "", false
 }
 
-func ldapGroupsFor(conn LDAPConn, provider v1alpha1.IdentityProvider, entry *ldap.Entry) ([]string, error) {
+func ldapGroupsFor(conn LDAPConn, provider iamv1.IdentityProvider, entry *ldap.Entry) ([]string, error) {
 	if provider.Spec.LDAP.MemberOfAttribute != "" {
 		names := make([]string, 0)
 		for _, dn := range entry.GetAttributeValues(provider.Spec.LDAP.MemberOfAttribute) {
@@ -99,20 +99,20 @@ func NewLDAP(c client.Client, dial LDAPDialer) Method {
 	return ldapMethod{client: c, dial: dial}
 }
 
-func (m ldapMethod) Name() string { return v1alpha1.MethodLDAP }
+func (m ldapMethod) Name() string { return iamv1.MethodLDAP }
 
 func (m ldapMethod) Kind() Kind { return Primary }
 
-func (m ldapMethod) Begin(ctx context.Context, flow Flow, user v1alpha1.User) (Challenge, error) {
+func (m ldapMethod) Begin(ctx context.Context, flow Flow, user iamv1.User) (Challenge, error) {
 	return Challenge{Type: ChallengePassword, Username: flow.AuthRequest.Status.Login.Username}, nil
 }
 
-func (m ldapMethod) Complete(ctx context.Context, flow Flow, user v1alpha1.User, answer Answer) (Result, error) {
+func (m ldapMethod) Complete(ctx context.Context, flow Flow, user iamv1.User, answer Answer) (Result, error) {
 	if answer.Password == "" {
 		return Result{Failure: FailureInvalidCredentials}, nil
 	}
 	providerName := flow.AuthRequest.Status.Login.Provider
-	var provider v1alpha1.IdentityProvider
+	var provider iamv1.IdentityProvider
 	if err := m.client.Get(ctx, client.ObjectKey{Namespace: release.SystemNamespace, Name: providerName}, &provider); err != nil {
 		return Result{Failure: FailureProviderError}, nil
 	}
@@ -123,7 +123,7 @@ func (m ldapMethod) Complete(ctx context.Context, flow Flow, user v1alpha1.User,
 	if !ok {
 		return Result{Failure: FailureInvalidCredentials}, nil
 	}
-	var existing *v1alpha1.User
+	var existing *iamv1.User
 	if user.Name != "" {
 		existing = &user
 	}
@@ -137,13 +137,13 @@ func (m ldapMethod) Complete(ctx context.Context, flow Flow, user v1alpha1.User,
 	return Result{Subject: &Subject{User: provisioned, AMR: []string{"pwd"}}}, nil
 }
 
-func (m ldapMethod) provision(ctx context.Context, existing *v1alpha1.User, providerName string, identity ExternalIdentity) (v1alpha1.User, error) {
+func (m ldapMethod) provision(ctx context.Context, existing *iamv1.User, providerName string, identity ExternalIdentity) (iamv1.User, error) {
 	if existing == nil {
 		created := ProvisionUser(nil, providerName, identity)
-		created.Spec.Methods = appendMethod(created.Spec.Methods, v1alpha1.MethodLDAP)
+		created.Spec.Methods = appendMethod(created.Spec.Methods, iamv1.MethodLDAP)
 		result, existed, err := CreateOrExistingUser(ctx, m.client, created)
 		if err != nil {
-			return v1alpha1.User{}, err
+			return iamv1.User{}, err
 		}
 		if !existed {
 			return result, nil
@@ -151,37 +151,37 @@ func (m ldapMethod) provision(ctx context.Context, existing *v1alpha1.User, prov
 		existing = &result
 	}
 	if sourceMismatch(*existing, providerName) {
-		return v1alpha1.User{}, errUserConflict
+		return iamv1.User{}, errUserConflict
 	}
 	return m.updateUser(ctx, existing.Name, providerName, identity)
 }
 
-func (m ldapMethod) updateUser(ctx context.Context, name, providerName string, identity ExternalIdentity) (v1alpha1.User, error) {
-	var updated v1alpha1.User
+func (m ldapMethod) updateUser(ctx context.Context, name, providerName string, identity ExternalIdentity) (iamv1.User, error) {
+	var updated iamv1.User
 	err := retry.RetryOnConflict(conflictRetryBackoff, func() error {
-		var fresh v1alpha1.User
+		var fresh iamv1.User
 		if err := m.client.Get(ctx, client.ObjectKey{Namespace: release.SystemNamespace, Name: name}, &fresh); err != nil {
 			return err
 		}
 		next := ProvisionUser(&fresh, providerName, identity)
-		next.Spec.Methods = appendMethod(next.Spec.Methods, v1alpha1.MethodLDAP)
-		if err := m.client.Update(ctx, &next, client.FieldOwner(v1alpha1.AuthnFieldManager)); err != nil {
+		next.Spec.Methods = appendMethod(next.Spec.Methods, iamv1.MethodLDAP)
+		if err := m.client.Update(ctx, &next, client.FieldOwner(iamv1.AuthnFieldManager)); err != nil {
 			return err
 		}
 		updated = next
 		return nil
 	})
 	if err != nil {
-		return v1alpha1.User{}, err
+		return iamv1.User{}, err
 	}
 	return updated, nil
 }
 
-func (m ldapMethod) Enroll(ctx context.Context, user v1alpha1.User, input Answer) (Enrollment, error) {
+func (m ldapMethod) Enroll(ctx context.Context, user iamv1.User, input Answer) (Enrollment, error) {
 	return Enrollment{}, errors.New("methods: ldap has no enrollment step")
 }
 
-func (m ldapMethod) authenticate(ctx context.Context, provider v1alpha1.IdentityProvider, username, password string) (ExternalIdentity, bool, error) {
+func (m ldapMethod) authenticate(ctx context.Context, provider iamv1.IdentityProvider, username, password string) (ExternalIdentity, bool, error) {
 	caBundle, bindPassword, err := providerSecrets(ctx, m.client, provider)
 	if err != nil {
 		return ExternalIdentity{}, false, err
@@ -215,7 +215,7 @@ func (m ldapMethod) authenticate(ctx context.Context, provider v1alpha1.Identity
 	if err != nil {
 		return ExternalIdentity{}, false, err
 	}
-	normalized, err := v1alpha1.NormalizeUsername(entry.GetAttributeValue(provider.Spec.LDAP.UserSearch.UsernameAttribute))
+	normalized, err := iamv1.NormalizeUsername(entry.GetAttributeValue(provider.Spec.LDAP.UserSearch.UsernameAttribute))
 	if err != nil {
 		return ExternalIdentity{}, false, err
 	}
@@ -228,13 +228,13 @@ func (m ldapMethod) authenticate(ctx context.Context, provider v1alpha1.Identity
 }
 
 func LDAPProviderFor(ctx context.Context, c client.Client, dial LDAPDialer, username string) (string, bool, error) {
-	var providers v1alpha1.IdentityProviderList
+	var providers iamv1.IdentityProviderList
 	if err := c.List(ctx, &providers, client.InNamespace(release.SystemNamespace)); err != nil {
 		return "", false, err
 	}
 	sort.Slice(providers.Items, func(i, j int) bool { return providers.Items[i].Name < providers.Items[j].Name })
 	for _, provider := range providers.Items {
-		if provider.Spec.Type != v1alpha1.MethodLDAP || provider.Spec.Disabled {
+		if provider.Spec.Type != iamv1.MethodLDAP || provider.Spec.Disabled {
 			continue
 		}
 		if matched, err := ldapHasOneEntry(ctx, c, dial, provider, username); err == nil && matched {
@@ -244,7 +244,7 @@ func LDAPProviderFor(ctx context.Context, c client.Client, dial LDAPDialer, user
 	return "", false, nil
 }
 
-func ldapHasOneEntry(ctx context.Context, c client.Client, dial LDAPDialer, provider v1alpha1.IdentityProvider, username string) (bool, error) {
+func ldapHasOneEntry(ctx context.Context, c client.Client, dial LDAPDialer, provider iamv1.IdentityProvider, username string) (bool, error) {
 	caBundle, bindPassword, err := providerSecrets(ctx, c, provider)
 	if err != nil {
 		return false, err

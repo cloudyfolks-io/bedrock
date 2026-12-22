@@ -13,7 +13,7 @@ metadata:
   labels:
     bedrock.cloudyfolks.io/component: authn
 rules:
-  - apiGroups: [bedrock.cloudyfolks.io]
+  - apiGroups: [iam.cloudyfolks.io]
     resources:
       - apitokens
       - apitokens/status
@@ -40,10 +40,10 @@ rules:
       - users
       - users/status
     verbs: [create, delete, get, list, patch, update, watch]
-  - apiGroups: [bedrock.cloudyfolks.io]
+  - apiGroups: [platform.cloudyfolks.io]
     resources: [settings, clusters]
     verbs: [get, list, watch]
-  - apiGroups: [bedrock.cloudyfolks.io]
+  - apiGroups: [iam.cloudyfolks.io]
     resources: [refreshtokens, sessions]
     verbs: [deletecollection]
 ---

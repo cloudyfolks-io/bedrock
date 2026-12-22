@@ -11,7 +11,8 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	databasev1 "github.com/cloudyfolks-io/bedrock/api/database/v1alpha1"
 )
 
 const (
@@ -22,18 +23,18 @@ const (
 
 func TombstoneName(uid types.UID) string { return tombstonePrefix + string(uid) }
 
-func TombstoneObject(db v1alpha1.Database, project Project, deleteAfter time.Time) *corev1.ConfigMap {
+func TombstoneObject(db databasev1.Database, project Project, deleteAfter time.Time) *corev1.ConfigMap {
 	return &corev1.ConfigMap{
 		ObjectMeta: metav1.ObjectMeta{
 			Name: TombstoneName(db.UID), Namespace: PlatformNamespace,
-			Labels:      v1alpha1.TenantLabels(tombstoneKind, db.Name, project.Tenant, project.Name),
+			Labels:      commonv1.TenantLabels(tombstoneKind, db.Name, project.Tenant, project.Name),
 			Annotations: map[string]string{AnnotationDeleteAfter: deleteAfter.UTC().Format(time.RFC3339)},
 		},
 		Data: map[string]string{"namespace": db.Namespace, "name": db.Name},
 	}
 }
 
-func EnsureTombstone(ctx context.Context, c client.Client, db v1alpha1.Database, project Project, retention time.Duration, now time.Time) error {
+func EnsureTombstone(ctx context.Context, c client.Client, db databasev1.Database, project Project, retention time.Duration, now time.Time) error {
 	var existing corev1.ConfigMap
 	err := c.Get(ctx, client.ObjectKey{Namespace: PlatformNamespace, Name: TombstoneName(db.UID)}, &existing)
 	if err == nil {
@@ -42,7 +43,7 @@ func EnsureTombstone(ctx context.Context, c client.Client, db v1alpha1.Database,
 	if !apierrors.IsNotFound(err) {
 		return err
 	}
-	err = c.Create(ctx, TombstoneObject(db, project, now.Add(retention)), client.FieldOwner(v1alpha1.DatabaseFieldManager))
+	err = c.Create(ctx, TombstoneObject(db, project, now.Add(retention)), client.FieldOwner(databasev1.DatabaseFieldManager))
 	return client.IgnoreNotFound(client.IgnoreAlreadyExists(err))
 }
 
@@ -60,7 +61,7 @@ func TombstoneNamespace(ctx context.Context, c client.Reader, uid string) (strin
 
 func PurgeBackups(ctx context.Context, c client.Client, store BackupStore, cfg Config, now time.Time) error {
 	var tombstones corev1.ConfigMapList
-	if err := c.List(ctx, &tombstones, client.InNamespace(PlatformNamespace), client.MatchingLabels{v1alpha1.LabelKind: tombstoneKind}); err != nil {
+	if err := c.List(ctx, &tombstones, client.InNamespace(PlatformNamespace), client.MatchingLabels{commonv1.LabelKind: tombstoneKind}); err != nil {
 		return err
 	}
 	restoring, err := restoreSources(ctx, c)
@@ -81,7 +82,7 @@ func PurgeBackups(ctx context.Context, c client.Client, store BackupStore, cfg C
 }
 
 func restoreSources(ctx context.Context, c client.Reader) (map[string]bool, error) {
-	var databases v1alpha1.DatabaseList
+	var databases databasev1.DatabaseList
 	if err := c.List(ctx, &databases); err != nil {
 		return nil, err
 	}
@@ -115,8 +116,8 @@ func purge(ctx context.Context, c client.Client, store BackupStore, cfg Config, 
 	return client.IgnoreNotFound(c.Delete(ctx, tombstone))
 }
 
-func EnsureTombstoneUsers(ctx context.Context, c client.Client, db v1alpha1.Database, project Project) error {
-	if db.Spec.Engine != v1alpha1.DatabaseEngineMySQL {
+func EnsureTombstoneUsers(ctx context.Context, c client.Client, db databasev1.Database, project Project) error {
+	if db.Spec.Engine != databasev1.DatabaseEngineMySQL {
 		return nil
 	}
 	var users corev1.Secret
@@ -130,10 +131,10 @@ func EnsureTombstoneUsers(ctx context.Context, c client.Client, db v1alpha1.Data
 	kept := &corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{
 			Name: TombstoneName(db.UID), Namespace: PlatformNamespace,
-			Labels: v1alpha1.TenantLabels(tombstoneKind, db.Name, project.Tenant, project.Name),
+			Labels: commonv1.TenantLabels(tombstoneKind, db.Name, project.Tenant, project.Name),
 		},
 		Type: corev1.SecretTypeOpaque,
 		Data: users.Data,
 	}
-	return client.IgnoreAlreadyExists(c.Create(ctx, kept, client.FieldOwner(v1alpha1.DatabaseFieldManager)))
+	return client.IgnoreAlreadyExists(c.Create(ctx, kept, client.FieldOwner(databasev1.DatabaseFieldManager)))
 }

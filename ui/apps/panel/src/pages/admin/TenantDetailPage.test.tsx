@@ -9,7 +9,6 @@ import { openApiRoutes } from "../../test/openapi";
 import { renderPanel, type RenderOptions } from "../../test/renderPanel";
 import TenantDetailPage from "./TenantDetailPage";
 
-const base = "/apis/bedrock.cloudyfolks.io/v1alpha1";
 const [acme, beta] = (tenants as unknown as KubeList).items as [KubeObject, KubeObject];
 
 function render(tenant = acme, locale: RenderOptions["locale"] = "en") {
@@ -22,10 +21,10 @@ function render(tenant = acme, locale: RenderOptions["locale"] = "en") {
       locale,
       api: {
         ...openApiRoutes(),
-        [`GET ${base}/tenants/${tenant.metadata.name}`]: { body: tenant },
-        [`GET ${base}/projects`]: { body: projects as unknown as KubeList },
-        [`GET ${base}/projects/web`]: { body: (projects as unknown as KubeList).items[1] },
-        [`DELETE ${base}/projects/web`]: { body: {} },
+        [`GET /apis/iam.cloudyfolks.io/v1alpha1/tenants/${tenant.metadata.name}`]: { body: tenant },
+        [`GET /apis/iam.cloudyfolks.io/v1alpha1/projects`]: { body: projects as unknown as KubeList },
+        [`GET /apis/iam.cloudyfolks.io/v1alpha1/projects/web`]: { body: (projects as unknown as KubeList).items[1] },
+        [`DELETE /apis/iam.cloudyfolks.io/v1alpha1/projects/web`]: { body: {} },
       },
     },
   );

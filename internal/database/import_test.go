@@ -23,17 +23,18 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	databasev1 "github.com/cloudyfolks-io/bedrock/api/database/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/database/engine"
 	"github.com/cloudyfolks-io/bedrock/internal/database/postgres"
 )
 
-func importFixture(db v1alpha1.Database, name, source string, fields map[string][]byte) *corev1.Secret {
+func importFixture(db databasev1.Database, name, source string, fields map[string][]byte) *corev1.Secret {
 	return &corev1.Secret{ObjectMeta: metav1.ObjectMeta{
-		Name: v1alpha1.BoundDatabaseImportName(name, string(db.UID)), Namespace: v1alpha1.DatabaseImportNamespace,
+		Name: databasev1.BoundDatabaseImportName(name, string(db.UID)), Namespace: databasev1.DatabaseImportNamespace,
 		Annotations: map[string]string{
-			v1alpha1.DatabaseImportSource: "databases/" + source, v1alpha1.DatabaseImportProject: db.Namespace, v1alpha1.DatabaseImportTarget: db.Name,
-			v1alpha1.DatabaseImportTargetUID: string(db.UID),
+			databasev1.DatabaseImportSource: "databases/" + source, databasev1.DatabaseImportProject: db.Namespace, databasev1.DatabaseImportTarget: db.Name,
+			databasev1.DatabaseImportTargetUID: string(db.UID),
 		},
 	}, Data: fields}
 }
@@ -41,9 +42,9 @@ func importFixture(db v1alpha1.Database, name, source string, fields map[string]
 func TestImportedBackupKeepsTheSourceBucketAndCredentials(t *testing.T) {
 	client, fake, store := backupWorld(t)
 	ctx := context.Background()
-	target := targetOf("acme-web", func(db *v1alpha1.Database) { db.UID = "12345678-1234-1234-1234-123456789012" })
+	target := targetOf("acme-web", func(db *databasev1.Database) { db.UID = "12345678-1234-1234-1234-123456789012" })
 	source := target.Spec.Restore.SourceUID
-	secret := importFixture(target, v1alpha1.DatabaseImportBackupName(source), source, map[string][]byte{
+	secret := importFixture(target, databasev1.DatabaseImportBackupName(source), source, map[string][]byte{
 		"bucket": []byte("db-" + source), "prefix": []byte(source), "serverName": []byte(source),
 		"ACCESS_KEY_ID": []byte("source-key"), "ACCESS_SECRET_KEY": []byte("source-secret"),
 	})
@@ -62,7 +63,7 @@ func TestImportedBackupKeepsTheSourceBucketAndCredentials(t *testing.T) {
 		t.Fatal("the imported PostgreSQL archive lost its original server name")
 	}
 	mysql := target
-	mysql.Spec.Engine = v1alpha1.DatabaseEngineMySQL
+	mysql.Spec.Engine = databasev1.DatabaseEngineMySQL
 	secret.Data["destination"] = []byte("s3://db-" + source + "/" + source + "/full")
 	must(t, client.Update(ctx, secret))
 	if _, err := importedRestore(ctx, client, mysql); err == nil {
@@ -86,7 +87,7 @@ func TestImportedAdminPasswordIsUsedWhenTheEngineStarts(t *testing.T) {
 	client := startEnv(t)
 	ctx := context.Background()
 	db, project := storedDatabase(t, client, nil)
-	secret := importFixture(*db, v1alpha1.DatabaseImportAdminName(db.Name), db.Name, map[string][]byte{
+	secret := importFixture(*db, databasev1.DatabaseImportAdminName(db.Name), db.Name, map[string][]byte{
 		"password": []byte("source-password"),
 	})
 	must(t, client.Create(ctx, secret))
@@ -107,14 +108,14 @@ func TestImportedCertificateMustMatchTheCustomerAddress(t *testing.T) {
 	rawKey, err := x509.MarshalPKCS8PrivateKey(server.TLS.Certificates[0].PrivateKey)
 	must(t, err)
 	key := pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: rawKey})
-	db := targetOf("acme-web", func(db *v1alpha1.Database) {
+	db := targetOf("acme-web", func(db *databasev1.Database) {
 		db.UID = "12345678-1234-1234-1234-123456789012"
-		db.Spec.Endpoint = &v1alpha1.DatabaseEndpointSpec{Address: "127.0.0.1", LoadBalancerRef: "source-load-balancer", Port: 6432}
+		db.Spec.Endpoint = &databasev1.DatabaseEndpointSpec{Address: "127.0.0.1", LoadBalancerRef: "source-load-balancer", Port: 6432}
 	})
 	if _, err := importedTLS(ctx, client, db); !errors.Is(err, errMissingImportTLS) {
 		t.Fatal("an adopted endpoint was allowed without its customer certificate")
 	}
-	secret := importFixture(db, v1alpha1.DatabaseImportTLSName(db.Name), db.Name, map[string][]byte{
+	secret := importFixture(db, databasev1.DatabaseImportTLSName(db.Name), db.Name, map[string][]byte{
 		"tls.crt": cert, "tls.key": key, "ca.crt": cert,
 	})
 	secret.Type = corev1.SecretTypeTLS
@@ -151,8 +152,8 @@ func (r unavailableImportReader) Get(ctx context.Context, key client.ObjectKey, 
 func TestDatabaseReportsAnUnusableImportedCustomerTLSSecret(t *testing.T) {
 	ctx := context.Background()
 	const host = "10.100.0.20"
-	w := newWorld(t, func(spec *v1alpha1.DatabaseSpec) {
-		spec.Endpoint = &v1alpha1.DatabaseEndpointSpec{Address: host}
+	w := newWorld(t, func(spec *databasev1.DatabaseSpec) {
+		spec.Endpoint = &databasev1.DatabaseEndpointSpec{Address: host}
 	})
 	public, private, err := ed25519.GenerateKey(rand.Reader)
 	must(t, err)
@@ -167,13 +168,13 @@ func TestDatabaseReportsAnUnusableImportedCustomerTLSSecret(t *testing.T) {
 	key, err := x509.MarshalPKCS8PrivateKey(private)
 	must(t, err)
 	certPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
-	secret := importFixture(*w.db, v1alpha1.DatabaseImportTLSName(w.db.Name), w.db.Name, map[string][]byte{
+	secret := importFixture(*w.db, databasev1.DatabaseImportTLSName(w.db.Name), w.db.Name, map[string][]byte{
 		"tls.crt": certPEM, "tls.key": pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: key}), "ca.crt": certPEM,
 	})
 	secret.Type = corev1.SecretTypeTLS
 	must(t, w.c.Create(ctx, secret))
 	w.bringUp()
-	if w.phase() != v1alpha1.DatabasePhaseReady {
+	if w.phase() != databasev1.DatabasePhaseReady {
 		t.Fatalf("the imported database did not reach Ready: %s", w.reason())
 	}
 	var copy corev1.Secret
@@ -189,7 +190,7 @@ func TestDatabaseReportsAnUnusableImportedCustomerTLSSecret(t *testing.T) {
 		t.Fatalf("the API error must trigger a retry: %v", err)
 	}
 	must(t, w.c.Get(ctx, client.ObjectKeyFromObject(w.db), w.db))
-	if w.phase() != v1alpha1.DatabasePhaseReady {
+	if w.phase() != databasev1.DatabasePhaseReady {
 		t.Fatal("the API error changed the last observed state")
 	}
 	w.r.Live = w.c
@@ -198,8 +199,8 @@ func TestDatabaseReportsAnUnusableImportedCustomerTLSSecret(t *testing.T) {
 		t.Helper()
 		before := w.cluster().GetResourceVersion()
 		result := w.reconcile()
-		ready := meta.FindStatusCondition(w.db.Status.Conditions, v1alpha1.ConditionReady)
-		if w.phase() != v1alpha1.DatabasePhaseUnhealthy || ready == nil || ready.Status != metav1.ConditionFalse ||
+		ready := meta.FindStatusCondition(w.db.Status.Conditions, commonv1.ConditionReady)
+		if w.phase() != databasev1.DatabasePhaseUnhealthy || ready == nil || ready.Status != metav1.ConditionFalse ||
 			ready.Reason != ReasonApplyFailed || !strings.Contains(ready.Message, message) || result.RequeueAfter == 0 {
 			t.Fatalf("certificate refusal: phase %s, ready %+v, result %+v", w.phase(), ready, result)
 		}
@@ -211,13 +212,13 @@ func TestDatabaseReportsAnUnusableImportedCustomerTLSSecret(t *testing.T) {
 	must(t, w.c.Update(ctx, secret))
 	assertRefusal("the imported customer TLS Secret is invalid")
 	secret.Data["tls.crt"] = certPEM
-	secret.Annotations[v1alpha1.DatabaseImportTargetUID] = "a-different-database"
+	secret.Annotations[databasev1.DatabaseImportTargetUID] = "a-different-database"
 	must(t, w.c.Update(ctx, secret))
 	assertRefusal("bound to a different database")
-	secret.Annotations[v1alpha1.DatabaseImportTargetUID] = string(w.db.UID)
+	secret.Annotations[databasev1.DatabaseImportTargetUID] = string(w.db.UID)
 	must(t, w.c.Update(ctx, secret))
 	w.reconcile()
-	if w.phase() != v1alpha1.DatabasePhaseReady {
+	if w.phase() != databasev1.DatabasePhaseReady {
 		t.Fatalf("the repaired database did not return to Ready: %s", w.reason())
 	}
 	must(t, w.c.Delete(ctx, secret))
@@ -225,16 +226,16 @@ func TestDatabaseReportsAnUnusableImportedCustomerTLSSecret(t *testing.T) {
 }
 
 func TestImportedTLSReachesEveryEngine(t *testing.T) {
-	db := targetOf("acme-web", func(db *v1alpha1.Database) { db.UID = "12345678-1234-1234-1234-123456789012" })
+	db := targetOf("acme-web", func(db *databasev1.Database) { db.UID = "12345678-1234-1234-1234-123456789012" })
 	base := engine.Spec{
 		Name: "database", Namespace: "bedrock-dbaas", Image: "database:test",
 		CPUMilli: 200, MemoryMi: 256, StorageGi: 10, Instances: 1,
-		Images: map[string]string{"exporter": "exporter:test"}, TLSSecret: v1alpha1.BoundDatabaseImportName(v1alpha1.DatabaseImportTLSName(db.Name), string(db.UID)),
+		Images: map[string]string{"exporter": "exporter:test"}, TLSSecret: databasev1.BoundDatabaseImportName(databasev1.DatabaseImportTLSName(db.Name), string(db.UID)),
 	}
 	cases := []struct{ name, field string }{
-		{v1alpha1.DatabaseEnginePostgreSQL, "serverTLSSecret"},
-		{v1alpha1.DatabaseEngineMySQL, "sslSecretName"},
-		{v1alpha1.DatabaseEngineValkey, "--tls-port"},
+		{databasev1.DatabaseEnginePostgreSQL, "serverTLSSecret"},
+		{databasev1.DatabaseEngineMySQL, "sslSecretName"},
+		{databasev1.DatabaseEngineValkey, "--tls-port"},
 	}
 	for _, test := range cases {
 		t.Run(test.name, func(t *testing.T) {
@@ -260,17 +261,17 @@ func TestImportedTLSReachesEveryEngine(t *testing.T) {
 func TestSelectedPostgresImportPreflight(t *testing.T) {
 	c, fake, store := backupWorld(t)
 	ctx := t.Context()
-	target := targetOf("selected-test", func(db *v1alpha1.Database) {
+	target := targetOf("selected-test", func(db *databasev1.Database) {
 		db.UID = "ac9a3716-988b-4703-b9ec-f25d8686315c"
-		db.Annotations = map[string]string{v1alpha1.DatabaseImportMarker: "true"}
+		db.Annotations = map[string]string{databasev1.DatabaseImportMarker: "true"}
 	})
 	source := target.Spec.Restore.SourceUID
 	id := "20261017T010000"
-	name := v1alpha1.DatabaseImportBackupName(source)
+	name := databasev1.DatabaseImportBackupName(source)
 	secret := importFixture(target, name, source, map[string][]byte{
 		"bucket": []byte("db-" + source), "prefix": []byte(source), "serverName": []byte("db-" + source),
 		"ACCESS_KEY_ID": []byte("key"), "ACCESS_SECRET_KEY": []byte("token"),
-		v1alpha1.DatabaseImportBackupID: []byte(id), v1alpha1.DatabaseImportTargetImmediate: []byte("true"),
+		databasev1.DatabaseImportBackupID: []byte(id), databasev1.DatabaseImportTargetImmediate: []byte("true"),
 	})
 	immutable := true
 	secret.Immutable = &immutable
@@ -308,8 +309,8 @@ func TestSelectedPostgresImportValidatesApproval(t *testing.T) {
 	at := metav1.NewTime(time.Date(2026, 10, 18, 1, 2, 3, 0, time.UTC))
 	for _, kind := range []string{"immediate", "time", "legacy", "missing id", "empty id", "invalid calendar id", "missing target", "false immediate", "two targets", "unexpected request time", "missing request time", "wrong time", "invalid time", "lost precision", "mutable", "mysql", "valkey", "destination"} {
 		t.Run(kind, func(t *testing.T) {
-			db := targetOf("target", func(*v1alpha1.Database) {})
-			id, imm, timed := v1alpha1.DatabaseImportBackupID, v1alpha1.DatabaseImportTargetImmediate, v1alpha1.DatabaseImportTargetTime
+			db := targetOf("target", func(*databasev1.Database) {})
+			id, imm, timed := databasev1.DatabaseImportBackupID, databasev1.DatabaseImportTargetImmediate, databasev1.DatabaseImportTargetTime
 			fields := map[string][]byte{id: []byte("20261017T010000"), imm: []byte("true")}
 			s := importFixture(db, "backup", db.Spec.Restore.SourceUID, fields)
 			immutable := true
@@ -351,9 +352,9 @@ func TestSelectedPostgresImportValidatesApproval(t *testing.T) {
 			case "mutable":
 				s.Immutable = nil
 			case "mysql":
-				db.Spec.Engine = v1alpha1.DatabaseEngineMySQL
+				db.Spec.Engine = databasev1.DatabaseEngineMySQL
 			case "valkey":
-				db.Spec.Engine = v1alpha1.DatabaseEngineValkey
+				db.Spec.Engine = databasev1.DatabaseEngineValkey
 			case "destination":
 				fields["destination"] = []byte("s3://elsewhere")
 			}
@@ -383,15 +384,15 @@ func TestSelectedPostgresImportValidatesApproval(t *testing.T) {
 func TestSelectedPostgresExistingBootstrap(t *testing.T) {
 	c, _, store := backupWorld(t)
 	ctx := t.Context()
-	db := targetOf("existing-target", func(db *v1alpha1.Database) {
+	db := targetOf("existing-target", func(db *databasev1.Database) {
 		db.UID = "446cb0ed-b11a-4914-befc-a441f607296a"
 		db.Annotations = map[string]string{}
 	})
 	id := "20261017T010000"
 	source := db.Spec.Restore.SourceUID
-	secret := importFixture(db, v1alpha1.DatabaseImportBackupName(source), source, map[string][]byte{
+	secret := importFixture(db, databasev1.DatabaseImportBackupName(source), source, map[string][]byte{
 		"bucket": []byte("imports"), "prefix": []byte(source), "serverName": []byte(source), "ACCESS_KEY_ID": []byte("key"), "ACCESS_SECRET_KEY": []byte("secret"),
-		v1alpha1.DatabaseImportBackupID: []byte(id), v1alpha1.DatabaseImportTargetImmediate: []byte("true"),
+		databasev1.DatabaseImportBackupID: []byte(id), databasev1.DatabaseImportTargetImmediate: []byte("true"),
 	})
 	immutable := true
 	secret.Immutable = &immutable

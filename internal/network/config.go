@@ -11,7 +11,7 @@ import (
 
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/network/fabric"
 	"github.com/cloudyfolks-io/bedrock/internal/settings"
 )
@@ -125,7 +125,7 @@ func (e Egress) Enabled() bool {
 
 type Config struct {
 	EIPMode          string
-	ProviderNetworks []v1alpha1.ProviderNetworkSpec
+	ProviderNetworks []platformv1.ProviderNetworkSpec
 	BGP              BGP
 	DNSServers       []string
 	MTU              int
@@ -288,7 +288,7 @@ func splitList(value string) []string {
 }
 
 func LoadConfig(ctx context.Context, c client.Reader) (Config, error) {
-	var list v1alpha1.SettingList
+	var list platformv1.SettingList
 	if err := c.List(ctx, &list); err != nil {
 		return Config{}, err
 	}
@@ -299,10 +299,10 @@ func LoadConfig(ctx context.Context, c client.Reader) (Config, error) {
 	return ParseConfig(values)
 }
 
-func ProviderOf(c Config, name string) (v1alpha1.ProviderNetworkSpec, bool) {
-	index := slices.IndexFunc(c.ProviderNetworks, func(pn v1alpha1.ProviderNetworkSpec) bool { return pn.Name == name })
+func ProviderOf(c Config, name string) (platformv1.ProviderNetworkSpec, bool) {
+	index := slices.IndexFunc(c.ProviderNetworks, func(pn platformv1.ProviderNetworkSpec) bool { return pn.Name == name })
 	if index < 0 {
-		return v1alpha1.ProviderNetworkSpec{}, false
+		return platformv1.ProviderNetworkSpec{}, false
 	}
 	return c.ProviderNetworks[index], true
 }

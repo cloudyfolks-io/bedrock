@@ -17,7 +17,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 )
 
 // The maintenance against a real API server: the Host CRD takes
@@ -33,9 +33,9 @@ func TestMaintenanceAgainstTheAPIServer(t *testing.T) {
 	}
 	for _, name := range []string{"n1", "n2", "n3"} {
 		createNodeWithStatus(t, ctx, c, readyNode(name, "amd64"))
-		host := v1alpha1.Host{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: v1alpha1.HostSpec{Roles: []string{v1alpha1.RoleControlPlane, v1alpha1.RoleWorkload}}}
+		host := platformv1.Host{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: platformv1.HostSpec{Roles: []string{platformv1.RoleControlPlane, platformv1.RoleWorkload}}}
 		must(t, c.Create(ctx, &host))
-		host.Status = v1alpha1.HostStatus{Checks: &v1alpha1.HostChecks{EtcdHealthy: true, EtcdMembers: 3}, ReportedAt: &metav1.Time{Time: now}}
+		host.Status = platformv1.HostStatus{Checks: &platformv1.HostChecks{EtcdHealthy: true, EtcdMembers: 3}, ReportedAt: &metav1.Time{Time: now}}
 		must(t, c.Status().Update(ctx, &host))
 	}
 	instance := &unstructured.Unstructured{Object: map[string]any{
@@ -74,15 +74,15 @@ func TestMaintenanceAgainstTheAPIServer(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	host := func() v1alpha1.Host {
+	host := func() platformv1.Host {
 		t.Helper()
-		var host v1alpha1.Host
+		var host platformv1.Host
 		must(t, c.Get(ctx, client.ObjectKey{Name: "n3"}, &host))
 		return host
 	}
 	message := func() string {
 		t.Helper()
-		condition := meta.FindStatusCondition(host().Status.Conditions, v1alpha1.ConditionMaintenanceMode)
+		condition := meta.FindStatusCondition(host().Status.Conditions, platformv1.ConditionMaintenanceMode)
 		if condition == nil {
 			t.Fatal("no MaintenanceMode condition")
 		}
@@ -100,7 +100,7 @@ func TestMaintenanceAgainstTheAPIServer(t *testing.T) {
 	h.Spec.Maintenance = true
 	must(t, c.Update(ctx, &h))
 	reconcile()
-	if status := host().Status.Maintenance; status == nil || status.Phase != v1alpha1.MaintenancePhaseEntering {
+	if status := host().Status.Maintenance; status == nil || status.Phase != platformv1.MaintenancePhaseEntering {
 		t.Fatalf("status %+v (%s)", status, message())
 	}
 	reconcile()
@@ -141,7 +141,7 @@ func TestMaintenanceAgainstTheAPIServer(t *testing.T) {
 		must(t, client.IgnoreNotFound(c.Delete(ctx, &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: "tenant-a", Name: name}}, client.GracePeriodSeconds(0))))
 	}
 	reconcile()
-	if !v1alpha1.InMaintenance(host()) || host().Status.Maintenance.Migrated != 1 {
+	if !platformv1.InMaintenance(host()) || host().Status.Maintenance.Migrated != 1 {
 		t.Fatalf("status %+v (%s)", host().Status.Maintenance, message())
 	}
 	var node corev1.Node
@@ -161,7 +161,7 @@ func TestMaintenanceAgainstTheAPIServer(t *testing.T) {
 	if got := message(); !strings.HasPrefix(got, "NotInMaintenance: left maintenance") {
 		t.Fatalf("condition %q", got)
 	}
-	if columns := host().Status.Conditions; !slices.ContainsFunc(columns, func(condition metav1.Condition) bool { return condition.Type == v1alpha1.ConditionMaintenanceMode }) {
+	if columns := host().Status.Conditions; !slices.ContainsFunc(columns, func(condition metav1.Condition) bool { return condition.Type == platformv1.ConditionMaintenanceMode }) {
 		t.Fatal("the condition stays, False")
 	}
 }

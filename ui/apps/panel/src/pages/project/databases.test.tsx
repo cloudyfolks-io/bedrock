@@ -8,9 +8,9 @@ import { definitionFor } from "../../resources/registry";
 import { ResourceListPage } from "../../resources/ResourceListPage";
 import { openApiRoutes } from "../../test/openapi";
 import { renderPanel } from "../../test/renderPanel";
+import { apiRoot } from "../../api/groups";
 
 const projects = { projects: [{ name: "web", displayName: "Web", tenant: "acme", namespace: "acme-web" }] };
-const ns = "/apis/bedrock.cloudyfolks.io/v1alpha1/namespaces/acme-web";
 
 function list(plural: string, path: string, body: unknown) {
   const def = definitionFor(plural);
@@ -21,7 +21,7 @@ function list(plural: string, path: string, body: unknown) {
     <Routes>
       <Route path={`/p/:project/${path}`} element={<ResourceListPage def={def} />} />
     </Routes>,
-    { route: `/p/web/${path}`, api: { ...openApiRoutes(), "GET /proxy/v1/projects": { body: projects }, [`GET ${ns}/${plural}`]: { body: body as KubeList } } },
+    { route: `/p/web/${path}`, api: { ...openApiRoutes(), "GET /proxy/v1/projects": { body: projects }, [`GET ${apiRoot(plural)}/namespaces/acme-web/${plural}`]: { body: body as KubeList } } },
   );
 }
 

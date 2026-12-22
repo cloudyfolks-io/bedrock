@@ -14,7 +14,8 @@ import (
 	"k8s.io/client-go/kubernetes"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	iamv1 "github.com/cloudyfolks-io/bedrock/api/iam/v1alpha1"
+	networkv1 "github.com/cloudyfolks-io/bedrock/api/network/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/authn/httpjson"
 )
 
@@ -39,7 +40,7 @@ func ProjectNetworksHandler(upstream *Upstream, privileged client.Client) http.H
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), networkInventoryTimeout)
 		defer cancel()
-		var projects v1alpha1.ProjectList
+		var projects iamv1.ProjectList
 		if err := privileged.List(ctx, &projects, client.MatchingFields{"metadata.name": name}); err != nil {
 			upstreamFailure(w, r, "read the project for network inventory", err)
 			return
@@ -87,14 +88,14 @@ func ProjectNetworksHandler(upstream *Upstream, privileged client.Client) http.H
 			upstreamFailure(w, r, "read the network inventory", err)
 			return
 		}
-		httpjson.Write(w, http.StatusOK, v1alpha1.NetworkList{
-			TypeMeta: metav1.TypeMeta{APIVersion: v1alpha1.GroupVersion.String(), Kind: "NetworkList"},
+		httpjson.Write(w, http.StatusOK, networkv1.NetworkList{
+			TypeMeta: metav1.TypeMeta{APIVersion: networkv1.GroupVersion.String(), Kind: "NetworkList"},
 			Items:    networks,
 		})
 	})
 }
 
-func projectNetworks(ctx context.Context, reader client.Reader, reviews kubernetes.Interface, tenant, namespace string) ([]v1alpha1.Network, error) {
+func projectNetworks(ctx context.Context, reader client.Reader, reviews kubernetes.Interface, tenant, namespace string) ([]networkv1.Network, error) {
 	items, listErr := listTenantNetworks(ctx, reader, tenant)
 	if !apierrors.IsForbidden(listErr) {
 		return items, listErr
@@ -107,14 +108,14 @@ func projectNetworks(ctx context.Context, reader client.Reader, reviews kubernet
 	if review.Status.Incomplete || review.Status.EvaluationError != "" {
 		return nil, errNetworkRulesIncomplete
 	}
-	items = []v1alpha1.Network{}
+	items = []networkv1.Network{}
 	allowed := false
 	names := networkReadNames(review.Status.ResourceRules)
 	if len(names) > projectPage {
 		return nil, errNetworkInventoryLimit
 	}
 	for _, name := range names {
-		var network v1alpha1.Network
+		var network networkv1.Network
 		err := reader.Get(ctx, client.ObjectKey{Name: name}, &network)
 		switch {
 		case apierrors.IsForbidden(err):
@@ -136,10 +137,10 @@ func projectNetworks(ctx context.Context, reader client.Reader, reviews kubernet
 	return items, nil
 }
 
-func listTenantNetworks(ctx context.Context, reader client.Reader, tenant string) ([]v1alpha1.Network, error) {
-	items := []v1alpha1.Network{}
+func listTenantNetworks(ctx context.Context, reader client.Reader, tenant string) ([]networkv1.Network, error) {
+	items := []networkv1.Network{}
 	for cursor := ""; ; {
-		var page v1alpha1.NetworkList
+		var page networkv1.NetworkList
 		if err := reader.List(ctx, &page, client.Limit(projectPage), client.Continue(cursor)); err != nil {
 			return nil, err
 		}
@@ -162,7 +163,7 @@ func networkReadNames(rules []authorizationv1.ResourceRule) []string {
 	var names []string
 	for _, rule := range rules {
 		if (slices.Contains(rule.Verbs, "get") || slices.Contains(rule.Verbs, "*")) &&
-			(slices.Contains(rule.APIGroups, v1alpha1.GroupVersion.Group) || slices.Contains(rule.APIGroups, "*")) &&
+			(slices.Contains(rule.APIGroups, networkv1.GroupVersion.Group) || slices.Contains(rule.APIGroups, "*")) &&
 			(slices.Contains(rule.Resources, "networks") || slices.Contains(rule.Resources, "*")) {
 			for _, name := range rule.ResourceNames {
 				if len(validation.IsDNS1123Label(name)) == 0 {

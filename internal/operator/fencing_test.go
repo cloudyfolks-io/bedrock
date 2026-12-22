@@ -21,7 +21,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/bmc/bmctest"
 	"github.com/cloudyfolks-io/bedrock/internal/release"
 	"github.com/cloudyfolks-io/bedrock/internal/settings"
@@ -107,18 +107,18 @@ func fenceNode(name string, index int, now time.Time) *corev1.Node {
 	}
 }
 
-func fenceHost(name string, index int, now time.Time, withBMC bool, server *bmctest.Server) *v1alpha1.Host {
+func fenceHost(name string, index int, now time.Time, withBMC bool, server *bmctest.Server) *platformv1.Host {
 	reported := metav1.NewTime(now)
-	host := &v1alpha1.Host{
+	host := &platformv1.Host{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Generation: 1},
-		Spec:       v1alpha1.HostSpec{Roles: []string{v1alpha1.RoleControlPlane, v1alpha1.RoleCephOSD, v1alpha1.RoleWorkload}},
-		Status: v1alpha1.HostStatus{
+		Spec:       platformv1.HostSpec{Roles: []string{platformv1.RoleControlPlane, platformv1.RoleCephOSD, platformv1.RoleWorkload}},
+		Status: platformv1.HostStatus{
 			ReportedAt: &reported,
-			Checks:     &v1alpha1.HostChecks{EtcdHealthy: true, EtcdMembers: 3},
-			Inventory: v1alpha1.Inventory{
-				Firmware: v1alpha1.FirmwareInfo{SystemUUID: fmt.Sprintf("00000000-0000-0000-0000-00000000000%d", index)},
-				NICs:     []v1alpha1.NICInfo{{Name: "enp1s0", MAC: fmt.Sprintf("b4:96:91:00:00:0%d", index)}},
-				Links: []v1alpha1.LinkInfo{
+			Checks:     &platformv1.HostChecks{EtcdHealthy: true, EtcdMembers: 3},
+			Inventory: platformv1.Inventory{
+				Firmware: platformv1.FirmwareInfo{SystemUUID: fmt.Sprintf("00000000-0000-0000-0000-00000000000%d", index)},
+				NICs:     []platformv1.NICInfo{{Name: "enp1s0", MAC: fmt.Sprintf("b4:96:91:00:00:0%d", index)}},
+				Links: []platformv1.LinkInfo{
 					{Name: "enp1s0", Addresses: []string{fmt.Sprintf("10.0.0.%d", 10+index), "fe80::1"}},
 					{Name: "ovn0", Addresses: []string{fmt.Sprintf("100.64.0.%d", 10+index)}},
 					{Name: "lo", Addresses: []string{"127.0.0.1"}},
@@ -127,7 +127,7 @@ func fenceHost(name string, index int, now time.Time, withBMC bool, server *bmct
 		},
 	}
 	if withBMC {
-		host.Spec.BMC = &v1alpha1.BMCSpec{Address: server.URL, SecretRef: "bmc-" + name, InsecureSkipVerify: true}
+		host.Spec.BMC = &platformv1.BMCSpec{Address: server.URL, SecretRef: "bmc-" + name, InsecureSkipVerify: true}
 	}
 	return host
 }
@@ -154,7 +154,7 @@ func newFenceWorld(t *testing.T, opts fenceOptions) *fenceWorld {
 	t.Cleanup(server.Close)
 	scheme := newTestScheme(t)
 	objects := []client.Object{
-		&v1alpha1.Cluster{ObjectMeta: metav1.ObjectMeta{Name: v1alpha1.ClusterName}, Spec: v1alpha1.ClusterSpec{API: v1alpha1.APISpec{VIP: fenceVIP}}},
+		&platformv1.Cluster{ObjectMeta: metav1.ObjectMeta{Name: platformv1.ClusterName}, Spec: platformv1.ClusterSpec{API: platformv1.APISpec{VIP: fenceVIP}}},
 		&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: release.SystemNamespace, Name: "bmc-n3"}, Data: map[string][]byte{"username": []byte(server.Username), "password": []byte(server.Password)}},
 		&corev1.Service{ObjectMeta: metav1.ObjectMeta{Namespace: "tenant", Name: "lb"}, Status: corev1.ServiceStatus{LoadBalancer: corev1.LoadBalancerStatus{Ingress: []corev1.LoadBalancerIngress{{IP: "10.0.0.200"}}}}},
 	}
@@ -169,8 +169,8 @@ func newFenceWorld(t *testing.T, opts fenceOptions) *fenceWorld {
 			removalDeployment("rook-ceph-mon-"+string(rune('a'+i-1)), rookMonApp, name))
 	}
 	if opts.nodes >= 3 {
-		host := objects[len(objects)-3].(*v1alpha1.Host)
-		host.Status.Inventory.Links = append(host.Status.Inventory.Links, v1alpha1.LinkInfo{Name: "mgmt0", Addresses: []string{fenceVIP + "/32", "10.0.0.200"}})
+		host := objects[len(objects)-3].(*platformv1.Host)
+		host.Status.Inventory.Links = append(host.Status.Inventory.Links, platformv1.LinkInfo{Name: "mgmt0", Addresses: []string{fenceVIP + "/32", "10.0.0.200"}})
 		objects = append(objects,
 			removalPod("virt-launcher-vm1-abcde", "tenant", "virt-launcher", "n3"),
 			removalPod("ovs-ovn-xyz", "kube-system", "ovs", "n3"),
@@ -179,7 +179,7 @@ func newFenceWorld(t *testing.T, opts fenceOptions) *fenceWorld {
 		)
 	}
 	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(objects...).
-		WithStatusSubresource(&v1alpha1.Host{}, &corev1.Node{}, &corev1.Pod{}).
+		WithStatusSubresource(&platformv1.Host{}, &corev1.Node{}, &corev1.Pod{}).
 		WithIndex(&corev1.Pod{}, "spec.nodeName", func(o client.Object) []string { return []string{o.(*corev1.Pod).Spec.NodeName} }).
 		Build()
 	ctx := context.Background()
@@ -201,7 +201,7 @@ func newFenceWorld(t *testing.T, opts fenceOptions) *fenceWorld {
 func (w *fenceWorld) advance(d time.Duration) {
 	w.t.Helper()
 	w.now = w.now.Add(d)
-	var hosts v1alpha1.HostList
+	var hosts platformv1.HostList
 	must(w.t, w.c.List(w.ctx, &hosts))
 	for _, host := range hosts.Items {
 		if w.dead[host.Name] {
@@ -223,9 +223,9 @@ func (w *fenceWorld) reconcile(name string) ctrl.Result {
 	return result
 }
 
-func (w *fenceWorld) host(name string) v1alpha1.Host {
+func (w *fenceWorld) host(name string) platformv1.Host {
 	w.t.Helper()
-	var host v1alpha1.Host
+	var host platformv1.Host
 	if err := w.c.Get(w.ctx, client.ObjectKey{Name: name}, &host); err != nil {
 		w.t.Fatal(err)
 	}
@@ -306,7 +306,7 @@ func (w *fenceWorld) annotate(name, key, value string) {
 
 func (w *fenceWorld) setting(key, value string) {
 	w.t.Helper()
-	if err := w.c.Create(w.ctx, &v1alpha1.Setting{ObjectMeta: metav1.ObjectMeta{Name: key}, Spec: v1alpha1.SettingSpec{Value: value}}); err != nil {
+	if err := w.c.Create(w.ctx, &platformv1.Setting{ObjectMeta: metav1.ObjectMeta{Name: key}, Spec: platformv1.SettingSpec{Value: value}}); err != nil {
 		w.t.Fatal(err)
 	}
 }
@@ -349,7 +349,7 @@ func (w *fenceWorld) mustPhase(name, want string) {
 func TestFenceAutomaticBMCFencesAndReleasesAfterARestart(t *testing.T) {
 	w := newFenceWorld(t, fenceOptions{})
 	w.reconcile("n3")
-	if c := w.condition("n3", v1alpha1.ConditionBMCVerified); c == nil || c.Status != metav1.ConditionTrue || c.Reason != "IdentityMatched" {
+	if c := w.condition("n3", platformv1.ConditionBMCVerified); c == nil || c.Status != metav1.ConditionTrue || c.Reason != "IdentityMatched" {
 		t.Fatalf("BMCVerified %+v", c)
 	}
 	w.mustPhase("n3", "")
@@ -357,19 +357,19 @@ func TestFenceAutomaticBMCFencesAndReleasesAfterARestart(t *testing.T) {
 	w.kill("n3", w.now)
 	w.advance(time.Minute)
 	result := w.reconcile("n3")
-	w.mustPhase("n3", v1alpha1.FencePhaseSuspected)
+	w.mustPhase("n3", platformv1.FencePhaseSuspected)
 	if result.RequeueAfter <= 0 {
 		t.Fatal("a suspected host must be checked again")
 	}
 	w.reconcile("n3")
-	w.mustPhase("n3", v1alpha1.FencePhaseSuspected)
+	w.mustPhase("n3", platformv1.FencePhaseSuspected)
 	if resets := w.bmc.SystemState("1").Resets; len(resets) != 0 {
 		t.Fatalf("no power-off inside the grace period: %v", resets)
 	}
 
 	w.advance(5 * time.Minute)
 	w.reconcile("n3")
-	w.mustPhase("n3", v1alpha1.FencePhasePoweringOff)
+	w.mustPhase("n3", platformv1.FencePhasePoweringOff)
 	if resets := w.bmc.SystemState("1").Resets; !slices.Equal(resets, []string{"ForceOff"}) {
 		t.Fatalf("resets %v", resets)
 	}
@@ -378,7 +378,7 @@ func TestFenceAutomaticBMCFencesAndReleasesAfterARestart(t *testing.T) {
 	}
 
 	w.reconcile("n3")
-	w.mustPhase("n3", v1alpha1.FencePhaseIsolating)
+	w.mustPhase("n3", platformv1.FencePhaseIsolating)
 	fencing := w.host("n3").Status.Fencing
 	if fencing.ConfirmedBy != confirmedByBMC || fencing.BootID != "boot-n3" {
 		t.Fatalf("fencing %+v", fencing)
@@ -391,7 +391,7 @@ func TestFenceAutomaticBMCFencesAndReleasesAfterARestart(t *testing.T) {
 	}
 
 	w.reconcile("n3")
-	w.mustPhase("n3", v1alpha1.FencePhaseFenced)
+	w.mustPhase("n3", platformv1.FencePhaseFenced)
 	if !slices.Equal(w.ceph.blocklist, []string{"10.0.0.13:0/0", "100.64.0.13:0/0"}) {
 		t.Fatalf("ceph blocklist %v", w.ceph.blocklist)
 	}
@@ -411,7 +411,7 @@ func TestFenceAutomaticBMCFencesAndReleasesAfterARestart(t *testing.T) {
 	if err := w.c.Get(w.ctx, client.ObjectKey{Name: "csi-n1"}, &attachment); err != nil {
 		t.Fatalf("the VolumeAttachment of n1 must stay: %v", err)
 	}
-	if c := w.condition("n3", v1alpha1.ConditionFenced); c == nil || c.Status != metav1.ConditionTrue || !strings.Contains(c.Message, "tenant/vm1") {
+	if c := w.condition("n3", platformv1.ConditionFenced); c == nil || c.Status != metav1.ConditionTrue || !strings.Contains(c.Message, "tenant/vm1") {
 		t.Fatalf("Fenced %+v", c)
 	}
 	for _, call := range w.ceph.calls {
@@ -422,11 +422,11 @@ func TestFenceAutomaticBMCFencesAndReleasesAfterARestart(t *testing.T) {
 
 	w.advance(20 * time.Minute)
 	w.reconcile("n3")
-	w.mustPhase("n3", v1alpha1.FencePhaseFenced)
+	w.mustPhase("n3", platformv1.FencePhaseFenced)
 
 	w.revive("n3", "boot-n3-new")
 	w.reconcile("n3")
-	w.mustPhase("n3", v1alpha1.FencePhaseRecovering)
+	w.mustPhase("n3", platformv1.FencePhaseRecovering)
 	w.reconcile("n3")
 	w.mustPhase("n3", "")
 	if len(w.ceph.blocklist) != 0 {
@@ -435,7 +435,7 @@ func TestFenceAutomaticBMCFencesAndReleasesAfterARestart(t *testing.T) {
 	if hasOutOfServiceTaint(w.node("n3")) {
 		t.Fatal("the taint must be gone")
 	}
-	if c := w.condition("n3", v1alpha1.ConditionFenced); c == nil || c.Status != metav1.ConditionFalse || c.Reason != reasonFenceRecovered {
+	if c := w.condition("n3", platformv1.ConditionFenced); c == nil || c.Status != metav1.ConditionFalse || c.Reason != reasonFenceRecovered {
 		t.Fatalf("Fenced %+v", c)
 	}
 	events := strings.Join(w.drainEvents(), "\n")
@@ -450,30 +450,30 @@ func TestFenceKeepsAHostThatCameBackWithoutARestart(t *testing.T) {
 	w := newFenceWorld(t, fenceOptions{noBMC: true})
 	w.kill("n3", w.now)
 	w.advance(10 * time.Minute)
-	w.annotate("n3", v1alpha1.AnnotationFenceConfirmedOff, w.now.Format(time.RFC3339))
+	w.annotate("n3", platformv1.AnnotationFenceConfirmedOff, w.now.Format(time.RFC3339))
 	w.advance(time.Second)
 	w.reconcile("n3")
 	w.reconcile("n3")
-	w.mustPhase("n3", v1alpha1.FencePhaseFenced)
+	w.mustPhase("n3", platformv1.FencePhaseFenced)
 
 	w.advance(time.Minute)
 	w.revive("n3", "boot-n3")
 	w.reconcile("n3")
-	w.mustPhase("n3", v1alpha1.FencePhaseFenced)
-	if c := w.condition("n3", v1alpha1.ConditionFenced); c.Reason != reasonSameBoot {
+	w.mustPhase("n3", platformv1.FencePhaseFenced)
+	if c := w.condition("n3", platformv1.ConditionFenced); c.Reason != reasonSameBoot {
 		t.Fatalf("Fenced %+v", c)
 	}
 	if !hasOutOfServiceTaint(w.node("n3")) || len(w.ceph.blocklist) != 2 {
 		t.Fatal("a host that did not restart keeps the taint and the blocklist")
 	}
 
-	w.annotate("n3", v1alpha1.AnnotationUnfence, w.now.Format(time.RFC3339))
+	w.annotate("n3", platformv1.AnnotationUnfence, w.now.Format(time.RFC3339))
 	w.reconcile("n3")
-	w.mustPhase("n3", v1alpha1.FencePhaseRecovering)
+	w.mustPhase("n3", platformv1.FencePhaseRecovering)
 	w.reconcile("n3")
 	w.mustPhase("n3", "")
 	host := w.host("n3")
-	for _, key := range []string{v1alpha1.AnnotationUnfence, v1alpha1.AnnotationFenceConfirmedOff} {
+	for _, key := range []string{platformv1.AnnotationUnfence, platformv1.AnnotationFenceConfirmedOff} {
 		if _, ok := host.Annotations[key]; ok {
 			t.Errorf("annotation %s must be removed", key)
 		}
@@ -482,14 +482,14 @@ func TestFenceKeepsAHostThatCameBackWithoutARestart(t *testing.T) {
 
 func TestFenceWithoutBMCWaitsForTheAdmin(t *testing.T) {
 	w := newFenceWorld(t, fenceOptions{noBMC: true})
-	w.annotate("n3", v1alpha1.AnnotationFenceConfirmedOff, w.now.Format(time.RFC3339))
+	w.annotate("n3", platformv1.AnnotationFenceConfirmedOff, w.now.Format(time.RFC3339))
 	w.advance(time.Minute)
 	w.kill("n3", w.now)
 	w.advance(6 * time.Minute)
 	w.reconcile("n3")
 	w.reconcile("n3")
-	w.mustPhase("n3", v1alpha1.FencePhaseAwaitingConfirmation)
-	if c := w.condition("n3", v1alpha1.ConditionFenced); c.Reason != v1alpha1.FencePhaseAwaitingConfirmation || !strings.Contains(c.Message, "no BMC") {
+	w.mustPhase("n3", platformv1.FencePhaseAwaitingConfirmation)
+	if c := w.condition("n3", platformv1.ConditionFenced); c.Reason != platformv1.FencePhaseAwaitingConfirmation || !strings.Contains(c.Message, "no BMC") {
 		t.Fatalf("Fenced %+v", c)
 	}
 	if !strings.Contains(strings.Join(w.drainEvents(), "\n"), "older than the outage") {
@@ -499,16 +499,16 @@ func TestFenceWithoutBMCWaitsForTheAdmin(t *testing.T) {
 		t.Fatal("no taint without a confirmation")
 	}
 
-	w.annotate("n3", v1alpha1.AnnotationFenceConfirmedOff, w.now.Format(time.RFC3339))
-	w.annotate("n3", v1alpha1.AnnotationFenceConfirmedBy, "root@n1")
+	w.annotate("n3", platformv1.AnnotationFenceConfirmedOff, w.now.Format(time.RFC3339))
+	w.annotate("n3", platformv1.AnnotationFenceConfirmedBy, "root@n1")
 	w.advance(time.Second)
 	w.reconcile("n3")
-	w.mustPhase("n3", v1alpha1.FencePhaseIsolating)
+	w.mustPhase("n3", platformv1.FencePhaseIsolating)
 	if by := w.host("n3").Status.Fencing.ConfirmedBy; by != "admin root@n1" {
 		t.Fatalf("confirmed by %q", by)
 	}
 	w.reconcile("n3")
-	w.mustPhase("n3", v1alpha1.FencePhaseFenced)
+	w.mustPhase("n3", platformv1.FencePhaseFenced)
 	if len(w.bmc.Requests()) != 0 {
 		t.Fatalf("no BMC on this host: %v", w.bmc.Requests())
 	}
@@ -517,12 +517,12 @@ func TestFenceWithoutBMCWaitsForTheAdmin(t *testing.T) {
 func TestFenceConfirmationOlderThanTheLastLeaseRenewalIsRefused(t *testing.T) {
 	w := newFenceWorld(t, fenceOptions{noBMC: true})
 	w.kill("n3", w.now)
-	w.annotate("n3", v1alpha1.AnnotationFenceConfirmedOff, w.now.Add(time.Minute).Format(time.RFC3339))
+	w.annotate("n3", platformv1.AnnotationFenceConfirmedOff, w.now.Add(time.Minute).Format(time.RFC3339))
 	w.renew("n3", w.now.Add(2*time.Minute))
 	w.advance(10 * time.Minute)
 	w.reconcile("n3")
 	w.reconcile("n3")
-	w.mustPhase("n3", v1alpha1.FencePhaseAwaitingConfirmation)
+	w.mustPhase("n3", platformv1.FencePhaseAwaitingConfirmation)
 	if !strings.Contains(strings.Join(w.drainEvents(), "\n"), "older than the last lease renewal") {
 		t.Fatal("the refusal must say why")
 	}
@@ -536,7 +536,7 @@ func TestFenceHoldsWhenSeveralHostsAreDown(t *testing.T) {
 	w.advance(10 * time.Minute)
 	w.reconcile("n3")
 	w.reconcile("n3")
-	w.mustPhase("n3", v1alpha1.FencePhaseAwaitingConfirmation)
+	w.mustPhase("n3", platformv1.FencePhaseAwaitingConfirmation)
 	if message := w.host("n3").Status.Fencing.Message; !strings.Contains(message, "2 hosts are not Ready (n2, n3)") {
 		t.Fatalf("message %q", message)
 	}
@@ -555,7 +555,7 @@ func TestFenceAutomaticGates(t *testing.T) {
 		"maintenance": {func(w *fenceWorld) { h := w.host("n3"); h.Spec.Maintenance = true; must(w.t, w.c.Update(w.ctx, &h)) }, "in maintenance", true},
 		"leaving maintenance": {func(w *fenceWorld) {
 			h := w.host("n3")
-			h.Status.Maintenance = &v1alpha1.HostMaintenanceStatus{Phase: v1alpha1.MaintenancePhaseLeaving}
+			h.Status.Maintenance = &platformv1.HostMaintenanceStatus{Phase: platformv1.MaintenancePhaseLeaving}
 			must(w.t, w.c.Status().Update(w.ctx, &h))
 		}, "leaves maintenance", true},
 		"cordoned":      {func(w *fenceWorld) { n := w.node("n3"); n.Spec.Unschedulable = true; must(w.t, w.c.Update(w.ctx, &n)) }, "cordoned", true},
@@ -576,9 +576,9 @@ func TestFenceAutomaticGates(t *testing.T) {
 			w.advance(10 * time.Minute)
 			w.reconcile("n3")
 			w.reconcile("n3")
-			want := v1alpha1.FencePhaseAwaitingConfirmation
+			want := platformv1.FencePhaseAwaitingConfirmation
 			if tc.planned {
-				want = v1alpha1.FencePhaseSuspected
+				want = platformv1.FencePhaseSuspected
 			}
 			w.mustPhase("n3", want)
 			if message := w.host("n3").Status.Fencing.Message; !strings.Contains(message, tc.want) {
@@ -604,22 +604,22 @@ func TestFenceRequestedPowersOffAtOnceButKeepsTheQuorumGates(t *testing.T) {
 	w.reconcile("n3")
 	w.kill("n3", w.now)
 	w.advance(2 * time.Minute)
-	w.annotate("n3", v1alpha1.AnnotationFenceRequested, w.now.Format(time.RFC3339))
+	w.annotate("n3", platformv1.AnnotationFenceRequested, w.now.Format(time.RFC3339))
 	w.reconcile("n3")
 	w.reconcile("n3")
-	w.mustPhase("n3", v1alpha1.FencePhasePoweringOff)
+	w.mustPhase("n3", platformv1.FencePhasePoweringOff)
 	w.reconcile("n3")
-	w.mustPhase("n3", v1alpha1.FencePhaseIsolating)
+	w.mustPhase("n3", platformv1.FencePhaseIsolating)
 
 	w = newFenceWorld(t, fenceOptions{})
 	w.reconcile("n3")
 	w.kill("n2", w.now)
 	w.kill("n3", w.now)
 	w.advance(2 * time.Minute)
-	w.annotate("n3", v1alpha1.AnnotationFenceRequested, w.now.Format(time.RFC3339))
+	w.annotate("n3", platformv1.AnnotationFenceRequested, w.now.Format(time.RFC3339))
 	w.reconcile("n3")
 	w.reconcile("n3")
-	w.mustPhase("n3", v1alpha1.FencePhaseAwaitingConfirmation)
+	w.mustPhase("n3", platformv1.FencePhaseAwaitingConfirmation)
 	if message := w.host("n3").Status.Fencing.Message; !strings.Contains(message, "etcd: only 1 other controllers") {
 		t.Fatalf("message %q", message)
 	}
@@ -632,14 +632,14 @@ func TestFenceBMCThatDoesNotStopTheHostFails(t *testing.T) {
 	w.advance(10 * time.Minute)
 	w.reconcile("n3")
 	w.reconcile("n3")
-	w.mustPhase("n3", v1alpha1.FencePhasePoweringOff)
+	w.mustPhase("n3", platformv1.FencePhasePoweringOff)
 	w.renew("n3", w.now)
 	w.reconcile("n3")
-	w.mustPhase("n3", v1alpha1.FencePhaseFailed)
-	if c := w.condition("n3", v1alpha1.ConditionBMCVerified); c.Status != metav1.ConditionFalse || c.Reason != reasonPowerOffMismatch {
+	w.mustPhase("n3", platformv1.FencePhaseFailed)
+	if c := w.condition("n3", platformv1.ConditionBMCVerified); c.Status != metav1.ConditionFalse || c.Reason != reasonPowerOffMismatch {
 		t.Fatalf("BMCVerified %+v", c)
 	}
-	if c := w.condition("n3", v1alpha1.ConditionFenced); c.Reason != reasonBMCMismatch {
+	if c := w.condition("n3", platformv1.ConditionFenced); c.Reason != reasonBMCMismatch {
 		t.Fatalf("Fenced %+v", c)
 	}
 	if hasOutOfServiceTaint(w.node("n3")) || len(w.ceph.blocklist) != 0 {
@@ -647,14 +647,14 @@ func TestFenceBMCThatDoesNotStopTheHostFails(t *testing.T) {
 	}
 	w.advance(2 * time.Hour)
 	w.reconcile("n3")
-	w.mustPhase("n3", v1alpha1.FencePhaseFailed)
-	if c := w.condition("n3", v1alpha1.ConditionBMCVerified); c.Reason != reasonPowerOffMismatch {
+	w.mustPhase("n3", platformv1.FencePhaseFailed)
+	if c := w.condition("n3", platformv1.ConditionBMCVerified); c.Reason != reasonPowerOffMismatch {
 		t.Fatalf("the mismatch must stay until spec.bmc changes: %+v", c)
 	}
-	w.annotate("n3", v1alpha1.AnnotationFenceConfirmedOff, w.now.Format(time.RFC3339))
+	w.annotate("n3", platformv1.AnnotationFenceConfirmedOff, w.now.Format(time.RFC3339))
 	w.advance(time.Second)
 	w.reconcile("n3")
-	w.mustPhase("n3", v1alpha1.FencePhaseIsolating)
+	w.mustPhase("n3", platformv1.FencePhaseIsolating)
 }
 
 func TestFenceBMCFailuresBackOffAndRetry(t *testing.T) {
@@ -665,12 +665,12 @@ func TestFenceBMCFailuresBackOffAndRetry(t *testing.T) {
 	w.reconcile("n3")
 	w.bmc.FailNext(500, 500)
 	w.reconcile("n3")
-	w.mustPhase("n3", v1alpha1.FencePhasePoweringOff)
+	w.mustPhase("n3", platformv1.FencePhasePoweringOff)
 	fencing := w.host("n3").Status.Fencing
 	if fencing.Failures != 1 || fencing.NextAttemptAt == nil || fencing.PowerOffAt != nil || !strings.Contains(fencing.Message, "--confirm-powered-off") {
 		t.Fatalf("fencing %+v", fencing)
 	}
-	if c := w.condition("n3", v1alpha1.ConditionFenced); c.Reason != reasonPowerOffFailed {
+	if c := w.condition("n3", platformv1.ConditionFenced); c.Reason != reasonPowerOffFailed {
 		t.Fatalf("Fenced %+v", c)
 	}
 	result := w.reconcile("n3")
@@ -688,7 +688,7 @@ func TestFenceBMCFailuresBackOffAndRetry(t *testing.T) {
 		t.Fatalf("the third attempt must reach the BMC: %+v", fencing)
 	}
 	w.reconcile("n3")
-	w.mustPhase("n3", v1alpha1.FencePhaseIsolating)
+	w.mustPhase("n3", platformv1.FencePhaseIsolating)
 }
 
 func TestFenceSlowBMCTimesOut(t *testing.T) {
@@ -698,14 +698,14 @@ func TestFenceSlowBMCTimesOut(t *testing.T) {
 	w.advance(10 * time.Minute)
 	w.reconcile("n3")
 	w.reconcile("n3")
-	w.mustPhase("n3", v1alpha1.FencePhasePoweringOff)
+	w.mustPhase("n3", platformv1.FencePhasePoweringOff)
 	w.reconcile("n3")
 	if fencing := w.host("n3").Status.Fencing; fencing.Failures != 0 || fencing.PowerOffAt == nil {
 		t.Fatalf("fencing %+v", fencing)
 	}
 	w.advance(powerOffTimeout + time.Second)
 	w.reconcile("n3")
-	w.mustPhase("n3", v1alpha1.FencePhasePoweringOff)
+	w.mustPhase("n3", platformv1.FencePhasePoweringOff)
 	if fencing := w.host("n3").Status.Fencing; fencing.Failures != 1 || !strings.Contains(fencing.Message, "still On") {
 		t.Fatalf("fencing %+v", fencing)
 	}
@@ -718,11 +718,11 @@ func TestFenceNeverOnASingleNode(t *testing.T) {
 	w := newFenceWorld(t, fenceOptions{nodes: 1, noBMC: true})
 	w.kill("n1", w.now)
 	w.advance(time.Hour)
-	w.annotate("n1", v1alpha1.AnnotationFenceConfirmedOff, w.now.Format(time.RFC3339))
+	w.annotate("n1", platformv1.AnnotationFenceConfirmedOff, w.now.Format(time.RFC3339))
 	w.advance(time.Second)
 	w.reconcile("n1")
 	w.reconcile("n1")
-	w.mustPhase("n1", v1alpha1.FencePhaseAwaitingConfirmation)
+	w.mustPhase("n1", platformv1.FencePhaseAwaitingConfirmation)
 	if message := w.host("n1").Status.Fencing.Message; !strings.Contains(message, "single-node") {
 		t.Fatalf("message %q", message)
 	}
@@ -737,11 +737,11 @@ func TestFenceSuspicionEndsWhenTheNodeIsReady(t *testing.T) {
 	w.kill("n3", w.now)
 	w.advance(time.Minute)
 	w.reconcile("n3")
-	w.mustPhase("n3", v1alpha1.FencePhaseSuspected)
+	w.mustPhase("n3", platformv1.FencePhaseSuspected)
 	w.revive("n3", "boot-n3")
 	w.reconcile("n3")
 	w.mustPhase("n3", "")
-	if c := w.condition("n3", v1alpha1.ConditionFenced); c.Reason != reasonNotFenced {
+	if c := w.condition("n3", platformv1.ConditionFenced); c.Reason != reasonNotFenced {
 		t.Fatalf("a suspicion that ends is not a cancelled fence: Fenced %+v", c)
 	}
 	for _, event := range w.drainEvents() {
@@ -768,13 +768,13 @@ func TestFenceDoesNotSuspectAJoiningHost(t *testing.T) {
 		if phase := w.phase("n3"); phase != "" {
 			t.Fatalf("phase %q for a Node whose kubelet renews its lease", phase)
 		}
-		if c := w.condition("n3", v1alpha1.ConditionFenced); c != nil {
+		if c := w.condition("n3", platformv1.ConditionFenced); c != nil {
 			t.Fatalf("a host that was never suspected has no Fenced condition: %+v", c)
 		}
 	}
 	w.revive("n3", "boot-n3")
 	w.reconcile("n3")
-	if c := w.condition("n3", v1alpha1.ConditionFenced); c != nil {
+	if c := w.condition("n3", platformv1.ConditionFenced); c != nil {
 		t.Fatalf("Fenced %+v after the join", c)
 	}
 	if events := w.drainEvents(); slices.ContainsFunc(events, func(e string) bool { return strings.Contains(e, "Fence") }) {
@@ -801,12 +801,12 @@ func TestFenceMovesTheRookOperatorOffTheFencedHost(t *testing.T) {
 	w := newFenceWorld(t, fenceOptions{noBMC: true, rookOnDead: true})
 	w.kill("n3", w.now)
 	w.advance(10 * time.Minute)
-	w.annotate("n3", v1alpha1.AnnotationFenceConfirmedOff, w.now.Format(time.RFC3339))
+	w.annotate("n3", platformv1.AnnotationFenceConfirmedOff, w.now.Format(time.RFC3339))
 	w.advance(time.Second)
 	w.reconcile("n3")
-	w.mustPhase("n3", v1alpha1.FencePhaseIsolating)
+	w.mustPhase("n3", platformv1.FencePhaseIsolating)
 	w.reconcile("n3")
-	w.mustPhase("n3", v1alpha1.FencePhaseIsolating)
+	w.mustPhase("n3", platformv1.FencePhaseIsolating)
 	if fencing := w.host("n3").Status.Fencing; !strings.Contains(fencing.Message, "restarting on another host") || hasOutOfServiceTaint(w.node("n3")) {
 		t.Fatalf("fencing %+v", fencing)
 	}
@@ -816,18 +816,18 @@ func TestFenceMovesTheRookOperatorOffTheFencedHost(t *testing.T) {
 	}
 	must(t, w.c.Create(w.ctx, removalPod("rook-ceph-operator-2", storageNamespace, "rook-ceph-operator", "n2")))
 	w.reconcile("n3")
-	w.mustPhase("n3", v1alpha1.FencePhaseFenced)
+	w.mustPhase("n3", platformv1.FencePhaseFenced)
 }
 
 func TestFenceRestoresARemovedTaint(t *testing.T) {
 	w := newFenceWorld(t, fenceOptions{noBMC: true})
 	w.kill("n3", w.now)
 	w.advance(10 * time.Minute)
-	w.annotate("n3", v1alpha1.AnnotationFenceConfirmedOff, w.now.Format(time.RFC3339))
+	w.annotate("n3", platformv1.AnnotationFenceConfirmedOff, w.now.Format(time.RFC3339))
 	w.advance(time.Second)
 	w.reconcile("n3")
 	w.reconcile("n3")
-	w.mustPhase("n3", v1alpha1.FencePhaseFenced)
+	w.mustPhase("n3", platformv1.FencePhaseFenced)
 	node := w.node("n3")
 	node.Spec.Taints = nil
 	must(t, w.c.Update(w.ctx, &node))
@@ -841,27 +841,27 @@ func TestFenceCephFailureHoldsTheTaint(t *testing.T) {
 	w := newFenceWorld(t, fenceOptions{noBMC: true})
 	w.kill("n3", w.now)
 	w.advance(10 * time.Minute)
-	w.annotate("n3", v1alpha1.AnnotationFenceConfirmedOff, w.now.Format(time.RFC3339))
+	w.annotate("n3", platformv1.AnnotationFenceConfirmedOff, w.now.Format(time.RFC3339))
 	w.advance(time.Second)
 	w.reconcile("n3")
 	w.ceph.fail = fmt.Errorf("timed out connecting to the monitors")
 	w.reconcile("n3")
-	w.mustPhase("n3", v1alpha1.FencePhaseIsolating)
+	w.mustPhase("n3", platformv1.FencePhaseIsolating)
 	if fencing := w.host("n3").Status.Fencing; fencing.Failures != 1 || hasOutOfServiceTaint(w.node("n3")) || len(w.podsOn("n3")) == 0 {
 		t.Fatalf("no taint and no pod deletion without the blocklist: %+v", fencing)
 	}
 	w.ceph.fail = nil
 	w.reconcile("n3")
-	w.mustPhase("n3", v1alpha1.FencePhaseFenced)
+	w.mustPhase("n3", platformv1.FencePhaseFenced)
 }
 
 func TestFenceStatusMetrics(t *testing.T) {
-	host := v1alpha1.Host{ObjectMeta: metav1.ObjectMeta{Name: "n3"}, Status: v1alpha1.HostStatus{Fencing: &v1alpha1.HostFencingStatus{Phase: v1alpha1.FencePhasePoweringOff, Failures: 2}}}
+	host := platformv1.Host{ObjectMeta: metav1.ObjectMeta{Name: "n3"}, Status: platformv1.HostStatus{Fencing: &platformv1.HostFencingStatus{Phase: platformv1.FencePhasePoweringOff, Failures: 2}}}
 	var phase, failures bool
-	for _, s := range hostSamples([]v1alpha1.Host{host}) {
+	for _, s := range hostSamples([]platformv1.Host{host}) {
 		switch s.desc {
 		case fencePhaseDesc:
-			phase = s.value == 1 && slices.Equal(s.labels, []string{"n3", v1alpha1.FencePhasePoweringOff})
+			phase = s.value == 1 && slices.Equal(s.labels, []string{"n3", platformv1.FencePhasePoweringOff})
 		case fenceFailDesc:
 			failures = s.value == 2
 		}
@@ -876,10 +876,10 @@ func TestBlocklistAddressesLeaveSharedAddressesOut(t *testing.T) {
 	in := fenceInput{
 		Host:  *fenceHost("n3", 3, now, false, nil),
 		Node:  fenceNode("n3", 3, now),
-		Hosts: []v1alpha1.Host{*fenceHost("n1", 1, now, false, nil)},
+		Hosts: []platformv1.Host{*fenceHost("n1", 1, now, false, nil)},
 		Nodes: []corev1.Node{*fenceNode("n1", 1, now)},
 	}
-	in.Host.Status.Inventory.Links = append(in.Host.Status.Inventory.Links, v1alpha1.LinkInfo{Name: "mgmt0", Addresses: []string{"172.31.250.250/32", "10.0.0.11", "fd00::13/64", "224.0.0.1"}})
+	in.Host.Status.Inventory.Links = append(in.Host.Status.Inventory.Links, platformv1.LinkInfo{Name: "mgmt0", Addresses: []string{"172.31.250.250/32", "10.0.0.11", "fd00::13/64", "224.0.0.1"}})
 	in.Node.Annotations[fabricJoinAddressAnnotation] = "100.64.0.13,fd00:100::13"
 	got := blocklistAddresses(in, []string{"172.31.250.250", ""})
 	want := []string{"10.0.0.13:0/0", "100.64.0.13:0/0", "[fd00:100::13]:0/0", "[fd00::13]:0/0"}
@@ -915,7 +915,7 @@ func TestDeadForNeedsAllThreeSignals(t *testing.T) {
 }
 
 func TestQuorumProblemsForTheMonitors(t *testing.T) {
-	in := fenceInput{Host: v1alpha1.Host{ObjectMeta: metav1.ObjectMeta{Name: "n3"}}}
+	in := fenceInput{Host: platformv1.Host{ObjectMeta: metav1.ObjectMeta{Name: "n3"}}}
 	if problems := quorumProblems(in, &storageLiveness{Mons: []string{"c"}, Quorum: []string{"b", "c"}, MonmapCount: 3}); len(problems) != 1 || !strings.Contains(problems[0], "quorum has 1 of 3") {
 		t.Fatalf("problems %v", problems)
 	}
@@ -951,11 +951,11 @@ func TestRemoveHostLiftsTheBlocklistOfAFencedHost(t *testing.T) {
 	w := newFenceWorld(t, fenceOptions{noBMC: true})
 	w.kill("n3", w.now)
 	w.advance(10 * time.Minute)
-	w.annotate("n3", v1alpha1.AnnotationFenceConfirmedOff, w.now.Format(time.RFC3339))
+	w.annotate("n3", platformv1.AnnotationFenceConfirmedOff, w.now.Format(time.RFC3339))
 	w.advance(time.Second)
 	w.reconcile("n3")
 	w.reconcile("n3")
-	w.mustPhase("n3", v1alpha1.FencePhaseFenced)
+	w.mustPhase("n3", platformv1.FencePhaseFenced)
 	if len(w.ceph.blocklist) != 2 {
 		t.Fatalf("blocklist %v", w.ceph.blocklist)
 	}
@@ -1000,12 +1000,12 @@ func TestFenceDoesNotWaitForPodsCreatedAfterThePowerOff(t *testing.T) {
 	w.kill("n3", w.now)
 	w.advance(time.Minute)
 	w.reconcile("n3")
-	w.mustPhase("n3", v1alpha1.FencePhaseSuspected)
+	w.mustPhase("n3", platformv1.FencePhaseSuspected)
 	w.advance(5 * time.Minute)
 	w.reconcile("n3")
-	w.mustPhase("n3", v1alpha1.FencePhasePoweringOff)
+	w.mustPhase("n3", platformv1.FencePhasePoweringOff)
 	w.reconcile("n3")
-	w.mustPhase("n3", v1alpha1.FencePhaseIsolating)
+	w.mustPhase("n3", platformv1.FencePhaseIsolating)
 	confirmed := w.host("n3").Status.Fencing.ConfirmedAt
 	if confirmed == nil {
 		t.Fatal("no power-off time")
@@ -1018,7 +1018,7 @@ func TestFenceDoesNotWaitForPodsCreatedAfterThePowerOff(t *testing.T) {
 		t.Fatal(err)
 	}
 	w.reconcile("n3")
-	w.mustPhase("n3", v1alpha1.FencePhaseFenced)
+	w.mustPhase("n3", platformv1.FencePhaseFenced)
 	if pods := w.podsOn("n3"); !slices.Equal(pods, []string{"ovs-ovn-new"}) {
 		t.Fatalf("pods on n3 %v: the old pods must be gone and the new one kept", pods)
 	}
@@ -1042,10 +1042,10 @@ func TestBMCCredentialDropsOneTrailingNewline(t *testing.T) {
 }
 
 func TestBMCSecretMapsToTheHostsThatReferenceIt(t *testing.T) {
-	hosts := []v1alpha1.Host{
-		{ObjectMeta: metav1.ObjectMeta{Name: "n1"}, Spec: v1alpha1.HostSpec{BMC: &v1alpha1.BMCSpec{SecretRef: "bmc"}}},
-		{ObjectMeta: metav1.ObjectMeta{Name: "n2"}, Spec: v1alpha1.HostSpec{BMC: &v1alpha1.BMCSpec{SecretRef: "bmc-n2"}}},
-		{ObjectMeta: metav1.ObjectMeta{Name: "n3"}, Spec: v1alpha1.HostSpec{BMC: &v1alpha1.BMCSpec{SecretRef: "bmc"}}},
+	hosts := []platformv1.Host{
+		{ObjectMeta: metav1.ObjectMeta{Name: "n1"}, Spec: platformv1.HostSpec{BMC: &platformv1.BMCSpec{SecretRef: "bmc"}}},
+		{ObjectMeta: metav1.ObjectMeta{Name: "n2"}, Spec: platformv1.HostSpec{BMC: &platformv1.BMCSpec{SecretRef: "bmc-n2"}}},
+		{ObjectMeta: metav1.ObjectMeta{Name: "n3"}, Spec: platformv1.HostSpec{BMC: &platformv1.BMCSpec{SecretRef: "bmc"}}},
 		{ObjectMeta: metav1.ObjectMeta{Name: "n4"}},
 	}
 	if got := hostsWithBMCSecret(hosts, release.SystemNamespace, "bmc"); !slices.Equal(got, []string{"n1", "n3"}) {
@@ -1065,19 +1065,19 @@ func TestFenceChecksTheBMCAgainAfterTheSecretChanged(t *testing.T) {
 	secret.Data["password"] = []byte("wrong")
 	must(t, w.c.Update(w.ctx, &secret))
 	w.reconcile("n3")
-	if c := w.condition("n3", v1alpha1.ConditionBMCVerified); c == nil || c.Status != metav1.ConditionFalse {
+	if c := w.condition("n3", platformv1.ConditionBMCVerified); c == nil || c.Status != metav1.ConditionFalse {
 		t.Fatalf("BMCVerified %+v", c)
 	}
 	secret.Data["password"] = []byte(w.bmc.Password + "\n")
 	must(t, w.c.Update(w.ctx, &secret))
 	w.advance(time.Second)
 	w.reconcile("n3")
-	if c := w.condition("n3", v1alpha1.ConditionBMCVerified); c.Status != metav1.ConditionFalse {
+	if c := w.condition("n3", platformv1.ConditionBMCVerified); c.Status != metav1.ConditionFalse {
 		t.Fatalf("without a Secret event the retry interval holds: %+v", c)
 	}
-	w.r.bmcSecretChanged(hostsWithBMCSecret([]v1alpha1.Host{w.host("n3")}, release.SystemNamespace, "bmc-n3"))
+	w.r.bmcSecretChanged(hostsWithBMCSecret([]platformv1.Host{w.host("n3")}, release.SystemNamespace, "bmc-n3"))
 	w.reconcile("n3")
-	if c := w.condition("n3", v1alpha1.ConditionBMCVerified); c.Status != metav1.ConditionTrue {
+	if c := w.condition("n3", platformv1.ConditionBMCVerified); c.Status != metav1.ConditionTrue {
 		t.Fatalf("the changed Secret must be checked at once: %+v", c)
 	}
 }

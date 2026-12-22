@@ -9,7 +9,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	computev1 "github.com/cloudyfolks-io/bedrock/api/compute/v1alpha1"
 )
 
 const snapshotFailureBackoff = 5 * time.Minute
@@ -22,7 +22,7 @@ func decideVolume(s Subject, w World) Plan {
 	case w.Cron != nil:
 		return Plan{
 			Delete:  []*unstructured.Unstructured{w.Cron.DeepCopy()},
-			Result:  Result{Phase: v1alpha1.ImagePhasePending, Reason: ReasonImportScheduled},
+			Result:  Result{Phase: computev1.ImagePhasePending, Reason: ReasonImportScheduled},
 			Requeue: 2 * time.Second,
 		}
 	case s.Kind == KindClusterImage && spec.Source.Upload != nil:
@@ -32,20 +32,20 @@ func decideVolume(s Subject, w World) Plan {
 	case current != nil && SnapshotError(current) != "":
 		return snapshotFailed(current)
 	case current != nil:
-		return pending(v1alpha1.ImagePhaseImporting, ReasonSnapshotting, "", 10*time.Second)
+		return pending(computev1.ImagePhaseImporting, ReasonSnapshotting, "", 10*time.Second)
 	case spec.Source.VolumeRef != nil && w.SourceClaim == nil:
 		message := fmt.Sprintf("claim %s not found in %s", spec.Source.VolumeRef.Name, s.Namespace)
-		return pending(v1alpha1.ImagePhasePending, ReasonVolumeNotFound, message, 30*time.Second)
+		return pending(computev1.ImagePhasePending, ReasonVolumeNotFound, message, 30*time.Second)
 	case w.DataVolume == nil:
 		return Plan{
 			Apply:   []*unstructured.Unstructured{ImportDataVolume(s, importSizeGi(spec, w.SourceClaim))},
-			Result:  Result{Phase: v1alpha1.ImagePhasePending, Reason: ReasonImportScheduled},
+			Result:  Result{Phase: computev1.ImagePhasePending, Reason: ReasonImportScheduled},
 			Requeue: 5 * time.Second,
 		}
 	case w.DataVolume.GetAnnotations()[AnnotationSourceHash] != hash:
 		return Plan{
 			Delete:  []*unstructured.Unstructured{w.DataVolume.DeepCopy()},
-			Result:  Result{Phase: v1alpha1.ImagePhasePending, Reason: ReasonSourceChanged},
+			Result:  Result{Phase: computev1.ImagePhasePending, Reason: ReasonSourceChanged},
 			Requeue: 2 * time.Second,
 		}
 	default:
@@ -57,16 +57,16 @@ func decideImport(s Subject, w World) Plan {
 	result := PhaseOfDataVolume(w.DataVolume)
 	switch {
 	case result.Reason == ReasonSnapshotting && w.ImportClaim == nil:
-		return pending(v1alpha1.ImagePhasePending, ReasonClaimNotFound, "the import claim is missing", 0)
+		return pending(computev1.ImagePhasePending, ReasonClaimNotFound, "the import claim is missing", 0)
 	case result.Reason == ReasonSnapshotting:
 		digest := DigestOfClaim(s.Spec, w.ImportClaim)
 		return Plan{
 			Apply:  []*unstructured.Unstructured{GoldenSnapshot(s, ImportName(s.Name), digest)},
 			Result: result,
 		}
-	case result.Phase == v1alpha1.ImagePhaseWaitingForUpload && w.PlatformHost == "":
+	case result.Phase == computev1.ImagePhaseWaitingForUpload && w.PlatformHost == "":
 		result.Reason = ReasonPlatformHostNotSet
-	case result.Phase == v1alpha1.ImagePhaseWaitingForUpload:
+	case result.Phase == computev1.ImagePhaseWaitingForUpload:
 		result.UploadURL = UploadURL(w.PlatformHost)
 	}
 	return Plan{Result: result}
@@ -95,7 +95,7 @@ func decideGolden(s Subject, w World, current unstructured.Unstructured) Plan {
 
 	if aliasReady(w.DataSources, s.Name) {
 		plan.Result = Result{
-			Phase:      v1alpha1.ImagePhaseReady,
+			Phase:      computev1.ImagePhaseReady,
 			Reason:     ReasonImported,
 			Digest:     annotatedDigest(current),
 			SizeBytes:  RestoreBytes(&current),
@@ -104,7 +104,7 @@ func decideGolden(s Subject, w World, current unstructured.Unstructured) Plan {
 		}
 		return plan
 	}
-	plan.Result = Result{Phase: v1alpha1.ImagePhaseImporting, Reason: ReasonWaitingForDataSource, Versions: versions}
+	plan.Result = Result{Phase: computev1.ImagePhaseImporting, Reason: ReasonWaitingForDataSource, Versions: versions}
 	return plan
 }
 
@@ -147,7 +147,7 @@ func aliasReady(sources []unstructured.Unstructured, alias string) bool {
 	return false
 }
 
-func importSizeGi(spec v1alpha1.ImageSpec, source *corev1.PersistentVolumeClaim) int32 {
+func importSizeGi(spec computev1.ImageSpec, source *corev1.PersistentVolumeClaim) int32 {
 	if spec.Source.VolumeRef == nil || source == nil {
 		return SizeGi(spec)
 	}
@@ -171,7 +171,7 @@ func snapshotFailed(snapshot *unstructured.Unstructured) Plan {
 }
 
 func failed(reason, message string) Plan {
-	return Plan{Result: Result{Phase: v1alpha1.ImagePhaseFailed, Reason: reason, Message: message}}
+	return Plan{Result: Result{Phase: computev1.ImagePhaseFailed, Reason: reason, Message: message}}
 }
 
 func pending(phase, reason, message string, requeue time.Duration) Plan {

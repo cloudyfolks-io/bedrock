@@ -365,7 +365,7 @@ export const columnsByPlural: Record<string, ColumnDef[]> = {
   internetgateways: [name, text("network", L.network, "spec.networkRef"), text("elasticIp", L.elasticIp, "spec.elasticIPRef"), text("subnet", L.subnet, "spec.subnetRef"), status],
   dnszones: [name, ltrText("zone", L.zone, "spec.zone"), { id: "records", label: L.records, render: (object) => (<span className="br-records">{(listAt(object, "spec.records") as { name: string; ips: string[] }[]).map((record) => (<Ltr key={record.name}>{`${record.name}: ${record.ips.join(", ")} `}</Ltr>))}</span>), sortValue: (object) => listAt(object, "spec.records").length }, status],
   securitygroups: [name, count("ingress", L.ingress, (object) => listAt(object, "spec.ingress").length), count("egress", L.egress, (object) => listAt(object, "spec.egress").length), status],
-  objectstoragebuckets: [
+  buckets: [
     name,
     ltrText("bucketName", L.bucketName, "status.bucketName"),
     ltrText("endpoint", L.endpoint, "status.endpoint"),
@@ -375,5 +375,5 @@ export const columnsByPlural: Record<string, ColumnDef[]> = {
   ],
   registries: [name, ltrText("host", L.host, "status.host"), registryQuota, sizeBytes("usage", L.usage, "status.usedBytes"), text("repositories", L.repositories, "status.repositoryCount"), status],
   registrycredentials: [name, text("registry", L.registry, "spec.registryRef.name"), text("permission", L.permission, "spec.permission"), ltrText("username", L.username, "status.username"), ltrText("loginSecret", L.loginSecret, "status.secretName"), status],
-  objectstorageusers: [name, text("displayName", L.displayName, "spec.displayName"), text("permission", L.permission, "spec.permission"), count("buckets", L.buckets, (object) => listAt(object, "spec.buckets").length), flag("suspended", L.suspended, "spec.suspended"), status],
+  bucketusers: [name, text("displayName", L.displayName, "spec.displayName"), text("permission", L.permission, "spec.permission"), count("buckets", L.buckets, (object) => listAt(object, "spec.buckets").length), flag("suspended", L.suspended, "spec.suspended"), status],
 };

@@ -12,7 +12,7 @@ spec:
     kind: ConfigMap
   matchConstraints:
     resourceRules:
-      - apiGroups: [bedrock.cloudyfolks.io]
+      - apiGroups: [registry.cloudyfolks.io]
         apiVersions: [v1alpha1]
         operations: [CREATE, UPDATE]
         resources: [registries]
@@ -61,7 +61,7 @@ spec:
   failurePolicy: Fail
   matchConstraints:
     resourceRules:
-      - apiGroups: [bedrock.cloudyfolks.io]
+      - apiGroups: [registry.cloudyfolks.io]
         apiVersions: [v1alpha1]
         operations: [CREATE, UPDATE]
         resources: [registries]
@@ -106,7 +106,7 @@ spec:
   failurePolicy: Fail
   matchConstraints:
     resourceRules:
-      - apiGroups: [bedrock.cloudyfolks.io]
+      - apiGroups: [registry.cloudyfolks.io]
         apiVersions: [v1alpha1]
         operations: [CREATE, UPDATE]
         resources: [registrycredentials]

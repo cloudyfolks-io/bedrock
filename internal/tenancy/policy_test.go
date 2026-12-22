@@ -13,7 +13,9 @@ import (
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	iamv1 "github.com/cloudyfolks-io/bedrock/api/iam/v1alpha1"
+	networkv1 "github.com/cloudyfolks-io/bedrock/api/network/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/network/fabric"
 )
 
@@ -38,12 +40,12 @@ func denyCreate(admin, actor client.Client, obj client.Object) func() error {
 	}
 }
 
-func projectFor(name, tenant string) *v1alpha1.Project {
-	return &v1alpha1.Project{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: v1alpha1.ProjectSpec{TenantRef: tenant}}
+func projectFor(name, tenant string) *iamv1.Project {
+	return &iamv1.Project{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: iamv1.ProjectSpec{TenantRef: tenant}}
 }
 
-func networkFor(name, tenant string) *v1alpha1.Network {
-	return &v1alpha1.Network{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: v1alpha1.NetworkSpec{TenantRef: tenant, CIDR: "10.200.0.0/16"}}
+func networkFor(name, tenant string) *networkv1.Network {
+	return &networkv1.Network{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: networkv1.NetworkSpec{TenantRef: tenant, CIDR: "10.200.0.0/16"}}
 }
 
 func ownershipWorld(t *testing.T) (admin, alice client.Client) {
@@ -81,7 +83,7 @@ func TestOwnerCannotCreateProjectInAnotherTenant(t *testing.T) {
 
 func TestOwnerCannotUpdateOrDeleteAnotherTenantsProject(t *testing.T) {
 	admin, alice := ownershipWorld(t)
-	rival := &v1alpha1.Project{}
+	rival := &iamv1.Project{}
 	if err := admin.Get(context.Background(), client.ObjectKey{Name: "rival"}, rival); err != nil {
 		t.Fatal(err)
 	}
@@ -121,16 +123,16 @@ func TestOwnerReadsOnlyItsNamedProjects(t *testing.T) {
 	admin, alice := ownershipWorld(t)
 	mustCreate(t, admin, projectFor("web", "acme"))
 	ctx := context.Background()
-	if err := alice.Get(ctx, client.ObjectKey{Name: "web"}, &v1alpha1.Project{}); err != nil {
+	if err := alice.Get(ctx, client.ObjectKey{Name: "web"}, &iamv1.Project{}); err != nil {
 		t.Fatalf("get web: %v", err)
 	}
-	if err := alice.Get(ctx, client.ObjectKey{Name: "rival"}, &v1alpha1.Project{}); !apierrors.IsForbidden(err) {
+	if err := alice.Get(ctx, client.ObjectKey{Name: "rival"}, &iamv1.Project{}); !apierrors.IsForbidden(err) {
 		t.Fatalf("get rival: %v", err)
 	}
-	if err := alice.List(ctx, &v1alpha1.ProjectList{}); !apierrors.IsForbidden(err) {
+	if err := alice.List(ctx, &iamv1.ProjectList{}); !apierrors.IsForbidden(err) {
 		t.Fatalf("list all: %v", err)
 	}
-	named := &v1alpha1.ProjectList{}
+	named := &iamv1.ProjectList{}
 	if err := alice.List(ctx, named, client.MatchingFields{"metadata.name": "web"}); err != nil || len(named.Items) != 1 {
 		t.Fatalf("list named: %v, %d items", err, len(named.Items))
 	}
@@ -158,7 +160,8 @@ func TestOtherIdentitiesSkipTheOwnershipPolicy(t *testing.T) {
 	mustCreate(t, admin, tenantWith("other", "10.200.0.0/16"))
 	const operator = "system:serviceaccount:bedrock-system:bedrock-operator"
 	mustCreate(t, admin,
-		&rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: "writer"}, Rules: []rbacv1.PolicyRule{{APIGroups: []string{"bedrock.cloudyfolks.io"}, Resources: []string{"projects", "networks"}, Verbs: []string{"create"}}}},
+		&rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: "writer"}, Rules: []rbacv1.PolicyRule{{APIGroups: []string{"iam.cloudyfolks.io"}, Resources: []string{"projects"}, Verbs: []string{"create"}},
+			{APIGroups: []string{"network.cloudyfolks.io"}, Resources: []string{"networks"}, Verbs: []string{"create"}}}},
 		&rbacv1.ClusterRoleBinding{
 			ObjectMeta: metav1.ObjectMeta{Name: "writer"},
 			RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: "writer"},
@@ -174,7 +177,7 @@ func TestOtherIdentitiesSkipTheOwnershipPolicy(t *testing.T) {
 	mustCreate(t, admin, projectFor("by-admin", "other"))
 }
 
-func tenantWithQuota(name string, projects *int32, used *int32) *v1alpha1.Tenant {
+func tenantWithQuota(name string, projects *int32, used *int32) *iamv1.Tenant {
 	tenant := tenantWith(name, "10.100.0.0/16")
 	tenant.Spec.Quota.Projects = projects
 	if used != nil {
@@ -192,7 +195,7 @@ func TestProjectQuotaPolicyDeniesAtTheCeiling(t *testing.T) {
 	if err := admin.Status().Update(ctx, full); err != nil {
 		t.Fatal(err)
 	}
-	roomy := &v1alpha1.Tenant{}
+	roomy := &iamv1.Tenant{}
 	if err := admin.Get(ctx, client.ObjectKey{Name: "roomy"}, roomy); err != nil {
 		t.Fatal(err)
 	}
@@ -229,7 +232,7 @@ func TestNamespaceTenantLabelsBelongToTheOperator(t *testing.T) {
 				{APIGroup: rbacv1.GroupName, Kind: "User", Name: "bedrock:alice"},
 			},
 		},
-		namespaceNamed("acme-shop", map[string]string{v1alpha1.LabelTenant: "acme", v1alpha1.LabelProject: "shop"}),
+		namespaceNamed("acme-shop", map[string]string{commonv1.LabelTenant: "acme", commonv1.LabelProject: "shop"}),
 		namespaceNamed("plain", nil),
 	)
 	applyFile(t, admin, manifestPath("86-tenancy", "50-namespace-labels-policy.yaml"))
@@ -243,7 +246,7 @@ func TestNamespaceTenantLabelsBelongToTheOperator(t *testing.T) {
 		namespace.Labels = labels
 		return c.Update(ctx, namespace)
 	}
-	probe := namespaceNamed("probe", map[string]string{v1alpha1.LabelTenant: "acme"})
+	probe := namespaceNamed("probe", map[string]string{commonv1.LabelTenant: "acme"})
 	if err := eventuallyForbidden(t, denyCreate(admin, alice, probe)); err == nil {
 		t.Fatal("the namespace label policy never denied")
 	}
@@ -253,30 +256,30 @@ func TestNamespaceTenantLabelsBelongToTheOperator(t *testing.T) {
 		target string
 		labels map[string]string
 	}{
-		{"alice moves the namespace", alice, "acme-shop", map[string]string{v1alpha1.LabelTenant: "globex", v1alpha1.LabelProject: "shop"}},
+		{"alice moves the namespace", alice, "acme-shop", map[string]string{commonv1.LabelTenant: "globex", commonv1.LabelProject: "shop"}},
 		{"alice removes the labels", alice, "acme-shop", map[string]string{}},
-		{"alice labels a plain namespace", alice, "plain", map[string]string{v1alpha1.LabelTenant: "acme"}},
-		{"admin removes the project label", admin, "acme-shop", map[string]string{v1alpha1.LabelTenant: "acme"}},
+		{"alice labels a plain namespace", alice, "plain", map[string]string{commonv1.LabelTenant: "acme"}},
+		{"admin removes the project label", admin, "acme-shop", map[string]string{commonv1.LabelTenant: "acme"}},
 	}
 	for _, d := range denied {
 		if err := retag(d.actor, d.target, d.labels); !apierrors.IsForbidden(err) {
 			t.Errorf("%s: err = %v", d.name, err)
 		}
 	}
-	if err := alice.Create(ctx, namespaceNamed("forged", map[string]string{v1alpha1.LabelTenant: "acme"})); !apierrors.IsForbidden(err) {
+	if err := alice.Create(ctx, namespaceNamed("forged", map[string]string{commonv1.LabelTenant: "acme"})); !apierrors.IsForbidden(err) {
 		t.Errorf("create with a tenant label: err = %v", err)
 	}
 	if err := retag(alice, "plain", map[string]string{"team": "x"}); err != nil {
 		t.Errorf("unrelated labels were blocked: %v", err)
 	}
-	if err := retag(admin, "acme-shop", map[string]string{v1alpha1.LabelTenant: "acme", v1alpha1.LabelProject: "shop", "team": "x"}); err != nil {
+	if err := retag(admin, "acme-shop", map[string]string{commonv1.LabelTenant: "acme", commonv1.LabelProject: "shop", "team": "x"}); err != nil {
 		t.Errorf("keeping the tenant labels was blocked: %v", err)
 	}
 	operatorClient := actingAs(t, cfg, operator)
-	if err := retag(operatorClient, "acme-shop", map[string]string{v1alpha1.LabelTenant: "acme", v1alpha1.LabelProject: "renamed"}); err != nil {
+	if err := retag(operatorClient, "acme-shop", map[string]string{commonv1.LabelTenant: "acme", commonv1.LabelProject: "renamed"}); err != nil {
 		t.Errorf("the operator was blocked: %v", err)
 	}
-	if err := operatorClient.Create(ctx, namespaceNamed("acme-new", map[string]string{v1alpha1.LabelTenant: "acme"})); err != nil {
+	if err := operatorClient.Create(ctx, namespaceNamed("acme-new", map[string]string{commonv1.LabelTenant: "acme"})); err != nil {
 		t.Errorf("the operator could not create: %v", err)
 	}
 }
@@ -285,7 +288,7 @@ func vrfPolicyWorld(t *testing.T) (admin, alice, root client.Client) {
 	t.Helper()
 	admin, cfg := startEnv(t)
 	mustCreate(t, admin,
-		&rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: "network-writer"}, Rules: []rbacv1.PolicyRule{{APIGroups: []string{"bedrock.cloudyfolks.io"}, Resources: []string{"networks"}, Verbs: []string{"create", "update", "get"}}}},
+		&rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: "network-writer"}, Rules: []rbacv1.PolicyRule{{APIGroups: []string{"network.cloudyfolks.io"}, Resources: []string{"networks"}, Verbs: []string{"create", "update", "get"}}}},
 		&rbacv1.ClusterRoleBinding{
 			ObjectMeta: metav1.ObjectMeta{Name: "network-writer"},
 			RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: "network-writer"},
@@ -304,7 +307,7 @@ func vrfPolicyWorld(t *testing.T) (admin, alice, root client.Client) {
 	return admin, alice, root
 }
 
-func networkWithVrf(name string, id int32) *v1alpha1.Network {
+func networkWithVrf(name string, id int32) *networkv1.Network {
 	network := networkFor(name, "acme")
 	network.Spec.VrfID = ptr.To(id)
 	return network
@@ -368,7 +371,7 @@ func poolPolicyWorld(t *testing.T) (admin, alice, root client.Client) {
 	admin, cfg := startEnv(t)
 	ctx := context.Background()
 	mustCreate(t, admin,
-		&rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: "eip-writer"}, Rules: []rbacv1.PolicyRule{{APIGroups: []string{"bedrock.cloudyfolks.io"}, Resources: []string{"elasticips"}, Verbs: []string{"create", "update", "get"}}}},
+		&rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: "eip-writer"}, Rules: []rbacv1.PolicyRule{{APIGroups: []string{"network.cloudyfolks.io"}, Resources: []string{"elasticips"}, Verbs: []string{"create", "update", "get"}}}},
 		&rbacv1.ClusterRoleBinding{
 			ObjectMeta: metav1.ObjectMeta{Name: "eip-writer"},
 			RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: "eip-writer"},
@@ -396,8 +399,8 @@ func poolPolicyWorld(t *testing.T) (admin, alice, root client.Client) {
 	return admin, alice, root
 }
 
-func poolEIP(name, pool string) *v1alpha1.ElasticIP {
-	return &v1alpha1.ElasticIP{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "t-acme"}, Spec: v1alpha1.ElasticIPSpec{ProviderNetwork: pool}}
+func poolEIP(name, pool string) *networkv1.ElasticIP {
+	return &networkv1.ElasticIP{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "t-acme"}, Spec: networkv1.ElasticIPSpec{ProviderNetwork: pool}}
 }
 
 func TestNonAdminCannotNameAPoolThatIsNotATenantPool(t *testing.T) {
@@ -434,7 +437,7 @@ func tenantVrfPolicyWorld(t *testing.T) (admin, alice, root client.Client) {
 	t.Helper()
 	admin, cfg := startEnv(t)
 	mustCreate(t, admin,
-		&rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: "tenant-writer"}, Rules: []rbacv1.PolicyRule{{APIGroups: []string{"bedrock.cloudyfolks.io"}, Resources: []string{"tenants"}, Verbs: []string{"create", "update", "get"}}}},
+		&rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: "tenant-writer"}, Rules: []rbacv1.PolicyRule{{APIGroups: []string{"iam.cloudyfolks.io"}, Resources: []string{"tenants"}, Verbs: []string{"create", "update", "get"}}}},
 		&rbacv1.ClusterRoleBinding{
 			ObjectMeta: metav1.ObjectMeta{Name: "tenant-writer"},
 			RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: "tenant-writer"},
@@ -450,7 +453,7 @@ func tenantVrfPolicyWorld(t *testing.T) (admin, alice, root client.Client) {
 	return admin, alice, root
 }
 
-func tenantWithVrf(name string, id int32) *v1alpha1.Tenant {
+func tenantWithVrf(name string, id int32) *iamv1.Tenant {
 	tenant := acmeWithOwners()
 	tenant.Name = name
 	tenant.Spec.Network.VrfID = ptr.To(id)

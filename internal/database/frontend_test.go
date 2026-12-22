@@ -16,24 +16,26 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	databasev1 "github.com/cloudyfolks-io/bedrock/api/database/v1alpha1"
+	networkv1 "github.com/cloudyfolks-io/bedrock/api/network/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/network"
 	"github.com/cloudyfolks-io/bedrock/internal/network/fabric"
 )
 
-func frontendFixture() (*flow, *corev1.ConfigMap, *v1alpha1.Network, *unstructured.Unstructured, *unstructured.Unstructured) {
-	db := &v1alpha1.Database{ObjectMeta: metav1.ObjectMeta{Name: "orders", Namespace: "acme-web", UID: "uid-db"}}
-	db.Spec.Endpoint = &v1alpha1.DatabaseEndpointSpec{Address: "100.127.2.10", LoadBalancerRef: "source-frontend", Port: 6432}
+func frontendFixture() (*flow, *corev1.ConfigMap, *networkv1.Network, *unstructured.Unstructured, *unstructured.Unstructured) {
+	db := &databasev1.Database{ObjectMeta: metav1.ObjectMeta{Name: "orders", Namespace: "acme-web", UID: "uid-db"}}
+	db.Spec.Endpoint = &databasev1.DatabaseEndpointSpec{Address: "100.127.2.10", LoadBalancerRef: "source-frontend", Port: 6432}
 	project := Project{Namespace: db.Namespace, Tenant: "acme", Name: "web"}
-	subnet := v1alpha1.Subnet{ObjectMeta: metav1.ObjectMeta{Name: "default", Namespace: db.Namespace, UID: "uid-subnet"}}
+	subnet := networkv1.Subnet{ObjectMeta: metav1.ObjectMeta{Name: "default", Namespace: db.Namespace, UID: "uid-subnet"}}
 	subnet.Spec.CIDR = "10.50.0.0/24"
 	subnet.Spec.NetworkRef = "net-acme"
-	parent := &v1alpha1.Network{ObjectMeta: metav1.ObjectMeta{Name: "net-acme", UID: "uid-network"}}
+	parent := &networkv1.Network{ObjectMeta: metav1.ObjectMeta{Name: "net-acme", UID: "uid-network"}}
 	parent.Spec.TenantRef = "acme"
 	parent.Status.VPC = "net-acme"
-	parent.Status.Conditions = []metav1.Condition{{Type: v1alpha1.ConditionReady, Status: metav1.ConditionTrue}}
+	parent.Status.Conditions = []metav1.Condition{{Type: commonv1.ConditionReady, Status: metav1.ConditionTrue}}
 	claim := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{Name: v1alpha1.DatabaseEndpointClaimName(db.Spec.Endpoint.LoadBalancerRef), Namespace: PlatformNamespace, UID: "uid-claim"},
+		ObjectMeta: metav1.ObjectMeta{Name: databasev1.DatabaseEndpointClaimName(db.Spec.Endpoint.LoadBalancerRef), Namespace: PlatformNamespace, UID: "uid-claim"},
 		Immutable:  ptr.To(true),
 		Data: map[string]string{
 			"uid": string(db.UID), "namespace": db.Namespace, "database": db.Name,
@@ -105,7 +107,7 @@ func TestLegacyEndpointKeepsTheMigrationCIDRUntilTheApprovedOpen(t *testing.T) {
 	if rejected, err := r.prepareLegacyEndpoint(ctx, in); err != nil || rejected == nil || rejected.Reason != ReasonProxyWaiting {
 		t.Fatalf("accepted an unsuspended database without start approval: %v %v", rejected, err)
 	}
-	start := endpointApproval(claim, v1alpha1.DatabaseEndpointStartName(ref))
+	start := endpointApproval(claim, databasev1.DatabaseEndpointStartName(ref))
 	must(t, c.Create(ctx, start))
 	check := func(want string) {
 		t.Helper()
@@ -118,7 +120,7 @@ func TestLegacyEndpointKeepsTheMigrationCIDRUntilTheApprovedOpen(t *testing.T) {
 		}
 	}
 	check("10.99.0.0/24")
-	marker := endpointApproval(claim, v1alpha1.DatabaseEndpointOpenName(ref))
+	marker := endpointApproval(claim, databasev1.DatabaseEndpointOpenName(ref))
 	marker.Data["claimUID"] = "old-claim"
 	must(t, c.Create(ctx, marker))
 	check("10.99.0.0/24")
@@ -180,7 +182,7 @@ func TestLegacyEndpointAdoptsOnlyTheApprovedFrontendAfterTheProxyIsReady(t *test
 		LabelManagedBy: legacyLBManager, LabelInstance: claim.Data["loadBalancerID"],
 		sourceProjectLabel: claim.Data["projectID"], sourceEnvironmentLabel: claim.Data["environment"],
 	})
-	start := endpointApproval(claim, v1alpha1.DatabaseEndpointStartName(in.db.Spec.Endpoint.LoadBalancerRef))
+	start := endpointApproval(claim, databasev1.DatabaseEndpointStartName(in.db.Spec.Endpoint.LoadBalancerRef))
 	closed := in.db.DeepCopy()
 	closed.Spec.AllowedCIDRs = []string{claim.Data["jobCIDR"]}
 	group := SecurityGroupObject(*closed, in.project, in.subnet, "", in.port)
@@ -245,7 +247,7 @@ func TestLegacyEndpointAdoptsOnlyTheApprovedFrontendAfterTheProxyIsReady(t *test
 		t.Fatal("the frontend was not retargeted to the separate customer proxy NIC")
 	}
 	in.db.Status.ProxyAddress = address
-	in.db.Status.Addresses = []v1alpha1.DatabaseAddress{{Subnet: in.subnet.Name, IP: next, Port: in.db.Spec.Endpoint.Port}}
+	in.db.Status.Addresses = []databasev1.DatabaseAddress{{Subnet: in.subnet.Name, IP: next, Port: in.db.Spec.Endpoint.Port}}
 	ready, err := r.legacyFrontendReady(ctx, in)
 	if err != nil || ready {
 		t.Fatalf("reported readiness without the Fabric child or endpoints: %t %v", ready, err)
@@ -372,7 +374,7 @@ func TestLegacyEndpointReconcileWithdrawsWhenAuthorizationIsLost(t *testing.T) {
 			ctx := context.Background()
 			in, claim, _, _, _ := frontendFixture()
 			in.db.Spec.Suspended = reason == "suspended without a claim"
-			start := endpointApproval(claim, v1alpha1.DatabaseEndpointStartName(in.db.Spec.Endpoint.LoadBalancerRef))
+			start := endpointApproval(claim, databasev1.DatabaseEndpointStartName(in.db.Spec.Endpoint.LoadBalancerRef))
 			if reason == "invalid claim" {
 				claim.Data["uid"] = "other-database"
 			}
@@ -399,7 +401,7 @@ func TestLegacyEndpointReconcileWithdrawsWhenAuthorizationIsLost(t *testing.T) {
 			if reason != "missing start" {
 				objects = append(objects, start)
 			}
-			var group *v1alpha1.SecurityGroup
+			var group *networkv1.SecurityGroup
 			if reason == "missing open" || reason == "invalid open" || reason == "foreign group" {
 				in.db.Spec.AllowedCIDRs = []string{"192.0.2.0/24"}
 				group = SecurityGroupObject(*in.db, in.project, in.subnet, "", in.port)
@@ -409,7 +411,7 @@ func TestLegacyEndpointReconcileWithdrawsWhenAuthorizationIsLost(t *testing.T) {
 				objects = append(objects, group)
 			}
 			if reason == "invalid open" {
-				open := endpointApproval(claim, v1alpha1.DatabaseEndpointOpenName(in.db.Spec.Endpoint.LoadBalancerRef))
+				open := endpointApproval(claim, databasev1.DatabaseEndpointOpenName(in.db.Spec.Endpoint.LoadBalancerRef))
 				open.Data["claimUID"] = "other-claim"
 				objects = append(objects, open)
 			}
@@ -450,7 +452,7 @@ func TestLegacyEndpointReconcileWithdrawsWhenAuthorizationIsLost(t *testing.T) {
 			}
 			if group != nil {
 				must(t, c.Get(ctx, client.ObjectKeyFromObject(group), group))
-				if !slices.Equal(group.Spec.Ingress, []v1alpha1.SecurityGroupRule{databaseIngressRule("192.0.2.0/24", int32(in.port))}) {
+				if !slices.Equal(group.Spec.Ingress, []networkv1.SecurityGroupRule{databaseIngressRule("192.0.2.0/24", int32(in.port))}) {
 					t.Fatal("withdrawal changed the customer group")
 				}
 			}
@@ -521,7 +523,7 @@ func TestLegacyEndpointAuthorizationPreservesOtherDeployments(t *testing.T) {
 	in, claim, _, _, _ := frontendFixture()
 	direct := in.db.DeepCopy()
 	direct.Name, direct.UID = "direct-db", "direct-uid"
-	direct.Spec.Endpoint = &v1alpha1.DatabaseEndpointSpec{Address: "10.50.0.2"}
+	direct.Spec.Endpoint = &databasev1.DatabaseEndpointSpec{Address: "10.50.0.2"}
 	foreign := &appsv1.Deployment{
 		ObjectMeta: metav1.ObjectMeta{Name: EndpointName(*in.db), Namespace: in.db.Namespace, UID: "foreign-proxy",
 			OwnerReferences: []metav1.OwnerReference{ownerRefOf(*direct)}},
@@ -531,7 +533,7 @@ func TestLegacyEndpointAuthorizationPreservesOtherDeployments(t *testing.T) {
 	nativeProxy.Name, nativeProxy.UID = EndpointName(*direct), "direct-proxy"
 	c := fake.NewClientBuilder().WithScheme(testScheme(t)).WithStatusSubresource(in.db).WithObjects(in.db, direct, &in.subnet, foreign, nativeProxy).Build()
 	r := &Reconciler{Client: c, Live: c}
-	for _, db := range []*v1alpha1.Database{in.db, direct} {
+	for _, db := range []*databasev1.Database{in.db, direct} {
 		_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(db)})
 		must(t, err)
 	}
@@ -541,7 +543,7 @@ func TestLegacyEndpointAuthorizationPreservesOtherDeployments(t *testing.T) {
 			t.Fatalf("reconcile scaled an unrelated Deployment %s", deploy.Name)
 		}
 	}
-	start := endpointApproval(claim, v1alpha1.DatabaseEndpointStartName(in.db.Spec.Endpoint.LoadBalancerRef))
+	start := endpointApproval(claim, databasev1.DatabaseEndpointStartName(in.db.Spec.Endpoint.LoadBalancerRef))
 	must(t, c.Create(ctx, claim))
 	must(t, c.Create(ctx, start))
 	if rejected, err := r.legacyEndpointAuthorization(ctx, *in.db); err != nil || rejected != nil {
@@ -558,7 +560,7 @@ func TestLegacyEndpointAuthorizationPreservesOtherDeployments(t *testing.T) {
 func TestLegacyEndpointRefusesAVIPOutsideTheApprovedPlaneWithoutCreatingIt(t *testing.T) {
 	in, claim, parent, plane, backend := frontendFixture()
 	must(t, unstructured.SetNestedField(plane.Object, "100.128.0.0/16", "spec", "cidrBlock"))
-	start := endpointApproval(claim, v1alpha1.DatabaseEndpointStartName(in.db.Spec.Endpoint.LoadBalancerRef))
+	start := endpointApproval(claim, databasev1.DatabaseEndpointStartName(in.db.Spec.Endpoint.LoadBalancerRef))
 	c := fake.NewClientBuilder().WithScheme(testScheme(t)).WithObjects(claim, start, parent, plane, backend).Build()
 	rejected, err := (&Reconciler{Client: c, Live: c}).prepareLegacyEndpoint(context.Background(), in)
 	if err != nil || rejected == nil || rejected.Reason != ReasonEndpointAddressInvalid {

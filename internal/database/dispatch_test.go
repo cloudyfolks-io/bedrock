@@ -13,7 +13,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	databasev1 "github.com/cloudyfolks-io/bedrock/api/database/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/database/engine"
 )
 
@@ -23,9 +23,9 @@ func engineSpecFor(images map[string]string) engine.Spec {
 
 func TestEnginePatchesRouteByEngine(t *testing.T) {
 	kinds := map[string]string{
-		v1alpha1.DatabaseEnginePostgreSQL: "Cluster",
-		v1alpha1.DatabaseEngineMySQL:      "PerconaServerMySQL",
-		v1alpha1.DatabaseEngineValkey:     "Deployment",
+		databasev1.DatabaseEnginePostgreSQL: "Cluster",
+		databasev1.DatabaseEngineMySQL:      "PerconaServerMySQL",
+		databasev1.DatabaseEngineValkey:     "Deployment",
 	}
 	for kind, want := range kinds {
 		patches, err := EnginePatches(kind, engineSpecFor(map[string]string{"exporter": "exporter@sha256:bbb"}))
@@ -40,9 +40,9 @@ func TestEnginePatchesRouteByEngine(t *testing.T) {
 
 func TestSuspendUsesTheEnginePatch(t *testing.T) {
 	cases := map[string]string{
-		v1alpha1.DatabaseEnginePostgreSQL: `cnpg.io/hibernation":"on"`,
-		v1alpha1.DatabaseEngineMySQL:      `"pause":true`,
-		v1alpha1.DatabaseEngineValkey:     `"replicas":0`,
+		databasev1.DatabaseEnginePostgreSQL: `cnpg.io/hibernation":"on"`,
+		databasev1.DatabaseEngineMySQL:      `"pause":true`,
+		databasev1.DatabaseEngineValkey:     `"replicas":0`,
 	}
 	for kind, want := range cases {
 		patches, err := StepPatches(kind, engineSpecFor(nil), []Step{StepSuspend}, "")
@@ -54,9 +54,9 @@ func TestSuspendUsesTheEnginePatch(t *testing.T) {
 
 func TestRestartUsesTheEnginePatch(t *testing.T) {
 	cases := map[string]string{
-		v1alpha1.DatabaseEnginePostgreSQL: `{"metadata":{"annotations":{"kubectl.kubernetes.io/restartedAt":"now"}}}`,
-		v1alpha1.DatabaseEngineMySQL:      `{"spec":{"mysql":{"annotations":{"kubectl.kubernetes.io/restartedAt":"now"}}}}`,
-		v1alpha1.DatabaseEngineValkey:     `{"spec":{"template":{"metadata":{"annotations":{"kubectl.kubernetes.io/restartedAt":"now"}}}}}`,
+		databasev1.DatabaseEnginePostgreSQL: `{"metadata":{"annotations":{"kubectl.kubernetes.io/restartedAt":"now"}}}`,
+		databasev1.DatabaseEngineMySQL:      `{"spec":{"mysql":{"annotations":{"kubectl.kubernetes.io/restartedAt":"now"}}}}`,
+		databasev1.DatabaseEngineValkey:     `{"spec":{"template":{"metadata":{"annotations":{"kubectl.kubernetes.io/restartedAt":"now"}}}}}`,
 	}
 	for kind, want := range cases {
 		patches, err := StepPatches(kind, engineSpecFor(nil), []Step{StepRestart}, "now")
@@ -67,14 +67,14 @@ func TestRestartUsesTheEnginePatch(t *testing.T) {
 }
 
 func TestResizeStepsNeedTheEnginePatchesNotAStepPatch(t *testing.T) {
-	patches, err := StepPatches(v1alpha1.DatabaseEnginePostgreSQL, engineSpecFor(nil), []Step{StepResize, StepGrowStorage, StepUpgrade, StepRefreshImage}, "")
+	patches, err := StepPatches(databasev1.DatabaseEnginePostgreSQL, engineSpecFor(nil), []Step{StepResize, StepGrowStorage, StepUpgrade, StepRefreshImage}, "")
 	if err != nil || len(patches) != 0 {
 		t.Fatalf("patches %+v %v", patches, err)
 	}
 	if !ChangesPatchSteps([]Step{StepRestart, StepUpgrade}) || ChangesPatchSteps([]Step{StepRestart, StepSuspend}) {
 		t.Fatal("ChangesPatchSteps")
 	}
-	if _, err := StepPatches(v1alpha1.DatabaseEnginePostgreSQL, engineSpecFor(nil), []Step{"Explode"}, ""); err == nil {
+	if _, err := StepPatches(databasev1.DatabaseEnginePostgreSQL, engineSpecFor(nil), []Step{"Explode"}, ""); err == nil {
 		t.Fatal("unknown step accepted")
 	}
 }
@@ -98,7 +98,7 @@ func TestUpgradeBackupFacts(t *testing.T) {
 	now := time.Date(2026, 10, 19, 12, 0, 0, 0, time.UTC)
 	old, fresh := now.Add(-34*time.Hour), now.Add(-10*time.Hour)
 	recent, stale := now.Add(-time.Hour), now.Add(-72*time.Hour)
-	state := BackupStateOf(v1alpha1.DatabaseEnginePostgreSQL)
+	state := BackupStateOf(databasev1.DatabaseEnginePostgreSQL)
 	cases := []struct {
 		name      string
 		backups   []*unstructured.Unstructured
@@ -127,13 +127,13 @@ func TestUpgradeBackupFacts(t *testing.T) {
 
 func TestPreUpgradeBackupByEngine(t *testing.T) {
 	spec := engineSpecFor(nil)
-	for kind, want := range map[string]string{v1alpha1.DatabaseEnginePostgreSQL: "Backup", v1alpha1.DatabaseEngineMySQL: "PerconaServerMySQLBackup"} {
+	for kind, want := range map[string]string{databasev1.DatabaseEnginePostgreSQL: "Backup", databasev1.DatabaseEngineMySQL: "PerconaServerMySQLBackup"} {
 		obj, err := PreUpgradeBackup(kind, spec, "uid-1-pre-100")
 		if err != nil || obj.GetKind() != want || obj.GetName() != "uid-1-pre-100" || obj.GetNamespace() != PlatformNamespace {
 			t.Errorf("%s: %v %v", kind, obj, err)
 		}
 	}
-	if _, err := PreUpgradeBackup(v1alpha1.DatabaseEngineValkey, spec, "x"); err == nil {
+	if _, err := PreUpgradeBackup(databasev1.DatabaseEngineValkey, spec, "x"); err == nil {
 		t.Error("valkey has no backup")
 	}
 }

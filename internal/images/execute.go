@@ -5,13 +5,13 @@ import (
 
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	computev1 "github.com/cloudyfolks-io/bedrock/api/compute/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/ssa"
 )
 
 func Execute(ctx context.Context, c client.Client, p Plan) error {
 	for _, obj := range p.Apply {
-		if err := ssa.Apply(ctx, c, obj, v1alpha1.ImagesFieldManager); err != nil {
+		if err := ssa.Apply(ctx, c, obj, computev1.ImagesFieldManager); err != nil {
 			return err
 		}
 	}

@@ -7,7 +7,7 @@ images_cluster_image() {
   reference=$(cirros_reference "$@")
   test -n "$reference"
   kubectl apply -f - <<IMAGE
-apiVersion: bedrock.cloudyfolks.io/v1alpha1
+apiVersion: compute.cloudyfolks.io/v1alpha1
 kind: ClusterImage
 metadata:
   name: cirros
@@ -23,7 +23,7 @@ IMAGE
   expect_equal 1073741824 "$(kubectl get clusterimage cirros -o jsonpath='{.status.sizeBytes}')" "cirros size"
   expect_equal True "$(condition_status clusterimage cirros Ready)" "cirros Ready condition"
   wait_not_empty 60 -n bedrock-images get datasource cirros -o jsonpath='{.spec.source.snapshot.name}'
-  wait_condition 300 cluster cluster UploadReady True
+  wait_condition 300 cluster.platform.cloudyfolks.io cluster UploadReady True
   expect_equal 'Host(`upload.'"$HOST"'`) && PathPrefix(`/v1beta1/upload`)' "$(kubectl -n cdi get ingressroute bedrock-upload -o jsonpath='{.spec.routes[0].match}')" "upload route"
   expect_equal snapshot "$(kubectl get storageprofile block -o jsonpath='{.status.dataImportCronSourceFormat}')" "block storage profile source format"
 }
@@ -31,7 +31,7 @@ IMAGE
 upload_request() {
   local method=$1 token=$2
   curl -s -o /dev/null -w '%{http_code}' -X "$method" -H "Authorization: Bearer $token" --cacert "$BEDROCK_CA" \
-    "https://api.$HOST/apis/bedrock.cloudyfolks.io/v1alpha1/namespaces/$NS/images/upload-disk/upload"
+    "https://api.$HOST/apis/compute.cloudyfolks.io/v1alpha1/namespaces/$NS/images/upload-disk/upload"
 }
 
 images_upload() {
@@ -39,7 +39,7 @@ images_upload() {
   token=$(cat "$TOKEN_DIR/dana")
   truncate -s 80M "$workdir/disk.raw"
   kubectl -n "$NS" apply -f - <<IMAGE
-apiVersion: bedrock.cloudyfolks.io/v1alpha1
+apiVersion: compute.cloudyfolks.io/v1alpha1
 kind: Image
 metadata:
   name: upload-disk
@@ -52,7 +52,7 @@ IMAGE
   expect_equal "https://upload.$HOST/v1beta1/upload-async" "$(kubectl -n "$NS" get image upload-disk -o jsonpath='{.status.uploadURL}')" "upload url"
   expect_equal 405 "$(upload_request GET "$token")" "GET on the upload subresource"
   response=$(curl -sf -X POST -H "Authorization: Bearer $token" --cacert "$BEDROCK_CA" \
-    "https://api.$HOST/apis/bedrock.cloudyfolks.io/v1alpha1/namespaces/$NS/images/upload-disk/upload")
+    "https://api.$HOST/apis/compute.cloudyfolks.io/v1alpha1/namespaces/$NS/images/upload-disk/upload")
   url=$(echo "$response" | jq -r .url)
   upload_token=$(echo "$response" | jq -r .token)
   expect_equal "https://upload.$HOST/v1beta1/upload-async" "$url" "upload url from the proxy"

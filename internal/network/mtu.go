@@ -6,13 +6,13 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 )
 
 const geneveOverhead = 100
 
-func tunnelMTU(node corev1.Node, hosts []v1alpha1.Host) int {
-	index := slices.IndexFunc(hosts, func(h v1alpha1.Host) bool { return h.Name == node.Name })
+func tunnelMTU(node corev1.Node, hosts []platformv1.Host) int {
+	index := slices.IndexFunc(hosts, func(h platformv1.Host) bool { return h.Name == node.Name })
 	if index < 0 {
 		return 0
 	}
@@ -29,7 +29,7 @@ func tunnelMTU(node corev1.Node, hosts []v1alpha1.Host) int {
 	return 0
 }
 
-func UnderlayMTU(nodes []corev1.Node, hosts []v1alpha1.Host) int {
+func UnderlayMTU(nodes []corev1.Node, hosts []platformv1.Host) int {
 	underlay := 0
 	for _, node := range nodes {
 		mtu := tunnelMTU(node, hosts)

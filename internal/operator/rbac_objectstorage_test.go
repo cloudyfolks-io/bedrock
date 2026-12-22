@@ -41,10 +41,10 @@ func TestOperatorRoleCoversObjectStorage(t *testing.T) {
 		{"", "namespaces", "get"},
 		{"", "namespaces", "list"},
 		{"", "namespaces", "watch"},
-		{"bedrock.cloudyfolks.io", "objectstorageusers", "update"},
-		{"bedrock.cloudyfolks.io", "objectstorageusers/status", "update"},
-		{"bedrock.cloudyfolks.io", "objectstoragebuckets", "patch"},
-		{"bedrock.cloudyfolks.io", "objectstoragebuckets/status", "update"},
+		{"storage.cloudyfolks.io", "bucketusers", "update"},
+		{"storage.cloudyfolks.io", "bucketusers/status", "update"},
+		{"storage.cloudyfolks.io", "buckets", "patch"},
+		{"storage.cloudyfolks.io", "buckets/status", "update"},
 	}
 	for _, rule := range allowed {
 		if !allows(role, rule[0], rule[1], rule[2]) {

@@ -3,9 +3,9 @@ import { Multiplexer } from "./multiplexer";
 import type { StreamHandlers, Subscription } from "./protocol";
 import { createFakeSockets, type FakeSocket, type FakeSockets } from "../test/fakeSocket";
 
-const vmSub: Subscription = { group: "bedrock.cloudyfolks.io", version: "v1alpha1", resource: "virtualmachines", namespace: "web" };
-const volSub: Subscription = { group: "bedrock.cloudyfolks.io", version: "v1alpha1", resource: "volumes", namespace: "web" };
-const subnetSub: Subscription = { group: "bedrock.cloudyfolks.io", version: "v1alpha1", resource: "subnets", namespace: "web" };
+const vmSub: Subscription = { group: "compute.cloudyfolks.io", version: "v1alpha1", resource: "virtualmachines", namespace: "web" };
+const volSub: Subscription = { group: "storage.cloudyfolks.io", version: "v1alpha1", resource: "volumes", namespace: "web" };
+const subnetSub: Subscription = { group: "network.cloudyfolks.io", version: "v1alpha1", resource: "subnets", namespace: "web" };
 
 function handlers(overrides: Partial<StreamHandlers> = {}): StreamHandlers {
   return {
@@ -63,7 +63,7 @@ describe("Multiplexer", () => {
     const frame = socket.framesOf("subscribe")[0];
     expect(frame).toMatchObject({
       op: "subscribe",
-      group: "bedrock.cloudyfolks.io",
+      group: "compute.cloudyfolks.io",
       version: "v1alpha1",
       resource: "virtualmachines",
       namespace: "web",

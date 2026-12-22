@@ -26,7 +26,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/bmc"
 	"github.com/cloudyfolks-io/bedrock/internal/release"
 	"github.com/cloudyfolks-io/bedrock/internal/settings"
@@ -63,7 +64,7 @@ type FencingReconciler struct {
 	Recorder  record.EventRecorder
 	// BMC builds the BMC client of a host; nil reads the Secret of
 	// spec.bmc.secretRef.
-	BMC   func(ctx context.Context, host v1alpha1.Host) (bmc.Client, error)
+	BMC   func(ctx context.Context, host platformv1.Host) (bmc.Client, error)
 	Now   func() time.Time
 	Sleep func(time.Duration)
 
@@ -96,7 +97,7 @@ func (r *FencingReconciler) takeSecretChanged(host string) bool {
 
 // hostsWithBMCSecret lists the Hosts whose spec.bmc.secretRef names the
 // Secret.
-func hostsWithBMCSecret(hosts []v1alpha1.Host, namespace, name string) []string {
+func hostsWithBMCSecret(hosts []platformv1.Host, namespace, name string) []string {
 	if namespace != release.SystemNamespace {
 		return nil
 	}
@@ -124,7 +125,7 @@ func (r *FencingReconciler) sleep(d time.Duration) {
 	time.Sleep(d)
 }
 
-func (r *FencingReconciler) event(host *v1alpha1.Host, kind, reason, message string) {
+func (r *FencingReconciler) event(host *platformv1.Host, kind, reason, message string) {
 	if r.Recorder != nil {
 		r.Recorder.Event(host, kind, reason, message)
 	}
@@ -154,11 +155,11 @@ func (r *FencingReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 }
 
 func (r *FencingReconciler) input(ctx context.Context, name string) (*fenceInput, error) {
-	var host v1alpha1.Host
+	var host platformv1.Host
 	if err := r.Client.Get(ctx, client.ObjectKey{Name: name}, &host); err != nil {
 		return nil, client.IgnoreNotFound(err)
 	}
-	var hosts v1alpha1.HostList
+	var hosts platformv1.HostList
 	if err := r.Client.List(ctx, &hosts); err != nil {
 		return nil, err
 	}
@@ -218,13 +219,13 @@ func (r *FencingReconciler) live(ctx context.Context, in *fenceInput) error {
 
 func (r *FencingReconciler) step(ctx context.Context, in *fenceInput) (ctrl.Result, error) {
 	switch fencePhase(in.Host) {
-	case v1alpha1.FencePhasePoweringOff:
+	case platformv1.FencePhasePoweringOff:
 		return r.poweringOff(ctx, in)
-	case v1alpha1.FencePhaseIsolating:
+	case platformv1.FencePhaseIsolating:
 		return r.isolate(ctx, in)
-	case v1alpha1.FencePhaseFenced:
+	case platformv1.FencePhaseFenced:
 		return r.fenced(ctx, in)
-	case v1alpha1.FencePhaseRecovering:
+	case platformv1.FencePhaseRecovering:
 		return r.recover(ctx, in)
 	default:
 		return r.watch(ctx, in)
@@ -249,7 +250,7 @@ func (r *FencingReconciler) watch(ctx context.Context, in *fenceInput) (ctrl.Res
 		return r.confirm(ctx, in, "admin "+by, at)
 	} else if problem != "" {
 		r.event(&in.Host, corev1.EventTypeWarning, "FenceConfirmationIgnored", problem+"; the annotation is removed")
-		if err := r.removeAnnotations(ctx, in, v1alpha1.AnnotationFenceConfirmedOff, v1alpha1.AnnotationFenceConfirmedBy); err != nil {
+		if err := r.removeAnnotations(ctx, in, platformv1.AnnotationFenceConfirmedOff, platformv1.AnnotationFenceConfirmedBy); err != nil {
 			return ctrl.Result{}, err
 		}
 	}
@@ -261,9 +262,9 @@ func (r *FencingReconciler) watch(ctx context.Context, in *fenceInput) (ctrl.Res
 		now := metav1.NewTime(in.Now)
 		message := "the Node is not Ready; waiting for the grace period"
 		r.event(&in.Host, corev1.EventTypeNormal, "FenceSuspected", message)
-		return ctrl.Result{RequeueAfter: fencePollInterval}, r.setFencing(ctx, in, &v1alpha1.HostFencingStatus{Phase: v1alpha1.FencePhaseSuspected, SuspectedAt: &now, Message: message})
+		return ctrl.Result{RequeueAfter: fencePollInterval}, r.setFencing(ctx, in, &platformv1.HostFencingStatus{Phase: platformv1.FencePhaseSuspected, SuspectedAt: &now, Message: message})
 	}
-	if phase == v1alpha1.FencePhaseFailed {
+	if phase == platformv1.FencePhaseFailed {
 		return ctrl.Result{RequeueAfter: fenceSlowInterval}, nil
 	}
 	if problems := basicProblems(*in); len(problems) > 0 {
@@ -279,13 +280,13 @@ func (r *FencingReconciler) watch(ctx context.Context, in *fenceInput) (ctrl.Res
 		return r.powerOff(ctx, in, true)
 	} else if problem != "" {
 		r.event(&in.Host, corev1.EventTypeWarning, "FenceRequestIgnored", problem+"; the annotation is removed")
-		if err := r.removeAnnotations(ctx, in, v1alpha1.AnnotationFenceRequested); err != nil {
+		if err := r.removeAnnotations(ctx, in, platformv1.AnnotationFenceRequested); err != nil {
 			return ctrl.Result{}, err
 		}
 	}
 	dead, why, wait := deadFor(*in, in.Settings.Grace)
 	if !dead {
-		if phase == v1alpha1.FencePhaseSuspected && in.Host.Status.Fencing.Message != why {
+		if phase == platformv1.FencePhaseSuspected && in.Host.Status.Fencing.Message != why {
 			fencing := in.Host.Status.Fencing.DeepCopy()
 			fencing.Message = why
 			if err := r.setFencing(ctx, in, fencing); err != nil {
@@ -296,9 +297,9 @@ func (r *FencingReconciler) watch(ctx context.Context, in *fenceInput) (ctrl.Res
 	}
 	if holds := plannedHolds(*in); len(holds) > 0 {
 		message := "automatic fencing holds for a planned outage (" + strings.Join(holds, "; ") + "); bedrock node fence " + in.Host.Name + " still works"
-		if phase != v1alpha1.FencePhaseSuspected || in.Host.Status.Fencing.Message != message {
+		if phase != platformv1.FencePhaseSuspected || in.Host.Status.Fencing.Message != message {
 			fencing := in.Host.Status.Fencing.DeepCopy()
-			fencing.Phase, fencing.Message = v1alpha1.FencePhaseSuspected, message
+			fencing.Phase, fencing.Message = platformv1.FencePhaseSuspected, message
 			if err := r.setFencing(ctx, in, fencing); err != nil {
 				return ctrl.Result{}, err
 			}
@@ -315,15 +316,15 @@ func (r *FencingReconciler) watch(ctx context.Context, in *fenceInput) (ctrl.Res
 func (r *FencingReconciler) await(ctx context.Context, in *fenceInput, problems []string) (ctrl.Result, error) {
 	message := "waiting for bedrock node fence " + in.Host.Name + " --confirm-powered-off: " + strings.Join(problems, "; ")
 	current := in.Host.Status.Fencing
-	if current != nil && current.Phase == v1alpha1.FencePhaseAwaitingConfirmation && current.Message == message {
+	if current != nil && current.Phase == platformv1.FencePhaseAwaitingConfirmation && current.Message == message {
 		return ctrl.Result{RequeueAfter: fencePollInterval * 6}, nil
 	}
-	fencing := &v1alpha1.HostFencingStatus{Phase: v1alpha1.FencePhaseAwaitingConfirmation, Message: message}
+	fencing := &platformv1.HostFencingStatus{Phase: platformv1.FencePhaseAwaitingConfirmation, Message: message}
 	if current != nil {
 		fencing = current.DeepCopy()
-		fencing.Phase, fencing.Message = v1alpha1.FencePhaseAwaitingConfirmation, message
+		fencing.Phase, fencing.Message = platformv1.FencePhaseAwaitingConfirmation, message
 	}
-	if current == nil || current.Phase != v1alpha1.FencePhaseAwaitingConfirmation {
+	if current == nil || current.Phase != platformv1.FencePhaseAwaitingConfirmation {
 		r.event(&in.Host, corev1.EventTypeWarning, "FenceAwaitingConfirmation", message)
 	}
 	return ctrl.Result{RequeueAfter: fencePollInterval * 6}, r.setFencing(ctx, in, fencing)
@@ -368,10 +369,10 @@ func (r *FencingReconciler) powerOff(ctx context.Context, in *fenceInput, reques
 	if len(problems) > 0 {
 		return r.await(ctx, in, problems)
 	}
-	fencing := &v1alpha1.HostFencingStatus{Phase: v1alpha1.FencePhasePoweringOff}
+	fencing := &platformv1.HostFencingStatus{Phase: platformv1.FencePhasePoweringOff}
 	if current := in.Host.Status.Fencing; current != nil {
 		fencing = current.DeepCopy()
-		fencing.Phase = v1alpha1.FencePhasePoweringOff
+		fencing.Phase = platformv1.FencePhasePoweringOff
 	}
 	if in.Lease != nil && fencing.LeaseVersion == "" {
 		fencing.LeaseVersion = in.Lease.ResourceVersion
@@ -384,14 +385,14 @@ func (r *FencingReconciler) powerOff(ctx context.Context, in *fenceInput, reques
 	return r.sendForceOff(ctx, in)
 }
 
-func (r *FencingReconciler) bmcClient(ctx context.Context, host v1alpha1.Host) (bmc.Client, error) {
+func (r *FencingReconciler) bmcClient(ctx context.Context, host platformv1.Host) (bmc.Client, error) {
 	if r.BMC != nil {
 		return r.BMC(ctx, host)
 	}
 	return redfishFromSecret(ctx, r.APIReader, host)
 }
 
-func redfishFromSecret(ctx context.Context, reader client.Reader, host v1alpha1.Host) (bmc.Client, error) {
+func redfishFromSecret(ctx context.Context, reader client.Reader, host platformv1.Host) (bmc.Client, error) {
 	spec := host.Spec.BMC
 	if spec == nil {
 		return nil, errors.New("the host has no spec.bmc")
@@ -525,14 +526,14 @@ func (r *FencingReconciler) offTwice(ctx context.Context, c bmc.Client) (bool, s
 // stop it. BMCVerified stays False until spec.bmc changes.
 func (r *FencingReconciler) mismatch(ctx context.Context, in *fenceInput, message string) error {
 	fencing := in.Host.Status.Fencing.DeepCopy()
-	fencing.Phase = v1alpha1.FencePhaseFailed
+	fencing.Phase = platformv1.FencePhaseFailed
 	fencing.Failures++
 	fencing.Message = message + ". Automatic fencing of this host is off until spec.bmc changes; check the BMC address"
 	r.event(&in.Host, corev1.EventTypeWarning, "FenceBMCMismatch", message)
 	patched := in.Host.DeepCopy()
 	patched.Status.Fencing = fencing
-	v1alpha1.SetCondition(&patched.Status.Conditions, fencedCondition(*patched))
-	v1alpha1.SetCondition(&patched.Status.Conditions, metav1.Condition{Type: v1alpha1.ConditionBMCVerified, Status: metav1.ConditionFalse, Reason: reasonPowerOffMismatch, Message: message, ObservedGeneration: in.Host.Generation})
+	commonv1.SetCondition(&patched.Status.Conditions, fencedCondition(*patched))
+	commonv1.SetCondition(&patched.Status.Conditions, metav1.Condition{Type: platformv1.ConditionBMCVerified, Status: metav1.ConditionFalse, Reason: reasonPowerOffMismatch, Message: message, ObservedGeneration: in.Host.Generation})
 	return r.patchStatus(ctx, in, patched)
 }
 
@@ -564,12 +565,12 @@ func (r *FencingReconciler) confirm(ctx context.Context, in *fenceInput, by stri
 			return r.await(ctx, in, []string{"no address of the host to blocklist in Ceph"})
 		}
 	}
-	fencing := &v1alpha1.HostFencingStatus{}
+	fencing := &platformv1.HostFencingStatus{}
 	if current := in.Host.Status.Fencing; current != nil {
 		fencing = current.DeepCopy()
 	}
 	confirmed := metav1.NewTime(at)
-	fencing.Phase = v1alpha1.FencePhaseIsolating
+	fencing.Phase = platformv1.FencePhaseIsolating
 	fencing.ConfirmedAt = &confirmed
 	fencing.ConfirmedBy = by
 	fencing.BootID = in.Node.Status.NodeInfo.BootID
@@ -585,7 +586,7 @@ func (r *FencingReconciler) confirm(ctx context.Context, in *fenceInput, by stri
 // the LoadBalancer ingress IPs. They are never blocklisted.
 func (r *FencingReconciler) sharedAddresses(ctx context.Context) ([]string, error) {
 	var out []string
-	var clusters v1alpha1.ClusterList
+	var clusters platformv1.ClusterList
 	if err := r.Client.List(ctx, &clusters); err != nil {
 		return nil, err
 	}
@@ -647,7 +648,7 @@ func (r *FencingReconciler) isolate(ctx context.Context, in *fenceInput) (ctrl.R
 	if err != nil {
 		return ctrl.Result{}, err
 	}
-	fencing.Phase = v1alpha1.FencePhaseFenced
+	fencing.Phase = platformv1.FencePhaseFenced
 	fencing.Failures = 0
 	fencing.NextAttemptAt = nil
 	parts := []string{fmt.Sprintf("fenced: power-off confirmed by %s at %s", fencing.ConfirmedBy, fencing.ConfirmedAt.UTC().Format(time.RFC3339))}
@@ -825,7 +826,7 @@ func (r *FencingReconciler) fenced(ctx context.Context, in *fenceInput) (ctrl.Re
 		return ctrl.Result{RequeueAfter: fencePollInterval * 6}, nil
 	}
 	next := fencing.DeepCopy()
-	next.Phase = v1alpha1.FencePhaseRecovering
+	next.Phase = platformv1.FencePhaseRecovering
 	next.Message = "the host is back; lifting the Ceph blocklist and the taint"
 	r.event(&in.Host, corev1.EventTypeNormal, "FenceRecovering", next.Message)
 	return ctrl.Result{RequeueAfter: time.Second}, r.setFencing(ctx, in, next)
@@ -860,7 +861,7 @@ func (r *FencingReconciler) recover(ctx context.Context, in *fenceInput) (ctrl.R
 // ends before any fence step is NotFenced, not Cancelled: nothing was
 // cancelled.
 func (r *FencingReconciler) cancel(ctx context.Context, in *fenceInput, why string) error {
-	if phase := fencePhase(in.Host); phase == v1alpha1.FencePhaseSuspected {
+	if phase := fencePhase(in.Host); phase == platformv1.FencePhaseSuspected {
 		return r.clear(ctx, in, reasonNotFenced, why)
 	}
 	r.event(&in.Host, corev1.EventTypeNormal, "FenceCancelled", why)
@@ -870,17 +871,17 @@ func (r *FencingReconciler) cancel(ctx context.Context, in *fenceInput, why stri
 func (r *FencingReconciler) clear(ctx context.Context, in *fenceInput, reason, message string) error {
 	patched := in.Host.DeepCopy()
 	patched.Status.Fencing = nil
-	v1alpha1.SetCondition(&patched.Status.Conditions, metav1.Condition{Type: v1alpha1.ConditionFenced, Status: metav1.ConditionFalse, Reason: reason, Message: message, ObservedGeneration: in.Host.Generation})
+	commonv1.SetCondition(&patched.Status.Conditions, metav1.Condition{Type: platformv1.ConditionFenced, Status: metav1.ConditionFalse, Reason: reason, Message: message, ObservedGeneration: in.Host.Generation})
 	if err := r.patchStatus(ctx, in, patched); err != nil {
 		return err
 	}
-	return r.removeAnnotations(ctx, in, v1alpha1.AnnotationFenceConfirmedOff, v1alpha1.AnnotationFenceConfirmedBy, v1alpha1.AnnotationFenceRequested, v1alpha1.AnnotationUnfence)
+	return r.removeAnnotations(ctx, in, platformv1.AnnotationFenceConfirmedOff, platformv1.AnnotationFenceConfirmedBy, platformv1.AnnotationFenceRequested, platformv1.AnnotationUnfence)
 }
 
 // dropStaleRequests removes fence annotations from a healthy host that is
 // not fenced; they belong to an outage that is over.
 func (r *FencingReconciler) dropStaleRequests(ctx context.Context, in *fenceInput) error {
-	return r.removeAnnotations(ctx, in, v1alpha1.AnnotationFenceRequested, v1alpha1.AnnotationUnfence)
+	return r.removeAnnotations(ctx, in, platformv1.AnnotationFenceRequested, platformv1.AnnotationUnfence)
 }
 
 func (r *FencingReconciler) removeAnnotations(ctx context.Context, in *fenceInput, keys ...string) error {
@@ -899,20 +900,20 @@ func (r *FencingReconciler) removeAnnotations(ctx context.Context, in *fenceInpu
 }
 
 // fencedCondition maps the fencing status to the Fenced condition.
-func fencedCondition(host v1alpha1.Host) metav1.Condition {
+func fencedCondition(host platformv1.Host) metav1.Condition {
 	fencing := host.Status.Fencing
-	condition := metav1.Condition{Type: v1alpha1.ConditionFenced, Status: metav1.ConditionFalse, Reason: fencing.Phase, Message: fencing.Message, ObservedGeneration: host.Generation}
+	condition := metav1.Condition{Type: platformv1.ConditionFenced, Status: metav1.ConditionFalse, Reason: fencing.Phase, Message: fencing.Message, ObservedGeneration: host.Generation}
 	switch fencing.Phase {
-	case v1alpha1.FencePhaseFenced, v1alpha1.FencePhaseRecovering:
+	case platformv1.FencePhaseFenced, platformv1.FencePhaseRecovering:
 		condition.Status = metav1.ConditionTrue
-		if fencing.Phase == v1alpha1.FencePhaseFenced && strings.Contains(fencing.Message, "did not restart") {
+		if fencing.Phase == platformv1.FencePhaseFenced && strings.Contains(fencing.Message, "did not restart") {
 			condition.Reason = reasonSameBoot
 		}
-	case v1alpha1.FencePhasePoweringOff:
+	case platformv1.FencePhasePoweringOff:
 		if fencing.Failures > 0 {
 			condition.Reason = reasonPowerOffFailed
 		}
-	case v1alpha1.FencePhaseFailed:
+	case platformv1.FencePhaseFailed:
 		condition.Reason = reasonBMCMismatch
 	}
 	if len(condition.Message) > 32768 {
@@ -921,14 +922,14 @@ func fencedCondition(host v1alpha1.Host) metav1.Condition {
 	return condition
 }
 
-func (r *FencingReconciler) setFencing(ctx context.Context, in *fenceInput, fencing *v1alpha1.HostFencingStatus) error {
+func (r *FencingReconciler) setFencing(ctx context.Context, in *fenceInput, fencing *platformv1.HostFencingStatus) error {
 	patched := in.Host.DeepCopy()
 	patched.Status.Fencing = fencing
-	v1alpha1.SetCondition(&patched.Status.Conditions, fencedCondition(*patched))
+	commonv1.SetCondition(&patched.Status.Conditions, fencedCondition(*patched))
 	return r.patchStatus(ctx, in, patched)
 }
 
-func (r *FencingReconciler) patchStatus(ctx context.Context, in *fenceInput, patched *v1alpha1.Host) error {
+func (r *FencingReconciler) patchStatus(ctx context.Context, in *fenceInput, patched *platformv1.Host) error {
 	if err := r.Client.Status().Patch(ctx, patched, client.MergeFromWithOptions(&in.Host, client.MergeFromWithOptimisticLock{})); err != nil {
 		return err
 	}
@@ -940,17 +941,17 @@ func (r *FencingReconciler) patchStatus(ctx context.Context, in *fenceInput, pat
 // host. It returns when to check again.
 func (r *FencingReconciler) checkBMC(ctx context.Context, in *fenceInput) (time.Duration, error) {
 	host := in.Host
-	condition := meta.FindStatusCondition(host.Status.Conditions, v1alpha1.ConditionBMCVerified)
+	condition := meta.FindStatusCondition(host.Status.Conditions, platformv1.ConditionBMCVerified)
 	if host.Spec.BMC == nil {
 		if condition == nil {
 			return 0, nil
 		}
 		patched := host.DeepCopy()
-		meta.RemoveStatusCondition(&patched.Status.Conditions, v1alpha1.ConditionBMCVerified)
+		meta.RemoveStatusCondition(&patched.Status.Conditions, platformv1.ConditionBMCVerified)
 		patched.Status.BMCCheckedAt = nil
 		return 0, r.patchStatus(ctx, in, patched)
 	}
-	if phase := fencePhase(host); phase != "" && phase != v1alpha1.FencePhaseSuspected {
+	if phase := fencePhase(host); phase != "" && phase != platformv1.FencePhaseSuspected {
 		return 0, nil
 	}
 	interval := bmcCheckInterval
@@ -973,7 +974,7 @@ func (r *FencingReconciler) checkBMC(ctx context.Context, in *fenceInput) (time.
 	checked := metav1.NewTime(in.Now)
 	patched.Status.BMCCheckedAt = &checked
 	previous := condition
-	v1alpha1.SetCondition(&patched.Status.Conditions, verified)
+	commonv1.SetCondition(&patched.Status.Conditions, verified)
 	if previous == nil || previous.Status != verified.Status || previous.Reason != verified.Reason {
 		kind := corev1.EventTypeNormal
 		if verified.Status != metav1.ConditionTrue {
@@ -991,7 +992,7 @@ func (r *FencingReconciler) checkBMC(ctx context.Context, in *fenceInput) (time.
 }
 
 func (r *FencingReconciler) verifyBMC(ctx context.Context, in fenceInput) metav1.Condition {
-	condition := metav1.Condition{Type: v1alpha1.ConditionBMCVerified, Status: metav1.ConditionFalse}
+	condition := metav1.Condition{Type: platformv1.ConditionBMCVerified, Status: metav1.ConditionFalse}
 	c, err := r.bmcClient(ctx, in.Host)
 	if err != nil {
 		condition.Reason, condition.Message = "InvalidConfig", err.Error()
@@ -1027,7 +1028,7 @@ func (r *FencingReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		return []reconcile.Request{{NamespacedName: types.NamespacedName{Name: obj.GetName()}}}
 	})
 	allHosts := handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, _ client.Object) []reconcile.Request {
-		var hosts v1alpha1.HostList
+		var hosts platformv1.HostList
 		if err := r.Client.List(ctx, &hosts); err != nil {
 			return nil
 		}
@@ -1057,23 +1058,23 @@ func (r *FencingReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	}
 	return ctrl.NewControllerManagedBy(mgr).
 		Named("fencing").
-		For(&v1alpha1.Host{}).
+		For(&platformv1.Host{}).
 		Watches(&corev1.Node{}, toHost).
-		Watches(&v1alpha1.Setting{}, allHosts).
+		Watches(&platformv1.Setting{}, allHosts).
 		WatchesMetadata(&corev1.Secret{}, bmcSecrets).
 		WithOptions(controller.Options{MaxConcurrentReconciles: 1}).
 		Complete(r)
 }
 
 func (r *FencingReconciler) enqueueBMCSecret(ctx context.Context, secret client.Object, q workqueue.TypedRateLimitingInterface[reconcile.Request], onlyUnverified bool) {
-	var hosts v1alpha1.HostList
+	var hosts platformv1.HostList
 	if err := r.Client.List(ctx, &hosts); err != nil {
 		return
 	}
 	candidates := hosts.Items
 	if onlyUnverified {
-		candidates = slices.DeleteFunc(slices.Clone(candidates), func(host v1alpha1.Host) bool {
-			return v1alpha1.IsConditionTrue(host.Status.Conditions, v1alpha1.ConditionBMCVerified)
+		candidates = slices.DeleteFunc(slices.Clone(candidates), func(host platformv1.Host) bool {
+			return commonv1.IsConditionTrue(host.Status.Conditions, platformv1.ConditionBMCVerified)
 		})
 	}
 	names := hostsWithBMCSecret(candidates, secret.GetNamespace(), secret.GetName())

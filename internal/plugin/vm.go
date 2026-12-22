@@ -23,7 +23,8 @@ import (
 	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	bedrockapi "github.com/cloudyfolks-io/bedrock/api"
+	computev1 "github.com/cloudyfolks-io/bedrock/api/compute/v1alpha1"
 )
 
 // escapeKey is Ctrl-]. In a raw terminal every other key goes to the guest,
@@ -92,7 +93,7 @@ func vmName(flags *flag.FlagSet, args []string, stderr io.Writer) (string, bool)
 
 func apiClient(cfg *rest.Config) (client.Client, error) {
 	scheme := runtime.NewScheme()
-	if err := errors.Join(clientgoscheme.AddToScheme(scheme), v1alpha1.AddToScheme(scheme)); err != nil {
+	if err := errors.Join(clientgoscheme.AddToScheme(scheme), bedrockapi.AddToScheme(scheme)); err != nil {
 		return nil, err
 	}
 	return client.New(cfg, client.Options{Scheme: scheme})
@@ -100,21 +101,21 @@ func apiClient(cfg *rest.Config) (client.Client, error) {
 
 // runningVM checks with the rights of the user that the VM has a console.
 func runningVM(ctx context.Context, c client.Client, namespace, name, flags string) error {
-	var vm v1alpha1.VirtualMachine
+	var vm computev1.VirtualMachine
 	err := c.Get(ctx, client.ObjectKey{Namespace: namespace, Name: name}, &vm)
 	switch {
 	case apierrors.IsNotFound(err):
-		return fmt.Errorf("no virtual machine %q in the namespace %s\nList them with kubectl get virtualmachines.bedrock.cloudyfolks.io -n %s%s, or pass -n", name, namespace, namespace, flags)
+		return fmt.Errorf("no virtual machine %q in the namespace %s\nList them with kubectl get virtualmachines.compute.cloudyfolks.io -n %s%s, or pass -n", name, namespace, namespace, flags)
 	case err != nil:
 		return err
 	}
 	switch vm.Status.Phase {
-	case v1alpha1.VMPhaseRunning, v1alpha1.VMPhaseMigrating:
+	case computev1.VMPhaseRunning, computev1.VMPhaseMigrating:
 		return nil
 	}
-	hint := fmt.Sprintf("Wait with kubectl get virtualmachines.bedrock.cloudyfolks.io %s -n %s -w%s", name, namespace, flags)
+	hint := fmt.Sprintf("Wait with kubectl get virtualmachines.compute.cloudyfolks.io %s -n %s -w%s", name, namespace, flags)
 	if !vm.Spec.Running {
-		hint = fmt.Sprintf(`Start it with kubectl patch virtualmachines.bedrock.cloudyfolks.io %s -n %s --type merge -p '{"spec":{"running":true}}'%s`, name, namespace, flags)
+		hint = fmt.Sprintf(`Start it with kubectl patch virtualmachines.compute.cloudyfolks.io %s -n %s --type merge -p '{"spec":{"running":true}}'%s`, name, namespace, flags)
 	}
 	return fmt.Errorf("the virtual machine %s/%s is %q and must be Running\n%s", namespace, name, vm.Status.Phase, hint)
 }
@@ -279,7 +280,7 @@ func vnc(ctx context.Context, deps VMDeps, args []string, stdout, stderr io.Writ
 // right shows here and not in the viewer.
 func mayOpenVNC(ctx context.Context, target vmTarget) error {
 	review := &authorizationv1.SelfSubjectAccessReview{Spec: authorizationv1.SelfSubjectAccessReviewSpec{ResourceAttributes: &authorizationv1.ResourceAttributes{
-		Namespace: target.namespace, Name: target.name, Verb: "get", Group: v1alpha1.GroupVersion.Group, Resource: "virtualmachines", Subresource: "console/vnc",
+		Namespace: target.namespace, Name: target.name, Verb: "get", Group: computev1.GroupVersion.Group, Resource: "virtualmachines", Subresource: "console/vnc",
 	}}}
 	if err := target.client.Create(ctx, review); err != nil {
 		return err

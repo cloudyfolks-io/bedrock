@@ -6,12 +6,14 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	bedrockapi "github.com/cloudyfolks-io/bedrock/api"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	computev1 "github.com/cloudyfolks-io/bedrock/api/compute/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/network"
 )
 
 const (
-	AnnotationRestoreHold = v1alpha1.AnnotationRestoreHold
+	AnnotationRestoreHold = commonv1.AnnotationRestoreHold
 	AnnotationExpiresAt   = "bedrock.cloudyfolks.io/expires-at"
 	// AnnotationDefaultDiskBus marks a KubeVirt VM rendered with virtio as
 	// the default disk bus. A VM without it predates that default.
@@ -75,17 +77,17 @@ func CDROMClaimName(vm string, index int) string {
 }
 
 func OwnerLabels(kind, name string, ns corev1.Namespace) (map[string]string, bool) {
-	tenant, project := ns.Labels[v1alpha1.LabelTenant], ns.Labels[v1alpha1.LabelProject]
+	tenant, project := ns.Labels[commonv1.LabelTenant], ns.Labels[commonv1.LabelProject]
 	if tenant == "" || project == "" {
 		return nil, false
 	}
-	return v1alpha1.TenantLabels(kind, name, tenant, project), true
+	return commonv1.TenantLabels(kind, name, tenant, project), true
 }
 
 func controllerRef(kind string, owner metav1.Object) metav1.OwnerReference {
 	controller, block := true, true
 	return metav1.OwnerReference{
-		APIVersion:         v1alpha1.GroupVersion.String(),
+		APIVersion:         bedrockapi.GroupVersionOf(kind).String(),
 		Kind:               kind,
 		Name:               owner.GetName(),
 		UID:                owner.GetUID(),
@@ -94,6 +96,6 @@ func controllerRef(kind string, owner metav1.Object) metav1.OwnerReference {
 	}
 }
 
-func OwnerRef(vm v1alpha1.VirtualMachine) metav1.OwnerReference {
+func OwnerRef(vm computev1.VirtualMachine) metav1.OwnerReference {
 	return controllerRef("VirtualMachine", &vm)
 }

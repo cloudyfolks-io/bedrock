@@ -11,7 +11,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	iamv1 "github.com/cloudyfolks-io/bedrock/api/iam/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/authn/secret"
 	"github.com/cloudyfolks-io/bedrock/internal/release"
 )
@@ -127,7 +127,7 @@ func (r *Resolver) load(ctx context.Context, hash string) (cachedRecord, error) 
 }
 
 func (r *Resolver) checkAuthn(ctx context.Context, hash string, rec Record) error {
-	var authnSession v1alpha1.Session
+	var authnSession iamv1.Session
 	err := r.reader.Get(ctx, client.ObjectKey{Namespace: release.SystemNamespace, Name: rec.SessionName}, &authnSession)
 	if apierrors.IsNotFound(err) || err == nil && !authnSession.Spec.ExpiresAt.After(r.clock()) {
 		return r.end(ctx, hash)
@@ -136,7 +136,7 @@ func (r *Resolver) checkAuthn(ctx context.Context, hash string, rec Record) erro
 		slog.ErrorContext(ctx, "read authn session", "error", err)
 		return ErrUpstream
 	}
-	var user v1alpha1.User
+	var user iamv1.User
 	err = r.reader.Get(ctx, client.ObjectKey{Namespace: release.SystemNamespace, Name: rec.Subject}, &user)
 	if apierrors.IsNotFound(err) || err == nil && user.Spec.Disabled {
 		return r.end(ctx, hash)

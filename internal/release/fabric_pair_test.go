@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
 
@@ -114,7 +114,7 @@ spec:
 				t.Fatal(err)
 			}
 			bundle := Bundle{
-				Spec:   v1alpha1.ReleaseSpec{Images: []string{image}},
+				Spec:   platformv1.ReleaseSpec{Images: []string{image}},
 				Images: test.inventory,
 				Groups: []Group{{Name: "crds", Objects: crds}, {Name: "fabric", Order: test.controllerOrder, Objects: deployments}},
 			}

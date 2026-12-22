@@ -8,7 +8,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 )
 
 func singleKeyConfig(t *testing.T) []byte {
@@ -130,7 +130,7 @@ func TestNextKeyNameCountsUp(t *testing.T) {
 }
 
 func TestRotationOperationsRefuseKMS(t *testing.T) {
-	content, err := NewConfig(rand.Reader, &v1alpha1.KMSSpec{Endpoint: kmsEndpoint})
+	content, err := NewConfig(rand.Reader, &platformv1.KMSSpec{Endpoint: kmsEndpoint})
 	if err != nil {
 		t.Fatal(err)
 	}

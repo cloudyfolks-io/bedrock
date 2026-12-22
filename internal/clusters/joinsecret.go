@@ -9,7 +9,8 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	bedrockapi "github.com/cloudyfolks-io/bedrock/api"
+	computev1 "github.com/cloudyfolks-io/bedrock/api/compute/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/ssa"
 )
 
@@ -17,7 +18,7 @@ import (
 // that the cluster does not control is a name conflict: the cluster never
 // writes into an object of someone else, such as the token Secret of
 // k0smotron or a Secret of the tenant.
-func (r *Reconciler) applyJoinSecret(ctx context.Context, cluster v1alpha1.KubernetesCluster, secret *corev1.Secret) error {
+func (r *Reconciler) applyJoinSecret(ctx context.Context, cluster computev1.KubernetesCluster, secret *corev1.Secret) error {
 	var existing corev1.Secret
 	err := r.secretReader().Get(ctx, client.ObjectKeyFromObject(secret), &existing)
 	if err == nil && !metav1.IsControlledBy(&existing, &cluster) {
@@ -26,14 +27,14 @@ func (r *Reconciler) applyJoinSecret(ctx context.Context, cluster v1alpha1.Kuber
 	if err != nil && !apierrors.IsNotFound(err) {
 		return err
 	}
-	return ssa.Apply(ctx, r.Client, secret, v1alpha1.KubernetesClusterFieldManager)
+	return ssa.Apply(ctx, r.Client, secret, computev1.KubernetesClusterFieldManager)
 }
 
 // legacyJoinSecret is the join Secret that an older Bedrock wrote under the
 // name of the Secret of the worker VM. It is nil when no such Secret exists
 // or when the cluster does not control it: a Secret that the VM owns is the
 // VM's own and stays.
-func (r *Reconciler) legacyJoinSecret(ctx context.Context, cluster v1alpha1.KubernetesCluster, worker string) (*corev1.Secret, error) {
+func (r *Reconciler) legacyJoinSecret(ctx context.Context, cluster computev1.KubernetesCluster, worker string) (*corev1.Secret, error) {
 	var secret corev1.Secret
 	err := r.secretReader().Get(ctx, client.ObjectKey{Namespace: cluster.Namespace, Name: LegacyJoinSecretName(cluster.Name, worker)}, &secret)
 	if apierrors.IsNotFound(err) {
@@ -50,7 +51,7 @@ func (r *Reconciler) legacyJoinSecret(ctx context.Context, cluster v1alpha1.Kube
 
 func ownedByKind(obj metav1.Object, kind string) bool {
 	for _, ref := range obj.GetOwnerReferences() {
-		if ref.Kind == kind && ref.APIVersion == v1alpha1.GroupVersion.String() {
+		if ref.Kind == kind && ref.APIVersion == bedrockapi.GroupVersionOf(kind).String() {
 			return true
 		}
 	}
@@ -59,7 +60,7 @@ func ownedByKind(obj metav1.Object, kind string) bool {
 
 // deleteLegacyJoinSecret deletes the legacy join Secret of a worker, so that
 // the VirtualMachine controller can write its own Secret with that name.
-func (r *Reconciler) deleteLegacyJoinSecret(ctx context.Context, cluster v1alpha1.KubernetesCluster, worker string) error {
+func (r *Reconciler) deleteLegacyJoinSecret(ctx context.Context, cluster computev1.KubernetesCluster, worker string) error {
 	legacy, err := r.legacyJoinSecret(ctx, cluster, worker)
 	if err != nil || legacy == nil {
 		return err
@@ -70,7 +71,7 @@ func (r *Reconciler) deleteLegacyJoinSecret(ctx context.Context, cluster v1alpha
 // migrateJoinSecret moves the cloud-init data of a worker that an older
 // Bedrock made from the legacy Secret to the join Secret and deletes the
 // legacy Secret. The worker VM then points at the join Secret.
-func (r *Reconciler) migrateJoinSecret(ctx context.Context, cluster v1alpha1.KubernetesCluster, worker string, labels map[string]string) error {
+func (r *Reconciler) migrateJoinSecret(ctx context.Context, cluster computev1.KubernetesCluster, worker string, labels map[string]string) error {
 	legacy, err := r.legacyJoinSecret(ctx, cluster, worker)
 	if err != nil || legacy == nil {
 		return err

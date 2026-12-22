@@ -1,7 +1,7 @@
 package addons
 
 import (
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 )
 
 type VerdictState string
@@ -18,10 +18,10 @@ type Verdict struct {
 	Message string
 }
 
-func KataPreflight(hosts []v1alpha1.Host) Verdict {
+func KataPreflight(hosts []platformv1.Host) Verdict {
 	waiting := false
 	for _, host := range hosts {
-		if !v1alpha1.HostHasRole(host, v1alpha1.RoleWorkload) {
+		if !platformv1.HostHasRole(host, platformv1.RoleWorkload) {
 			continue
 		}
 		if host.Status.Checks == nil || host.Status.Checks.KVM == nil {

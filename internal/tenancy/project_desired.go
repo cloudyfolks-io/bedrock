@@ -10,7 +10,9 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	iamv1 "github.com/cloudyfolks-io/bedrock/api/iam/v1alpha1"
+	networkv1 "github.com/cloudyfolks-io/bedrock/api/network/v1alpha1"
 )
 
 type Step struct {
@@ -20,7 +22,7 @@ type Step struct {
 }
 
 type ProjectObservation struct {
-	Project     v1alpha1.Project
+	Project     iamv1.Project
 	TenantFound bool
 	Decision    Decision
 	Namespace   Step
@@ -31,7 +33,7 @@ type ProjectObservation struct {
 	Used        corev1.ResourceList
 }
 
-func DesiredNamespace(project v1alpha1.Project) corev1.Namespace {
+func DesiredNamespace(project iamv1.Project) corev1.Namespace {
 	labels := ProjectObjectLabels(project)
 	labels[GatingLabel] = ""
 	return corev1.Namespace{
@@ -46,7 +48,7 @@ const (
 	uploadProxyName      = "cdi-uploadproxy"
 )
 
-func DesiredNetworkPolicy(project v1alpha1.Project) networkingv1.NetworkPolicy {
+func DesiredNetworkPolicy(project iamv1.Project) networkingv1.NetworkPolicy {
 	return networkingv1.NetworkPolicy{
 		TypeMeta:   metav1.TypeMeta{APIVersion: networkingv1.SchemeGroupVersion.String(), Kind: "NetworkPolicy"},
 		ObjectMeta: inProject(project, DefaultPolicyName),
@@ -56,7 +58,7 @@ func DesiredNetworkPolicy(project v1alpha1.Project) networkingv1.NetworkPolicy {
 			}},
 			PolicyTypes: []networkingv1.PolicyType{networkingv1.PolicyTypeIngress},
 			Ingress: []networkingv1.NetworkPolicyIngressRule{{From: []networkingv1.NetworkPolicyPeer{
-				{NamespaceSelector: &metav1.LabelSelector{MatchLabels: map[string]string{v1alpha1.LabelTenant: project.Spec.TenantRef}}},
+				{NamespaceSelector: &metav1.LabelSelector{MatchLabels: map[string]string{commonv1.LabelTenant: project.Spec.TenantRef}}},
 				{
 					NamespaceSelector: &metav1.LabelSelector{MatchLabels: map[string]string{corev1.LabelMetadataName: uploadProxyNamespace}},
 					PodSelector:       &metav1.LabelSelector{MatchLabels: map[string]string{uploadProxyLabel: uploadProxyName}},
@@ -66,27 +68,27 @@ func DesiredNetworkPolicy(project v1alpha1.Project) networkingv1.NetworkPolicy {
 	}
 }
 
-func DesiredSubnet(project v1alpha1.Project, cidr netip.Prefix) v1alpha1.Subnet {
-	return v1alpha1.Subnet{
-		TypeMeta:   metav1.TypeMeta{APIVersion: v1alpha1.GroupVersion.String(), Kind: "Subnet"},
+func DesiredSubnet(project iamv1.Project, cidr netip.Prefix) networkv1.Subnet {
+	return networkv1.Subnet{
+		TypeMeta:   metav1.TypeMeta{APIVersion: networkv1.GroupVersion.String(), Kind: "Subnet"},
 		ObjectMeta: inProject(project, DefaultSubnetName),
-		Spec: v1alpha1.SubnetSpec{
-			NetworkRef: v1alpha1.DefaultNetworkName(project.Spec.TenantRef),
+		Spec: networkv1.SubnetSpec{
+			NetworkRef: iamv1.DefaultNetworkName(project.Spec.TenantRef),
 			CIDR:       cidr.String(),
 			DHCP:       true,
 		},
 	}
 }
 
-func DesiredRoleBindings(project v1alpha1.Project, tenantOwners []v1alpha1.SubjectRef) []rbacv1.RoleBinding {
-	byRole := map[string][]v1alpha1.SubjectRef{v1alpha1.RoleProjectOwner: tenantOwners}
+func DesiredRoleBindings(project iamv1.Project, tenantOwners []iamv1.SubjectRef) []rbacv1.RoleBinding {
+	byRole := map[string][]iamv1.SubjectRef{iamv1.RoleProjectOwner: tenantOwners}
 	for _, member := range project.Spec.Members {
 		if role, known := memberRoles[member.Role]; known {
 			byRole[role] = append(byRole[role], member.Ref)
 		}
 	}
 	bindings := []rbacv1.RoleBinding{}
-	for _, role := range []string{v1alpha1.RoleProjectOwner, v1alpha1.RoleProjectEditor, v1alpha1.RoleProjectViewer} {
+	for _, role := range []string{iamv1.RoleProjectOwner, iamv1.RoleProjectEditor, iamv1.RoleProjectViewer} {
 		subjects := subjectsOf(byRole[role])
 		if len(subjects) == 0 {
 			continue
@@ -101,7 +103,7 @@ func DesiredRoleBindings(project v1alpha1.Project, tenantOwners []v1alpha1.Subje
 	return bindings
 }
 
-func DesiredQuota(project v1alpha1.Project) *unstructured.Unstructured {
+func DesiredQuota(project iamv1.Project) *unstructured.Unstructured {
 	hard := map[string]any{}
 	for name, value := range QuotaHard(project.Spec.Quota) {
 		hard[string(name)] = value.String()
@@ -114,16 +116,16 @@ func DesiredQuota(project v1alpha1.Project) *unstructured.Unstructured {
 	return quota
 }
 
-func ProjectStatus(in ProjectObservation) v1alpha1.ProjectStatus {
+func ProjectStatus(in ProjectObservation) iamv1.ProjectStatus {
 	generation := in.Project.Generation
 	admitted := admittedCondition(generation, in)
 	steps := stepConditions(generation, in, admitted)
 	ready := firstNotTrue(generation, readinessChain(generation, admitted, steps)...)
 	observed := append(append([]metav1.Condition{admitted}, steps...), ready)
-	progressing := flagged(generation, v1alpha1.ConditionProgressing, ReasonSettled, observed, ReasonWaitingForSubnet, ReasonNamespaceTerminating, ReasonQuotaUnavailable)
-	degraded := flagged(generation, v1alpha1.ConditionDegraded, ReasonHealthy, observed, ReasonApplyFailed, ReasonNamespaceConflict, ReasonCIDRExhausted, ReasonTenantQuotaExceeded)
-	return v1alpha1.ProjectStatus{
-		CommonStatus: v1alpha1.CommonStatus{
+	progressing := flagged(generation, commonv1.ConditionProgressing, ReasonSettled, observed, ReasonWaitingForSubnet, ReasonNamespaceTerminating, ReasonQuotaUnavailable)
+	degraded := flagged(generation, commonv1.ConditionDegraded, ReasonHealthy, observed, ReasonApplyFailed, ReasonNamespaceConflict, ReasonCIDRExhausted, ReasonTenantQuotaExceeded)
+	return iamv1.ProjectStatus{
+		CommonStatus: commonv1.CommonStatus{
 			ObservedGeneration: generation,
 			Conditions:         withConditions(in.Project.Status.Conditions, append(observed, progressing, degraded)...),
 		},
@@ -134,16 +136,16 @@ func ProjectStatus(in ProjectObservation) v1alpha1.ProjectStatus {
 }
 
 var memberRoles = map[string]string{
-	v1alpha1.MemberRoleOwner:  v1alpha1.RoleProjectOwner,
-	v1alpha1.MemberRoleEditor: v1alpha1.RoleProjectEditor,
-	v1alpha1.MemberRoleViewer: v1alpha1.RoleProjectViewer,
+	iamv1.MemberRoleOwner:  iamv1.RoleProjectOwner,
+	iamv1.MemberRoleEditor: iamv1.RoleProjectEditor,
+	iamv1.MemberRoleViewer: iamv1.RoleProjectViewer,
 }
 
-func projectNamespace(project v1alpha1.Project) string {
-	return v1alpha1.ProjectNamespace(project.Spec.TenantRef, project.Name)
+func projectNamespace(project iamv1.Project) string {
+	return iamv1.ProjectNamespace(project.Spec.TenantRef, project.Name)
 }
 
-func inProject(project v1alpha1.Project, name string) metav1.ObjectMeta {
+func inProject(project iamv1.Project, name string) metav1.ObjectMeta {
 	return metav1.ObjectMeta{Name: name, Namespace: projectNamespace(project), Labels: ProjectObjectLabels(project)}
 }
 

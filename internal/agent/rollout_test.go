@@ -23,7 +23,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/yaml"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/host"
 	"github.com/cloudyfolks-io/bedrock/internal/release"
 	"github.com/cloudyfolks-io/bedrock/internal/ssa"
@@ -144,13 +145,13 @@ func resetRolloutCluster(t *testing.T) {
 	widget.SetKind("RolloutWidget")
 	widget.SetName("rollout-widget")
 	for _, obj := range []client.Object{
-		&v1alpha1.Cluster{ObjectMeta: metav1.ObjectMeta{Name: v1alpha1.ClusterName}},
+		&platformv1.Cluster{ObjectMeta: metav1.ObjectMeta{Name: platformv1.ClusterName}},
 		&appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Namespace: "bedrock-system", Name: "bedrock-operator"}},
 		widget,
 	} {
 		_ = k8sClient.Delete(ctx, obj)
 	}
-	if err := k8sClient.DeleteAllOf(ctx, &v1alpha1.Host{}); err != nil {
+	if err := k8sClient.DeleteAllOf(ctx, &platformv1.Host{}); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -164,7 +165,7 @@ func newRolloutFixture(t *testing.T, recorded string, hosts ...rolloutHost) *rol
 	if err != nil && !apierrors.IsAlreadyExists(err) {
 		t.Fatal(err)
 	}
-	cluster := &v1alpha1.Cluster{ObjectMeta: metav1.ObjectMeta{Name: v1alpha1.ClusterName}, Spec: v1alpha1.ClusterSpec{API: v1alpha1.APISpec{VIP: "10.0.0.10", VIPMode: "arp"}}}
+	cluster := &platformv1.Cluster{ObjectMeta: metav1.ObjectMeta{Name: platformv1.ClusterName}, Spec: platformv1.ClusterSpec{API: platformv1.APISpec{VIP: "10.0.0.10", VIPMode: "arp"}}}
 	if err := k8sClient.Create(ctx, cluster); err != nil {
 		t.Fatal(err)
 	}
@@ -173,17 +174,17 @@ func newRolloutFixture(t *testing.T, recorded string, hosts ...rolloutHost) *rol
 		t.Fatal(err)
 	}
 	for _, h := range hosts {
-		roles := []string{v1alpha1.RoleWorkload}
+		roles := []string{platformv1.RoleWorkload}
 		if h.controller {
-			roles = append(roles, v1alpha1.RoleControlPlane)
+			roles = append(roles, platformv1.RoleControlPlane)
 		}
-		object := &v1alpha1.Host{ObjectMeta: metav1.ObjectMeta{Name: h.name}, Spec: v1alpha1.HostSpec{Roles: roles, Maintenance: h.maintenance != "" && h.maintenance != v1alpha1.MaintenancePhaseLeaving}}
+		object := &platformv1.Host{ObjectMeta: metav1.ObjectMeta{Name: h.name}, Spec: platformv1.HostSpec{Roles: roles, Maintenance: h.maintenance != "" && h.maintenance != platformv1.MaintenancePhaseLeaving}}
 		if err := k8sClient.Create(ctx, object); err != nil {
 			t.Fatal(err)
 		}
 		object.Status.AgentVersion, object.Status.K0sVersion = h.agent, h.k0s
 		if h.maintenance != "" && h.maintenance != "asked" {
-			object.Status.Maintenance = &v1alpha1.HostMaintenanceStatus{Phase: h.maintenance, StartedAt: metav1.Now()}
+			object.Status.Maintenance = &platformv1.HostMaintenanceStatus{Phase: h.maintenance, StartedAt: metav1.Now()}
 		}
 		if err := k8sClient.Status().Update(ctx, object); err != nil {
 			t.Fatal(err)
@@ -229,9 +230,9 @@ func newRolloutFixture(t *testing.T, recorded string, hosts ...rolloutHost) *rol
 
 func kindName(obj any) string {
 	switch obj.(type) {
-	case *v1alpha1.Cluster:
+	case *platformv1.Cluster:
 		return "Cluster"
-	case *v1alpha1.HostList:
+	case *platformv1.HostList:
 		return "Hosts"
 	case *appsv1.Deployment:
 		return "Deployment"
@@ -347,10 +348,10 @@ func TestCoreRolloutWaitsForTheHosts(t *testing.T) {
 		"exactly half of the hosts":          {hosts: []rolloutHost{upgradedHost("cp-0", true), upgradedHost("w-0", false), oldHost("w-1", false), oldHost("w-2", false)}, line: "release v2.0.0 waits: 2 of 4 hosts upgraded"},
 		"more than half of the hosts":        {hosts: []rolloutHost{upgradedHost("cp-0", true), upgradedHost("w-0", false), upgradedHost("w-1", false), oldHost("w-2", false)}, applies: true},
 		"workers with a new agent only":      {hosts: []rolloutHost{upgradedHost("cp-0", true), {name: "w-0", agent: newRelease, k0s: oldK0s}}, line: "release v2.0.0 waits: 1 of 2 hosts upgraded"},
-		"the last controller in maintenance": {hosts: []rolloutHost{upgradedHost("cp-0", true), maintainedUpgradedHost("cp-1", true, v1alpha1.MaintenancePhaseInMaintenance), upgradedHost("w-0", false)}, line: "release v2.0.0 waits: in maintenance: cp-1; 3 of 3 hosts upgraded"},
+		"the last controller in maintenance": {hosts: []rolloutHost{upgradedHost("cp-0", true), maintainedUpgradedHost("cp-1", true, platformv1.MaintenancePhaseInMaintenance), upgradedHost("w-0", false)}, line: "release v2.0.0 waits: in maintenance: cp-1; 3 of 3 hosts upgraded"},
 		"a controller that enters":           {hosts: []rolloutHost{upgradedHost("cp-0", true), maintainedUpgradedHost("cp-1", true, "asked"), upgradedHost("w-0", false)}, line: "release v2.0.0 waits: in maintenance: cp-1; 3 of 3 hosts upgraded"},
-		"a worker that leaves":               {hosts: []rolloutHost{upgradedHost("cp-0", true), maintainedUpgradedHost("w-0", false, v1alpha1.MaintenancePhaseLeaving)}, line: "release v2.0.0 waits: in maintenance: w-0; 2 of 2 hosts upgraded"},
-		"an old worker in maintenance":       {hosts: []rolloutHost{upgradedHost("cp-0", true), upgradedHost("w-0", false), upgradedHost("w-1", false), upgradedHost("w-2", false), {name: "w-3", agent: oldRelease, k0s: oldK0s, maintenance: v1alpha1.MaintenancePhaseInMaintenance}}, line: "release v2.0.0 waits: in maintenance: w-3; 4 of 5 hosts upgraded"},
+		"a worker that leaves":               {hosts: []rolloutHost{upgradedHost("cp-0", true), maintainedUpgradedHost("w-0", false, platformv1.MaintenancePhaseLeaving)}, line: "release v2.0.0 waits: in maintenance: w-0; 2 of 2 hosts upgraded"},
+		"an old worker in maintenance":       {hosts: []rolloutHost{upgradedHost("cp-0", true), upgradedHost("w-0", false), upgradedHost("w-1", false), upgradedHost("w-2", false), {name: "w-3", agent: oldRelease, k0s: oldK0s, maintenance: platformv1.MaintenancePhaseInMaintenance}}, line: "release v2.0.0 waits: in maintenance: w-3; 4 of 5 hosts upgraded"},
 		"no host with the controller role":   {hosts: []rolloutHost{upgradedHost("w-0", false)}, line: "release v2.0.0 waits: no host has the control-plane role"},
 		"no hosts":                           {line: "release v2.0.0 waits: no host has the control-plane role"},
 	} {
@@ -408,7 +409,7 @@ func TestCoreRolloutDoesNotWaitForAMaintenanceThatCannotEnd(t *testing.T) {
 		"the operator works, nothing applies": {available: corev1.ConditionTrue, since: time.Hour, waits: true},
 	} {
 		t.Run(name, func(t *testing.T) {
-			f := newRolloutFixture(t, oldRelease, upgradedHost("cp-0", true), maintainedUpgradedHost("w-0", false, v1alpha1.MaintenancePhaseLeaving))
+			f := newRolloutFixture(t, oldRelease, upgradedHost("cp-0", true), maintainedUpgradedHost("w-0", false, platformv1.MaintenancePhaseLeaving))
 			createOldOperator(t, test.available, time.Now().Add(-test.since))
 			if test.applying {
 				setApplyingRelease(t)
@@ -425,11 +426,11 @@ func TestCoreRolloutDoesNotWaitForAMaintenanceThatCannotEnd(t *testing.T) {
 
 func setApplyingRelease(t *testing.T) {
 	t.Helper()
-	var cluster v1alpha1.Cluster
-	if err := k8sClient.Get(context.Background(), client.ObjectKey{Name: v1alpha1.ClusterName}, &cluster); err != nil {
+	var cluster platformv1.Cluster
+	if err := k8sClient.Get(context.Background(), client.ObjectKey{Name: platformv1.ClusterName}, &cluster); err != nil {
 		t.Fatal(err)
 	}
-	v1alpha1.SetCondition(&cluster.Status.Conditions, metav1.Condition{Type: v1alpha1.ConditionProgressing, Status: metav1.ConditionTrue, Reason: v1alpha1.ReasonApplyingRelease})
+	commonv1.SetCondition(&cluster.Status.Conditions, metav1.Condition{Type: commonv1.ConditionProgressing, Status: metav1.ConditionTrue, Reason: platformv1.ReasonApplyingRelease})
 	if err := k8sClient.Status().Update(context.Background(), &cluster); err != nil {
 		t.Fatal(err)
 	}
@@ -462,7 +463,7 @@ func TestCoreRolloutLogsWhenTheReasonToWaitChanges(t *testing.T) {
 	f := newRolloutFixture(t, oldRelease, upgradedHost("cp-0", true), oldHost("cp-1", true), oldHost("w-0", false), oldHost("w-1", false), oldHost("w-2", false))
 	f.run(t)
 	f.run(t)
-	var host v1alpha1.Host
+	var host platformv1.Host
 	if err := k8sClient.Get(context.Background(), client.ObjectKey{Name: "cp-1"}, &host); err != nil {
 		t.Fatal(err)
 	}
@@ -568,12 +569,12 @@ func TestCoreRolloutReplacesAReleaseBeingApplied(t *testing.T) {
 	for name, degraded := range map[string]metav1.ConditionStatus{"that does not report a failure": metav1.ConditionFalse, "that fails": metav1.ConditionTrue} {
 		t.Run(name, func(t *testing.T) {
 			f := newRolloutFixture(t, oldRelease, upgradedHost("cp-0", true))
-			var cluster v1alpha1.Cluster
-			if err := k8sClient.Get(context.Background(), client.ObjectKey{Name: v1alpha1.ClusterName}, &cluster); err != nil {
+			var cluster platformv1.Cluster
+			if err := k8sClient.Get(context.Background(), client.ObjectKey{Name: platformv1.ClusterName}, &cluster); err != nil {
 				t.Fatal(err)
 			}
-			v1alpha1.SetCondition(&cluster.Status.Conditions, metav1.Condition{Type: v1alpha1.ConditionProgressing, Status: metav1.ConditionTrue, Reason: v1alpha1.ReasonApplyingRelease})
-			v1alpha1.SetCondition(&cluster.Status.Conditions, metav1.Condition{Type: v1alpha1.ConditionDegraded, Status: degraded, Reason: "GroupFailed"})
+			commonv1.SetCondition(&cluster.Status.Conditions, metav1.Condition{Type: commonv1.ConditionProgressing, Status: metav1.ConditionTrue, Reason: platformv1.ReasonApplyingRelease})
+			commonv1.SetCondition(&cluster.Status.Conditions, metav1.Condition{Type: commonv1.ConditionDegraded, Status: degraded, Reason: "GroupFailed"})
 			if err := k8sClient.Status().Update(context.Background(), &cluster); err != nil {
 				t.Fatal(err)
 			}
@@ -658,7 +659,7 @@ func TestCoreRolloutLeavesTheCRDsToTheNewOperator(t *testing.T) {
 // version, so the CRDs cannot wait for them.
 func TestCoreRolloutLetsANewAgentReportItsStatus(t *testing.T) {
 	ctx := context.Background()
-	original, err := os.ReadFile(filepath.Join("..", "..", "manifests", "00-crds", "bedrock.cloudyfolks.io_hosts.yaml"))
+	original, err := os.ReadFile(filepath.Join("..", "..", "manifests", "00-crds", "platform.cloudyfolks.io_hosts.yaml"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -689,10 +690,10 @@ func TestCoreRolloutLetsANewAgentReportItsStatus(t *testing.T) {
 	})
 	report := func() error {
 		status := &unstructured.Unstructured{Object: map[string]any{"status": map[string]any{"agentVersion": newRelease, "rolloutProbe": "x"}}}
-		status.SetAPIVersion(v1alpha1.GroupVersion.String())
+		status.SetAPIVersion(platformv1.GroupVersion.String())
 		status.SetKind("Host")
 		status.SetName("cp-0")
-		return ssa.ApplyStatus(ctx, k8sClient, status, v1alpha1.AgentFieldManager)
+		return ssa.ApplyStatus(ctx, k8sClient, status, platformv1.AgentFieldManager)
 	}
 	if err := report(); err == nil || !strings.Contains(err.Error(), "field not declared in schema") {
 		t.Fatalf("the old CRD takes the new field: %v", err)
@@ -772,7 +773,7 @@ func TestRunMovesTheClusterToItsReleaseBesideTheAgentLoop(t *testing.T) {
 	var beats atomic.Int32
 	deps := newDeps(&host.FakeExec{}, time.Now())
 	deps.Root, deps.Version, deps.Interval = f.deps.Root, newRelease, 20*time.Millisecond
-	deps.Inventory = func(ctx context.Context, exec host.Exec, root string) (v1alpha1.Inventory, error) {
+	deps.Inventory = func(ctx context.Context, exec host.Exec, root string) (platformv1.Inventory, error) {
 		beats.Add(1)
 		return fakeInventory(ctx, exec, root)
 	}

@@ -8,7 +8,7 @@ import (
 
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	computev1 "github.com/cloudyfolks-io/bedrock/api/compute/v1alpha1"
 )
 
 const (
@@ -41,11 +41,11 @@ func goldenNameOf(s Subject, digest string) string {
 	return GoldenName(s.Name, digest+"@"+SourceHash(s.Spec))
 }
 
-func SourceHash(spec v1alpha1.ImageSpec) string {
+func SourceHash(spec computev1.ImageSpec) string {
 	content, err := json.Marshal(struct {
-		Type   string               `json:"type"`
-		Source v1alpha1.ImageSource `json:"source"`
-		SizeGi int32                `json:"sizeGi"`
+		Type   string                `json:"type"`
+		Source computev1.ImageSource `json:"source"`
+		SizeGi int32                 `json:"sizeGi"`
 	}{typeOf(spec), spec.Source, SizeGi(spec)})
 	if err != nil {
 		return ""
@@ -54,45 +54,45 @@ func SourceHash(spec v1alpha1.ImageSpec) string {
 	return hex.EncodeToString(sum[:])[:16]
 }
 
-func typeOf(spec v1alpha1.ImageSpec) string {
+func typeOf(spec computev1.ImageSpec) string {
 	if spec.Type == "" {
-		return v1alpha1.ImageTypeDisk
+		return computev1.ImageTypeDisk
 	}
 	return spec.Type
 }
 
-func SizeGi(spec v1alpha1.ImageSpec) int32 {
+func SizeGi(spec computev1.ImageSpec) int32 {
 	if spec.SizeGi == 0 {
 		return DefaultSizeGi
 	}
 	return spec.SizeGi
 }
 
-func Keep(spec v1alpha1.ImageSpec) int32 {
+func Keep(spec computev1.ImageSpec) int32 {
 	if spec.Refresh == nil || spec.Refresh.Keep == 0 {
 		return DefaultKeep
 	}
 	return spec.Refresh.Keep
 }
 
-func UsesCron(spec v1alpha1.ImageSpec) bool {
+func UsesCron(spec computev1.ImageSpec) bool {
 	return spec.Source.Registry != nil && spec.Refresh != nil && spec.Refresh.Schedule != ""
 }
 
-func ReadOnlyAttach(spec v1alpha1.ImageSpec) bool {
-	return spec.Type == v1alpha1.ImageTypeISO
+func ReadOnlyAttach(spec computev1.ImageSpec) bool {
+	return spec.Type == computev1.ImageTypeISO
 }
 
-func DataSourceKeyOfImage(img v1alpha1.Image) (client.ObjectKey, bool) {
+func DataSourceKeyOfImage(img computev1.Image) (client.ObjectKey, bool) {
 	return dataSourceKey(img.Namespace, img.Status)
 }
 
-func DataSourceKeyOfClusterImage(img v1alpha1.ClusterImage) (client.ObjectKey, bool) {
+func DataSourceKeyOfClusterImage(img computev1.ClusterImage) (client.ObjectKey, bool) {
 	return dataSourceKey(CatalogNamespace, img.Status)
 }
 
-func dataSourceKey(namespace string, status v1alpha1.ImageStatus) (client.ObjectKey, bool) {
-	if status.Phase != v1alpha1.ImagePhaseReady || status.DataSource == "" {
+func dataSourceKey(namespace string, status computev1.ImageStatus) (client.ObjectKey, bool) {
+	if status.Phase != computev1.ImagePhaseReady || status.DataSource == "" {
 		return client.ObjectKey{}, false
 	}
 	return client.ObjectKey{Namespace: namespace, Name: status.DataSource}, true

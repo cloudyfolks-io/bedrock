@@ -19,7 +19,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	networkv1 "github.com/cloudyfolks-io/bedrock/api/network/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/network/fabric"
 	"github.com/cloudyfolks-io/bedrock/internal/ssa"
 )
@@ -117,7 +118,7 @@ func (r *UnderlayReconciler) Reconcile(ctx context.Context, _ reconcile.Request)
 				continue
 			}
 		}
-		if err := ssa.Apply(ctx, r.Client, object, v1alpha1.NetworkFieldManager); err != nil {
+		if err := ssa.Apply(ctx, r.Client, object, networkv1.NetworkFieldManager); err != nil {
 			return reconcile.Result{}, withoutPassword(object, err)
 		}
 	}
@@ -170,8 +171,8 @@ func (r *UnderlayReconciler) redistributeConflict(ctx context.Context, tables []
 }
 
 func (r *UnderlayReconciler) clusterRanges(ctx context.Context) (ClusterRanges, error) {
-	var cluster v1alpha1.Cluster
-	err := r.Client.Get(ctx, client.ObjectKey{Name: v1alpha1.ClusterName}, &cluster)
+	var cluster platformv1.Cluster
+	err := r.Client.Get(ctx, client.ObjectKey{Name: platformv1.ClusterName}, &cluster)
 	if apierrors.IsNotFound(err) {
 		return DefaultClusterRanges(), nil
 	}
@@ -476,7 +477,7 @@ func toUnderlay(context.Context, client.Object) []reconcile.Request {
 func (r *UnderlayReconciler) toEgressVrf(ctx context.Context, obj client.Object) []reconcile.Request {
 	var id uint32
 	switch holder := obj.(type) {
-	case *v1alpha1.Network:
+	case *networkv1.Network:
 		id, _ = HeldVrfID(*holder)
 	case *unstructured.Unstructured:
 		if holder.GetName() == tenantManagementVPC || holder.GetName() == EgressVpcName {
@@ -487,7 +488,7 @@ func (r *UnderlayReconciler) toEgressVrf(ctx context.Context, obj client.Object)
 	if id == 0 {
 		return nil
 	}
-	var setting v1alpha1.Setting
+	var setting platformv1.Setting
 	err := r.Client.Get(ctx, client.ObjectKey{Name: keyEgressVrfID}, &setting)
 	if apierrors.IsNotFound(err) {
 		return nil
@@ -503,8 +504,8 @@ func (r *UnderlayReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	networkSettings := predicate.NewPredicateFuncs(func(obj client.Object) bool { return strings.HasPrefix(obj.GetName(), settingPrefix) })
 	underlayLabel := predicate.NewPredicateFuncs(func(obj client.Object) bool { return obj.GetLabels()[LabelComponent] == ComponentUnderlay })
 	b := ctrl.NewControllerManagedBy(mgr).Named(underlayControllerID).
-		Watches(&v1alpha1.Setting{}, handler.EnqueueRequestsFromMapFunc(toUnderlay), builder.WithPredicates(networkSettings)).
-		Watches(&v1alpha1.Cluster{}, handler.EnqueueRequestsFromMapFunc(toUnderlay))
+		Watches(&platformv1.Setting{}, handler.EnqueueRequestsFromMapFunc(toUnderlay), builder.WithPredicates(networkSettings)).
+		Watches(&platformv1.Cluster{}, handler.EnqueueRequestsFromMapFunc(toUnderlay))
 	for _, gvk := range underlayKinds {
 		if gvk != fabric.VpcGVK {
 			b = b.Watches(newObject(gvk, ""), handler.EnqueueRequestsFromMapFunc(toUnderlay), builder.WithPredicates(underlayLabel))
@@ -515,6 +516,6 @@ func (r *UnderlayReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	})
 	return b.Watches(newObject(fabric.LoadBalancerPoolGVK, ""), handler.EnqueueRequestsFromMapFunc(toUnderlay), builder.WithPredicates(servicesPool)).
 		Watches(newObject(fabric.VpcGVK, ""), handler.EnqueueRequestsFromMapFunc(r.toEgressVrf)).
-		Watches(&v1alpha1.Network{}, handler.EnqueueRequestsFromMapFunc(r.toEgressVrf), builder.WithPredicates(predicate.Or(predicate.GenerationChangedPredicate{}, predicate.AnnotationChangedPredicate{}))).
+		Watches(&networkv1.Network{}, handler.EnqueueRequestsFromMapFunc(r.toEgressVrf), builder.WithPredicates(predicate.Or(predicate.GenerationChangedPredicate{}, predicate.AnnotationChangedPredicate{}))).
 		Complete(r)
 }

@@ -12,7 +12,7 @@ import (
 	"github.com/zitadel/oidc/v3/pkg/op"
 	corev1 "k8s.io/api/core/v1"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	iamv1 "github.com/cloudyfolks-io/bedrock/api/iam/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/authn/secret"
 )
 
@@ -27,10 +27,10 @@ var (
 )
 
 type Client struct {
-	oauth v1alpha1.OAuthClient
+	oauth iamv1.OAuthClient
 }
 
-func ToClient(c v1alpha1.OAuthClient) Client {
+func ToClient(c iamv1.OAuthClient) Client {
 	return Client{oauth: c}
 }
 
@@ -61,7 +61,7 @@ func (c Client) AuthMethod() oidc.AuthMethod {
 }
 
 func (c Client) ResponseTypes() []oidc.ResponseType {
-	if slices.Contains(c.oauth.Spec.GrantTypes, v1alpha1.GrantAuthorizationCode) {
+	if slices.Contains(c.oauth.Spec.GrantTypes, iamv1.GrantAuthorizationCode) {
 		return []oidc.ResponseType{oidc.ResponseTypeCode}
 	}
 	return nil
@@ -115,7 +115,7 @@ func keepScopes(scopes []string) []string {
 	return scopes
 }
 
-func RedirectAllowed(client v1alpha1.OAuthClient, uri string) bool {
+func RedirectAllowed(client iamv1.OAuthClient, uri string) bool {
 	if uri == "" {
 		return false
 	}
@@ -152,13 +152,13 @@ func loopbackMatch(registered string, requested *url.URL) bool {
 		base.RawQuery == requested.RawQuery
 }
 
-func (s *Store) oauthClient(ctx context.Context, clientID string) (v1alpha1.OAuthClient, error) {
-	var oauth v1alpha1.OAuthClient
+func (s *Store) oauthClient(ctx context.Context, clientID string) (iamv1.OAuthClient, error) {
+	var oauth iamv1.OAuthClient
 	if err := s.reader.Get(ctx, objectKey(clientID), &oauth); err != nil {
-		return v1alpha1.OAuthClient{}, err
+		return iamv1.OAuthClient{}, err
 	}
 	if oauth.Spec.ClientID != clientID {
-		return v1alpha1.OAuthClient{}, notFoundError{kind: "OAuthClient"}
+		return iamv1.OAuthClient{}, notFoundError{kind: "OAuthClient"}
 	}
 	return oauth, nil
 }

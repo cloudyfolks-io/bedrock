@@ -3,18 +3,18 @@ package hostruntime
 import (
 	"testing"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 )
 
 func TestRenderBaseline(t *testing.T) {
-	config := Render(v1alpha1.Cluster{})
+	config := Render(platformv1.Cluster{})
 	if len(config.Modules) != 4 || config.Sysctls["net.ipv4.ip_forward"] != "1" || len(config.ContainerdMirrors) != 0 || len(config.TenantLegs) != 0 {
 		t.Fatalf("config %+v", config)
 	}
 }
 
 func TestRenderMirror(t *testing.T) {
-	cluster := v1alpha1.Cluster{}
+	cluster := platformv1.Cluster{}
 	cluster.Spec.Registry.Mirror = "https://m.example"
 	config := Render(cluster)
 	if len(config.ContainerdMirrors) != 1 || config.ContainerdMirrors[0].Registry != "_default" || config.ContainerdMirrors[0].Endpoint != "https://m.example" {
@@ -23,8 +23,8 @@ func TestRenderMirror(t *testing.T) {
 }
 
 func TestRenderTenantLegs(t *testing.T) {
-	cluster := v1alpha1.Cluster{}
-	cluster.Spec.TenantLegs = []v1alpha1.TenantLegSpec{{Interface: "br-public.30", AllowSources: []string{"100.65.0.1/32"}}}
+	cluster := platformv1.Cluster{}
+	cluster.Spec.TenantLegs = []platformv1.TenantLegSpec{{Interface: "br-public.30", AllowSources: []string{"100.65.0.1/32"}}}
 	config := Render(cluster)
 	if len(config.TenantLegs) != 1 || config.TenantLegs[0].Interface != "br-public.30" || config.TenantLegs[0].AllowSources[0] != "100.65.0.1/32" {
 		t.Fatalf("legs %+v", config.TenantLegs)
@@ -36,17 +36,17 @@ func TestRenderTenantLegs(t *testing.T) {
 }
 
 func TestRenderIsPure(t *testing.T) {
-	a := Render(v1alpha1.Cluster{})
+	a := Render(platformv1.Cluster{})
 	a.Sysctls["x"] = "1"
 	a.Modules[0] = "changed"
-	b := Render(v1alpha1.Cluster{})
+	b := Render(platformv1.Cluster{})
 	if _, ok := b.Sysctls["x"]; ok || b.Modules[0] == "changed" {
 		t.Fatal("render must not share maps or slices between calls")
 	}
 }
 
 func TestHashFollowsTheInput(t *testing.T) {
-	cluster := v1alpha1.Cluster{}
+	cluster := platformv1.Cluster{}
 	base := Render(cluster).Hash("v1")
 	if base == "" || base != Render(cluster).Hash("v1") {
 		t.Fatalf("the hash of one input must not change: %q", base)
@@ -56,7 +56,7 @@ func TestHashFollowsTheInput(t *testing.T) {
 	}
 	cluster.Spec.Registry.Mirror = "https://m.example"
 	mirrored := Render(cluster).Hash("v1")
-	cluster.Spec.TenantLegs = []v1alpha1.TenantLegSpec{{Interface: "br-public.30"}}
+	cluster.Spec.TenantLegs = []platformv1.TenantLegSpec{{Interface: "br-public.30"}}
 	if base == mirrored || mirrored == Render(cluster).Hash("v1") {
 		t.Fatal("the mirror and the tenant legs are input")
 	}

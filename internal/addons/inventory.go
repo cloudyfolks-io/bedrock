@@ -11,7 +11,8 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/release"
 	"github.com/cloudyfolks-io/bedrock/internal/ssa"
 )
@@ -80,11 +81,11 @@ func writeInventory(ctx context.Context, c client.Client, addon string, inventor
 		ObjectMeta: metav1.ObjectMeta{
 			Namespace: release.SystemNamespace,
 			Name:      inventoryName(addon),
-			Labels:    map[string]string{v1alpha1.LabelKind: "Addon", v1alpha1.LabelName: addon},
+			Labels:    map[string]string{commonv1.LabelKind: "Addon", commonv1.LabelName: addon},
 		},
 		Data: map[string]string{inventoryKey: string(raw)},
 	}
-	return ssa.Apply(ctx, c, config, v1alpha1.AddonsFieldManager)
+	return ssa.Apply(ctx, c, config, platformv1.AddonsFieldManager)
 }
 
 func deleteInventory(ctx context.Context, c client.Client, addon string) error {

@@ -9,7 +9,8 @@ import (
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	networkv1 "github.com/cloudyfolks-io/bedrock/api/network/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/network/fabric"
 	"github.com/cloudyfolks-io/bedrock/internal/settings"
 )
@@ -54,7 +55,7 @@ func MissingServicesSettings(c Config) []string {
 	switch {
 	case !found:
 		missing = append(missing, keyServicesProviderNetwork+"="+s.ProviderNetwork+" (not a provider network)")
-	case pool.Role != v1alpha1.ProviderRoleServices:
+	case pool.Role != platformv1.ProviderRoleServices:
 		missing = append(missing, keyServicesProviderNetwork+"="+s.ProviderNetwork+" (its role is not services)")
 	}
 	switch {
@@ -68,12 +69,12 @@ func MissingServicesSettings(c Config) []string {
 	return missing
 }
 
-func insidePool(cidr string, pool v1alpha1.ProviderNetworkSpec) bool {
+func insidePool(cidr string, pool platformv1.ProviderNetworkSpec) bool {
 	prefix, err := netip.ParsePrefix(cidr)
 	return err == nil && insideAny(prefix, []string{pool.CIDR})
 }
 
-func identityExcluded(cidr string, pool v1alpha1.ProviderNetworkSpec) bool {
+func identityExcluded(cidr string, pool platformv1.ProviderNetworkSpec) bool {
 	prefix, err := netip.ParsePrefix(cidr)
 	if err != nil {
 		return false
@@ -93,8 +94,8 @@ func ServicesSubnet(c Config) (string, bool) {
 	return ExternalSubnetName(c.Services.ProviderNetwork), true
 }
 
-func isServicesPool(pn v1alpha1.ProviderNetworkSpec) bool {
-	return pn.Role == v1alpha1.ProviderRoleServices
+func isServicesPool(pn platformv1.ProviderNetworkSpec) bool {
+	return pn.Role == platformv1.ProviderRoleServices
 }
 
 func ServicesIdentityName(vpc string) string {
@@ -126,7 +127,7 @@ func NextServicesIdentity(rangeCIDR string, used []string) (string, error) {
 	return "", fmt.Errorf("every address of network.services.identity-range %s is in use", rangeCIDR)
 }
 
-func ServicesPlane(network v1alpha1.Network, cfg Config, identity string) ServicesObjects {
+func ServicesPlane(network networkv1.Network, cfg Config, identity string) ServicesObjects {
 	subnet := ExternalSubnetName(cfg.Services.ProviderNetwork)
 	meta := func(name string) fabric.Meta {
 		return fabric.Meta{Name: name, Labels: ObjectLabels("Network", network.Name, network.Spec.TenantRef, ""), Annotations: OwnerAnnotations(&network)}
@@ -147,7 +148,7 @@ func servicesVIPRange(pool netip.Prefix) netip.Prefix {
 	return netip.PrefixFrom(pool.Masked().Addr(), max(pool.Bits(), servicesVIPPrefixBits))
 }
 
-func servicesACLs(cfg Config, pn v1alpha1.ProviderNetworkSpec) ([]fabric.ACL, error) {
+func servicesACLs(cfg Config, pn platformv1.ProviderNetworkSpec) ([]fabric.ACL, error) {
 	if !isServicesPool(pn) {
 		return nil, nil
 	}

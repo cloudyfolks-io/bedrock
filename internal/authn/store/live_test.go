@@ -10,7 +10,7 @@ import (
 	"github.com/zitadel/oidc/v3/pkg/oidc"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	iamv1 "github.com/cloudyfolks-io/bedrock/api/iam/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/authn/keys"
 	"github.com/cloudyfolks-io/bedrock/internal/authn/methods"
 	"github.com/cloudyfolks-io/bedrock/internal/authn/policy"
@@ -71,7 +71,7 @@ func TestLiveAuthRequestsAreCapped(t *testing.T) {
 	if _, err := s.CreateAuthRequest(ctx, authorizeRequest("bedrock-cli"), ""); !isTemporarilyUnavailable(err) {
 		t.Fatalf("a request over the cap: %v", err)
 	}
-	var stored v1alpha1.AuthRequestList
+	var stored iamv1.AuthRequestList
 	if err := c.List(ctx, &stored, client.InNamespace(release.SystemNamespace)); err != nil || len(stored.Items) != 2 {
 		t.Fatalf("stored %d requests, err %v", len(stored.Items), err)
 	}
@@ -95,7 +95,7 @@ func TestLiveDeviceRequestsAreCapped(t *testing.T) {
 	if err := s.StoreDeviceAuthorization(ctx, "bedrock-cli", "device-code-over", "VWXZ-BCDF", expires, []string{"openid"}); !isTemporarilyUnavailable(err) {
 		t.Fatalf("a device request over the cap: %v", err)
 	}
-	var stored v1alpha1.DeviceRequestList
+	var stored iamv1.DeviceRequestList
 	if err := c.List(ctx, &stored, client.InNamespace(release.SystemNamespace)); err != nil || len(stored.Items) != 2 {
 		t.Fatalf("stored %d device requests, err %v", len(stored.Items), err)
 	}

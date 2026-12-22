@@ -202,7 +202,7 @@ func TestPassThroughRewritesForwardedFor(t *testing.T) {
 func TestPassThroughOnlyForwardsKubernetesPaths(t *testing.T) {
 	api := newFakeAPI(t, answerOK)
 	handler := asCaller(ConsolePassThrough(api.upstream(t)), "caller-token")
-	for _, target := range []string{"/api/v1/namespaces", "/apis/bedrock.cloudyfolks.io/v1alpha1/settings", "/openapi/v3", "/version", "/api", "/apis"} {
+	for _, target := range []string{"/api/v1/namespaces", "/apis/platform.cloudyfolks.io/v1alpha1/settings", "/openapi/v3", "/version", "/api", "/apis"} {
 		if rec := do(handler, httptest.NewRequest(http.MethodGet, target, nil)); rec.Code != http.StatusOK {
 			t.Errorf("%s: %d", target, rec.Code)
 		}
@@ -220,11 +220,11 @@ func TestPassThroughOnlyForwardsKubernetesPaths(t *testing.T) {
 
 func TestPassThroughKeepsMethodBodyAndQuery(t *testing.T) {
 	api := newFakeAPI(t, answerOK)
-	req := httptest.NewRequest(http.MethodPatch, "/apis/bedrock.cloudyfolks.io/v1alpha1/settings/x?fieldManager=bedrock-panel&dryRun=All", strings.NewReader(`{"spec":{"value":"1"}}`))
+	req := httptest.NewRequest(http.MethodPatch, "/apis/platform.cloudyfolks.io/v1alpha1/settings/x?fieldManager=bedrock-panel&dryRun=All", strings.NewReader(`{"spec":{"value":"1"}}`))
 	req.Header.Set("Content-Type", "application/merge-patch+json")
 	do(asCaller(ConsolePassThrough(api.upstream(t)), "caller-token"), req)
 	seen := api.seen()[0]
-	if seen.Method != http.MethodPatch || seen.URI != "/apis/bedrock.cloudyfolks.io/v1alpha1/settings/x?fieldManager=bedrock-panel&dryRun=All" ||
+	if seen.Method != http.MethodPatch || seen.URI != "/apis/platform.cloudyfolks.io/v1alpha1/settings/x?fieldManager=bedrock-panel&dryRun=All" ||
 		seen.Header.Get("Content-Type") != "application/merge-patch+json" || seen.Body != `{"spec":{"value":"1"}}` {
 		t.Fatalf("upstream saw %+v", seen)
 	}
@@ -350,7 +350,7 @@ func TestRealAPIServerHonorsTheCallerIdentity(t *testing.T) {
 	ctx := context.Background()
 	role := &rbacv1.ClusterRole{
 		ObjectMeta: metav1.ObjectMeta{Name: "proxy-test-settings-reader"},
-		Rules:      []rbacv1.PolicyRule{{APIGroups: []string{"bedrock.cloudyfolks.io"}, Resources: []string{"settings"}, Verbs: []string{"list"}}},
+		Rules:      []rbacv1.PolicyRule{{APIGroups: []string{"platform.cloudyfolks.io"}, Resources: []string{"settings"}, Verbs: []string{"list"}}},
 	}
 	binding := &rbacv1.ClusterRoleBinding{
 		ObjectMeta: metav1.ObjectMeta{Name: "proxy-test-settings-reader"},
@@ -367,7 +367,7 @@ func TestRealAPIServerHonorsTheCallerIdentity(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	target := "/apis/bedrock.cloudyfolks.io/v1alpha1/settings"
+	target := "/apis/platform.cloudyfolks.io/v1alpha1/settings"
 	alice := asCaller(ConsolePassThrough(u), "token-alice")
 	var rec *httptest.ResponseRecorder
 	for deadline := time.Now().Add(15 * time.Second); time.Now().Before(deadline); time.Sleep(200 * time.Millisecond) {

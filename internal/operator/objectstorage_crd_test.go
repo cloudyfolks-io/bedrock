@@ -10,13 +10,13 @@ import (
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	storagev1 "github.com/cloudyfolks-io/bedrock/api/storage/v1alpha1"
 )
 
-func objectUser(name, permission string, buckets ...string) *v1alpha1.ObjectStorageUser {
-	return &v1alpha1.ObjectStorageUser{
+func objectUser(name, permission string, buckets ...string) *storagev1.BucketUser {
+	return &storagev1.BucketUser{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "default"},
-		Spec:       v1alpha1.ObjectStorageUserSpec{Permission: permission, Buckets: buckets},
+		Spec:       storagev1.BucketUserSpec{Permission: permission, Buckets: buckets},
 	}
 }
 
@@ -46,10 +46,10 @@ func TestObjectStorageUserValidation(t *testing.T) {
 	createInvalid(t, c, objectUser("too-many", "read", tooMany...), "spec.buckets")
 }
 
-func objectBucket(name, bucketName string) *v1alpha1.ObjectStorageBucket {
-	return &v1alpha1.ObjectStorageBucket{
+func objectBucket(name, bucketName string) *storagev1.Bucket {
+	return &storagev1.Bucket{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "default"},
-		Spec:       v1alpha1.ObjectStorageBucketSpec{BucketName: bucketName},
+		Spec:       storagev1.BucketSpec{BucketName: bucketName},
 	}
 }
 
@@ -61,11 +61,11 @@ func TestObjectStorageBucketValidation(t *testing.T) {
 	bucket.Spec.Versioning = true
 	bucket.Spec.ForceDestroy = true
 	bucket.Spec.CORSOrigins = []string{"https://app.example.test"}
-	bucket.Spec.Quota = v1alpha1.ObjectStorageBucketQuota{Bytes: ptr.To(resource.MustParse("1Gi")), Objects: ptr.To(int64(1000))}
+	bucket.Spec.Quota = storagev1.BucketQuota{Bytes: ptr.To(resource.MustParse("1Gi")), Objects: ptr.To(int64(1000))}
 	createValid(t, c, bucket)
 	bucket.Status.Endpoint = "https://s3.example.test"
 	bucket.Status.BucketName = "acme-assets"
-	bucket.Status.Usage = &v1alpha1.ObjectStorageBucketUsage{Bytes: 10, Objects: 2, SampledAt: metav1.Now()}
+	bucket.Status.Usage = &storagev1.BucketUsage{Bytes: 10, Objects: 2, SampledAt: metav1.Now()}
 	if err := c.Status().Update(ctx, bucket); err != nil {
 		t.Fatalf("status must be writable through the status subresource: %v", err)
 	}
@@ -90,7 +90,7 @@ func TestObjectStorageBucketNameIsImmutable(t *testing.T) {
 	generated.Spec.BucketName = "acme-late"
 	updateInvalid(t, c, generated, "bucketName is immutable")
 
-	var stored v1alpha1.ObjectStorageBucket
+	var stored storagev1.Bucket
 	if err := c.Get(ctx, client.ObjectKeyFromObject(named), &stored); err != nil {
 		t.Fatal(err)
 	}

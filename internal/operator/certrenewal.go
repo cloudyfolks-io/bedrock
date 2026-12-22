@@ -13,7 +13,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/maintenance"
 	"github.com/cloudyfolks-io/bedrock/internal/release"
 	"github.com/cloudyfolks-io/bedrock/internal/settings"
@@ -37,7 +37,7 @@ import (
 // the grant, or after v1alpha1.CertificateRenewGrantLifetime.
 
 type certRenewalInput struct {
-	Hosts    []v1alpha1.Host
+	Hosts    []platformv1.Host
 	Nodes    []corev1.Node
 	Leases   []coordinationv1.Lease
 	Applying bool
@@ -52,21 +52,21 @@ type certRenewalDecision struct {
 	Waiting string
 }
 
-func certRenewed(host v1alpha1.Host, granted time.Time, now time.Time) bool {
+func certRenewed(host platformv1.Host, granted time.Time, now time.Time) bool {
 	reported := host.Status.ReportedAt
-	return reported != nil && reported.Time.After(granted) && !v1alpha1.CertificateRenewDue(host, now)
+	return reported != nil && reported.Time.After(granted) && !platformv1.CertificateRenewDue(host, now)
 }
 
-func certRenewalHolds(host v1alpha1.Host, now time.Time) bool {
-	granted, ok := v1alpha1.CertificateRenewGrantTime(host)
-	return ok && v1alpha1.CertificateRenewGrantFresh(host, now) && !certRenewed(host, granted, now)
+func certRenewalHolds(host platformv1.Host, now time.Time) bool {
+	granted, ok := platformv1.CertificateRenewGrantTime(host)
+	return ok && platformv1.CertificateRenewGrantFresh(host, now) && !certRenewed(host, granted, now)
 }
 
 func nextCertRenewal(in certRenewalInput) certRenewalDecision {
 	var decision certRenewalDecision
 	holding := ""
 	for _, host := range in.Hosts {
-		if _, annotated := host.Annotations[v1alpha1.AnnotationCertificateRenew]; !annotated {
+		if _, annotated := host.Annotations[platformv1.AnnotationCertificateRenew]; !annotated {
 			continue
 		}
 		if in.Enabled && certRenewalHolds(host, in.Now) {
@@ -99,14 +99,14 @@ func nextCertRenewal(in certRenewalInput) certRenewalDecision {
 
 // dueForCertRenewal lists the controllers whose renewable certificates
 // expire within the threshold, the earliest first.
-func dueForCertRenewal(hosts []v1alpha1.Host, now time.Time) []v1alpha1.Host {
-	var due []v1alpha1.Host
-	for _, host := range hostsWithRole(hosts, v1alpha1.RoleControlPlane) {
-		if v1alpha1.CertificateRenewDue(host, now) {
+func dueForCertRenewal(hosts []platformv1.Host, now time.Time) []platformv1.Host {
+	var due []platformv1.Host
+	for _, host := range hostsWithRole(hosts, platformv1.RoleControlPlane) {
+		if platformv1.CertificateRenewDue(host, now) {
 			due = append(due, host)
 		}
 	}
-	slices.SortFunc(due, func(a, b v1alpha1.Host) int {
+	slices.SortFunc(due, func(a, b platformv1.Host) int {
 		if c := a.Status.Checks.RenewableCertificatesNotAfter.Compare(b.Status.Checks.RenewableCertificatesNotAfter.Time); c != 0 {
 			return c
 		}
@@ -125,24 +125,24 @@ func certRenewalGate(in certRenewalInput, holding string) string {
 		return "a release is being applied"
 	}
 	for _, host := range in.Hosts {
-		if _, ok := host.Annotations[v1alpha1.AnnotationAuthnRestart]; ok {
+		if _, ok := host.Annotations[platformv1.AnnotationAuthnRestart]; ok {
 			return "host " + host.Name + " holds an authn restart grant"
 		}
-		if _, ok := host.Annotations[v1alpha1.AnnotationEncryptionApply]; ok {
+		if _, ok := host.Annotations[platformv1.AnnotationEncryptionApply]; ok {
 			return "host " + host.Name + " holds an encryption apply grant"
 		}
 	}
 	return rotationGate(in.Hosts, in.Nodes, in.Leases, in.Now)
 }
 
-func certRenewalHostProblem(host v1alpha1.Host, in certRenewalInput) string {
+func certRenewalHostProblem(host platformv1.Host, in certRenewalInput) string {
 	if phase := fencePhase(host); phase != "" {
 		return "fencing phase " + phase
 	}
 	if node, ok := findNode(in.Nodes, host.Name); !ok || !nodeReady(node) {
 		return "the Node is not Ready"
 	}
-	if last, ok := lastCertRenewal(host); ok && in.Now.Before(last.Add(v1alpha1.CertificateRenewRetry)) {
+	if last, ok := lastCertRenewal(host); ok && in.Now.Before(last.Add(platformv1.CertificateRenewRetry)) {
 		return "the last renewal was at " + last.UTC().Format(time.RFC3339)
 	}
 	if host.Spec.MaintenanceWindow != "" {
@@ -160,9 +160,9 @@ func certRenewalHostProblem(host v1alpha1.Host, in certRenewalInput) string {
 // lastCertRenewal is the time of the last grant of the Host. A grant that
 // the same decision revokes counts: the revoke writes it to
 // certificate-renew-last only after the decision.
-func lastCertRenewal(host v1alpha1.Host) (time.Time, bool) {
-	last, lastErr := time.Parse(time.RFC3339, host.Annotations[v1alpha1.AnnotationCertificateRenewLast])
-	granted, hasGrant := v1alpha1.CertificateRenewGrantTime(host)
+func lastCertRenewal(host platformv1.Host) (time.Time, bool) {
+	last, lastErr := time.Parse(time.RFC3339, host.Annotations[platformv1.AnnotationCertificateRenewLast])
+	granted, hasGrant := platformv1.CertificateRenewGrantTime(host)
 	switch {
 	case hasGrant && (lastErr != nil || granted.After(last)):
 		return granted, true
@@ -174,15 +174,15 @@ func lastCertRenewal(host v1alpha1.Host) (time.Time, bool) {
 
 // certRenewalWanted is the cheap check before the operator lists the Nodes
 // and leases: a Host is due or holds a grant.
-func certRenewalWanted(hosts []v1alpha1.Host, now time.Time) bool {
-	return slices.ContainsFunc(hosts, func(host v1alpha1.Host) bool {
-		_, annotated := host.Annotations[v1alpha1.AnnotationCertificateRenew]
-		return annotated || (v1alpha1.HostHasRole(host, v1alpha1.RoleControlPlane) && v1alpha1.CertificateRenewDue(host, now))
+func certRenewalWanted(hosts []platformv1.Host, now time.Time) bool {
+	return slices.ContainsFunc(hosts, func(host platformv1.Host) bool {
+		_, annotated := host.Annotations[platformv1.AnnotationCertificateRenew]
+		return annotated || (platformv1.HostHasRole(host, platformv1.RoleControlPlane) && platformv1.CertificateRenewDue(host, now))
 	})
 }
 
 func (r *HostReconciler) reconcileCertRenewal(ctx context.Context, now time.Time) (time.Duration, error) {
-	var hosts v1alpha1.HostList
+	var hosts platformv1.HostList
 	if err := r.APIReader.List(ctx, &hosts); err != nil {
 		return 0, err
 	}
@@ -196,7 +196,7 @@ func (r *HostReconciler) reconcileCertRenewal(ctx context.Context, now time.Time
 	decision := nextCertRenewal(in)
 	for _, name := range decision.Revoke {
 		host, _ := hostByName(hosts.Items, name)
-		if err := r.patchHost(ctx, name, revokeCertRenewalPatch(host.Annotations[v1alpha1.AnnotationCertificateRenew])); err != nil {
+		if err := r.patchHost(ctx, name, revokeCertRenewalPatch(host.Annotations[platformv1.AnnotationCertificateRenew])); err != nil {
 			return 0, err
 		}
 	}
@@ -204,7 +204,7 @@ func (r *HostReconciler) reconcileCertRenewal(ctx context.Context, now time.Time
 		if err := r.patchHost(ctx, decision.Grant, grantCertRenewalPatch(now)); err != nil {
 			return 0, err
 		}
-		return v1alpha1.CertificateRenewGrantLifetime, nil
+		return platformv1.CertificateRenewGrantLifetime, nil
 	}
 	if decision.Waiting != "" {
 		ctrl.LoggerFrom(ctx).Info("certificate renewal waits", "reason", decision.Waiting)
@@ -213,7 +213,7 @@ func (r *HostReconciler) reconcileCertRenewal(ctx context.Context, now time.Time
 	return 0, nil
 }
 
-func (r *HostReconciler) certRenewalInput(ctx context.Context, hosts []v1alpha1.Host, now time.Time) (certRenewalInput, error) {
+func (r *HostReconciler) certRenewalInput(ctx context.Context, hosts []platformv1.Host, now time.Time) (certRenewalInput, error) {
 	in := certRenewalInput{Hosts: hosts, Now: now}
 	var nodes corev1.NodeList
 	if err := r.APIReader.List(ctx, &nodes); err != nil {
@@ -223,7 +223,7 @@ func (r *HostReconciler) certRenewalInput(ctx context.Context, hosts []v1alpha1.
 	if err := r.APIReader.List(ctx, &leases, client.InNamespace(nodeLeaseNamespace)); err != nil {
 		return in, err
 	}
-	var clusters v1alpha1.ClusterList
+	var clusters platformv1.ClusterList
 	if err := r.APIReader.List(ctx, &clusters); err != nil {
 		return in, err
 	}
@@ -232,17 +232,17 @@ func (r *HostReconciler) certRenewalInput(ctx context.Context, hosts []v1alpha1.
 		return in, err
 	}
 	in.Nodes, in.Leases = nodes.Items, leases.Items
-	in.Applying = slices.ContainsFunc(clusters.Items, func(c v1alpha1.Cluster) bool { return release.Pending(c, r.Release) })
+	in.Applying = slices.ContainsFunc(clusters.Items, func(c platformv1.Cluster) bool { return release.Pending(c, r.Release) })
 	in.Enabled = values[settings.CertificatesAutoRenew] != "false"
 	return in, nil
 }
 
 func grantCertRenewalPatch(at time.Time) client.Patch {
-	return client.RawPatch(types.MergePatchType, fmt.Appendf(nil, `{"metadata":{"annotations":{%q:%q}}}`, v1alpha1.AnnotationCertificateRenew, at.UTC().Format(time.RFC3339)))
+	return client.RawPatch(types.MergePatchType, fmt.Appendf(nil, `{"metadata":{"annotations":{%q:%q}}}`, platformv1.AnnotationCertificateRenew, at.UTC().Format(time.RFC3339)))
 }
 
 // revokeCertRenewalPatch removes the grant and keeps its time, so the same
 // Host waits a day before the next try.
 func revokeCertRenewalPatch(granted string) client.Patch {
-	return client.RawPatch(types.MergePatchType, fmt.Appendf(nil, `{"metadata":{"annotations":{%q:null,%q:%q}}}`, v1alpha1.AnnotationCertificateRenew, v1alpha1.AnnotationCertificateRenewLast, granted))
+	return client.RawPatch(types.MergePatchType, fmt.Appendf(nil, `{"metadata":{"annotations":{%q:null,%q:%q}}}`, platformv1.AnnotationCertificateRenew, platformv1.AnnotationCertificateRenewLast, granted))
 }

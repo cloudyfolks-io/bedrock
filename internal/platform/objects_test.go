@@ -24,9 +24,9 @@ func widget(namespace, name string, labels map[string]string, annotations map[st
 }
 
 func TestLabels(t *testing.T) {
-	got := Labels("ObjectStorageUser", "app", "acme", "prod")
+	got := Labels("BucketUser", "app", "acme", "prod")
 	want := map[string]string{
-		"bedrock.cloudyfolks.io/kind":    "ObjectStorageUser",
+		"bedrock.cloudyfolks.io/kind":    "BucketUser",
 		"bedrock.cloudyfolks.io/name":    "app",
 		"bedrock.cloudyfolks.io/tenant":  "acme",
 		"bedrock.cloudyfolks.io/project": "prod",
@@ -38,9 +38,9 @@ func TestLabels(t *testing.T) {
 
 func TestFinalizer(t *testing.T) {
 	cases := map[string]string{
-		"ObjectStorageUser":   "bedrock.cloudyfolks.io/object-storage-user",
-		"ObjectStorageBucket": "bedrock.cloudyfolks.io/object-storage-bucket",
-		"Database":            "bedrock.cloudyfolks.io/database",
+		"BucketUser": "bedrock.cloudyfolks.io/bucket-user",
+		"Bucket":     "bedrock.cloudyfolks.io/bucket",
+		"Database":   "bedrock.cloudyfolks.io/database",
 	}
 	for kind, want := range cases {
 		if got := Finalizer(kind); got != want {
@@ -51,9 +51,9 @@ func TestFinalizer(t *testing.T) {
 
 func TestAdoptSetsLabelsAndOwnerWithoutOwnerReference(t *testing.T) {
 	input := widget("rook-ceph", "acme-prod.app", map[string]string{"keep": "me"}, nil)
-	owner := Owner{Kind: "ObjectStorageUser", Name: "app", Namespace: "acme-prod", UID: types.UID("uid-1"), Tenant: "acme", Project: "prod"}
+	owner := Owner{Kind: "BucketUser", Name: "app", Namespace: "acme-prod", UID: types.UID("uid-1"), Tenant: "acme", Project: "prod"}
 	got := Adopt(input, owner)
-	if got.GetLabels()["keep"] != "me" || got.GetLabels()["bedrock.cloudyfolks.io/kind"] != "ObjectStorageUser" || got.GetLabels()["bedrock.cloudyfolks.io/project"] != "prod" {
+	if got.GetLabels()["keep"] != "me" || got.GetLabels()["bedrock.cloudyfolks.io/kind"] != "BucketUser" || got.GetLabels()["bedrock.cloudyfolks.io/project"] != "prod" {
 		t.Fatalf("labels %+v", got.GetLabels())
 	}
 	if len(got.GetOwnerReferences()) != 0 {
@@ -80,7 +80,7 @@ func sweepFixture(t *testing.T) (client.Client, func(context.Context, Owner) (bo
 	scheme.AddKnownTypeWithName(widgetGVK, &unstructured.Unstructured{})
 	scheme.AddKnownTypeWithName(widgetGVK.GroupVersion().WithKind("WidgetList"), &unstructured.UnstructuredList{})
 	owned := func(name, owner string) *unstructured.Unstructured {
-		return Adopt(widget("rook-ceph", name, nil, nil), Owner{Kind: "ObjectStorageUser", Name: owner, Namespace: "acme-prod", UID: types.UID("uid-" + owner), Tenant: "acme", Project: "prod"})
+		return Adopt(widget("rook-ceph", name, nil, nil), Owner{Kind: "BucketUser", Name: owner, Namespace: "acme-prod", UID: types.UID("uid-" + owner), Tenant: "acme", Project: "prod"})
 	}
 	unlabeled := widget("rook-ceph", "platform-admin", nil, nil)
 	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(owned("alive", "app"), owned("orphan", "gone"), unlabeled).Build()

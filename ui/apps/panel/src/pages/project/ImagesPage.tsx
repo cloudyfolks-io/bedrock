@@ -19,7 +19,7 @@ export default function ImagesPage() {
   const project = useCurrentProject();
   const [tab, setTab] = useState("project");
   const [uploading, setUploading] = useState<KubeObject | undefined>();
-  const [canUpload] = useCans(project ? [{ verb: "create", group: "bedrock.cloudyfolks.io", resource: "images", subresource: "upload", namespace: project.namespace }] : []);
+  const [canUpload] = useCans(project ? [{ verb: "create", group: "compute.cloudyfolks.io", resource: "images", subresource: "upload", namespace: project.namespace }] : []);
   if (!images || !catalog) {
     return null;
   }

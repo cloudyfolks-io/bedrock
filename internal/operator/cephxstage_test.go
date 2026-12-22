@@ -8,7 +8,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 )
 
 func renderedCephx(t *testing.T, in AddonInput) (map[string]any, Rendered) {
@@ -22,7 +22,7 @@ func renderedCephx(t *testing.T, in AddonInput) (map[string]any, Rendered) {
 }
 
 func existingCluster(live LiveCephx) AddonInput {
-	in := withCipher(storageInput([]v1alpha1.Host{osdHost("a", "/dev/sdb")}, "3"), "aes256k")
+	in := withCipher(storageInput([]platformv1.Host{osdHost("a", "/dev/sdb")}, "3"), "aes256k")
 	live.Exists = true
 	in.CephxLive = live
 	return in
@@ -46,7 +46,7 @@ func TestRenderStorageRotatesBeforeItRestrictsAnExistingCluster(t *testing.T) {
 			t.Errorf("%s is %s in stage A", check, policy)
 		}
 	}
-	if len(out.Conditions) != 1 || out.Conditions[0].Type != v1alpha1.ConditionStorageCephxRestricted || out.Conditions[0].Status != "False" {
+	if len(out.Conditions) != 1 || out.Conditions[0].Type != platformv1.ConditionStorageCephxRestricted || out.Conditions[0].Status != "False" {
 		t.Fatalf("conditions %+v", out.Conditions)
 	}
 }
@@ -82,7 +82,7 @@ func TestRenderStorageStaysInStageAWithTheReasonThatBlocksTheProof(t *testing.T)
 }
 
 func TestRenderStorageAdoptionRestrictsAtOnceWhenTheOldClusterIs(t *testing.T) {
-	in := withCipher(adoptInput(v1alpha1.ReasonAdopted), "aes256k")
+	in := withCipher(adoptInput(platformv1.ReasonAdopted), "aes256k")
 	in.Cluster.Spec.Storage.Adopt.Cephx = &runtime.RawExtension{Raw: []byte(`{"allowedCiphers":["aes256k"],"daemon":{"keyGeneration":2},"csi":{"keyGeneration":3,"keyType":"aes256k"},"rbdMirrorPeer":{"keyGeneration":2}}`)}
 	cephx, _ := renderedCephx(t, in)
 	if !reflect.DeepEqual(cephx["allowedCiphers"], []any{"aes256k"}) {
@@ -91,7 +91,7 @@ func TestRenderStorageAdoptionRestrictsAtOnceWhenTheOldClusterIs(t *testing.T) {
 }
 
 func TestRenderStorageAdoptionOfARotatedClusterWithoutRestrictionStartsInStageA(t *testing.T) {
-	in := withCipher(adoptInput(v1alpha1.ReasonAdopted), "aes256k")
+	in := withCipher(adoptInput(platformv1.ReasonAdopted), "aes256k")
 	in.Cluster.Spec.Storage.Adopt.Cephx = &runtime.RawExtension{Raw: []byte(`{"daemon":{"keyGeneration":2},"csi":{"keyGeneration":3,"keyType":"aes256k"},"rbdMirrorPeer":{"keyGeneration":2}}`)}
 	cephx, _ := renderedCephx(t, in)
 	if _, restricted := cephx["allowedCiphers"]; restricted {
@@ -100,7 +100,7 @@ func TestRenderStorageAdoptionOfARotatedClusterWithoutRestrictionStartsInStageA(
 }
 
 func TestRenderStorageAdoptionOfAnAesClusterKeepsAes(t *testing.T) {
-	in := adoptInput(v1alpha1.ReasonAdopted)
+	in := adoptInput(platformv1.ReasonAdopted)
 	in.Cluster.Spec.Storage.Adopt.Cephx = &runtime.RawExtension{Raw: []byte(`{"csi":{"keyGeneration":1,"keyType":"aes"}}`)}
 	cephx, _ := renderedCephx(t, in)
 	want := map[string]any{"csi": map[string]any{"keyType": "aes", "keyGeneration": int64(1)}}
@@ -124,7 +124,7 @@ func TestRenderStorageKeepsAesWhileAHostKernelIsTooOld(t *testing.T) {
 }
 
 func TestRenderStorageIgnoresHostsWithoutInventoryYet(t *testing.T) {
-	in := withCipher(storageInput([]v1alpha1.Host{osdHost("a", "/dev/sdb")}, "3"), "aes256k")
+	in := withCipher(storageInput([]platformv1.Host{osdHost("a", "/dev/sdb")}, "3"), "aes256k")
 	cephx, _ := renderedCephx(t, in)
 	if _, restricted := cephx["allowedCiphers"]; !restricted {
 		t.Fatalf("cephx %+v", cephx)
@@ -176,7 +176,7 @@ func TestAuthDumpKeysMustHoldNoAesKey(t *testing.T) {
 const liveCephxOfIrCentral1 = `{"allowedCiphers":["aes256k"],"daemon":{"keyRotationPolicy":"KeyGeneration","keyGeneration":2},"csi":{"keyRotationPolicy":"KeyGeneration","keyGeneration":3,"keepPriorKeyCountMax":1,"keyType":"aes256k"},"rbdMirrorPeer":{"keyRotationPolicy":"KeyGeneration","keyGeneration":2,"keyType":"aes256k"}}`
 
 func adoptedLiveInput() AddonInput {
-	in := withCipher(adoptInput(v1alpha1.ReasonAdopted), "aes256k")
+	in := withCipher(adoptInput(platformv1.ReasonAdopted), "aes256k")
 	in.Cluster.Spec.Storage.Adopt.Cephx = &runtime.RawExtension{Raw: []byte(liveCephxOfIrCentral1)}
 	return in
 }

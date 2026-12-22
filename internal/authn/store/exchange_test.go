@@ -9,7 +9,7 @@ import (
 
 	"github.com/zitadel/oidc/v3/pkg/oidc"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	iamv1 "github.com/cloudyfolks-io/bedrock/api/iam/v1alpha1"
 )
 
 type exchangeRequest struct {
@@ -57,21 +57,21 @@ func exchangeFor(clientID string, audience ...string) *exchangeRequest {
 	return &exchangeRequest{subject: "alice", clientID: clientID, audience: audience, tokenType: oidc.AccessTokenType, claims: subjectClaims(testNow.Add(30 * time.Minute))}
 }
 
-func exchangeClient(id string, grants ...string) *v1alpha1.OAuthClient {
+func exchangeClient(id string, grants ...string) *iamv1.OAuthClient {
 	oauth := confidentialClient(id, id+"-secret", grants...)
-	oauth.Spec.TokenExchange = &v1alpha1.TokenExchange{Audiences: []string{"grafana", "billing-api"}}
+	oauth.Spec.TokenExchange = &iamv1.TokenExchange{Audiences: []string{"grafana", "billing-api"}}
 	return oauth
 }
 
 func TestExchangeAllowed(t *testing.T) {
-	allowed := *exchangeClient("grafana", v1alpha1.GrantTokenExchange)
-	withoutGrant := *exchangeClient("grafana", v1alpha1.GrantAuthorizationCode)
-	withoutList := *confidentialClient("grafana", "grafana-secret", v1alpha1.GrantTokenExchange)
-	public := *exchangeClient("grafana", v1alpha1.GrantTokenExchange)
+	allowed := *exchangeClient("grafana", iamv1.GrantTokenExchange)
+	withoutGrant := *exchangeClient("grafana", iamv1.GrantAuthorizationCode)
+	withoutList := *confidentialClient("grafana", "grafana-secret", iamv1.GrantTokenExchange)
+	public := *exchangeClient("grafana", iamv1.GrantTokenExchange)
 	public.Spec.Public = true
 	cases := []struct {
 		name      string
-		client    v1alpha1.OAuthClient
+		client    iamv1.OAuthClient
 		audiences []string
 		want      bool
 	}{
@@ -110,7 +110,7 @@ func TestExchangeExpiry(t *testing.T) {
 func TestTokenExchangeKeepsSubjectAndAddsAct(t *testing.T) {
 	c := startTestEnv(t)
 	ctx := context.Background()
-	create(t, c, testUser("alice"), exchangeClient("grafana", v1alpha1.GrantTokenExchange))
+	create(t, c, testUser("alice"), exchangeClient("grafana", iamv1.GrantTokenExchange))
 	s := newTestStore(c, testNow, testSettings(), nil)
 	request := exchangeFor("grafana", "grafana")
 	if err := s.ValidateTokenExchangeRequest(ctx, request); err != nil {
@@ -160,7 +160,7 @@ func TestTokenExchangeRefusesAudienceOutsideList(t *testing.T) {
 	ctx := context.Background()
 	carol := testUser("carol")
 	carol.Spec.Disabled = true
-	create(t, c, testUser("alice"), carol, exchangeClient("grafana", v1alpha1.GrantTokenExchange))
+	create(t, c, testUser("alice"), carol, exchangeClient("grafana", iamv1.GrantTokenExchange))
 	s := newTestStore(c, testNow, testSettings(), nil)
 
 	chained := exchangeFor("grafana", "grafana")
@@ -199,7 +199,7 @@ func TestTokenExchangeRefusesAudienceOutsideList(t *testing.T) {
 func TestTokenExchangeRefusesClientWithoutGrant(t *testing.T) {
 	c := startTestEnv(t)
 	ctx := context.Background()
-	create(t, c, testUser("alice"), exchangeClient("grafana", v1alpha1.GrantAuthorizationCode))
+	create(t, c, testUser("alice"), exchangeClient("grafana", iamv1.GrantAuthorizationCode))
 	s := newTestStore(c, testNow, testSettings(), nil)
 	var oidcErr *oidc.Error
 	if err := s.ValidateTokenExchangeRequest(ctx, exchangeFor("grafana", "grafana")); !errors.As(err, &oidcErr) || oidcErr.ErrorType != oidc.UnauthorizedClient {

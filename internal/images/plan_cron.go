@@ -3,7 +3,7 @@ package images
 import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	computev1 "github.com/cloudyfolks-io/bedrock/api/compute/v1alpha1"
 )
 
 func decideCron(s Subject, w World) Plan {
@@ -40,7 +40,7 @@ func decideCron(s Subject, w World) Plan {
 		plan.Requeue = pruneRetry
 	}
 	plan.Result.Versions = versions
-	if plan.Result.Phase == v1alpha1.ImagePhaseReady {
+	if plan.Result.Phase == computev1.ImagePhaseReady {
 		plan.Result.Digest = digest
 		plan.Result.SizeBytes = RestoreBytes(snapshot)
 		plan.Result.DataSource = s.Name

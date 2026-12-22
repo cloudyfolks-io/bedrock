@@ -13,7 +13,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	networkv1 "github.com/cloudyfolks-io/bedrock/api/network/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/network/fabric"
 	"github.com/cloudyfolks-io/bedrock/internal/network/fabrictest"
 )
@@ -135,7 +136,7 @@ func TestNetworkReconcilerReadsTheAPIForIdentityUniqueness(t *testing.T) {
 		t.Fatal(err)
 	}
 	blind := interceptor.NewClient(watching, interceptor.Funcs{List: func(ctx context.Context, cl client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
-		if _, isNetworks := list.(*v1alpha1.NetworkList); isNetworks {
+		if _, isNetworks := list.(*networkv1.NetworkList); isNetworks {
 			return nil
 		}
 		if u, isUnstructured := list.(*unstructured.UnstructuredList); isUnstructured && u.GetKind() == "OvnEipList" {
@@ -190,7 +191,7 @@ func TestNetworkReconcilerAdoptsTheIdentityOfItsOwnEipWhenTheStatusIsLost(t *tes
 	if err := c.Status().Update(context.Background(), &lost); err != nil {
 		t.Fatal(err)
 	}
-	if err := c.Delete(context.Background(), &v1alpha1.Network{ObjectMeta: metav1.ObjectMeta{Name: other.Name}}); err != nil {
+	if err := c.Delete(context.Background(), &networkv1.Network{ObjectMeta: metav1.ObjectMeta{Name: other.Name}}); err != nil {
 		t.Fatal(err)
 	}
 	reconcileNetwork(t, c, network.Name)
@@ -260,7 +261,7 @@ func TestNetworkReconcilerReportsAFullIdentityRange(t *testing.T) {
 	for _, name := range []string{first.Name, second.Name, third.Name} {
 		reconcileNetwork(t, c, name)
 	}
-	requireCondition(t, getNetwork(t, c, third.Name).Status.Conditions, v1alpha1.ConditionReady, metav1.ConditionFalse, ReasonNoPoolCapacity)
+	requireCondition(t, getNetwork(t, c, third.Name).Status.Conditions, commonv1.ConditionReady, metav1.ConditionFalse, ReasonNoPoolCapacity)
 	if identityOf(t, c, first.Name) == "" || identityOf(t, c, second.Name) == "" {
 		t.Fatal("the first two Networks fit")
 	}
@@ -298,7 +299,7 @@ func TestNetworkReconcilerRefusesAForeignServicesIdentityObject(t *testing.T) {
 		t.Fatal(err)
 	}
 	reconcileNetwork(t, c, network.Name)
-	requireCondition(t, getNetwork(t, c, network.Name).Status.Conditions, v1alpha1.ConditionReady, metav1.ConditionFalse, ReasonFabricConflict)
+	requireCondition(t, getNetwork(t, c, network.Name).Status.Conditions, commonv1.ConditionReady, metav1.ConditionFalse, ReasonFabricConflict)
 	if !apierrors.IsNotFound(func() error { _, err := getObject(context.Background(), c, fabric.VpcGVK, network.Name); return err }()) {
 		t.Fatal("the Vpc must wait for the conflict to go")
 	}
@@ -352,7 +353,7 @@ func TestNetworkReconcilerDeletesTheServicesPlaneBeforeTheVpc(t *testing.T) {
 	servicesSettings(t, servicesL2Pools, nil)
 	network := createExternalNetwork(t, c)
 	reconcileNetwork(t, c, network.Name)
-	if err := c.Delete(context.Background(), &v1alpha1.Network{ObjectMeta: metav1.ObjectMeta{Name: network.Name}}); err != nil {
+	if err := c.Delete(context.Background(), &networkv1.Network{ObjectMeta: metav1.ObjectMeta{Name: network.Name}}); err != nil {
 		t.Fatal(err)
 	}
 	reconcileNetwork(t, c, network.Name)
@@ -364,7 +365,7 @@ func TestNetworkReconcilerDeletesTheServicesPlaneBeforeTheVpc(t *testing.T) {
 	if !objectGone(t, c, "OvnSnatRule", network.Name+"-services-snat-0") {
 		t.Fatal("the rules must go")
 	}
-	var gone v1alpha1.Network
+	var gone networkv1.Network
 	if err := c.Get(context.Background(), client.ObjectKey{Name: network.Name}, &gone); !apierrors.IsNotFound(err) {
 		t.Fatalf("the Network must be gone: %v", err)
 	}

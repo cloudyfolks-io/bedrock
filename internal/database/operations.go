@@ -6,7 +6,7 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	databasev1 "github.com/cloudyfolks-io/bedrock/api/database/v1alpha1"
 )
 
 type Step string
@@ -31,7 +31,7 @@ type UpgradeFacts struct {
 }
 
 type OperationFacts struct {
-	Class            v1alpha1.DatabaseClassSpec
+	Class            databasev1.DatabaseClassSpec
 	ExpansionAllowed bool
 	Upgrade          UpgradeFacts
 }
@@ -44,7 +44,7 @@ type Result struct {
 	RestartToken  string
 }
 
-func Plan(applied v1alpha1.DatabaseApplied, spec v1alpha1.DatabaseSpec, facts OperationFacts, annotations map[string]string) Result {
+func Plan(applied databasev1.DatabaseApplied, spec databasev1.DatabaseSpec, facts OperationFacts, annotations map[string]string) Result {
 	if refusal := resizeRefusal(applied, spec, facts); refusal != nil {
 		return Result{Refusal: refusal}
 	}
@@ -54,12 +54,12 @@ func Plan(applied v1alpha1.DatabaseApplied, spec v1alpha1.DatabaseSpec, facts Op
 	plan := Result{Steps: resizeSteps(applied, spec)}
 	plan = withUpgrade(plan, applied, spec, facts.Upgrade)
 	plan.Steps = append(plan.Steps, restartSteps(applied, annotations)...)
-	plan.RestartToken = annotations[v1alpha1.AnnotationRestart]
+	plan.RestartToken = annotations[databasev1.AnnotationRestart]
 	plan.Steps = append(plan.Steps, suspendSteps(applied, spec)...)
 	return plan
 }
 
-func resizeRefusal(applied v1alpha1.DatabaseApplied, spec v1alpha1.DatabaseSpec, facts OperationFacts) *Refusal {
+func resizeRefusal(applied databasev1.DatabaseApplied, spec databasev1.DatabaseSpec, facts OperationFacts) *Refusal {
 	classChanged := spec.Class != applied.Class
 	grows := spec.StorageGi > applied.StorageGi
 	if (classChanged || grows) && (spec.StorageGi < facts.Class.MinStorageGi || spec.StorageGi > facts.Class.MaxStorageGi) {
@@ -71,19 +71,19 @@ func resizeRefusal(applied v1alpha1.DatabaseApplied, spec v1alpha1.DatabaseSpec,
 	return nil
 }
 
-func upgradeRefusal(applied v1alpha1.DatabaseApplied, spec v1alpha1.DatabaseSpec, facts UpgradeFacts) *Refusal {
+func upgradeRefusal(applied databasev1.DatabaseApplied, spec databasev1.DatabaseSpec, facts UpgradeFacts) *Refusal {
 	switch {
 	case spec.Version == applied.Version:
 		return nil
 	case !slices.Contains(facts.Targets, spec.Version):
 		return &Refusal{Reason: ReasonVersionNotAllowed, Message: "version " + spec.Version + " is not an enabled upgrade target of version " + applied.Version}
-	case spec.Engine != v1alpha1.DatabaseEngineValkey && !spec.Backup.Enabled:
+	case spec.Engine != databasev1.DatabaseEngineValkey && !spec.Backup.Enabled:
 		return &Refusal{Reason: ReasonBackupsDisabled, Message: "enable backups to upgrade: an upgrade needs a backup that is younger than " + facts.MaxAge.String()}
 	}
 	return nil
 }
 
-func resizeSteps(applied v1alpha1.DatabaseApplied, spec v1alpha1.DatabaseSpec) []Step {
+func resizeSteps(applied databasev1.DatabaseApplied, spec databasev1.DatabaseSpec) []Step {
 	var steps []Step
 	if spec.Class != applied.Class {
 		steps = append(steps, StepResize)
@@ -98,11 +98,11 @@ func backupIsFresh(facts UpgradeFacts) bool {
 	return facts.LatestBackup != nil && facts.Now.Sub(*facts.LatestBackup) <= facts.MaxAge
 }
 
-func withUpgrade(plan Result, applied v1alpha1.DatabaseApplied, spec v1alpha1.DatabaseSpec, facts UpgradeFacts) Result {
+func withUpgrade(plan Result, applied databasev1.DatabaseApplied, spec databasev1.DatabaseSpec, facts UpgradeFacts) Result {
 	switch {
 	case spec.Version == applied.Version:
 		return plan
-	case spec.Engine == v1alpha1.DatabaseEngineValkey, backupIsFresh(facts):
+	case spec.Engine == databasev1.DatabaseEngineValkey, backupIsFresh(facts):
 		plan.Steps = append(plan.Steps, StepUpgrade)
 	case facts.PreRequested:
 		plan.Hold = &Refusal{Reason: ReasonBackupRequired, Message: "a backup younger than " + facts.MaxAge.String() + " must exist before the upgrade"}
@@ -115,18 +115,18 @@ func withUpgrade(plan Result, applied v1alpha1.DatabaseApplied, spec v1alpha1.Da
 	return plan
 }
 
-func restartSteps(applied v1alpha1.DatabaseApplied, annotations map[string]string) []Step {
-	token := annotations[v1alpha1.AnnotationRestart]
+func restartSteps(applied databasev1.DatabaseApplied, annotations map[string]string) []Step {
+	token := annotations[databasev1.AnnotationRestart]
 	if token == "" || token == applied.RestartToken {
 		return nil
 	}
-	if refresh, _ := strconv.ParseBool(annotations[v1alpha1.AnnotationRefreshImage]); refresh {
+	if refresh, _ := strconv.ParseBool(annotations[databasev1.AnnotationRefreshImage]); refresh {
 		return []Step{StepRefreshImage, StepRestart}
 	}
 	return []Step{StepRestart}
 }
 
-func suspendSteps(applied v1alpha1.DatabaseApplied, spec v1alpha1.DatabaseSpec) []Step {
+func suspendSteps(applied databasev1.DatabaseApplied, spec databasev1.DatabaseSpec) []Step {
 	switch {
 	case spec.Suspended && !applied.Suspended:
 		return []Step{StepSuspend}

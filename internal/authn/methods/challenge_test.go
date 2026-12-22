@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"testing"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	iamv1 "github.com/cloudyfolks-io/bedrock/api/iam/v1alpha1"
 )
 
 func TestChallengeJSON(t *testing.T) {
@@ -82,13 +82,13 @@ type fakeMethod struct{ name string }
 
 func (f fakeMethod) Name() string { return f.name }
 func (f fakeMethod) Kind() Kind   { return Primary }
-func (f fakeMethod) Begin(ctx context.Context, flow Flow, user v1alpha1.User) (Challenge, error) {
+func (f fakeMethod) Begin(ctx context.Context, flow Flow, user iamv1.User) (Challenge, error) {
 	return Challenge{}, nil
 }
-func (f fakeMethod) Complete(ctx context.Context, flow Flow, user v1alpha1.User, answer Answer) (Result, error) {
+func (f fakeMethod) Complete(ctx context.Context, flow Flow, user iamv1.User, answer Answer) (Result, error) {
 	return Result{}, nil
 }
-func (f fakeMethod) Enroll(ctx context.Context, user v1alpha1.User, input Answer) (Enrollment, error) {
+func (f fakeMethod) Enroll(ctx context.Context, user iamv1.User, input Answer) (Enrollment, error) {
 	return Enrollment{}, nil
 }
 

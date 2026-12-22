@@ -8,8 +8,8 @@ import { kubeClient, listKey, type ResourceRef } from "./kube";
 import { usePendingWrites } from "./pendingWrites";
 import type { KubeList, KubeObject } from "./types";
 
-const ref: ResourceRef = { group: "bedrock.cloudyfolks.io", version: "v1alpha1", plural: "volumes", namespaced: true };
-const path = "/apis/bedrock.cloudyfolks.io/v1alpha1/namespaces/web/volumes";
+const ref: ResourceRef = { group: "storage.cloudyfolks.io", version: "v1alpha1", plural: "volumes", namespaced: true };
+const path = "/apis/storage.cloudyfolks.io/v1alpha1/namespaces/web/volumes";
 const baseline = (sizeGi: number): KubeObject => ({
   metadata: { name: "disk", namespace: "web", uid: "old-uid" }, spec: { sizeGi }, status: { phase: "Bound" },
 });

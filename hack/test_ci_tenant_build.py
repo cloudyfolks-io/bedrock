@@ -65,7 +65,7 @@ class TenantBuildTest(unittest.TestCase):
         self.assertEqual(calls, [
             "scheduled-check",
             "-s --cacert fixture-ca -m 30 -H Authorization: Bearer owner-token "
-            "https://api.fixture.test/apis/bedrock.cloudyfolks.io/v1alpha1/namespaces/acme-web/builds/logs-probe/logs",
+            "https://api.fixture.test/apis/compute.cloudyfolks.io/v1alpha1/namespaces/acme-web/builds/logs-probe/logs",
         ])
 
     def test_unscheduled_probe_reports_only_owned_pod_and_bounded_events(self):

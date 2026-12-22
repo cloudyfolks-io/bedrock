@@ -12,7 +12,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	sigyaml "sigs.k8s.io/yaml"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	computev1 "github.com/cloudyfolks-io/bedrock/api/compute/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/release"
 )
 
@@ -45,15 +45,15 @@ func catalogFiles(t *testing.T) []string {
 	return files
 }
 
-func catalogImages(t *testing.T) map[string]v1alpha1.ClusterImage {
+func catalogImages(t *testing.T) map[string]computev1.ClusterImage {
 	t.Helper()
-	images := map[string]v1alpha1.ClusterImage{}
+	images := map[string]computev1.ClusterImage{}
 	for _, file := range catalogFiles(t) {
 		content, err := os.ReadFile(file)
 		if err != nil {
 			t.Fatal(err)
 		}
-		var img v1alpha1.ClusterImage
+		var img computev1.ClusterImage
 		if err := sigyaml.UnmarshalStrict(content, &img); err != nil {
 			t.Fatalf("%s: %v", file, err)
 		}
@@ -123,7 +123,7 @@ func TestCatalogShipsNoWindowsDisk(t *testing.T) {
 		}
 	}
 	for name, img := range catalogImages(t) {
-		if (img.Spec.Type == v1alpha1.ImageTypeISO) != (name == "virtio-win") {
+		if (img.Spec.Type == computev1.ImageTypeISO) != (name == "virtio-win") {
 			t.Errorf("%s: type %s", name, img.Spec.Type)
 		}
 	}

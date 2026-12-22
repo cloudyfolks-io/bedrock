@@ -18,25 +18,26 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/release"
 )
 
-var addonLabels = client.MatchingLabels{v1alpha1.LabelKind: "Addon"}
+var addonLabels = client.MatchingLabels{commonv1.LabelKind: "Addon"}
 
 func resetEnv(t *testing.T, c client.Client) {
 	t.Helper()
 	ctx := context.Background()
 	resetAddonsAndSettings(t, c)
-	_ = c.DeleteAllOf(ctx, &v1alpha1.Host{})
-	_ = c.DeleteAllOf(ctx, &v1alpha1.Cluster{})
+	_ = c.DeleteAllOf(ctx, &platformv1.Host{})
+	_ = c.DeleteAllOf(ctx, &platformv1.Cluster{})
 	_ = c.DeleteAllOf(ctx, &corev1.Node{})
 	for _, namespace := range []string{"monitoring", "bedrock-system", "kube-system"} {
 		in := client.InNamespace(namespace)
 		_ = c.DeleteAllOf(ctx, &corev1.Pod{}, in, client.MatchingLabels{"test": "addons"})
 		_ = c.DeleteAllOf(ctx, &appsv1.StatefulSet{}, in, addonLabels)
 		_ = c.DeleteAllOf(ctx, &appsv1.DaemonSet{}, in, addonLabels)
-		_ = c.DeleteAllOf(ctx, &corev1.ConfigMap{}, in, client.MatchingLabels{v1alpha1.LabelKind: "Addon"})
+		_ = c.DeleteAllOf(ctx, &corev1.ConfigMap{}, in, client.MatchingLabels{commonv1.LabelKind: "Addon"})
 		_ = c.DeleteAllOf(ctx, &corev1.ServiceAccount{}, in, addonLabels)
 		_ = c.DeleteAllOf(ctx, &corev1.Service{}, in, addonLabels)
 	}
@@ -61,7 +62,7 @@ func newFixture(t *testing.T) (*Reconciler, client.Client) {
 func setClusterVersion(t *testing.T, c client.Client, version string) {
 	t.Helper()
 	ctx := context.Background()
-	cluster := &v1alpha1.Cluster{ObjectMeta: metav1.ObjectMeta{Name: v1alpha1.ClusterName}, Spec: v1alpha1.ClusterSpec{API: v1alpha1.APISpec{VIP: "10.0.0.250"}}}
+	cluster := &platformv1.Cluster{ObjectMeta: metav1.ObjectMeta{Name: platformv1.ClusterName}, Spec: platformv1.ClusterSpec{API: platformv1.APISpec{VIP: "10.0.0.250"}}}
 	if err := c.Create(ctx, cluster); err != nil && !apierrors.IsAlreadyExists(err) {
 		t.Fatal(err)
 	}
@@ -76,7 +77,7 @@ func setClusterVersion(t *testing.T, c client.Client, version string) {
 
 func createAddon(t *testing.T, c client.Client, name string, enabled bool, values string) {
 	t.Helper()
-	addon := &v1alpha1.Addon{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: v1alpha1.AddonSpec{Enabled: enabled}}
+	addon := &platformv1.Addon{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: platformv1.AddonSpec{Enabled: enabled}}
 	if values != "" {
 		addon.Spec.Values = jsonOf([]byte(values))
 	}
@@ -85,7 +86,7 @@ func createAddon(t *testing.T, c client.Client, name string, enabled bool, value
 	}
 }
 
-func updateAddon(t *testing.T, c client.Client, name string, change func(*v1alpha1.Addon)) {
+func updateAddon(t *testing.T, c client.Client, name string, change func(*platformv1.Addon)) {
 	t.Helper()
 	addon := getAddon(t, c, name)
 	change(&addon)
@@ -115,12 +116,12 @@ func condition(t *testing.T, c client.Client, addon, conditionType string) metav
 func addHost(t *testing.T, c client.Client, name string, role string, kvm *bool, reported bool) {
 	t.Helper()
 	ctx := context.Background()
-	host := &v1alpha1.Host{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: v1alpha1.HostSpec{Roles: []string{role}}}
+	host := &platformv1.Host{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: platformv1.HostSpec{Roles: []string{role}}}
 	if err := c.Create(ctx, host); err != nil {
 		t.Fatal(err)
 	}
 	if reported {
-		host.Status.Checks = &v1alpha1.HostChecks{KVM: kvm}
+		host.Status.Checks = &platformv1.HostChecks{KVM: kvm}
 		if err := c.Status().Update(ctx, host); err != nil {
 			t.Fatal(err)
 		}
@@ -130,11 +131,11 @@ func addHost(t *testing.T, c client.Client, name string, role string, kvm *bool,
 func setHostKVM(t *testing.T, c client.Client, name string, kvm bool) {
 	t.Helper()
 	ctx := context.Background()
-	var host v1alpha1.Host
+	var host platformv1.Host
 	if err := c.Get(ctx, types.NamespacedName{Name: name}, &host); err != nil {
 		t.Fatal(err)
 	}
-	host.Status.Checks = &v1alpha1.HostChecks{KVM: &kvm}
+	host.Status.Checks = &platformv1.HostChecks{KVM: &kvm}
 	if err := c.Status().Update(ctx, &host); err != nil {
 		t.Fatal(err)
 	}
@@ -176,7 +177,7 @@ func markWorkloadsReady(t *testing.T, c client.Client, addon string) {
 func enabledKataFixture(t *testing.T) (*Reconciler, client.Client) {
 	t.Helper()
 	r, c := newFixture(t)
-	addHost(t, c, "w1", v1alpha1.RoleWorkload, boolPtr(true), true)
+	addHost(t, c, "w1", platformv1.RoleWorkload, boolPtr(true), true)
 	createAddon(t, c, "kata", true, "")
 	runReconcile(t, r, "kata")
 	return r, c
@@ -224,7 +225,7 @@ func TestApplyUsesTheAddonsFieldManager(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, entry := range statefulSet.ManagedFields {
-		if entry.Manager == v1alpha1.AddonsFieldManager {
+		if entry.Manager == platformv1.AddonsFieldManager {
 			return
 		}
 	}
@@ -264,7 +265,7 @@ func TestInvalidValuesHoldTheCurrentState(t *testing.T) {
 	r, c := newFixture(t)
 	createAddon(t, c, "loki", true, "")
 	runReconcile(t, r, "loki")
-	updateAddon(t, c, "loki", func(a *v1alpha1.Addon) { a.Spec.Values = jsonOf([]byte(`{"persistence.nothing":"x"}`)) })
+	updateAddon(t, c, "loki", func(a *platformv1.Addon) { a.Spec.Values = jsonOf([]byte(`{"persistence.nothing":"x"}`)) })
 	runReconcile(t, r, "loki")
 	if got := condition(t, c, "loki", "Ready"); got.Reason != "InvalidValues" || got.Status != metav1.ConditionFalse {
 		t.Fatalf("condition %+v", got)
@@ -337,13 +338,13 @@ func TestKataPreflightFailedPrunes(t *testing.T) {
 
 func TestKataEnablesWhenAKVMHostAppears(t *testing.T) {
 	r, c := newFixture(t)
-	addHost(t, c, "w1", v1alpha1.RoleWorkload, boolPtr(false), true)
+	addHost(t, c, "w1", platformv1.RoleWorkload, boolPtr(false), true)
 	createAddon(t, c, "kata", true, "")
 	runReconcile(t, r, "kata")
 	if exists(c, &appsv1.DaemonSet{}, "kube-system", "kata-deploy") {
 		t.Fatal("kata applied without KVM")
 	}
-	addHost(t, c, "w2", v1alpha1.RoleWorkload, boolPtr(true), true)
+	addHost(t, c, "w2", platformv1.RoleWorkload, boolPtr(true), true)
 	runReconcile(t, r, "kata")
 	if !exists(c, &appsv1.DaemonSet{}, "kube-system", "kata-deploy") {
 		t.Fatal("kata was not applied")
@@ -355,7 +356,7 @@ func TestKataEnablesWhenAKVMHostAppears(t *testing.T) {
 
 func TestKataWaitsForUnknownHosts(t *testing.T) {
 	r, c := newFixture(t)
-	addHost(t, c, "w1", v1alpha1.RoleWorkload, nil, false)
+	addHost(t, c, "w1", platformv1.RoleWorkload, nil, false)
 	createAddon(t, c, "kata", true, "")
 	runReconcile(t, r, "kata")
 	if exists(c, &appsv1.DaemonSet{}, "kube-system", "kata-deploy") {

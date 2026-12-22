@@ -4,7 +4,7 @@ import type { Check } from "../api/types";
 import { Can, checkKey } from "./authz";
 import { renderPanel } from "../test/renderPanel";
 
-const base = { group: "bedrock.cloudyfolks.io", namespace: "web" };
+const base = { group: "compute.cloudyfolks.io", namespace: "web" };
 const create: Check = { ...base, verb: "create", resource: "virtualmachines" };
 const del: Check = { ...base, verb: "delete", resource: "virtualmachines" };
 const start: Check = { ...base, verb: "update", resource: "virtualmachines", subresource: "start" };

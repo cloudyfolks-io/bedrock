@@ -15,7 +15,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/config"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 )
 
 type countingClient struct {
@@ -25,10 +25,10 @@ type countingClient struct {
 }
 
 func (c countingClient) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
-	if _, isAddon := obj.(*v1alpha1.Addon); isAddon && c.kind == "Addon" {
+	if _, isAddon := obj.(*platformv1.Addon); isAddon && c.kind == "Addon" {
 		c.gets.Add(1)
 	}
-	if _, isHost := obj.(*v1alpha1.Host); isHost && c.kind == "Host" {
+	if _, isHost := obj.(*platformv1.Host); isHost && c.kind == "Host" {
 		c.gets.Add(1)
 	}
 	return c.Client.Get(ctx, key, obj, opts...)
@@ -84,7 +84,7 @@ func TestAddonControllerReactsOnlyToRelevantHostAndSettingChanges(t *testing.T) 
 	resetEnv(t, c)
 	t.Cleanup(func() { resetEnv(t, c) })
 	var gets atomic.Int64
-	addHost(t, c, "w1", v1alpha1.RoleWorkload, boolPtr(false), true)
+	addHost(t, c, "w1", platformv1.RoleWorkload, boolPtr(false), true)
 	setSetting(t, c, "overcommit.cpu", "3")
 	setSetting(t, c, "loki.retention-days", "14")
 	createAddon(t, c, "kata", true, "")
@@ -96,7 +96,7 @@ func TestAddonControllerReactsOnlyToRelevantHostAndSettingChanges(t *testing.T) 
 	if base == 0 {
 		t.Fatal("the controller never reconciled")
 	}
-	updateHostStatus(t, c, "w1", func(host *v1alpha1.Host) { host.Status.Checks.VarLibFreeBytes = 42 })
+	updateHostStatus(t, c, "w1", func(host *platformv1.Host) { host.Status.Checks.VarLibFreeBytes = 42 })
 	updateSettingValue(t, c, "overcommit.cpu", "4")
 	if after := settled(&gets); after != base {
 		t.Fatalf("an irrelevant Host or Setting change caused %d reconciles", after-base)
@@ -106,7 +106,7 @@ func TestAddonControllerReactsOnlyToRelevantHostAndSettingChanges(t *testing.T) 
 		t.Fatal("a retention change did not reconcile")
 	}
 	base = settled(&gets)
-	updateHostStatus(t, c, "w1", func(host *v1alpha1.Host) { host.Status.Checks.KVM = boolPtr(true) })
+	updateHostStatus(t, c, "w1", func(host *platformv1.Host) { host.Status.Checks.KVM = boolPtr(true) })
 	if !increases(&gets, base) {
 		t.Fatal("a kvm change did not reconcile")
 	}
@@ -125,7 +125,7 @@ func TestKVMLabelerReactsOnlyToKVMAndLabelChanges(t *testing.T) {
 	if base == 0 {
 		t.Fatal("the controller never reconciled")
 	}
-	updateHostStatus(t, c, "wiring-node", func(host *v1alpha1.Host) { host.Status.Checks.VarLibFreeBytes = 42 })
+	updateHostStatus(t, c, "wiring-node", func(host *platformv1.Host) { host.Status.Checks.VarLibFreeBytes = 42 })
 	var node corev1.Node
 	if err := c.Get(context.Background(), client.ObjectKey{Name: "wiring-node"}, &node); err != nil {
 		t.Fatal(err)
@@ -137,15 +137,15 @@ func TestKVMLabelerReactsOnlyToKVMAndLabelChanges(t *testing.T) {
 	if after := settled(&gets); after != base {
 		t.Fatalf("an irrelevant Host or Node change caused %d reconciles", after-base)
 	}
-	updateHostStatus(t, c, "wiring-node", func(host *v1alpha1.Host) { host.Status.Checks.KVM = boolPtr(true) })
+	updateHostStatus(t, c, "wiring-node", func(host *platformv1.Host) { host.Status.Checks.KVM = boolPtr(true) })
 	if !increases(&gets, base) {
 		t.Fatal("a kvm change did not reconcile")
 	}
 }
 
-func updateHostStatus(t *testing.T, c client.Client, name string, change func(*v1alpha1.Host)) {
+func updateHostStatus(t *testing.T, c client.Client, name string, change func(*platformv1.Host)) {
 	t.Helper()
-	var host v1alpha1.Host
+	var host platformv1.Host
 	if err := c.Get(context.Background(), client.ObjectKey{Name: name}, &host); err != nil {
 		t.Fatal(err)
 	}
@@ -157,7 +157,7 @@ func updateHostStatus(t *testing.T, c client.Client, name string, change func(*v
 
 func updateSettingValue(t *testing.T, c client.Client, name, value string) {
 	t.Helper()
-	var setting v1alpha1.Setting
+	var setting platformv1.Setting
 	if err := c.Get(context.Background(), client.ObjectKey{Name: name}, &setting); err != nil {
 		t.Fatal(err)
 	}

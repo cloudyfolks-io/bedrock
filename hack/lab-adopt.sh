@@ -453,9 +453,9 @@ script_adopt_wait() {
 last=
 deadline=$((SECONDS + 5400))
 while :; do
-  reason=$(condition_reason cluster cluster StorageAdopted || true)
+  reason=$(condition_reason cluster.platform.cloudyfolks.io cluster StorageAdopted || true)
   if [ "$reason" != "$last" ]; then
-    echo "StorageAdopted: ${reason:-none}: $(kubectl get cluster cluster -o jsonpath='{.status.conditions[?(@.type=="StorageAdopted")].message}' || true)"
+    echo "StorageAdopted: ${reason:-none}: $(kubectl get cluster.platform.cloudyfolks.io cluster -o jsonpath='{.status.conditions[?(@.type=="StorageAdopted")].message}' || true)"
     last=$reason
   fi
   case "$reason" in
@@ -474,7 +474,7 @@ while :; do
 done
 rm -f "$KEY_FILE"
 ceph_op osd unset noout
-wait_condition 3600 cluster cluster StorageReady True || { diagnose; exit 1; }
+wait_condition 3600 cluster.platform.cloudyfolks.io cluster StorageReady True || { diagnose; exit 1; }
 ceph_op status
 SCRIPT
 }
@@ -649,7 +649,7 @@ check_s3_objects() {
 }
 
 check_adopted_condition() {
-  expect_equal "True/Adopted" "$(vm_run 1 "echo \"\$(condition_status cluster cluster StorageAdopted)/\$(condition_reason cluster cluster StorageAdopted)\"")" "condition StorageAdopted"
+  expect_equal "True/Adopted" "$(vm_run 1 "echo \"\$(condition_status cluster.platform.cloudyfolks.io cluster StorageAdopted)/\$(condition_reason cluster.platform.cloudyfolks.io cluster StorageAdopted)\"")" "condition StorageAdopted"
 }
 
 check_health_ok() {
@@ -657,7 +657,7 @@ check_health_ok() {
 }
 
 check_storage_ready() {
-  vm_run 1 'wait_condition 900 cluster cluster StorageReady True'
+  vm_run 1 'wait_condition 900 cluster.platform.cloudyfolks.io cluster StorageReady True'
 }
 
 check_pool_objects() {
@@ -748,7 +748,7 @@ script_key_leak() {
   cat <<'SCRIPT'
 dump=$(mktemp)
 {
-  kubectl get cluster,setting,host -o yaml
+  kubectl get cluster.platform.cloudyfolks.io,setting,host -o yaml
   kubectl get events -A -o yaml
   kubectl -n bedrock-system logs deployment/bedrock-operator --tail=-1
   journalctl -u bedrock-agent --no-pager
@@ -782,7 +782,7 @@ before=$(pool_names)
 kubectl -n bedrock-system rollout restart deployment/bedrock-operator
 kubectl -n bedrock-system rollout status deployment/bedrock-operator --timeout=300s
 sleep 120
-test "$(condition_reason cluster cluster StorageAdopted)" = Adopted
+test "$(condition_reason cluster.platform.cloudyfolks.io cluster StorageAdopted)" = Adopted
 test "$(pool_names)" = "$before"
 retry_until 600 health_ok
 SCRIPT
@@ -813,7 +813,7 @@ check_cephx_spec() {
 }
 
 check_cephx_condition() {
-  expect_equal "True/Restricted" "$(vm_run 1 "echo \"\$(condition_status cluster cluster StorageCephxRestricted)/\$(condition_reason cluster cluster StorageCephxRestricted)\"")" "condition StorageCephxRestricted"
+  expect_equal "True/Restricted" "$(vm_run 1 "echo \"\$(condition_status cluster.platform.cloudyfolks.io cluster StorageCephxRestricted)/\$(condition_reason cluster.platform.cloudyfolks.io cluster StorageCephxRestricted)\"")" "condition StorageCephxRestricted"
 }
 
 script_no_auth_warning() {

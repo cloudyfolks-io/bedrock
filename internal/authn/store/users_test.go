@@ -12,7 +12,7 @@ import (
 
 	"github.com/zitadel/oidc/v3/pkg/oidc"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	iamv1 "github.com/cloudyfolks-io/bedrock/api/iam/v1alpha1"
 )
 
 type identityRequest struct {
@@ -29,10 +29,10 @@ func (r identityRequest) GetScopes() []string    { return []string{oidc.ScopeOpe
 func (r identityRequest) GetSubject() string     { return r.subject }
 func (r identityRequest) sessionID() string      { return r.session }
 
-func aliceUser() v1alpha1.User {
-	return v1alpha1.User{
+func aliceUser() iamv1.User {
+	return iamv1.User{
 		ObjectMeta: metav1.ObjectMeta{Name: "alice"},
-		Spec:       v1alpha1.UserSpec{Username: "alice", DisplayName: "Alice Example", Email: "alice@example.test"},
+		Spec:       iamv1.UserSpec{Username: "alice", DisplayName: "Alice Example", Email: "alice@example.test"},
 	}
 }
 
@@ -48,7 +48,7 @@ func TestClaims(t *testing.T) {
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("claims %v, want %v", got, want)
 	}
-	bare := Claims(v1alpha1.User{ObjectMeta: metav1.ObjectMeta{Name: "bob"}}, nil, nil, "")
+	bare := Claims(iamv1.User{ObjectMeta: metav1.ObjectMeta{Name: "bob"}}, nil, nil, "")
 	if !reflect.DeepEqual(bare, map[string]any{"groups": []string{}}) {
 		t.Fatalf("a user without email, name, amr or session must carry only groups, got %v", bare)
 	}
@@ -79,7 +79,7 @@ func TestUserByUsernameNormalizes(t *testing.T) {
 	c := startTestEnv(t)
 	ctx := context.Background()
 	email := "t.farahani@example.test"
-	emailUser := testUser(v1alpha1.UserObjectName(email))
+	emailUser := testUser(iamv1.UserObjectName(email))
 	emailUser.Spec.Username = email
 	create(t, c, testUser("alice"), emailUser)
 	s := newTestStore(c, testNow, testSettings(), nil)
@@ -90,7 +90,7 @@ func TestUserByUsernameNormalizes(t *testing.T) {
 		}
 	}
 	user, err := s.UserByUsername(ctx, " T.Farahani@Example.TEST")
-	if err != nil || user.Name != v1alpha1.UserObjectName(email) {
+	if err != nil || user.Name != iamv1.UserObjectName(email) {
 		t.Fatalf("email user %q, err %v", user.Name, err)
 	}
 	if _, err := s.UserByUsername(ctx, "bob"); !apierrors.IsNotFound(err) {

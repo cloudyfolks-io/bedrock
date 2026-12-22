@@ -11,26 +11,27 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	iamv1 "github.com/cloudyfolks-io/bedrock/api/iam/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/release"
 )
 
-func publicClient(id string) *v1alpha1.OAuthClient {
-	return &v1alpha1.OAuthClient{
+func publicClient(id string) *iamv1.OAuthClient {
+	return &iamv1.OAuthClient{
 		ObjectMeta: metav1.ObjectMeta{Name: id, Namespace: release.SystemNamespace},
-		Spec: v1alpha1.OAuthClientSpec{
+		Spec: iamv1.OAuthClientSpec{
 			ClientID:     id,
 			Public:       true,
 			RedirectURIs: []string{"http://127.0.0.1/callback"},
-			GrantTypes:   []string{v1alpha1.GrantAuthorizationCode, v1alpha1.GrantRefreshToken, v1alpha1.GrantDeviceCode},
+			GrantTypes:   []string{iamv1.GrantAuthorizationCode, iamv1.GrantRefreshToken, iamv1.GrantDeviceCode},
 		},
 	}
 }
 
-func confidentialClient(id, secretName string, grants ...string) *v1alpha1.OAuthClient {
-	return &v1alpha1.OAuthClient{
+func confidentialClient(id, secretName string, grants ...string) *iamv1.OAuthClient {
+	return &iamv1.OAuthClient{
 		ObjectMeta: metav1.ObjectMeta{Name: id, Namespace: release.SystemNamespace},
-		Spec: v1alpha1.OAuthClientSpec{
+		Spec: iamv1.OAuthClientSpec{
 			ClientID:     id,
 			RedirectURIs: []string{"https://" + id + ".example.test/oauth/callback"},
 			GrantTypes:   grants,
@@ -41,19 +42,19 @@ func confidentialClient(id, secretName string, grants ...string) *v1alpha1.OAuth
 
 func clientSecret(name, value string) *corev1.Secret {
 	return &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: release.SystemNamespace, Labels: map[string]string{v1alpha1.LabelAuthn: "true"}},
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: release.SystemNamespace, Labels: map[string]string{commonv1.LabelAuthn: "true"}},
 		Data:       map[string][]byte{"clientSecret": []byte(value)},
 	}
 }
 
 func TestRedirectURIMatching(t *testing.T) {
 	cli := *publicClient("bedrock-cli")
-	console := *confidentialClient("console", "console-secret", v1alpha1.GrantAuthorizationCode)
-	confidentialLoopback := *confidentialClient("tool", "tool-secret", v1alpha1.GrantAuthorizationCode)
+	console := *confidentialClient("console", "console-secret", iamv1.GrantAuthorizationCode)
+	confidentialLoopback := *confidentialClient("tool", "tool-secret", iamv1.GrantAuthorizationCode)
 	confidentialLoopback.Spec.RedirectURIs = []string{"http://127.0.0.1/callback"}
 	cases := []struct {
 		name    string
-		client  v1alpha1.OAuthClient
+		client  iamv1.OAuthClient
 		uri     string
 		allowed bool
 	}{
@@ -101,7 +102,7 @@ func TestToClient(t *testing.T) {
 	if got := public.RestrictAdditionalAccessTokenScopes()([]string{"openid", "groups"}); !reflect.DeepEqual(got, []string{"openid", "groups"}) {
 		t.Fatalf("scopes must pass unchanged, got %v", got)
 	}
-	confidential := ToClient(*confidentialClient("console", "console-secret", v1alpha1.GrantTokenExchange))
+	confidential := ToClient(*confidentialClient("console", "console-secret", iamv1.GrantTokenExchange))
 	if confidential.ApplicationType() != op.ApplicationTypeWeb || confidential.AuthMethod() != oidc.AuthMethodBasic || len(confidential.ResponseTypes()) != 0 {
 		t.Fatalf("confidential client view: type %v method %q response types %v", confidential.ApplicationType(), confidential.AuthMethod(), confidential.ResponseTypes())
 	}
@@ -111,7 +112,7 @@ func TestAuthorizeClientSecret(t *testing.T) {
 	c := startTestEnv(t)
 	ctx := context.Background()
 	create(t, c,
-		confidentialClient("console", "console-secret", v1alpha1.GrantAuthorizationCode),
+		confidentialClient("console", "console-secret", iamv1.GrantAuthorizationCode),
 		clientSecret("console-secret", "correct-secret-value"),
 		publicClient("bedrock-cli"),
 	)

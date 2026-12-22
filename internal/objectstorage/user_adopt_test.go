@@ -9,13 +9,13 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	storagev1 "github.com/cloudyfolks-io/bedrock/api/storage/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/platform"
 )
 
-func createAdoptingUser(t *testing.T, namespace, name, rgwUser string, spec v1alpha1.ObjectStorageUserSpec) {
+func createAdoptingUser(t *testing.T, namespace, name, rgwUser string, spec storagev1.BucketUserSpec) {
 	t.Helper()
-	user := &v1alpha1.ObjectStorageUser{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace, Annotations: map[string]string{AdoptUserAnnotation: rgwUser}}, Spec: spec}
+	user := &storagev1.BucketUser{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace, Annotations: map[string]string{AdoptUserAnnotation: rgwUser}}, Spec: spec}
 	if err := testClient.Create(context.Background(), user); err != nil {
 		t.Fatal(err)
 	}
@@ -34,7 +34,7 @@ func adoptionSetup(t *testing.T, known ...string) (*fakeIAM, *UserReconciler) {
 
 func TestUserAdoptsAnExistingRGWUserAndKeepsItsKeys(t *testing.T) {
 	iam, r := adoptionSetup(t, "k-8f3a")
-	createAdoptingUser(t, "acme-prod", "app", "k-8f3a", v1alpha1.ObjectStorageUserSpec{Permission: "read"})
+	createAdoptingUser(t, "acme-prod", "app", "k-8f3a", storagev1.BucketUserSpec{Permission: "read"})
 	reconcileUserWith(t, r, "acme-prod", "app")
 	readyAccountOf(t, "acme-prod")
 	reconcileUserWith(t, r, "acme-prod", "app")
@@ -66,7 +66,7 @@ func TestUserAdoptsAnExistingRGWUserAndKeepsItsKeys(t *testing.T) {
 
 func TestUserAdoptionRefusesAUserTheAccountDoesNotHold(t *testing.T) {
 	iam, r := adoptionSetup(t)
-	createAdoptingUser(t, "acme-prod", "app", "k-other", v1alpha1.ObjectStorageUserSpec{Permission: "read"})
+	createAdoptingUser(t, "acme-prod", "app", "k-other", storagev1.BucketUserSpec{Permission: "read"})
 	reconcileUserWith(t, r, "acme-prod", "app")
 	readyAccountOf(t, "acme-prod")
 	reconcileUserWith(t, r, "acme-prod", "app")
@@ -81,7 +81,7 @@ func TestUserAdoptionRefusesAUserTheAccountDoesNotHold(t *testing.T) {
 
 func TestUserAdoptionRefusesAUserAnotherObjectHolds(t *testing.T) {
 	_, r := adoptionSetup(t, "k-8f3a")
-	owner := platform.Owner{Kind: "ObjectStorageUser", Name: "first", Namespace: "acme-prod", UID: "other-uid", Tenant: "acme", Project: "prod"}
+	owner := platform.Owner{Kind: "BucketUser", Name: "first", Namespace: "acme-prod", UID: "other-uid", Tenant: "acme", Project: "prod"}
 	held := &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": "ceph.rook.io/v1", "kind": "CephObjectStoreUser",
 		"metadata": map[string]any{"name": "k-8f3a", "namespace": StoreNamespace},
@@ -90,7 +90,7 @@ func TestUserAdoptionRefusesAUserAnotherObjectHolds(t *testing.T) {
 	if err := testClient.Create(context.Background(), platform.Adopt(held, owner)); err != nil {
 		t.Fatal(err)
 	}
-	createAdoptingUser(t, "acme-prod", "second", "k-8f3a", v1alpha1.ObjectStorageUserSpec{Permission: "read"})
+	createAdoptingUser(t, "acme-prod", "second", "k-8f3a", storagev1.BucketUserSpec{Permission: "read"})
 	reconcileUserWith(t, r, "acme-prod", "second")
 	readyAccountOf(t, "acme-prod")
 	reconcileUserWith(t, r, "acme-prod", "second")
@@ -103,7 +103,7 @@ func TestUserAdoptionRefusesAUserAnotherObjectHolds(t *testing.T) {
 
 func TestUserWithoutTheAnnotationNeverAsksForTheUser(t *testing.T) {
 	iam, r := adoptionSetup(t, "acme-prod.app")
-	createUser(t, "acme-prod", "app", v1alpha1.ObjectStorageUserSpec{Permission: "read"})
+	createUser(t, "acme-prod", "app", storagev1.BucketUserSpec{Permission: "read"})
 	reconcileUserWith(t, r, "acme-prod", "app")
 	readyAccountOf(t, "acme-prod")
 	reconcileUserWith(t, r, "acme-prod", "app")
@@ -114,7 +114,7 @@ func TestUserWithoutTheAnnotationNeverAsksForTheUser(t *testing.T) {
 
 func TestAdoptedUserKeepsItsOwnershipOnLaterPasses(t *testing.T) {
 	iam, r := adoptionSetup(t, "k-8f3a")
-	createAdoptingUser(t, "acme-prod", "app", "k-8f3a", v1alpha1.ObjectStorageUserSpec{Permission: "read"})
+	createAdoptingUser(t, "acme-prod", "app", "k-8f3a", storagev1.BucketUserSpec{Permission: "read"})
 	reconcileUserWith(t, r, "acme-prod", "app")
 	readyAccountOf(t, "acme-prod")
 	reconcileUserWith(t, r, "acme-prod", "app")
@@ -128,7 +128,7 @@ func TestAdoptedUserKeepsItsOwnershipOnLaterPasses(t *testing.T) {
 
 func TestAdoptedUserDeleteRemovesTheAdoptedRookUser(t *testing.T) {
 	_, r := adoptionSetup(t, "k-8f3a")
-	createAdoptingUser(t, "acme-prod", "app", "k-8f3a", v1alpha1.ObjectStorageUserSpec{Permission: "read"})
+	createAdoptingUser(t, "acme-prod", "app", "k-8f3a", storagev1.BucketUserSpec{Permission: "read"})
 	reconcileUserWith(t, r, "acme-prod", "app")
 	readyAccountOf(t, "acme-prod")
 	reconcileUserWith(t, r, "acme-prod", "app")
@@ -141,7 +141,7 @@ func TestAdoptedUserDeleteRemovesTheAdoptedRookUser(t *testing.T) {
 	if _, found := getRookUser(t, "k-8f3a"); found {
 		t.Fatal("the adopted Rook user is still there")
 	}
-	var gone v1alpha1.ObjectStorageUser
+	var gone storagev1.BucketUser
 	if err := testClient.Get(context.Background(), client.ObjectKey{Namespace: "acme-prod", Name: "app"}, &gone); err == nil {
 		t.Fatal("the user is still there")
 	}
@@ -149,7 +149,7 @@ func TestAdoptedUserDeleteRemovesTheAdoptedRookUser(t *testing.T) {
 
 func holdRookUser(t *testing.T, name, holder string) {
 	t.Helper()
-	owner := platform.Owner{Kind: "ObjectStorageUser", Name: holder, Namespace: "acme-prod", UID: "holder-uid", Tenant: "acme", Project: "prod"}
+	owner := platform.Owner{Kind: "BucketUser", Name: holder, Namespace: "acme-prod", UID: "holder-uid", Tenant: "acme", Project: "prod"}
 	held := &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": "ceph.rook.io/v1", "kind": "CephObjectStoreUser",
 		"metadata": map[string]any{"name": name, "namespace": StoreNamespace},
@@ -163,7 +163,7 @@ func holdRookUser(t *testing.T, name, holder string) {
 func TestDeleteOfARefusedAdopterKeepsTheHoldersRookUser(t *testing.T) {
 	iam, r := adoptionSetup(t, "k-8f3a")
 	holdRookUser(t, "k-8f3a", "first")
-	createAdoptingUser(t, "acme-prod", "second", "k-8f3a", v1alpha1.ObjectStorageUserSpec{Permission: "read"})
+	createAdoptingUser(t, "acme-prod", "second", "k-8f3a", storagev1.BucketUserSpec{Permission: "read"})
 	reconcileUserWith(t, r, "acme-prod", "second")
 	readyAccountOf(t, "acme-prod")
 	reconcileUserWith(t, r, "acme-prod", "second")
@@ -184,7 +184,7 @@ func TestDeleteOfARefusedAdopterKeepsTheHoldersRookUser(t *testing.T) {
 func TestClaimRookUserDoesNotOverwriteAHeldUser(t *testing.T) {
 	_, r := adoptionSetup(t, "k-8f3a")
 	holdRookUser(t, "k-8f3a", "first")
-	createAdoptingUser(t, "acme-prod", "second", "k-8f3a", v1alpha1.ObjectStorageUserSpec{Permission: "read"})
+	createAdoptingUser(t, "acme-prod", "second", "k-8f3a", storagev1.BucketUserSpec{Permission: "read"})
 	refusal, err := r.claimRookUser(context.Background(), readUser(t, "acme-prod", "second"), loadedProject(t, "acme-prod"))
 	if err != nil || refusal.reason != "UserClaimed" {
 		t.Fatalf("refusal %+v err %v", refusal, err)
@@ -197,8 +197,8 @@ func TestClaimRookUserDoesNotOverwriteAHeldUser(t *testing.T) {
 
 func TestTwoAdoptersOfOneUserHaveOneWinner(t *testing.T) {
 	_, r := adoptionSetup(t, "k-8f3a")
-	createAdoptingUser(t, "acme-prod", "one", "k-8f3a", v1alpha1.ObjectStorageUserSpec{Permission: "read"})
-	createAdoptingUser(t, "acme-prod", "two", "k-8f3a", v1alpha1.ObjectStorageUserSpec{Permission: "read"})
+	createAdoptingUser(t, "acme-prod", "one", "k-8f3a", storagev1.BucketUserSpec{Permission: "read"})
+	createAdoptingUser(t, "acme-prod", "two", "k-8f3a", storagev1.BucketUserSpec{Permission: "read"})
 	reconcileUserWith(t, r, "acme-prod", "one")
 	readyAccountOf(t, "acme-prod")
 	reconcileUserWith(t, r, "acme-prod", "one")

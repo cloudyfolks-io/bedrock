@@ -8,7 +8,8 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	computev1 "github.com/cloudyfolks-io/bedrock/api/compute/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/ssa"
 )
 
@@ -34,11 +35,11 @@ func TestObserveFindsTheWorld(t *testing.T) {
 	c := startEnv(t)
 	tenantNamespace(t, c, "acme-web")
 	s := ubuntuSubject(registrySpec("quay.io/containerdisks/ubuntu:24.04"))
-	s.Spec.Refresh = &v1alpha1.ImageRefresh{Schedule: "0 3 * * *"}
+	s.Spec.Refresh = &computev1.ImageRefresh{Schedule: "0 3 * * *"}
 
 	otherImage := ubuntuSubject(registrySpec("quay.io/containerdisks/ubuntu:24.04"))
 	otherImage.Name = "other"
-	otherImage.Labels = map[string]string{v1alpha1.LabelKind: "Image", v1alpha1.LabelName: "other"}
+	otherImage.Labels = map[string]string{commonv1.LabelKind: "Image", commonv1.LabelName: "other"}
 
 	cdiSnapshot := GoldenSnapshot(otherImage, "ubuntu-import", "sha256:cdi")
 	cdiSnapshot.SetName("ubuntu-cdi000000000")
@@ -57,7 +58,7 @@ func TestObserveFindsTheWorld(t *testing.T) {
 	)
 	createClaim(t, c, "acme-web", "ubuntu-import", "10Gi")
 
-	world, err := Observe(context.Background(), c, s, v1alpha1.ImageStatus{Phase: "Pending"}, "cloud.example.com")
+	world, err := Observe(context.Background(), c, s, computev1.ImageStatus{Phase: "Pending"}, "cloud.example.com")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -75,8 +76,8 @@ func TestObserveFindsTheWorld(t *testing.T) {
 func TestObserveOfAnEmptyWorld(t *testing.T) {
 	c := startEnv(t)
 	tenantNamespace(t, c, "acme-web")
-	s := ubuntuSubject(v1alpha1.ImageSpec{Source: v1alpha1.ImageSource{VolumeRef: &v1alpha1.ImageVolumeSource{Name: "web-root"}}})
-	world, err := Observe(context.Background(), c, s, v1alpha1.ImageStatus{}, "")
+	s := ubuntuSubject(computev1.ImageSpec{Source: computev1.ImageSource{VolumeRef: &computev1.ImageVolumeSource{Name: "web-root"}}})
+	world, err := Observe(context.Background(), c, s, computev1.ImageStatus{}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -89,7 +90,7 @@ func TestObserveUsesTheCronImportDataVolume(t *testing.T) {
 	c := startEnv(t)
 	tenantNamespace(t, c, "acme-web")
 	s := ubuntuSubject(registrySpec("quay.io/containerdisks/ubuntu:24.04"))
-	s.Spec.Refresh = &v1alpha1.ImageRefresh{Schedule: "0 3 * * *"}
+	s.Spec.Refresh = &computev1.ImageRefresh{Schedule: "0 3 * * *"}
 	applyAll(t, c, DataImportCron(s))
 	patchObjectStatus(t, c, DataImportCronGVK, "acme-web", "ubuntu", map[string]any{
 		"currentImports": []any{map[string]any{"DataVolumeName": "ubuntu-1a2b3c4d5e6f", "Digest": "sha256:1a2b"}},
@@ -98,7 +99,7 @@ func TestObserveUsesTheCronImportDataVolume(t *testing.T) {
 	imported.SetName("ubuntu-1a2b3c4d5e6f")
 	applyAll(t, c, imported)
 
-	world, err := Observe(context.Background(), c, s, v1alpha1.ImageStatus{}, "")
+	world, err := Observe(context.Background(), c, s, computev1.ImageStatus{}, "")
 	if err != nil {
 		t.Fatal(err)
 	}

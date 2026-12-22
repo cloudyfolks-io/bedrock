@@ -8,7 +8,7 @@ import (
 
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	iamv1 "github.com/cloudyfolks-io/bedrock/api/iam/v1alpha1"
 )
 
 func TestCredentialsOfLongUsernamesGetValidLabelValues(t *testing.T) {
@@ -32,9 +32,9 @@ func TestCredentialsOfLongUsernamesGetValidLabelValues(t *testing.T) {
 			if _, err := NewRecovery(c, rand.Reader).Enroll(ctx, user, Answer{}); err != nil {
 				t.Fatalf("recovery credential: %v", err)
 			}
-			for _, method := range []string{v1alpha1.MethodPassword, v1alpha1.MethodTOTP, v1alpha1.MethodRecovery} {
-				var cred v1alpha1.Credential
-				if err := c.Get(ctx, client.ObjectKey{Namespace: "bedrock-system", Name: v1alpha1.CredentialName(user.Name, method)}, &cred); err != nil {
+			for _, method := range []string{iamv1.MethodPassword, iamv1.MethodTOTP, iamv1.MethodRecovery} {
+				var cred iamv1.Credential
+				if err := c.Get(ctx, client.ObjectKey{Namespace: "bedrock-system", Name: iamv1.CredentialName(user.Name, method)}, &cred); err != nil {
 					t.Fatalf("%s credential: %v", method, err)
 				}
 			}

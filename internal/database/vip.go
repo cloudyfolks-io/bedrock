@@ -15,7 +15,7 @@ import (
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	databasev1 "github.com/cloudyfolks-io/bedrock/api/database/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/ssa"
 )
 
@@ -81,7 +81,7 @@ func TakenVIPs(ctx context.Context, live client.Reader) (map[netip.Addr]bool, er
 	return taken, nil
 }
 
-func VIPService(db v1alpha1.Database, project Project, vip, iface string, port int) (*unstructured.Unstructured, error) {
+func VIPService(db databasev1.Database, project Project, vip, iface string, port int) (*unstructured.Unstructured, error) {
 	if _, err := netip.ParseAddr(vip); err != nil || !validPort(port) {
 		return nil, fmt.Errorf("the gate address needs a valid IP and port")
 	}
@@ -108,7 +108,7 @@ func VIPService(db v1alpha1.Database, project Project, vip, iface string, port i
 	return Adopt(service, db, project), nil
 }
 
-func managedGateService(db v1alpha1.Database, project Project, port int) (*unstructured.Unstructured, error) {
+func managedGateService(db databasev1.Database, project Project, port int) (*unstructured.Unstructured, error) {
 	listener := int32(port)
 	service, err := toUnstructured(&corev1.Service{
 		TypeMeta:   metav1.TypeMeta{APIVersion: "v1", Kind: "Service"},
@@ -143,7 +143,7 @@ func (r *Reconciler) gateAddress(ctx context.Context, in *flow) (string, error) 
 	if err == nil && !ownedFrontend(&service, db) {
 		return "", ErrVIPNameTaken
 	}
-	if err := ssa.Apply(ctx, r.Client, want, v1alpha1.DatabaseFieldManager); err != nil {
+	if err := ssa.Apply(ctx, r.Client, want, databasev1.DatabaseFieldManager); err != nil {
 		return "", err
 	}
 	if err := r.Live.Get(ctx, key, &service); err != nil {
@@ -160,7 +160,7 @@ type Allocator struct {
 	mu sync.Mutex
 }
 
-func (a *Allocator) EnsureVIP(ctx context.Context, c client.Client, live client.Reader, cfg Config, db v1alpha1.Database, project Project, port int) (string, error) {
+func (a *Allocator) EnsureVIP(ctx context.Context, c client.Client, live client.Reader, cfg Config, db databasev1.Database, project Project, port int) (string, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	var existing corev1.Service
@@ -181,7 +181,7 @@ func (a *Allocator) EnsureVIP(ctx context.Context, c client.Client, live client.
 			if err := c.Delete(ctx, &existing); client.IgnoreNotFound(err) != nil {
 				return "", err
 			}
-			return address, c.Create(ctx, service, client.FieldOwner(v1alpha1.DatabaseFieldManager))
+			return address, c.Create(ctx, service, client.FieldOwner(databasev1.DatabaseFieldManager))
 		}
 	}
 	if err != nil && !apierrors.IsNotFound(err) {
@@ -210,9 +210,9 @@ func (a *Allocator) EnsureVIP(ctx context.Context, c client.Client, live client.
 		for key, value := range service.GetAnnotations() {
 			existing.Annotations[key] = value
 		}
-		return vip, c.Patch(ctx, &existing, client.MergeFrom(before), client.FieldOwner(v1alpha1.DatabaseFieldManager))
+		return vip, c.Patch(ctx, &existing, client.MergeFrom(before), client.FieldOwner(databasev1.DatabaseFieldManager))
 	}
-	if err := c.Create(ctx, service, client.FieldOwner(v1alpha1.DatabaseFieldManager)); err != nil {
+	if err := c.Create(ctx, service, client.FieldOwner(databasev1.DatabaseFieldManager)); err != nil {
 		return "", err
 	}
 	return vip, nil

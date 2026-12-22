@@ -14,7 +14,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	databasev1 "github.com/cloudyfolks-io/bedrock/api/database/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/database/engine"
 	"github.com/cloudyfolks-io/bedrock/internal/network"
 )
@@ -53,7 +53,7 @@ func configHash(parts ...string) string {
 }
 
 type GateInput struct {
-	Database v1alpha1.Database
+	Database databasev1.Database
 	Project  Project
 	Image    string
 	Port     int
@@ -116,7 +116,7 @@ func GateObjects(in GateInput) ([]*unstructured.Unstructured, error) {
 	return objects, nil
 }
 
-func managedGatePolicy(db v1alpha1.Database, port int) (*unstructured.Unstructured, error) {
+func managedGatePolicy(db databasev1.Database, port int) (*unstructured.Unstructured, error) {
 	protocol, listener := corev1.ProtocolTCP, intstr.FromInt32(int32(port))
 	return toUnstructured(&networkingv1.NetworkPolicy{
 		TypeMeta:   metav1.TypeMeta{APIVersion: "networking.k8s.io/v1", Kind: "NetworkPolicy"},
@@ -137,7 +137,7 @@ func managedGatePolicy(db v1alpha1.Database, port int) (*unstructured.Unstructur
 	})
 }
 
-func EnginePolicyObject(db v1alpha1.Database) (*unstructured.Unstructured, error) {
+func EnginePolicyObject(db databasev1.Database) (*unstructured.Unstructured, error) {
 	uid := Name(db.UID)
 	return toUnstructured(&networkingv1.NetworkPolicy{
 		TypeMeta:   metav1.TypeMeta{APIVersion: "networking.k8s.io/v1", Kind: "NetworkPolicy"},

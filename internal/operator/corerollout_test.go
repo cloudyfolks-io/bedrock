@@ -17,7 +17,8 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/agent"
 	"github.com/cloudyfolks-io/bedrock/internal/release"
 )
@@ -89,8 +90,8 @@ func TestTheNewOperatorTakesOverWhatTheAgentApplied(t *testing.T) {
 	if err := release.InstallGroups(ctx, c, loadCore(t, before), vars, operatorGates(), 100*time.Millisecond, time.Minute, func(release.Group, error) {}, release.SkipHook, release.SkipHook); err != nil {
 		t.Fatal(err)
 	}
-	createClusterWithStatus(t, ctx, c, v1alpha1.ClusterStatus{Version: "v1.0.0"})
-	host := &v1alpha1.Host{ObjectMeta: metav1.ObjectMeta{Name: "cp-0"}, Spec: v1alpha1.HostSpec{Roles: []string{v1alpha1.RoleControlPlane}}}
+	createClusterWithStatus(t, ctx, c, platformv1.ClusterStatus{Version: "v1.0.0"})
+	host := &platformv1.Host{ObjectMeta: metav1.ObjectMeta{Name: "cp-0"}, Spec: platformv1.HostSpec{Roles: []string{platformv1.RoleControlPlane}}}
 	if err := c.Create(ctx, host); err != nil {
 		t.Fatal(err)
 	}
@@ -127,7 +128,7 @@ func TestTheNewOperatorTakesOverWhatTheAgentApplied(t *testing.T) {
 	startClusterReconciler(t, ctx, cfg, &ClusterReconciler{Bundle: loadCore(t, dir), Gates: operatorGates(), Interval: 200 * time.Millisecond, GroupTimeout: time.Minute})
 	waitFor(t, func() bool { return getCluster(t, ctx, c).Status.Version == "v2.0.0" })
 	got := getCluster(t, ctx, c)
-	if v1alpha1.IsConditionTrue(got.Status.Conditions, v1alpha1.ConditionDegraded) {
+	if commonv1.IsConditionTrue(got.Status.Conditions, commonv1.ConditionDegraded) {
 		t.Fatalf("conditions %+v", got.Status.Conditions)
 	}
 	for name, resourceVersion := range coreVersions(t, ctx, c) {

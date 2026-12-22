@@ -6,14 +6,14 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/host"
 )
 
 func TestRunAndRunJoinNeedNftForTenantLegs(t *testing.T) {
-	for name, run := range map[string]func(context.Context, host.Exec, host.Facts, []host.Device, v1alpha1.ClusterConfig, []string) []Result{"init": Run, "join": RunJoin} {
+	for name, run := range map[string]func(context.Context, host.Exec, host.Facts, []host.Device, platformv1.ClusterConfig, []string) []Result{"init": Run, "join": RunJoin} {
 		t.Run(name, func(t *testing.T) {
-			results := func(legs []v1alpha1.TenantLegSpec, nftErr error) []Result {
+			results := func(legs []platformv1.TenantLegSpec, nftErr error) []Result {
 				cfg := goodConfig()
 				cfg.Spec.Network.TenantLegs = legs
 				e := goodExec()
@@ -24,7 +24,7 @@ func TestRunAndRunJoinNeedNftForTenantLegs(t *testing.T) {
 				}
 				return run(context.Background(), e, goodFacts(), nil, cfg, []string{"ubuntu-24.04"})
 			}
-			legs := []v1alpha1.TenantLegSpec{{Interface: "br-public.30"}}
+			legs := []platformv1.TenantLegSpec{{Interface: "br-public.30"}}
 			missing := errors.New("executable file not found in $PATH")
 			if got := results(legs, missing); !Blocked(got) || !strings.Contains(Format(got), "[fail] nftables: ") || !strings.Contains(Format(got), "install the package nftables") {
 				t.Fatalf("results\n%s", Format(got))

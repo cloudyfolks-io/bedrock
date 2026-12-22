@@ -24,7 +24,7 @@ import (
 	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/k0s"
 	"github.com/cloudyfolks-io/bedrock/internal/roles"
 )
@@ -86,7 +86,7 @@ func NewRemoveEnv(config *rest.Config, c client.Client, local LocalRun, interval
 // address after the Node is gone.
 type removalTarget struct {
 	Name       string
-	Host       *v1alpha1.Host
+	Host       *platformv1.Host
 	Node       *corev1.Node
 	Controller bool
 	OSD        bool
@@ -95,16 +95,16 @@ type removalTarget struct {
 	CrushHost  string
 }
 
-func targetOf(name string, host *v1alpha1.Host, node *corev1.Node) removalTarget {
+func targetOf(name string, host *platformv1.Host, node *corev1.Node) removalTarget {
 	t := removalTarget{Name: name, Host: host, Node: node, CrushHost: crushName(name)}
 	if host != nil {
-		t.Controller = v1alpha1.HostHasRole(*host, v1alpha1.RoleControlPlane)
-		t.OSD = v1alpha1.HostHasRole(*host, v1alpha1.RoleCephOSD)
+		t.Controller = platformv1.HostHasRole(*host, platformv1.RoleControlPlane)
+		t.OSD = platformv1.HostHasRole(*host, platformv1.RoleCephOSD)
 	}
 	if node != nil {
 		nodeRoles := roles.FromLabels(node.Labels)
-		t.Controller = t.Controller || slices.Contains(nodeRoles, v1alpha1.RoleControlPlane)
-		t.OSD = t.OSD || slices.Contains(nodeRoles, v1alpha1.RoleCephOSD)
+		t.Controller = t.Controller || slices.Contains(nodeRoles, platformv1.RoleControlPlane)
+		t.OSD = t.OSD || slices.Contains(nodeRoles, platformv1.RoleCephOSD)
 		t.Master = node.Labels[roles.FabricRoleLabel] == "master"
 		t.Address = internalIP(*node)
 		if hostname := node.Labels[hostnameLabel]; hostname != "" {
@@ -240,7 +240,7 @@ type cephRemovalFacts struct {
 
 type removalFacts struct {
 	Target removalTarget
-	Hosts  []v1alpha1.Host
+	Hosts  []platformv1.Host
 	Nodes  []corev1.Node
 	Ceph   *cephRemovalFacts
 }
@@ -272,9 +272,9 @@ func etcdRemovalProblems(f removalFacts) (hard, degraded []string) {
 	if !f.Target.Controller {
 		return nil, nil
 	}
-	controllers := hostsWithRole(f.Hosts, v1alpha1.RoleControlPlane)
-	if !slices.ContainsFunc(controllers, func(h v1alpha1.Host) bool { return h.Name == f.Target.Name }) {
-		controllers = append(controllers, v1alpha1.Host{})
+	controllers := hostsWithRole(f.Hosts, platformv1.RoleControlPlane)
+	if !slices.ContainsFunc(controllers, func(h platformv1.Host) bool { return h.Name == f.Target.Name }) {
+		controllers = append(controllers, platformv1.Host{})
 	}
 	left := len(controllers) - 1
 	switch {
@@ -521,9 +521,9 @@ func RemoveHost(ctx context.Context, env RemoveEnv, name string) error {
 func degradedState(ctx context.Context, env RemoveEnv, target removalTarget, ceph *cephRemovalFacts) []string {
 	var state []string
 	if target.Controller {
-		var hosts v1alpha1.HostList
+		var hosts platformv1.HostList
 		if err := env.Client.List(ctx, &hosts); err == nil {
-			left := slices.DeleteFunc(hostsWithRole(hosts.Items, v1alpha1.RoleControlPlane), func(h v1alpha1.Host) bool { return h.Name == target.Name })
+			left := slices.DeleteFunc(hostsWithRole(hosts.Items, platformv1.RoleControlPlane), func(h platformv1.Host) bool { return h.Name == target.Name })
 			if len(left) == minHAControllers-1 {
 				state = append(state, fmt.Sprintf("%d controllers, which tolerate no further failure", len(left)))
 			}
@@ -546,15 +546,15 @@ func degradedState(ctx context.Context, env RemoveEnv, target removalTarget, cep
 	return state
 }
 
-func readTarget(ctx context.Context, c client.Client, name string) (*v1alpha1.Host, *corev1.Node, error) {
-	var host v1alpha1.Host
+func readTarget(ctx context.Context, c client.Client, name string) (*platformv1.Host, *corev1.Node, error) {
+	var host platformv1.Host
 	var node corev1.Node
 	hostErr := c.Get(ctx, client.ObjectKey{Name: name}, &host)
 	nodeErr := c.Get(ctx, client.ObjectKey{Name: name}, &node)
 	if err := errors.Join(client.IgnoreNotFound(hostErr), client.IgnoreNotFound(nodeErr)); err != nil {
 		return nil, nil, err
 	}
-	var hostPtr *v1alpha1.Host
+	var hostPtr *platformv1.Host
 	var nodePtr *corev1.Node
 	if hostErr == nil {
 		hostPtr = &host
@@ -565,7 +565,7 @@ func readTarget(ctx context.Context, c client.Client, name string) (*v1alpha1.Ho
 	return hostPtr, nodePtr, nil
 }
 
-func markRemoving(ctx context.Context, c client.Client, host *v1alpha1.Host) error {
+func markRemoving(ctx context.Context, c client.Client, host *platformv1.Host) error {
 	if host == nil {
 		return nil
 	}
@@ -581,7 +581,7 @@ func markRemoving(ctx context.Context, c client.Client, host *v1alpha1.Host) err
 	return nil
 }
 
-func removing(host v1alpha1.Host) bool {
+func removing(host platformv1.Host) bool {
 	return host.Annotations[HostRemovingAnnotation] != ""
 }
 
@@ -1367,7 +1367,7 @@ func kickRaftMember(ctx context.Context, env RemoveEnv, target removalTarget) er
 // liftFenceBlocklist removes the Ceph blocklist entries of a fenced host,
 // which the fencing would lift only when the host comes back.
 func liftFenceBlocklist(ctx context.Context, env RemoveEnv, target removalTarget) error {
-	var host v1alpha1.Host
+	var host platformv1.Host
 	err := env.Client.Get(ctx, client.ObjectKey{Name: target.Name}, &host)
 	if apierrors.IsNotFound(err) {
 		return nil
@@ -1400,7 +1400,7 @@ func deleteHostObjects(ctx context.Context, env RemoveEnv, target removalTarget)
 	if err := deleteMaintenanceMigrations(ctx, env.Client, target.Name); err != nil {
 		return err
 	}
-	var host v1alpha1.Host
+	var host platformv1.Host
 	err := env.Client.Get(ctx, client.ObjectKey{Name: target.Name}, &host)
 	if apierrors.IsNotFound(err) {
 		return nil

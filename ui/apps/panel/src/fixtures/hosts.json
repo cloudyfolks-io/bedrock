@@ -1,12 +1,12 @@
 {
-  "apiVersion": "bedrock.cloudyfolks.io/v1alpha1",
+  "apiVersion": "platform.cloudyfolks.io/v1alpha1",
   "kind": "HostList",
   "metadata": {
     "resourceVersion": "100"
   },
   "items": [
     {
-      "apiVersion": "bedrock.cloudyfolks.io/v1alpha1",
+      "apiVersion": "platform.cloudyfolks.io/v1alpha1",
       "kind": "Host",
       "metadata": {
         "name": "host-01",
@@ -111,7 +111,7 @@
       }
     },
     {
-      "apiVersion": "bedrock.cloudyfolks.io/v1alpha1",
+      "apiVersion": "platform.cloudyfolks.io/v1alpha1",
       "kind": "Host",
       "metadata": {
         "name": "host-02",
@@ -191,7 +191,7 @@
       }
     },
     {
-      "apiVersion": "bedrock.cloudyfolks.io/v1alpha1",
+      "apiVersion": "platform.cloudyfolks.io/v1alpha1",
       "kind": "Host",
       "metadata": {
         "name": "host-03",

@@ -95,5 +95,5 @@ spec:
             severity: critical
           annotations:
             summary: 'Velero cannot use the backup target.'
-            description: 'The Cluster condition BackupTargetAvailable is False for 15 minutes with the reason {{ $labels.reason }}. No VirtualMachineBackup or schedule runs. kubectl get cluster cluster -o yaml shows the message of Velero.'
+            description: 'The Cluster condition BackupTargetAvailable is False for 15 minutes with the reason {{ $labels.reason }}. No VirtualMachineBackup or schedule runs. kubectl get cluster.platform.cloudyfolks.io cluster -o yaml shows the message of Velero.'
             runbook_url: https://github.com/cloudyfolks-io/bedrock/blob/main/docs/alerts.md#bedrockbackuptargetunavailable

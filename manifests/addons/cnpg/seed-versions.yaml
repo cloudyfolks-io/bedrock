@@ -1,4 +1,4 @@
-apiVersion: bedrock.cloudyfolks.io/v1alpha1
+apiVersion: database.cloudyfolks.io/v1alpha1
 kind: DatabaseVersion
 metadata:
   name: postgresql-16
@@ -11,7 +11,7 @@ spec:
   eolDate: "2028-11-09"
   upgradeTo: ["17", "18"]
 ---
-apiVersion: bedrock.cloudyfolks.io/v1alpha1
+apiVersion: database.cloudyfolks.io/v1alpha1
 kind: DatabaseVersion
 metadata:
   name: postgresql-17
@@ -24,7 +24,7 @@ spec:
   eolDate: "2029-11-08"
   upgradeTo: ["18"]
 ---
-apiVersion: bedrock.cloudyfolks.io/v1alpha1
+apiVersion: database.cloudyfolks.io/v1alpha1
 kind: DatabaseVersion
 metadata:
   name: postgresql-18

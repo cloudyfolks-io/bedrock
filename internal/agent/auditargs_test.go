@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/audit"
 	"github.com/cloudyfolks-io/bedrock/internal/authn/apiserver"
 )
@@ -60,7 +60,7 @@ func TestEnsureAuditArgsLeavesWorkers(t *testing.T) {
 	writeFixtureFile(t, filepath.Join(root, "etc/k0s/k0s.yaml"), plainConfig)
 	writeFixtureFile(t, policyPath(root), "policy")
 	makeLogDir(t, root)
-	changed, err := ensureAuditArgs(root, k0sServiceOf(hostWithRole("w", v1alpha1.RoleWorkload)))
+	changed, err := ensureAuditArgs(root, k0sServiceOf(hostWithRole("w", platformv1.RoleWorkload)))
 	if err != nil || changed {
 		t.Fatalf("a worker has no kube-apiserver: %v %v", changed, err)
 	}
@@ -120,7 +120,7 @@ func (f authnArgsFixture) runsWithAllFlags(t *testing.T) {
 }
 
 func TestAuditFlagsMissingFromTheRunningAPIServerWantARestart(t *testing.T) {
-	f := newAuthnArgsFixture(t, "cp-audit-flags", v1alpha1.RoleControlPlane)
+	f := newAuthnArgsFixture(t, "cp-audit-flags", platformv1.RoleControlPlane)
 	f.runsWithFlagAndConfig(t)
 	wanted, known := authnRestartWanted(f.deps.Root, controllerService())
 	if wanted || !known {
@@ -135,7 +135,7 @@ func TestAuditFlagsMissingFromTheRunningAPIServerWantARestart(t *testing.T) {
 }
 
 func TestAuditPolicyChangeSetsRestartPending(t *testing.T) {
-	f := newAuthnArgsFixture(t, "cp-audit-pending", v1alpha1.RoleControlPlane)
+	f := newAuthnArgsFixture(t, "cp-audit-pending", platformv1.RoleControlPlane)
 	f.runsWithAllFlags(t)
 	f.auditFilesAt(t, time.Now().Add(-2*time.Hour))
 	if wanted, known := authnRestartWanted(f.deps.Root, controllerService()); wanted || !known {
@@ -152,7 +152,7 @@ func TestAuditPolicyChangeSetsRestartPending(t *testing.T) {
 
 func TestAuditPolicyChangeIsReportedInTheHostStatus(t *testing.T) {
 	ctx := context.Background()
-	f := newAuthnArgsFixture(t, "cp-audit-status", v1alpha1.RoleControlPlane)
+	f := newAuthnArgsFixture(t, "cp-audit-status", platformv1.RoleControlPlane)
 	putAuthnSources(t, "audit.example")
 	f.runsWithAllFlags(t)
 	if err := Tick(ctx, k8sClient, f.deps); err != nil {
@@ -177,7 +177,7 @@ func TestAuditPolicyChangeIsReportedInTheHostStatus(t *testing.T) {
 }
 
 func TestAuditPolicyChangeWaitsForTheRestartGrant(t *testing.T) {
-	f := newAuthnArgsFixture(t, "cp-audit-grant", v1alpha1.RoleControlPlane)
+	f := newAuthnArgsFixture(t, "cp-audit-grant", platformv1.RoleControlPlane)
 	f.runsWithAllFlags(t)
 	f.auditFilesAt(t, time.Now())
 	deps := f.restartsWithFlags(t)

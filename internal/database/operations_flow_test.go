@@ -11,20 +11,20 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	databasev1 "github.com/cloudyfolks-io/bedrock/api/database/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/database/engine"
 )
 
 func upgradeWorld(t *testing.T, backups bool) *world {
 	t.Helper()
-	w := newWorld(t, func(spec *v1alpha1.DatabaseSpec) { spec.Backup.Enabled = backups })
+	w := newWorld(t, func(spec *databasev1.DatabaseSpec) { spec.Backup.Enabled = backups })
 	w.bringUp()
 	ctx := context.Background()
-	var current v1alpha1.DatabaseVersion
+	var current databasev1.DatabaseVersion
 	must(t, w.c.Get(ctx, client.ObjectKey{Name: "postgresql-17"}, &current))
 	current.Spec.UpgradeTo = []string{"18"}
 	must(t, w.c.Update(ctx, &current))
-	w.addVersion(v1alpha1.DatabaseVersionSpec{Engine: "postgresql", Major: "18", Image: strings.Replace(worldPostgresImage, "17.9", "18.6", 1), Port: 5432, Enabled: true})
+	w.addVersion(databasev1.DatabaseVersionSpec{Engine: "postgresql", Major: "18", Image: strings.Replace(worldPostgresImage, "17.9", "18.6", 1), Port: 5432, Enabled: true})
 	return w
 }
 
@@ -50,7 +50,7 @@ func (w *world) preBackups() []*unstructured.Unstructured {
 func (w *world) addPreBackup(name, phase string, stopped time.Time, annotations map[string]string) {
 	w.t.Helper()
 	ctx := context.Background()
-	backup, err := PreUpgradeBackup(v1alpha1.DatabaseEnginePostgreSQL, engine.Spec{Name: Name(w.db.UID), Namespace: PlatformNamespace}, name)
+	backup, err := PreUpgradeBackup(databasev1.DatabaseEnginePostgreSQL, engine.Spec{Name: Name(w.db.UID), Namespace: PlatformNamespace}, name)
 	must(w.t, err)
 	backup.SetAnnotations(annotations)
 	must(w.t, w.c.Create(ctx, backup))
@@ -137,10 +137,10 @@ func TestAFailedPreUpgradeBackupWaitsAndNeverGrows(t *testing.T) {
 
 func mysqlWorld(t *testing.T, class string) *world {
 	t.Helper()
-	w := newWorld(t, func(spec *v1alpha1.DatabaseSpec) { spec.Engine, spec.Version = v1alpha1.DatabaseEngineMySQL, "8.4" })
+	w := newWorld(t, func(spec *databasev1.DatabaseSpec) { spec.Engine, spec.Version = databasev1.DatabaseEngineMySQL, "8.4" })
 	setAddon(t, w.c, "percona-ps", true)
-	w.addVersion(v1alpha1.DatabaseVersionSpec{Engine: "mysql", Major: "8.4", Image: mysqlImage, Port: 3306, Enabled: true, Companions: map[string]string{"haproxy": haproxyPercona}})
-	ha := &v1alpha1.DatabaseClass{ObjectMeta: metav1.ObjectMeta{Name: w.class + "-ha"}, Spec: v1alpha1.DatabaseClassSpec{CPU: resource.MustParse("500m"), Memory: resource.MustParse("1Gi"), MinStorageGi: 5, MaxStorageGi: 100, HighAvailability: true, Enabled: true}}
+	w.addVersion(databasev1.DatabaseVersionSpec{Engine: "mysql", Major: "8.4", Image: mysqlImage, Port: 3306, Enabled: true, Companions: map[string]string{"haproxy": haproxyPercona}})
+	ha := &databasev1.DatabaseClass{ObjectMeta: metav1.ObjectMeta{Name: w.class + "-ha"}, Spec: databasev1.DatabaseClassSpec{CPU: resource.MustParse("500m"), Memory: resource.MustParse("1Gi"), MinStorageGi: 5, MaxStorageGi: 100, HighAvailability: true, Enabled: true}}
 	create(t, w.c, ha)
 	if class == "ha" {
 		w.db.Spec.Class = ha.Name
@@ -152,7 +152,7 @@ func mysqlWorld(t *testing.T, class string) *world {
 func (w *world) mysqlSize() int64 {
 	w.t.Helper()
 	cluster := &unstructured.Unstructured{}
-	cluster.SetGroupVersionKind(primaryGVK(v1alpha1.DatabaseEngineMySQL))
+	cluster.SetGroupVersionKind(primaryGVK(databasev1.DatabaseEngineMySQL))
 	must(w.t, w.c.Get(context.Background(), client.ObjectKey{Namespace: PlatformNamespace, Name: Name(w.db.UID)}, cluster))
 	size, _, _ := unstructured.NestedInt64(cluster.Object, "spec", "mysql", "size")
 	return size
@@ -204,7 +204,7 @@ func TestAMySQLHighAvailabilityFlipIsRefusedBeforeAndAfterTheFirstReady(t *testi
 			target = w.class + "-ha"
 		}
 		if c.deleteOldest {
-			must(t, w.c.Delete(context.Background(), &v1alpha1.DatabaseClass{ObjectMeta: metav1.ObjectMeta{Name: old}}))
+			must(t, w.c.Delete(context.Background(), &databasev1.DatabaseClass{ObjectMeta: metav1.ObjectMeta{Name: old}}))
 		}
 		w.switchClass(target)
 		if w.reason() != ReasonClassChangeNotSupported || w.mysqlSize() != c.size {
@@ -217,10 +217,10 @@ func TestAMySQLSchemaNamedAppOrASystemSchemaIsRefusedAndNeverDropped(t *testing.
 	c := startEnv(t)
 	for _, name := range []string{"app", "mysql", "sys", "information_schema", "performance_schema"} {
 		fake := &fakeEngine{}
-		db := readyEngineDatabase(t, c, v1alpha1.DatabaseEngineMySQL)
-		schema := &v1alpha1.DatabaseSchema{ObjectMeta: metav1.ObjectMeta{Name: "s" + nextSequence(), Namespace: db.Namespace}, Spec: v1alpha1.DatabaseSchemaSpec{DatabaseRef: db.Name, Name: name, DeletionPolicy: v1alpha1.DatabaseSchemaDelete}}
+		db := readyEngineDatabase(t, c, databasev1.DatabaseEngineMySQL)
+		schema := &databasev1.DatabaseSchema{ObjectMeta: metav1.ObjectMeta{Name: "s" + nextSequence(), Namespace: db.Namespace}, Spec: databasev1.DatabaseSchemaSpec{DatabaseRef: db.Name, Name: name, DeletionPolicy: databasev1.DatabaseSchemaDelete}}
 		create(t, c, schema)
-		_, err := (&SchemaReconciler{Client: c, Engine: fake.factoryOf(v1alpha1.DatabaseEngineMySQL)}).Reconcile(context.Background(), requestOf(schema))
+		_, err := (&SchemaReconciler{Client: c, Engine: fake.factoryOf(databasev1.DatabaseEngineMySQL)}).Reconcile(context.Background(), requestOf(schema))
 		must(t, err)
 		must(t, c.Get(context.Background(), client.ObjectKeyFromObject(schema), schema))
 		if reason, _ := readyReasonOf(schema.Status.Conditions); reason != ReasonInvalidSpec || len(fake.scripts) != 0 {
@@ -246,7 +246,7 @@ func TestAFlipAfterTheLossOfTheEngineObjectIsRefused(t *testing.T) {
 			must(t, w.c.Update(ctx, primary))
 		}
 		if name == "postgresql" {
-			ha := &v1alpha1.DatabaseClass{ObjectMeta: metav1.ObjectMeta{Name: w.class + "-ha"}, Spec: v1alpha1.DatabaseClassSpec{CPU: resource.MustParse("500m"), Memory: resource.MustParse("1Gi"), MinStorageGi: 5, MaxStorageGi: 100, HighAvailability: true, Enabled: true}}
+			ha := &databasev1.DatabaseClass{ObjectMeta: metav1.ObjectMeta{Name: w.class + "-ha"}, Spec: databasev1.DatabaseClassSpec{CPU: resource.MustParse("500m"), Memory: resource.MustParse("1Gi"), MinStorageGi: 5, MaxStorageGi: 100, HighAvailability: true, Enabled: true}}
 			create(t, w.c, ha)
 		}
 		w.switchClass(w.class + "-ha")
@@ -263,14 +263,14 @@ func TestADeletedMySQLSchemaWithAReservedNameReleasesItsFinalizerWithoutADrop(t 
 	c := startEnv(t)
 	ctx := context.Background()
 	fake := &fakeEngine{}
-	db := readyEngineDatabase(t, c, v1alpha1.DatabaseEngineMySQL)
-	schema := &v1alpha1.DatabaseSchema{ObjectMeta: metav1.ObjectMeta{Name: "legacy-" + nextSequence(), Namespace: db.Namespace, Finalizers: []string{finalizerSchema}},
-		Spec: v1alpha1.DatabaseSchemaSpec{DatabaseRef: db.Name, Name: "app", DeletionPolicy: v1alpha1.DatabaseSchemaDelete}}
+	db := readyEngineDatabase(t, c, databasev1.DatabaseEngineMySQL)
+	schema := &databasev1.DatabaseSchema{ObjectMeta: metav1.ObjectMeta{Name: "legacy-" + nextSequence(), Namespace: db.Namespace, Finalizers: []string{finalizerSchema}},
+		Spec: databasev1.DatabaseSchemaSpec{DatabaseRef: db.Name, Name: "app", DeletionPolicy: databasev1.DatabaseSchemaDelete}}
 	create(t, c, schema)
 	schema.Status.Name = "app"
 	must(t, c.Status().Update(ctx, schema))
 	must(t, c.Delete(ctx, schema))
-	_, err := (&SchemaReconciler{Client: c, Engine: fake.factoryOf(v1alpha1.DatabaseEngineMySQL)}).Reconcile(ctx, requestOf(schema))
+	_, err := (&SchemaReconciler{Client: c, Engine: fake.factoryOf(databasev1.DatabaseEngineMySQL)}).Reconcile(ctx, requestOf(schema))
 	must(t, err)
 	if err := c.Get(ctx, client.ObjectKeyFromObject(schema), schema); err == nil {
 		t.Fatalf("the schema is stuck with finalizers %v", schema.Finalizers)

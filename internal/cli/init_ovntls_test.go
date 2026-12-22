@@ -16,7 +16,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	bedrockapi "github.com/cloudyfolks-io/bedrock/api"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/network"
 )
 
@@ -26,7 +27,7 @@ func tlsTestClient(t *testing.T, objects ...client.Object) client.Client {
 	if err := clientgoscheme.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
 	}
-	if err := v1alpha1.AddToScheme(scheme); err != nil {
+	if err := bedrockapi.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
 	}
 	return fake.NewClientBuilder().WithScheme(scheme).WithObjects(objects...).Build()
@@ -114,13 +115,13 @@ func TestRecordInstalledOVNTLSKeepsASettingForAnUpgrade(t *testing.T) {
 			ctx := context.Background()
 			var objects []client.Object
 			if tc.present {
-				objects = append(objects, &v1alpha1.Setting{ObjectMeta: metav1.ObjectMeta{Name: initOVNTLSSetting}, Spec: v1alpha1.SettingSpec{Value: tc.start}})
+				objects = append(objects, &platformv1.Setting{ObjectMeta: metav1.ObjectMeta{Name: initOVNTLSSetting}, Spec: platformv1.SettingSpec{Value: tc.start}})
 			}
 			c := tlsTestClient(t, objects...)
 			if err := recordInstalledOVNTLS(ctx, c); err != nil {
 				t.Fatal(err)
 			}
-			var setting v1alpha1.Setting
+			var setting platformv1.Setting
 			if err := c.Get(ctx, client.ObjectKey{Name: initOVNTLSSetting}, &setting); err != nil || setting.Spec.Value != tc.want {
 				t.Fatalf("expected setting %q, got %q with error %v", tc.want, setting.Spec.Value, err)
 			}

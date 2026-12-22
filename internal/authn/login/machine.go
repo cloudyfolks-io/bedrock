@@ -3,7 +3,7 @@ package login
 import (
 	"slices"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	iamv1 "github.com/cloudyfolks-io/bedrock/api/iam/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/authn/methods"
 	"github.com/cloudyfolks-io/bedrock/internal/authn/policy"
 )
@@ -16,19 +16,19 @@ const (
 )
 
 type Facts struct {
-	User          *v1alpha1.User
-	Groups        []v1alpha1.Group
-	Client        v1alpha1.OAuthClient
+	User          *iamv1.User
+	Groups        []iamv1.Group
+	Client        iamv1.OAuthClient
 	Settings      policy.Settings
 	Enrolled      []string
-	Providers     []v1alpha1.IdentityProvider
+	Providers     []iamv1.IdentityProvider
 	LDAPProviders []string
-	Device        *v1alpha1.DeviceRequest
+	Device        *iamv1.DeviceRequest
 	SAxess        bool
 }
 
 type Step struct {
-	State     v1alpha1.LoginState
+	State     iamv1.LoginState
 	Challenge methods.Challenge
 	Begin     string
 	Complete  bool
@@ -36,7 +36,7 @@ type Step struct {
 
 func Start(facts Facts) Step {
 	return Step{
-		State:     v1alpha1.LoginState{Step: methods.ChallengeUsername},
+		State:     iamv1.LoginState{Step: methods.ChallengeUsername},
 		Challenge: methods.Challenge{Type: methods.ChallengeUsername, Providers: providerChoices(facts.Providers), SAxess: facts.SAxess},
 	}
 }
@@ -48,19 +48,19 @@ func usernameLimited(facts Facts) Step {
 	return step
 }
 
-func AfterUsername(_ v1alpha1.LoginState, username string, facts Facts) Step {
+func AfterUsername(_ iamv1.LoginState, username string, facts Facts) Step {
 	primary, provider := primaryFor(facts)
 	return Step{
-		State:     v1alpha1.LoginState{Step: methods.ChallengePassword, Username: username, Primary: primary, Provider: provider},
+		State:     iamv1.LoginState{Step: methods.ChallengePassword, Username: username, Primary: primary, Provider: provider},
 		Challenge: methods.Challenge{Type: methods.ChallengePassword, Username: username},
 	}
 }
 
-func AfterMethod(state v1alpha1.LoginState, method string, result methods.Result, facts Facts) Step {
+func AfterMethod(state iamv1.LoginState, method string, result methods.Result, facts Facts) Step {
 	switch {
 	case result.Failure == methods.FailureDisabled:
 		return failed(state, methods.FailureDisabled)
-	case result.Failure != "" && method == v1alpha1.MethodOIDC:
+	case result.Failure != "" && method == iamv1.MethodOIDC:
 		return providersStep(facts, result.Failure)
 	case result.Failure == methods.FailureInvalidCode && isGuessStep(state.Step):
 		return guessed(state, facts)
@@ -76,7 +76,7 @@ func AfterMethod(state v1alpha1.LoginState, method string, result methods.Result
 		return next(primaryDone(state, method, Required(facts, method, result.Subject.AMR)), facts)
 	case len(state.Required) == 0 || !isSecondFactor(method):
 		return failed(state, methods.FailureInvalidCredentials)
-	case state.Step == methods.ChallengeTOTPEnroll && method != v1alpha1.MethodTOTP:
+	case state.Step == methods.ChallengeTOTPEnroll && method != iamv1.MethodTOTP:
 		return failed(state, methods.FailureInvalidCredentials)
 	case state.Step == methods.ChallengeTOTPEnroll:
 		return recoveryCodesStep(factorDone(state, method))
@@ -84,11 +84,11 @@ func AfterMethod(state v1alpha1.LoginState, method string, result methods.Result
 	return next(factorDone(state, method), facts)
 }
 
-func AfterDeviceApprove(state v1alpha1.LoginState) Step {
+func AfterDeviceApprove(state iamv1.LoginState) Step {
 	return Step{State: at(state, methods.ChallengeDone), Challenge: methods.Challenge{Type: methods.ChallengeDone}, Complete: true}
 }
 
-func AfterDeviceDeny(state v1alpha1.LoginState) Step {
+func AfterDeviceDeny(state iamv1.LoginState) Step {
 	return Step{State: at(state, methods.ChallengeDone), Challenge: methods.Challenge{Type: methods.ChallengeDone}}
 }
 
@@ -96,37 +96,37 @@ func Required(facts Facts, primary string, amr []string) []string {
 	switch {
 	case facts.User == nil:
 		return nil
-	case primary == v1alpha1.MethodOIDC && policy.SecondFactorSatisfied(amr):
+	case primary == iamv1.MethodOIDC && policy.SecondFactorSatisfied(amr):
 		return nil
-	case slices.Contains(facts.Enrolled, v1alpha1.MethodTOTP), policy.SecondFactorRequired(facts.Settings, *facts.User, facts.Groups, facts.Client):
-		return []string{v1alpha1.MethodTOTP}
+	case slices.Contains(facts.Enrolled, iamv1.MethodTOTP), policy.SecondFactorRequired(facts.Settings, *facts.User, facts.Groups, facts.Client):
+		return []string{iamv1.MethodTOTP}
 	}
 	return nil
 }
 
-func afterProvider(_ v1alpha1.LoginState, name string, facts Facts) Step {
-	if !slices.ContainsFunc(facts.Providers, enabledProvider(name, v1alpha1.MethodOIDC)) {
+func afterProvider(_ iamv1.LoginState, name string, facts Facts) Step {
+	if !slices.ContainsFunc(facts.Providers, enabledProvider(name, iamv1.MethodOIDC)) {
 		return providersStep(facts, methods.FailureProviderError)
 	}
 	return Step{
-		State:     v1alpha1.LoginState{Step: methods.ChallengeRedirect, Primary: v1alpha1.MethodOIDC, Provider: name},
+		State:     iamv1.LoginState{Step: methods.ChallengeRedirect, Primary: iamv1.MethodOIDC, Provider: name},
 		Challenge: methods.Challenge{Type: methods.ChallengeRedirect},
-		Begin:     v1alpha1.MethodOIDC,
+		Begin:     iamv1.MethodOIDC,
 	}
 }
 
-func toRecovery(state v1alpha1.LoginState) Step {
+func toRecovery(state iamv1.LoginState) Step {
 	return Step{
 		State:     at(state, methods.ChallengeRecovery),
 		Challenge: methods.Challenge{Type: methods.ChallengeRecovery, Username: state.Username},
 	}
 }
 
-func afterRecoveryCodes(state v1alpha1.LoginState, facts Facts) Step {
+func afterRecoveryCodes(state iamv1.LoginState, facts Facts) Step {
 	return next(state, facts)
 }
 
-func resume(state v1alpha1.LoginState, facts Facts) Step {
+func resume(state iamv1.LoginState, facts Facts) Step {
 	switch state.Step {
 	case "", methods.ChallengeUsername:
 		return Start(facts)
@@ -144,21 +144,21 @@ func resume(state v1alpha1.LoginState, facts Facts) Step {
 	return ask(state, facts)
 }
 
-func resumeDevice(state v1alpha1.LoginState, device *v1alpha1.DeviceRequest) Step {
+func resumeDevice(state iamv1.LoginState, device *iamv1.DeviceRequest) Step {
 	if device == nil {
 		return failed(state, errorExpired)
 	}
 	return confirmDevice(state, *device)
 }
 
-func failed(state v1alpha1.LoginState, code string) Step {
+func failed(state iamv1.LoginState, code string) Step {
 	return Step{
-		State:     v1alpha1.LoginState{Step: methods.ChallengeErrorType, Username: state.Username, Error: code},
+		State:     iamv1.LoginState{Step: methods.ChallengeErrorType, Username: state.Username, Error: code},
 		Challenge: methods.Challenge{Type: methods.ChallengeErrorType, Error: challengeError(code)},
 	}
 }
 
-func retry(state v1alpha1.LoginState, code string, facts Facts) Step {
+func retry(state iamv1.LoginState, code string, facts Facts) Step {
 	current := at(state, state.Step)
 	current.Error = code
 	challenge := challengeFor(current, facts)
@@ -166,7 +166,7 @@ func retry(state v1alpha1.LoginState, code string, facts Facts) Step {
 	return Step{State: current, Challenge: challenge}
 }
 
-func guessed(state v1alpha1.LoginState, facts Facts) Step {
+func guessed(state iamv1.LoginState, facts Facts) Step {
 	counted := at(state, state.Step)
 	counted.Failures = state.Failures + 1
 	if counted.Failures >= maxSecondFactorGuesses {
@@ -175,7 +175,7 @@ func guessed(state v1alpha1.LoginState, facts Facts) Step {
 	return retry(counted, methods.FailureInvalidCode, facts)
 }
 
-func next(state v1alpha1.LoginState, facts Facts) Step {
+func next(state iamv1.LoginState, facts Facts) Step {
 	switch {
 	case facts.User != nil && facts.User.Spec.Disabled:
 		return failed(state, methods.FailureDisabled)
@@ -189,11 +189,11 @@ func next(state v1alpha1.LoginState, facts Facts) Step {
 	return Step{State: at(state, methods.ChallengeDone), Challenge: methods.Challenge{Type: methods.ChallengeDone}, Complete: true}
 }
 
-func ask(state v1alpha1.LoginState, facts Facts) Step {
+func ask(state iamv1.LoginState, facts Facts) Step {
 	return Step{State: state, Challenge: challengeFor(state, facts)}
 }
 
-func challengeFor(state v1alpha1.LoginState, facts Facts) methods.Challenge {
+func challengeFor(state iamv1.LoginState, facts Facts) methods.Challenge {
 	switch state.Step {
 	case methods.ChallengeTOTP:
 		return methods.Challenge{Type: methods.ChallengeTOTP, Username: state.Username, Methods: secondFactors(facts.Enrolled)}
@@ -203,14 +203,14 @@ func challengeFor(state v1alpha1.LoginState, facts Facts) methods.Challenge {
 	return methods.Challenge{Type: state.Step, Username: state.Username}
 }
 
-func recoveryCodesStep(state v1alpha1.LoginState) Step {
+func recoveryCodesStep(state iamv1.LoginState) Step {
 	return Step{
 		State:     at(state, stepRecoveryCodes),
 		Challenge: methods.Challenge{Type: methods.ChallengeTOTPEnroll, Username: state.Username},
 	}
 }
 
-func confirmDevice(state v1alpha1.LoginState, device v1alpha1.DeviceRequest) Step {
+func confirmDevice(state iamv1.LoginState, device iamv1.DeviceRequest) Step {
 	return Step{
 		State: state,
 		Challenge: methods.Challenge{
@@ -222,13 +222,13 @@ func confirmDevice(state v1alpha1.LoginState, device v1alpha1.DeviceRequest) Ste
 
 func providersStep(facts Facts, code string) Step {
 	return Step{
-		State:     v1alpha1.LoginState{Step: methods.ChallengeProviders, Error: code},
+		State:     iamv1.LoginState{Step: methods.ChallengeProviders, Error: code},
 		Challenge: methods.Challenge{Type: methods.ChallengeProviders, Providers: providerChoices(facts.Providers), Error: challengeError(code)},
 	}
 }
 
-func primaryDone(state v1alpha1.LoginState, method string, required []string) v1alpha1.LoginState {
-	return v1alpha1.LoginState{
+func primaryDone(state iamv1.LoginState, method string, required []string) iamv1.LoginState {
+	return iamv1.LoginState{
 		Step:      state.Step,
 		Username:  state.Username,
 		Provider:  state.Provider,
@@ -240,15 +240,15 @@ func primaryDone(state v1alpha1.LoginState, method string, required []string) v1
 	}
 }
 
-func factorDone(state v1alpha1.LoginState, method string) v1alpha1.LoginState {
+func factorDone(state iamv1.LoginState, method string) iamv1.LoginState {
 	done := at(state, state.Step)
 	done.Completed = append(slices.Clone(state.Completed), method)
 	done.Required = slices.Clone(state.Required[1:])
 	return done
 }
 
-func at(state v1alpha1.LoginState, step string) v1alpha1.LoginState {
-	return v1alpha1.LoginState{
+func at(state iamv1.LoginState, step string) iamv1.LoginState {
+	return iamv1.LoginState{
 		Step:      step,
 		Username:  state.Username,
 		Provider:  state.Provider,
@@ -262,31 +262,31 @@ func at(state v1alpha1.LoginState, step string) v1alpha1.LoginState {
 
 func primaryFor(facts Facts) (string, string) {
 	switch {
-	case facts.User != nil && slices.ContainsFunc(facts.Providers, enabledProvider(facts.User.Spec.Source, v1alpha1.MethodLDAP)):
-		return v1alpha1.MethodLDAP, facts.User.Spec.Source
+	case facts.User != nil && slices.ContainsFunc(facts.Providers, enabledProvider(facts.User.Spec.Source, iamv1.MethodLDAP)):
+		return iamv1.MethodLDAP, facts.User.Spec.Source
 	case facts.User == nil && len(facts.LDAPProviders) > 0:
-		return v1alpha1.MethodLDAP, facts.LDAPProviders[0]
+		return iamv1.MethodLDAP, facts.LDAPProviders[0]
 	}
-	return v1alpha1.MethodPassword, ""
+	return iamv1.MethodPassword, ""
 }
 
-func enabledProvider(name, kind string) func(v1alpha1.IdentityProvider) bool {
-	return func(provider v1alpha1.IdentityProvider) bool {
+func enabledProvider(name, kind string) func(iamv1.IdentityProvider) bool {
+	return func(provider iamv1.IdentityProvider) bool {
 		return provider.Name == name && provider.Spec.Type == kind && !provider.Spec.Disabled
 	}
 }
 
-func providerChoices(providers []v1alpha1.IdentityProvider) []methods.ProviderChoice {
+func providerChoices(providers []iamv1.IdentityProvider) []methods.ProviderChoice {
 	var choices []methods.ProviderChoice
 	for _, provider := range providers {
-		if enabledProvider(provider.Name, v1alpha1.MethodOIDC)(provider) {
+		if enabledProvider(provider.Name, iamv1.MethodOIDC)(provider) {
 			choices = append(choices, methods.ProviderChoice{Name: provider.Name, DisplayName: displayName(provider), Type: provider.Spec.Type})
 		}
 	}
 	return choices
 }
 
-func displayName(provider v1alpha1.IdentityProvider) string {
+func displayName(provider iamv1.IdentityProvider) string {
 	if provider.Spec.DisplayName != "" {
 		return provider.Spec.DisplayName
 	}
@@ -294,10 +294,10 @@ func displayName(provider v1alpha1.IdentityProvider) string {
 }
 
 func secondFactors(enrolled []string) []string {
-	if slices.Contains(enrolled, v1alpha1.MethodRecovery) {
-		return []string{v1alpha1.MethodTOTP, v1alpha1.MethodRecovery}
+	if slices.Contains(enrolled, iamv1.MethodRecovery) {
+		return []string{iamv1.MethodTOTP, iamv1.MethodRecovery}
 	}
-	return []string{v1alpha1.MethodTOTP}
+	return []string{iamv1.MethodTOTP}
 }
 
 func isGuessStep(step string) bool {
@@ -305,7 +305,7 @@ func isGuessStep(step string) bool {
 }
 
 func isSecondFactor(method string) bool {
-	return method == v1alpha1.MethodTOTP || method == v1alpha1.MethodRecovery
+	return method == iamv1.MethodTOTP || method == iamv1.MethodRecovery
 }
 
 func challengeError(code string) *methods.ChallengeError {

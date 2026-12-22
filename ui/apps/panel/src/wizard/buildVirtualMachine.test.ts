@@ -26,7 +26,7 @@ const disk: DiskValues = {
 describe("buildDiskVirtualMachine", () => {
   it("builds the exact object", () => {
     expect(buildDiskVirtualMachine(disk, context)).toEqual({
-      apiVersion: "bedrock.cloudyfolks.io/v1alpha1",
+      apiVersion: "compute.cloudyfolks.io/v1alpha1",
       kind: "VirtualMachine",
       metadata: { name: "web-1", namespace: "web-ns" },
       spec: {
@@ -86,7 +86,7 @@ describe("buildIsoVirtualMachine", () => {
 
   it("builds cdroms and firmware", () => {
     expect(buildIsoVirtualMachine(iso, context)).toEqual({
-      apiVersion: "bedrock.cloudyfolks.io/v1alpha1",
+      apiVersion: "compute.cloudyfolks.io/v1alpha1",
       kind: "VirtualMachine",
       metadata: { name: "win-1", namespace: "web-ns" },
       spec: {

@@ -11,7 +11,7 @@ import (
 	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	computev1 "github.com/cloudyfolks-io/bedrock/api/compute/v1alpha1"
 )
 
 func VNC(d Deps) func(ctx context.Context, c client.Client, key client.ObjectKey, w http.ResponseWriter, r *http.Request) {
@@ -36,7 +36,7 @@ func serveConsole(d Deps, ctx context.Context, c client.Client, key client.Objec
 		writeError(w, err)
 		return
 	}
-	if vm.Status.Phase != v1alpha1.VMPhaseRunning && vm.Status.Phase != v1alpha1.VMPhaseMigrating {
+	if vm.Status.Phase != computev1.VMPhaseRunning && vm.Status.Phase != computev1.VMPhaseMigrating {
 		writeError(w, conflict("the virtual machine is %s and must be Running", orUnknown(vm.Status.Phase)))
 		return
 	}

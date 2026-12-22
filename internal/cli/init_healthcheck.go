@@ -8,7 +8,8 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/network"
 )
 
@@ -23,8 +24,8 @@ const freshInstallHealthCheck = "true"
 // second init, or an init on an upgraded cluster, finds the Cluster and keeps
 // the Setting as it is. An existing value is never changed.
 func recordFreshInstallHealthCheck(ctx context.Context, c client.Client) error {
-	var cluster v1alpha1.Cluster
-	err := c.Get(ctx, client.ObjectKey{Name: v1alpha1.ClusterName}, &cluster)
+	var cluster platformv1.Cluster
+	err := c.Get(ctx, client.ObjectKey{Name: platformv1.ClusterName}, &cluster)
 	if err == nil {
 		return nil
 	}
@@ -32,11 +33,11 @@ func recordFreshInstallHealthCheck(ctx context.Context, c client.Client) error {
 		return err
 	}
 	key := network.SettingDefaultHealthCheck
-	desired := &v1alpha1.Setting{
-		ObjectMeta: metav1.ObjectMeta{Name: key, Labels: map[string]string{v1alpha1.LabelKind: "Setting", v1alpha1.LabelName: key}},
-		Spec:       v1alpha1.SettingSpec{Value: freshInstallHealthCheck},
+	desired := &platformv1.Setting{
+		ObjectMeta: metav1.ObjectMeta{Name: key, Labels: map[string]string{commonv1.LabelKind: "Setting", commonv1.LabelName: key}},
+		Spec:       platformv1.SettingSpec{Value: freshInstallHealthCheck},
 	}
-	return createOrUpdateSpec(ctx, c, desired, func(current *v1alpha1.Setting) {
+	return createOrUpdateSpec(ctx, c, desired, func(current *platformv1.Setting) {
 		if current.Spec.Value == "" {
 			current.Spec = desired.Spec
 		}

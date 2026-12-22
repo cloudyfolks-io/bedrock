@@ -1,7 +1,7 @@
 compute_prepare() {
   ssh-keygen -q -t ed25519 -N '' -f "$workdir/k1"
   kubectl -n "$NS" apply -f - <<KEY
-apiVersion: bedrock.cloudyfolks.io/v1alpha1
+apiVersion: compute.cloudyfolks.io/v1alpha1
 kind: SSHKey
 metadata:
   name: k1
@@ -18,7 +18,7 @@ KEY
 
 compute_volume() {
   kubectl -n "$NS" apply -f - <<VOLUME
-apiVersion: bedrock.cloudyfolks.io/v1alpha1
+apiVersion: storage.cloudyfolks.io/v1alpha1
 kind: Volume
 metadata:
   name: data1
@@ -32,7 +32,7 @@ VOLUME
 
 compute_vm() {
   kubectl -n "$NS" apply -f - <<SECURITYGROUP
-apiVersion: bedrock.cloudyfolks.io/v1alpha1
+apiVersion: network.cloudyfolks.io/v1alpha1
 kind: SecurityGroup
 metadata:
   name: web
@@ -49,7 +49,7 @@ spec:
 SECURITYGROUP
   wait_condition 180 securitygroup web Ready True -n "$NS"
   kubectl -n "$NS" apply -f - <<VM
-apiVersion: bedrock.cloudyfolks.io/v1alpha1
+apiVersion: compute.cloudyfolks.io/v1alpha1
 kind: VirtualMachine
 metadata:
   name: vm1
@@ -96,7 +96,7 @@ compute_hotplug() {
 
 compute_snapshot() {
   kubectl -n "$NS" apply -f - <<SNAPSHOT
-apiVersion: bedrock.cloudyfolks.io/v1alpha1
+apiVersion: storage.cloudyfolks.io/v1alpha1
 kind: VolumeSnapshot
 metadata:
   name: snap1
@@ -104,10 +104,10 @@ spec:
   volumeRef: data1
   retention: 1h
 SNAPSHOT
-  wait_jsonpath 180 Ready -n "$NS" get volumesnapshots.bedrock.cloudyfolks.io snap1 -o jsonpath='{.status.phase}'
+  wait_jsonpath 180 Ready -n "$NS" get volumesnapshots.storage.cloudyfolks.io snap1 -o jsonpath='{.status.phase}'
   expect_equal true "$(kubectl -n "$NS" get volumesnapshots.snapshot.storage.k8s.io snap1 -o jsonpath='{.status.readyToUse}')" "csi snapshot"
   kubectl -n "$NS" apply -f - <<VOLUME
-apiVersion: bedrock.cloudyfolks.io/v1alpha1
+apiVersion: storage.cloudyfolks.io/v1alpha1
 kind: Volume
 metadata:
   name: data1-restore
@@ -166,7 +166,7 @@ SCRIPT
 
 compute_size_vm_manifest() {
   cat <<VM
-apiVersion: bedrock.cloudyfolks.io/v1alpha1
+apiVersion: compute.cloudyfolks.io/v1alpha1
 kind: VirtualMachine
 metadata:
   name: size-vm
@@ -191,7 +191,7 @@ VM
 
 compute_boot_vm_manifest() {
   cat <<VM
-apiVersion: bedrock.cloudyfolks.io/v1alpha1
+apiVersion: compute.cloudyfolks.io/v1alpha1
 kind: VirtualMachine
 metadata:
   name: boot-vm
@@ -245,7 +245,7 @@ compute_size_cleanup() {
 
 compute_size_checks() {
   kubectl -n "$NS" apply -f - <<VOLUME
-apiVersion: bedrock.cloudyfolks.io/v1alpha1
+apiVersion: storage.cloudyfolks.io/v1alpha1
 kind: Volume
 metadata:
   name: hot1
@@ -286,7 +286,7 @@ compute_boot_cleanup() {
 
 compute_boot_checks() {
   kubectl -n "$NS" apply -f - <<VOLUME
-apiVersion: bedrock.cloudyfolks.io/v1alpha1
+apiVersion: storage.cloudyfolks.io/v1alpha1
 kind: Volume
 metadata:
   name: boot1

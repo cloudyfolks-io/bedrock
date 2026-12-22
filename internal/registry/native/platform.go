@@ -26,7 +26,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/addons"
 	"github.com/cloudyfolks-io/bedrock/internal/objectstorage"
 	"github.com/cloudyfolks-io/bedrock/internal/objectstorage/s3"
@@ -66,7 +67,7 @@ func (r *PlatformReconciler) random() io.Reader {
 
 // available reports the public hosts of an enabled add-on.
 func available(ctx context.Context, c client.Reader) (host, cacheHost string, ok bool, err error) {
-	var addon v1alpha1.Addon
+	var addon platformv1.Addon
 	err = c.Get(ctx, client.ObjectKey{Name: addons.RegistryNative}, &addon)
 	if apierrors.IsNotFound(err) {
 		return "", "", false, nil
@@ -86,7 +87,7 @@ func available(ctx context.Context, c client.Reader) (host, cacheHost string, ok
 }
 
 func (r *PlatformReconciler) Reconcile(ctx context.Context, _ ctrl.Request) (ctrl.Result, error) {
-	var addon v1alpha1.Addon
+	var addon platformv1.Addon
 	err := r.Client.Get(ctx, client.ObjectKey{Name: addons.RegistryNative}, &addon)
 	if apierrors.IsNotFound(err) || (err == nil && !addon.Spec.Enabled) {
 		return ctrl.Result{RequeueAfter: steadyRequeue}, nil
@@ -106,11 +107,11 @@ func (r *PlatformReconciler) Reconcile(ctx context.Context, _ ctrl.Request) (ctr
 	live := meta.FindStatusCondition(addon.Status.Conditions, ConditionRuntime)
 	if live == nil || live.Status != condition.Status || live.Reason != condition.Reason || live.Message != condition.Message {
 		conditions := []metav1.Condition{}
-		v1alpha1.SetCondition(&conditions, condition)
-		status := &v1alpha1.Addon{
-			TypeMeta:   metav1.TypeMeta{APIVersion: v1alpha1.GroupVersion.String(), Kind: "Addon"},
+		commonv1.SetCondition(&conditions, condition)
+		status := &platformv1.Addon{
+			TypeMeta:   metav1.TypeMeta{APIVersion: platformv1.GroupVersion.String(), Kind: "Addon"},
 			ObjectMeta: metav1.ObjectMeta{Name: addon.Name},
-			Status:     v1alpha1.AddonStatus{CommonStatus: v1alpha1.CommonStatus{Conditions: conditions}},
+			Status:     platformv1.AddonStatus{CommonStatus: commonv1.CommonStatus{Conditions: conditions}},
 		}
 		if err := ssa.ApplyStatus(ctx, r.Client, status, fieldManager); err != nil {
 			logf.FromContext(ctx).Error(err, "write the native registry runtime condition")
@@ -121,7 +122,7 @@ func (r *PlatformReconciler) Reconcile(ctx context.Context, _ ctrl.Request) (ctr
 
 // converge returns a reason with an error that the administrator can fix or
 // that passes with time. An error without a reason is retried with backoff.
-func (r *PlatformReconciler) converge(ctx context.Context, addon v1alpha1.Addon) (string, error) {
+func (r *PlatformReconciler) converge(ctx context.Context, addon platformv1.Addon) (string, error) {
 	values, err := settings.Effective(ctx, r.Client)
 	if err != nil {
 		return "", err
@@ -133,7 +134,7 @@ func (r *PlatformReconciler) converge(ctx context.Context, addon v1alpha1.Addon)
 	}
 	namespace := &corev1.Namespace{
 		TypeMeta:   metav1.TypeMeta{APIVersion: "v1", Kind: "Namespace"},
-		ObjectMeta: metav1.ObjectMeta{Name: Namespace, Labels: map[string]string{v1alpha1.LabelKind: "Addon", v1alpha1.LabelName: addons.RegistryNative}},
+		ObjectMeta: metav1.ObjectMeta{Name: Namespace, Labels: map[string]string{commonv1.LabelKind: "Addon", commonv1.LabelName: addons.RegistryNative}},
 	}
 	if err := ssa.Apply(ctx, r.Client, namespace, fieldManager); err != nil {
 		return "", err
@@ -387,8 +388,8 @@ func (r *PlatformReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	})
 	named := predicate.NewPredicateFuncs(func(obj client.Object) bool { return obj.GetName() == addons.RegistryNative })
 	return ctrl.NewControllerManagedBy(mgr).Named("registry-native-platform").
-		For(&v1alpha1.Addon{}, builder.WithPredicates(named, predicate.Or(predicate.GenerationChangedPredicate{}, predicate.AnnotationChangedPredicate{}))).
-		Watches(&v1alpha1.Setting{}, toAddon, builder.WithPredicates(predicate.NewPredicateFuncs(watchedSetting))).
+		For(&platformv1.Addon{}, builder.WithPredicates(named, predicate.Or(predicate.GenerationChangedPredicate{}, predicate.AnnotationChangedPredicate{}))).
+		Watches(&platformv1.Setting{}, toAddon, builder.WithPredicates(predicate.NewPredicateFuncs(watchedSetting))).
 		Complete(r)
 }
 

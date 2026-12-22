@@ -50,7 +50,7 @@ func TestDocsNameTheKindsTheSecretsAndTheQuotaKey(t *testing.T) {
 	text := databaseDoc(t)
 	for _, name := range []string{
 		"DatabaseVersion", "DatabaseClass", "DatabaseUser", "DatabaseSchema", "bedrock-dbaas", "bedrock-database-ca", "database-backups-s3",
-		"count/databases.bedrock.cloudyfolks.io", "tombstone-", "bedrock.cloudyfolks.io/reset-password", "bedrock.cloudyfolks.io/delete-after",
+		"count/databases.database.cloudyfolks.io", "tombstone-", "bedrock.cloudyfolks.io/reset-password", "bedrock.cloudyfolks.io/delete-after",
 		"kube-vip.io/loadbalancerIPs", "<name>-admin", "<name>-db", "<name>-endpoint",
 	} {
 		if !strings.Contains(text, name) {

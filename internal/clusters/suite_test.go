@@ -22,7 +22,11 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	bedrockapi "github.com/cloudyfolks-io/bedrock/api"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	computev1 "github.com/cloudyfolks-io/bedrock/api/compute/v1alpha1"
+	networkv1 "github.com/cloudyfolks-io/bedrock/api/network/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/network"
 	"github.com/cloudyfolks-io/bedrock/internal/network/fabric"
 )
@@ -58,7 +62,7 @@ func fixtureScheme(t *testing.T) *runtime.Scheme {
 	if err := policyv1.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
 	}
-	if err := v1alpha1.AddToScheme(scheme); err != nil {
+	if err := bedrockapi.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
 	}
 	scheme.AddKnownTypeWithName(fabric.IPGVK, &unstructured.Unstructured{})
@@ -67,34 +71,34 @@ func fixtureScheme(t *testing.T) *runtime.Scheme {
 }
 
 func ready() []metav1.Condition {
-	return []metav1.Condition{{Type: v1alpha1.ConditionReady, Status: metav1.ConditionTrue, Reason: "Ready", LastTransitionTime: metav1.NewTime(epoch)}}
+	return []metav1.Condition{{Type: commonv1.ConditionReady, Status: metav1.ConditionTrue, Reason: "Ready", LastTransitionTime: metav1.NewTime(epoch)}}
 }
 
 func fixtureObjects() []client.Object {
 	external := append(ready(), metav1.Condition{Type: network.ConditionExternalReady, Status: metav1.ConditionTrue, Reason: "Connected", LastTransitionTime: metav1.NewTime(epoch)})
 	return []client.Object{
-		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: fixtureNamespace, Labels: map[string]string{v1alpha1.LabelTenant: "acme", v1alpha1.LabelProject: "web"}}},
-		&v1alpha1.Addon{ObjectMeta: metav1.ObjectMeta{Name: "clusters"}, Spec: v1alpha1.AddonSpec{Enabled: true}},
+		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: fixtureNamespace, Labels: map[string]string{commonv1.LabelTenant: "acme", commonv1.LabelProject: "web"}}},
+		&platformv1.Addon{ObjectMeta: metav1.ObjectMeta{Name: "clusters"}, Spec: platformv1.AddonSpec{Enabled: true}},
 		&nodev1.RuntimeClass{ObjectMeta: metav1.ObjectMeta{Name: "kata"}, Handler: "kata"},
-		&v1alpha1.Network{
+		&networkv1.Network{
 			ObjectMeta: metav1.ObjectMeta{Name: fixtureNetwork},
-			Spec:       v1alpha1.NetworkSpec{EnableExternal: true},
-			Status:     v1alpha1.NetworkStatus{VPC: fixtureNetwork, CommonStatus: v1alpha1.CommonStatus{Conditions: external}},
+			Spec:       networkv1.NetworkSpec{EnableExternal: true},
+			Status:     networkv1.NetworkStatus{VPC: fixtureNetwork, CommonStatus: commonv1.CommonStatus{Conditions: external}},
 		},
-		&v1alpha1.Subnet{
+		&networkv1.Subnet{
 			ObjectMeta: metav1.ObjectMeta{Namespace: fixtureNamespace, Name: "default"},
-			Spec:       v1alpha1.SubnetSpec{NetworkRef: fixtureNetwork, CIDR: "10.100.0.0/24"},
-			Status:     v1alpha1.SubnetStatus{CommonStatus: v1alpha1.CommonStatus{Conditions: ready()}},
+			Spec:       networkv1.SubnetSpec{NetworkRef: fixtureNetwork, CIDR: "10.100.0.0/24"},
+			Status:     networkv1.SubnetStatus{CommonStatus: commonv1.CommonStatus{Conditions: ready()}},
 		},
 		securityGroup("k8s"),
 		securityGroup("extra"),
 	}
 }
 
-func securityGroup(name string) *v1alpha1.SecurityGroup {
-	return &v1alpha1.SecurityGroup{
+func securityGroup(name string) *networkv1.SecurityGroup {
+	return &networkv1.SecurityGroup{
 		ObjectMeta: metav1.ObjectMeta{Namespace: fixtureNamespace, Name: name},
-		Status:     v1alpha1.SecurityGroupStatus{CommonStatus: v1alpha1.CommonStatus{Conditions: ready()}},
+		Status:     networkv1.SecurityGroupStatus{CommonStatus: commonv1.CommonStatus{Conditions: ready()}},
 	}
 }
 
@@ -104,7 +108,7 @@ func newHarness(t *testing.T, objects ...client.Object) *harness {
 	h.client = fake.NewClientBuilder().
 		WithScheme(fixtureScheme(t)).
 		WithObjects(append(fixtureObjects(), objects...)...).
-		WithStatusSubresource(&v1alpha1.KubernetesCluster{}, &v1alpha1.VirtualMachine{}, &v1alpha1.Subnet{}, &v1alpha1.Network{}, &v1alpha1.SecurityGroup{}).
+		WithStatusSubresource(&computev1.KubernetesCluster{}, &computev1.VirtualMachine{}, &networkv1.Subnet{}, &networkv1.Network{}, &networkv1.SecurityGroup{}).
 		WithInterceptorFuncs(h.interceptors()).
 		Build()
 	h.r = h.newReconciler()
@@ -119,11 +123,11 @@ func objectLabel(obj client.Object) string {
 	kind := obj.GetObjectKind().GroupVersionKind().Kind
 	if kind == "" {
 		switch obj.(type) {
-		case *v1alpha1.KubernetesCluster:
+		case *computev1.KubernetesCluster:
 			kind = "KubernetesCluster"
 		case *corev1.Secret:
 			kind = "Secret"
-		case *v1alpha1.VirtualMachine:
+		case *computev1.VirtualMachine:
 			kind = "VirtualMachine"
 		}
 	}
@@ -194,13 +198,13 @@ func (h *harness) eventsSince(mark int) []string {
 	return append([]string{}, (*h.events)[mark:]...)
 }
 
-func testCluster2(name string) *v1alpha1.KubernetesCluster {
+func testCluster2(name string) *computev1.KubernetesCluster {
 	cluster := testCluster()
 	cluster.Name = name
 	cluster.Namespace = fixtureNamespace
 	cluster.UID = types.UID("uid-" + name)
 	cluster.CreationTimestamp = metav1.NewTime(epoch)
-	cluster.Spec.Network = v1alpha1.KubernetesClusterNetwork{SubnetRef: "default", PodCIDR: "100.64.0.0/16", ServiceCIDR: "100.65.0.0/16"}
+	cluster.Spec.Network = computev1.KubernetesClusterNetwork{SubnetRef: "default", PodCIDR: "100.64.0.0/16", ServiceCIDR: "100.65.0.0/16"}
 	return &cluster
 }
 
@@ -220,9 +224,9 @@ func (h *harness) reconcile(name string) ctrl.Result {
 	return result
 }
 
-func (h *harness) cluster(name string) v1alpha1.KubernetesCluster {
+func (h *harness) cluster(name string) computev1.KubernetesCluster {
 	h.t.Helper()
-	var cluster v1alpha1.KubernetesCluster
+	var cluster computev1.KubernetesCluster
 	if err := h.client.Get(context.Background(), client.ObjectKey{Namespace: fixtureNamespace, Name: name}, &cluster); err != nil {
 		h.t.Fatal(err)
 	}
@@ -232,7 +236,7 @@ func (h *harness) cluster(name string) v1alpha1.KubernetesCluster {
 func (h *harness) readyReason(name string) (string, string) {
 	h.t.Helper()
 	for _, condition := range h.cluster(name).Status.Conditions {
-		if condition.Type == v1alpha1.ConditionReady {
+		if condition.Type == commonv1.ConditionReady {
 			return string(condition.Status), condition.Reason
 		}
 	}
@@ -262,9 +266,9 @@ func (h *harness) tokenRequest(name string) (*unstructured.Unstructured, bool) {
 	return h.object(joinTokenGVK, name)
 }
 
-func (h *harness) vm(name string) (v1alpha1.VirtualMachine, bool) {
+func (h *harness) vm(name string) (computev1.VirtualMachine, bool) {
 	h.t.Helper()
-	var vm v1alpha1.VirtualMachine
+	var vm computev1.VirtualMachine
 	err := h.client.Get(context.Background(), client.ObjectKey{Namespace: fixtureNamespace, Name: name}, &vm)
 	if apierrors.IsNotFound(err) {
 		return vm, false
@@ -343,7 +347,7 @@ func (h *harness) setVMPhase(name, phase string) {
 	}
 }
 
-func (h *harness) setSpec(name string, change func(*v1alpha1.KubernetesCluster)) {
+func (h *harness) setSpec(name string, change func(*computev1.KubernetesCluster)) {
 	h.t.Helper()
 	cluster := h.cluster(name)
 	change(&cluster)

@@ -15,7 +15,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	iamv1 "github.com/cloudyfolks-io/bedrock/api/iam/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/authn/httpjson"
 	"github.com/cloudyfolks-io/bedrock/internal/authn/login"
 	"github.com/cloudyfolks-io/bedrock/internal/authn/methods"
@@ -42,9 +42,9 @@ type Deps struct {
 }
 
 type caller struct {
-	session v1alpha1.Session
+	session iamv1.Session
 	cookie  string
-	user    v1alpha1.User
+	user    iamv1.User
 }
 
 type action func(w http.ResponseWriter, r *http.Request, deps Deps, who caller)
@@ -155,7 +155,7 @@ func show(w http.ResponseWriter, r *http.Request, deps Deps, who caller) {
 		internal(w, r, err)
 		return
 	}
-	var credentials v1alpha1.CredentialList
+	var credentials iamv1.CredentialList
 	if err := deps.Client.List(r.Context(), &credentials, client.InNamespace(release.SystemNamespace), client.MatchingFields{"spec.userRef": who.user.Name}); err != nil {
 		internal(w, r, err)
 		return
@@ -178,7 +178,7 @@ func changePassword(w http.ResponseWriter, r *http.Request, deps Deps, who calle
 		httpjson.WriteError(w, http.StatusBadRequest, weak.Code)
 		return
 	}
-	result, err := complete(r, deps, who, v1alpha1.MethodPassword, methods.Answer{Type: methods.ChallengePassword, Username: who.user.Spec.Username, Password: body.Current})
+	result, err := complete(r, deps, who, iamv1.MethodPassword, methods.Answer{Type: methods.ChallengePassword, Username: who.user.Spec.Username, Password: body.Current})
 	if err != nil {
 		internal(w, r, err)
 		return
@@ -203,7 +203,7 @@ func changePassword(w http.ResponseWriter, r *http.Request, deps Deps, who calle
 // browser that changed the password stays signed in.
 func RevokeLogins(ctx context.Context, c client.Client, user, keep string) error {
 	byUser := []client.ListOption{client.InNamespace(release.SystemNamespace), client.MatchingFields{"spec.userRef": user}}
-	var apiTokens v1alpha1.APITokenList
+	var apiTokens iamv1.APITokenList
 	if err := c.List(ctx, &apiTokens, byUser...); err != nil {
 		return err
 	}
@@ -212,7 +212,7 @@ func RevokeLogins(ctx context.Context, c client.Client, user, keep string) error
 			return err
 		}
 	}
-	var tokens v1alpha1.RefreshTokenList
+	var tokens iamv1.RefreshTokenList
 	if err := c.List(ctx, &tokens, byUser...); err != nil {
 		return err
 	}
@@ -224,7 +224,7 @@ func RevokeLogins(ctx context.Context, c client.Client, user, keep string) error
 			return err
 		}
 	}
-	var sessions v1alpha1.SessionList
+	var sessions iamv1.SessionList
 	if err := c.List(ctx, &sessions, byUser...); err != nil {
 		return err
 	}
@@ -240,7 +240,7 @@ func RevokeLogins(ctx context.Context, c client.Client, user, keep string) error
 }
 
 func beginTOTP(w http.ResponseWriter, r *http.Request, deps Deps, who caller) {
-	enrolled, err := hasEnrolled(r.Context(), deps.Client, who.user.Name, v1alpha1.MethodTOTP)
+	enrolled, err := hasEnrolled(r.Context(), deps.Client, who.user.Name, iamv1.MethodTOTP)
 	if err != nil {
 		internal(w, r, err)
 		return
@@ -249,11 +249,11 @@ func beginTOTP(w http.ResponseWriter, r *http.Request, deps Deps, who caller) {
 		httpjson.WriteError(w, http.StatusConflict, "already_enrolled")
 		return
 	}
-	if err := deleteCredential(r.Context(), deps.Client, who.user.Name, v1alpha1.MethodTOTP); err != nil {
+	if err := deleteCredential(r.Context(), deps.Client, who.user.Name, iamv1.MethodTOTP); err != nil {
 		internal(w, r, err)
 		return
 	}
-	enrollment, err := enroll(r.Context(), deps, who, v1alpha1.MethodTOTP)
+	enrollment, err := enroll(r.Context(), deps, who, iamv1.MethodTOTP)
 	if err != nil {
 		internal(w, r, err)
 		return
@@ -271,7 +271,7 @@ func verifyTOTP(w http.ResponseWriter, r *http.Request, deps Deps, who caller) {
 		httpjson.WriteDecodeError(w, err)
 		return
 	}
-	result, err := complete(r, deps, who, v1alpha1.MethodTOTP, methods.Answer{Type: methods.ChallengeTOTP, Code: body.Code})
+	result, err := complete(r, deps, who, iamv1.MethodTOTP, methods.Answer{Type: methods.ChallengeTOTP, Code: body.Code})
 	if err != nil {
 		internal(w, r, err)
 		return
@@ -294,11 +294,11 @@ func removeTOTP(w http.ResponseWriter, r *http.Request, deps Deps, who caller) {
 		internal(w, r, err)
 		return
 	}
-	if policy.SecondFactorRequired(settings, who.user, groups, v1alpha1.OAuthClient{}) {
+	if policy.SecondFactorRequired(settings, who.user, groups, iamv1.OAuthClient{}) {
 		httpjson.WriteError(w, http.StatusConflict, "second_factor_required")
 		return
 	}
-	for _, method := range []string{v1alpha1.MethodTOTP, v1alpha1.MethodRecovery} {
+	for _, method := range []string{iamv1.MethodTOTP, iamv1.MethodRecovery} {
 		if err := deleteCredential(r.Context(), deps.Client, who.user.Name, method); err != nil {
 			internal(w, r, err)
 			return
@@ -308,7 +308,7 @@ func removeTOTP(w http.ResponseWriter, r *http.Request, deps Deps, who caller) {
 }
 
 func newRecoveryCodes(w http.ResponseWriter, r *http.Request, deps Deps, who caller) {
-	enrolled, err := hasEnrolled(r.Context(), deps.Client, who.user.Name, v1alpha1.MethodTOTP)
+	enrolled, err := hasEnrolled(r.Context(), deps.Client, who.user.Name, iamv1.MethodTOTP)
 	if err != nil {
 		internal(w, r, err)
 		return
@@ -325,7 +325,7 @@ func answerRecoveryCodes(w http.ResponseWriter, r *http.Request, deps Deps, who 
 		refuse(w, methods.FailureRateLimited)
 		return
 	}
-	enrollment, err := enroll(r.Context(), deps, who, v1alpha1.MethodRecovery)
+	enrollment, err := enroll(r.Context(), deps, who, iamv1.MethodRecovery)
 	if err != nil {
 		internal(w, r, err)
 		return
@@ -334,7 +334,7 @@ func answerRecoveryCodes(w http.ResponseWriter, r *http.Request, deps Deps, who 
 }
 
 func listSessions(w http.ResponseWriter, r *http.Request, deps Deps, who caller) {
-	var sessions v1alpha1.SessionList
+	var sessions iamv1.SessionList
 	if err := deps.Client.List(r.Context(), &sessions, client.InNamespace(release.SystemNamespace), client.MatchingFields{"spec.userRef": who.user.Name}); err != nil {
 		internal(w, r, err)
 		return
@@ -371,23 +371,23 @@ func logout(w http.ResponseWriter, r *http.Request, deps Deps, who caller) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-func ownSession(ctx context.Context, c client.Client, who caller, id string) (v1alpha1.Session, bool, error) {
+func ownSession(ctx context.Context, c client.Client, who caller, id string) (iamv1.Session, bool, error) {
 	if !validID(id) {
-		return v1alpha1.Session{}, false, nil
+		return iamv1.Session{}, false, nil
 	}
-	var session v1alpha1.Session
+	var session iamv1.Session
 	err := c.Get(ctx, clientKey(id), &session)
 	switch {
 	case apierrors.IsNotFound(err):
-		return v1alpha1.Session{}, false, nil
+		return iamv1.Session{}, false, nil
 	case err != nil:
-		return v1alpha1.Session{}, false, err
+		return iamv1.Session{}, false, err
 	}
 	return session, session.Spec.UserRef == who.user.Name, nil
 }
 
-func endSession(ctx context.Context, c client.Client, session v1alpha1.Session) error {
-	var tokens v1alpha1.RefreshTokenList
+func endSession(ctx context.Context, c client.Client, session iamv1.Session) error {
+	var tokens iamv1.RefreshTokenList
 	if err := c.List(ctx, &tokens, client.InNamespace(release.SystemNamespace), client.MatchingFields{"spec.userRef": session.Spec.UserRef}); err != nil {
 		return err
 	}
@@ -403,8 +403,8 @@ func endSession(ctx context.Context, c client.Client, session v1alpha1.Session) 
 }
 
 func hasEnrolled(ctx context.Context, c client.Client, user, method string) (bool, error) {
-	var credential v1alpha1.Credential
-	err := c.Get(ctx, clientKey(v1alpha1.CredentialName(user, method)), &credential)
+	var credential iamv1.Credential
+	err := c.Get(ctx, clientKey(iamv1.CredentialName(user, method)), &credential)
 	switch {
 	case apierrors.IsNotFound(err):
 		return false, nil
@@ -415,8 +415,8 @@ func hasEnrolled(ctx context.Context, c client.Client, user, method string) (boo
 }
 
 func deleteCredential(ctx context.Context, c client.Client, user, method string) error {
-	var credential v1alpha1.Credential
-	err := c.Get(ctx, clientKey(v1alpha1.CredentialName(user, method)), &credential)
+	var credential iamv1.Credential
+	err := c.Get(ctx, clientKey(iamv1.CredentialName(user, method)), &credential)
 	switch {
 	case apierrors.IsNotFound(err):
 		return nil
@@ -458,7 +458,7 @@ func registered(deps Deps, name string) (methods.Method, error) {
 	return method, nil
 }
 
-func viewUser(user v1alpha1.User, groups []string) userView {
+func viewUser(user iamv1.User, groups []string) userView {
 	return userView{
 		Name:        user.Name,
 		Username:    user.Spec.Username,
@@ -469,7 +469,7 @@ func viewUser(user v1alpha1.User, groups []string) userView {
 	}
 }
 
-func viewMethods(credentials []v1alpha1.Credential) []methodView {
+func viewMethods(credentials []iamv1.Credential) []methodView {
 	views := make([]methodView, 0, len(credentials))
 	for _, credential := range credentials {
 		if credential.Status.EnrolledAt != nil {
@@ -480,7 +480,7 @@ func viewMethods(credentials []v1alpha1.Credential) []methodView {
 	return views
 }
 
-func viewSessions(sessions []v1alpha1.Session, current string, now time.Time) []sessionView {
+func viewSessions(sessions []iamv1.Session, current string, now time.Time) []sessionView {
 	views := make([]sessionView, 0, len(sessions))
 	for _, session := range sessions {
 		if !now.Before(session.Spec.ExpiresAt.Time) {

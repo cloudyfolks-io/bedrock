@@ -18,7 +18,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/release"
 	"github.com/cloudyfolks-io/bedrock/internal/roles"
 )
@@ -214,7 +214,7 @@ func TestApplyReplacesOVSBeforeWaitingForFabricPinger(t *testing.T) {
 	if err := c.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: release.SystemNamespace}}); err != nil {
 		t.Fatal(err)
 	}
-	createClusterWithStatus(t, ctx, c, v1alpha1.ClusterStatus{Version: "v0.0.9"})
+	createClusterWithStatus(t, ctx, c, platformv1.ClusterStatus{Version: "v0.0.9"})
 	addMasterNode(t, c, "node-a", "10.0.10.11")
 	ovs := createOVSDaemonSet(t, ctx, c)
 	createPod(t, ctx, c, ovsPod("ovs-ovn-a", "node-a", "old", true))
@@ -334,7 +334,7 @@ func TestWaitForAddon(t *testing.T) {
 	if err := c.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: release.SystemNamespace}}); err != nil {
 		t.Fatal(err)
 	}
-	createClusterWithStatus(t, ctx, c, v1alpha1.ClusterStatus{Version: "v0.0.9"})
+	createClusterWithStatus(t, ctx, c, platformv1.ClusterStatus{Version: "v0.0.9"})
 	cluster := getCluster(t, ctx, c)
 	env := rolloutEnv{Client: c, PollInterval: 50 * time.Millisecond}
 
@@ -390,7 +390,7 @@ func TestApplyReleaseUsesThePodMTUOfTheCluster(t *testing.T) {
 	if err := c.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: release.SystemNamespace}}); err != nil {
 		t.Fatal(err)
 	}
-	createClusterWithStatus(t, ctx, c, v1alpha1.ClusterStatus{Version: "v0.0.9"})
+	createClusterWithStatus(t, ctx, c, platformv1.ClusterStatus{Version: "v0.0.9"})
 	cluster := getCluster(t, ctx, c)
 	cluster.Spec.PodMTU = 1500
 	if err := c.Update(ctx, &cluster); err != nil {

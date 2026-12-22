@@ -14,7 +14,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	databasev1 "github.com/cloudyfolks-io/bedrock/api/database/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/database/exec"
 	"github.com/cloudyfolks-io/bedrock/internal/database/postgres"
 )
@@ -46,7 +46,7 @@ func TestBootstrapRunsOnceAndIsRecorded(t *testing.T) {
 	recorder := &scripts{}
 	must(t, EnsureBootstrapped(ctx, c, recorder.run, execTimeout, db))
 	must(t, EnsureBootstrapped(ctx, c, recorder.run, execTimeout, db))
-	var fresh v1alpha1.Database
+	var fresh databasev1.Database
 	must(t, c.Get(ctx, client.ObjectKeyFromObject(db), &fresh))
 	if recorder.count() != 1 || !Bootstrapped(fresh) {
 		t.Fatalf("runs %d bootstrapped %v", recorder.count(), Bootstrapped(fresh))
@@ -76,7 +76,7 @@ func TestSyncAdminOfAFreshDatabaseRunsNothing(t *testing.T) {
 func TestSyncAdminAfterARestoreResetsThePasswordOnce(t *testing.T) {
 	c := startEnv(t)
 	ctx := context.Background()
-	db, project := storedDatabase(t, c, func(db *v1alpha1.Database) { db.Spec.Restore = &v1alpha1.DatabaseRestore{SourceUID: "old"} })
+	db, project := storedDatabase(t, c, func(db *databasev1.Database) { db.Spec.Restore = &databasev1.DatabaseRestore{SourceUID: "old"} })
 	must(t, EnsureEngineSecrets(ctx, c, *db, project))
 	state, err := ReadAdmin(ctx, c, *db)
 	must(t, err)
@@ -91,8 +91,8 @@ func TestSyncAdminAfterARestoreResetsThePasswordOnce(t *testing.T) {
 func TestSyncAdminResetsOnAChangeOfTheAnnotationOnly(t *testing.T) {
 	c := startEnv(t)
 	ctx := context.Background()
-	db, project := storedDatabase(t, c, func(db *v1alpha1.Database) {
-		db.Annotations = map[string]string{v1alpha1.AnnotationResetPassword: "first"}
+	db, project := storedDatabase(t, c, func(db *databasev1.Database) {
+		db.Annotations = map[string]string{databasev1.AnnotationResetPassword: "first"}
 	})
 	must(t, EnsureEngineSecrets(ctx, c, *db, project))
 	recorder := &scripts{}
@@ -102,7 +102,7 @@ func TestSyncAdminResetsOnAChangeOfTheAnnotationOnly(t *testing.T) {
 	}
 	before, _ := ReadAdmin(ctx, c, *db)
 
-	db.Annotations[v1alpha1.AnnotationResetPassword] = "second"
+	db.Annotations[databasev1.AnnotationResetPassword] = "second"
 	must(t, SyncAdmin(ctx, c, recorder.run, execTimeout, *db))
 	after, _ := ReadAdmin(ctx, c, *db)
 	if recorder.count() != 1 || after.Password == before.Password || !after.Synced || after.Applied != "second" {
@@ -129,7 +129,7 @@ func (f *failingOnce) run(context.Context, string) (string, error) {
 func TestSyncAdminRetriesTheEngineStepAfterAFailure(t *testing.T) {
 	c := startEnv(t)
 	ctx := context.Background()
-	db, project := storedDatabase(t, c, func(db *v1alpha1.Database) { db.Spec.Restore = &v1alpha1.DatabaseRestore{SourceUID: "old"} })
+	db, project := storedDatabase(t, c, func(db *databasev1.Database) { db.Spec.Restore = &databasev1.DatabaseRestore{SourceUID: "old"} })
 	must(t, EnsureEngineSecrets(ctx, c, *db, project))
 	runner := &failingOnce{}
 	if err := SyncAdmin(ctx, c, runner.run, execTimeout, *db); err == nil {
@@ -158,7 +158,7 @@ func (r *recordingExecutor) Exec(_ context.Context, request exec.Request) (exec.
 func TestNoPasswordReachesTheCommandLineTheScriptOrTheLog(t *testing.T) {
 	c := startEnv(t)
 	ctx := context.Background()
-	db, project := storedDatabase(t, c, func(db *v1alpha1.Database) { db.Spec.Restore = &v1alpha1.DatabaseRestore{SourceUID: "old"} })
+	db, project := storedDatabase(t, c, func(db *databasev1.Database) { db.Spec.Restore = &databasev1.DatabaseRestore{SourceUID: "old"} })
 	must(t, EnsureEngineSecrets(ctx, c, *db, project))
 	state, err := ReadAdmin(ctx, c, *db)
 	must(t, err)

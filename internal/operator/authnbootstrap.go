@@ -11,7 +11,8 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	iamv1 "github.com/cloudyfolks-io/bedrock/api/iam/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/authn/apiserver"
 	"github.com/cloudyfolks-io/bedrock/internal/authn/secret"
 	"github.com/cloudyfolks-io/bedrock/internal/release"
@@ -37,7 +38,7 @@ func WebhookTokenSecret(bearer string) *corev1.Secret {
 		ObjectMeta: metav1.ObjectMeta{
 			Namespace: release.SystemNamespace,
 			Name:      apiserver.TokenSecretName,
-			Labels:    map[string]string{v1alpha1.LabelAuthn: "true", v1alpha1.LabelKind: "WebhookToken", v1alpha1.LabelName: apiserver.TokenSecretName},
+			Labels:    map[string]string{commonv1.LabelAuthn: "true", commonv1.LabelKind: "WebhookToken", commonv1.LabelName: apiserver.TokenSecretName},
 		},
 		Type: corev1.SecretTypeOpaque,
 		Data: map[string][]byte{WebhookTokenKey: []byte(bearer)},
@@ -67,7 +68,7 @@ func ConsoleClientSecret(random io.Reader) (*corev1.Secret, error) {
 		ObjectMeta: metav1.ObjectMeta{
 			Namespace: release.SystemNamespace,
 			Name:      ConsoleSecretName,
-			Labels:    map[string]string{v1alpha1.LabelAuthn: "true", v1alpha1.LabelKind: "ConsoleClientSecret", v1alpha1.LabelName: ConsoleSecretName},
+			Labels:    map[string]string{commonv1.LabelAuthn: "true", commonv1.LabelKind: "ConsoleClientSecret", commonv1.LabelName: ConsoleSecretName},
 		},
 		Type: corev1.SecretTypeOpaque,
 		Data: map[string][]byte{ConsoleClientSecretKey: []byte(value)},
@@ -100,7 +101,7 @@ func createIfAbsent(ctx context.Context, c client.Client, key client.ObjectKey, 
 	if err != nil {
 		return err
 	}
-	err = c.Create(ctx, created, client.FieldOwner(v1alpha1.AuthnFieldManager))
+	err = c.Create(ctx, created, client.FieldOwner(iamv1.AuthnFieldManager))
 	if apierrors.IsAlreadyExists(err) || apierrors.IsNotFound(err) {
 		return nil
 	}

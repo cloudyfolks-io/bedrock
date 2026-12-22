@@ -19,7 +19,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	computev1 "github.com/cloudyfolks-io/bedrock/api/compute/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/proxy"
 )
 
@@ -82,16 +83,16 @@ func uploadClient(t *testing.T, recorder *tokenRecorder, objects ...client.Objec
 	}).Build()
 }
 
-func uploadImage(phase string) *v1alpha1.Image {
-	return &v1alpha1.Image{
+func uploadImage(phase string) *computev1.Image {
+	return &computev1.Image{
 		ObjectMeta: metav1.ObjectMeta{Name: "disk", Namespace: "acme-web"},
-		Spec:       v1alpha1.ImageSpec{Source: v1alpha1.ImageSource{Upload: &v1alpha1.ImageUploadSource{}}},
-		Status:     v1alpha1.ImageStatus{Phase: phase},
+		Spec:       computev1.ImageSpec{Source: computev1.ImageSource{Upload: &computev1.ImageUploadSource{}}},
+		Status:     computev1.ImageStatus{Phase: phase},
 	}
 }
 
-func hostSetting(host string) *v1alpha1.Setting {
-	return &v1alpha1.Setting{ObjectMeta: metav1.ObjectMeta{Name: "platform.host"}, Spec: v1alpha1.SettingSpec{Value: host}}
+func hostSetting(host string) *platformv1.Setting {
+	return &platformv1.Setting{ObjectMeta: metav1.ObjectMeta{Name: "platform.host"}, Spec: platformv1.SettingSpec{Value: host}}
 }
 
 func callUpload(ctx context.Context, c client.Client, method string) *httptest.ResponseRecorder {
@@ -226,7 +227,7 @@ func TestUploadNeverStoresOrLogsTheToken(t *testing.T) {
 			if tc.failWith != nil && strings.Contains(response.Body.String(), "tok-123") {
 				t.Fatalf("the failure answer leaks the token: %s", response.Body)
 			}
-			var stored v1alpha1.Image
+			var stored computev1.Image
 			if err := c.Get(ctx, client.ObjectKey{Namespace: "acme-web", Name: "disk"}, &stored); err != nil {
 				t.Fatal(err)
 			}

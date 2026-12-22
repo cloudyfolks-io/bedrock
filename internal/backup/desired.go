@@ -7,7 +7,7 @@ import (
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	storagev1 "github.com/cloudyfolks-io/bedrock/api/storage/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/backup/schedule"
 )
 
@@ -18,14 +18,14 @@ var (
 	ErrScheduleInvalid     = errors.New("schedule is not a 5-field cron expression")
 )
 
-func KeepOf(vmb v1alpha1.VirtualMachineBackup) int {
+func KeepOf(vmb storagev1.VirtualMachineBackup) int {
 	if vmb.Spec.Keep == 0 {
 		return DefaultKeep
 	}
 	return int(vmb.Spec.Keep)
 }
 
-func checkCommon(vmb v1alpha1.VirtualMachineBackup) error {
+func checkCommon(vmb storagev1.VirtualMachineBackup) error {
 	if vmb.Spec.Target != "" && vmb.Spec.Target != LocationName {
 		return fmt.Errorf("%w: %q", ErrTargetNotFound, vmb.Spec.Target)
 	}
@@ -49,7 +49,7 @@ func checkSchedule(expr string, now time.Time) error {
 	return nil
 }
 
-func ScheduleFor(vmb v1alpha1.VirtualMachineBackup, scope Scope, now time.Time) (*unstructured.Unstructured, error) {
+func ScheduleFor(vmb storagev1.VirtualMachineBackup, scope Scope, now time.Time) (*unstructured.Unstructured, error) {
 	if err := checkCommon(vmb); err != nil {
 		return nil, err
 	}
@@ -59,7 +59,7 @@ func ScheduleFor(vmb v1alpha1.VirtualMachineBackup, scope Scope, now time.Time) 
 	return withOwner(Schedule(scope, vmb.Name, vmb.Spec.VMRef, vmb.Spec.Schedule, ScheduleTTL), vmb, scope), nil
 }
 
-func OneShotFor(vmb v1alpha1.VirtualMachineBackup, scope Scope) (*unstructured.Unstructured, error) {
+func OneShotFor(vmb storagev1.VirtualMachineBackup, scope Scope) (*unstructured.Unstructured, error) {
 	if err := checkCommon(vmb); err != nil {
 		return nil, err
 	}

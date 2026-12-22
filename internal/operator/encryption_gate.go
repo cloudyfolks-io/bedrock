@@ -7,16 +7,16 @@ import (
 	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 )
 
 const (
-	reportFreshness = 3 * v1alpha1.AgentReportInterval
+	reportFreshness = 3 * platformv1.AgentReportInterval
 	leaseFreshness  = 30 * time.Second
 	clockSkewLimit  = 30 * time.Second
 )
 
-func rotationGate(hosts []v1alpha1.Host, nodes []corev1.Node, leases []coordinationv1.Lease, now time.Time) string {
+func rotationGate(hosts []platformv1.Host, nodes []corev1.Node, leases []coordinationv1.Lease, now time.Time) string {
 	controllers := controlPlaneHosts(hosts)
 	for _, host := range controllers {
 		if problem := freshnessProblem(host, nodes, leases, now); problem != "" {
@@ -26,7 +26,7 @@ func rotationGate(hosts []v1alpha1.Host, nodes []corev1.Node, leases []coordinat
 	return etcdGate(controllers, nodes)
 }
 
-func freshnessProblem(host v1alpha1.Host, nodes []corev1.Node, leases []coordinationv1.Lease, now time.Time) string {
+func freshnessProblem(host platformv1.Host, nodes []corev1.Node, leases []coordinationv1.Lease, now time.Time) string {
 	reported := host.Status.ReportedAt
 	if reported == nil || !withinBound(now.Sub(reported.Time), reportFreshness) {
 		return fmt.Sprintf("a fresh report of host %s", host.Name)

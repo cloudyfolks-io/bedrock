@@ -1,5 +1,5 @@
 subnet_base() {
-  kubectl -n "$1" get subnet "$2" -o jsonpath='{.spec.cidr}' | cut -d. -f1-3
+  kubectl -n "$1" get subnet.network.cloudyfolks.io "$2" -o jsonpath='{.spec.cidr}' | cut -d. -f1-3
 }
 
 underlay_mtu() {
@@ -8,7 +8,7 @@ underlay_mtu() {
 
 check_volume_access_mode() {
   kubectl -n "$NS" apply -f - <<VOLUME
-apiVersion: bedrock.cloudyfolks.io/v1alpha1
+apiVersion: storage.cloudyfolks.io/v1alpha1
 kind: Volume
 metadata:
   name: lab-rwx
@@ -47,7 +47,7 @@ check_migration_ip_mac() {
 
 apply_xfer_security_group() {
   kubectl -n "$NS" apply -f - <<SECURITYGROUP
-apiVersion: bedrock.cloudyfolks.io/v1alpha1
+apiVersion: network.cloudyfolks.io/v1alpha1
 kind: SecurityGroup
 metadata:
   name: lab-xfer
@@ -150,7 +150,7 @@ guest_sees_no_scsi_disk() {
 check_hotplug() {
   local boot before
   kubectl -n "$NS" apply -f - <<VOLUME
-apiVersion: bedrock.cloudyfolks.io/v1alpha1
+apiVersion: storage.cloudyfolks.io/v1alpha1
 kind: Volume
 metadata:
   name: lab-hot-data
@@ -222,7 +222,7 @@ check_smbios() {
 
 check_mtu_1500_refused() {
   kubectl -n "$NS" apply -f - <<SUBNET
-apiVersion: bedrock.cloudyfolks.io/v1alpha1
+apiVersion: network.cloudyfolks.io/v1alpha1
 kind: Subnet
 metadata:
   name: lab-mtu1500
@@ -231,8 +231,8 @@ spec:
   cidr: 10.100.16.0/24
   mtu: 1500
 SUBNET
-  wait_reason 120 subnet lab-mtu1500 Ready MTUExceedsUnderlay -n "$NS"
+  wait_reason 120 subnet.network.cloudyfolks.io lab-mtu1500 Ready MTUExceedsUnderlay -n "$NS"
   echo "info: 8b: Subnet mtu 1500 on an underlay of $(underlay_mtu) is refused with MTUExceedsUnderlay"
-  kubectl -n "$NS" delete subnet lab-mtu1500 --wait=false
-  wait_gone 300 subnet lab-mtu1500 -n "$NS"
+  kubectl -n "$NS" delete subnet.network.cloudyfolks.io lab-mtu1500 --wait=false
+  wait_gone 300 subnet.network.cloudyfolks.io lab-mtu1500 -n "$NS"
 }

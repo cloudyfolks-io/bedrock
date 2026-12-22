@@ -17,7 +17,7 @@ owned_kinds=(
   restores.velero.io
   cephobjectstoreaccounts.ceph.rook.io
   cephobjectstoreusers.ceph.rook.io
-  kubernetesclusters.bedrock.cloudyfolks.io
+  kubernetesclusters.compute.cloudyfolks.io
   clusters.k0smotron.io
   jointokenrequests.k0smotron.io
   certificates.cert-manager.io

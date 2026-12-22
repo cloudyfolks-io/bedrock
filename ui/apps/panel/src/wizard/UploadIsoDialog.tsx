@@ -37,7 +37,7 @@ export function UploadIsoDialog({ namespace, onClose, onUploaded }: Props) {
     setCreating(true);
     try {
       await kubeClient(http).create(ref, namespace, {
-        apiVersion: "bedrock.cloudyfolks.io/v1alpha1",
+        apiVersion: "compute.cloudyfolks.io/v1alpha1",
         kind: "Image",
         metadata: { name, namespace },
         spec: { type: "iso", source: { upload: {} } },

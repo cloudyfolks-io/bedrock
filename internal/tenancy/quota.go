@@ -11,18 +11,18 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/ptr"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	iamv1 "github.com/cloudyfolks-io/bedrock/api/iam/v1alpha1"
 )
 
 const (
 	resourceRequestsCPU     corev1.ResourceName = "requests.cpu"
 	resourceRequestsMemory  corev1.ResourceName = "requests.memory"
 	resourceRequestsStorage corev1.ResourceName = "requests.storage"
-	resourceCountVMs        corev1.ResourceName = "count/virtualmachines.bedrock.cloudyfolks.io"
-	resourceCountContainers corev1.ResourceName = "count/containers.bedrock.cloudyfolks.io"
-	resourceCountClusters   corev1.ResourceName = "count/kubernetesclusters.bedrock.cloudyfolks.io"
-	resourceCountDatabases  corev1.ResourceName = "count/databases.bedrock.cloudyfolks.io"
-	resourceCountRegistries corev1.ResourceName = "count/registries.bedrock.cloudyfolks.io"
+	resourceCountVMs        corev1.ResourceName = "count/virtualmachines.compute.cloudyfolks.io"
+	resourceCountContainers corev1.ResourceName = "count/containers.compute.cloudyfolks.io"
+	resourceCountClusters   corev1.ResourceName = "count/kubernetesclusters.compute.cloudyfolks.io"
+	resourceCountDatabases  corev1.ResourceName = "count/databases.database.cloudyfolks.io"
+	resourceCountRegistries corev1.ResourceName = "count/registries.registry.cloudyfolks.io"
 )
 
 type Decision struct {
@@ -39,7 +39,7 @@ type allocation struct {
 	storage resource.Quantity
 }
 
-func Decide(ceiling v1alpha1.TenantQuota, projects []v1alpha1.Project, name string) Decision {
+func Decide(ceiling iamv1.TenantQuota, projects []iamv1.Project, name string) Decision {
 	running := allocation{}
 	for _, project := range inDecisionOrder(projects) {
 		next := running.with(project.Spec.Quota)
@@ -52,7 +52,7 @@ func Decide(ceiling v1alpha1.TenantQuota, projects []v1alpha1.Project, name stri
 	return Decision{}
 }
 
-func advance(running, next allocation, project v1alpha1.Project, decision Decision) allocation {
+func advance(running, next allocation, project iamv1.Project, decision Decision) allocation {
 	switch {
 	case holdsNoSlot(project):
 		return running
@@ -64,7 +64,7 @@ func advance(running, next allocation, project v1alpha1.Project, decision Decisi
 	return running
 }
 
-func holdsNoSlot(project v1alpha1.Project) bool {
+func holdsNoSlot(project iamv1.Project) bool {
 	if provisioned(project) {
 		return false
 	}
@@ -72,7 +72,7 @@ func holdsNoSlot(project v1alpha1.Project) bool {
 	return condition != nil && condition.Status == metav1.ConditionFalse && condition.Reason == ReasonNamespaceConflict
 }
 
-func QuotaHard(quota v1alpha1.ProjectQuota) corev1.ResourceList {
+func QuotaHard(quota iamv1.ProjectQuota) corev1.ResourceList {
 	hard := corev1.ResourceList{}
 	if quota.CPU != nil {
 		hard[resourceRequestsCPU] = quota.CPU.DeepCopy()
@@ -101,8 +101,8 @@ func QuotaHard(quota v1alpha1.ProjectQuota) corev1.ResourceList {
 	return hard
 }
 
-func ProjectUsage(used corev1.ResourceList) v1alpha1.ProjectQuota {
-	usage := v1alpha1.ProjectQuota{}
+func ProjectUsage(used corev1.ResourceList) iamv1.ProjectQuota {
+	usage := iamv1.ProjectQuota{}
 	if value, found := used[resourceRequestsCPU]; found {
 		usage.CPU = ptr.To(value.DeepCopy())
 	}
@@ -130,7 +130,7 @@ func ProjectUsage(used corev1.ResourceList) v1alpha1.ProjectQuota {
 	return usage
 }
 
-func TenantUsage(projects []v1alpha1.Project, elasticIPs int) v1alpha1.TenantQuota {
+func TenantUsage(projects []iamv1.Project, elasticIPs int) iamv1.TenantQuota {
 	total := allocation{}
 	for _, project := range projects {
 		usage := project.Status.Usage
@@ -141,7 +141,7 @@ func TenantUsage(projects []v1alpha1.Project, elasticIPs int) v1alpha1.TenantQuo
 			storage: sum(total.storage, usage.Storage),
 		}
 	}
-	return v1alpha1.TenantQuota{
+	return iamv1.TenantQuota{
 		CPU:        &total.cpu,
 		Memory:     &total.memory,
 		Storage:    &total.storage,
@@ -150,7 +150,7 @@ func TenantUsage(projects []v1alpha1.Project, elasticIPs int) v1alpha1.TenantQuo
 	}
 }
 
-func (a allocation) with(quota v1alpha1.ProjectQuota) allocation {
+func (a allocation) with(quota iamv1.ProjectQuota) allocation {
 	return allocation{
 		count:   a.count + 1,
 		cpu:     sum(a.cpu, quota.CPU),
@@ -167,13 +167,13 @@ func sum(base resource.Quantity, extra *resource.Quantity) resource.Quantity {
 	return total
 }
 
-func provisioned(project v1alpha1.Project) bool {
+func provisioned(project iamv1.Project) bool {
 	return project.Status.Namespace != ""
 }
 
-func inDecisionOrder(projects []v1alpha1.Project) []v1alpha1.Project {
+func inDecisionOrder(projects []iamv1.Project) []iamv1.Project {
 	ordered := slices.Clone(projects)
-	slices.SortStableFunc(ordered, func(a, b v1alpha1.Project) int {
+	slices.SortStableFunc(ordered, func(a, b iamv1.Project) int {
 		if byState := cmp.Compare(boolRank(provisioned(b)), boolRank(provisioned(a))); byState != 0 {
 			return byState
 		}
@@ -192,7 +192,7 @@ func boolRank(value bool) int {
 	return 0
 }
 
-func judge(ceiling v1alpha1.TenantQuota, next allocation, project v1alpha1.Project) Decision {
+func judge(ceiling iamv1.TenantQuota, next allocation, project iamv1.Project) Decision {
 	tenant := project.Spec.TenantRef
 	over := overAllocated(ceiling, next)
 	missing := missingRequired(ceiling, project.Spec.Quota)
@@ -220,7 +220,7 @@ func judge(ceiling v1alpha1.TenantQuota, next allocation, project v1alpha1.Proje
 	return Decision{Admitted: true, QuotaAllowed: true}
 }
 
-func missingRequired(ceiling v1alpha1.TenantQuota, quota v1alpha1.ProjectQuota) string {
+func missingRequired(ceiling iamv1.TenantQuota, quota iamv1.ProjectQuota) string {
 	switch {
 	case ceiling.CPU != nil && quota.CPU == nil:
 		return "cpu"
@@ -232,7 +232,7 @@ func missingRequired(ceiling v1alpha1.TenantQuota, quota v1alpha1.ProjectQuota) 
 	return ""
 }
 
-func overAllocated(ceiling v1alpha1.TenantQuota, next allocation) string {
+func overAllocated(ceiling iamv1.TenantQuota, next allocation) string {
 	switch {
 	case exceeds(ceiling.CPU, next.cpu):
 		return "cpu"

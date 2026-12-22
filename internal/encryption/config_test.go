@@ -15,7 +15,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/yaml"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 )
 
 const kmsEndpoint = "unix:///run/kms/kms.sock"
@@ -68,7 +68,7 @@ func TestNewConfigShortRandom(t *testing.T) {
 }
 
 func TestNewConfigKMS(t *testing.T) {
-	content, err := NewConfig(nil, &v1alpha1.KMSSpec{Endpoint: kmsEndpoint})
+	content, err := NewConfig(nil, &platformv1.KMSSpec{Endpoint: kmsEndpoint})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -89,7 +89,7 @@ func TestNewConfigKMS(t *testing.T) {
 }
 
 func TestSocketPaths(t *testing.T) {
-	kms, err := NewConfig(nil, &v1alpha1.KMSSpec{Endpoint: kmsEndpoint})
+	kms, err := NewConfig(nil, &platformv1.KMSSpec{Endpoint: kmsEndpoint})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -13,7 +13,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 )
 
 const wantBlockImageFeatures = "layering,exclusive-lock,object-map,fast-diff,deep-flatten"
@@ -29,7 +29,7 @@ func TestBlockClassesCarryTheImageFeatures(t *testing.T) {
 
 func legacyBlockClass(t *testing.T, c client.Client) {
 	t.Helper()
-	legacyBlockClassOwnedBy(t, c, v1alpha1.OperatorFieldManager)
+	legacyBlockClassOwnedBy(t, c, platformv1.OperatorFieldManager)
 }
 
 func legacyBlockClassOwnedBy(t *testing.T, c client.Client, manager string) {
@@ -147,7 +147,7 @@ func TestReplacingAStorageClassKeepsExistingVolumes(t *testing.T) {
 
 func renderedStorageClasses() []*unstructured.Unstructured {
 	var classes []*unstructured.Unstructured
-	for _, obj := range storageObjects(1, []v1alpha1.Host{osdHost("a", "/dev/sdb")}, nil, cephSizing{}) {
+	for _, obj := range storageObjects(1, []platformv1.Host{osdHost("a", "/dev/sdb")}, nil, cephSizing{}) {
 		if obj.GetKind() == "StorageClass" {
 			classes = append(classes, obj)
 		}

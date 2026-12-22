@@ -15,7 +15,8 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/backup/schedule"
 	"github.com/cloudyfolks-io/bedrock/internal/backup/seal"
 	"github.com/cloudyfolks-io/bedrock/internal/backup/target"
@@ -205,7 +206,7 @@ func OrDefault(value, key string) string {
 
 func Seed(ctx context.Context, c client.Client) error {
 	for _, def := range Catalog() {
-		setting := &v1alpha1.Setting{ObjectMeta: metav1.ObjectMeta{Name: def.Key, Labels: map[string]string{v1alpha1.LabelKind: "Setting", v1alpha1.LabelName: def.Key}}}
+		setting := &platformv1.Setting{ObjectMeta: metav1.ObjectMeta{Name: def.Key, Labels: map[string]string{commonv1.LabelKind: "Setting", commonv1.LabelName: def.Key}}}
 		err := c.Create(ctx, setting)
 		if err != nil && !errors.IsAlreadyExists(err) {
 			return err

@@ -34,7 +34,7 @@ log() {
 
 security_group() {
   cat <<GROUP
-apiVersion: bedrock.cloudyfolks.io/v1alpha1
+apiVersion: network.cloudyfolks.io/v1alpha1
 kind: SecurityGroup
 metadata:
   name: $lab_name
@@ -164,7 +164,7 @@ CLOUDINIT
 
 worker_vm() {
   cat <<VM
-apiVersion: bedrock.cloudyfolks.io/v1alpha1
+apiVersion: compute.cloudyfolks.io/v1alpha1
 kind: VirtualMachine
 metadata:
   name: $lab_vm
@@ -227,7 +227,7 @@ stage_proof() {
 
 kubernetes_cluster_manifest() {
   cat <<CLUSTER
-apiVersion: bedrock.cloudyfolks.io/v1alpha1
+apiVersion: compute.cloudyfolks.io/v1alpha1
 kind: KubernetesCluster
 metadata:
   name: $lab_name

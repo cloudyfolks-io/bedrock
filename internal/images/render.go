@@ -7,7 +7,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	computev1 "github.com/cloudyfolks-io/bedrock/api/compute/v1alpha1"
 )
 
 var (
@@ -123,7 +123,7 @@ func importSource(s Subject) map[string]any {
 	}
 }
 
-func registrySource(r v1alpha1.ImageRegistrySource) map[string]any {
+func registrySource(r computev1.ImageRegistrySource) map[string]any {
 	if r.PullSecretRef == "" {
 		return map[string]any{"url": "docker://" + r.Image, "pullMethod": "node"}
 	}
@@ -141,7 +141,7 @@ func untag(image string) string {
 	return repository + "@" + digest
 }
 
-func httpSource(s Subject, h v1alpha1.ImageHTTPSource) map[string]any {
+func httpSource(s Subject, h computev1.ImageHTTPSource) map[string]any {
 	source := map[string]any{"url": h.URL}
 	if h.Checksum != "" {
 		source["checksum"] = h.Checksum
@@ -155,7 +155,7 @@ func httpSource(s Subject, h v1alpha1.ImageHTTPSource) map[string]any {
 	return source
 }
 
-func certConfigMap(s Subject, h v1alpha1.ImageHTTPSource) string {
+func certConfigMap(s Subject, h computev1.ImageHTTPSource) string {
 	switch {
 	case h.CAConfigMap != "":
 		return h.CAConfigMap

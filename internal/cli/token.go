@@ -13,7 +13,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/authn/apiserver"
 	"github.com/cloudyfolks-io/bedrock/internal/config"
 	"github.com/cloudyfolks-io/bedrock/internal/host"
@@ -43,7 +43,7 @@ func tokenCommand(args []string, stdout, stderr io.Writer) int {
 	}
 	nodeRoles := strings.Split(*roleList, ",")
 	for _, role := range nodeRoles {
-		if !v1alpha1.ValidRole(role) {
+		if !platformv1.ValidRole(role) {
 			return fail(stderr, fmt.Errorf("unknown role %q", role))
 		}
 	}
@@ -64,8 +64,8 @@ func tokenCommand(args []string, stdout, stderr io.Writer) int {
 }
 
 func buildToken(ctx context.Context, c client.Client, k0sClient k0s.Client, nodeRoles []string, expiry, k0sConfigPath, authnDir string) (k0s.Token, error) {
-	var cluster v1alpha1.Cluster
-	if err := c.Get(ctx, client.ObjectKey{Name: v1alpha1.ClusterName}, &cluster); err != nil {
+	var cluster platformv1.Cluster
+	if err := c.Get(ctx, client.ObjectKey{Name: platformv1.ClusterName}, &cluster); err != nil {
 		return k0s.Token{}, err
 	}
 	rel := cluster.Status.Release
@@ -81,7 +81,7 @@ func buildToken(ctx context.Context, c client.Client, k0sClient k0s.Client, node
 	var k0sConfig []byte
 	var authnFiles map[string][]byte
 	var vipInterface string
-	if hasRole(nodeRoles, v1alpha1.RoleControlPlane) {
+	if hasRole(nodeRoles, platformv1.RoleControlPlane) {
 		k0sRole = "controller"
 		raw, err := os.ReadFile(k0sConfigPath)
 		if err != nil {

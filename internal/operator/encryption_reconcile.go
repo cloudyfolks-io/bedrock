@@ -19,7 +19,7 @@ import (
 	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/encryption"
 )
 
@@ -29,8 +29,8 @@ const (
 )
 
 func (r *ClusterReconciler) reconcileEncryption(ctx context.Context) (time.Duration, error) {
-	var cluster v1alpha1.Cluster
-	if err := r.APIReader.Get(ctx, client.ObjectKey{Name: v1alpha1.ClusterName}, &cluster); err != nil {
+	var cluster platformv1.Cluster
+	if err := r.APIReader.Get(ctx, client.ObjectKey{Name: platformv1.ClusterName}, &cluster); err != nil {
 		return 0, client.IgnoreNotFound(err)
 	}
 	status := rotationStatusOf(cluster)
@@ -42,7 +42,7 @@ func (r *ClusterReconciler) reconcileEncryption(ctx context.Context) (time.Durat
 	if err != nil {
 		return 0, err
 	}
-	var hosts v1alpha1.HostList
+	var hosts platformv1.HostList
 	if err := r.APIReader.List(ctx, &hosts); err != nil {
 		return 0, err
 	}
@@ -98,9 +98,9 @@ func (r *ClusterReconciler) rewriteAndRecord(ctx context.Context, decision rotat
 	return decision, nil
 }
 
-func rotationStatusOf(cluster v1alpha1.Cluster) v1alpha1.EncryptionRotationStatus {
+func rotationStatusOf(cluster platformv1.Cluster) platformv1.EncryptionRotationStatus {
 	if cluster.Status.Encryption == nil {
-		return v1alpha1.EncryptionRotationStatus{}
+		return platformv1.EncryptionRotationStatus{}
 	}
 	return *cluster.Status.Encryption.DeepCopy()
 }
@@ -117,7 +117,7 @@ func readEncryptionContent(ctx context.Context, reader client.Reader) ([]byte, e
 	return secret.Data[encryption.SecretKey], nil
 }
 
-func (r *ClusterReconciler) applyRotation(ctx context.Context, cluster v1alpha1.Cluster, decision rotationDecision) error {
+func (r *ClusterReconciler) applyRotation(ctx context.Context, cluster platformv1.Cluster, decision rotationDecision) error {
 	if err := r.writeEncryptionStatus(ctx, decision.Status, decision.Stalled); err != nil {
 		return err
 	}
@@ -143,10 +143,10 @@ func (r *ClusterReconciler) applyRotation(ctx context.Context, cluster v1alpha1.
 	return nil
 }
 
-func (r *ClusterReconciler) writeEncryptionStatus(ctx context.Context, status v1alpha1.EncryptionRotationStatus, stalled string) error {
-	return writeClusterStatus(ctx, r.Client, func(s *v1alpha1.ClusterStatus) {
+func (r *ClusterReconciler) writeEncryptionStatus(ctx context.Context, status platformv1.EncryptionRotationStatus, stalled string) error {
+	return writeClusterStatus(ctx, r.Client, func(s *platformv1.ClusterStatus) {
 		setStalled(s, status.Message, stalled)
-		if equality.Semantic.DeepEqual(status, v1alpha1.EncryptionRotationStatus{}) {
+		if equality.Semantic.DeepEqual(status, platformv1.EncryptionRotationStatus{}) {
 			s.Encryption = nil
 			return
 		}
@@ -154,13 +154,13 @@ func (r *ClusterReconciler) writeEncryptionStatus(ctx context.Context, status v1
 	})
 }
 
-func setStalled(status *v1alpha1.ClusterStatus, message, reason string) {
-	existing := meta.FindStatusCondition(status.Conditions, v1alpha1.ConditionEncryptionStalled)
+func setStalled(status *platformv1.ClusterStatus, message, reason string) {
+	existing := meta.FindStatusCondition(status.Conditions, platformv1.ConditionEncryptionStalled)
 	switch {
 	case reason != "":
-		setCondition(status, v1alpha1.ConditionEncryptionStalled, metav1.ConditionTrue, reason, message, 0)
+		setCondition(status, platformv1.ConditionEncryptionStalled, metav1.ConditionTrue, reason, message, 0)
 	case existing != nil && existing.Status == metav1.ConditionTrue:
-		setCondition(status, v1alpha1.ConditionEncryptionStalled, metav1.ConditionFalse, "Progressing", "", 0)
+		setCondition(status, platformv1.ConditionEncryptionStalled, metav1.ConditionFalse, "Progressing", "", 0)
 	}
 }
 
@@ -170,22 +170,22 @@ func writeEncryptionSecret(ctx context.Context, c client.Client, content []byte)
 		return err
 	}
 	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: encryption.SecretNamespace, Name: encryption.SecretName}}
-	return c.Patch(ctx, secret, client.RawPatch(types.MergePatchType, body), client.FieldOwner(v1alpha1.OperatorFieldManager))
+	return c.Patch(ctx, secret, client.RawPatch(types.MergePatchType, body), client.FieldOwner(platformv1.OperatorFieldManager))
 }
 
 func patchHostAnnotation(ctx context.Context, c client.Client, name string, value *string) error {
-	body, err := json.Marshal(map[string]any{"metadata": map[string]any{"annotations": map[string]*string{v1alpha1.AnnotationEncryptionApply: value}}})
+	body, err := json.Marshal(map[string]any{"metadata": map[string]any{"annotations": map[string]*string{platformv1.AnnotationEncryptionApply: value}}})
 	if err != nil {
 		return err
 	}
-	host := &v1alpha1.Host{ObjectMeta: metav1.ObjectMeta{Name: name}}
-	return client.IgnoreNotFound(c.Patch(ctx, host, client.RawPatch(types.MergePatchType, body), client.FieldOwner(v1alpha1.OperatorFieldManager)))
+	host := &platformv1.Host{ObjectMeta: metav1.ObjectMeta{Name: name}}
+	return client.IgnoreNotFound(c.Patch(ctx, host, client.RawPatch(types.MergePatchType, body), client.FieldOwner(platformv1.OperatorFieldManager)))
 }
 
 func clearEncryptionAction(ctx context.Context, c client.Client, action string) error {
 	return retry.OnError(statusWriteBackoff, apierrors.IsConflict, func() error {
-		var current v1alpha1.Cluster
-		if err := c.Get(ctx, client.ObjectKey{Name: v1alpha1.ClusterName}, &current); err != nil {
+		var current platformv1.Cluster
+		if err := c.Get(ctx, client.ObjectKey{Name: platformv1.ClusterName}, &current); err != nil {
 			return client.IgnoreNotFound(err)
 		}
 		if current.Spec.Encryption.Action != action {

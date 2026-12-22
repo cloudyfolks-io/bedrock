@@ -18,7 +18,9 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	bedrockapi "github.com/cloudyfolks-io/bedrock/api"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
+	registryv1 "github.com/cloudyfolks-io/bedrock/api/registry/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/addons"
 	"github.com/cloudyfolks-io/bedrock/internal/registry/token"
 	"github.com/cloudyfolks-io/bedrock/internal/registry/tokenserver"
@@ -44,7 +46,7 @@ func (r *reviews) create(_ context.Context, _ client.WithWatch, obj client.Objec
 		attributes := review.Spec.ResourceAttributes
 		ask := attributes.Verb + " " + attributes.Resource + " " + attributes.Namespace + "/" + attributes.Name
 		r.asked = append(r.asked, review.Spec.User+": "+ask)
-		review.Status.Allowed = attributes.Group == v1alpha1.GroupVersion.Group && slices.Contains(r.allowed[review.Spec.User], ask)
+		review.Status.Allowed = bedrockapi.Serves(attributes.Group) && slices.Contains(r.allowed[review.Spec.User], ask)
 	default:
 		return errors.New("unexpected create")
 	}
@@ -55,7 +57,7 @@ func testScheme(t *testing.T) *runtime.Scheme {
 	t.Helper()
 	scheme := runtime.NewScheme()
 	for _, add := range []func(*runtime.Scheme) error{
-		corev1.AddToScheme, appsv1.AddToScheme, authenticationv1.AddToScheme, authorizationv1.AddToScheme, v1alpha1.AddToScheme,
+		corev1.AddToScheme, appsv1.AddToScheme, authenticationv1.AddToScheme, authorizationv1.AddToScheme, bedrockapi.AddToScheme,
 	} {
 		if err := add(scheme); err != nil {
 			t.Fatal(err)
@@ -67,7 +69,7 @@ func testScheme(t *testing.T) *runtime.Scheme {
 func fakeCluster(t *testing.T, access *reviews, objects ...client.Object) client.Client {
 	t.Helper()
 	builder := fake.NewClientBuilder().WithScheme(testScheme(t)).
-		WithStatusSubresource(&v1alpha1.Addon{}, &v1alpha1.Registry{}, &v1alpha1.RegistryCredential{}).
+		WithStatusSubresource(&platformv1.Addon{}, &registryv1.Registry{}, &registryv1.RegistryCredential{}).
 		WithObjects(objects...)
 	if access != nil {
 		builder = builder.WithInterceptorFuncs(interceptor.Funcs{Create: access.create})
@@ -79,18 +81,18 @@ func namespace(name, uid string) *corev1.Namespace {
 	return &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name, UID: types.UID(uid)}}
 }
 
-func registry(ns, name, uid, nsUID string) *v1alpha1.Registry {
+func registry(ns, name, uid, nsUID string) *registryv1.Registry {
 	prefix := token.Binding{ProjectUID: nsUID, RegistryUID: uid}.RepositoryNamespace()
-	return &v1alpha1.Registry{ObjectMeta: metav1.ObjectMeta{
+	return &registryv1.Registry{ObjectMeta: metav1.ObjectMeta{
 		Namespace: ns, Name: name, UID: types.UID(uid), Labels: map[string]string{LabelRepositoryNamespace: prefix},
 	}}
 }
 
 func robot(ns, name, uid, registryName, permission, password string) []client.Object {
 	return []client.Object{
-		&v1alpha1.RegistryCredential{
+		&registryv1.RegistryCredential{
 			ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name, UID: types.UID(uid)},
-			Spec:       v1alpha1.RegistryCredentialSpec{RegistryRef: v1alpha1.RegistryReference{Name: registryName}, Permission: permission},
+			Spec:       registryv1.RegistryCredentialSpec{RegistryRef: registryv1.RegistryReference{Name: registryName}, Permission: permission},
 		},
 		&corev1.Secret{
 			ObjectMeta: metav1.ObjectMeta{Namespace: Namespace, Name: verifierName(uid)},
@@ -164,7 +166,7 @@ func TestRobotLoginStopsWithItsDigestOrItsObject(t *testing.T) {
 		t.Fatal(err)
 	}
 	// A credential with the same name but a new UID must not inherit the login.
-	recreated := objects[2].DeepCopyObject().(*v1alpha1.RegistryCredential)
+	recreated := objects[2].DeepCopyObject().(*registryv1.RegistryCredential)
 	if err := cluster.Delete(t.Context(), objects[2]); err != nil {
 		t.Fatal(err)
 	}

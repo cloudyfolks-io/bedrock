@@ -9,7 +9,8 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	databasev1 "github.com/cloudyfolks-io/bedrock/api/database/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/platform"
 )
 
@@ -17,7 +18,7 @@ func engineSecret(name, instance, ownerName, ownerNamespace, ownerUID string) *c
 	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{
 		Name: name, Namespace: PlatformNamespace,
 		Labels: map[string]string{
-			v1alpha1.LabelKind: Kind, v1alpha1.LabelName: ownerName, v1alpha1.LabelTenant: "acme", v1alpha1.LabelProject: "web",
+			commonv1.LabelKind: Kind, commonv1.LabelName: ownerName, commonv1.LabelTenant: "acme", commonv1.LabelProject: "web",
 			LabelManagedBy: ManagedBy, LabelInstance: instance,
 		},
 	}}
@@ -41,7 +42,7 @@ func TestSweeperRemovesOnlyOrphansAndOnlyWhenTheDryRunIsOff(t *testing.T) {
 	must(t, EnsurePlatform(ctx, c, cfg))
 
 	namespace := projectNamespace(t, c)
-	live := &v1alpha1.Database{ObjectMeta: metav1.ObjectMeta{Name: "live", Namespace: namespace}, Spec: newSpec()}
+	live := &databasev1.Database{ObjectMeta: metav1.ObjectMeta{Name: "live", Namespace: namespace}, Spec: newSpec()}
 	create(t, c, live)
 
 	orphan := engineSecret("orphan-"+nextSequence(), "dead-1", "gone", namespace, "dead-uid-1")

@@ -4,7 +4,7 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	databasev1 "github.com/cloudyfolks-io/bedrock/api/database/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/database/credential"
 	"github.com/cloudyfolks-io/bedrock/internal/database/engine"
 	"github.com/cloudyfolks-io/bedrock/internal/database/mysql"
@@ -14,7 +14,7 @@ import (
 
 const valkeyDatabase = engine.DefaultDatabase
 
-func userSpecOf(user v1alpha1.DatabaseUser, password string) engine.UserSpec {
+func userSpecOf(user databasev1.DatabaseUser, password string) engine.UserSpec {
 	grants := make([]engine.Grant, len(user.Spec.Grants))
 	for i, grant := range user.Spec.Grants {
 		grants[i] = engine.Grant{Database: grant.Database, Level: grant.Level}
@@ -22,7 +22,7 @@ func userSpecOf(user v1alpha1.DatabaseUser, password string) engine.UserSpec {
 	return engine.UserSpec{Name: UsernameOf(user), Password: password, Grants: grants, KeyPrefix: user.Spec.KeyPrefix}
 }
 
-func accountHash(user v1alpha1.DatabaseUser) string {
+func accountHash(user databasev1.DatabaseUser) string {
 	hash := GrantsHash(UsernameOf(user), user.Spec.Grants)
 	if user.Spec.KeyPrefix == "" {
 		return hash
@@ -30,13 +30,13 @@ func accountHash(user v1alpha1.DatabaseUser) string {
 	return GrantsHash(hash+"|"+user.Spec.KeyPrefix, nil)
 }
 
-func userProblem(kind string, user v1alpha1.DatabaseUser) string {
+func userProblem(kind string, user databasev1.DatabaseUser) string {
 	name := UsernameOf(user)
 	var err error
 	switch kind {
-	case v1alpha1.DatabaseEngineMySQL:
+	case databasev1.DatabaseEngineMySQL:
 		err = mysql.CheckUser(name)
-	case v1alpha1.DatabaseEngineValkey:
+	case databasev1.DatabaseEngineValkey:
 		err = valkey.CheckUser(name)
 	default:
 		err = postgres.ReservedRole(name)
@@ -44,7 +44,7 @@ func userProblem(kind string, user v1alpha1.DatabaseUser) string {
 	if err != nil {
 		return err.Error()
 	}
-	if kind != v1alpha1.DatabaseEngineValkey {
+	if kind != databasev1.DatabaseEngineValkey {
 		if user.Spec.KeyPrefix != "" {
 			return "keyPrefix applies to Valkey users only"
 		}
@@ -59,7 +59,7 @@ func userProblem(kind string, user v1alpha1.DatabaseUser) string {
 func schemaProblem(kind, name string) string {
 	var err error
 	switch kind {
-	case v1alpha1.DatabaseEngineMySQL:
+	case databasev1.DatabaseEngineMySQL:
 		err = mysql.CheckSchema(name)
 	default:
 		if postgres.ReservedDatabase(name) {
@@ -74,9 +74,9 @@ func schemaProblem(kind, name string) string {
 
 func createAccount(ctx context.Context, access Engine, spec engine.UserSpec) error {
 	switch access.Kind {
-	case v1alpha1.DatabaseEngineMySQL:
+	case databasev1.DatabaseEngineMySQL:
 		return mysql.CreateUser(ctx, access.Run, spec)
-	case v1alpha1.DatabaseEngineValkey:
+	case databasev1.DatabaseEngineValkey:
 		return valkey.CreateUser(ctx, access.Run, spec)
 	}
 	verifier, err := credential.ScramSHA256(spec.Password)
@@ -93,9 +93,9 @@ func createAccount(ctx context.Context, access Engine, spec engine.UserSpec) err
 
 func resetAccountPassword(ctx context.Context, access Engine, name, password string) error {
 	switch access.Kind {
-	case v1alpha1.DatabaseEngineMySQL:
+	case databasev1.DatabaseEngineMySQL:
 		return mysql.ResetPassword(ctx, access.Run, name, password)
-	case v1alpha1.DatabaseEngineValkey:
+	case databasev1.DatabaseEngineValkey:
 		return valkey.ResetPassword(ctx, access.Run, name, password)
 	}
 	verifier, err := credential.ScramSHA256(password)
@@ -112,9 +112,9 @@ func resetAccountPassword(ctx context.Context, access Engine, name, password str
 
 func setAccountGrants(ctx context.Context, access Engine, spec engine.UserSpec) error {
 	switch access.Kind {
-	case v1alpha1.DatabaseEngineMySQL:
+	case databasev1.DatabaseEngineMySQL:
 		return mysql.SetGrants(ctx, access.Run, spec.Name, spec.Grants)
-	case v1alpha1.DatabaseEngineValkey:
+	case databasev1.DatabaseEngineValkey:
 		return valkey.SetGrants(ctx, access.Run, spec.Name, spec.Grants, spec.KeyPrefix)
 	}
 	databases, err := listDatabases(ctx, access)
@@ -131,9 +131,9 @@ func setAccountGrants(ctx context.Context, access Engine, spec engine.UserSpec) 
 
 func dropAccount(ctx context.Context, access Engine, name string) error {
 	switch access.Kind {
-	case v1alpha1.DatabaseEngineMySQL:
+	case databasev1.DatabaseEngineMySQL:
 		return mysql.DeleteUser(ctx, access.Run, name)
-	case v1alpha1.DatabaseEngineValkey:
+	case databasev1.DatabaseEngineValkey:
 		return valkey.DeleteUser(ctx, access.Run, name)
 	}
 	databases, err := listDatabases(ctx, access)
@@ -149,7 +149,7 @@ func dropAccount(ctx context.Context, access Engine, name string) error {
 }
 
 func createDatabase(ctx context.Context, access Engine, name string) error {
-	if access.Kind == v1alpha1.DatabaseEngineMySQL {
+	if access.Kind == databasev1.DatabaseEngineMySQL {
 		return mysql.CreateDatabase(ctx, access.Run, name)
 	}
 	script, err := postgres.CreateDatabaseScript(name, access.Timeout)
@@ -161,7 +161,7 @@ func createDatabase(ctx context.Context, access Engine, name string) error {
 }
 
 func dropDatabase(ctx context.Context, access Engine, name string) error {
-	if access.Kind == v1alpha1.DatabaseEngineMySQL {
+	if access.Kind == databasev1.DatabaseEngineMySQL {
 		return mysql.DeleteDatabase(ctx, access.Run, name)
 	}
 	script, err := postgres.DeleteDatabaseScript(name, access.Timeout)

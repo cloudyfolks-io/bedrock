@@ -11,16 +11,18 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	computev1 "github.com/cloudyfolks-io/bedrock/api/compute/v1alpha1"
+	databasev1 "github.com/cloudyfolks-io/bedrock/api/database/v1alpha1"
+	networkv1 "github.com/cloudyfolks-io/bedrock/api/network/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/network"
 	"github.com/cloudyfolks-io/bedrock/internal/network/fabrictest"
 	"github.com/cloudyfolks-io/bedrock/internal/ssa"
 )
 
-func goldenSubnet() v1alpha1.Subnet {
-	return v1alpha1.Subnet{
+func goldenSubnet() networkv1.Subnet {
+	return networkv1.Subnet{
 		ObjectMeta: metav1.ObjectMeta{Name: "default", Namespace: "acme-web"},
-		Spec:       v1alpha1.SubnetSpec{NetworkRef: "acme", CIDR: "10.100.0.0/24"},
+		Spec:       networkv1.SubnetSpec{NetworkRef: "acme", CIDR: "10.100.0.0/24"},
 	}
 }
 
@@ -105,7 +107,7 @@ func TestProxyObjectsRefuseWithoutDNSServers(t *testing.T) {
 
 func TestSecurityGroupRules(t *testing.T) {
 	db, project, subnet := goldenDatabase(), goldenProject(), goldenSubnet()
-	rulesOf := func(db v1alpha1.Database, vip string) []string {
+	rulesOf := func(db databasev1.Database, vip string) []string {
 		var out []string
 		for _, rule := range SecurityGroupObject(db, project, subnet, vip, 5432).Spec.Ingress {
 			out = append(out, rule.Protocol+" "+rule.CIDR)
@@ -139,17 +141,17 @@ func TestSecurityGroupFollowsAChangeOfTheAllowlistInTheCluster(t *testing.T) {
 	ctx := context.Background()
 	db, project := storedDatabase(t, c, nil)
 	subnet := goldenSubnet()
-	must(t, ssa.Apply(ctx, c, SecurityGroupObject(*db, project, subnet, "100.66.16.2", 5432), v1alpha1.DatabaseFieldManager))
+	must(t, ssa.Apply(ctx, c, SecurityGroupObject(*db, project, subnet, "100.66.16.2", 5432), databasev1.DatabaseFieldManager))
 	db.Spec.AllowedCIDRs = []string{"192.168.5.0/28"}
-	must(t, ssa.Apply(ctx, c, SecurityGroupObject(*db, project, subnet, "100.66.16.2", 5432), v1alpha1.DatabaseFieldManager))
-	var group v1alpha1.SecurityGroup
+	must(t, ssa.Apply(ctx, c, SecurityGroupObject(*db, project, subnet, "100.66.16.2", 5432), databasev1.DatabaseFieldManager))
+	var group networkv1.SecurityGroup
 	must(t, c.Get(ctx, client.ObjectKey{Namespace: db.Namespace, Name: SecurityGroupName(db.UID)}, &group))
 	if len(group.Spec.Ingress) != 2 || group.Spec.Ingress[0].CIDR != "192.168.5.0/28" {
 		t.Fatalf("ingress %+v", group.Spec.Ingress)
 	}
 }
 
-func addressWorld(t *testing.T) (client.Client, v1alpha1.Subnet) {
+func addressWorld(t *testing.T) (client.Client, networkv1.Subnet) {
 	t.Helper()
 	c := startEnv(t)
 	namespace := projectNamespace(t, c)
@@ -158,9 +160,9 @@ func addressWorld(t *testing.T) (client.Client, v1alpha1.Subnet) {
 	return c, subnet
 }
 
-func databaseIn(t *testing.T, c client.Client, namespace string) *v1alpha1.Database {
+func databaseIn(t *testing.T, c client.Client, namespace string) *databasev1.Database {
 	t.Helper()
-	db := &v1alpha1.Database{ObjectMeta: metav1.ObjectMeta{Name: "db-" + nextSequence(), Namespace: namespace}, Spec: newSpec()}
+	db := &databasev1.Database{ObjectMeta: metav1.ObjectMeta{Name: "db-" + nextSequence(), Namespace: namespace}, Spec: newSpec()}
 	create(t, c, db)
 	must(t, c.Get(context.Background(), client.ObjectKeyFromObject(db), db))
 	return db
@@ -203,7 +205,7 @@ func TestEnsureAddressKeepsTheAddressAcrossARestartAndWithLostStatus(t *testing.
 	if address != "10.100.0.2" {
 		t.Fatalf("first address %s", address)
 	}
-	var stored v1alpha1.Database
+	var stored databasev1.Database
 	must(t, c.Get(ctx, client.ObjectKeyFromObject(db), &stored))
 	if len(stored.Status.Addresses) != 1 || stored.Status.Addresses[0].IP != address || stored.Status.Addresses[0].Subnet != "default" || stored.Status.Addresses[0].Port != 5432 {
 		t.Fatalf("status %+v", stored.Status.Addresses)
@@ -220,7 +222,7 @@ func TestEnsureAddressKeepsTheAddressAcrossARestartAndWithLostStatus(t *testing.
 	proxy.Subnet = subnet
 	objects, err := ProxyObjects(proxy)
 	must(t, err)
-	must(t, ssa.Apply(ctx, c, objectOfKind(objects, "Deployment"), v1alpha1.DatabaseFieldManager))
+	must(t, ssa.Apply(ctx, c, objectOfKind(objects, "Deployment"), databasev1.DatabaseFieldManager))
 	stored.Status.Addresses = nil
 	must(t, c.Status().Update(ctx, &stored))
 	lost, err := (&Allocator{}).EnsureAddress(ctx, c, c, &stored, subnet, 5432)
@@ -237,7 +239,7 @@ func TestEnsureAddressAvoidsPinsOfOtherDatabasesAndOtherWorkloads(t *testing.T) 
 	a := &Allocator{}
 	first, err := a.EnsureAddress(ctx, c, c, one, subnet, 5432)
 	must(t, err)
-	create(t, c, &v1alpha1.Container{ObjectMeta: metav1.ObjectMeta{Name: "pinned", Namespace: subnet.Namespace}, Spec: v1alpha1.ContainerSpec{Image: "x", Network: v1alpha1.ContainerNetwork{Address: "10.100.0.3"}}})
+	create(t, c, &computev1.Container{ObjectMeta: metav1.ObjectMeta{Name: "pinned", Namespace: subnet.Namespace}, Spec: computev1.ContainerSpec{Image: "x", Network: computev1.ContainerNetwork{Address: "10.100.0.3"}}})
 	two := databaseIn(t, c, subnet.Namespace)
 	second, err := a.EnsureAddress(ctx, c, c, two, subnet, 5432)
 	must(t, err)
@@ -260,10 +262,10 @@ func TestEnsureAddressOfAFullSubnetFails(t *testing.T) {
 	_ = corev1.Pod{}
 }
 
-func pinnedDatabase(t *testing.T, c client.Client, namespace, address string) *v1alpha1.Database {
+func pinnedDatabase(t *testing.T, c client.Client, namespace, address string) *databasev1.Database {
 	t.Helper()
-	db := &v1alpha1.Database{ObjectMeta: metav1.ObjectMeta{Name: "db-" + nextSequence(), Namespace: namespace}, Spec: newSpec()}
-	db.Spec.Endpoint = &v1alpha1.DatabaseEndpointSpec{Address: address}
+	db := &databasev1.Database{ObjectMeta: metav1.ObjectMeta{Name: "db-" + nextSequence(), Namespace: namespace}, Spec: newSpec()}
+	db.Spec.Endpoint = &databasev1.DatabaseEndpointSpec{Address: address}
 	create(t, c, db)
 	must(t, c.Get(context.Background(), client.ObjectKeyFromObject(db), db))
 	return db
@@ -281,7 +283,7 @@ func TestEnsureAddressUsesThePinnedAddress(t *testing.T) {
 
 func TestEnsureAddressRefusesAPinTakenByAnotherWorkload(t *testing.T) {
 	c, subnet := addressWorld(t)
-	create(t, c, &v1alpha1.Container{ObjectMeta: metav1.ObjectMeta{Name: "holder", Namespace: subnet.Namespace}, Spec: v1alpha1.ContainerSpec{Image: "x", Network: v1alpha1.ContainerNetwork{Address: "10.100.0.50"}}})
+	create(t, c, &computev1.Container{ObjectMeta: metav1.ObjectMeta{Name: "holder", Namespace: subnet.Namespace}, Spec: computev1.ContainerSpec{Image: "x", Network: computev1.ContainerNetwork{Address: "10.100.0.50"}}})
 	db := pinnedDatabase(t, c, subnet.Namespace, "10.100.0.50")
 	if _, err := (&Allocator{}).EnsureAddress(context.Background(), c, c, db, subnet, 5432); !errors.Is(err, ErrEndpointAddressTaken) {
 		t.Fatalf("err %v", err)
@@ -328,7 +330,7 @@ func TestPinnedAddressProblemNamesTheSubnetRule(t *testing.T) {
 	subnet := goldenSubnet()
 	for _, address := range []string{"10.200.0.5", "10.100.0.0", "10.100.0.255", "10.100.0.1"} {
 		db := goldenDatabase()
-		db.Spec.Endpoint = &v1alpha1.DatabaseEndpointSpec{Address: address}
+		db.Spec.Endpoint = &databasev1.DatabaseEndpointSpec{Address: address}
 		if problem := PinnedAddressProblem(db, subnet); problem == "" {
 			t.Errorf("%s was accepted", address)
 		}
@@ -337,15 +339,15 @@ func TestPinnedAddressProblemNamesTheSubnetRule(t *testing.T) {
 	if PinnedAddressProblem(db, subnet) != "" {
 		t.Error("no pin has no problem")
 	}
-	db.Spec.Endpoint = &v1alpha1.DatabaseEndpointSpec{Address: "10.100.0.50"}
+	db.Spec.Endpoint = &databasev1.DatabaseEndpointSpec{Address: "10.100.0.50"}
 	if problem := PinnedAddressProblem(db, subnet); problem != "" {
 		t.Errorf("problem %q", problem)
 	}
 }
 
 func TestADatabaseWithAPinOutsideTheSubnetIsRefusedBeforeAnyObject(t *testing.T) {
-	w := newWorld(t, func(spec *v1alpha1.DatabaseSpec) {
-		spec.Endpoint = &v1alpha1.DatabaseEndpointSpec{Address: "10.200.0.5"}
+	w := newWorld(t, func(spec *databasev1.DatabaseSpec) {
+		spec.Endpoint = &databasev1.DatabaseEndpointSpec{Address: "10.200.0.5"}
 	})
 	w.reconcile()
 	if w.reason() != ReasonEndpointAddressInvalid || w.engineObjects() != 0 {
@@ -354,8 +356,8 @@ func TestADatabaseWithAPinOutsideTheSubnetIsRefusedBeforeAnyObject(t *testing.T)
 }
 
 func TestTheProxyGetsThePinnedAddress(t *testing.T) {
-	w := newWorld(t, func(spec *v1alpha1.DatabaseSpec) {
-		spec.Endpoint = &v1alpha1.DatabaseEndpointSpec{Address: "10.100.0.77"}
+	w := newWorld(t, func(spec *databasev1.DatabaseSpec) {
+		spec.Endpoint = &databasev1.DatabaseEndpointSpec{Address: "10.100.0.77"}
 	})
 	w.bringUp()
 	deployment := &unstructured.Unstructured{}

@@ -16,7 +16,7 @@ import (
 	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/authn/apiserver"
 	"github.com/cloudyfolks-io/bedrock/internal/encryption"
 	"github.com/cloudyfolks-io/bedrock/internal/k0s"
@@ -176,8 +176,8 @@ func readEncryptionSecret(ctx context.Context, ca k0s.CA, vip string, newClient 
 
 func refuseDuringRotation(ctx context.Context, c client.Reader) error {
 	cluster := &unstructured.Unstructured{}
-	cluster.SetGroupVersionKind(v1alpha1.GroupVersion.WithKind("Cluster"))
-	err := c.Get(ctx, client.ObjectKey{Name: v1alpha1.ClusterName}, cluster)
+	cluster.SetGroupVersionKind(platformv1.GroupVersion.WithKind("Cluster"))
+	err := c.Get(ctx, client.ObjectKey{Name: platformv1.ClusterName}, cluster)
 	if err != nil {
 		return client.IgnoreNotFound(err)
 	}

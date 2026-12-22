@@ -19,7 +19,7 @@ function render(allow: (check: Check) => boolean = () => true, locale: Locale = 
       route: "/p/web/vms",
       allow,
       locale,
-      api: { "GET /proxy/v1/projects": { body: projects }, "GET /apis/bedrock.cloudyfolks.io/v1alpha1/namespaces/acme-web/virtualmachines": { body: virtualMachines() } },
+      api: { "GET /proxy/v1/projects": { body: projects }, "GET /apis/compute.cloudyfolks.io/v1alpha1/namespaces/acme-web/virtualmachines": { body: virtualMachines() } },
     },
   );
 }

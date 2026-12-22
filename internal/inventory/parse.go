@@ -8,7 +8,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 )
 
 type lscpuEntry struct {
@@ -29,19 +29,19 @@ func lscpuFields(entries []lscpuEntry, fields map[string]string) map[string]stri
 	return fields
 }
 
-func ParseLscpu(raw []byte) (v1alpha1.CPUInfo, error) {
+func ParseLscpu(raw []byte) (platformv1.CPUInfo, error) {
 	var out lscpuOutput
 	if err := json.Unmarshal(raw, &out); err != nil {
-		return v1alpha1.CPUInfo{}, fmt.Errorf("lscpu: %w", err)
+		return platformv1.CPUInfo{}, fmt.Errorf("lscpu: %w", err)
 	}
 	fields := lscpuFields(out.Entries, map[string]string{})
 	if fields["Model name:"] == "" {
-		return v1alpha1.CPUInfo{}, fmt.Errorf("lscpu: Model name not found")
+		return platformv1.CPUInfo{}, fmt.Errorf("lscpu: Model name not found")
 	}
 	perCore := atoi(fields["Thread(s) per core:"])
 	sockets := atoi(fields["Socket(s):"])
 	cores := lscpuCores(fields, sockets)
-	return v1alpha1.CPUInfo{Model: fields["Model name:"], Cores: cores, Threads: perCore * cores, Sockets: sockets}, nil
+	return platformv1.CPUInfo{Model: fields["Model name:"], Cores: cores, Threads: perCore * cores, Sockets: sockets}, nil
 }
 
 func lscpuCores(fields map[string]string, sockets int32) int32 {
@@ -92,17 +92,17 @@ type lsblkOutput struct {
 	} `json:"blockdevices"`
 }
 
-func ParseLsblk(raw []byte) ([]v1alpha1.DiskInfo, error) {
+func ParseLsblk(raw []byte) ([]platformv1.DiskInfo, error) {
 	var out lsblkOutput
 	if err := json.Unmarshal(raw, &out); err != nil {
 		return nil, fmt.Errorf("lsblk: %w", err)
 	}
-	disks := make([]v1alpha1.DiskInfo, 0, len(out.Devices))
+	disks := make([]platformv1.DiskInfo, 0, len(out.Devices))
 	for _, dev := range out.Devices {
 		if dev.Type != "disk" {
 			continue
 		}
-		disks = append(disks, v1alpha1.DiskInfo{Path: dev.Path, Model: deref(dev.Model), Serial: deref(dev.Serial), SizeBytes: dev.Size, Rotational: dev.Rota, WWN: deref(dev.WWN), InUseBy: inUseBy(dev.Mountpoints, deref(dev.FSType))})
+		disks = append(disks, platformv1.DiskInfo{Path: dev.Path, Model: deref(dev.Model), Serial: deref(dev.Serial), SizeBytes: dev.Size, Rotational: dev.Rota, WWN: deref(dev.WWN), InUseBy: inUseBy(dev.Mountpoints, deref(dev.FSType))})
 	}
 	return disks, nil
 }
@@ -133,18 +133,18 @@ type ipLink struct {
 	} `json:"linkinfo"`
 }
 
-func ParseIPLink(raw []byte, sysRoot string) ([]v1alpha1.NICInfo, error) {
+func ParseIPLink(raw []byte, sysRoot string) ([]platformv1.NICInfo, error) {
 	var links []ipLink
 	if err := json.Unmarshal(raw, &links); err != nil {
 		return nil, fmt.Errorf("ip link: %w", err)
 	}
-	nics := make([]v1alpha1.NICInfo, 0, len(links))
+	nics := make([]platformv1.NICInfo, 0, len(links))
 	for _, link := range links {
 		if link.LinkType != "ether" || link.Name == "lo" || link.LinkInfo != nil {
 			continue
 		}
 		dev := filepath.Join(sysRoot, "class", "net", link.Name)
-		nics = append(nics, v1alpha1.NICInfo{Name: link.Name, MAC: link.Address, Link: link.OperState == "UP", SpeedMbps: readSpeed(filepath.Join(dev, "speed")), PCIAddress: linkBase(filepath.Join(dev, "device")), Driver: linkBase(filepath.Join(dev, "device", "driver"))})
+		nics = append(nics, platformv1.NICInfo{Name: link.Name, MAC: link.Address, Link: link.OperState == "UP", SpeedMbps: readSpeed(filepath.Join(dev, "speed")), PCIAddress: linkBase(filepath.Join(dev, "device")), Driver: linkBase(filepath.Join(dev, "device", "driver"))})
 	}
 	return nics, nil
 }
@@ -157,17 +157,17 @@ type ipAddr struct {
 	} `json:"addr_info"`
 }
 
-func ParseIPAddr(raw []byte) ([]v1alpha1.LinkInfo, error) {
+func ParseIPAddr(raw []byte) ([]platformv1.LinkInfo, error) {
 	var links []ipAddr
 	if err := json.Unmarshal(raw, &links); err != nil {
 		return nil, fmt.Errorf("ip addr: %w", err)
 	}
-	out := make([]v1alpha1.LinkInfo, 0, len(links))
+	out := make([]platformv1.LinkInfo, 0, len(links))
 	for _, link := range links {
 		if link.Name == "lo" {
 			continue
 		}
-		info := v1alpha1.LinkInfo{Name: link.Name, MTU: link.MTU}
+		info := platformv1.LinkInfo{Name: link.Name, MTU: link.MTU}
 		for _, a := range link.AddrInfo {
 			info.Addresses = append(info.Addresses, a.Local)
 		}
@@ -196,8 +196,8 @@ func linkBase(path string) string {
 	return filepath.Base(target)
 }
 
-func ParseLspci(text string, sysRoot string) ([]v1alpha1.PCIInfo, error) {
-	var devices []v1alpha1.PCIInfo
+func ParseLspci(text string, sysRoot string) ([]platformv1.PCIInfo, error) {
+	var devices []platformv1.PCIInfo
 	for _, block := range strings.Split(strings.TrimSpace(text), "\n\n") {
 		fields := map[string]string{}
 		for _, line := range strings.Split(block, "\n") {
@@ -210,7 +210,7 @@ func ParseLspci(text string, sysRoot string) ([]v1alpha1.PCIInfo, error) {
 		if slot == "" {
 			continue
 		}
-		devices = append(devices, v1alpha1.PCIInfo{Address: slot, Vendor: fields["Vendor"], Device: fields["Device"], Class: fields["Class"], Driver: fields["Driver"], IOMMUGroup: atoi(linkBase(filepath.Join(sysRoot, "bus", "pci", "devices", slot, "iommu_group")))})
+		devices = append(devices, platformv1.PCIInfo{Address: slot, Vendor: fields["Vendor"], Device: fields["Device"], Class: fields["Class"], Driver: fields["Driver"], IOMMUGroup: atoi(linkBase(filepath.Join(sysRoot, "bus", "pci", "devices", slot, "iommu_group")))})
 	}
 	if len(devices) == 0 && strings.TrimSpace(text) != "" {
 		return nil, fmt.Errorf("lspci: no devices parsed")

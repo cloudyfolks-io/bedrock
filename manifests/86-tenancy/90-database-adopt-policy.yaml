@@ -9,7 +9,7 @@ spec:
   failurePolicy: Fail
   matchConstraints:
     resourceRules:
-      - apiGroups: [bedrock.cloudyfolks.io]
+      - apiGroups: [database.cloudyfolks.io]
         apiVersions: [v1alpha1]
         operations: [CREATE, UPDATE]
         resources: [databaseusers, databaseschemas]
@@ -54,7 +54,7 @@ spec:
         - key: bedrock.cloudyfolks.io/tenant
           operator: Exists
     resourceRules:
-      - apiGroups: [bedrock.cloudyfolks.io]
+      - apiGroups: [network.cloudyfolks.io]
         apiVersions: [v1alpha1]
         operations: [UPDATE, DELETE]
         resources: [securitygroups]
@@ -72,7 +72,7 @@ spec:
         (has(request.userInfo.groups) && ('system:masters' in request.userInfo.groups || 'bedrock:bedrock-admins' in request.userInfo.groups)) ||
         !has(oldObject.metadata.ownerReferences) ||
         !oldObject.metadata.ownerReferences.exists(owner,
-          owner.apiVersion == 'bedrock.cloudyfolks.io/v1alpha1' && owner.kind == 'Database' && owner.?controller.orValue(false))
+          owner.apiVersion == 'database.cloudyfolks.io/v1alpha1' && owner.kind == 'Database' && owner.?controller.orValue(false))
       message: "only the database controller or an administrator can change the database security group"
       reason: Forbidden
 ---

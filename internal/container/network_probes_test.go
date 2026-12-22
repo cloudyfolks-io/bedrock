@@ -5,19 +5,19 @@ import (
 	"fmt"
 	"testing"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	computev1 "github.com/cloudyfolks-io/bedrock/api/compute/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/network"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 )
 
 func TestRenderNetworkProbesUsesTheirHandlersAndRequiresManagementNetworking(t *testing.T) {
-	for _, probe := range []*v1alpha1.ContainerProbe{
-		{HTTPGet: &v1alpha1.ContainerHTTPGet{Path: "/ready", Port: 8080}},
-		{TCPSocket: &v1alpha1.ContainerTCPSocket{Port: 8081}},
-		{GRPC: &v1alpha1.ContainerGRPC{Port: 9090, Service: "health"}},
+	for _, probe := range []*computev1.ContainerProbe{
+		{HTTPGet: &computev1.ContainerHTTPGet{Path: "/ready", Port: 8080}},
+		{TCPSocket: &computev1.ContainerTCPSocket{Port: 8081}},
+		{GRPC: &computev1.ContainerGRPC{Port: 9090, Service: "health"}},
 	} {
-		in := withSpec(func(s *v1alpha1.ContainerSpec) {
-			s.Probes = &v1alpha1.ContainerProbes{Readiness: probe}
+		in := withSpec(func(s *computev1.ContainerSpec) {
+			s.Probes = &computev1.ContainerProbes{Readiness: probe}
 		})
 		if _, err := RenderDeployment(in); err == nil {
 			t.Fatal("a network probe was rendered on the isolated one-interface path")
@@ -48,27 +48,27 @@ func TestRenderNetworkProbesUsesTheirHandlersAndRequiresManagementNetworking(t *
 func TestContainerCRDValidatesNetworkProbeHandlersAndPorts(t *testing.T) {
 	c, _ := startEnv(t)
 	namespace := uniqueNamespace(t, c)
-	for i, probe := range []*v1alpha1.ContainerProbe{
+	for i, probe := range []*computev1.ContainerProbe{
 		{},
-		{Exec: &v1alpha1.ContainerExec{Command: []string{"true"}}, HTTPGet: &v1alpha1.ContainerHTTPGet{Port: 8080}},
-		{HTTPGet: &v1alpha1.ContainerHTTPGet{Port: 0}},
-		{TCPSocket: &v1alpha1.ContainerTCPSocket{Port: -1}},
-		{GRPC: &v1alpha1.ContainerGRPC{Port: 65536}},
+		{Exec: &computev1.ContainerExec{Command: []string{"true"}}, HTTPGet: &computev1.ContainerHTTPGet{Port: 8080}},
+		{HTTPGet: &computev1.ContainerHTTPGet{Port: 0}},
+		{TCPSocket: &computev1.ContainerTCPSocket{Port: -1}},
+		{GRPC: &computev1.ContainerGRPC{Port: 65536}},
 	} {
 		container := fixtureContainer(namespace, fmt.Sprintf("bad-probe-%d", i))
-		container.Spec.Probes = &v1alpha1.ContainerProbes{Readiness: probe}
+		container.Spec.Probes = &computev1.ContainerProbes{Readiness: probe}
 		if err := c.Create(context.Background(), &container); !apierrors.IsInvalid(err) {
 			t.Fatalf("invalid probe %d: %v", i, err)
 		}
 	}
-	for i, probe := range []*v1alpha1.ContainerProbe{
-		{Exec: &v1alpha1.ContainerExec{Command: []string{"true"}}},
-		{HTTPGet: &v1alpha1.ContainerHTTPGet{Port: 80}},
-		{TCPSocket: &v1alpha1.ContainerTCPSocket{Port: 65535}},
-		{GRPC: &v1alpha1.ContainerGRPC{Port: 9090}},
+	for i, probe := range []*computev1.ContainerProbe{
+		{Exec: &computev1.ContainerExec{Command: []string{"true"}}},
+		{HTTPGet: &computev1.ContainerHTTPGet{Port: 80}},
+		{TCPSocket: &computev1.ContainerTCPSocket{Port: 65535}},
+		{GRPC: &computev1.ContainerGRPC{Port: 9090}},
 	} {
 		container := fixtureContainer(namespace, fmt.Sprintf("good-probe-%d", i))
-		container.Spec.Probes = &v1alpha1.ContainerProbes{Readiness: probe}
+		container.Spec.Probes = &computev1.ContainerProbes{Readiness: probe}
 		if err := c.Create(context.Background(), &container); err != nil {
 			t.Fatalf("valid probe %d: %v", i, err)
 		}

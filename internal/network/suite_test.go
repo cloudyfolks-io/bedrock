@@ -19,7 +19,9 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	bedrockapi "github.com/cloudyfolks-io/bedrock/api"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/network/fabric"
 	"github.com/cloudyfolks-io/bedrock/internal/testenv"
 )
@@ -47,7 +49,7 @@ func testScheme() (*runtime.Scheme, error) {
 	if err := clientgoscheme.AddToScheme(scheme); err != nil {
 		return nil, err
 	}
-	return scheme, v1alpha1.AddToScheme(scheme)
+	return scheme, bedrockapi.AddToScheme(scheme)
 }
 
 func startEnv(paths []string) (*envtest.Environment, client.Client, *rest.Config, error) {
@@ -90,7 +92,7 @@ func newNamespace(t *testing.T, tenant, project string) string {
 func newNamespaceIn(t *testing.T, c client.Client, tenant, project string) string {
 	t.Helper()
 	name := tenant + "-" + project
-	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: map[string]string{v1alpha1.LabelTenant: tenant, v1alpha1.LabelProject: project}}}
+	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: map[string]string{commonv1.LabelTenant: tenant, commonv1.LabelProject: project}}}
 	if err := c.Create(context.Background(), ns); err != nil {
 		t.Fatal(err)
 	}
@@ -109,7 +111,7 @@ func setSetting(t *testing.T, key, value string) {
 	t.Helper()
 	c, _ := testEnv(t)
 	ctx := context.Background()
-	setting := &v1alpha1.Setting{ObjectMeta: metav1.ObjectMeta{Name: key}}
+	setting := &platformv1.Setting{ObjectMeta: metav1.ObjectMeta{Name: key}}
 	err := c.Get(ctx, client.ObjectKey{Name: key}, setting)
 	switch {
 	case apierrors.IsNotFound(err):
@@ -122,7 +124,7 @@ func setSetting(t *testing.T, key, value string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = c.Delete(ctx, &v1alpha1.Setting{ObjectMeta: metav1.ObjectMeta{Name: key}}) })
+	t.Cleanup(func() { _ = c.Delete(ctx, &platformv1.Setting{ObjectMeta: metav1.ObjectMeta{Name: key}}) })
 }
 
 var purgedBedrockKinds = []string{"NetworkPeering", "Network", "Subnet", "ElasticIP", "LoadBalancer", "InternetGateway", "DNSZone", "SecurityGroup", "VirtualMachine", "Container", "Tenant"}
@@ -153,7 +155,7 @@ func cleanEnv(t *testing.T) client.Client {
 	t.Cleanup(func() {
 		ctx := context.Background()
 		for _, kind := range purgedBedrockKinds {
-			purgeKind(ctx, c, v1alpha1.GroupVersion.WithKind(kind))
+			purgeKind(ctx, c, bedrockapi.GroupVersionOf(kind).WithKind(kind))
 		}
 		for _, gvk := range purgedFabricKinds {
 			purgeKind(ctx, c, gvk)

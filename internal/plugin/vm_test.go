@@ -27,7 +27,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	bedrockapi "github.com/cloudyfolks-io/bedrock/api"
+	computev1 "github.com/cloudyfolks-io/bedrock/api/compute/v1alpha1"
 )
 
 // consoleProxy is a proxy that echoes each frame of a console after a
@@ -81,13 +82,13 @@ func signedIn(t *testing.T, proxy *httptest.Server) *rest.Config {
 func vmClient(t *testing.T, phase string, running, allowed bool) client.Client {
 	t.Helper()
 	scheme := runtime.NewScheme()
-	if err := v1alpha1.AddToScheme(scheme); err != nil {
+	if err := bedrockapi.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
 	}
 	if err := authorizationv1.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
 	}
-	vm := &v1alpha1.VirtualMachine{ObjectMeta: metav1.ObjectMeta{Namespace: "web", Name: "web-1"}, Spec: v1alpha1.VirtualMachineSpec{Running: running}, Status: v1alpha1.VirtualMachineStatus{Phase: phase}}
+	vm := &computev1.VirtualMachine{ObjectMeta: metav1.ObjectMeta{Namespace: "web", Name: "web-1"}, Spec: computev1.VirtualMachineSpec{Running: running}, Status: computev1.VirtualMachineStatus{Phase: phase}}
 	return fake.NewClientBuilder().WithScheme(scheme).WithObjects(vm).WithInterceptorFuncs(interceptor.Funcs{
 		Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
 			if review, ok := obj.(*authorizationv1.SelfSubjectAccessReview); ok {
@@ -154,7 +155,7 @@ func TestConsoleCopiesUntilTheEscapeKeyAndRestoresTheTerminal(t *testing.T) {
 	if !tty.restored.Load() {
 		t.Fatal("the terminal must be restored")
 	}
-	want := "Bearer tok /apis/bedrock.cloudyfolks.io/v1alpha1/namespaces/web/virtualmachines/web-1/console/serial"
+	want := "Bearer tok /apis/compute.cloudyfolks.io/v1alpha1/namespaces/web/virtualmachines/web-1/console/serial"
 	if len(paths) != 1 || paths[0] != want {
 		t.Fatalf("requests %q", paths)
 	}
@@ -247,7 +248,7 @@ func TestConsoleSaysWhatToDo(t *testing.T) {
 		want    string
 	}{
 		{"forbidden", http.StatusForbidden, "Running", true, []string{"web-1"}, "You need get on virtualmachines/console/serial in the namespace web"},
-		{"unknown VM", 0, "Running", true, []string{"web-2"}, "List them with kubectl get virtualmachines.bedrock.cloudyfolks.io -n web"},
+		{"unknown VM", 0, "Running", true, []string{"web-2"}, "List them with kubectl get virtualmachines.compute.cloudyfolks.io -n web"},
 		{"stopped VM", 0, "Stopped", false, []string{"web-1"}, `-p '{"spec":{"running":true}}'`},
 	} {
 		t.Run(c.name, func(t *testing.T) {

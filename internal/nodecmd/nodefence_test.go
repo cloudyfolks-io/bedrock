@@ -14,13 +14,13 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/operator"
 )
 
 var fenceNow = time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
 
-func fenceClient(t *testing.T, ready bool, bmc bool, fencing *v1alpha1.HostFencingStatus) client.Client {
+func fenceClient(t *testing.T, ready bool, bmc bool, fencing *platformv1.HostFencingStatus) client.Client {
 	t.Helper()
 	scheme, err := operator.Scheme()
 	if err != nil {
@@ -30,9 +30,9 @@ func fenceClient(t *testing.T, ready bool, bmc bool, fencing *v1alpha1.HostFenci
 	if ready {
 		status = corev1.ConditionTrue
 	}
-	host := &v1alpha1.Host{ObjectMeta: metav1.ObjectMeta{Name: "n3"}, Spec: v1alpha1.HostSpec{Roles: []string{v1alpha1.RoleWorkload}}, Status: v1alpha1.HostStatus{Fencing: fencing}}
+	host := &platformv1.Host{ObjectMeta: metav1.ObjectMeta{Name: "n3"}, Spec: platformv1.HostSpec{Roles: []string{platformv1.RoleWorkload}}, Status: platformv1.HostStatus{Fencing: fencing}}
 	if bmc {
-		host.Spec.BMC = &v1alpha1.BMCSpec{Address: "https://10.1.0.13", SecretRef: "bmc-n3"}
+		host.Spec.BMC = &platformv1.BMCSpec{Address: "https://10.1.0.13", SecretRef: "bmc-n3"}
 	}
 	node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "n3"}, Status: corev1.NodeStatus{Conditions: []corev1.NodeCondition{{Type: corev1.NodeReady, Status: status}}}}
 	renewed := metav1.NewMicroTime(fenceNow.Add(-time.Hour))
@@ -40,7 +40,7 @@ func fenceClient(t *testing.T, ready bool, bmc bool, fencing *v1alpha1.HostFenci
 		renewed = metav1.NewMicroTime(fenceNow.Add(-5 * time.Second))
 	}
 	lease := &coordinationv1.Lease{ObjectMeta: metav1.ObjectMeta{Namespace: "kube-node-lease", Name: "n3"}, Spec: coordinationv1.LeaseSpec{RenewTime: &renewed}}
-	return fake.NewClientBuilder().WithScheme(scheme).WithObjects(host, node, lease).WithStatusSubresource(&v1alpha1.Host{}).Build()
+	return fake.NewClientBuilder().WithScheme(scheme).WithObjects(host, node, lease).WithStatusSubresource(&platformv1.Host{}).Build()
 }
 
 func fenceDeps(c client.Client, stdin string) NodeFenceDeps {
@@ -55,7 +55,7 @@ func fenceDeps(c client.Client, stdin string) NodeFenceDeps {
 
 func annotationsOf(t *testing.T, c client.Client) map[string]string {
 	t.Helper()
-	var host v1alpha1.Host
+	var host platformv1.Host
 	if err := c.Get(context.Background(), client.ObjectKey{Name: "n3"}, &host); err != nil {
 		t.Fatal(err)
 	}
@@ -97,7 +97,7 @@ func TestNodeFenceConfirmedOffAsksForTheNameAndWritesTheAnnotations(t *testing.T
 		t.Fatalf("code %d", code)
 	}
 	got := annotationsOf(t, c)
-	if got[v1alpha1.AnnotationFenceConfirmedOff] != "2026-12-10T12:00:00Z" || got[v1alpha1.AnnotationFenceConfirmedBy] != "admin@n1" {
+	if got[platformv1.AnnotationFenceConfirmedOff] != "2026-12-10T12:00:00Z" || got[platformv1.AnnotationFenceConfirmedBy] != "admin@n1" {
 		t.Fatalf("annotations %v", got)
 	}
 }
@@ -112,18 +112,18 @@ func TestNodeFenceWithoutFlagNeedsABMC(t *testing.T) {
 	if code := RunNodeFence(context.Background(), nodeFenceOptions{name: "n3", yes: true}, fenceDeps(c, ""), io.Discard, io.Discard); code != 0 {
 		t.Fatalf("code %d", code)
 	}
-	if got := annotationsOf(t, c)[v1alpha1.AnnotationFenceRequested]; got != "2026-12-10T12:00:00Z" {
+	if got := annotationsOf(t, c)[platformv1.AnnotationFenceRequested]; got != "2026-12-10T12:00:00Z" {
 		t.Fatalf("annotation %q", got)
 	}
 }
 
 func TestNodeFenceFollowsTheStatus(t *testing.T) {
-	c := fenceClient(t, false, false, &v1alpha1.HostFencingStatus{Phase: v1alpha1.FencePhaseFenced, Message: "fenced: done"})
+	c := fenceClient(t, false, false, &platformv1.HostFencingStatus{Phase: platformv1.FencePhaseFenced, Message: "fenced: done"})
 	var stdout bytes.Buffer
 	if code := RunNodeFence(context.Background(), nodeFenceOptions{name: "n3", confirmOff: true, yes: true, wait: time.Second}, fenceDeps(c, ""), &stdout, io.Discard); code != 0 || !strings.Contains(stdout.String(), "n3 is fenced") {
 		t.Fatalf("code %d stdout %q", code, stdout.String())
 	}
-	c = fenceClient(t, false, false, &v1alpha1.HostFencingStatus{Phase: v1alpha1.FencePhaseAwaitingConfirmation, Message: "waiting"})
+	c = fenceClient(t, false, false, &platformv1.HostFencingStatus{Phase: platformv1.FencePhaseAwaitingConfirmation, Message: "waiting"})
 	var stderr bytes.Buffer
 	if code := RunNodeFence(context.Background(), nodeFenceOptions{name: "n3", confirmOff: true, yes: true, wait: 20 * time.Millisecond}, fenceDeps(c, ""), io.Discard, &stderr); code != 1 || !strings.Contains(stderr.String(), "the operator goes on") {
 		t.Fatalf("code %d stderr %q", code, stderr.String())
@@ -137,15 +137,15 @@ func TestNodeUnfence(t *testing.T) {
 		t.Fatalf("code %d stderr %q", code, stderr.String())
 	}
 	stderr.Reset()
-	c = fenceClient(t, false, false, &v1alpha1.HostFencingStatus{Phase: v1alpha1.FencePhaseFenced})
+	c = fenceClient(t, false, false, &platformv1.HostFencingStatus{Phase: platformv1.FencePhaseFenced})
 	if code := RunNodeFence(context.Background(), nodeFenceOptions{name: "n3", unfence: true, yes: true}, fenceDeps(c, ""), io.Discard, &stderr); code != 1 || !strings.Contains(stderr.String(), "does not run") {
 		t.Fatalf("code %d stderr %q", code, stderr.String())
 	}
-	c = fenceClient(t, true, false, &v1alpha1.HostFencingStatus{Phase: v1alpha1.FencePhaseFenced})
+	c = fenceClient(t, true, false, &platformv1.HostFencingStatus{Phase: platformv1.FencePhaseFenced})
 	if code := RunNodeFence(context.Background(), nodeFenceOptions{name: "n3", unfence: true}, fenceDeps(c, "n3\n"), io.Discard, io.Discard); code != 0 {
 		t.Fatalf("code %d", code)
 	}
-	if got := annotationsOf(t, c)[v1alpha1.AnnotationUnfence]; got != "2026-12-10T12:00:00Z" {
+	if got := annotationsOf(t, c)[platformv1.AnnotationUnfence]; got != "2026-12-10T12:00:00Z" {
 		t.Fatalf("annotation %q", got)
 	}
 }

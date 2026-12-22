@@ -13,7 +13,8 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	storagev1 "github.com/cloudyfolks-io/bedrock/api/storage/v1alpha1"
 )
 
 func rulesOf(rules Rules) func(context.Context) (Rules, error) {
@@ -36,9 +37,9 @@ func reconcileBucket(t *testing.T, r *BucketReconciler, namespace, name string) 
 	}
 }
 
-func readBucket(t *testing.T, namespace, name string) *v1alpha1.ObjectStorageBucket {
+func readBucket(t *testing.T, namespace, name string) *storagev1.Bucket {
 	t.Helper()
-	var bucket v1alpha1.ObjectStorageBucket
+	var bucket storagev1.Bucket
 	if err := testClient.Get(context.Background(), client.ObjectKey{Namespace: namespace, Name: name}, &bucket); err != nil {
 		t.Fatal(err)
 	}
@@ -47,14 +48,14 @@ func readBucket(t *testing.T, namespace, name string) *v1alpha1.ObjectStorageBuc
 
 func bucketGone(t *testing.T, namespace, name string) bool {
 	t.Helper()
-	var bucket v1alpha1.ObjectStorageBucket
+	var bucket storagev1.Bucket
 	err := testClient.Get(context.Background(), client.ObjectKey{Namespace: namespace, Name: name}, &bucket)
 	return apierrors.IsNotFound(err)
 }
 
 func requireBucketReason(t *testing.T, namespace, name string, status metav1.ConditionStatus, reason string) {
 	t.Helper()
-	requireCondition(t, readBucket(t, namespace, name).Status.Conditions, v1alpha1.ConditionReady, status, reason)
+	requireCondition(t, readBucket(t, namespace, name).Status.Conditions, commonv1.ConditionReady, status, reason)
 }
 
 func accountReady(t *testing.T, namespace string) {
@@ -88,7 +89,7 @@ func TestBucketMakesTheBucketWithAGeneratedName(t *testing.T) {
 	store, url := newFakeS3(t)
 	r := bucketReconciler(url)
 	accountReady(t, "acme-prod")
-	createBucket(t, "acme-prod", "data", v1alpha1.ObjectStorageBucketSpec{})
+	createBucket(t, "acme-prod", "data", storagev1.BucketSpec{})
 	settle(t, r, "acme-prod", "data")
 	if !store.has("acme-prod-data") {
 		t.Fatal("the bucket was not created")
@@ -116,7 +117,7 @@ func TestBucketUsesTheChosenName(t *testing.T) {
 	store, url := newFakeS3(t)
 	r := bucketReconciler(url)
 	accountReady(t, "acme-prod")
-	createBucket(t, "acme-prod", "data", v1alpha1.ObjectStorageBucketSpec{BucketName: "acme-assets"})
+	createBucket(t, "acme-prod", "data", storagev1.BucketSpec{BucketName: "acme-assets"})
 	settle(t, r, "acme-prod", "data")
 	if !store.has("acme-assets") || store.has("acme-prod-data") {
 		t.Fatal("the chosen name was not used")
@@ -132,7 +133,7 @@ func TestBucketAdoptsABucketTheAccountOwns(t *testing.T) {
 	store.fill("acme-assets", 3)
 	r := bucketReconciler(url)
 	accountReady(t, "acme-prod")
-	createBucket(t, "acme-prod", "data", v1alpha1.ObjectStorageBucketSpec{BucketName: "acme-assets"})
+	createBucket(t, "acme-prod", "data", storagev1.BucketSpec{BucketName: "acme-assets"})
 	settle(t, r, "acme-prod", "data")
 	requireBucketReason(t, "acme-prod", "data", metav1.ConditionTrue, "Bound")
 	if len(store.objects["acme-assets"]) != 3 {
@@ -147,7 +148,7 @@ func TestBucketAdoptsWhenTheCreateSaysOwnedByYou(t *testing.T) {
 	store.buckets["acme-prod-data"] = true
 	r := bucketReconciler(url)
 	accountReady(t, "acme-prod")
-	createBucket(t, "acme-prod", "data", v1alpha1.ObjectStorageBucketSpec{})
+	createBucket(t, "acme-prod", "data", storagev1.BucketSpec{})
 	settle(t, r, "acme-prod", "data")
 	requireBucketReason(t, "acme-prod", "data", metav1.ConditionTrue, "Bound")
 }
@@ -159,7 +160,7 @@ func TestBucketNameTakenWhenTheCreateRaces(t *testing.T) {
 	store.foreign["acme-assets"] = true
 	r := bucketReconciler(url)
 	accountReady(t, "acme-prod")
-	createBucket(t, "acme-prod", "data", v1alpha1.ObjectStorageBucketSpec{BucketName: "acme-assets"})
+	createBucket(t, "acme-prod", "data", storagev1.BucketSpec{BucketName: "acme-assets"})
 	settle(t, r, "acme-prod", "data")
 	requireBucketReason(t, "acme-prod", "data", metav1.ConditionFalse, "NameTaken")
 }
@@ -170,7 +171,7 @@ func TestBucketNameTakenByAnotherAccount(t *testing.T) {
 	store.foreign["acme-assets"] = true
 	r := bucketReconciler(url)
 	accountReady(t, "acme-prod")
-	createBucket(t, "acme-prod", "data", v1alpha1.ObjectStorageBucketSpec{BucketName: "acme-assets"})
+	createBucket(t, "acme-prod", "data", storagev1.BucketSpec{BucketName: "acme-assets"})
 	settle(t, r, "acme-prod", "data")
 	requireBucketReason(t, "acme-prod", "data", metav1.ConditionFalse, "NameTaken")
 	if readBucket(t, "acme-prod", "data").Status.BucketName != "" {
@@ -186,8 +187,8 @@ func TestBucketNameTakenInTheSameProject(t *testing.T) {
 	store, url := newFakeS3(t)
 	r := bucketReconciler(url)
 	accountReady(t, "acme-prod")
-	createBucket(t, "acme-prod", "first", v1alpha1.ObjectStorageBucketSpec{BucketName: "acme-assets"})
-	createBucket(t, "acme-prod", "second", v1alpha1.ObjectStorageBucketSpec{BucketName: "acme-assets"})
+	createBucket(t, "acme-prod", "first", storagev1.BucketSpec{BucketName: "acme-assets"})
+	createBucket(t, "acme-prod", "second", storagev1.BucketSpec{BucketName: "acme-assets"})
 	settle(t, r, "acme-prod", "first")
 	settle(t, r, "acme-prod", "second")
 	requireBucketReason(t, "acme-prod", "first", metav1.ConditionTrue, "Bound")
@@ -203,12 +204,12 @@ func TestBucketNameTakenWhileADeletingBucketHoldsIt(t *testing.T) {
 	r := bucketReconciler(url)
 	r.MaxPurgePages = 1
 	accountReady(t, "acme-prod")
-	createBucket(t, "acme-prod", "first", v1alpha1.ObjectStorageBucketSpec{BucketName: "acme-assets", ForceDestroy: true})
+	createBucket(t, "acme-prod", "first", storagev1.BucketSpec{BucketName: "acme-assets", ForceDestroy: true})
 	settle(t, r, "acme-prod", "first")
 	store.fill("acme-assets", 2500)
 	deleteBucketObject(t, "acme-prod", "first")
 	reconcileBucket(t, r, "acme-prod", "first")
-	createBucket(t, "acme-prod", "second", v1alpha1.ObjectStorageBucketSpec{BucketName: "acme-assets"})
+	createBucket(t, "acme-prod", "second", storagev1.BucketSpec{BucketName: "acme-assets"})
 	settle(t, r, "acme-prod", "second")
 	requireBucketReason(t, "acme-prod", "second", metav1.ConditionFalse, "NameTaken")
 	if readBucket(t, "acme-prod", "second").Status.BucketName != "" {
@@ -222,8 +223,8 @@ func TestBucketSameObjectNameInTwoProjects(t *testing.T) {
 	r := bucketReconciler(url)
 	accountReady(t, "acme-prod")
 	readyAccountOf(t, "beta-prod")
-	createBucket(t, "acme-prod", "data", v1alpha1.ObjectStorageBucketSpec{})
-	createBucket(t, "beta-prod", "data", v1alpha1.ObjectStorageBucketSpec{})
+	createBucket(t, "acme-prod", "data", storagev1.BucketSpec{})
+	createBucket(t, "beta-prod", "data", storagev1.BucketSpec{})
 	settle(t, r, "acme-prod", "data")
 	settle(t, r, "beta-prod", "data")
 	if !store.has("acme-prod-data") || !store.has("beta-prod-data") {
@@ -265,7 +266,7 @@ func TestBucketRefusesAReservedName(t *testing.T) {
 	store, url := newFakeS3(t)
 	r := bucketReconcilerWith(url, Rules{ReservedPrefixes: []string{"git-"}, MaxBuckets: 100})
 	accountReady(t, "acme-prod")
-	createBucket(t, "acme-prod", "repos", v1alpha1.ObjectStorageBucketSpec{BucketName: "git-repos"})
+	createBucket(t, "acme-prod", "repos", storagev1.BucketSpec{BucketName: "git-repos"})
 	settle(t, r, "acme-prod", "repos")
 	requireBucketReason(t, "acme-prod", "repos", metav1.ConditionFalse, "NameReserved")
 	if len(store.take()) != 0 {
@@ -285,7 +286,7 @@ func TestBucketRefusesAReservedGeneratedName(t *testing.T) {
 	_, url := newFakeS3(t)
 	r := bucketReconcilerWith(url, Rules{ReservedNames: []string{"acme-prod-data"}, MaxBuckets: 100})
 	accountReady(t, "acme-prod")
-	createBucket(t, "acme-prod", "data", v1alpha1.ObjectStorageBucketSpec{})
+	createBucket(t, "acme-prod", "data", storagev1.BucketSpec{})
 	settle(t, r, "acme-prod", "data")
 	requireBucketReason(t, "acme-prod", "data", metav1.ConditionFalse, "NameReserved")
 }
@@ -296,11 +297,11 @@ func TestBucketLimitRefusesOnlyNewBuckets(t *testing.T) {
 	accountReady(t, "acme-prod")
 	generous := bucketReconcilerWith(url, Rules{MaxBuckets: 3})
 	for _, name := range []string{"one", "two"} {
-		createBucket(t, "acme-prod", name, v1alpha1.ObjectStorageBucketSpec{})
+		createBucket(t, "acme-prod", name, storagev1.BucketSpec{})
 		settle(t, generous, "acme-prod", name)
 	}
 	strict := bucketReconcilerWith(url, Rules{MaxBuckets: 2})
-	createBucket(t, "acme-prod", "three", v1alpha1.ObjectStorageBucketSpec{})
+	createBucket(t, "acme-prod", "three", storagev1.BucketSpec{})
 	settle(t, strict, "acme-prod", "three")
 	requireBucketReason(t, "acme-prod", "three", metav1.ConditionFalse, "BucketLimit")
 	if store.has("acme-prod-three") {
@@ -318,13 +319,13 @@ func TestBucketLimitIgnoresDeletingBuckets(t *testing.T) {
 	store, url := newFakeS3(t)
 	accountReady(t, "acme-prod")
 	r := bucketReconcilerWith(url, Rules{MaxBuckets: 1})
-	createBucket(t, "acme-prod", "one", v1alpha1.ObjectStorageBucketSpec{})
+	createBucket(t, "acme-prod", "one", storagev1.BucketSpec{})
 	settle(t, r, "acme-prod", "one")
 	store.fill("acme-prod-one", 1)
 	if err := testClient.Delete(context.Background(), readBucket(t, "acme-prod", "one")); err != nil {
 		t.Fatal(err)
 	}
-	createBucket(t, "acme-prod", "two", v1alpha1.ObjectStorageBucketSpec{})
+	createBucket(t, "acme-prod", "two", storagev1.BucketSpec{})
 	settle(t, r, "acme-prod", "two")
 	requireBucketReason(t, "acme-prod", "two", metav1.ConditionTrue, "Bound")
 }
@@ -334,7 +335,7 @@ func TestBucketWaitsForTheAccount(t *testing.T) {
 	store, url := newFakeS3(t)
 	r := bucketReconciler(url)
 	createStore(t, "Ready")
-	createBucket(t, "acme-prod", "data", v1alpha1.ObjectStorageBucketSpec{})
+	createBucket(t, "acme-prod", "data", storagev1.BucketSpec{})
 	settle(t, r, "acme-prod", "data")
 	requireBucketReason(t, "acme-prod", "data", metav1.ConditionFalse, "AccountPending")
 	if len(store.take()) != 0 {
@@ -346,7 +347,7 @@ func TestBucketWaitsForTheStore(t *testing.T) {
 	fresh(t)
 	_, url := newFakeS3(t)
 	r := bucketReconciler(url)
-	createBucket(t, "acme-prod", "data", v1alpha1.ObjectStorageBucketSpec{})
+	createBucket(t, "acme-prod", "data", storagev1.BucketSpec{})
 	reconcileBucket(t, r, "acme-prod", "data")
 	requireBucketReason(t, "acme-prod", "data", metav1.ConditionFalse, "StoreNotInstalled")
 }
@@ -355,7 +356,7 @@ func TestBucketOutsideAProjectNamespace(t *testing.T) {
 	fresh(t)
 	_, url := newFakeS3(t)
 	r := bucketReconciler(url)
-	createBucket(t, unlabeledNamespace, "data", v1alpha1.ObjectStorageBucketSpec{})
+	createBucket(t, unlabeledNamespace, "data", storagev1.BucketSpec{})
 	reconcileBucket(t, r, unlabeledNamespace, "data")
 	requireBucketReason(t, unlabeledNamespace, "data", metav1.ConditionFalse, "NamespaceNotProject")
 }
@@ -365,7 +366,7 @@ func TestBucketMergesTheCorsOrigins(t *testing.T) {
 	store, url := newFakeS3(t)
 	r := bucketReconcilerWith(url, Rules{CORSOrigins: []string{"https://panel.test"}, MaxBuckets: 100})
 	accountReady(t, "acme-prod")
-	createBucket(t, "acme-prod", "data", v1alpha1.ObjectStorageBucketSpec{CORSOrigins: []string{"https://app.test", "https://panel.test"}})
+	createBucket(t, "acme-prod", "data", storagev1.BucketSpec{CORSOrigins: []string{"https://app.test", "https://panel.test"}})
 	settle(t, r, "acme-prod", "data")
 	got := store.cors["acme-prod-data"]
 	if len(got) != 2 || got[0] != "https://panel.test" || got[1] != "https://app.test" {
@@ -385,7 +386,7 @@ func TestBucketAppliesTheSettingOriginsAlone(t *testing.T) {
 	store, url := newFakeS3(t)
 	r := bucketReconcilerWith(url, Rules{CORSOrigins: []string{"https://panel.test"}, MaxBuckets: 100})
 	accountReady(t, "acme-prod")
-	createBucket(t, "acme-prod", "data", v1alpha1.ObjectStorageBucketSpec{})
+	createBucket(t, "acme-prod", "data", storagev1.BucketSpec{})
 	settle(t, r, "acme-prod", "data")
 	if got := store.cors["acme-prod-data"]; len(got) != 1 || got[0] != "https://panel.test" {
 		t.Fatalf("origins %v", got)
@@ -397,7 +398,7 @@ func TestBucketRemovesCorsWhenNoOriginRemains(t *testing.T) {
 	store, url := newFakeS3(t)
 	r := bucketReconciler(url)
 	accountReady(t, "acme-prod")
-	createBucket(t, "acme-prod", "data", v1alpha1.ObjectStorageBucketSpec{CORSOrigins: []string{"https://app.test"}})
+	createBucket(t, "acme-prod", "data", storagev1.BucketSpec{CORSOrigins: []string{"https://app.test"}})
 	settle(t, r, "acme-prod", "data")
 	if len(store.cors["acme-prod-data"]) != 1 {
 		t.Fatal("origin missing")
@@ -418,7 +419,7 @@ func TestBucketNeverTouchesCorsWhenThereIsNone(t *testing.T) {
 	store, url := newFakeS3(t)
 	r := bucketReconciler(url)
 	accountReady(t, "acme-prod")
-	createBucket(t, "acme-prod", "data", v1alpha1.ObjectStorageBucketSpec{})
+	createBucket(t, "acme-prod", "data", storagev1.BucketSpec{})
 	settle(t, r, "acme-prod", "data")
 	for _, call := range store.take() {
 		if strings.Contains(call, "cors") {
@@ -432,7 +433,7 @@ func TestBucketEnablesAndSuspendsVersioning(t *testing.T) {
 	store, url := newFakeS3(t)
 	r := bucketReconciler(url)
 	accountReady(t, "acme-prod")
-	createBucket(t, "acme-prod", "data", v1alpha1.ObjectStorageBucketSpec{Versioning: true})
+	createBucket(t, "acme-prod", "data", storagev1.BucketSpec{Versioning: true})
 	settle(t, r, "acme-prod", "data")
 	if store.versioning["acme-prod-data"] != "Enabled" {
 		t.Fatalf("versioning %q", store.versioning["acme-prod-data"])
@@ -467,7 +468,7 @@ func TestBucketAppliesAndRemovesThePolicy(t *testing.T) {
 	store, url := newFakeS3(t)
 	r := bucketReconciler(url)
 	accountReady(t, "acme-prod")
-	createBucket(t, "acme-prod", "data", v1alpha1.ObjectStorageBucketSpec{Policy: examplePolicy})
+	createBucket(t, "acme-prod", "data", storagev1.BucketSpec{Policy: examplePolicy})
 	settle(t, r, "acme-prod", "data")
 	if store.policies["acme-prod-data"] != examplePolicy {
 		t.Fatalf("policy %q", store.policies["acme-prod-data"])
@@ -496,7 +497,7 @@ func TestBucketRejectsAnInvalidPolicy(t *testing.T) {
 	store, url := newFakeS3(t)
 	r := bucketReconciler(url)
 	accountReady(t, "acme-prod")
-	createBucket(t, "acme-prod", "data", v1alpha1.ObjectStorageBucketSpec{Policy: "{}"})
+	createBucket(t, "acme-prod", "data", storagev1.BucketSpec{Policy: "{}"})
 	settle(t, r, "acme-prod", "data")
 	requireBucketReason(t, "acme-prod", "data", metav1.ConditionFalse, "PolicyInvalid")
 	if _, found := store.policies["acme-prod-data"]; found {
@@ -510,7 +511,7 @@ func TestBucketReportsAnUnavailableStoreAsNotReady(t *testing.T) {
 	store.failWith = http.StatusServiceUnavailable
 	r := bucketReconciler(url)
 	accountReady(t, "acme-prod")
-	createBucket(t, "acme-prod", "data", v1alpha1.ObjectStorageBucketSpec{})
+	createBucket(t, "acme-prod", "data", storagev1.BucketSpec{})
 	settle(t, r, "acme-prod", "data")
 	requireBucketReason(t, "acme-prod", "data", metav1.ConditionFalse, "StoreNotReady")
 }
@@ -519,7 +520,7 @@ func TestBucketReportsAnUnreachableStoreAsNotReady(t *testing.T) {
 	fresh(t)
 	r := bucketReconciler("http://127.0.0.1:1")
 	accountReady(t, "acme-prod")
-	createBucket(t, "acme-prod", "data", v1alpha1.ObjectStorageBucketSpec{})
+	createBucket(t, "acme-prod", "data", storagev1.BucketSpec{})
 	settle(t, r, "acme-prod", "data")
 	requireBucketReason(t, "acme-prod", "data", metav1.ConditionFalse, "StoreNotReady")
 }
@@ -530,7 +531,7 @@ func TestBucketReportsADeniedCreateAsAFailure(t *testing.T) {
 	store.failWith = http.StatusForbidden
 	r := bucketReconciler(url)
 	accountReady(t, "acme-prod")
-	createBucket(t, "acme-prod", "data", v1alpha1.ObjectStorageBucketSpec{})
+	createBucket(t, "acme-prod", "data", storagev1.BucketSpec{})
 	settle(t, r, "acme-prod", "data")
 	requireBucketReason(t, "acme-prod", "data", metav1.ConditionFalse, "BucketFailed")
 }
@@ -549,7 +550,7 @@ func TestBucketWithAnOldClaimIsLegacy(t *testing.T) {
 	if err := testClient.Create(context.Background(), claim); err != nil {
 		t.Fatal(err)
 	}
-	createBucket(t, "acme-prod", "data", v1alpha1.ObjectStorageBucketSpec{})
+	createBucket(t, "acme-prod", "data", storagev1.BucketSpec{})
 	settle(t, r, "acme-prod", "data")
 	requireBucketReason(t, "acme-prod", "data", metav1.ConditionFalse, "LegacyBucket")
 	if len(store.take()) != 0 {
@@ -579,7 +580,7 @@ func TestBucketDeleteOfAnEmptyBucket(t *testing.T) {
 	store, url := newFakeS3(t)
 	r := bucketReconciler(url)
 	accountReady(t, "acme-prod")
-	createBucket(t, "acme-prod", "data", v1alpha1.ObjectStorageBucketSpec{})
+	createBucket(t, "acme-prod", "data", storagev1.BucketSpec{})
 	settle(t, r, "acme-prod", "data")
 	deleteBucketObject(t, "acme-prod", "data")
 	reconcileBucket(t, r, "acme-prod", "data")
@@ -593,7 +594,7 @@ func TestBucketDeleteWaitsWhenNotEmpty(t *testing.T) {
 	store, url := newFakeS3(t)
 	r := bucketReconciler(url)
 	accountReady(t, "acme-prod")
-	createBucket(t, "acme-prod", "data", v1alpha1.ObjectStorageBucketSpec{})
+	createBucket(t, "acme-prod", "data", storagev1.BucketSpec{})
 	settle(t, r, "acme-prod", "data")
 	store.fill("acme-prod-data", 5)
 	deleteBucketObject(t, "acme-prod", "data")
@@ -618,7 +619,7 @@ func TestBucketForceDestroyPurgesThreePages(t *testing.T) {
 	store, url := newFakeS3(t)
 	r := bucketReconciler(url)
 	accountReady(t, "acme-prod")
-	createBucket(t, "acme-prod", "data", v1alpha1.ObjectStorageBucketSpec{ForceDestroy: true})
+	createBucket(t, "acme-prod", "data", storagev1.BucketSpec{ForceDestroy: true})
 	settle(t, r, "acme-prod", "data")
 	store.fill("acme-prod-data", 2500)
 	deleteBucketObject(t, "acme-prod", "data")
@@ -641,7 +642,7 @@ func TestBucketPurgeStopsAndReportsIncomplete(t *testing.T) {
 	r := bucketReconciler(url)
 	r.MaxPurgePages = 2
 	accountReady(t, "acme-prod")
-	createBucket(t, "acme-prod", "data", v1alpha1.ObjectStorageBucketSpec{ForceDestroy: true})
+	createBucket(t, "acme-prod", "data", storagev1.BucketSpec{ForceDestroy: true})
 	settle(t, r, "acme-prod", "data")
 	store.fill("acme-prod-data", 2500)
 	deleteBucketObject(t, "acme-prod", "data")
@@ -662,7 +663,7 @@ func TestBucketInADeletingNamespaceActsAsForceDestroy(t *testing.T) {
 	r := bucketReconciler(url)
 	namespace := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: leavingNamespace}}
 	accountReady(t, "leaving-prod")
-	createBucket(t, "leaving-prod", "data", v1alpha1.ObjectStorageBucketSpec{})
+	createBucket(t, "leaving-prod", "data", storagev1.BucketSpec{})
 	settle(t, r, "leaving-prod", "data")
 	store.fill("leaving-prod-data", 10)
 	if err := testClient.Delete(context.Background(), namespace); err != nil {
@@ -680,7 +681,7 @@ func TestBucketDeleteWithoutAnAccountFinishes(t *testing.T) {
 	store, url := newFakeS3(t)
 	r := bucketReconciler(url)
 	createStore(t, "Ready")
-	createBucket(t, "acme-prod", "data", v1alpha1.ObjectStorageBucketSpec{})
+	createBucket(t, "acme-prod", "data", storagev1.BucketSpec{})
 	reconcileBucket(t, r, "acme-prod", "data")
 	deleteBucketObject(t, "acme-prod", "data")
 	reconcileBucket(t, r, "acme-prod", "data")
@@ -694,10 +695,10 @@ func TestBucketStatusIsWrittenByTheAreaManager(t *testing.T) {
 	_, url := newFakeS3(t)
 	r := bucketReconciler(url)
 	createStore(t, "Ready")
-	createBucket(t, "acme-prod", "data", v1alpha1.ObjectStorageBucketSpec{})
+	createBucket(t, "acme-prod", "data", storagev1.BucketSpec{})
 	reconcileBucket(t, r, "acme-prod", "data")
 	for _, entry := range readBucket(t, "acme-prod", "data").ManagedFields {
-		if entry.Subresource == "status" && entry.Manager == v1alpha1.ObjectStorageFieldManager {
+		if entry.Subresource == "status" && entry.Manager == storagev1.ObjectStorageFieldManager {
 			return
 		}
 	}
@@ -712,7 +713,7 @@ func TestBucketProvesOwnershipWithTheCreateAnswer(t *testing.T) {
 	store.fill("acme-assets", 4)
 	r := bucketReconciler(url)
 	accountReady(t, "acme-prod")
-	createBucket(t, "acme-prod", "data", v1alpha1.ObjectStorageBucketSpec{BucketName: "acme-assets", ForceDestroy: true})
+	createBucket(t, "acme-prod", "data", storagev1.BucketSpec{BucketName: "acme-assets", ForceDestroy: true})
 	settle(t, r, "acme-prod", "data")
 	requireBucketReason(t, "acme-prod", "data", metav1.ConditionFalse, "NameTaken")
 	if readBucket(t, "acme-prod", "data").Status.BucketName != "" {
@@ -739,7 +740,7 @@ func TestBucketDeletesAnOwnedBucketWhoseSettingsFailed(t *testing.T) {
 	store, url := newFakeS3(t)
 	r := bucketReconciler(url)
 	accountReady(t, "acme-prod")
-	createBucket(t, "acme-prod", "data", v1alpha1.ObjectStorageBucketSpec{Policy: "{}", ForceDestroy: true})
+	createBucket(t, "acme-prod", "data", storagev1.BucketSpec{Policy: "{}", ForceDestroy: true})
 	settle(t, r, "acme-prod", "data")
 	requireBucketReason(t, "acme-prod", "data", metav1.ConditionFalse, "PolicyInvalid")
 	if readBucket(t, "acme-prod", "data").Status.BucketName != "acme-prod-data" {
@@ -761,7 +762,7 @@ func TestBucketIgnoresAForgedOwnershipAnnotation(t *testing.T) {
 	store.fill("acme-assets", 4)
 	r := bucketReconciler(url)
 	accountReady(t, "acme-prod")
-	createBucket(t, "acme-prod", "data", v1alpha1.ObjectStorageBucketSpec{BucketName: "acme-assets", ForceDestroy: true})
+	createBucket(t, "acme-prod", "data", storagev1.BucketSpec{BucketName: "acme-assets", ForceDestroy: true})
 	bucket := readBucket(t, "acme-prod", "data")
 	bucket.Annotations = map[string]string{"bedrock.cloudyfolks.io/owned-bucket": "acme-assets"}
 	if err := testClient.Update(context.Background(), bucket); err != nil {
@@ -786,9 +787,9 @@ func TestForgedAnnotationDoesNotSkipTheBucketLimit(t *testing.T) {
 	_, url := newFakeS3(t)
 	r := bucketReconcilerWith(url, Rules{MaxBuckets: 1})
 	accountReady(t, "acme-prod")
-	createBucket(t, "acme-prod", "one", v1alpha1.ObjectStorageBucketSpec{})
+	createBucket(t, "acme-prod", "one", storagev1.BucketSpec{})
 	settle(t, r, "acme-prod", "one")
-	createBucket(t, "acme-prod", "two", v1alpha1.ObjectStorageBucketSpec{})
+	createBucket(t, "acme-prod", "two", storagev1.BucketSpec{})
 	two := readBucket(t, "acme-prod", "two")
 	two.Annotations = map[string]string{"bedrock.cloudyfolks.io/owned-bucket": "acme-prod-two"}
 	if err := testClient.Update(context.Background(), two); err != nil {
@@ -803,7 +804,7 @@ func TestBucketDeleteRechecksTheAclOwner(t *testing.T) {
 	store, url := newFakeS3(t)
 	r := bucketReconciler(url)
 	accountReady(t, "acme-prod")
-	createBucket(t, "acme-prod", "data", v1alpha1.ObjectStorageBucketSpec{ForceDestroy: true})
+	createBucket(t, "acme-prod", "data", storagev1.BucketSpec{ForceDestroy: true})
 	settle(t, r, "acme-prod", "data")
 	store.fill("acme-prod-data", 3)
 	store.aclOwner["acme-prod-data"] = "RGW99999999999999999"
@@ -825,7 +826,7 @@ func TestBucketDeleteRetriesWhenTheAccountKeyIsRefused(t *testing.T) {
 	store, url := newFakeS3(t)
 	r := bucketReconciler(url)
 	accountReady(t, "acme-prod")
-	createBucket(t, "acme-prod", "data", v1alpha1.ObjectStorageBucketSpec{})
+	createBucket(t, "acme-prod", "data", storagev1.BucketSpec{})
 	settle(t, r, "acme-prod", "data")
 	deleteBucketObject(t, "acme-prod", "data")
 	store.mu.Lock()
@@ -850,7 +851,7 @@ func TestBucketDeleteWaitsWhileTheOwnerCheckIsUnavailable(t *testing.T) {
 	store, url := newFakeS3(t)
 	r := bucketReconciler(url)
 	accountReady(t, "acme-prod")
-	createBucket(t, "acme-prod", "data", v1alpha1.ObjectStorageBucketSpec{})
+	createBucket(t, "acme-prod", "data", storagev1.BucketSpec{})
 	settle(t, r, "acme-prod", "data")
 	deleteBucketObject(t, "acme-prod", "data")
 	store.mu.Lock()

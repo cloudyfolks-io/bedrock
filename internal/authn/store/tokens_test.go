@@ -15,7 +15,8 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
+	iamv1 "github.com/cloudyfolks-io/bedrock/api/iam/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/authn/methods"
 	"github.com/cloudyfolks-io/bedrock/internal/authn/policy"
 	"github.com/cloudyfolks-io/bedrock/internal/authn/secret"
@@ -28,10 +29,10 @@ type rotation struct {
 }
 
 func loginRequest(subject, clientID string) AuthRequest {
-	return AuthRequest{Object: v1alpha1.AuthRequest{
+	return AuthRequest{Object: iamv1.AuthRequest{
 		ObjectMeta: metav1.ObjectMeta{Name: "request-id"},
-		Spec:       v1alpha1.AuthRequestSpec{ClientID: clientID, Scopes: []string{oidc.ScopeOpenID, oidc.ScopeOfflineAccess}, ResponseType: "code"},
-		Status:     v1alpha1.AuthRequestStatus{Subject: subject, AMR: []string{"pwd", "otp"}, AuthTime: &metav1.Time{Time: testNow.Add(-time.Minute)}, Session: "session-name", Done: true},
+		Spec:       iamv1.AuthRequestSpec{ClientID: clientID, Scopes: []string{oidc.ScopeOpenID, oidc.ScopeOfflineAccess}, ResponseType: "code"},
+		Status:     iamv1.AuthRequestStatus{Subject: subject, AMR: []string{"pwd", "otp"}, AuthTime: &metav1.Time{Time: testNow.Add(-time.Minute)}, Session: "session-name", Done: true},
 	}}
 }
 
@@ -53,19 +54,19 @@ func refresh(ctx context.Context, s *Store, token string) (string, error) {
 	return next, err
 }
 
-func storedRefresh(t *testing.T, c client.Client, token string) v1alpha1.RefreshToken {
+func storedRefresh(t *testing.T, c client.Client, token string) iamv1.RefreshToken {
 	t.Helper()
-	var stored v1alpha1.RefreshToken
+	var stored iamv1.RefreshToken
 	if err := c.Get(context.Background(), objectKey(secret.SHA256Hex(token)), &stored); err != nil {
 		t.Fatalf("refresh token object: %v", err)
 	}
 	return stored
 }
 
-func familyTokens(t *testing.T, c client.Client, family string) []v1alpha1.RefreshToken {
+func familyTokens(t *testing.T, c client.Client, family string) []iamv1.RefreshToken {
 	t.Helper()
-	var list v1alpha1.RefreshTokenList
-	if err := c.List(context.Background(), &list, client.InNamespace(release.SystemNamespace), client.MatchingLabels{v1alpha1.LabelFamily: family}); err != nil {
+	var list iamv1.RefreshTokenList
+	if err := c.List(context.Background(), &list, client.InNamespace(release.SystemNamespace), client.MatchingLabels{iamv1.LabelFamily: family}); err != nil {
 		t.Fatal(err)
 	}
 	return list.Items
@@ -85,7 +86,7 @@ func TestRefreshRotates(t *testing.T) {
 		t.Fatalf("access id %q, refresh token length %d, expiry %v", accessID, len(first), expiry)
 	}
 	stored := storedRefresh(t, c, first)
-	if stored.Name != secret.SHA256Hex(first) || stored.Labels[v1alpha1.LabelFamily] != stored.Spec.Family || len(stored.Spec.Family) != 22 || len(stored.Labels[v1alpha1.LabelName]) != 63 {
+	if stored.Name != secret.SHA256Hex(first) || stored.Labels[iamv1.LabelFamily] != stored.Spec.Family || len(stored.Spec.Family) != 22 || len(stored.Labels[commonv1.LabelName]) != 63 {
 		t.Fatalf("stored token metadata %+v family %q", stored.ObjectMeta, stored.Spec.Family)
 	}
 	if !stored.Spec.AuthTime.Time.Equal(testNow.Add(-time.Minute)) || !stored.Spec.ExpiresAt.Time.Equal(testNow.Add(720*time.Hour)) {
@@ -93,7 +94,7 @@ func TestRefreshRotates(t *testing.T) {
 	}
 	gotSpec := stored.Spec
 	gotSpec.AuthTime, gotSpec.ExpiresAt = metav1.Time{}, metav1.Time{}
-	wantSpec := v1alpha1.RefreshTokenSpec{
+	wantSpec := iamv1.RefreshTokenSpec{
 		Family:   stored.Spec.Family,
 		UserRef:  "alice",
 		ClientID: "bedrock-cli",
@@ -290,7 +291,7 @@ type failAfterNthRefreshTokenGet struct {
 }
 
 func (f *failAfterNthRefreshTokenGet) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
-	if _, ok := obj.(*v1alpha1.RefreshToken); ok {
+	if _, ok := obj.(*iamv1.RefreshToken); ok {
 		f.seen++
 		if f.seen == f.failOn {
 			return f.err
@@ -334,7 +335,7 @@ func TestRefreshRefusesDisabledUser(t *testing.T) {
 	s := newTestStore(c, testNow, testSettings(), nil)
 	aliceToken := issue(t, s, loginRequest("alice", "bedrock-cli"))
 	bobToken := issue(t, s, loginRequest("bob", "bedrock-cli"))
-	var alice v1alpha1.User
+	var alice iamv1.User
 	if err := c.Get(ctx, objectKey("alice"), &alice); err != nil {
 		t.Fatal(err)
 	}

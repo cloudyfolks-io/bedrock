@@ -9,7 +9,7 @@ spec:
   failurePolicy: Fail
   matchConstraints:
     resourceRules:
-      - apiGroups: [bedrock.cloudyfolks.io]
+      - apiGroups: [database.cloudyfolks.io]
         apiVersions: [v1alpha1]
         operations: [CREATE, UPDATE, DELETE]
         resources: [databaseversions, databaseclasses]
@@ -40,7 +40,7 @@ metadata:
     bedrock.cloudyfolks.io/kind: ClusterRole
     bedrock.cloudyfolks.io/name: bedrock-database-catalog-reader
 rules:
-  - apiGroups: [bedrock.cloudyfolks.io]
+  - apiGroups: [database.cloudyfolks.io]
     resources: [databaseclasses, databaseversions]
     verbs: [get, list, watch]
 ---

@@ -286,11 +286,11 @@ export function detailFacts(plural: string, obj: KubeObject, locale: Locale): De
       })];
     case "securitygroups":
       return [fact(L.ingress, listAt(obj, "spec.ingress").length), fact(L.egress, listAt(obj, "spec.egress").length)];
-    case "objectstoragebuckets":
+    case "buckets":
       return [field(L.endpoint, "status.endpoint", copy), fact(L.bucketName, text(obj, "status.bucketName") || text(obj, "spec.bucketName"), copy),
         bytes(L.usage, "status.usage.bytes"), field(L.objects, "status.usage.objects"), fact(L.quota, formatQuantity(text(obj, "spec.quota.bytes"))),
         fact(L.versioning, valueAt(obj, "spec.versioning") === true)];
-    case "objectstorageusers":
+    case "bucketusers":
       return [field(L.displayName, "spec.displayName"), field(L.permission, "spec.permission"), list(L.buckets, "spec.buckets", scalar, { link: "buckets" }),
         fact(L.suspended, valueAt(obj, "spec.suspended") === true)];
     case "databases":

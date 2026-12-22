@@ -2,7 +2,7 @@ import { msg } from "@lingui/core/macro";
 import type { MessageDescriptor } from "@lingui/core";
 import type { ResourceRef } from "../api/kube";
 import type { KubeObject } from "../api/types";
-import { bedrockGroup } from "../stream/protocol";
+import { groupOf } from "../api/groups";
 import { columnsByPlural, type ColumnDef } from "./columns";
 import type { UiSchema } from "@rjsf/utils";
 import { actionStates, type VmAction } from "./vmActionStates";
@@ -169,18 +169,18 @@ const rows: Row[] = [
   row({ kind: "InternetGateway", plural: "internetgateways", scope: "Namespaced", perspective: "project", section: "Networking", path: "internet-gateways", title: t.internetGateways, create: true, edit: true, actions: [del("simple")], refFields: { networkRef: "networks", elasticIPRef: "elasticips", subnetRef: "subnets" } }),
   row({ kind: "DNSZone", plural: "dnszones", scope: "Namespaced", perspective: "project", section: "Networking", path: "dns-zones", title: t.dnsZones, create: true, edit: true, actions: [del("simple")], validate: validateDnsZone }),
   row({ kind: "SecurityGroup", plural: "securitygroups", scope: "Namespaced", perspective: "project", section: "Networking", path: "security-groups", title: t.securityGroups, create: true, edit: true, actions: [del("simple")], validate: validateSecurityGroup }),
-  row({ kind: "ObjectStorageBucket", plural: "objectstoragebuckets", scope: "Namespaced", perspective: "project", section: "Object storage", path: "buckets", title: t.buckets, create: true, edit: true, actions: [del("typed")], validate: validateBucket, uiSchema: { policy: { "ui:widget": "textarea" } } }),
+  row({ kind: "Bucket", plural: "buckets", scope: "Namespaced", perspective: "project", section: "Object storage", path: "buckets", title: t.buckets, create: true, edit: true, actions: [del("typed")], validate: validateBucket, uiSchema: { policy: { "ui:widget": "textarea" } } }),
   row({ kind: "Database", plural: "databases", scope: "Namespaced", perspective: "project", section: "Databases", path: "databases", title: t.databases, create: true, edit: true, actions: [del("typed")], refFields: { subnetRef: "subnets" } }),
   row({ kind: "DatabaseUser", plural: "databaseusers", scope: "Namespaced", perspective: "project", section: "Databases", path: "database-users", title: t.databaseUsers, create: true, edit: true, actions: [del("typed")], refFields: { databaseRef: "databases" } }),
   row({ kind: "DatabaseSchema", plural: "databaseschemas", scope: "Namespaced", perspective: "project", section: "Databases", path: "database-schemas", title: t.databaseSchemas, create: true, edit: true, actions: [del("typed")], refFields: { databaseRef: "databases" } }),
-  row({ kind: "ObjectStorageUser", plural: "objectstorageusers", scope: "Namespaced", perspective: "project", section: "Object storage", path: "object-users", title: t.objectUsers, create: true, edit: true, actions: [del("typed")] }),
+  row({ kind: "BucketUser", plural: "bucketusers", scope: "Namespaced", perspective: "project", section: "Object storage", path: "object-users", title: t.objectUsers, create: true, edit: true, actions: [del("typed")] }),
   row({ kind: "Registry", plural: "registries", scope: "Namespaced", perspective: "project", section: "Registry", path: "registries", title: t.registries, create: true, edit: true, actions: [del("typed")] }),
   row({ kind: "RegistryCredential", plural: "registrycredentials", scope: "Namespaced", perspective: "project", section: "Registry", path: "registry-credentials", title: t.registryCredentials, create: true, edit: false, actions: [del("simple")], refFields: { "registryRef.name": "registries" } }),
 ];
 
 export const definitions: ResourceDef[] = rows.map((r) => ({
   kind: r.kind,
-  group: bedrockGroup,
+  group: groupOf(r.plural),
   version: "v1alpha1",
   plural: r.plural,
   scope: r.scope,

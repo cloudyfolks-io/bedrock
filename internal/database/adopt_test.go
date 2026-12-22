@@ -10,7 +10,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	databasev1 "github.com/cloudyfolks-io/bedrock/api/database/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/database/engine"
 	"github.com/cloudyfolks-io/bedrock/internal/database/exec"
 )
@@ -30,7 +30,7 @@ func existsOn(fragment string) func(string) (string, error) {
 }
 
 func adoptAnnotation() map[string]string {
-	return map[string]string{v1alpha1.AnnotationAdopt: "true"}
+	return map[string]string{databasev1.AnnotationAdopt: "true"}
 }
 
 func passwordSecret(t *testing.T, c client.Client, namespace, name, password string) *corev1.Secret {
@@ -40,14 +40,14 @@ func passwordSecret(t *testing.T, c client.Client, namespace, name, password str
 	return secret
 }
 
-func withPasswordRef(name string) func(*v1alpha1.DatabaseUser) {
-	return func(user *v1alpha1.DatabaseUser) {
-		user.Spec.PasswordSecretRef = &v1alpha1.DatabaseSecretRef{Name: name}
+func withPasswordRef(name string) func(*databasev1.DatabaseUser) {
+	return func(user *databasev1.DatabaseUser) {
+		user.Spec.PasswordSecretRef = &databasev1.DatabaseSecretRef{Name: name}
 	}
 }
 
-func withUserAnnotations(annotations map[string]string) func(*v1alpha1.DatabaseUser) {
-	return func(user *v1alpha1.DatabaseUser) { user.Annotations = annotations }
+func withUserAnnotations(annotations map[string]string) func(*databasev1.DatabaseUser) {
+	return func(user *databasev1.DatabaseUser) { user.Annotations = annotations }
 }
 
 func TestAnExistingPostgresRoleWithoutTheAnnotationGivesNameTaken(t *testing.T) {
@@ -73,9 +73,9 @@ func TestAnExistingMySQLUserWithoutTheAnnotationGivesNameTaken(t *testing.T) {
 		}
 		return "", nil
 	}}
-	db := readyEngineDatabase(t, c, v1alpha1.DatabaseEngineMySQL)
+	db := readyEngineDatabase(t, c, databasev1.DatabaseEngineMySQL)
 	user := newUser(t, c, db, "carol", nil)
-	reconcileUserOf(t, c, fake, v1alpha1.DatabaseEngineMySQL, user)
+	reconcileUserOf(t, c, fake, databasev1.DatabaseEngineMySQL, user)
 	reloadUser(t, c, user)
 	if reason, _ := readyReasonOf(user.Status.Conditions); reason != ReasonNameTaken || fake.count("ALTER USER") != 0 {
 		t.Fatalf("reason %s scripts %v", reason, fake.scripts)
@@ -111,7 +111,7 @@ func TestAnAdoptedRoleTakesTheChosenPassword(t *testing.T) {
 	fake := &fakeEngine{handle: existsOn("CREATE ROLE")}
 	db := readyDatabase(t, c)
 	passwordSecret(t, c, db.Namespace, "alice-chosen", chosenPassword)
-	user := newUser(t, c, db, "alice", func(u *v1alpha1.DatabaseUser) {
+	user := newUser(t, c, db, "alice", func(u *databasev1.DatabaseUser) {
 		withUserAnnotations(adoptAnnotation())(u)
 		withPasswordRef("alice-chosen")(u)
 	})
@@ -175,9 +175,9 @@ func TestTheChosenPasswordWinsOverAResetToken(t *testing.T) {
 	c, fake := startEnv(t), &fakeEngine{}
 	db := readyDatabase(t, c)
 	passwordSecret(t, c, db.Namespace, "bob-chosen", chosenPassword)
-	user := newUser(t, c, db, "bob", func(u *v1alpha1.DatabaseUser) {
+	user := newUser(t, c, db, "bob", func(u *databasev1.DatabaseUser) {
 		withPasswordRef("bob-chosen")(u)
-		withUserAnnotations(map[string]string{v1alpha1.AnnotationResetPassword: "one"})(u)
+		withUserAnnotations(map[string]string{databasev1.AnnotationResetPassword: "one"})(u)
 	})
 	reconcileUser(t, c, fake, user)
 	if string(getSecret(t, c, db.Namespace, "bob-db").Data["password"]) != chosenPassword {
@@ -261,10 +261,10 @@ func TestAnExistingMySQLDatabaseWithoutTheAnnotationGivesNameTaken(t *testing.T)
 		}
 		return "", nil
 	}}
-	db := readyEngineDatabase(t, c, v1alpha1.DatabaseEngineMySQL)
-	schema := &v1alpha1.DatabaseSchema{ObjectMeta: metav1.ObjectMeta{Name: "reports", Namespace: db.Namespace}, Spec: v1alpha1.DatabaseSchemaSpec{DatabaseRef: db.Name}}
+	db := readyEngineDatabase(t, c, databasev1.DatabaseEngineMySQL)
+	schema := &databasev1.DatabaseSchema{ObjectMeta: metav1.ObjectMeta{Name: "reports", Namespace: db.Namespace}, Spec: databasev1.DatabaseSchemaSpec{DatabaseRef: db.Name}}
 	create(t, c, schema)
-	_, err := (&SchemaReconciler{Client: c, Engine: fake.factoryOf(v1alpha1.DatabaseEngineMySQL)}).Reconcile(context.Background(), requestOf(schema))
+	_, err := (&SchemaReconciler{Client: c, Engine: fake.factoryOf(databasev1.DatabaseEngineMySQL)}).Reconcile(context.Background(), requestOf(schema))
 	must(t, err)
 	must(t, c.Get(context.Background(), requestOf(schema).NamespacedName, schema))
 	if reason, _ := readyReasonOf(schema.Status.Conditions); reason != ReasonNameTaken || schema.Status.Name != "" {
@@ -276,24 +276,24 @@ func TestAnAdoptedPostgresDatabaseGetsItsGroupRoles(t *testing.T) {
 	c := startEnv(t)
 	fake := &fakeEngine{handle: existsOn("CREATE DATABASE")}
 	db := readyDatabase(t, c)
-	schema := newSchema(t, c, db, "orders", func(s *v1alpha1.DatabaseSchema) { s.Annotations = adoptAnnotation() })
+	schema := newSchema(t, c, db, "orders", func(s *databasev1.DatabaseSchema) { s.Annotations = adoptAnnotation() })
 	reconcileSchema(t, c, fake, schema)
 	if reason, _ := readyReasonOf(reloadSchema(t, c, schema).Status.Conditions); reason != ReasonReady || schema.Status.Name != "orders" {
 		t.Fatalf("status %+v", schema.Status)
 	}
 }
 
-func intentOf(t *testing.T, c client.Client, user *v1alpha1.DatabaseUser) string {
+func intentOf(t *testing.T, c client.Client, user *databasev1.DatabaseUser) string {
 	t.Helper()
 	return reloadUser(t, c, user).Status.RoleCreateIntent
 }
 
-func passwordSynced(t *testing.T, c client.Client, user *v1alpha1.DatabaseUser, password string) bool {
+func passwordSynced(t *testing.T, c client.Client, user *databasev1.DatabaseUser, password string) bool {
 	t.Helper()
 	return reloadUser(t, c, user).Status.PasswordDigest == passwordDigest(*user, password)
 }
 
-func markIntent(t *testing.T, c client.Client, user *v1alpha1.DatabaseUser, value string) {
+func markIntent(t *testing.T, c client.Client, user *databasev1.DatabaseUser, value string) {
 	t.Helper()
 	reloadUser(t, c, user).Status.RoleCreateIntent = value
 	must(t, c.Status().Update(context.Background(), user))
@@ -341,11 +341,11 @@ func TestForgedSecretAnnotationsNeverMakeARoleOurs(t *testing.T) {
 func TestTheIntentIsWrittenToTheStatusBeforeTheCreateAndClearedAfter(t *testing.T) {
 	c := startEnv(t)
 	db := readyDatabase(t, c)
-	var user *v1alpha1.DatabaseUser
+	var user *databasev1.DatabaseUser
 	var intentAtCreate string
 	fake := &fakeEngine{handle: func(script string) (string, error) {
 		if strings.Contains(script, "CREATE ROLE") && user != nil {
-			var stored v1alpha1.DatabaseUser
+			var stored databasev1.DatabaseUser
 			must(t, c.Get(context.Background(), client.ObjectKeyFromObject(user), &stored))
 			intentAtCreate = stored.Status.RoleCreateIntent
 		}
@@ -421,12 +421,12 @@ func TestAMySQLAccountWithOurIntentInTheStatusGetsTheSecretPassword(t *testing.T
 		}
 		return "", nil
 	}}
-	db := readyEngineDatabase(t, c, v1alpha1.DatabaseEngineMySQL)
+	db := readyEngineDatabase(t, c, databasev1.DatabaseEngineMySQL)
 	user := newUser(t, c, db, "alice", nil)
-	reconcileUserOf(t, c, fake, v1alpha1.DatabaseEngineMySQL, user)
+	reconcileUserOf(t, c, fake, databasev1.DatabaseEngineMySQL, user)
 	markIntent(t, c, user, string(user.UID))
 	fake.reset()
-	reconcileUserOf(t, c, fake, v1alpha1.DatabaseEngineMySQL, user)
+	reconcileUserOf(t, c, fake, databasev1.DatabaseEngineMySQL, user)
 	reloadUser(t, c, user)
 	if reason, _ := readyReasonOf(user.Status.Conditions); reason != ReasonReady || fake.count("ALTER USER") != 1 {
 		t.Fatalf("reason %s scripts %v", reason, fake.scripts)

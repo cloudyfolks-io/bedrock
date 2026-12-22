@@ -122,7 +122,7 @@ the key in your KMS service.
 Start a rotation:
 
 ```sh
-kubectl patch cluster cluster --type merge \
+kubectl patch cluster.platform.cloudyfolks.io cluster --type merge \
   -p '{"spec":{"encryption":{"action":"rotate"}}}'
 ```
 
@@ -130,7 +130,7 @@ The operator clears `spec.encryption.action` when it takes the action. Read
 the progress in `status.encryption`:
 
 ```sh
-kubectl get cluster cluster -o jsonpath='{.status.encryption}{"\n"}'
+kubectl get cluster.platform.cloudyfolks.io cluster -o jsonpath='{.status.encryption}{"\n"}'
 ```
 
 The rotation has four phases. In each phase, every control-plane node must
@@ -232,7 +232,7 @@ again and skips the Secrets that it already wrote.
 To undo a rotation, set the action `revert`:
 
 ```sh
-kubectl patch cluster cluster --type merge \
+kubectl patch cluster.platform.cloudyfolks.io cluster --type merge \
   -p '{"spec":{"encryption":{"action":"revert"}}}'
 ```
 

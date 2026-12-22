@@ -14,8 +14,6 @@ import type { FakeRoute } from "../test/fakeApi";
 import { renderPanel, type RenderOptions } from "../test/renderPanel";
 
 const projects = { projects: [{ name: "web", displayName: "Web", tenant: "acme", namespace: "acme-web" }] };
-const root = "/apis/bedrock.cloudyfolks.io/v1alpha1";
-export const ns = `${root}/namespaces/acme-web`;
 const asList = (value: unknown) => value as KubeList;
 
 function Path() {
@@ -26,15 +24,15 @@ function Path() {
 export function wizardApi(extra: Record<string, FakeRoute> = {}): Record<string, FakeRoute> {
   return {
     "GET /proxy/v1/projects": { body: projects },
-    [`GET ${ns}/images`]: { body: asList(images) },
-    [`GET ${root}/clusterimages`]: { body: asList(clusterimages) },
-    [`GET ${ns}/virtualmachines`]: { body: asList(virtualmachines) },
-    [`GET ${ns}/subnets`]: { body: asList(subnets) },
-    [`GET ${ns}/securitygroups`]: { body: asList(securitygroups) },
-    [`GET ${ns}/sshkeys`]: { body: asList(sshkeys) },
-    [`GET ${ns}/volumes`]: { body: asList(volumes) },
+    [`GET /apis/compute.cloudyfolks.io/v1alpha1/namespaces/acme-web/images`]: { body: asList(images) },
+    [`GET /apis/compute.cloudyfolks.io/v1alpha1/clusterimages`]: { body: asList(clusterimages) },
+    [`GET /apis/compute.cloudyfolks.io/v1alpha1/namespaces/acme-web/virtualmachines`]: { body: asList(virtualmachines) },
+    [`GET /apis/network.cloudyfolks.io/v1alpha1/namespaces/acme-web/subnets`]: { body: asList(subnets) },
+    [`GET /apis/network.cloudyfolks.io/v1alpha1/namespaces/acme-web/securitygroups`]: { body: asList(securitygroups) },
+    [`GET /apis/compute.cloudyfolks.io/v1alpha1/namespaces/acme-web/sshkeys`]: { body: asList(sshkeys) },
+    [`GET /apis/storage.cloudyfolks.io/v1alpha1/namespaces/acme-web/volumes`]: { body: asList(volumes) },
     "GET /apis/instancetype.kubevirt.io/v1beta1/virtualmachineclusterinstancetypes": { status: 403, body: { error: "forbidden" } },
-    [`GET ${root}/projects/web`]: { body: { metadata: { name: "web" }, status: { namespace: "acme-web", subnet: "default" } } },
+    [`GET /apis/iam.cloudyfolks.io/v1alpha1/projects/web`]: { body: { metadata: { name: "web" }, status: { namespace: "acme-web", subnet: "default" } } },
     ...extra,
   };
 }

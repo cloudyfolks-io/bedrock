@@ -8,7 +8,7 @@ import (
 
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	networkv1 "github.com/cloudyfolks-io/bedrock/api/network/v1alpha1"
 )
 
 const connectPrefixBits = 30
@@ -20,31 +20,31 @@ type PeerLink struct {
 	RemoteRanges []string
 }
 
-func activePeerings(peerings []v1alpha1.NetworkPeering) []v1alpha1.NetworkPeering {
-	return slices.DeleteFunc(slices.Clone(peerings), func(p v1alpha1.NetworkPeering) bool { return !p.DeletionTimestamp.IsZero() })
+func activePeerings(peerings []networkv1.NetworkPeering) []networkv1.NetworkPeering {
+	return slices.DeleteFunc(slices.Clone(peerings), func(p networkv1.NetworkPeering) bool { return !p.DeletionTimestamp.IsZero() })
 }
 
-func samePair(a, b v1alpha1.NetworkPeering) bool {
+func samePair(a, b networkv1.NetworkPeering) bool {
 	x, y := slices.Sorted(slices.Values(a.Spec.NetworkRefs)), slices.Sorted(slices.Values(b.Spec.NetworkRefs))
 	return slices.Equal(x, y)
 }
 
-func holdsConnectCIDR(holder, claimant v1alpha1.NetworkPeering, cidr string) bool {
+func holdsConnectCIDR(holder, claimant networkv1.NetworkPeering, cidr string) bool {
 	return holder.Status.ConnectCIDR == cidr || (holder.Spec.ConnectCIDR == cidr && Older(&holder, &claimant))
 }
 
-func ResolvePeering(self v1alpha1.NetworkPeering, all []v1alpha1.NetworkPeering, rangeCIDR string) (string, *Violation) {
-	others := slices.DeleteFunc(activePeerings(all), func(p v1alpha1.NetworkPeering) bool { return p.Name == self.Name })
-	if i := slices.IndexFunc(others, func(p v1alpha1.NetworkPeering) bool { return samePair(p, self) && Older(&p, &self) }); i >= 0 {
+func ResolvePeering(self networkv1.NetworkPeering, all []networkv1.NetworkPeering, rangeCIDR string) (string, *Violation) {
+	others := slices.DeleteFunc(activePeerings(all), func(p networkv1.NetworkPeering) bool { return p.Name == self.Name })
+	if i := slices.IndexFunc(others, func(p networkv1.NetworkPeering) bool { return samePair(p, self) && Older(&p, &self) }); i >= 0 {
 		return "", &Violation{Reason: ReasonPeeringExists, Message: fmt.Sprintf("the NetworkPeering %s already peers these Networks", others[i].Name)}
 	}
 	if explicit := self.Spec.ConnectCIDR; explicit != "" {
-		if i := slices.IndexFunc(others, func(p v1alpha1.NetworkPeering) bool { return holdsConnectCIDR(p, self, explicit) }); i >= 0 {
+		if i := slices.IndexFunc(others, func(p networkv1.NetworkPeering) bool { return holdsConnectCIDR(p, self, explicit) }); i >= 0 {
 			return "", &Violation{Reason: ReasonConnectCIDRInUse, Message: fmt.Sprintf("the NetworkPeering %s holds the connect network %s; use another connectCIDR", others[i].Name, explicit)}
 		}
 		return explicit, nil
 	}
-	if recorded := self.Status.ConnectCIDR; recorded != "" && !slices.ContainsFunc(others, func(p v1alpha1.NetworkPeering) bool { return holdsConnectCIDR(p, self, recorded) }) {
+	if recorded := self.Status.ConnectCIDR; recorded != "" && !slices.ContainsFunc(others, func(p networkv1.NetworkPeering) bool { return holdsConnectCIDR(p, self, recorded) }) {
 		return recorded, nil
 	}
 	return allocateConnectCIDR(rangeCIDR, others)
@@ -53,12 +53,12 @@ func ResolvePeering(self v1alpha1.NetworkPeering, all []v1alpha1.NetworkPeering,
 // PeeringOverlap finds a range conflict of a peering: the ranges of its two sides overlap, or a range of one side
 // equals a route that the other side already has through a peering with a connect network.
 // Fabric keeps one route for each CIDR, so an identical route is lost; a nested route works by longest-prefix match.
-func PeeringOverlap(self v1alpha1.NetworkPeering, all []v1alpha1.NetworkPeering, networks []v1alpha1.Network) *Violation {
+func PeeringOverlap(self networkv1.NetworkPeering, all []networkv1.NetworkPeering, networks []networkv1.Network) *Violation {
 	if len(self.Spec.NetworkRefs) != 2 {
 		return nil
 	}
 	rangesOf := func(name string) []string {
-		i := slices.IndexFunc(networks, func(n v1alpha1.Network) bool { return n.Name == name && n.DeletionTimestamp.IsZero() })
+		i := slices.IndexFunc(networks, func(n networkv1.Network) bool { return n.Name == name && n.DeletionTimestamp.IsZero() })
 		if i < 0 {
 			return nil
 		}
@@ -68,7 +68,7 @@ func PeeringOverlap(self v1alpha1.NetworkPeering, all []v1alpha1.NetworkPeering,
 	if a, b, ok := firstRangeOverlap(rangesOf(first), rangesOf(second)); ok {
 		return &Violation{Reason: ReasonCIDROverlap, Message: fmt.Sprintf("the range %s of the Network %s overlaps the range %s of the Network %s", a, first, b, second)}
 	}
-	peers := slices.DeleteFunc(activePeerings(all), func(p v1alpha1.NetworkPeering) bool {
+	peers := slices.DeleteFunc(activePeerings(all), func(p networkv1.NetworkPeering) bool {
 		return p.Name == self.Name || samePair(p, self) || len(p.Spec.NetworkRefs) != 2 || p.Status.ConnectCIDR == ""
 	})
 	for side, local := range self.Spec.NetworkRefs {
@@ -103,7 +103,7 @@ func firstRangeOverlap(as, bs []string) (string, string, bool) {
 	return "", "", false
 }
 
-func allocateConnectCIDR(rangeCIDR string, others []v1alpha1.NetworkPeering) (string, *Violation) {
+func allocateConnectCIDR(rangeCIDR string, others []networkv1.NetworkPeering) (string, *Violation) {
 	prefix, err := netip.ParsePrefix(rangeCIDR)
 	if err != nil {
 		return "", &Violation{Reason: ReasonConnectCIDRInUse, Message: fmt.Sprintf("network.peering.range %q is not a network", rangeCIDR)}
@@ -133,7 +133,7 @@ func hostOf(base netip.Prefix, offset int) netip.Addr {
 	return addr
 }
 
-func PeerLinks(network string, peerings []v1alpha1.NetworkPeering, networks []v1alpha1.Network) []PeerLink {
+func PeerLinks(network string, peerings []networkv1.NetworkPeering, networks []networkv1.Network) []PeerLink {
 	var links []PeerLink
 	for _, p := range activePeerings(peerings) {
 		link, ok := peerLink(network, p, networks)
@@ -145,7 +145,7 @@ func PeerLinks(network string, peerings []v1alpha1.NetworkPeering, networks []v1
 	return links
 }
 
-func peerLink(network string, p v1alpha1.NetworkPeering, networks []v1alpha1.Network) (PeerLink, bool) {
+func peerLink(network string, p networkv1.NetworkPeering, networks []networkv1.Network) (PeerLink, bool) {
 	connect, err := netip.ParsePrefix(p.Status.ConnectCIDR)
 	if err != nil || len(p.Spec.NetworkRefs) != 2 {
 		return PeerLink{}, false
@@ -155,7 +155,7 @@ func peerLink(network string, p v1alpha1.NetworkPeering, networks []v1alpha1.Net
 		return PeerLink{}, false
 	}
 	remote := p.Spec.NetworkRefs[1-side]
-	i := slices.IndexFunc(networks, func(n v1alpha1.Network) bool { return n.Name == remote && n.DeletionTimestamp.IsZero() })
+	i := slices.IndexFunc(networks, func(n networkv1.Network) bool { return n.Name == remote && n.DeletionTimestamp.IsZero() })
 	if i < 0 {
 		return PeerLink{}, false
 	}
@@ -163,7 +163,7 @@ func peerLink(network string, p v1alpha1.NetworkPeering, networks []v1alpha1.Net
 	return PeerLink{RemoteVpc: VpcName(remote), LocalIP: local.String(), RemoteIP: hostOf(connect, 2-side).String(), RemoteRanges: networks[i].Spec.Ranges()}, true
 }
 
-func NetworksOfPeering(p v1alpha1.NetworkPeering) []reconcile.Request {
+func NetworksOfPeering(p networkv1.NetworkPeering) []reconcile.Request {
 	requests := make([]reconcile.Request, len(p.Spec.NetworkRefs))
 	for i, ref := range p.Spec.NetworkRefs {
 		requests[i] = requestOf("", ref)
@@ -171,7 +171,7 @@ func NetworksOfPeering(p v1alpha1.NetworkPeering) []reconcile.Request {
 	return requests
 }
 
-func PeeringsOfNetwork(peerings []v1alpha1.NetworkPeering, network string) []reconcile.Request {
+func PeeringsOfNetwork(peerings []networkv1.NetworkPeering, network string) []reconcile.Request {
 	var requests []reconcile.Request
 	for _, p := range peerings {
 		if slices.Contains(p.Spec.NetworkRefs, network) {
@@ -181,7 +181,7 @@ func PeeringsOfNetwork(peerings []v1alpha1.NetworkPeering, network string) []rec
 	return requests
 }
 
-func PeersOfNetwork(peerings []v1alpha1.NetworkPeering, network string) []reconcile.Request {
+func PeersOfNetwork(peerings []networkv1.NetworkPeering, network string) []reconcile.Request {
 	var requests []reconcile.Request
 	for _, p := range peerings {
 		if i := slices.Index(p.Spec.NetworkRefs, network); i >= 0 && len(p.Spec.NetworkRefs) == 2 {

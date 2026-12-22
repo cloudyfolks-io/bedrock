@@ -13,7 +13,7 @@
       },
       "ownerReferences": [
         {
-          "apiVersion": "bedrock.cloudyfolks.io/v1alpha1",
+          "apiVersion": "compute.cloudyfolks.io/v1alpha1",
           "kind": "VirtualMachine",
           "name": "web-1",
           "uid": "vm-uid",
@@ -45,7 +45,7 @@
       "namespace": "acme-web",
       "ownerReferences": [
         {
-          "apiVersion": "bedrock.cloudyfolks.io/v1alpha1",
+          "apiVersion": "compute.cloudyfolks.io/v1alpha1",
           "blockOwnerDeletion": true,
           "controller": true,
           "kind": "VirtualMachine",
@@ -84,7 +84,7 @@
       "namespace": "acme-web",
       "ownerReferences": [
         {
-          "apiVersion": "bedrock.cloudyfolks.io/v1alpha1",
+          "apiVersion": "compute.cloudyfolks.io/v1alpha1",
           "blockOwnerDeletion": true,
           "controller": true,
           "kind": "VirtualMachine",

@@ -11,7 +11,7 @@ import (
 	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	iamv1 "github.com/cloudyfolks-io/bedrock/api/iam/v1alpha1"
 )
 
 func holder(c client.Client) string {
@@ -24,7 +24,7 @@ func holder(c client.Client) string {
 
 func signingKeys(t *testing.T, c client.Client) int {
 	t.Helper()
-	var list v1alpha1.SigningKeyList
+	var list iamv1.SigningKeyList
 	if err := c.List(context.Background(), &list, client.InNamespace("bedrock-system")); err != nil {
 		t.Fatal(err)
 	}
@@ -81,7 +81,7 @@ func TestRunOnlyOnLeader(t *testing.T) {
 	stale := authRequest("stale-request", metav1.NewTime(time.Now().Add(-time.Minute)))
 	create(t, c, stale)
 	eventually(t, "replica-b to sweep", func() bool {
-		return apierrors.IsNotFound(c.Get(ctx, objectKey(stale.Name), &v1alpha1.AuthRequest{}))
+		return apierrors.IsNotFound(c.Get(ctx, objectKey(stale.Name), &iamv1.AuthRequest{}))
 	})
 	if got := signingKeys(t, c); got != 1 {
 		t.Fatalf("two replicas must still share one key, got %d", got)

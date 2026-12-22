@@ -18,7 +18,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	sigyaml "sigs.k8s.io/yaml"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/encryption"
 )
 
@@ -36,14 +36,14 @@ func createEncryptionSecret(t *testing.T, c client.Client, content []byte) {
 func createControlPlane(t *testing.T, c client.Client, name, hash string, members int32) {
 	t.Helper()
 	ctx := context.Background()
-	host := &v1alpha1.Host{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: v1alpha1.HostSpec{Roles: []string{v1alpha1.RoleControlPlane}}}
+	host := &platformv1.Host{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: platformv1.HostSpec{Roles: []string{platformv1.RoleControlPlane}}}
 	if err := c.Create(ctx, host); err != nil {
 		t.Fatal(err)
 	}
 	reported := metav1.Now()
 	host.Status.ReportedAt = &reported
-	host.Status.Checks = &v1alpha1.HostChecks{EtcdHealthy: true, EtcdMembers: members}
-	host.Status.Encryption = &v1alpha1.EncryptionFileStatus{Hash: hash}
+	host.Status.Checks = &platformv1.HostChecks{EtcdHealthy: true, EtcdMembers: members}
+	host.Status.Encryption = &platformv1.EncryptionFileStatus{Hash: hash}
 	if err := c.Status().Update(ctx, host); err != nil {
 		t.Fatal(err)
 	}
@@ -69,17 +69,17 @@ func applyGrants(t *testing.T, c client.Client) []string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var hosts v1alpha1.HostList
+	var hosts platformv1.HostList
 	if err := c.List(ctx, &hosts); err != nil {
 		t.Fatal(err)
 	}
 	var applied []string
 	for _, host := range hosts.Items {
-		grant := host.Annotations[v1alpha1.AnnotationEncryptionApply]
+		grant := host.Annotations[platformv1.AnnotationEncryptionApply]
 		if grant == "" || grant != encryption.Hash(content) || host.Status.Encryption.Hash == grant {
 			continue
 		}
-		host.Status.Encryption = &v1alpha1.EncryptionFileStatus{Hash: grant}
+		host.Status.Encryption = &platformv1.EncryptionFileStatus{Hash: grant}
 		if err := c.Status().Update(ctx, &host); err != nil {
 			t.Fatal(err)
 		}
@@ -93,7 +93,7 @@ func TestReconcileEncryptionRunsAFullRotation(t *testing.T) {
 	ctx := context.Background()
 	chain := newConfigChain(t)
 	cluster := newCluster()
-	cluster.Spec.Encryption.Action = v1alpha1.EncryptionActionRotate
+	cluster.Spec.Encryption.Action = platformv1.EncryptionActionRotate
 	createValid(t, c, cluster)
 	createEncryptionSecret(t, c, chain.one)
 	for _, name := range []string{"cp-1", "cp-2"} {
@@ -119,7 +119,7 @@ func TestReconcileEncryptionRunsAFullRotation(t *testing.T) {
 			break
 		}
 	}
-	wantPhases := []string{v1alpha1.RotationAddingKey, v1alpha1.RotationPromotingKey, v1alpha1.RotationRewritingSecrets, v1alpha1.RotationRemovingKey}
+	wantPhases := []string{platformv1.RotationAddingKey, platformv1.RotationPromotingKey, platformv1.RotationRewritingSecrets, platformv1.RotationRemovingKey}
 	if !slices.Equal(phases, wantPhases) {
 		t.Fatalf("phases %v", phases)
 	}
@@ -138,12 +138,12 @@ func TestReconcileEncryptionRunsAFullRotation(t *testing.T) {
 	if final.Spec.Encryption.Action != "" || final.Status.Encryption.RewrittenSecrets != 0 {
 		t.Fatalf("action %q status %+v", final.Spec.Encryption.Action, final.Status.Encryption)
 	}
-	var hosts v1alpha1.HostList
+	var hosts platformv1.HostList
 	if err := c.List(ctx, &hosts); err != nil {
 		t.Fatal(err)
 	}
 	for _, host := range hosts.Items {
-		if _, held := host.Annotations[v1alpha1.AnnotationEncryptionApply]; held {
+		if _, held := host.Annotations[platformv1.AnnotationEncryptionApply]; held {
 			t.Errorf("host %s still holds a grant", host.Name)
 		}
 	}
@@ -155,7 +155,7 @@ func TestReconcileEncryptionRefusesKMS(t *testing.T) {
 	chain := newConfigChain(t)
 	cluster := newCluster()
 	cluster.Spec.Encryption = kmsEncryption("unix:///run/kms/kms.sock")
-	cluster.Spec.Encryption.Action = v1alpha1.EncryptionActionRotate
+	cluster.Spec.Encryption.Action = platformv1.EncryptionActionRotate
 	createValid(t, c, cluster)
 	createEncryptionSecret(t, c, chain.one)
 
@@ -189,7 +189,7 @@ func TestReconcileEncryptionRevertsInAddingKey(t *testing.T) {
 	ctx := context.Background()
 	chain := newConfigChain(t)
 	cluster := newCluster()
-	cluster.Spec.Encryption.Action = v1alpha1.EncryptionActionRotate
+	cluster.Spec.Encryption.Action = platformv1.EncryptionActionRotate
 	createValid(t, c, cluster)
 	createEncryptionSecret(t, c, chain.one)
 	createControlPlane(t, c, "cp-1", encryption.Hash(chain.one), 1)
@@ -198,7 +198,7 @@ func TestReconcileEncryptionRevertsInAddingKey(t *testing.T) {
 		t.Fatal(err)
 	}
 	current := currentCluster(t, c)
-	current.Spec.Encryption.Action = v1alpha1.EncryptionActionRevert
+	current.Spec.Encryption.Action = platformv1.EncryptionActionRevert
 	if err := c.Update(ctx, current); err != nil {
 		t.Fatal(err)
 	}

@@ -7,7 +7,7 @@ import (
 	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	databasev1 "github.com/cloudyfolks-io/bedrock/api/database/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/database/mysql"
 	"github.com/cloudyfolks-io/bedrock/internal/database/postgres"
 	"github.com/cloudyfolks-io/bedrock/internal/database/valkey"
@@ -19,11 +19,11 @@ type Run func(ctx context.Context, script string) (string, error)
 
 func (run Run) Run(ctx context.Context, script string) (string, error) { return run(ctx, script) }
 
-func Bootstrapped(db v1alpha1.Database) bool {
+func Bootstrapped(db databasev1.Database) bool {
 	return db.Annotations[annotationBootstrapped] == synced
 }
 
-func EnsureBootstrapped(ctx context.Context, c client.Client, run Run, timeout time.Duration, db *v1alpha1.Database) error {
+func EnsureBootstrapped(ctx context.Context, c client.Client, run Run, timeout time.Duration, db *databasev1.Database) error {
 	if Bootstrapped(*db) {
 		return nil
 	}
@@ -39,16 +39,16 @@ func EnsureBootstrapped(ctx context.Context, c client.Client, run Run, timeout t
 			db.Annotations = map[string]string{}
 		}
 		db.Annotations[annotationBootstrapped] = synced
-		return c.Patch(ctx, db, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}), client.FieldOwner(v1alpha1.DatabaseFieldManager))
+		return c.Patch(ctx, db, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}), client.FieldOwner(databasev1.DatabaseFieldManager))
 	})
 }
 
-func SyncAdmin(ctx context.Context, c client.Client, run Run, timeout time.Duration, db v1alpha1.Database) error {
+func SyncAdmin(ctx context.Context, c client.Client, run Run, timeout time.Duration, db databasev1.Database) error {
 	state, err := ReadAdmin(ctx, c, db)
 	if err != nil {
 		return err
 	}
-	if token := db.Annotations[v1alpha1.AnnotationResetPassword]; token != "" && token != state.Applied {
+	if token := db.Annotations[databasev1.AnnotationResetPassword]; token != "" && token != state.Applied {
 		if state.Password, err = ResetAdminPassword(ctx, c, db, token); err != nil {
 			return err
 		}
@@ -63,11 +63,11 @@ func SyncAdmin(ctx context.Context, c client.Client, run Run, timeout time.Durat
 	return MarkAdminSynced(ctx, c, db)
 }
 
-func bootstrapEngine(ctx context.Context, c client.Client, run Run, timeout time.Duration, db v1alpha1.Database) error {
+func bootstrapEngine(ctx context.Context, c client.Client, run Run, timeout time.Duration, db databasev1.Database) error {
 	switch db.Spec.Engine {
-	case v1alpha1.DatabaseEngineValkey:
+	case databasev1.DatabaseEngineValkey:
 		return nil
-	case v1alpha1.DatabaseEngineMySQL:
+	case databasev1.DatabaseEngineMySQL:
 		state, err := ReadAdmin(ctx, c, db)
 		if err != nil {
 			return err
@@ -82,11 +82,11 @@ func bootstrapEngine(ctx context.Context, c client.Client, run Run, timeout time
 	return err
 }
 
-func resetAdminOnEngine(ctx context.Context, run Run, timeout time.Duration, db v1alpha1.Database, password string) error {
+func resetAdminOnEngine(ctx context.Context, run Run, timeout time.Duration, db databasev1.Database, password string) error {
 	switch db.Spec.Engine {
-	case v1alpha1.DatabaseEngineValkey:
+	case databasev1.DatabaseEngineValkey:
 		return valkey.ResetAdmin(ctx, run, password)
-	case v1alpha1.DatabaseEngineMySQL:
+	case databasev1.DatabaseEngineMySQL:
 		return mysql.ResetAdmin(ctx, run, password)
 	}
 	script, err := postgres.ResetAdminScript(password, timeout)

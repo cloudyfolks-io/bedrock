@@ -20,7 +20,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	computev1 "github.com/cloudyfolks-io/bedrock/api/compute/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/ssa"
 )
 
@@ -48,7 +48,7 @@ func (r *BuildReconciler) resolver() BuildResolver {
 }
 
 func (r *BuildReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
-	var b v1alpha1.Build
+	var b computev1.Build
 	if err := r.Client.Get(ctx, req.NamespacedName, &b); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
@@ -76,7 +76,7 @@ func (r *BuildReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 	return r.observe(ctx, b, job, job != nil, nil)
 }
 
-func (r *BuildReconciler) jobOf(ctx context.Context, b v1alpha1.Build) (*batchv1.Job, error) {
+func (r *BuildReconciler) jobOf(ctx context.Context, b computev1.Build) (*batchv1.Job, error) {
 	var job batchv1.Job
 	err := r.Client.Get(ctx, client.ObjectKey{Namespace: b.Namespace, Name: b.Name}, &job)
 	if apierrors.IsNotFound(err) {
@@ -91,7 +91,7 @@ func (r *BuildReconciler) jobOf(ctx context.Context, b v1alpha1.Build) (*batchv1
 	return &job, nil
 }
 
-func (r *BuildReconciler) start(ctx context.Context, b v1alpha1.Build) (*Gate, *batchv1.Job, []string, error) {
+func (r *BuildReconciler) start(ctx context.Context, b computev1.Build) (*Gate, *batchv1.Job, []string, error) {
 	var ns corev1.Namespace
 	if err := r.Client.Get(ctx, client.ObjectKey{Name: b.Namespace}, &ns); err != nil {
 		return nil, nil, nil, err
@@ -137,7 +137,7 @@ func (r *BuildReconciler) applyRendered(ctx context.Context, rendered Rendered) 
 			return fmt.Errorf("apply the mirror config: %w", err)
 		}
 	}
-	err := r.Client.Create(ctx, rendered.Job.DeepCopy(), client.FieldOwner(v1alpha1.ContainerFieldManager))
+	err := r.Client.Create(ctx, rendered.Job.DeepCopy(), client.FieldOwner(computev1.ContainerFieldManager))
 	if apierrors.IsAlreadyExists(err) {
 		return nil
 	}
@@ -158,17 +158,17 @@ func (r *BuildReconciler) applyOwnedConfigMap(ctx context.Context, desired *unst
 	if err != nil && !apierrors.IsNotFound(err) {
 		return err
 	}
-	return ssa.Apply(ctx, r.Client, desired, v1alpha1.ContainerFieldManager)
+	return ssa.Apply(ctx, r.Client, desired, computev1.ContainerFieldManager)
 }
 
-func (r *BuildReconciler) observe(ctx context.Context, b v1alpha1.Build, job *batchv1.Job, jobExists bool, problems []string) (ctrl.Result, error) {
+func (r *BuildReconciler) observe(ctx context.Context, b computev1.Build, job *batchv1.Job, jobExists bool, problems []string) (ctrl.Result, error) {
 	pods, err := r.podsOf(ctx, b, job)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
 	now := r.now()
 	decision := DecideBuild(BuildObservation{Job: job, Pods: pods, Now: now, JobMissingSince: JobMissingSince(b)})
-	if decision.Phase == v1alpha1.BuildPhaseSucceeded && decision.Digest == "" && r.Secrets != nil {
+	if decision.Phase == computev1.BuildPhaseSucceeded && decision.Digest == "" && r.Secrets != nil {
 		// The status of a finished Build is final, so read the pods once
 		// more without the cache before the digest is given up.
 		if live, err := r.podsFrom(ctx, r.Secrets, b, job); err == nil {
@@ -184,21 +184,21 @@ func (r *BuildReconciler) observe(ctx context.Context, b v1alpha1.Build, job *ba
 	return ctrl.Result{RequeueAfter: buildObserveInterval}, nil
 }
 
-func (r *BuildReconciler) report(ctx context.Context, b v1alpha1.Build, gate *Gate, decision BuildDecision, jobName string, jobExists bool, after time.Duration, problems []string) (ctrl.Result, error) {
+func (r *BuildReconciler) report(ctx context.Context, b computev1.Build, gate *Gate, decision BuildDecision, jobName string, jobExists bool, after time.Duration, problems []string) (ctrl.Result, error) {
 	if err := r.writeStatus(ctx, b, gate, decision, jobName, jobExists, problems); err != nil {
 		return ctrl.Result{}, fmt.Errorf("write the build status: %w", err)
 	}
 	return ctrl.Result{RequeueAfter: after}, nil
 }
 
-func (r *BuildReconciler) podsOf(ctx context.Context, b v1alpha1.Build, job *batchv1.Job) ([]corev1.Pod, error) {
+func (r *BuildReconciler) podsOf(ctx context.Context, b computev1.Build, job *batchv1.Job) ([]corev1.Pod, error) {
 	if job == nil {
 		return nil, nil
 	}
 	return r.podsFrom(ctx, r.Client, b, job)
 }
 
-func (r *BuildReconciler) podsFrom(ctx context.Context, reader client.Reader, b v1alpha1.Build, job *batchv1.Job) ([]corev1.Pod, error) {
+func (r *BuildReconciler) podsFrom(ctx context.Context, reader client.Reader, b computev1.Build, job *batchv1.Job) ([]corev1.Pod, error) {
 	var list corev1.PodList
 	if err := reader.List(ctx, &list, client.InNamespace(b.Namespace), client.MatchingLabels(BuildSelectorLabels(b.Name))); err != nil {
 		return nil, err
@@ -223,9 +223,9 @@ func jobFinished(job batchv1.Job) bool {
 	return false
 }
 
-func (r *BuildReconciler) writeStatus(ctx context.Context, b v1alpha1.Build, gate *Gate, decision BuildDecision, jobName string, jobExists bool, problems []string) error {
+func (r *BuildReconciler) writeStatus(ctx context.Context, b computev1.Build, gate *Gate, decision BuildDecision, jobName string, jobExists bool, problems []string) error {
 	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
-		var current v1alpha1.Build
+		var current computev1.Build
 		if err := r.Client.Get(ctx, client.ObjectKeyFromObject(&b), &current); err != nil {
 			return client.IgnoreNotFound(err)
 		}
@@ -240,11 +240,11 @@ func (r *BuildReconciler) writeStatus(ctx context.Context, b v1alpha1.Build, gat
 		if equality.Semantic.DeepEqual(current.Status, desired.Status) {
 			return nil
 		}
-		return r.Client.Status().Update(ctx, desired, client.FieldOwner(v1alpha1.ContainerFieldManager))
+		return r.Client.Status().Update(ctx, desired, client.FieldOwner(computev1.ContainerFieldManager))
 	})
 }
 
-func jobNameOf(current v1alpha1.Build, proposed string) string {
+func jobNameOf(current computev1.Build, proposed string) string {
 	if current.Status.JobName != "" {
 		return current.Status.JobName
 	}

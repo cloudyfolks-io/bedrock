@@ -6,7 +6,7 @@ import (
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/database"
 )
 
@@ -31,7 +31,7 @@ func object(apiVersion, kind, name string, spec map[string]any) *unstructured.Un
 		"metadata": map[string]any{
 			"name":      name,
 			"namespace": Namespace,
-			"labels":    map[string]any{v1alpha1.LabelKind: kind, v1alpha1.LabelName: name, managedByLabel: managedByValue},
+			"labels":    map[string]any{commonv1.LabelKind: kind, commonv1.LabelName: name, managedByLabel: managedByValue},
 		},
 		"spec": spec,
 	}}
@@ -43,7 +43,7 @@ func NamespaceObject() *unstructured.Unstructured {
 		"kind":       "Namespace",
 		"metadata": map[string]any{
 			"name":   Namespace,
-			"labels": map[string]any{v1alpha1.LabelKind: "PlatformNamespace", v1alpha1.LabelName: Namespace, managedByLabel: managedByValue},
+			"labels": map[string]any{commonv1.LabelKind: "PlatformNamespace", commonv1.LabelName: Namespace, managedByLabel: managedByValue},
 		},
 	}}
 }

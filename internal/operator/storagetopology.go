@@ -12,7 +12,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	platformv1 "github.com/cloudyfolks-io/bedrock/api/platform/v1alpha1"
 )
 
 const (
@@ -35,11 +35,11 @@ func ratchetReplicas(current string, osdHostCount int, ratcheted bool) (string, 
 }
 
 func (r *StorageTopologyReconciler) Reconcile(ctx context.Context, _ ctrl.Request) (ctrl.Result, error) {
-	var hosts v1alpha1.HostList
+	var hosts platformv1.HostList
 	if err := r.Client.List(ctx, &hosts); err != nil {
 		return ctrl.Result{}, err
 	}
-	var setting v1alpha1.Setting
+	var setting platformv1.Setting
 	if err := r.Client.Get(ctx, client.ObjectKey{Name: storageReplicasKey}, &setting); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
@@ -67,7 +67,7 @@ func (r *StorageTopologyReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	})
 	return ctrl.NewControllerManagedBy(mgr).
 		Named("storagetopology").
-		For(&v1alpha1.Host{}, builder.WithPredicates(predicate.GenerationChangedPredicate{})).
-		Watches(&v1alpha1.Setting{}, toReplicas).
+		For(&platformv1.Host{}, builder.WithPredicates(predicate.GenerationChangedPredicate{})).
+		Watches(&platformv1.Setting{}, toReplicas).
 		Complete(r)
 }
