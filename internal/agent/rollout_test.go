@@ -356,6 +356,7 @@ func TestCoreRolloutWaitsForTheHosts(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newRolloutFixture(t, oldRelease, test.hosts...)
+			createOldOperator(t, corev1.ConditionTrue, time.Now().Add(-time.Hour))
 			f.run(t)
 			f.run(t)
 			if test.applies {
@@ -364,6 +365,93 @@ func TestCoreRolloutWaitsForTheHosts(t *testing.T) {
 			}
 			f.requireOnlyCRDs(t)
 			if !slices.Equal(*f.lines, []string{crdLine, test.line}) {
+				t.Fatalf("lines %q", *f.lines)
+			}
+		})
+	}
+}
+
+func createOldOperator(t *testing.T, available corev1.ConditionStatus, since time.Time) {
+	t.Helper()
+	labels := map[string]string{"app": "bedrock-operator"}
+	deployment := appsv1.Deployment{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "bedrock-system", Name: "bedrock-operator"},
+		Spec: appsv1.DeploymentSpec{
+			Selector: &metav1.LabelSelector{MatchLabels: labels},
+			Template: corev1.PodTemplateSpec{
+				ObjectMeta: metav1.ObjectMeta{Labels: labels},
+				Spec:       corev1.PodSpec{Containers: []corev1.Container{{Name: "operator", Image: "ghcr.io/cloudyfolks-io/bedrock:v1.5.0"}}},
+			},
+		},
+	}
+	if err := k8sClient.Create(context.Background(), &deployment); err != nil {
+		t.Fatal(err)
+	}
+	deployment.Status.Conditions = []appsv1.DeploymentCondition{{Type: appsv1.DeploymentAvailable, Status: available, LastTransitionTime: metav1.NewTime(since), Reason: "Test"}}
+	if err := k8sClient.Status().Update(context.Background(), &deployment); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Only a working operator ends a maintenance, and one that is applying a
+// release rolls the components already.
+func TestCoreRolloutDoesNotWaitForAMaintenanceThatCannotEnd(t *testing.T) {
+	for name, test := range map[string]struct {
+		available corev1.ConditionStatus
+		since     time.Duration
+		applying  bool
+		waits     bool
+	}{
+		"the operator is down":                {available: corev1.ConditionFalse, since: 4 * time.Minute},
+		"the operator moves to another host":  {available: corev1.ConditionFalse, since: time.Minute, waits: true},
+		"a release is being applied":          {available: corev1.ConditionTrue, since: time.Hour, applying: true},
+		"the operator works, nothing applies": {available: corev1.ConditionTrue, since: time.Hour, waits: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newRolloutFixture(t, oldRelease, upgradedHost("cp-0", true), maintainedUpgradedHost("w-0", false, v1alpha1.MaintenancePhaseLeaving))
+			createOldOperator(t, test.available, time.Now().Add(-test.since))
+			if test.applying {
+				setApplyingRelease(t)
+			}
+			f.run(t)
+			if test.waits {
+				f.requireOnlyCRDs(t)
+				return
+			}
+			f.requireApplied(t)
+		})
+	}
+}
+
+func setApplyingRelease(t *testing.T) {
+	t.Helper()
+	var cluster v1alpha1.Cluster
+	if err := k8sClient.Get(context.Background(), client.ObjectKey{Name: v1alpha1.ClusterName}, &cluster); err != nil {
+		t.Fatal(err)
+	}
+	v1alpha1.SetCondition(&cluster.Status.Conditions, metav1.Condition{Type: v1alpha1.ConditionProgressing, Status: metav1.ConditionTrue, Reason: v1alpha1.ReasonApplyingRelease})
+	if err := k8sClient.Status().Update(context.Background(), &cluster); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Two newer releases must not write their CRDs over each other in every loop.
+func TestCoreRolloutLeavesTheCRDsToANewerAgent(t *testing.T) {
+	for name, test := range map[string]struct {
+		other  string
+		yields bool
+	}{
+		"newer": {other: "v2.0.1", yields: true}, "older": {other: "v1.9.0"}, "no version": {other: "dev"}, "no report": {},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newRolloutFixture(t, oldRelease, upgradedHost("cp-0", true), rolloutHost{name: "cp-1", controller: true, agent: test.other, k0s: newK0s})
+			f.run(t)
+			if !test.yields {
+				f.requireOnlyCRDs(t)
+				return
+			}
+			f.requireNothing(t)
+			if !slices.Equal(*f.lines, []string{"release v2.0.0 waits: cp-1 runs the newer v2.0.1"}) {
 				t.Fatalf("lines %q", *f.lines)
 			}
 		})
@@ -624,13 +712,7 @@ func TestCoreRolloutLetsANewAgentReportItsStatus(t *testing.T) {
 }
 
 func TestCoreRolloutDoesNothingWhenAReadFails(t *testing.T) {
-	// The CRDs do not wait for the hosts, so a failed list comes after them.
-	for call, writes := range map[string][]string{
-		"get Cluster":                  nil,
-		"get Deployment":               nil,
-		"get CustomResourceDefinition": nil,
-		"list Hosts":                   {crdWrite},
-	} {
+	for _, call := range []string{"get Cluster", "get Deployment", "get CustomResourceDefinition", "list Hosts"} {
 		t.Run(call, func(t *testing.T) {
 			f := newRolloutFixture(t, oldRelease, upgradedHost("cp-0", true))
 			f.fail[call] = errors.New("injected")
@@ -638,9 +720,7 @@ func TestCoreRolloutDoesNothingWhenAReadFails(t *testing.T) {
 			if err == nil || !strings.Contains(err.Error(), "injected") {
 				t.Fatalf("error %v", err)
 			}
-			if got := f.writes(); !slices.Equal(got, writes) {
-				t.Fatalf("applied %v", got)
-			}
+			f.requireNothing(t)
 		})
 	}
 }

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/version"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -28,6 +29,9 @@ const (
 	coreCRDTimeout     = 2 * time.Minute
 	coreCRDPoll        = time.Second
 	coreCRDRepeat      = 10 * time.Minute
+	// operatorDownAfter is longer than the operator Pod needs to start on
+	// another host, and shorter than the longest pause of a crash loop.
+	operatorDownAfter = 3 * time.Minute
 
 	crdGroup          = "crds"
 	coreGroup         = "bedrock"
@@ -95,22 +99,28 @@ func (r *CoreRollout) Run(ctx context.Context, deps Deps) error {
 	}
 	// Once the Deployment names the new image the new operator owns the rest.
 	// Applying again would only undo what an admin changes meanwhile.
-	applied, err := operatorRuns(ctx, c, spec.Image)
-	if err != nil {
+	var operator appsv1.Deployment
+	if err := c.Get(ctx, client.ObjectKey{Namespace: release.SystemNamespace, Name: operatorName}, &operator); client.IgnoreNotFound(err) != nil {
 		return fmt.Errorf("read the operator Deployment: %w", err)
 	}
-	if applied {
+	if operatorImage(operator) == spec.Image {
 		r.note(deps, "is applied, the operator has not recorded it yet")
 		return nil
-	}
-	if err := r.keepCRDs(ctx, c, deps, dir, cluster); err != nil {
-		return err
 	}
 	var hosts v1alpha1.HostList
 	if err := c.List(ctx, &hosts); err != nil {
 		return fmt.Errorf("list the hosts: %w", err)
 	}
-	if reason := rolloutBlocker(hosts.Items, deps.Version, spec.K0sVersion); reason != "" {
+	// Two newer releases would write their CRDs over each other in every loop.
+	if newer := newerController(hosts.Items, deps.Version); newer != "" {
+		r.note(deps, "waits: "+newer)
+		return nil
+	}
+	if err := r.keepCRDs(ctx, c, deps, dir, cluster); err != nil {
+		return err
+	}
+	maintenanceEnds := !cluster.ReleaseBeingApplied() && !operatorDown(operator, deps.Now())
+	if reason := rolloutBlocker(hosts.Items, deps.Version, spec.K0sVersion, maintenanceEnds); reason != "" {
 		r.note(deps, "waits: "+reason)
 		return nil
 	}
@@ -201,10 +211,21 @@ func (r *CoreRollout) note(deps Deps, state string) {
 	}
 }
 
+func newerController(hosts []v1alpha1.Host, agentVersion string) string {
+	for _, h := range hosts {
+		if v1alpha1.HostHasRole(h, v1alpha1.RoleControlPlane) && release.IsDowngrade(h.Status.AgentVersion, agentVersion) {
+			return h.Name + " runs the newer " + h.Status.AgentVersion
+		}
+	}
+	return ""
+}
+
 // rolloutBlocker says why the hosts do not allow the components yet. An agent
 // can report the new version before k0s was restarted, so both versions count.
-// No host may be in maintenance, because the components roll next.
-func rolloutBlocker(hosts []v1alpha1.Host, agentVersion, k0sVersion string) string {
+// No host may be in maintenance, because the components roll next. That does
+// not count when no maintenance can end: a failing release would then block
+// the one that replaces it.
+func rolloutBlocker(hosts []v1alpha1.Host, agentVersion, k0sVersion string, maintenanceEnds bool) string {
 	var old, maintained []string
 	controllers, upgraded := 0, 0
 	for _, h := range hosts {
@@ -230,21 +251,26 @@ func rolloutBlocker(hosts []v1alpha1.Host, agentVersion, k0sVersion string) stri
 		return "controllers not upgraded: " + strings.Join(old, ", ") + "; " + count
 	case 2*upgraded <= len(hosts):
 		return count
-	case len(maintained) > 0:
+	case len(maintained) > 0 && maintenanceEnds:
 		return "in maintenance: " + strings.Join(maintained, ", ") + "; " + count
 	}
 	return ""
 }
 
-func operatorRuns(ctx context.Context, c client.Client, image string) (bool, error) {
-	var deployment appsv1.Deployment
-	if err := c.Get(ctx, client.ObjectKey{Namespace: release.SystemNamespace, Name: operatorName}, &deployment); err != nil {
-		return false, client.IgnoreNotFound(err)
-	}
+func operatorImage(deployment appsv1.Deployment) string {
 	for _, container := range deployment.Spec.Template.Spec.Containers {
 		if container.Name == operatorContainer {
-			return container.Image == image, nil
+			return container.Image
 		}
 	}
-	return false, nil
+	return ""
+}
+
+func operatorDown(deployment appsv1.Deployment, now time.Time) bool {
+	for _, condition := range deployment.Status.Conditions {
+		if condition.Type == appsv1.DeploymentAvailable {
+			return condition.Status != corev1.ConditionTrue && now.Sub(condition.LastTransitionTime.Time) >= operatorDownAfter
+		}
+	}
+	return deployment.Name == ""
 }

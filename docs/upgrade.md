@@ -59,12 +59,14 @@ With one or two controllers the operator refuses the maintenance of a controller
 
 The agent of a controller takes its release from the release directory of its own version, which `bundle install` keeps. It acts while the Cluster records an older version, in two steps:
 
-1. At once, it applies the CRDs. An upgraded agent may report status fields that the old CRDs reject, so the hosts could not show their new version without this. It applies them again if something else changes them.
-2. It applies the `bedrock` group (the access rules and the operator Deployment) when both of this holds:
+1. At once, it applies the CRDs. An upgraded agent may report status fields that the old CRDs reject, so the hosts could not show their new version without this. It applies them again if something else changes them, and stops when another controller reports a newer release.
+2. It applies the `bedrock` group (the access rules and the operator Deployment) when both of these hold:
    - every controller, and more than half of all Hosts, report the new `status.agentVersion` and the k0s version of the release. A host that is down counts by what it last reported;
    - no Host is in maintenance, upgraded or not.
 
-A broken host that cannot leave maintenance blocks step 2 until you repair it and end its maintenance, or [remove it](runbooks/remove-host.md): `sudo bedrock node remove <host>` on a controller, or `sudo bedrock node remove <host> --dead --confirm-powered-off` for a host that is powered off.
+A broken host that cannot leave maintenance blocks step 2 until you repair it and end its maintenance, or [remove it](runbooks/remove-host.md): `sudo bedrock node remove <host>` on a controller. That is refused when too few hosts would remain, or when Ceph is not clean. Then power the host off and run `sudo bedrock node remove <host> --dead --confirm-powered-off`, which still needs every placement group to be active.
+
+Maintenance does not block step 2 while an older release is being applied, or when the operator has been down for 3 minutes. No maintenance can end then, and a failing release would block the one that replaces it.
 
 Step 2 does not wait for an older apply that has not finished. The agent does not prune, and it applies nothing again once the operator Deployment names the new image. Its journal says what it waits for:
 
@@ -105,7 +107,7 @@ install -m 0755 /root/old-release/bedrock/bedrock /usr/local/bin/bedrock
 systemctl restart bedrock-agent
 ```
 
-Do the same on every upgraded worker before you restart its kubelet, with `systemctl restart k0sworker` in place of the restore. If all controllers still run the new agent and more than half of the hosts report the new release, the new release is applied to the restored cluster again.
+Do the same on every upgraded worker before you restart its kubelet, with `systemctl restart k0sworker` in place of the restore. Put the old binaries on every controller: one that still runs the new agent applies the new CRDs to the restored cluster within a minute, and the whole new release when the conditions [above](#when-the-new-release-takes-over) hold.
 
 ## The two node commands
 
