@@ -131,7 +131,6 @@ kubectl -n bedrock-system get lease bedrock-operator -o jsonpath='{.spec.holderI
 | Component | Why |
 |---|---|
 | Rook operator | No leader election (Rook 1.21 starts its manager with `LeaderElection: false`, and the chart fixes `replicas` to 1). Two would reconcile at the same time. Ceph itself, the CSI drivers and the mons keep running while it moves. |
-| nmstate operator, nmstate cert-manager | No leader election. The nmstate handler (DaemonSet) applies the policies; the nmstate webhook already scales with the nodes and has its own budget. |
 | AAQ operator, Prometheus operator, Grafana, kube-state-metrics | AAQ and the Prometheus operator only reconcile. Grafana keeps its state in a single SQLite file. Two kube-state-metrics replicas would export every series twice. |
 
 A host failure stops these until Kubernetes starts them elsewhere (about
@@ -171,33 +170,49 @@ anti-affinity and the budget to the upstream manifest of the snapshot
 controller, and the budget of `virt-operator`. The anti-affinity stays a preference, not a rule: a single-node
 cluster, or a cluster with one ready host, keeps running all replicas.
 
-## nmstate needs NetworkManager
+## Host management
 
-The nmstate handler applies `NodeNetworkConfigurationPolicy` objects through
-NetworkManager. Ubuntu server and cloud images use systemd-networkd instead,
-and the handler crash-loops there. So:
+With `spec.management.enabled: true` on a Host, its agent keeps the files that
+the runtime of Bedrock needs:
 
-- The agent reports `status.inventory.networkManager: true` when
-  `NetworkManager.service` is active.
-- The operator labels the Node `bedrock.cloudyfolks.io/network-manager` with
-  `true` or `false` from it.
-- The handler DaemonSet runs only on Nodes with both
-  `bedrock.cloudyfolks.io/managed=true` and
-  `bedrock.cloudyfolks.io/network-manager=true`.
-- On a Host with `spec.management.enabled: true` the agent sets the condition
-  `NMStateAvailable`: `True` (reason `NetworkManagerActive`), or `False`
-  (reason `NetworkManagerInactive`) with a message that names the fix.
+| Step | What the agent keeps |
+|---|---|
+| `modules` | `/etc/modules-load.d/bedrock.conf`, and the modules loaded. |
+| `sysctls` | `/etc/sysctl.d/90-bedrock.conf`, and the values set. |
+| `tenantLegs` | The tenant leg guard of `spec.tenantLegs` of the `Cluster` (see [Host guard](network.md#host-guard)). |
+| `containerdMirrors` | The mirror of `spec.registry.mirror` of the `Cluster`. |
+| `containerdDevices` | The device ownership setting of containerd. |
+| `containerdAppArmor` | The AppArmor profile of containerd. |
+| `lvmFilter` | The LVM filter for guest volumes. |
+
+Host management changes nothing beyond these steps. Bedrock installs no
+packages.
+
+The agent applies the steps when their input changes: the `Cluster` or the
+release of the agent. It keeps a hash of the input in
+`/var/lib/bedrock/host-runtime`, written after an apply in which no step
+failed. It applies again when the file does not match, when a step failed, or
+when the Host has no result yet. `bedrock reset` removes the file.
+
+The result is in `status.applied` and in the condition `ManagementApplied` of
+the Host. An agent that cannot read the `Cluster` leaves the host as it is
+(reason `ClusterUnreadable`). It still loads the tenant leg guard of the host
+again when the table differs. With management off, the agent does not touch
+these files.
+
+While the API server does not answer, the agent cannot know whether management
+is on, and it keeps the guard whose files are on the host. To end the guard of
+a host without management:
 
 ```
-kubectl get host <host> -o jsonpath='{.status.conditions[?(@.type=="NMStateAvailable")]}{"\n"}'
-kubectl get nodes -L bedrock.cloudyfolks.io/managed,bedrock.cloudyfolks.io/network-manager
+systemctl disable --now bedrock-tenant-legs
+rm /etc/bedrock/tenant-legs.nft
+nft delete table inet bedrock_legs
 ```
 
-The agent can install missing packages and apply sysctls and systemd units
-without NetworkManager. Only the nmstate policies and `spec.network.nmstate`
-need it. To use them, install NetworkManager, move the host network to it
-and enable it (`systemctl enable --now NetworkManager`). The agent reports
-it at its next report and the handler starts on the host.
+```
+kubectl get host <host> -o jsonpath='{.status.applied}{"\n"}'
+```
 
 ## Host maintenance
 

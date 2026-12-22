@@ -273,3 +273,24 @@ func TestBuildTokenCarriesTheClusterNetworks(t *testing.T) {
 		t.Fatalf("token %+v", token)
 	}
 }
+
+func TestBuildTokenCarriesTenantLegs(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := v1alpha1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	cluster := &v1alpha1.Cluster{
+		ObjectMeta: metav1.ObjectMeta{Name: v1alpha1.ClusterName},
+		Spec:       v1alpha1.ClusterSpec{API: v1alpha1.APISpec{VIP: "10.0.10.10"}, TenantLegs: []v1alpha1.TenantLegSpec{{Interface: "br-public.30"}}},
+		Status:     v1alpha1.ClusterStatus{Version: "v0.1.0-test", Release: publishedRelease()},
+	}
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(cluster).WithStatusSubresource(cluster).Build()
+	e := &host.FakeExec{Responses: map[string]string{"/usr/local/bin/k0s token create --role worker --expiry 1h": "tok\n"}}
+	token, err := buildToken(context.Background(), c, k0s.Client{Exec: e, Binary: "/usr/local/bin/k0s"}, []string{v1alpha1.RoleWorkload}, "1h", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(token.TenantLegs) != 1 || token.TenantLegs[0].Interface != "br-public.30" {
+		t.Fatalf("token %+v", token)
+	}
+}

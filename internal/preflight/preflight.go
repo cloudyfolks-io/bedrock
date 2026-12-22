@@ -38,13 +38,25 @@ func Run(ctx context.Context, e host.Exec, facts host.Facts, devices []host.Devi
 	// The first host has no peer yet: probe the path to the gateway of the
 	// management network, the first switch hop.
 	iface := cfg.Spec.Network.ManagementInterface
-	return checks(facts, devices, cfg, supportedOS, vipCheck(cfg.Spec.API.VIP, facts.DefaultIP), vipFreeCheck(ctx, e, cfg.Spec.API.VIP), pathMTUCheck(ctx, e, iface, managementGateway(ctx, e, iface)))
+	results := checks(facts, devices, cfg, supportedOS, vipCheck(cfg.Spec.API.VIP, facts.DefaultIP), vipFreeCheck(ctx, e, cfg.Spec.API.VIP), pathMTUCheck(ctx, e, iface, managementGateway(ctx, e, iface)))
+	return append(results, nftResults(ctx, e, cfg)...)
 }
 
 // RunJoin probes the path MTU to the API VIP, which a controller of the
 // cluster holds: the path that etcd, the kubelet and Geneve take.
 func RunJoin(ctx context.Context, e host.Exec, facts host.Facts, devices []host.Device, cfg v1alpha1.ClusterConfig, supportedOS []string) []Result {
-	return checks(facts, devices, cfg, supportedOS, vipCheck(cfg.Spec.API.VIP, facts.DefaultIP), pathMTUCheck(ctx, e, cfg.Spec.Network.ManagementInterface, cfg.Spec.API.VIP))
+	results := checks(facts, devices, cfg, supportedOS, vipCheck(cfg.Spec.API.VIP, facts.DefaultIP), pathMTUCheck(ctx, e, cfg.Spec.Network.ManagementInterface, cfg.Spec.API.VIP))
+	return append(results, nftResults(ctx, e, cfg)...)
+}
+
+// nftResults refuses a host without nft when the cluster guards tenant legs:
+// Bedrock installs no packages, and the guard is nftables rules.
+func nftResults(ctx context.Context, e host.Exec, cfg v1alpha1.ClusterConfig) []Result {
+	if len(cfg.Spec.Network.TenantLegs) == 0 {
+		return nil
+	}
+	_, err := e.Run(ctx, "nft", "--version")
+	return []Result{check("nftables", true, err == nil, "nft does not run and spec.network.tenantLegs is set: install the package nftables (apt-get install nftables on Ubuntu and Debian, dnf install nftables on Fedora and the RHEL family, zypper install nftables on SLES and openSUSE)")}
 }
 
 func checks(facts host.Facts, devices []host.Device, cfg v1alpha1.ClusterConfig, supportedOS []string, vipResults ...Result) []Result {

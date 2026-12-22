@@ -68,7 +68,7 @@ devices {
 ```
 
 `bedrock init` and `bedrock join` write it (step `lvm filter for guest volumes`), so every host has it, also with host management off.
-With host management on, the agent keeps it with the HostConfig step `lvmFilter`.
+With host management on, the agent keeps it (step `lvmFilter`).
 The lines sit between the markers `# BEGIN bedrock` and `# END bedrock`.
 When `lvmlocal.conf` already has a `devices` section, the lines go into that section.
 

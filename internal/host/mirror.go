@@ -8,8 +8,6 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
-
-	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
 )
 
 const containerdDropInDir = "etc/k0s/containerd.d"
@@ -38,7 +36,13 @@ func (e *HandWrittenRegistriesError) Error() string {
 	return fmt.Sprintf("registry mirror not applied: %s is hand-written (no %s file) and differs from the mirror config; Bedrock does not change registry config it did not write. Remove the directory to let Bedrock write the mirror, or unset spec.registry.mirror to keep it", strings.Join(paths, ", "), RegistryMarker)
 }
 
-func MirrorFilesFor(mirrors []v1alpha1.MirrorSpec) map[string]string {
+// Mirror is a registry that containerd pulls from another endpoint.
+type Mirror struct {
+	Registry string
+	Endpoint string
+}
+
+func MirrorFilesFor(mirrors []Mirror) map[string]string {
 	if len(mirrors) == 0 {
 		return map[string]string{}
 	}
@@ -50,7 +54,7 @@ func MirrorFilesFor(mirrors []v1alpha1.MirrorSpec) map[string]string {
 }
 
 func MirrorFiles(mirror string) map[string]string {
-	return MirrorFilesFor([]v1alpha1.MirrorSpec{{Registry: "_default", Endpoint: mirror}})
+	return MirrorFilesFor([]Mirror{{Registry: "_default", Endpoint: mirror}})
 }
 
 func hostsTOML(endpoint string) string {
@@ -71,7 +75,7 @@ func markerContent(registry string) string {
 // exactly what Bedrock would write is adopted (marked); any other unmarked
 // directory of a configured mirror is left alone and reported in a
 // *HandWrittenRegistriesError after the other mirrors are applied.
-func EnsureMirrors(root string, mirrors []v1alpha1.MirrorSpec) error {
+func EnsureMirrors(root string, mirrors []Mirror) error {
 	dir := filepath.Join(root, containerdDropInDir)
 	certsDir := filepath.Join(dir, "certs.d")
 	if len(mirrors) > 0 {
@@ -104,7 +108,7 @@ func EnsureMirrors(root string, mirrors []v1alpha1.MirrorSpec) error {
 }
 
 func EnsureMirror(root, mirror string) error {
-	return EnsureMirrors(root, []v1alpha1.MirrorSpec{{Registry: "_default", Endpoint: mirror}})
+	return EnsureMirrors(root, []Mirror{{Registry: "_default", Endpoint: mirror}})
 }
 
 // claimRegistry tells whether Bedrock may write the registry directory: it
@@ -138,7 +142,7 @@ func claimRegistry(path, hosts string) (bool, error) {
 	return string(current) == hosts, nil
 }
 
-func writeRegistry(path string, mirror v1alpha1.MirrorSpec) error {
+func writeRegistry(path string, mirror Mirror) error {
 	if _, err := ReplaceFile(filepath.Join(path, "hosts.toml"), hostsTOML(mirror.Endpoint), 0o644); err != nil {
 		return err
 	}
@@ -157,7 +161,7 @@ func isMarked(path string) (bool, error) {
 	return info.Mode().IsRegular(), nil
 }
 
-func registriesOf(mirrors []v1alpha1.MirrorSpec) map[string]struct{} {
+func registriesOf(mirrors []Mirror) map[string]struct{} {
 	registries := make(map[string]struct{}, len(mirrors))
 	for _, mirror := range mirrors {
 		registries[mirror.Registry] = struct{}{}

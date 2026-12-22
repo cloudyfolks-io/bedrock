@@ -107,7 +107,7 @@ func buildToken(ctx context.Context, c client.Client, k0sClient k0s.Client, node
 		return k0s.Token{}, err
 	}
 	networks := config.ClusterNetworksOf(cluster.Spec)
-	return k0s.Token{Version: rel.Version, Roles: nodeRoles, K0sToken: k0sToken, K0sConfig: k0sConfig, AuthnFiles: authnFiles, VIP: cluster.Spec.API.VIP, K0sVersion: rel.K0sVersion, K0sChecksums: rel.K0sChecksums, SupportedOS: rel.SupportedOS, Mirror: cluster.Spec.Registry.Mirror, CephxCipher: cipher, ManagementInterface: vipInterface, ManagementCIDR: cluster.Spec.ManagementCIDR, PodCIDR: networks.Pod, ServiceCIDR: networks.Service, JoinCIDR: networks.Join}, nil
+	return k0s.Token{Version: rel.Version, Roles: nodeRoles, K0sToken: k0sToken, K0sConfig: k0sConfig, AuthnFiles: authnFiles, VIP: cluster.Spec.API.VIP, K0sVersion: rel.K0sVersion, K0sChecksums: rel.K0sChecksums, SupportedOS: rel.SupportedOS, Mirror: cluster.Spec.Registry.Mirror, CephxCipher: cipher, ManagementInterface: vipInterface, ManagementCIDR: cluster.Spec.ManagementCIDR, PodCIDR: networks.Pod, ServiceCIDR: networks.Service, JoinCIDR: networks.Join, TenantLegs: cluster.Spec.TenantLegs}, nil
 }
 
 func kubeVIPInterface(ctx context.Context, c client.Client) (string, error) {

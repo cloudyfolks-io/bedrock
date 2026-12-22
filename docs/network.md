@@ -923,8 +923,7 @@ The carrier is the provider network that Bedrock makes for an interface, and by 
 To choose the name, set `providerName` on the pools of the interface, for example `providerName: public` for `br-public`.
 All pools of one interface must have the same `providerName`, and two interfaces must not share one.
 A provider network that already exists on the interface keeps its name, and `providerName` does not rename it.
-Make the leg with the `nmstate` field of the Host or with your own unit.
-The `nmstate` field needs NetworkManager on the host; see [nmstate needs NetworkManager](maintenance.md#nmstate-needs-networkmanager).
+Make the leg with the network configuration of the OS.
 Bedrock guards the leg.
 
 ### Host guard
@@ -940,7 +939,8 @@ spec:
     - interface: br-public.20
 ```
 
-The operator copies the list to the `HostConfig` of every host.
+The agent of every host reads the list from the `Cluster`.
+When it cannot read the `Cluster`, it keeps the rules that the host holds, and `ManagementApplied` is `False` with the reason `ClusterUnreadable`.
 The agent installs the nft table `inet bedrock_legs` and the unit `bedrock-tenant-legs.service`.
 The rules are, for traffic that comes in on a leg:
 
@@ -949,16 +949,17 @@ The rules are, for traffic that comes in on a leg:
 - Forwarded traffic is accepted only if it is part of an established connection or was translated by DNAT. All other traffic is counted and dropped.
 
 Use the transit leg `allowSources` for the BGP peer.
-An entry of `allowSources` must not have the prefix length 0. The configuration, the `Cluster` and the `HostConfig` reject `0.0.0.0/0` and `::/0`.
+An entry of `allowSources` must not have the prefix length 0. The configuration and the `Cluster` reject `0.0.0.0/0` and `::/0`.
 A tenant on a leg cannot reach SSH, the API server, the kubelet or a NodePort of the host.
 
 The unit has `DefaultDependencies=no`, `Before=network-pre.target` and `Wants=network-pre.target`.
 It runs after `nftables.service`, because the stop of that service flushes the whole ruleset.
 At boot, the table is loaded before the network comes up, so the rules on `iifname` are in place before the legs exist.
 This guarantee holds only after the first apply on a host.
-Until the agent applies the `HostConfig` for the first time, a leg that the host already has is not guarded.
+Until the agent applies the list for the first time, a leg that the host already has is not guarded.
 A leg that a unit of your own makes must start after `network-pre.target`.
-On every pass, the agent lists the table and compares it with the table that it loaded.
+On every pass, the agent compares the rule file and the unit with the list, and lists the table to compare it with the table that it loaded.
+If a file is missing or differs, the agent writes the guard again.
 If the table is missing or its rules differ, the agent loads it again and the condition `ManagementApplied` of the `Host` shows a failure with the reason `GuardFailed` if that does not work.
 A change of the list replaces the table in one nft transaction: the file creates, deletes and recreates the table.
 No packet passes between the delete and the new rules.
@@ -974,7 +975,9 @@ The condition does not block any other function of the cluster.
 Each agent sets the condition `TenantLegsPresent` of its `Host`.
 If a listed leg interface does not exist on the host, the condition is `False` with the reason `LegInterfaceMissing` and the interface names in the message.
 In that case the operator sets `TenantLegsGuarded` to `False` with the reason `LegInterfaceMissing`, and the message names each host and interface.
-The agent needs the `nftables` package, and the operator adds it to the packages of the `HostConfig` when the list is not empty.
+The guard needs the `nftables` package on every host. Bedrock does not install it.
+The preflight of `bedrock init` and `bedrock join` checks for `nft` when the list is not empty (check `nftables`).
+On a host without `nft`, the step `tenantLegs` fails and `ManagementApplied` is `False`.
 
 A host that came from the legacy Ansible roles already has the table `inet tenant_legs` and the unit `tenant-legs.service`.
 The two tables do not conflict, because each one has its own name and both only drop.

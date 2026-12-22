@@ -24,7 +24,6 @@ func TestRunAgentReloadsClientWhenKubeconfigChanges(t *testing.T) {
 	runs := make(chan struct{}, 4)
 	deps := agentDeps{
 		Exec: &host.FakeExec{},
-		OSID: "ubuntu",
 		Load: func(string) (client.WithWatch, time.Time, error) {
 			loads++
 			info, err := os.Stat(path)
@@ -68,36 +67,9 @@ func TestRunAgentReloadsClientWhenKubeconfigChanges(t *testing.T) {
 }
 
 func TestRunAgentFailsWhenKubeconfigMissing(t *testing.T) {
-	deps := agentDeps{Exec: &host.FakeExec{}, OSID: "ubuntu", Load: func(string) (client.WithWatch, time.Time, error) { return nil, time.Time{}, errors.New("missing") }}
+	deps := agentDeps{Exec: &host.FakeExec{}, Load: func(string) (client.WithWatch, time.Time, error) { return nil, time.Time{}, errors.New("missing") }}
 	if err := runAgent(context.Background(), agentOptions{kubeconfig: "/nonexistent", node: "n", root: "/", interval: time.Second}, deps, &bytes.Buffer{}); err == nil {
 		t.Fatal("expected error")
-	}
-}
-
-func TestRunAgentReportsUnknownPackageFamily(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "kubelet.conf")
-	if err := os.WriteFile(path, []byte("a"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	family := "unread"
-	var log bytes.Buffer
-	deps := agentDeps{
-		Exec: &host.FakeExec{},
-		OSID: "plan9",
-		Load: func(string) (client.WithWatch, time.Time, error) { return nil, time.Time{}, nil },
-		Run: func(_ context.Context, _ client.WithWatch, d agent.Deps) error {
-			family = d.Packages.Family
-			return errors.New("stop")
-		},
-	}
-	if err := runAgent(context.Background(), agentOptions{kubeconfig: path, node: "n", root: "/", interval: time.Second}, deps, &log); err == nil {
-		t.Fatal("expected error")
-	}
-	if family != "" {
-		t.Fatalf("family %q", family)
-	}
-	if !bytes.Contains(log.Bytes(), []byte("no package manager known")) {
-		t.Fatalf("stderr %s", log.String())
 	}
 }
 
@@ -108,7 +80,6 @@ func TestRunAgentExitsWhenTheLoopReturns(t *testing.T) {
 	}
 	deps := agentDeps{
 		Exec: &host.FakeExec{},
-		OSID: "ubuntu",
 		Load: func(string) (client.WithWatch, time.Time, error) { return nil, time.Time{}, nil },
 		Run:  func(context.Context, client.WithWatch, agent.Deps) error { return nil },
 	}
@@ -126,7 +97,6 @@ func TestRunAgentGivesK0sTenMinutesToRestart(t *testing.T) {
 	var got agent.Deps
 	deps := agentDeps{
 		Exec: &host.FakeExec{},
-		OSID: "ubuntu",
 		Load: func(string) (client.WithWatch, time.Time, error) { return nil, time.Time{}, nil },
 		Run: func(_ context.Context, _ client.WithWatch, d agent.Deps) error {
 			got = d
@@ -149,7 +119,6 @@ func TestRunAgentReturnsTheLoopError(t *testing.T) {
 	want := errors.New("watch failed")
 	deps := agentDeps{
 		Exec: &host.FakeExec{},
-		OSID: "ubuntu",
 		Load: func(string) (client.WithWatch, time.Time, error) { return nil, time.Time{}, nil },
 		Run:  func(context.Context, client.WithWatch, agent.Deps) error { return want },
 	}
@@ -165,7 +134,6 @@ func TestRunAgentExitsCleanWhenTheContextIsCancelled(t *testing.T) {
 	}
 	deps := agentDeps{
 		Exec: &host.FakeExec{},
-		OSID: "ubuntu",
 		Load: func(string) (client.WithWatch, time.Time, error) { return nil, time.Time{}, nil },
 		Run:  func(context.Context, client.WithWatch, agent.Deps) error { return nil },
 	}

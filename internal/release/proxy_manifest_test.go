@@ -216,7 +216,7 @@ func TestProxyBaseRoleHoldsNoAuthnKindsAndNoBroadWrites(t *testing.T) {
 			}
 		}
 	}
-	for _, resource := range []string{"hosts", "hostconfigs", "clusters", "clusterconfigs", "addons", "tenants"} {
+	for _, resource := range []string{"hosts", "clusters", "clusterconfigs", "addons", "tenants"} {
 		for _, verb := range []string{"get", "list", "patch"} {
 			if allows(base, group, resource, verb) {
 				t.Errorf("the base role allows %s on %s", verb, resource)

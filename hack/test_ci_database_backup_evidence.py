@@ -56,7 +56,6 @@ install() { :; }
 k0s() { :; }
 ip() { :; }
 dump_logs() { :; }
-dump_nmstate() { :; }
 issue_tokens() { :; }
 have_evidence() {
   local files=("$E2E_DATABASE_BACKUP_EVIDENCE_DIR"/database-backup.*/evidence.json)

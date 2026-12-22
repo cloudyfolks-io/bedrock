@@ -206,8 +206,6 @@ rules:
   - elasticips/status
   - groups
   - groups/status
-  - hostconfigs
-  - hostconfigs/status
   - hosts
   - hosts/status
   - identityproviders
@@ -566,18 +564,6 @@ rules:
   resources:
   - ingressclasses
   - networkpolicies
-  verbs:
-  - create
-  - delete
-  - get
-  - list
-  - patch
-  - update
-  - watch
-- apiGroups:
-  - nmstate.io
-  resources:
-  - nmstates
   verbs:
   - create
   - delete
