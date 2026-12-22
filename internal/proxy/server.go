@@ -152,7 +152,7 @@ func (p serverParts) console() http.Handler {
 	mux.Handle("GET "+PathMetrics, p.cookieChain(MetricsHandler(p.upstream, p.cfg.PrometheusURL, p.cfg.Clock)))
 	mux.Handle("GET "+PathKubeconfig, KubeconfigHandler(p.privileged, p.host))
 	mux.Handle("GET "+PathCA, CAHandler(p.privileged))
-	kube := p.cookieChain(p.kubernetes(ConsolePassThrough(p.upstream)))
+	kube := p.cookieChain(whileSession(p.resolver, defaultSessionCheck, p.kubernetes(ConsolePassThrough(p.upstream))))
 	for _, pattern := range kubernetesPatterns() {
 		mux.Handle(pattern, kube)
 	}

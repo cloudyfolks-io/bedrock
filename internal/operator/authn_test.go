@@ -109,6 +109,10 @@ func TestRenderAuthnObjects(t *testing.T) {
 	if authentication != string(wantAuthentication) || string(webhook) != string(wantWebhook) {
 		t.Fatalf("files\n%s\n%s", authentication, webhook)
 	}
+	bearer, _, _ := unstructured.NestedString(findObject(out.Objects, "Secret", apiserver.SecretName).Object, "data", apiserver.TokenFile)
+	if bearer != base64.StdEncoding.EncodeToString([]byte("bearer-1")) {
+		t.Fatalf("bearer file %q", bearer)
+	}
 	if len(out.Probes) != 1 || out.Probes[0].GVK.Kind != "Deployment" || out.Probes[0].Key.Name != "bedrock-authn" || out.Probes[0].Key.Namespace != release.SystemNamespace {
 		t.Fatalf("probes %+v", out.Probes)
 	}

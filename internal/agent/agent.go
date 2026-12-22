@@ -91,6 +91,10 @@ func Run(ctx context.Context, c client.WithWatch, deps Deps) error {
 		if err := adoptK0sImages(deps.Root, releaseLists(deps.Root)); err != nil {
 			fmt.Fprintf(os.Stderr, "agent: image archive: %v\n", err)
 		}
+		// Before the sync, which would import again what a cut-off run removed.
+		if err := PruneImages(ctx, c, deps); err != nil {
+			fmt.Fprintf(os.Stderr, "agent: old images: %v\n", err)
+		}
 		if err := syncHostImages(ctx, deps); err != nil {
 			fmt.Fprintf(os.Stderr, "agent: images: %v\n", err)
 		}
@@ -298,6 +302,8 @@ func onlyReportsChanged(previous, next *v1alpha1.Host) bool {
 		host.Status.Checks = nil
 		host.Status.Storage = nil
 		host.Status.ReportedAt = nil
+		host.Status.OlderImages = nil
+		host.Status.OlderImagesInUse = nil
 	}
 	return equality.Semantic.DeepEqual(a, b)
 }
@@ -337,17 +343,20 @@ func tick(ctx context.Context, c client.Client, deps Deps) (inventoryErr, writeE
 	if auditErr != nil {
 		fmt.Fprintf(os.Stderr, "agent: audit files: %v\n", auditErr)
 	}
+	olderImages, olderInUse := olderImagesStatus(ctx, deps, current.Status)
 	next := v1alpha1.HostStatus{
-		Inventory:    gathered.Inventory,
-		Storage:      storageStatus(ctx, deps, current),
-		Applied:      current.Status.Applied,
-		AgentVersion: deps.Version,
-		K0sVersion:   probedK0sVersion(ctx, deps),
-		Hostname:     hostname(deps),
-		Checks:       hostChecks(ctx, deps),
-		Authn:        withAuditMessage(syncAuthnFiles(ctx, c, deps, current), auditErr),
-		Encryption:   syncEncryptionStatus(deps, current),
-		ReportedAt:   reportTime(current.Status.ReportedAt, deps),
+		Inventory:        gathered.Inventory,
+		Storage:          storageStatus(ctx, deps, current),
+		Applied:          current.Status.Applied,
+		AgentVersion:     deps.Version,
+		K0sVersion:       probedK0sVersion(ctx, deps),
+		Hostname:         hostname(deps),
+		Checks:           hostChecks(ctx, deps),
+		Authn:            withAuditMessage(syncAuthnFiles(ctx, c, deps, current), auditErr),
+		Encryption:       syncEncryptionStatus(deps, current),
+		ReportedAt:       reportTime(current.Status.ReportedAt, deps),
+		OlderImages:      olderImages,
+		OlderImagesInUse: olderInUse,
 	}
 	if invErr != nil {
 		next.Inventory = current.Status.Inventory

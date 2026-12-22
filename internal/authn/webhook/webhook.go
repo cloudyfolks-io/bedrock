@@ -28,23 +28,23 @@ const (
 	maxBody       = 1 << 20
 )
 
-func Handler(reader client.Reader, writer client.Client, clock func() time.Time, bearer func(context.Context) (string, error)) http.Handler {
+func Handler(reader client.Reader, writer client.Client, clock func() time.Time, bearers func(context.Context) ([]string, error)) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
 			w.Header().Set("Allow", http.MethodPost)
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 			return
 		}
-		want, err := bearer(r.Context())
+		wanted, err := bearers(r.Context())
 		if err != nil {
 			bearerUnavailable(w, r, err)
 			return
 		}
-		if want == "" {
+		if !slices.ContainsFunc(wanted, func(bearer string) bool { return bearer != "" }) {
 			bearerUnavailable(w, r, errEmptyBearer)
 			return
 		}
-		if !authorized(r.Header.Get("Authorization"), want) {
+		if !authorized(r.Header.Get("Authorization"), wanted) {
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
 		}
@@ -116,9 +116,9 @@ func touch(ctx context.Context, writer client.Client, name string, now time.Time
 	}, v1alpha1.AuthnFieldManager)
 }
 
-func authorized(header, want string) bool {
+func authorized(header string, wanted []string) bool {
 	given, found := strings.CutPrefix(header, "Bearer ")
-	return found && given != "" && secret.Equal(given, want)
+	return found && given != "" && slices.ContainsFunc(wanted, func(want string) bool { return secret.Equal(given, want) })
 }
 
 func expired(expiresAt *metav1.Time, now time.Time) bool {

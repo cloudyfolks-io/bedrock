@@ -84,9 +84,10 @@ func storageObjects(replicas int, hosts []v1alpha1.Host, dnsNames []string, sizi
 	return []*unstructured.Unstructured{
 		cephBlockPool(replicas),
 		cephFilesystem(replicas, len(hosts), sizing),
-		blockStorageClass("block", "Delete", true),
-		blockStorageClass("block-retain", "Retain", false),
-		filesystemStorageClass(),
+		openToTenants(blockStorageClass("block", "Delete", true), true),
+		// A retained image stays in the pool after its claim leaves the quota.
+		openToTenants(blockStorageClass("block-retain", "Retain", false), false),
+		openToTenants(filesystemStorageClass(), true),
 		blockSnapshotClass(),
 		cephObjectStore(replicas, len(hosts), dnsNames, sizing),
 		bucketStorageClass(),
@@ -314,6 +315,11 @@ func csiSecrets(prefix string) map[string]any {
 		"csi.storage.k8s.io/node-stage-secret-name":             prefix + "-node",
 		"csi.storage.k8s.io/node-stage-secret-namespace":        storageNamespace,
 	}
+}
+
+func openToTenants(class *unstructured.Unstructured, open bool) *unstructured.Unstructured {
+	class.SetLabels(map[string]string{v1alpha1.LabelOpenStorageClass: strconv.FormatBool(open)})
+	return class
 }
 
 func storageClass(name, provisioner, reclaim string, isDefault bool, parameters map[string]any) *unstructured.Unstructured {

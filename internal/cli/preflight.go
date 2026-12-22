@@ -35,6 +35,11 @@ func preflightResults(ctx context.Context, deps InitDeps, k0sClient k0s.Client, 
 	return append(results, preflight.AdoptChecks(*adopt, facts, adoptFacts)...), nil
 }
 
+func cpuManagerResults(ctx context.Context, deps InitDeps, k0sClient k0s.Client, facts host.Facts, kubelet kubeletValues) []preflight.Result {
+	config := k0s.KubeletConfigFrom(kubelet)
+	return preflight.CPUManagerChecks(deps.Root, facts.CPUs, config.CPUManager, []string{config.SystemCPU, config.KubeCPU}, k0sClient.Running(ctx))
+}
+
 func probeAdoptDevices(ctx context.Context, deps InitDeps, paths []string) ([]host.Device, error) {
 	probed, err := probeDevices(ctx, deps, paths)
 	if err != nil {

@@ -1008,7 +1008,7 @@ func TestCookieKeyIsSharedByReplicas(t *testing.T) {
 	if err := c.Update(context.Background(), &second); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := New(context.Background(), Config{RestConfig: cfg, Random: rand.Reader, Clock: time.Now, UI: fstest.MapFS{}, WebhookSecret: func(context.Context) (string, error) { return testBearer, nil }}); err == nil {
+	if _, err := New(context.Background(), Config{RestConfig: cfg, Random: rand.Reader, Clock: time.Now, UI: fstest.MapFS{}, WebhookBearers: func(context.Context) ([]string, error) { return []string{testBearer}, nil }}); err == nil {
 		t.Fatal("a cookie key of the wrong length must stop the server")
 	}
 }

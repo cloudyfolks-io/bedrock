@@ -18,11 +18,13 @@ import (
 )
 
 const (
-	authnGroup             = "authn"
-	WebhookTokenKey        = "token"
-	webhookTokenLength     = 32
-	consoleSecretLength    = 32
-	ConsoleClientSecretKey = "clientSecret"
+	authnGroup      = "authn"
+	WebhookTokenKey = "token"
+	// WebhookPreviousTokenKey holds the old bearer while it changes.
+	WebhookPreviousTokenKey = "previous"
+	webhookTokenLength      = 32
+	consoleSecretLength     = 32
+	ConsoleClientSecretKey  = "clientSecret"
 )
 
 func NewWebhookToken(random io.Reader) (string, error) {

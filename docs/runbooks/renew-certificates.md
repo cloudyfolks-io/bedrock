@@ -48,6 +48,10 @@ annotation `bedrock.cloudyfolks.io/certificate-renew`. The agent restarts
 `k0scontroller`, waits until the new certificates are on disk and the local
 API server and etcd answer `/readyz`, and the next report ends the grant.
 
+With such a grant the operator also changes
+[the webhook bearer](../authn.md#the-webhook-bearer) of the API servers,
+at most once in 30 days. That change needs no restart.
+
 The operator grants one controller at a time, and only when:
 
 - the Setting `certificates.auto-renew` is `true` (the default),

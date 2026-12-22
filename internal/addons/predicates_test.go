@@ -57,7 +57,7 @@ func TestSettingEventsPassOnlyForTheSettingsTheAddonsRead(t *testing.T) {
 			t.Errorf("%s status-only change passed", name)
 		}
 	}
-	if settingValueChanged(setting("images.keep", "1"), setting("images.keep", "2")) {
+	if settingValueChanged(setting("overcommit.cpu", "1"), setting("overcommit.cpu", "2")) {
 		t.Error("an unrelated setting passed")
 	}
 	if readSetting(setting("audit.level", "")) {

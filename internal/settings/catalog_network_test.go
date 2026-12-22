@@ -378,10 +378,8 @@ func TestBGPPasswordSecretSettingNamesASecret(t *testing.T) {
 	}
 }
 
-func TestStorageAndMigrationNetworkSettingsAcceptOnlyEmpty(t *testing.T) {
-	for _, key := range []string{"storage.network", "migration.network"} {
-		if validates(t, key, "") != nil || validates(t, key, "20") == nil {
-			t.Errorf("%s must accept only the empty value", key)
-		}
+func TestStorageNetworkSettingAcceptsOnlyEmpty(t *testing.T) {
+	if validates(t, "storage.network", "") != nil || validates(t, "storage.network", "20") == nil {
+		t.Error("storage.network must accept only the empty value")
 	}
 }

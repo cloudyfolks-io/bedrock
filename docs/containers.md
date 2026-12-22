@@ -68,9 +68,15 @@ If an object of the same name exists and the Container does not own it, the reas
 | Deployment | Always. The pod has one container named `app`. The selector is `kind=Container` and `name=<name>`. |
 | HorizontalPodAutoscaler | When the Container has `autoscale`. |
 
-Kata isolates the Containers of a project, and later the Builds.
-A Pod or a Deployment that a project editor makes directly runs with the runtime class that the editor sets.
-The platform adds no policy that forces a runtime class on them.
+Kata isolates the workloads of a project from the host.
+The operator sets the RuntimeClass of the Setting `container.runtime-class` on the pods of a Container. A Build always runs with `kata`.
+
+A project user cannot choose another runtime.
+A Pod, or a pod template of a Deployment, ReplicaSet, StatefulSet, DaemonSet, Job or CronJob, must set `runtimeClassName` to the RuntimeClass of the Setting.
+The API server refuses another value and a missing value with `runtimeClassName must be kata in a project`.
+This rule covers every requester in a project namespace except the platform components.
+With the Setting at `none`, a project user can set any RuntimeClass or none.
+The policies are `bedrock-tenant-pod-runtime`, `bedrock-tenant-deployment-runtime` and `bedrock-tenant-cronjob-runtime`, see [Pod restrictions](tenancy.md#pod-restrictions).
 
 The operator never sets `hostNetwork`, `hostPID`, `hostIPC`, a `hostPath` volume, a privileged container, `nodeName`, a `hostPort`, added capabilities or `procMount`.
 The pod does not mount a service account token and has no service links.
@@ -197,7 +203,7 @@ The WebSocket uses the sub-protocols of the Kubernetes API server, for example `
 
 | Setting | Default | Meaning |
 |---|---|---|
-| `container.runtime-class` | `kata` | The RuntimeClass of the pods. The value `none` sets no RuntimeClass. |
+| `container.runtime-class` | `kata` | The RuntimeClass of the pods of a Container, and the one that a project user must set on a Pod. The value `none` sets and requires no RuntimeClass. |
 
 Use `none` only on a cluster with no KVM. A pod then shares the kernel of the node.
 When the RuntimeClass does not exist, the reason is `RuntimeUnavailable` and the operator creates no Deployment.

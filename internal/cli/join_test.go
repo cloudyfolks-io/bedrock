@@ -126,7 +126,7 @@ func controlPlaneJoinToken(t *testing.T) string {
 	token, err := k0s.EncodeToken(k0s.Token{
 		Version: "v0.1.0-test", Roles: []string{"control-plane"}, K0sToken: "tok",
 		K0sConfig:  []byte("apiVersion: k0s.k0sproject.io/v1beta1\nkind: ClusterConfig\n"),
-		AuthnFiles: map[string][]byte{"authentication.yaml": []byte("authn-config"), "webhook.kubeconfig": []byte("webhook-config")},
+		AuthnFiles: map[string][]byte{"authentication.yaml": []byte("authn-config"), "webhook.kubeconfig": []byte("webhook-config"), "webhook-token": []byte("webhook-bearer")},
 		VIP:        "10.0.10.10", K0sVersion: "1.36.3+k0s.0", SupportedOS: []string{"ubuntu-24.04"},
 	})
 	if err != nil {
@@ -342,7 +342,7 @@ func allExist(paths []string) bool {
 }
 
 func authnPaths(root string) []string {
-	return []string{filepath.Join(root, "etc", "bedrock", "authn", "authentication.yaml"), filepath.Join(root, "etc", "bedrock", "authn", "webhook.kubeconfig")}
+	return []string{filepath.Join(root, "etc", "bedrock", "authn", "authentication.yaml"), filepath.Join(root, "etc", "bedrock", "authn", "webhook.kubeconfig"), filepath.Join(root, "etc", "bedrock", "authn", "webhook-token")}
 }
 
 func TestJoinWritesAuthnFiles(t *testing.T) {
@@ -454,17 +454,17 @@ func TestJoinRefusesControllerTokenWithoutAuthnFiles(t *testing.T) {
 }
 
 func TestCheckAuthnFilesRefusesOtherNames(t *testing.T) {
-	complete := map[string][]byte{"authentication.yaml": []byte("a"), "webhook.kubeconfig": []byte("w")}
+	complete := map[string][]byte{"authentication.yaml": []byte("a"), "webhook.kubeconfig": []byte("w"), "webhook-token": []byte("t")}
 	if err := checkAuthnFiles(complete); err != nil {
 		t.Fatal(err)
 	}
 	for _, name := range []string{"../../usr/local/bin/k0s", "ca.key"} {
-		files := map[string][]byte{"authentication.yaml": []byte("a"), "webhook.kubeconfig": []byte("w"), name: []byte("x")}
+		files := map[string][]byte{"authentication.yaml": []byte("a"), "webhook.kubeconfig": []byte("w"), "webhook-token": []byte("t"), name: []byte("x")}
 		if err := checkAuthnFiles(files); err == nil || !strings.Contains(err.Error(), name) {
 			t.Fatalf("a token file named %q must be refused: %v", name, err)
 		}
 	}
-	if err := checkAuthnFiles(map[string][]byte{"authentication.yaml": []byte("a"), "webhook.kubeconfig": nil}); err == nil || !strings.Contains(err.Error(), "webhook.kubeconfig") {
+	if err := checkAuthnFiles(map[string][]byte{"authentication.yaml": []byte("a"), "webhook-token": []byte("t"), "webhook.kubeconfig": nil}); err == nil || !strings.Contains(err.Error(), "webhook.kubeconfig") {
 		t.Fatalf("an empty webhook file must be refused: %v", err)
 	}
 }
@@ -618,7 +618,7 @@ func encryptionJoinToken(t *testing.T, nodeRoles []string, k0sToken string, apiA
 	}
 	token, err := k0s.EncodeToken(k0s.Token{
 		Version: "v0.1.0-test", Roles: nodeRoles, K0sToken: k0sToken, K0sConfig: config,
-		AuthnFiles: map[string][]byte{"authentication.yaml": []byte("authn-config"), "webhook.kubeconfig": []byte("webhook-config")},
+		AuthnFiles: map[string][]byte{"authentication.yaml": []byte("authn-config"), "webhook.kubeconfig": []byte("webhook-config"), "webhook-token": []byte("webhook-bearer")},
 		VIP:        "10.0.10.10", K0sVersion: "1.36.3+k0s.0", SupportedOS: []string{"ubuntu-24.04"},
 	})
 	if err != nil {
@@ -1025,6 +1025,28 @@ func TestRunJoinSetsUpTheGracefulShutdownBeforeK0s(t *testing.T) {
 	logind, volumes, installed := slices.Index(e.Calls, "systemctl try-restart systemd-logind.service"), slices.Index(e.Calls, "systemctl enable --now bedrock-volumes.service"), slices.Index(e.Calls, install)
 	if logind < 0 || volumes < 0 || installed < logind || installed < volumes {
 		t.Fatalf("logind and the volume unit must be set up before k0s: %v", e.Calls)
+	}
+}
+
+func TestRunJoinRefusesDedicatedCPUsOverAnOldCPUManagerState(t *testing.T) {
+	root, e := fakeHost(t)
+	dataDir := filepath.Join(root, "var", "lib", "k0s")
+	e.Errors["/usr/local/bin/k0s status --data-dir "+dataDir] = &host.ExitError{Code: 1}
+	dir := filepath.Join(root, "var", "lib", "kubelet")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "cpu_manager_state"), []byte(`{"policyName":"none"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	deps := InitDeps{Exec: e, Uid: 0, FreeBytes: func(string) (uint64, error) { return 100 << 30, nil }, Root: root, Executable: fakeExecutable(t)}
+	var out, errOut bytes.Buffer
+	args := []string{"--token", joinToken(t), "--data-dir", dataDir, "--k0s-bin", "/usr/local/bin/k0s", "--kubelet-setting", "kubelet.cpu-manager-policy=static"}
+	if code := RunJoin(context.Background(), args, deps, &out, &errOut); code != 1 || !strings.Contains(out.String(), "cpu_manager_state") {
+		t.Fatalf("exit %d\nstdout %s\nstderr %s", code, out.String(), errOut.String())
+	}
+	if k0sInstallCalled(e) {
+		t.Fatal("k0s must not be installed over the state of another CPU manager policy")
 	}
 }
 

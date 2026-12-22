@@ -77,12 +77,12 @@ const (
 var errCAMissing = errors.New("the cluster CA bundle is empty")
 
 type Config struct {
-	RestConfig    *rest.Config
-	Random        io.Reader
-	Clock         func() time.Time
-	UI            fs.FS
-	WebhookSecret func(context.Context) (string, error)
-	SAxess        *saxess.Backend
+	RestConfig     *rest.Config
+	Random         io.Reader
+	Clock          func() time.Time
+	UI             fs.FS
+	WebhookBearers func(context.Context) ([]string, error)
+	SAxess         *saxess.Backend
 }
 
 type keyCache struct {
@@ -179,7 +179,7 @@ func New(ctx context.Context, cfg Config) (http.Handler, error) {
 	mux.Handle(pathLogin, loginHandler)
 	mux.Handle(pathAccount, accountHandler)
 	mux.Handle(pathAccount+"/", accountHandler)
-	mux.Handle(pathWebhook, webhook.Handler(direct, direct, cfg.Clock, cfg.WebhookSecret))
+	mux.Handle(pathWebhook, webhook.Handler(direct, direct, cfg.Clock, cfg.WebhookBearers))
 	mux.Handle("GET "+pathCluster, ClusterHandler(direct, host))
 	mux.Handle(uiPrefix, UIHandler(cfg.UI))
 	mux.HandleFunc("GET "+pathHealthz, healthz)

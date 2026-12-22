@@ -19,7 +19,7 @@ const (
 	writeWait             = 10 * time.Second
 	clientFrameLimit      = 16 << 10
 	readHardLimit         = 1 << 20
-	defaultWatchTimeout   = 30 * time.Minute
+	defaultWatchTimeout   = 5 * time.Minute
 	defaultSessionCheck   = 30 * time.Second
 	healthyWatchAge       = 5 * time.Second
 

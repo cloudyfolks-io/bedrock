@@ -87,8 +87,12 @@ func TestChangePassword(t *testing.T) {
 		t.Fatalf("wrong current password: %q", code)
 	}
 	short := call(t, h, http.MethodPost, "/api/v1/account/password", cookie, csrf, map[string]string{"current": testPassword, "new": "short"})
-	if code := errorOf(t, short, http.StatusBadRequest); code != "weak_password" {
+	if code := errorOf(t, short, http.StatusBadRequest); code != "password_too_short" {
 		t.Fatalf("short password: %q", code)
+	}
+	named := call(t, h, http.MethodPost, "/api/v1/account/password", cookie, csrf, map[string]string{"current": testPassword, "new": "the ALICE passphrase"})
+	if code := errorOf(t, named, http.StatusBadRequest); code != "password_has_username" {
+		t.Fatalf("password with the user name: %q", code)
 	}
 	other := loginAs(t, h, alice)
 	refreshOf := func(name, session string) *v1alpha1.RefreshToken {

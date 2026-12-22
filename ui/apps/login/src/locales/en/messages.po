@@ -237,3 +237,12 @@ msgstr "Sign out"
 
 msgid "account.done"
 msgstr "Done"
+
+msgid "account.password.error.password_too_short"
+msgstr "The password needs at least 12 characters."
+
+msgid "account.password.error.password_has_username"
+msgstr "The password must not contain the user name."
+
+msgid "account.password.error.password_has_email"
+msgstr "The password must not contain the part of the email address before the @."

@@ -137,6 +137,7 @@ Deleting the credential ends the login. A token that was issued before lives for
 | `SecretNameTaken` | A Secret `<name>-docker` exists and the credential does not own it. |
 
 A user or a ServiceAccount can also log in. The user name is free. The password is a token that the Kubernetes API accepts.
+An access token from sign-in expires after 10 minutes. Use an [API token](authn.md#api-tokens) for `docker login`, a large push or a seed.
 The project role decides the access to each Registry of a project:
 
 | The identity may | Access |

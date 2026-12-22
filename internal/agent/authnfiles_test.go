@@ -23,7 +23,7 @@ import (
 
 func renderedAuthn(t *testing.T, platformHost string) (authentication, webhook []byte) {
 	t.Helper()
-	in := apiserver.Inputs{Host: platformHost, CA: []byte("-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n"), Bearer: "bearer-1"}
+	in := apiserver.Inputs{Host: platformHost, CA: []byte("-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n"), Bearer: testWebhookBearer}
 	authentication, err := apiserver.AuthenticationConfig(in)
 	if err != nil {
 		t.Fatal(err)
@@ -35,6 +35,12 @@ func renderedAuthn(t *testing.T, platformHost string) (authentication, webhook [
 	return authentication, webhook
 }
 
+const testWebhookBearer = "bearer-1"
+
+func authnFileSet(authentication, webhook []byte) map[string][]byte {
+	return map[string][]byte{apiserver.AuthenticationFile: authentication, apiserver.TokenFile: []byte(testWebhookBearer), apiserver.WebhookFile: webhook}
+}
+
 func putAuthnSources(t *testing.T, platformHost string) (authentication, webhook []byte) {
 	t.Helper()
 	ctx := context.Background()
@@ -43,7 +49,7 @@ func putAuthnSources(t *testing.T, platformHost string) (authentication, webhook
 	}
 	authentication, webhook = renderedAuthn(t, platformHost)
 	cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: release.SystemNamespace, Name: apiserver.ConfigMapName}, Data: map[string]string{apiserver.AuthenticationFile: string(authentication)}}
-	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: release.SystemNamespace, Name: apiserver.SecretName}, Data: map[string][]byte{apiserver.WebhookFile: webhook}}
+	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: release.SystemNamespace, Name: apiserver.SecretName}, Data: map[string][]byte{apiserver.WebhookFile: webhook, apiserver.TokenFile: []byte(testWebhookBearer)}}
 	auditPolicy := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: release.SystemNamespace, Name: audit.ConfigMapName}, Data: map[string]string{audit.PolicyFile: validPolicy(t, "Metadata")}}
 	for _, obj := range []client.Object{cm, secret, auditPolicy} {
 		err := k8sClient.Create(ctx, obj)
@@ -117,14 +123,14 @@ func TestSyncWritesFilesWithMode0600(t *testing.T) {
 		return nil
 	}
 	status := syncAuthnFiles(context.Background(), k8sClient, deps, hostWithRole("cp-write", v1alpha1.RoleControlPlane))
-	if status == nil || status.Message != "" || status.Hash != apiserver.Hash(authentication, webhook) || status.WrittenAt == nil || !status.WrittenAt.Time.Equal(now) {
+	if status == nil || status.Message != "" || status.Hash != apiserver.Hash(authnFileSet(authentication, webhook)) || status.WrittenAt == nil || !status.WrittenAt.Time.Equal(now) {
 		t.Fatalf("status %+v", status)
 	}
 	dir := filepath.Join(deps.Root, "etc", "bedrock", "authn")
 	if info, err := os.Stat(dir); err != nil || info.Mode().Perm() != 0o700 {
 		t.Fatalf("dir %v %v", info, err)
 	}
-	for name, want := range map[string][]byte{"authentication.yaml": authentication, "webhook.kubeconfig": webhook} {
+	for name, want := range authnFileSet(authentication, webhook) {
 		path := filepath.Join(dir, name)
 		if readFixtureFile(t, path) != string(want) {
 			t.Fatalf("%s content", name)
@@ -271,7 +277,7 @@ func TestAgentReportsWebhookRestartPending(t *testing.T) {
 		t.Fatal(err)
 	}
 	status := getHost(t, node).Status.Authn
-	if status == nil || status.WebhookRestartPending || status.Hash != apiserver.Hash(oldAuthentication, oldWebhook) {
+	if status == nil || status.WebhookRestartPending || status.Hash != apiserver.Hash(authnFileSet(oldAuthentication, oldWebhook)) {
 		t.Fatalf("files written before the kube-apiserver start are not pending: %+v", status)
 	}
 	authentication, webhook := putAuthnSources(t, "new.example")
@@ -279,7 +285,7 @@ func TestAgentReportsWebhookRestartPending(t *testing.T) {
 		t.Fatal(err)
 	}
 	status = getHost(t, node).Status.Authn
-	if status == nil || !status.WebhookRestartPending || status.Hash != apiserver.Hash(authentication, webhook) || status.Message != "" {
+	if status == nil || !status.WebhookRestartPending || status.Hash != apiserver.Hash(authnFileSet(authentication, webhook)) || status.Message != "" {
 		t.Fatalf("a platform.host change must report a pending kube-apiserver restart: %+v", status)
 	}
 	if !strings.Contains(readFixtureFile(t, filepath.Join(deps.Root, "etc", "bedrock", "authn", "authentication.yaml")), "url: https://sso.new.example") {
@@ -352,5 +358,49 @@ func TestRestartPendingStatus(t *testing.T) {
 		if got := restartPendingStatus(tc.wanted, tc.known, tc.previous); got != tc.want {
 			t.Fatalf("%+v: got %v", tc, got)
 		}
+	}
+}
+
+// kube-apiserver reads the bearer file again by itself, so a new bearer must
+// not look like a change that needs a restart.
+func TestSyncRewritesOnlyTheBearerFile(t *testing.T) {
+	putAuthnSources(t, "lab.example")
+	deps := authnDeps(t, time.Now())
+	current := hostWithRole("cp-bearer", v1alpha1.RoleControlPlane)
+	current.Status.Authn = syncAuthnFiles(context.Background(), k8sClient, deps, current)
+	dir := filepath.Join(deps.Root, "etc", "bedrock", "authn")
+	longAgo := time.Now().Add(-2 * time.Hour)
+	touch(t, filepath.Join(dir, "webhook.kubeconfig"), longAgo)
+	var secret corev1.Secret
+	if err := k8sClient.Get(context.Background(), client.ObjectKey{Namespace: release.SystemNamespace, Name: apiserver.SecretName}, &secret); err != nil {
+		t.Fatal(err)
+	}
+	secret.Data[apiserver.TokenFile] = []byte("next-bearer")
+	if err := k8sClient.Update(context.Background(), &secret); err != nil {
+		t.Fatal(err)
+	}
+	status := syncAuthnFiles(context.Background(), k8sClient, deps, current)
+	if readFixtureFile(t, filepath.Join(dir, "webhook-token")) != "next-bearer" || status.Hash == current.Status.Authn.Hash {
+		t.Fatalf("status %+v", status)
+	}
+	if webhookRestartPending(deps.Root, time.Now().Add(-time.Hour)) {
+		t.Fatal("a new bearer needs no kube-apiserver restart")
+	}
+}
+
+// The status of the pass that wrote the files can be lost. The next pass finds
+// them on disk, and its hash must not carry the time of an older change.
+func TestSyncDatesAHashThatNoStatusHeld(t *testing.T) {
+	putAuthnSources(t, "lab.example")
+	now := time.Date(2026, 9, 28, 12, 0, 0, 0, time.UTC)
+	deps := authnDeps(t, now)
+	current := hostWithRole("cp-lost-status", v1alpha1.RoleControlPlane)
+	syncAuthnFiles(context.Background(), k8sClient, deps, current)
+	old := metav1.NewTime(now.Add(-48 * time.Hour))
+	current.Status.Authn = &v1alpha1.AuthnFilesStatus{Hash: "sha256:old", WrittenAt: &old}
+	deps.Now = func() time.Time { return now.Add(time.Minute) }
+	status := syncAuthnFiles(context.Background(), k8sClient, deps, current)
+	if status.Message != "" || status.WrittenAt == nil || !status.WrittenAt.Time.Equal(now.Add(time.Minute)) {
+		t.Fatalf("status %+v", status)
 	}
 }

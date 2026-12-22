@@ -201,6 +201,7 @@ func RunInit(ctx context.Context, args []string, deps InitDeps, stdout, stderr i
 		return fail(stderr, err)
 	}
 	results = append(results, vipNetworkResult(ctx, deps.Exec, &cfg))
+	results = append(results, cpuManagerResults(ctx, deps, k0sClient, facts, o.kubelet)...)
 	fmt.Fprint(stdout, preflight.Format(results))
 	if preflight.Blocked(results) {
 		return fail(stderr, fmt.Errorf("preflight failed"))
@@ -906,7 +907,7 @@ func writeAuthnFiles(root string, in apiserver.Inputs) error {
 	if err != nil {
 		return err
 	}
-	return installAuthnFiles(root, map[string][]byte{apiserver.AuthenticationFile: authentication, apiserver.WebhookFile: webhook})
+	return installAuthnFiles(root, map[string][]byte{apiserver.AuthenticationFile: authentication, apiserver.TokenFile: []byte(in.Bearer), apiserver.WebhookFile: webhook})
 }
 
 func installAuthnFiles(root string, files map[string][]byte) error {
@@ -1028,6 +1029,9 @@ func syncAuthnBootstrap(ctx context.Context, c client.Client, dir string) error 
 		return err
 	}
 	if len(missing) == 0 {
+		if err := adoptClusterBearer(ctx, c, dir); err != nil {
+			return err
+		}
 		in, key, err := readAuthnBootstrap(dir, "")
 		if err != nil {
 			return err
@@ -1045,6 +1049,25 @@ func syncAuthnBootstrap(ctx context.Context, c client.Client, dir string) error 
 		return restoreAuthnBootstrap(dir, found[0], found[1])
 	}
 	return fmt.Errorf("authn bootstrap %s lacks %s while Secret %s/%s exists, restore that directory from the Secrets", filepath.Join("/", authnBootstrapDir), strings.Join(missing, ", "), found[0].Namespace, found[0].Name)
+}
+
+// adoptClusterBearer takes the webhook bearer of the cluster: the operator
+// changes it after the install.
+func adoptClusterBearer(ctx context.Context, c client.Client, dir string) error {
+	var stored corev1.Secret
+	err := c.Get(ctx, client.ObjectKey{Namespace: release.SystemNamespace, Name: apiserver.TokenSecretName}, &stored)
+	if errors.IsNotFound(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	bearer := stored.Data[operator.WebhookTokenKey]
+	if len(bearer) == 0 {
+		return nil
+	}
+	_, err = apiserver.WriteFiles(dir, map[string][]byte{bootstrapBearer: bearer}, apiserver.KeepOwner)
+	return err
 }
 
 func clusterAuthnSecrets(ctx context.Context, c client.Client) ([]corev1.Secret, error) {
@@ -1096,7 +1119,7 @@ func createAdmin(ctx context.Context, c client.Client, random io.Reader) (string
 			return "", nil
 		}
 	}
-	password, err := generatedPassword(random)
+	password, err := generatedPassword(random, admin)
 	if err != nil {
 		return "", err
 	}
@@ -1126,6 +1149,13 @@ func adminHasCredential(ctx context.Context, c client.Client, name string) (bool
 	}
 }
 
-func generatedPassword(random io.Reader) (string, error) {
-	return secret.Base62(random, generatedPasswordLength)
+// generatedPassword draws again when the random text happens to hold a short
+// user name.
+func generatedPassword(random io.Reader, user v1alpha1.User) (string, error) {
+	for {
+		password, err := secret.Base62(random, generatedPasswordLength)
+		if err != nil || methods.CheckPassword(user, password) == nil {
+			return password, err
+		}
+	}
 }

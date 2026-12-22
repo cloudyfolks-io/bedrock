@@ -41,11 +41,11 @@ func syncAuthnFiles(ctx context.Context, c client.Client, deps Deps, current v1a
 		return keptAuthn(previous, deps.Root, service, err.Error())
 	}
 	next := v1alpha1.AuthnFilesStatus{
-		Hash:                  apiserver.Hash(files[apiserver.AuthenticationFile], files[apiserver.WebhookFile]),
+		Hash:                  apiserver.Hash(files),
 		WrittenAt:             previous.WrittenAt,
 		WebhookRestartPending: pendingOf(previous, deps.Root, service),
 	}
-	if written {
+	if written || next.Hash != previous.Hash {
 		now := metav1.NewTime(deps.Now())
 		next.WrittenAt = &now
 	}
@@ -83,11 +83,11 @@ func authnSources(ctx context.Context, c client.Client) (map[string][]byte, erro
 	if authentication == "" {
 		return nil, waitingFor(apiserver.ConfigMapName)
 	}
-	webhook := secret.Data[apiserver.WebhookFile]
-	if len(webhook) == 0 {
+	webhook, token := secret.Data[apiserver.WebhookFile], secret.Data[apiserver.TokenFile]
+	if len(webhook) == 0 || len(token) == 0 {
 		return nil, waitingFor(apiserver.SecretName)
 	}
-	return map[string][]byte{apiserver.AuthenticationFile: []byte(authentication), apiserver.WebhookFile: webhook}, nil
+	return map[string][]byte{apiserver.AuthenticationFile: []byte(authentication), apiserver.TokenFile: token, apiserver.WebhookFile: webhook}, nil
 }
 
 func sourceError(name string, err error) error {

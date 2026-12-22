@@ -237,3 +237,12 @@ msgstr "تسجيل الخروج"
 
 msgid "account.done"
 msgstr "تم"
+
+msgid "account.password.error.password_too_short"
+msgstr "يجب ألا تقل كلمة المرور عن 12 حرفًا."
+
+msgid "account.password.error.password_has_username"
+msgstr "يجب ألا تحتوي كلمة المرور على اسم المستخدم."
+
+msgid "account.password.error.password_has_email"
+msgstr "يجب ألا تحتوي كلمة المرور على الجزء الذي يسبق @ من عنوان البريد الإلكتروني."
