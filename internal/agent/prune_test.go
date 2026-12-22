@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -28,6 +29,7 @@ type ctrExec struct {
 	pods       map[string]string
 	removed    []string
 	failRm     string
+	infos      int
 }
 
 func (e *ctrExec) Run(_ context.Context, _ string, args ...string) (string, error) {
@@ -45,6 +47,7 @@ func (e *ctrExec) Run(_ context.Context, _ string, args ...string) (string, erro
 		}
 		return out, nil
 	case strings.HasPrefix(command, "containers info "):
+		e.infos++
 		id := strings.TrimPrefix(command, "containers info ")
 		namespace, pod, _ := strings.Cut(e.pods[id], "/")
 		return `{"ID":"` + id + `","Labels":{"io.kubernetes.pod.namespace":"` + namespace + `","io.kubernetes.pod.name":"` + pod + `"}}`, nil
@@ -383,6 +386,20 @@ func TestOlderImagesStatusNamesThePodThatUsesAnImage(t *testing.T) {
 	want := []v1alpha1.KeptImage{{Image: oldImageRef, UsedBy: users}, {Image: "quay.io/a/b@sha256:old", UsedBy: users}}
 	if len(images) != 2 || !reflect.DeepEqual(inUse, want) {
 		t.Fatalf("images %v, in use %+v", images, inUse)
+	}
+}
+
+// Every tick asks this, and one image can have hundreds of containers.
+func TestOlderImagesStatusAsksForAFewContainersOfAnImage(t *testing.T) {
+	deps, exec := pruneFixture(t)
+	exec.pods = map[string]string{}
+	for i := range 200 {
+		id := fmt.Sprintf("c%03d", i)
+		exec.containers[id], exec.pods[id] = oldImageRef, "vms/launcher-"+id
+	}
+	_, inUse := olderImagesStatus(context.Background(), deps, v1alpha1.HostStatus{})
+	if len(inUse) != 2 || len(inUse[0].UsedBy) != maxImageUsers || exec.infos != maxImageUsers {
+		t.Fatalf("%d calls, in use %+v", exec.infos, inUse)
 	}
 }
 

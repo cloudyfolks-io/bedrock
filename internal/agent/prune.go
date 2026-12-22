@@ -167,6 +167,10 @@ func imagesInUse(ctx context.Context, deps Deps, images []string) ([]v1alpha1.Ke
 	for _, image := range images {
 		users := map[string]bool{}
 		for _, id := range used[stored[image]] {
+			// Each name is a call, and hundreds of pods can use one image.
+			if len(users) == maxImageUsers {
+				break
+			}
 			if names[id] == "" {
 				names[id] = containerUser(ctx, deps, id)
 			}
@@ -175,8 +179,7 @@ func imagesInUse(ctx context.Context, deps Deps, images []string) ([]v1alpha1.Ke
 		if len(users) == 0 {
 			continue
 		}
-		sorted := slices.Sorted(maps.Keys(users))
-		out = append(out, v1alpha1.KeptImage{Image: image, UsedBy: sorted[:min(len(sorted), maxImageUsers)]})
+		out = append(out, v1alpha1.KeptImage{Image: image, UsedBy: slices.Sorted(maps.Keys(users))})
 	}
 	return out, nil
 }
