@@ -217,10 +217,12 @@ class SmokeInputsTest(unittest.TestCase):
                 result = inputs.check_smoke_inputs(prepared, handoff_root=prepared.directory)
                 path = result[path_key] if replace else result[path_key] / "index.json"
                 if replace:
-                    payload = path.read_bytes()
-                    path.unlink()
-                    path.write_bytes(payload)
-                    path.chmod(0o400)
+                    # Write the copy while the original still exists so the filesystem cannot
+                    # reuse the original inode within one timestamp tick on fast runners.
+                    replacement = path.with_name(path.name + ".new")
+                    replacement.write_bytes(path.read_bytes())
+                    replacement.chmod(0o400)
+                    replacement.replace(path)
                 else:
                     path.chmod(0o600)
                     path.write_bytes(b"invalid")
