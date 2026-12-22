@@ -3,6 +3,7 @@ package compute
 import (
 	"context"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -251,6 +252,49 @@ func TestVMStatusBeforeKubeVirtExists(t *testing.T) {
 		}
 	}
 	ensureClusterImage(t, c, "ubuntu-24.04", v1alpha1.ImageTypeDisk, "ubuntu-24-04", v1alpha1.ImagePhaseReady, 3<<30, "ubuntu")
+}
+
+// TestVMStatusWithoutAHost: KubeVirt keeps the first scheduling condition of
+// the pod, the gate of the quota, also when no host has room later.
+func TestVMStatusWithoutAHost(t *testing.T) {
+	c, _ := startEnv(t)
+	ns := seedPlatform(t, c)
+	createVM(t, c, ns, "web-1", noMutation)
+	r := newVMReconciler(c)
+	reconcileVM(t, r, ns, "web-1")
+	setKubeVirtStatus(t, c, ns, "web-1", map[string]any{"printableStatus": "Starting"})
+	pod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "launcher", Labels: map[string]string{launcherPodLabel: "web-1"}},
+		Spec:       corev1.PodSpec{SchedulingGates: []corev1.PodSchedulingGate{{Name: "ApplicationAwareQuotaGate"}}, Containers: []corev1.Container{{Name: "c", Image: "registry.test/c"}}},
+	}
+	createObject(t, c, pod)
+	ready := func(now time.Time, again time.Duration) *metav1.Condition {
+		t.Helper()
+		r.Now = func() time.Time { return now }
+		if result := reconcileVM(t, r, ns, "web-1"); result.RequeueAfter != again {
+			t.Fatalf("requeue %s, want %s", result.RequeueAfter, again)
+		}
+		vm := getVM(t, c, ns, "web-1")
+		if vm.Status.Phase != v1alpha1.VMPhaseStarting {
+			t.Fatalf("phase %s", vm.Status.Phase)
+		}
+		return condition(vm.Status.Conditions, v1alpha1.ConditionReady)
+	}
+	created := pod.CreationTimestamp.Time
+	if got := ready(created.Add(time.Second), 30*time.Second); got.Reason != ReasonStarting {
+		t.Fatalf("every pod of a project starts with the gate: %+v", got)
+	}
+	if got := ready(created.Add(time.Minute), 0); got.Reason != ReasonQuotaExceeded || !strings.Contains(got.Message, "launcher") {
+		t.Fatalf("%+v", got)
+	}
+	must(t, c.Get(context.Background(), client.ObjectKeyFromObject(pod), pod))
+	pod.Spec.SchedulingGates = nil
+	must(t, c.Update(context.Background(), pod))
+	pod.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodScheduled, Status: corev1.ConditionFalse, Reason: corev1.PodReasonUnschedulable, Message: "0/1 nodes are available: 1 Insufficient memory."}}
+	must(t, c.Status().Update(context.Background(), pod))
+	if got := ready(created.Add(2*time.Minute), 0); got.Reason != ReasonUnschedulable || !strings.Contains(got.Message, "Insufficient memory") {
+		t.Fatalf("%+v", got)
+	}
 }
 
 func TestVMStatusStopped(t *testing.T) {

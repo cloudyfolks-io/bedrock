@@ -7,7 +7,7 @@ export type ActionState = "enabled" | "disabled";
 const enabledByPhase: Record<string, VmAction[]> = {
   Stopped: ["start", "snapshot", "delete"],
   Running: ["stop", "restart", "migrate", "snapshot", "delete"],
-  Starting: ["delete"],
+  Starting: ["stop", "delete"],
   Stopping: ["delete"],
   Migrating: [],
   Failed: ["start", "delete"],

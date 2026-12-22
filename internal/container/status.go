@@ -192,13 +192,15 @@ func desiredOf(c v1alpha1.Container, deployment *appsv1.Deployment) int32 {
 	return c.Spec.Autoscale.Min
 }
 
-func quotaGatedFor(pod corev1.Pod, now time.Time) bool {
+// QuotaHolds tells whether the project quota keeps a pod from being scheduled.
+// Every pod of a project starts with the gate, so a new one does not count.
+func QuotaHolds(pod corev1.Pod, now time.Time) bool {
 	held := slices.ContainsFunc(pod.Spec.SchedulingGates, func(gate corev1.PodSchedulingGate) bool { return gate.Name == quotaGate })
 	return held && now.Sub(pod.CreationTimestamp.Time) > quotaGateGrace
 }
 
 func PodViewOf(pod corev1.Pod, subnet string, now time.Time) PodView {
-	view := PodView{Name: pod.Name, Phase: string(pod.Status.Phase), Node: pod.Spec.NodeName, StartedAt: pod.Status.StartTime, Terminating: pod.DeletionTimestamp != nil, Address: podAddress(pod, subnet), QuotaGated: quotaGatedFor(pod, now)}
+	view := PodView{Name: pod.Name, Phase: string(pod.Status.Phase), Node: pod.Spec.NodeName, StartedAt: pod.Status.StartTime, Terminating: pod.DeletionTimestamp != nil, Address: podAddress(pod, subnet), QuotaGated: QuotaHolds(pod, now)}
 	for _, condition := range pod.Status.Conditions {
 		if condition.Type == corev1.PodReady && condition.Status == corev1.ConditionTrue {
 			view.Ready = true

@@ -5,11 +5,13 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
+	"github.com/cloudyfolks-io/bedrock/internal/container"
 	"github.com/cloudyfolks-io/bedrock/internal/network"
 )
 
@@ -18,6 +20,8 @@ type Gate struct{ Reason, Message string }
 type ObservedVM struct {
 	PrintableStatus, Message, NodeName string
 	VMConditions, VMIConditions        map[string]string
+	// Unplaced says why the pod of the VM has no host.
+	Unplaced *Gate
 }
 
 var (
@@ -31,7 +35,7 @@ func Phase(printableStatus string, desiredRunning bool) string {
 		return v1alpha1.VMPhaseRunning
 	case "Migrating":
 		return v1alpha1.VMPhaseMigrating
-	case "Stopped", "Starting", "Provisioning", "WaitingForVolumeBinding", "":
+	case "Stopped", "Starting", "Provisioning", "WaitingForVolumeBinding", "ErrorUnschedulable", "":
 		return startingOrStopped(desiredRunning)
 	case "Stopping", "Terminating":
 		return v1alpha1.VMPhaseStopping
@@ -88,6 +92,26 @@ func preferredPod(pods []corev1.Pod, nodeName string) (corev1.Pod, bool) {
 		return podRank(ranked[i], nodeName) > podRank(ranked[j], nodeName)
 	})
 	return ranked[0], true
+}
+
+// Unplaced reads from the pod why a VM has no host yet. KubeVirt copies only
+// the first scheduling condition of the pod, and in a project that is always
+// the gate of the quota.
+func Unplaced(pods []corev1.Pod, now time.Time) *Gate {
+	waiting := slices.IndexFunc(pods, func(pod corev1.Pod) bool { return pod.DeletionTimestamp == nil && pod.Spec.NodeName == "" })
+	if waiting < 0 {
+		return nil
+	}
+	pod := pods[waiting]
+	if container.QuotaHolds(pod, now) {
+		return gateOf(ReasonQuotaExceeded, "the quota of the project holds the virtual machine: read the events of the pod %s", pod.Name)
+	}
+	for _, condition := range pod.Status.Conditions {
+		if condition.Type == corev1.PodScheduled && condition.Status == corev1.ConditionFalse && condition.Reason == corev1.PodReasonUnschedulable {
+			return gateOf(ReasonUnschedulable, "no host can take the virtual machine: %s", condition.Message)
+		}
+	}
+	return nil
 }
 
 func podRank(pod corev1.Pod, nodeName string) int {
@@ -155,6 +179,9 @@ func readyCondition(phase string, gate *Gate, observed ObservedVM) metav1.Condit
 		cond.Status, cond.Reason, cond.Message = metav1.ConditionFalse, ReasonFailed, "the virtual machine failed: "+observed.Message
 	default:
 		cond.Status, cond.Reason, cond.Message = metav1.ConditionFalse, ReasonStarting, "the virtual machine is starting"
+		if observed.Unplaced != nil {
+			cond.Reason, cond.Message = observed.Unplaced.Reason, observed.Unplaced.Message
+		}
 	}
 	return cond
 }

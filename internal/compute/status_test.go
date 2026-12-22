@@ -1,6 +1,7 @@
 package compute
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -22,7 +23,7 @@ func TestPhase(t *testing.T) {
 		{"Migrating", true, "Migrating"}, {"Stopped", true, "Starting"}, {"Stopped", false, "Stopped"},
 		{"Starting", true, "Starting"}, {"Provisioning", true, "Starting"}, {"WaitingForVolumeBinding", true, "Starting"},
 		{"", true, "Starting"}, {"", false, "Stopped"}, {"Stopping", false, "Stopping"}, {"Terminating", false, "Stopping"},
-		{"ErrorUnschedulable", true, "Failed"}, {"CrashLoopBackOff", true, "Failed"}, {"ErrImagePull", true, "Failed"},
+		{"ErrorUnschedulable", true, "Starting"}, {"CrashLoopBackOff", true, "Failed"}, {"ErrImagePull", true, "Failed"},
 		{"ImagePullBackOff", true, "Failed"}, {"ErrorPvcNotFound", true, "Failed"}, {"DataVolumeError", true, "Failed"},
 		{"Unknown", true, "Failed"}, {"SomethingNew", true, "Failed"},
 	}
@@ -115,6 +116,51 @@ func TestGuestAgentFrom(t *testing.T) {
 	}
 	if _, err := GuestAgentFrom([]byte("{")); err == nil {
 		t.Fatal("invalid JSON must fail")
+	}
+}
+
+func TestUnplaced(t *testing.T) {
+	now := time.Now()
+	held := func(age time.Duration) corev1.Pod {
+		pod := launcherPod("", nil)
+		pod.CreationTimestamp = metav1.NewTime(now.Add(-age))
+		pod.Spec.SchedulingGates = []corev1.PodSchedulingGate{{Name: "ApplicationAwareQuotaGate"}}
+		return pod
+	}
+	full := launcherPod("", nil)
+	full.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodScheduled, Status: corev1.ConditionFalse, Reason: corev1.PodReasonUnschedulable, Message: "0/1 nodes are available: 1 Insufficient memory."}}
+	dying := *full.DeepCopy()
+	dying.DeletionTimestamp = &metav1.Time{Time: now}
+	for name, tc := range map[string]struct {
+		pods []corev1.Pod
+		want string
+	}{
+		"no pod":               {nil, ""},
+		"new and held":         {[]corev1.Pod{held(time.Second)}, ""},
+		"held by the quota":    {[]corev1.Pod{held(time.Minute)}, ReasonQuotaExceeded},
+		"no host has room":     {[]corev1.Pod{full}, ReasonUnschedulable},
+		"placed":               {[]corev1.Pod{launcherPod("node-1", nil)}, ""},
+		"only an old pod":      {[]corev1.Pod{dying}, ""},
+		"not looked at yet":    {[]corev1.Pod{launcherPod("", nil)}, ""},
+		"new next to old pod":  {[]corev1.Pod{dying, held(time.Minute)}, ReasonQuotaExceeded},
+		"after a pod that ran": {[]corev1.Pod{launcherPod("node-1", nil), full}, ReasonUnschedulable},
+	} {
+		got := Unplaced(tc.pods, now)
+		if (got == nil) != (tc.want == "") || got != nil && got.Reason != tc.want {
+			t.Errorf("%s: %+v, want %q", name, got, tc.want)
+		}
+	}
+	observed := ObservedVM{Unplaced: Unplaced([]corev1.Pod{full}, now)}
+	starting := condition(Conditions(1, "Starting", true, nil, observed), v1alpha1.ConditionReady)
+	if starting.Status != metav1.ConditionFalse || starting.Reason != ReasonUnschedulable || !strings.Contains(starting.Message, "Insufficient memory") {
+		t.Errorf("%+v", starting)
+	}
+	if running := condition(Conditions(1, "Running", true, nil, observed), v1alpha1.ConditionReady); running.Reason != ReasonRunning {
+		t.Errorf("a pod for a migration does not change a running VM: %+v", running)
+	}
+	gated := condition(Conditions(1, "Starting", true, &Gate{Reason: ReasonApplyFailed}, observed), v1alpha1.ConditionReady)
+	if gated.Reason != ReasonApplyFailed {
+		t.Errorf("%+v", gated)
 	}
 }
 
