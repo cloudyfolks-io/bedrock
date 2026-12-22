@@ -3448,6 +3448,13 @@ func (in *HostStatus) DeepCopyInto(out *HostStatus) {
 		*out = make([]string, len(*in))
 		copy(*out, *in)
 	}
+	if in.OlderImagesInUse != nil {
+		in, out := &in.OlderImagesInUse, &out.OlderImagesInUse
+		*out = make([]KeptImage, len(*in))
+		for i := range *in {
+			(*in)[i].DeepCopyInto(&(*out)[i])
+		}
+	}
 	if in.Fencing != nil {
 		in, out := &in.Fencing, &out.Fencing
 		*out = new(HostFencingStatus)

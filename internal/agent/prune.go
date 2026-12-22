@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -25,6 +26,8 @@ import (
 // oldImagesMaxAge is how long an answer of the operator counts. The operator
 // gives a new one every five minutes.
 const oldImagesMaxAge = 15 * time.Minute
+
+const maxImageUsers = 5
 
 // PruneImages removes the images and tarballs of older releases that the
 // operator found nothing in the cluster to need. It keeps its own and newer
@@ -131,13 +134,63 @@ func olderVersions(root, own string) ([]string, error) {
 }
 
 // olderImagesStatus keeps the last report when the images cannot be read.
-func olderImagesStatus(ctx context.Context, deps Deps, previous []string) []string {
+func olderImagesStatus(ctx context.Context, deps Deps, previous v1alpha1.HostStatus) ([]string, []v1alpha1.KeptImage) {
 	images, err := olderImages(ctx, deps)
 	if err != nil {
 		logLine(fmt.Sprintf("images of older releases: %v", err))
-		return previous
+		return previous.OlderImages, previous.OlderImagesInUse
 	}
-	return images
+	inUse, err := imagesInUse(ctx, deps, images)
+	if err != nil {
+		logLine(fmt.Sprintf("images of older releases in use: %v", err))
+		return images, previous.OlderImagesInUse
+	}
+	return images, inUse
+}
+
+// imagesInUse says which containers of this host use one of the images. Their
+// tarballs stay, whatever the operator answers.
+func imagesInUse(ctx context.Context, deps Deps, images []string) ([]v1alpha1.KeptImage, error) {
+	if len(images) == 0 {
+		return nil, nil
+	}
+	stored, err := boundedTargets(ctx, deps)
+	if err != nil {
+		return nil, err
+	}
+	used, err := usedDigests(ctx, deps, stored)
+	if err != nil {
+		return nil, err
+	}
+	names := map[string]string{}
+	var out []v1alpha1.KeptImage
+	for _, image := range images {
+		users := map[string]bool{}
+		for _, id := range used[stored[image]] {
+			if names[id] == "" {
+				names[id] = containerUser(ctx, deps, id)
+			}
+			users[names[id]] = true
+		}
+		if len(users) == 0 {
+			continue
+		}
+		sorted := slices.Sorted(maps.Keys(users))
+		out = append(out, v1alpha1.KeptImage{Image: image, UsedBy: sorted[:min(len(sorted), maxImageUsers)]})
+	}
+	return out, nil
+}
+
+// containerUser names the pod of a container, or else the container itself.
+func containerUser(ctx context.Context, deps Deps, id string) string {
+	callCtx, cancel := context.WithTimeout(ctx, ctrCallTimeout)
+	defer cancel()
+	out, err := deps.Exec.Run(callCtx, k0s.DefaultBinary, "ctr", "--namespace", "k8s.io", "containers", "info", id)
+	var info struct{ Labels map[string]string }
+	if err != nil || json.Unmarshal([]byte(out), &info) != nil || info.Labels["io.kubernetes.pod.name"] == "" {
+		return "container " + id
+	}
+	return "Pod " + info.Labels["io.kubernetes.pod.namespace"] + "/" + info.Labels["io.kubernetes.pod.name"]
 }
 
 // olderImages are the names that only older releases in the archive give an
@@ -229,16 +282,16 @@ func boundedTargets(ctx context.Context, deps Deps) (map[string]string, error) {
 	return containerdTargets(callCtx, deps.Exec, k0s.DefaultBinary)
 }
 
-// usedDigests returns the image digests of the containers of this host. A
+// usedDigests returns the containers of this host by image digest. A
 // container names its image by any of its references, so names do not tell.
-func usedDigests(ctx context.Context, deps Deps, stored map[string]string) (map[string]bool, error) {
+func usedDigests(ctx context.Context, deps Deps, stored map[string]string) (map[string][]string, error) {
 	callCtx, cancel := context.WithTimeout(ctx, ctrCallTimeout)
 	defer cancel()
 	out, err := deps.Exec.Run(callCtx, k0s.DefaultBinary, "ctr", "--namespace", "k8s.io", "containers", "ls")
 	if err != nil {
 		return nil, err
 	}
-	used := map[string]bool{}
+	used := map[string][]string{}
 	for _, line := range strings.Split(out, "\n") {
 		fields := strings.Fields(line)
 		if len(fields) < 2 || fields[0] == "CONTAINER" || fields[1] == "-" {
@@ -251,7 +304,7 @@ func usedDigests(ctx context.Context, deps Deps, stored map[string]string) (map[
 		if !found {
 			return nil, fmt.Errorf("cannot tell which image the container %s uses, no image is removed", fields[0])
 		}
-		used[digest] = true
+		used[digest] = append(used[digest], fields[0])
 	}
 	return used, nil
 }
@@ -263,7 +316,7 @@ type prunePlan struct {
 
 // planPrune removes a tarball only as a whole: else the sync would import its
 // removed images again.
-func planPrune(root string, older []string, tarballs []archivedTarball, stored map[string]string, used, removable map[string]bool) (prunePlan, error) {
+func planPrune(root string, older []string, tarballs []archivedTarball, stored map[string]string, used map[string][]string, removable map[string]bool) (prunePlan, error) {
 	for _, tarball := range tarballs {
 		if len(tarball.Names) == 0 && !slices.Contains(older, tarball.Version) {
 			return prunePlan{}, fmt.Errorf("%s names no image, no image is removed", tarball.Path)
@@ -284,7 +337,7 @@ func planPrune(root string, older []string, tarballs []archivedTarball, stored m
 			return false
 		}
 		alias := digestName(name, stored)
-		return used[stored[name]] || !removable[name] || alias != "" && !protected[alias] && !removable[alias]
+		return len(used[stored[name]]) > 0 || !removable[name] || alias != "" && !protected[alias] && !removable[alias]
 	}
 	var plan prunePlan
 	var held []archivedTarball
@@ -320,7 +373,7 @@ func planPrune(root string, older []string, tarballs []archivedTarball, stored m
 // image ID and repository@digest. Left alone, they keep a removed image
 // stored and pinned. A protected name is never one of them: a release can
 // name an image by repository@digest alone.
-func aliases(stored map[string]string, remove, protected, used map[string]bool) []string {
+func aliases(stored map[string]string, remove, protected map[string]bool, used map[string][]string) []string {
 	derived := map[string]bool{}
 	for name := range remove {
 		derived[repositoryName(name)+"@"+stored[name]] = true
@@ -330,7 +383,7 @@ func aliases(stored map[string]string, remove, protected, used map[string]bool) 
 	}
 	gone := map[string]bool{}
 	for name := range remove {
-		gone[stored[name]] = !used[stored[name]]
+		gone[stored[name]] = len(used[stored[name]]) == 0
 	}
 	for name, digest := range stored {
 		if !remove[name] && !isAlias(name) {

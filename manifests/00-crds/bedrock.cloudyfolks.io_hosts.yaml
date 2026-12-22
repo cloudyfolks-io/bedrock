@@ -519,6 +519,29 @@ spec:
                   type: string
                 type: array
                 x-kubernetes-list-type: set
+              olderImagesInUse:
+                description: |-
+                  OlderImagesInUse are those of OlderImages that a container of the host
+                  uses, with the pod of each. The host keeps their tarballs.
+                items:
+                  properties:
+                    image:
+                      type: string
+                    usedBy:
+                      description: UsedBy names some of the objects that need the
+                        image.
+                      items:
+                        type: string
+                      type: array
+                      x-kubernetes-list-type: atomic
+                  required:
+                  - image
+                  - usedBy
+                  type: object
+                type: array
+                x-kubernetes-list-map-keys:
+                - image
+                x-kubernetes-list-type: map
               reportedAt:
                 format: date-time
                 type: string

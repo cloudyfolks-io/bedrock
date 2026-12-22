@@ -157,7 +157,7 @@ It restarts the k0s service and waits until the installed k0s version runs, the 
 
 After an upgrade, each agent removes from its host the images and tarballs of the older releases that nothing in the cluster needs. The operator decides for the whole cluster, because one host cannot tell what a pod on another host, a stopped workload or a tenant cluster needs. An offline cluster cannot pull a removed image again.
 
-1. Each agent reports in `status.olderImages` of its Host the images that only older releases in its [image archive](#image-archive) name.
+1. Each agent reports in `status.olderImages` of its Host the images that only older releases in its [image archive](#image-archive) name. `status.olderImagesInUse` lists those that a container on the host uses, with up to 5 pods of each.
 2. Every 5 minutes the operator of the recorded release reads the cluster and answers in `status.oldImages` of the Cluster: `removable` lists the images that nothing needs, `kept` lists each other image with up to 5 objects that need it, and `message` says why nothing is removable.
 3. Each agent removes images that `removable` names. It does so only while `status.version` of the Cluster is its own release, the answer is from that release and at most 15 minutes old, every Host runs that release and no Host is in maintenance.
 
@@ -167,7 +167,13 @@ To see what stays, and why:
 kubectl get cluster cluster -o jsonpath='{.status.oldImages.message}{"\n"}{range .status.oldImages.kept[*]}{.image}{" "}{.usedBy}{"\n"}{end}'
 ```
 
-To let a kept image go, change or delete the objects that need it.
+A host also keeps the images that its own containers use, for example the pause image of a pod that started before the restart. `kept` does not list them, the Hosts do:
+
+```sh
+kubectl get hosts -o jsonpath='{range .items[*]}{.metadata.name}{" "}{.status.olderImagesInUse}{"\n"}{end}'
+```
+
+To let a kept image go, change or delete the objects that need it, or restart the pods.
 
 An object needs an image when a string in it names the image, also as separate `repository` and `tag` fields. The operator reads:
 

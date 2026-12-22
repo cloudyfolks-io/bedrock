@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -24,6 +25,7 @@ import (
 type ctrExec struct {
 	images     map[string]string
 	containers map[string]string
+	pods       map[string]string
 	removed    []string
 	failRm     string
 }
@@ -42,6 +44,10 @@ func (e *ctrExec) Run(_ context.Context, _ string, args ...string) (string, erro
 			out += id + " " + image + " io.containerd.runc.v2\n"
 		}
 		return out, nil
+	case strings.HasPrefix(command, "containers info "):
+		id := strings.TrimPrefix(command, "containers info ")
+		namespace, pod, _ := strings.Cut(e.pods[id], "/")
+		return `{"ID":"` + id + `","Labels":{"io.kubernetes.pod.namespace":"` + namespace + `","io.kubernetes.pod.name":"` + pod + `"}}`, nil
 	case strings.HasPrefix(command, "images rm "):
 		name := strings.TrimPrefix(command, "images rm ")
 		if name == e.failRm {
@@ -364,6 +370,19 @@ func TestPruneImagesListsHostsOnlyWithSomethingToRemove(t *testing.T) {
 	}
 	if c.lists != 0 || len(versionsIn(deps.Root)) != 2 {
 		t.Fatalf("%d lists, archives %v", c.lists, versionsIn(deps.Root))
+	}
+}
+
+func TestOlderImagesStatusNamesThePodThatUsesAnImage(t *testing.T) {
+	deps, exec := pruneFixture(t)
+	exec.containers["one"], exec.containers["two"], exec.containers["bare"] = oldImageRef, "sha256:oldid", "quay.io/a/b@sha256:old"
+	exec.containers["current"] = newImageRef
+	exec.pods = map[string]string{"one": "vms/launcher", "two": "vms/launcher"}
+	images, inUse := olderImagesStatus(context.Background(), deps, v1alpha1.HostStatus{})
+	users := []string{"Pod vms/launcher", "container bare"}
+	want := []v1alpha1.KeptImage{{Image: oldImageRef, UsedBy: users}, {Image: "quay.io/a/b@sha256:old", UsedBy: users}}
+	if len(images) != 2 || !reflect.DeepEqual(inUse, want) {
+		t.Fatalf("images %v, in use %+v", images, inUse)
 	}
 }
 
