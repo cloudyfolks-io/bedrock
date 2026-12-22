@@ -13,9 +13,9 @@ concurrency:
 jobs:
   source-tree:
     if: github.event_name == 'pull_request'
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-4vcpu-ubuntu-2604
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         with:
           ref: ${{ github.sha }}
           fetch-depth: 2
@@ -60,11 +60,11 @@ jobs:
           print("BEDROCK_CI_SOURCE_TREE_V1 " + json.dumps(receipt, sort_keys=True, separators=(",", ":")))
           PY
   plan:
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-4vcpu-ubuntu-2604
     outputs:
       jobs: ${{ steps.plan.outputs.jobs }}
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         with:
           ref: ${{ github.sha }}
           fetch-depth: 0
@@ -82,9 +82,9 @@ jobs:
             python3 hack/ci_plan.py --paths-file changed-paths --full >> "$GITHUB_OUTPUT"
           fi
   fast-checks:
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-4vcpu-ubuntu-2604
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         with:
           ref: ${{ github.sha }}
           # test_release_fresh_guest_inputs reads pinned signed commits and tags.
@@ -133,13 +133,13 @@ jobs:
             internal/authn/server/ui/dist
             internal/proxy/ui/dist
   envtest:
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-4vcpu-ubuntu-2604
     strategy:
       fail-fast: false
       matrix:
         shard: [packages, operator]
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         with:
           ref: ${{ github.sha }}
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
@@ -149,7 +149,7 @@ jobs:
         env:
           ENVTEST_SHARD: ${{ matrix.shard }}
   test:
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-4vcpu-ubuntu-2604
     needs: [source-tree, plan, fast-checks, envtest, e2e-kind, e2e-authn, e2e-tenant]
     if: always()
     steps:
@@ -182,7 +182,7 @@ jobs:
                   raise SystemExit(f"{name}: expected {expected}, got {result}")
           PY
   e2e-kind:
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-4vcpu-ubuntu-2604
     needs: [fast-checks, plan]
     if: contains(fromJSON(needs.plan.outputs.jobs), 'kind')
     env:
@@ -194,7 +194,7 @@ jobs:
         run: |
           sudo swapoff -a || { cat /proc/swaps; exit 1; }
           awk '{ print } END { exit (NR != 1) }' /proc/swaps
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         with:
           ref: ${{ github.sha }}
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
@@ -225,7 +225,7 @@ jobs:
       UI_PREBUILT: "1"
     steps:
       - *disable-swap
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         with:
           ref: ${{ github.sha }}
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
@@ -272,7 +272,7 @@ jobs:
       UI_PREBUILT: "1"
     steps:
       - *disable-swap
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8 # v1.8.3
         with:
           ref: ${{ github.sha }}
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
