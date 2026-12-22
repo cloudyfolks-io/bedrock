@@ -67,7 +67,7 @@ func testScheme(t testing.TB) *runtime.Scheme {
 func startEnv(t testing.TB) (client.Client, *rest.Config) {
 	t.Helper()
 	sharedOnce.Do(func() {
-		sharedEnv = &envtest.Environment{CRDDirectoryPaths: testenv.CRDPaths(), ErrorIfCRDPathMissing: true}
+		sharedEnv = testenv.New(testenv.Options{CRDPaths: testenv.CRDPaths()})
 		sharedConfig, sharedErr = sharedEnv.Start()
 		if sharedErr == nil {
 			sharedConfig.RateLimiter = flowcontrol.NewFakeAlwaysRateLimiter()
@@ -103,7 +103,7 @@ func sharedFabricIPs() client.Reader {
 }
 
 func TestMain(m *testing.M) {
-	code := m.Run()
+	code := testenv.Run(m)
 	if sharedCancel != nil {
 		sharedCancel()
 	}

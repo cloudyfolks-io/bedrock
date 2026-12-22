@@ -30,11 +30,18 @@ cleanup() {
 trap cleanup EXIT
 
 kind delete cluster --name "$cluster" >/dev/null 2>&1 || true
-kind create cluster --name "$cluster" --wait 120s
+# The minor version of Kubernetes that Bedrock installs. The digest is from the release notes of kind v0.33.0.
+node_image=kindest/node:v1.36.4@sha256:099e049362a1526b2db71494e1947aae99bd16290d7c895f2b7ea312e3cbfaed
+kind create cluster --name "$cluster" --image "$node_image" --wait 120s
 make release VERSION=dev RELEASE_CONFIG=hack/e2e/components-kind.yaml
-docker build -t "$image" -f Containerfile .
-kind load docker-image "$image" --name "$cluster"
 arch=$(docker version --format '{{.Server.Arch}}')
+# The files that the build stage would make are here already: give them in its place.
+mkdir -p "$tmpdir/build/src/dist"
+cp "dist/bedrock-dev-linux-$arch" "$tmpdir/build/bedrock"
+cp -R dist/release "$tmpdir/build/src/dist/release"
+chmod -R a+rX "$tmpdir/build"
+docker build -t "$image" --build-context "build=$tmpdir/build" -f Containerfile .
+kind load docker-image "$image" --name "$cluster"
 while read -r ref || [ -n "$ref" ]; do
   [ -z "$ref" ] && continue
   [ "$ref" = "$image" ] && continue

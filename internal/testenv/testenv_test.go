@@ -10,7 +10,6 @@ import (
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/envtest"
 	sigyaml "sigs.k8s.io/yaml"
 )
 
@@ -92,7 +91,7 @@ func vendoredCRDNames(t *testing.T) []string {
 }
 
 func TestEnvtestInstallsEveryCRD(t *testing.T) {
-	env := &envtest.Environment{CRDDirectoryPaths: CRDPaths(), ErrorIfCRDPathMissing: true}
+	env := New(Options{CRDPaths: CRDPaths()})
 	cfg, err := env.Start()
 	if err != nil {
 		t.Fatal(err)
