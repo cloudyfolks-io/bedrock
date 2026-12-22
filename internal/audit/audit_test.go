@@ -108,7 +108,7 @@ func TestPolicyKeepsEverySettingRequestAtMetadata(t *testing.T) {
 	verbs := []string{"create", "update", "patch", "delete", "deletecollection", "get", "list", "watch"}
 	for _, level := range []string{"Metadata", "RequestResponse"} {
 		for _, verb := range verbs {
-			for _, name := range []string{"", "alertmanager.webhook-url", "images.keep"} {
+			for _, name := range []string{"", "alertmanager.webhook-url", "overcommit.cpu"} {
 				for _, subresource := range []string{"", "status"} {
 					attrs := authorizer.AttributesRecord{Verb: verb, APIGroup: "bedrock.cloudyfolks.io", Resource: "settings", Subresource: subresource, Name: name, ResourceRequest: true, User: &user.DefaultInfo{Name: "admin"}}
 					if got := evaluator(t, level).EvaluatePolicyRule(attrs).Level; got != auditv1.LevelMetadata {

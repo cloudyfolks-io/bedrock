@@ -19,6 +19,7 @@ rules:
       - kubelet.eviction-imagefs-available
       - kubelet.max-pods
       - kubelet.resolv-conf
+      - kubelet.cpu-manager-policy
     verbs: [get]
 ---
 apiVersion: rbac.authorization.k8s.io/v1

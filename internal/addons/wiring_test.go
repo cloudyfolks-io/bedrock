@@ -85,7 +85,7 @@ func TestAddonControllerReactsOnlyToRelevantHostAndSettingChanges(t *testing.T) 
 	t.Cleanup(func() { resetEnv(t, c) })
 	var gets atomic.Int64
 	addHost(t, c, "w1", v1alpha1.RoleWorkload, boolPtr(false), true)
-	setSetting(t, c, "images.keep", "3")
+	setSetting(t, c, "overcommit.cpu", "3")
 	setSetting(t, c, "loki.retention-days", "14")
 	createAddon(t, c, "kata", true, "")
 	startManager(t, func(mgr ctrl.Manager) error {
@@ -97,7 +97,7 @@ func TestAddonControllerReactsOnlyToRelevantHostAndSettingChanges(t *testing.T) 
 		t.Fatal("the controller never reconciled")
 	}
 	updateHostStatus(t, c, "w1", func(host *v1alpha1.Host) { host.Status.Checks.VarLibFreeBytes = 42 })
-	updateSettingValue(t, c, "images.keep", "4")
+	updateSettingValue(t, c, "overcommit.cpu", "4")
 	if after := settled(&gets); after != base {
 		t.Fatalf("an irrelevant Host or Setting change caused %d reconciles", after-base)
 	}

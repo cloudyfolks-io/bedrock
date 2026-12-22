@@ -1028,6 +1028,28 @@ func TestRunJoinSetsUpTheGracefulShutdownBeforeK0s(t *testing.T) {
 	}
 }
 
+func TestRunJoinRefusesDedicatedCPUsOverAnOldCPUManagerState(t *testing.T) {
+	root, e := fakeHost(t)
+	dataDir := filepath.Join(root, "var", "lib", "k0s")
+	e.Errors["/usr/local/bin/k0s status --data-dir "+dataDir] = &host.ExitError{Code: 1}
+	dir := filepath.Join(root, "var", "lib", "kubelet")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "cpu_manager_state"), []byte(`{"policyName":"none"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	deps := InitDeps{Exec: e, Uid: 0, FreeBytes: func(string) (uint64, error) { return 100 << 30, nil }, Root: root, Executable: fakeExecutable(t)}
+	var out, errOut bytes.Buffer
+	args := []string{"--token", joinToken(t), "--data-dir", dataDir, "--k0s-bin", "/usr/local/bin/k0s", "--kubelet-setting", "kubelet.cpu-manager-policy=static"}
+	if code := RunJoin(context.Background(), args, deps, &out, &errOut); code != 1 || !strings.Contains(out.String(), "cpu_manager_state") {
+		t.Fatalf("exit %d\nstdout %s\nstderr %s", code, out.String(), errOut.String())
+	}
+	if k0sInstallCalled(e) {
+		t.Fatal("k0s must not be installed over the state of another CPU manager policy")
+	}
+}
+
 func TestRunJoinRefusesAHostWithoutNftForTenantLegs(t *testing.T) {
 	root, e := fakeHost(t)
 	dataDir := filepath.Join(root, "var", "lib", "k0s")

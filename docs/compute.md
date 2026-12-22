@@ -59,6 +59,7 @@ A Volume is a disk with its own life.
 The source is blank, an image, a VolumeSnapshot or another Volume.
 The size can grow. The size cannot shrink.
 The storage class cannot change.
+A project user names only a class that is open to projects, see [Storage classes](tenancy.md#storage-classes). The same rule applies to `rootDisk.storageClass`.
 
 ### VolumeSnapshot
 
@@ -287,6 +288,48 @@ The VM status shows the console paths in `status.console`.
 From a terminal, use `kubectl bedrock console` and `kubectl bedrock vnc`
 (`docs/kubectl-plugin.md`).
 
+## Dedicated CPUs
+
+A VM with `cpu.dedicated: true`, or with an instance type that has `dedicatedCPUPlacement`, gets physical CPUs of its own.
+It runs only on a host whose kubelet has the static CPU manager policy. KubeVirt marks such a host with the label `kubevirt.io/cpumanager=true`.
+
+```
+kubectl get nodes -l kubevirt.io/cpumanager=true
+```
+
+While no host has the label, the VM has the reason `NoDedicatedCPUHost`. It starts when a host has the label.
+
+### Turn it on at install
+
+Pass the Setting to `bedrock init` or `bedrock join` of each host that should offer dedicated CPUs:
+
+```
+--kubelet-setting kubelet.cpu-manager-policy=static
+```
+
+It counts for this host only. `bedrock init` also creates the cluster Setting, which does not change other hosts.
+
+The static policy needs a CPU reservation. The Settings `kubelet.system-reserved-cpu` and `kubelet.kube-reserved-cpu` give it: the kubelet keeps their sum, rounded up to whole CPUs, out of dedicated placement. The preflight check refuses a host with no CPU left.
+
+A pod of the Guaranteed QoS class with a whole number of CPUs also gets CPUs of its own. On an OSD host, this includes each OSD with a whole `storage.osd-cpu`.
+
+### Turn it on for an existing host
+
+Bedrock does not change the kubelet of an installed host. Do these steps on one host at a time.
+
+1. Put the host in maintenance and wait for the end: `bedrock node maintenance on <host> --wait`.
+2. On the host, add `--cpu-manager-policy=static` to the value of `--kubelet-extra-args` in `/etc/systemd/system/k0scontroller.service`, or `k0sworker.service` on a worker.
+3. Run `systemctl daemon-reload`.
+4. Stop k0s: `systemctl stop k0scontroller` or `systemctl stop k0sworker`.
+5. Remove the state file: `rm /var/lib/kubelet/cpu_manager_state`. The kubelet does not start over the state of another policy.
+6. Start k0s: `systemctl start k0scontroller` or `systemctl start k0sworker`.
+7. Check that the node has the label `kubevirt.io/cpumanager=true`.
+8. End the maintenance: `bedrock node maintenance off <host> --wait`.
+
+Some hosts have no maintenance: the only host of a cluster, and a controller of a cluster with one or two controllers. The operator [refuses it](maintenance.md#host-maintenance). On such a host, stop its VMs first, then do steps 2 to 7.
+
+To turn the policy off, remove the flag and do the same steps. Check that no running VM needs the host.
+
 ## Node drains
 
 The Setting `virt.eviction-strategy` is the KubeVirt cluster setting `configuration.evictionStrategy`.
@@ -429,8 +472,7 @@ To keep other values, set the four Settings before the upgrade.
 
 A wrong value stops the render of the KubeVirt object.
 The live object does not change.
-The Setting `migration.network` is not supported in this release and accepts only the empty value: live migration uses the pod network on the management network.
-Migrations use the pod network.
+Live migration uses the pod network on the management network.
 
 ## Instance types and preferences
 
@@ -459,7 +501,7 @@ Bedrock does not change the sysctl, and pods stay confined.
 
 ## Limits
 
-- A VM with `cpu.dedicated` needs the static CPU manager policy of the kubelet. Without it the VM has the phase `Failed`.
+- A VM with dedicated CPUs needs a host with the static CPU manager policy of the kubelet. See [Dedicated CPUs](#dedicated-cpus).
 - `hostDevices` needs devices that the cluster permits.
 - `firmware.secureBoot` needs `firmware.uefi`.
 - A VM name has at most 52 characters.
@@ -492,6 +534,7 @@ Run `kubectl describe virtualmachine <name>` and read the condition `Ready`.
 | `RootVolumeSwapPending` | `rootDisk.volumeRef` changed while the VM instance still runs. | Stop the VM. The swap happens when the instance is gone. |
 | `VolumeNotUsable` | The Volume is not ready, or its claim belongs to another object. | Wait for the Volume condition `Ready`, or rename the Volume. |
 | `RestoreInProgress` | A restore holds the object. | Wait until the restore ends. |
+| `NoDedicatedCPUHost` | The VM wants dedicated CPUs and no host offers them. | Turn on the static CPU manager policy on a host, see [Dedicated CPUs](#dedicated-cpus). |
 | `ApplyFailed` | The cluster refused an object. | Ask an administrator to read the operator log. The operator tries again in 30 seconds. |
 | `NameConflict` | An object of another owner has a name that the operator needs. | Rename your Volume, Secret or snapshot. |
 | `WaitingForDefaultSecurityGroup` | The default security group of the project does not exist yet. | Wait. The operator checks again in 30 seconds. |

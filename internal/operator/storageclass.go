@@ -17,6 +17,29 @@ import (
 
 var immutableClassFields = [][]string{{"provisioner"}, {"parameters"}, {"reclaimPolicy"}, {"volumeBindingMode"}}
 
+// keepTenantChoice leaves the label that an administrator set on a class, so
+// that the apply does not open a closed class again or close an opened one.
+func keepTenantChoice(ctx context.Context, c client.Client, want *unstructured.Unstructured) error {
+	labels := want.GetLabels()
+	if _, marked := labels[v1alpha1.LabelOpenStorageClass]; !marked {
+		return nil
+	}
+	live := &unstructured.Unstructured{}
+	live.SetGroupVersionKind(want.GroupVersionKind())
+	err := c.Get(ctx, client.ObjectKeyFromObject(want), live)
+	if errors.IsNotFound(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if value, found := live.GetLabels()[v1alpha1.LabelOpenStorageClass]; found {
+		labels[v1alpha1.LabelOpenStorageClass] = value
+		want.SetLabels(labels)
+	}
+	return nil
+}
+
 func dropStaleStorageClass(ctx context.Context, c client.Client, want *unstructured.Unstructured) error {
 	if want.GetKind() != "StorageClass" {
 		return nil

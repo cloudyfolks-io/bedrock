@@ -1013,24 +1013,33 @@ func TestManagementProviderConflictSeesTheBondMembersOfTheHost(t *testing.T) {
 	}
 }
 
-// P3: storageVlan and migrationVlan were accepted and did nothing.
-func TestValidateRefusesTheDedicatedStorageAndMigrationVlans(t *testing.T) {
+// P3: storageVlan was accepted and did nothing.
+func TestValidateRefusesTheDedicatedStorageVlan(t *testing.T) {
 	base, err := Load(filepath.Join("testdata", "single-node.yaml"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	for name, mutate := range map[string]func(*v1alpha1.ClusterConfig){
-		"storage":   func(c *v1alpha1.ClusterConfig) { c.Spec.Network.StorageVlan = 20 },
-		"migration": func(c *v1alpha1.ClusterConfig) { c.Spec.Network.MigrationVlan = 30 },
-	} {
-		cfg := *base.DeepCopy()
-		mutate(&cfg)
-		if err := Validate(cfg); err == nil || !strings.Contains(err.Error(), "not supported in this release") {
-			t.Fatalf("%s: %v", name, err)
-		}
+	cfg := *base.DeepCopy()
+	cfg.Spec.Network.StorageVlan = 20
+	if err := Validate(cfg); err == nil || !strings.Contains(err.Error(), "not supported in this release") {
+		t.Fatalf("err = %v", err)
 	}
-	values := SettingValues(base)
-	if values["storage.network"] != "" || values["migration.network"] != "" {
+	if values := SettingValues(base); values["storage.network"] != "" {
 		t.Fatalf("settings %v", values)
+	}
+}
+
+func TestLoadRefusesTheRemovedMigrationVlan(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("testdata", "single-node.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	changed := strings.Replace(string(raw), "  network:\n", "  network:\n    migrationVlan: 30\n", 1)
+	if err := os.WriteFile(path, []byte(changed), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(path); err == nil || !strings.Contains(err.Error(), `unknown field "migrationVlan"`) {
+		t.Fatalf("err = %v", err)
 	}
 }

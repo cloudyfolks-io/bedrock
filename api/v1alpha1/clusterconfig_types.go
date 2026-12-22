@@ -98,9 +98,6 @@ type ClusterNetworkSpec struct {
 	// The VLAN id of storage traffic.
 	// +optional
 	StorageVlan int32 `json:"storageVlan,omitempty"`
-	// The VLAN id of live migration traffic.
-	// +optional
-	MigrationVlan int32 `json:"migrationVlan,omitempty"`
 	// The settings of the network layer.
 	// +optional
 	Fabric FabricSpec `json:"fabric,omitempty"`

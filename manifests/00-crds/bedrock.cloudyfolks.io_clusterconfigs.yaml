@@ -227,10 +227,6 @@ spec:
                   managementInterface:
                     description: The host interface for management traffic.
                     type: string
-                  migrationVlan:
-                    description: The VLAN id of live migration traffic.
-                    format: int32
-                    type: integer
                   podMTU:
                     description: The MTU of the pod network.
                     format: int32

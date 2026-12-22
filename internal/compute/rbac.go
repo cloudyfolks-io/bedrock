@@ -20,6 +20,7 @@ func OperatorRules() []rbacv1.PolicyRule {
 		rule("", []string{"persistentvolumeclaims"}, "list", "patch", "watch"),
 		rule("", []string{"secrets"}, "create", "get", "patch"),
 		rule("", []string{"pods"}, "list", "patch", "watch"),
+		rule("", []string{"nodes"}, "list", "watch"),
 		rule("snapshot.storage.k8s.io", []string{"volumesnapshots"}, "create", "get", "list", "watch"),
 		rule("snapshot.storage.k8s.io", []string{"volumesnapshotclasses"}, "list"),
 		rule("snapshot.storage.k8s.io", []string{"volumesnapshotcontents"}, "get", "list", "watch"),

@@ -1153,12 +1153,6 @@ msgstr "Backup target URL, s3:// or nfs://."
 msgid "settings.desc.customTls"
 msgstr "Secret name in bedrock-system holding the custom certificate."
 
-msgid "settings.desc.imagesKeep"
-msgstr "Catalog image versions to keep."
-
-msgid "settings.desc.imagesRefresh"
-msgstr "Cron schedule for catalog image refresh."
-
 msgid "settings.desc.kataEnabled"
 msgstr "Kata runtime addon."
 
@@ -1173,9 +1167,6 @@ msgstr "Loki and Alloy addon."
 
 msgid "settings.desc.lokiRetention"
 msgstr "Log retention in days when Loki is enabled."
-
-msgid "settings.desc.migrationNetwork"
-msgstr "VLAN id of the dedicated live migration network."
 
 msgid "settings.desc.migrationParallel"
 msgstr "Parallel live migrations per cluster."
@@ -1888,9 +1879,6 @@ msgstr "DNS"
 msgid "settings.group.egress"
 msgstr "Outbound traffic"
 
-msgid "settings.group.images"
-msgstr "Image catalog"
-
 msgid "settings.group.kata"
 msgstr "Kata runtime"
 
@@ -1966,12 +1954,6 @@ msgstr "Backup destination"
 msgid "settings.label.customTls"
 msgstr "Custom TLS secret"
 
-msgid "settings.label.imagesKeep"
-msgstr "Image versions to keep"
-
-msgid "settings.label.imagesRefresh"
-msgstr "Image refresh schedule"
-
 msgid "settings.label.kataEnabled"
 msgstr "Enable Kata at install"
 
@@ -1986,9 +1968,6 @@ msgstr "Enable Loki at install"
 
 msgid "settings.label.lokiRetention"
 msgstr "Log retention (days)"
-
-msgid "settings.label.migrationNetwork"
-msgstr "Migration network VLAN"
 
 msgid "settings.label.migrationParallel"
 msgstr "Parallel live migrations"

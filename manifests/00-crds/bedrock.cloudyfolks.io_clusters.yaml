@@ -374,6 +374,55 @@ spec:
                 description: The generation of the object that this status describes.
                 format: int64
                 type: integer
+              oldImages:
+                description: |-
+                  OldImages says which images of older releases the hosts may remove,
+                  and which objects still need the others (docs/upgrade.md, Old images).
+                properties:
+                  checkedAt:
+                    description: CheckedAt is the time of the answer. An agent ignores
+                      an old one.
+                    format: date-time
+                    type: string
+                  kept:
+                    description: Kept are the images that an object still needs.
+                    items:
+                      properties:
+                        image:
+                          type: string
+                        usedBy:
+                          description: UsedBy names some of the objects that need
+                            the image.
+                          items:
+                            type: string
+                          type: array
+                          x-kubernetes-list-type: atomic
+                      required:
+                      - image
+                      - usedBy
+                      type: object
+                    type: array
+                    x-kubernetes-list-map-keys:
+                    - image
+                    x-kubernetes-list-type: map
+                  message:
+                    description: Message says why the operator removes nothing.
+                    type: string
+                  release:
+                    description: Release is the release of the operator that gave
+                      the answer.
+                    type: string
+                  removable:
+                    description: Removable are the images that nothing in the cluster
+                      needs.
+                    items:
+                      type: string
+                    type: array
+                    x-kubernetes-list-type: set
+                required:
+                - checkedAt
+                - release
+                type: object
               release:
                 description: |-
                   ClusterRelease is what the operator publishes about the release it applied,

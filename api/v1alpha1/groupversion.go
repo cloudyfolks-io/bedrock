@@ -20,6 +20,9 @@ const (
 	LabelTenant  = "bedrock.cloudyfolks.io/tenant"
 	LabelProject = "bedrock.cloudyfolks.io/project"
 
+	// LabelOpenStorageClass with the value true opens a StorageClass for the projects.
+	LabelOpenStorageClass = "storage.bedrock.cloudyfolks.io/open-to-tenants"
+
 	TenancyFieldManager       = "bedrock-tenancy"
 	ImagesFieldManager        = "bedrock-images"
 	ComputeFieldManager       = "bedrock-compute"

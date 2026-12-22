@@ -1075,12 +1075,6 @@ msgstr "نشانی مقصد پشتیبان، s3:// یا nfs://."
 msgid "settings.desc.customTls"
 msgstr "نام Secret در bedrock-system که گواهی سفارشی را نگه می‌دارد."
 
-msgid "settings.desc.imagesKeep"
-msgstr "تعداد نسخه‌های نگه‌داشته‌شده تصاویر کاتالوگ."
-
-msgid "settings.desc.imagesRefresh"
-msgstr "زمان‌بندی cron برای به‌روزرسانی تصاویر کاتالوگ."
-
 msgid "settings.desc.kataEnabled"
 msgstr "افزونه Kata runtime."
 
@@ -1095,9 +1089,6 @@ msgstr "افزونه Loki و Alloy."
 
 msgid "settings.desc.lokiRetention"
 msgstr "مدت نگهداری گزارش‌ها به روز، وقتی Loki فعال است."
-
-msgid "settings.desc.migrationNetwork"
-msgstr "شناسه VLAN شبکه اختصاصی انتقال زنده."
 
 msgid "settings.desc.migrationParallel"
 msgstr "تعداد انتقال زنده موازی در هر خوشه."
@@ -1885,9 +1876,6 @@ msgstr "DNS"
 msgid "settings.group.egress"
 msgstr "ترافیک خروجی"
 
-msgid "settings.group.images"
-msgstr "کاتالوگ تصاویر"
-
 msgid "settings.group.kata"
 msgstr "محیط اجرای Kata"
 
@@ -1963,12 +1951,6 @@ msgstr "مقصد پشتیبان‌گیری"
 msgid "settings.label.customTls"
 msgstr "Secret سفارشی TLS"
 
-msgid "settings.label.imagesKeep"
-msgstr "تعداد نسخه‌های تصویر برای نگهداری"
-
-msgid "settings.label.imagesRefresh"
-msgstr "زمان‌بندی به‌روزرسانی تصاویر"
-
 msgid "settings.label.kataEnabled"
 msgstr "فعال‌سازی Kata هنگام نصب"
 
@@ -1983,9 +1965,6 @@ msgstr "فعال‌سازی Loki هنگام نصب"
 
 msgid "settings.label.lokiRetention"
 msgstr "مدت نگهداری گزارش‌ها (روز)"
-
-msgid "settings.label.migrationNetwork"
-msgstr "VLAN شبکه انتقال"
 
 msgid "settings.label.migrationParallel"
 msgstr "انتقال‌های زنده هم‌زمان"
