@@ -204,6 +204,7 @@ install -m 0755 "$bin" /usr/local/bin/bedrock
 k0s ctr --namespace k8s.io images import "$cache/seaweedfs.tar"
 k0s ctr --namespace k8s.io images import "$cache/aws-cli.tar"
 k0s ctr --namespace k8s.io images import "$cache/busybox.tar"
+k0s ctr --namespace k8s.io images import "$cache/registry.tar"
 
 for step_file in restore node-images encryption addons tenancy images compute network container build clusters objectstorage objectstorage-iam backup panel metering storage cascade; do
   source "$steps_dir/$step_file.sh"
@@ -211,7 +212,8 @@ done
 
 # The pods of the steps start on every host, not only on this one.
 if declare -F node_images_import >/dev/null; then
-  node_images_import "$cache/seaweedfs.tar" "$cache/aws-cli.tar" "$cache/busybox.tar"
+  node_images_import "$cache/seaweedfs.tar" "$cache/aws-cli.tar" "$cache/busybox.tar" "$cache/registry.tar"
+  node_images_serve docker.io/library/busybox:1.37.0
 fi
 
 # e2e/tenant/clusters.sh is pinned by the release smoke harness, which sources
