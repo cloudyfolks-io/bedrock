@@ -1,4 +1,4 @@
-import { screen, waitFor } from "@testing-library/react";
+import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { Route, Routes } from "react-router";
 import { describe, expect, it, vi } from "vitest";
@@ -77,16 +77,19 @@ describe("CreateResourceDialog", () => {
   });
 
   it("offers the project's file shares to a container", async () => {
+    const user = userEvent.setup();
     const containers = definitionFor("containers") as ResourceDef;
     const list = "/apis/storage.cloudyfolks.io/v1alpha1/namespaces/acme-web/fileshares";
-    const { api } = renderPanel(
+    renderPanel(
       <Routes>
         <Route path="/p/:project/containers" element={<CreateResourceDialog def={containers} onClose={vi.fn()} />} />
       </Routes>,
       { route: "/p/web/containers", api: routes({ [`GET ${list}`]: { body: { items: [{ metadata: { name: "team-files", namespace: "acme-web" } }] } } }) },
     );
-    await screen.findByLabelText("Name");
-    await waitFor(() => expect(api.calls.some((call) => call.path === list)).toBe(true));
+    const shares = await screen.findByRole("group", { name: "shares" }, { timeout: 15000 });
+    await user.click(within(shares).getByRole("button", { name: "Add item" }));
+    await user.click(await within(shares).findByRole("combobox", { name: /^shareRef/ }));
+    expect(await screen.findByRole("option", { name: "team-files" })).toBeTruthy();
   });
 
   it("TestValidationCausesAreMapped", async () => {
