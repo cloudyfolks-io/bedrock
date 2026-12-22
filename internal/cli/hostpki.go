@@ -136,10 +136,6 @@ func guardInitPKI(root, dataDir string, running bool, warn io.Writer) error {
 	if err := checkHostPKI(root, "", []string{encryptionPKI}, warn); err != nil {
 		return err
 	}
-	present, err := host.PresentPaths(root, stalePKIPaths())
-	if err != nil || len(present) > 0 {
-		return err
-	}
 	return writeClusterIdentity(root, clusterIdentity{})
 }
 

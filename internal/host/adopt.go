@@ -47,7 +47,7 @@ func GatherAdopt(ctx context.Context, e Exec, root string, monitors []AdoptMonit
 	if err != nil {
 		return AdoptFacts{}, err
 	}
-	return AdoptFacts{MonStores: stores, MonAddresses: held, ConfigFSID: fsid, ListeningPorts: listeningPorts(out), BedrockInstalled: exists(agentUnitPath(root))}, nil
+	return AdoptFacts{MonStores: stores, MonAddresses: held, ConfigFSID: fsid, ListeningPorts: listeningPorts(out), BedrockInstalled: exists(agentUnitPath(root)) || exists(filepath.Join(root, ClusterIdentityFile))}, nil
 }
 
 func configFSID(path string) (string, error) {

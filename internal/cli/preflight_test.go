@@ -289,7 +289,7 @@ func TestRunJoinAdoptChecksTheHost(t *testing.T) {
 	e.Responses["blkid -p -o value -s TYPE /dev/disk/by-id/wwn-0x2"] = "ceph_bluestore\n"
 	e.Responses["head -c 4096 /dev/disk/by-id/wwn-0x2"] = e.Responses["head -c 4096 "+osdDisk]
 	dataDir := filepath.Join(root, "var", "lib", "k0s")
-	e.Errors["/usr/local/bin/k0s status --data-dir "+dataDir] = &host.ExitError{Code: 1}
+	e.Errors["/usr/local/bin/k0s status -o json"] = &host.ExitError{Code: 1}
 	tokenPath := filepath.Join(root, "etc", "k0s", "join-token")
 	installArgs := k0s.InstallArgs(k0s.InstallOptions{Role: "worker", Force: true, TokenFile: tokenPath, Labels: roles.Labels([]string{"ceph-osd"}), KubeletExtraArgs: defaultKubeletArgs, DataDir: dataDir, KubeletRootDir: k0s.DefaultKubeletRootDir})
 	e.Responses["/usr/local/bin/k0s "+strings.Join(installArgs, " ")] = ""
@@ -358,7 +358,7 @@ func TestRunInitAdoptRerunSkipsPortChecks(t *testing.T) {
 	dataDir := filepath.Join(root, "var", "lib", "k0s")
 	installBedrockMarker(t, root, dataDir)
 	e.Responses["ss -H -ltn"] = monitorPortsBusy
-	e.Responses["/usr/local/bin/k0s status --data-dir "+dataDir] = ""
+	scriptRunning(t, e, root, dataDir, k0sController)
 	e.Responses["blkid -p -o value -s TYPE "+osdDisk] = "xfs\n"
 	configPath := adoptConfigFile(t, root, adoptInitConfig)
 	var out, errOut bytes.Buffer
@@ -378,7 +378,7 @@ func TestRunInitAdoptFreshHostChecksPorts(t *testing.T) {
 	root, e := adoptedHost(t)
 	dataDir := filepath.Join(root, "var", "lib", "k0s")
 	e.Responses["ss -H -ltn"] = monitorPortsBusy
-	e.Errors["/usr/local/bin/k0s status --data-dir "+dataDir] = &host.ExitError{Code: 1}
+	e.Errors["/usr/local/bin/k0s status -o json"] = &host.ExitError{Code: 1}
 	configPath := adoptConfigFile(t, root, adoptInitConfig)
 	var out, errOut bytes.Buffer
 	code := RunInit(context.Background(), []string{"-f", configPath, "--release-dir", filepath.Join("..", "release", "testdata", "good"), "--k0s-bin", "/usr/local/bin/k0s", "--data-dir", dataDir}, adoptDeps(root, e), &out, &errOut)
@@ -397,7 +397,7 @@ func TestRunJoinAdoptRerunSkipsPortChecks(t *testing.T) {
 	dataDir := filepath.Join(root, "var", "lib", "k0s")
 	installBedrockMarker(t, root, dataDir)
 	e.Responses["ss -H -ltn"] = monitorPortsBusy
-	e.Responses["/usr/local/bin/k0s status --data-dir "+dataDir] = ""
+	scriptRunning(t, e, root, dataDir, k0sWorker)
 	deps := adoptDeps(root, e)
 	deps.Executable = fakeExecutable(t)
 	adoptPath := adoptConfigFile(t, t.TempDir(), adoptInitConfig)
@@ -415,7 +415,7 @@ func TestRunJoinAdoptFreshHostChecksPorts(t *testing.T) {
 	root, e := adoptedHost(t)
 	dataDir := filepath.Join(root, "var", "lib", "k0s")
 	e.Responses["ss -H -ltn"] = monitorPortsBusy
-	e.Errors["/usr/local/bin/k0s status --data-dir "+dataDir] = &host.ExitError{Code: 1}
+	e.Errors["/usr/local/bin/k0s status -o json"] = &host.ExitError{Code: 1}
 	adoptPath := adoptConfigFile(t, t.TempDir(), adoptInitConfig)
 	var out, errOut bytes.Buffer
 	code := RunJoin(context.Background(), joinAdoptArgs(t, dataDir, adoptPath), adoptDeps(root, e), &out, &errOut)
@@ -477,7 +477,7 @@ func assertNoHostChange(t *testing.T, root string, e *host.FakeExec) {
 func TestRunInitAdoptRefusesAK0sThatIsNoBedrockInstall(t *testing.T) {
 	root, e := adoptedHost(t)
 	dataDir := filepath.Join(root, "var", "lib", "k0s")
-	e.Responses["/usr/local/bin/k0s status --data-dir "+dataDir] = ""
+	answerStatus(e, k0sController, dataDir)
 	e.Responses["ss -H -ltn"] = monitorPortsBusy
 	configPath := adoptConfigFile(t, root, adoptInitConfig)
 	var out, errOut bytes.Buffer
@@ -496,7 +496,7 @@ func TestRunInitAdoptRefusesAK0sThatIsNoBedrockInstall(t *testing.T) {
 func TestRunJoinAdoptRefusesAK0sThatIsNoBedrockInstall(t *testing.T) {
 	root, e := adoptedHost(t)
 	dataDir := filepath.Join(root, "var", "lib", "k0s")
-	e.Responses["/usr/local/bin/k0s status --data-dir "+dataDir] = ""
+	answerStatus(e, k0sController, dataDir)
 	adoptPath := adoptConfigFile(t, t.TempDir(), adoptInitConfig)
 	var out, errOut bytes.Buffer
 	code := RunJoin(context.Background(), joinAdoptArgs(t, dataDir, adoptPath), adoptDeps(root, e), &out, &errOut)
@@ -567,7 +567,7 @@ func TestRunJoinAdoptAcceptsTheCephOSDRoleFromTheRolesFlag(t *testing.T) {
 	e.Responses["blkid -p -o value -s TYPE /dev/disk/by-id/wwn-0x2"] = "ceph_bluestore\n"
 	e.Responses["head -c 4096 /dev/disk/by-id/wwn-0x2"] = e.Responses["head -c 4096 "+osdDisk]
 	dataDir := filepath.Join(root, "var", "lib", "k0s")
-	e.Errors["/usr/local/bin/k0s status --data-dir "+dataDir] = &host.ExitError{Code: 1}
+	e.Errors["/usr/local/bin/k0s status -o json"] = &host.ExitError{Code: 1}
 	tokenPath := filepath.Join(root, "etc", "k0s", "join-token")
 	installArgs := k0s.InstallArgs(k0s.InstallOptions{Role: "worker", Force: true, TokenFile: tokenPath, Labels: roles.Labels([]string{"ceph-osd"}), KubeletExtraArgs: defaultKubeletArgs, DataDir: dataDir, KubeletRootDir: k0s.DefaultKubeletRootDir})
 	e.Responses["/usr/local/bin/k0s "+strings.Join(installArgs, " ")] = ""
@@ -584,7 +584,7 @@ func TestRunJoinAdoptAcceptsTheCephOSDRoleFromTheRolesFlag(t *testing.T) {
 func TestRunJoinWithoutAdoptNeedsNoCephOSDRole(t *testing.T) {
 	root, e := adoptedHost(t)
 	dataDir := filepath.Join(root, "var", "lib", "k0s")
-	e.Errors["/usr/local/bin/k0s status --data-dir "+dataDir] = &host.ExitError{Code: 1}
+	e.Errors["/usr/local/bin/k0s status -o json"] = &host.ExitError{Code: 1}
 	tokenPath := filepath.Join(root, "etc", "k0s", "join-token")
 	installArgs := k0s.InstallArgs(k0s.InstallOptions{Role: "worker", Force: true, TokenFile: tokenPath, Labels: roles.Labels([]string{"workload"}), KubeletExtraArgs: defaultKubeletArgs, DataDir: dataDir, KubeletRootDir: k0s.DefaultKubeletRootDir})
 	e.Responses["/usr/local/bin/k0s "+strings.Join(installArgs, " ")] = ""
