@@ -457,9 +457,9 @@ func TestIntegrationDistributionWithTokensSeedsAndCache(t *testing.T) {
 			t.Fatalf("second seed %+v: %v", report, err)
 		}
 		// The blob is in the bucket under the hosted root, by path-style address.
-		want := "hosted/docker/registry/v2/blobs/sha256/" + i.blob.Hex[:2] + "/" + i.blob.Hex + "/data"
-		if keys := i.store("hosted/docker/registry/v2/blobs/sha256/" + i.blob.Hex[:2] + "/"); len(keys) != 1 || keys[0] != want {
-			t.Fatalf("store keys %v, want %s", keys, want)
+		folder := "hosted/docker/registry/v2/blobs/sha256/" + i.blob.Hex[:2] + "/" + i.blob.Hex + "/"
+		if keys := i.store(folder); len(keys) != 1 || keys[0] != folder+"data" {
+			t.Fatalf("store keys %v, want %sdata", keys, folder)
 		}
 	})
 

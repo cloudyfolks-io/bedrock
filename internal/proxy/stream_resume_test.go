@@ -210,6 +210,20 @@ func TestStreamShutdownClosesWith1001(t *testing.T) {
 	}
 }
 
+// The context of a connection ends with the one of the server, so both can be done when the connection looks.
+func TestStreamThatOpensDuringShutdownClosesWith1001(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	front, _, _ := fakeStream(t, holdOpen, StreamOptions{Context: ctx})
+	for range 10 {
+		conn := openStream(t, front, "alice")
+		if code := closeCode(t, conn); code != CloseGoingAway {
+			t.Fatalf("close code %d", code)
+		}
+		_ = conn.Close()
+	}
+}
+
 func TestStreamNeverSharesWatchesBetweenUsers(t *testing.T) {
 	front, api, _ := fakeStream(t, holdOpen, StreamOptions{})
 	for _, cookie := range []string{"alice", "bob"} {

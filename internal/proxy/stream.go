@@ -291,10 +291,10 @@ func (c *streamConn) drain() {
 }
 
 func (c *streamConn) watchShutdown() {
-	select {
-	case <-c.hub.opts.Context.Done():
+	// This context ends with the one of the server too, so ask which one ended instead of waiting for both.
+	<-c.ctx.Done()
+	if c.hub.opts.Context.Err() != nil {
 		c.close(CloseGoingAway, "server shutting down")
-	case <-c.ctx.Done():
 	}
 }
 
