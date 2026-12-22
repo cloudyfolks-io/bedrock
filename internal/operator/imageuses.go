@@ -71,11 +71,8 @@ func splitTag(name string) (string, string) {
 // add records every candidate that a string of the object names, and the ones
 // that its controller can make from a version.
 func (u imageUses) add(obj unstructured.Unstructured) {
-	user := obj.GetKind() + " " + obj.GetName()
-	if obj.GetNamespace() != "" {
-		user = obj.GetKind() + " " + obj.GetNamespace() + "/" + obj.GetName()
-	}
 	kind := obj.GroupVersionKind().GroupKind()
+	user := userName(obj)
 	repositories := versionedRepositories[kind.String()]
 	walkStrings(obj.Object, func(text string) {
 		u.addText(user, text)
@@ -100,6 +97,19 @@ func (u imageUses) add(obj unstructured.Unstructured) {
 			u.addVersion(user, version+"-k0s.0", k0sImageRepository)
 		}
 	}
+}
+
+// userName names an object for kubectl. Several groups have a Cluster or a
+// Backup, so a custom resource keeps its group.
+func userName(obj unstructured.Unstructured) string {
+	kind := obj.GetKind()
+	if group := obj.GroupVersionKind().Group; strings.Contains(group, ".") {
+		kind += "." + group
+	}
+	if obj.GetNamespace() == "" {
+		return kind + " " + obj.GetName()
+	}
+	return kind + " " + obj.GetNamespace() + "/" + obj.GetName()
 }
 
 // allowsAnyK0sVersion says that a tenant cluster can ask for any k0s version.

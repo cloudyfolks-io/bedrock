@@ -150,7 +150,7 @@ func TestOldImages(t *testing.T) {
 	for _, kept := range got.Kept {
 		users[kept.Image] = strings.Join(kept.UsedBy, ",")
 	}
-	want := map[string]string{oldCron: "CronJob default/nightly", oldCustom: "DatabaseVersion valkey-9", oldRunning: "Pod default/running", oldScaled: "Deployment default/web"}
+	want := map[string]string{oldCron: "CronJob default/nightly", oldCustom: "DatabaseVersion.bedrock.cloudyfolks.io valkey-9", oldRunning: "Pod default/running", oldScaled: "Deployment default/web"}
 	if len(users) != len(want) {
 		t.Fatalf("kept %v", users)
 	}

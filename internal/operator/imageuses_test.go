@@ -46,13 +46,17 @@ func TestImageUsesFindsEveryWayToNameAnImage(t *testing.T) {
 		"another image":       {object("v1", "Pod", spec(map[string]any{"image": "registry.example.com/virt-launcher:v1.8.0"})), nil},
 	}
 	for name, c := range cases {
+		user := c.obj.GetKind()
+		if group := c.obj.GroupVersionKind().Group; group != "" {
+			user += "." + group
+		}
 		uses := newImageUses(all)
 		uses.add(c.obj)
 		removable, kept := uses.answer()
 		var got []string
 		for _, image := range kept {
 			got = append(got, image.Image)
-			if !slices.Equal(image.UsedBy, []string{c.obj.GetKind() + " ns/a"}) {
+			if !slices.Equal(image.UsedBy, []string{user + " ns/a"}) {
 				t.Errorf("%s: used by %v", name, image.UsedBy)
 			}
 		}
@@ -69,7 +73,7 @@ func TestImageUsesNamesOnlyAFewUsers(t *testing.T) {
 		uses.add(unstructured.Unstructured{Object: map[string]any{"apiVersion": v1alpha1.GroupVersion.String(), "kind": "Container", "metadata": map[string]any{"name": name}, "spec": map[string]any{"image": "quay.io/a/b:1"}}})
 	}
 	_, kept := uses.answer()
-	if len(kept) != 1 || len(kept[0].UsedBy) != maxImageUsers || kept[0].UsedBy[0] != "Container a" {
+	if len(kept) != 1 || len(kept[0].UsedBy) != maxImageUsers || kept[0].UsedBy[0] != "Container.bedrock.cloudyfolks.io a" {
 		t.Fatalf("%+v", kept)
 	}
 }
