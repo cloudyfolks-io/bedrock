@@ -153,7 +153,7 @@ func snapshotLoop(ctx context.Context, c client.Client, deps Deps) {
 }
 
 // rolloutLoop runs beside the agent loop: an apply can take minutes, and the
-// heartbeat, the certificates and the HostConfig must not wait for it.
+// heartbeat, the certificates and the host files must not wait for it.
 func rolloutLoop(ctx context.Context, deps Deps) {
 	ticker := time.NewTicker(deps.Interval)
 	defer ticker.Stop()
