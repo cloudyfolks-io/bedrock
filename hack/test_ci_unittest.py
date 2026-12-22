@@ -42,6 +42,12 @@ class UnittestRunnerTest(unittest.TestCase):
         self.assertNotEqual(self.run_with(test_ci_a=PASS, test_ci_b="import missing_module").returncode, 0)
         self.assertNotEqual(self.run_with(test_other="").returncode, 0)
 
+    def test_fails_when_a_worker_dies(self):
+        dies = "import os, unittest\nclass Dies(unittest.TestCase):\n    def test_x(self): os._exit(3)\n"
+        result = self.run_with(test_ci_a=PASS, test_ci_b=dies)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("BrokenProcessPool", result.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

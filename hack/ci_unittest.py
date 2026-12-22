@@ -4,8 +4,8 @@
 A test runs alone in a worker process. A class with class or module fixtures stays together.
 """
 import collections
+import concurrent.futures
 import io
-import multiprocessing
 import os
 import sys
 import time
@@ -59,8 +59,10 @@ def main(directory=HACK):
     sys.path.insert(0, str(directory))
     units = plan(directory)
     started, count, skipped, failed, times = time.monotonic(), 0, 0, [], []
-    with multiprocessing.Pool(os.cpu_count(), sys.path.insert, (0, str(directory))) as pool:
-        for name, ran, skips, passed, output, seconds in pool.imap_unordered(run, units):
+    # Unlike multiprocessing.Pool, this one raises an error when a worker dies, and does not wait forever.
+    with concurrent.futures.ProcessPoolExecutor(os.cpu_count(), initializer=sys.path.insert, initargs=(0, str(directory))) as pool:
+        for done in concurrent.futures.as_completed([pool.submit(run, name) for name in units]):
+            name, ran, skips, passed, output, seconds = done.result()
             count, skipped = count + ran, skipped + skips
             times.append((seconds, name))
             if not passed or ran != units[name]:
