@@ -63,10 +63,14 @@ type Connection struct {
 }
 
 // connectionFlags takes the flags of Connection out of args, wherever they
-// stand, so each command parses only its own flags.
+// stand, so each command parses only its own flags. The long ones also come
+// with one dash: the commands parse with package flag, which takes both.
 func connectionFlags(args []string) (Connection, []string, error) {
 	var conn Connection
-	targets := map[string]*string{"--kubeconfig": &conn.Kubeconfig, "--context": &conn.Context, "--namespace": &conn.Namespace, "-n": &conn.Namespace}
+	targets := map[string]*string{"-n": &conn.Namespace}
+	for name, target := range map[string]*string{"kubeconfig": &conn.Kubeconfig, "context": &conn.Context, "namespace": &conn.Namespace} {
+		targets["-"+name], targets["--"+name] = target, target
+	}
 	var rest []string
 	for i := 0; i < len(args); i++ {
 		if args[i] == "--" {
@@ -74,7 +78,7 @@ func connectionFlags(args []string) (Connection, []string, error) {
 			break
 		}
 		name, value, inline := strings.Cut(args[i], "=")
-		if len(name) > 2 && strings.HasPrefix(name, "-n") && name[1] == 'n' {
+		if _, long := targets[name]; !long && len(name) > 2 && strings.HasPrefix(name, "-n") {
 			name, value, inline = "-n", strings.TrimPrefix(args[i], "-n"), true
 		}
 		target, found := targets[name]

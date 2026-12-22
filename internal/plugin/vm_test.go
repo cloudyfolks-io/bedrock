@@ -297,6 +297,8 @@ func TestConnectionFlagsAsInKubectl(t *testing.T) {
 		{"console", "-nweb", "web-1", "--context=c", "--kubeconfig", "/k"},
 		{"console", "web-1", "-n=web", "--context", "c", "--kubeconfig=/k"},
 		{"--namespace", "web", "--context", "c", "console", "--kubeconfig=/k", "web-1"},
+		{"console", "web-1", "-namespace", "web", "-context", "c", "-kubeconfig", "/k"},
+		{"console", "web-1", "-namespace=web", "-context=c", "-kubeconfig=/k"},
 	} {
 		conn, rest, err := connectionFlags(args)
 		if err != nil || conn != (Connection{Kubeconfig: "/k", Context: "c", Namespace: "web"}) || strings.Join(rest, " ") != "console web-1" {
