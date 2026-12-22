@@ -42,6 +42,8 @@ func TestUpstreamRefused(t *testing.T) {
 		{"rejected", user("corp", metav1.ConditionFalse, 0), provider(""), true},
 		{"rejected without a limit", user("corp", metav1.ConditionFalse, 0), provider("0s"), true},
 		{"the provider is gone", user("corp", metav1.ConditionTrue, 0), nil, true},
+		{"the provider is disabled", user("corp", metav1.ConditionTrue, 0), &iamv1.IdentityProvider{Spec: iamv1.IdentityProviderSpec{Disabled: true}}, true},
+		{"the provider is disabled, without a limit", user("corp", metav1.ConditionTrue, 0), &iamv1.IdentityProvider{Spec: iamv1.IdentityProviderSpec{Disabled: true, MaxUnverified: "0s"}}, true},
 	}
 	for _, tc := range cases {
 		if got := UpstreamRefused(tc.user, tc.provider, now); got != tc.want {

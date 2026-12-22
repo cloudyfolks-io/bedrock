@@ -35,12 +35,12 @@ func UpstreamSlack(limit time.Duration) time.Duration {
 }
 
 // UpstreamRefused tells whether a federated user lost its access. The provider
-// is nil when it is gone.
+// is nil when it is gone. A disabled one refuses before any check wrote it down.
 func UpstreamRefused(user iamv1.User, provider *iamv1.IdentityProvider, now time.Time) bool {
 	if user.Spec.Source == "" {
 		return false
 	}
-	if provider == nil || meta.IsStatusConditionFalse(user.Status.Conditions, iamv1.ConditionUpstreamActive) {
+	if provider == nil || provider.Spec.Disabled || meta.IsStatusConditionFalse(user.Status.Conditions, iamv1.ConditionUpstreamActive) {
 		return true
 	}
 	limit := MaxUnverified(*provider)
