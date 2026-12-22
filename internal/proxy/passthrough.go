@@ -31,6 +31,7 @@ func passThrough(u *Upstream, strip func(http.Header)) http.Handler {
 		ErrorLog:       log.New(io.Discard, "", 0),
 		ErrorHandler:   upstreamDown,
 	}
+	groups := sortedGroups(*proxy)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		caller, found := CallerFrom(r.Context())
 		if !found || caller.Token == "" {
@@ -39,6 +40,10 @@ func passThrough(u *Upstream, strip func(http.Header)) http.Handler {
 		}
 		if !AllowedPath(r.URL.Path) || strings.Contains(strings.ToLower(r.URL.RawPath), "%2f") {
 			httpjson.WriteError(w, http.StatusNotFound, "not_found")
+			return
+		}
+		if listsGroups(r) {
+			groups.ServeHTTP(w, r)
 			return
 		}
 		proxy.ServeHTTP(w, r)

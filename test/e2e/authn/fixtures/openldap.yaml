@@ -45,6 +45,14 @@ data:
     mail: bob@bedrock.test
     userPassword: bob-e2e-pw
 
+    dn: uid=ldap-e2e-leaver,ou=people,dc=bedrock,dc=test
+    objectClass: inetOrgPerson
+    uid: ldap-e2e-leaver
+    cn: Lee Leaver
+    sn: Leaver
+    mail: ldap-e2e-leaver@bedrock.test
+    userPassword: ldap-e2e-leaver-pw
+
     dn: cn=platform-ops,ou=groups,dc=bedrock,dc=test
     objectClass: groupOfNames
     cn: platform-ops

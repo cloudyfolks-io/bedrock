@@ -45,6 +45,10 @@ data:
     proxy:
       remoteurl: ${BEDROCK_REGISTRY_NATIVE_CACHE_UPSTREAM}
       ttl: ${BEDROCK_REGISTRY_NATIVE_CACHE_TTL}
+      # A cold pull waits until the whole blob is fetched, stored and verified.
+      # The default of 5m is too short for a large layer on a slow link.
+      # A stalled upstream download blocks pulls of its blob for this long too.
+      cachewritetimeout: 1h
 ---
 apiVersion: v1
 kind: Service
@@ -95,7 +99,7 @@ spec:
                     app: registry-cache
       containers:
         - name: registry
-          image: docker.io/library/registry:3.1.2@sha256:82f6ff4a7f982960c8aa51617fea3aabc485df6e55cce80d22deb1de36f1bc3c
+          image: docker.io/library/registry:3.1.5@sha256:4462e9291b968e7103f505f94c7613450e6939a5e74809470b3984353f116e8e
           command: [registry]
           args: [serve, /etc/registry/config/config.yml]
           env:
