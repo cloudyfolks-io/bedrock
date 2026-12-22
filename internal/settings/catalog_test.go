@@ -10,15 +10,24 @@ import (
 	"k8s.io/apimachinery/pkg/util/validation"
 )
 
+// A setting that nothing reads makes an administrator believe that it acts.
+func TestCatalogHasNoSettingWithoutEffect(t *testing.T) {
+	for _, key := range []string{"images.refresh-schedule", "images.keep", "migration.network"} {
+		if _, ok := Lookup(key); ok {
+			t.Errorf("%s is in the catalog and nothing reads it", key)
+		}
+	}
+}
+
 func TestCatalogHasPhaseOneKeys(t *testing.T) {
 	required := []string{
 		"platform.host", "platform.tls-mode", "platform.additional-ca", "platform.custom-tls",
 		"letsencrypt.email", "letsencrypt.solver",
-		"storage.replicas", "storage.network", "migration.network", "migration.parallel",
+		"storage.replicas", "storage.network", "migration.parallel",
 		"overcommit.cpu", "overcommit.memory",
 		"backup.target", "backup.credentials-secret", "backup.etcd-schedule",
 		"audit.level", "loki.retention-days", "kata.enabled", "loki.enabled",
-		"images.refresh-schedule", "images.keep", "authn.require-second-factor",
+		"authn.require-second-factor",
 		"virt.emulation", "authn.session-ttl", "authn.refresh-ttl", "authn.lockout-threshold",
 	}
 	for _, key := range required {

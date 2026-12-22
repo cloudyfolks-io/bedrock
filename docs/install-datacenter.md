@@ -106,10 +106,10 @@ Plan these before you write `cluster.yaml`.
     (`10.96.0.10` with the default), and the Kubernetes API Service the
     first.
 - **No storage or migration VLAN.** Ceph and live migration use the pod
-  network on the management network. `spec.network.storageVlan` and
-  `spec.network.migrationVlan` are not supported in this release and config
-  validation refuses them; size the management bonds and MTU for Ceph (see
-  [Storage and migration networks](network-reference.md#storage-and-migration-networks)).
+  network on the management network. `spec.network.storageVlan` is not
+  supported in this release and config validation refuses it; size the
+  management bonds and MTU for Ceph (see
+  [Storage network](network-reference.md#storage-network)).
 
 ### Firewall
 

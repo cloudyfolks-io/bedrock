@@ -192,9 +192,6 @@ spec:
                       rule: isCIDR(self)
                   managementInterface:
                     type: string
-                  migrationVlan:
-                    format: int32
-                    type: integer
                   podMTU:
                     format: int32
                     maximum: 9000

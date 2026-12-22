@@ -175,7 +175,7 @@ func Validate(cfg v1alpha1.ClusterConfig) error {
 	if err := networks.Validate(); err != nil {
 		return err
 	}
-	if err := refuseDedicatedNetworks(s.Network); err != nil {
+	if err := refuseStorageVlan(s.Network.StorageVlan); err != nil {
 		return err
 	}
 	if mtu := s.Network.PodMTU; mtu != 0 && (mtu < 576 || mtu > 9000) {
@@ -233,16 +233,12 @@ func Validate(cfg v1alpha1.ClusterConfig) error {
 	return nil
 }
 
-// refuseDedicatedNetworks refuses storageVlan and migrationVlan. They were
-// copied to Settings that nothing read: Ceph and live migration kept using
-// the pod network on the management network, so the install looked like
-// it had a storage or migration network that it did not have.
-func refuseDedicatedNetworks(network v1alpha1.ClusterNetworkSpec) error {
-	if network.StorageVlan != 0 {
-		return fmt.Errorf("spec.network.storageVlan is not supported in this release: Ceph runs on the pod network over the management network, and a dedicated storage network needs host addresses on it (Rook host networking with address ranges), which a VLAN id does not give; remove it and size the management bonds for Ceph (docs/network-reference.md#storage-and-migration-networks)")
-	}
-	if network.MigrationVlan != 0 {
-		return fmt.Errorf("spec.network.migrationVlan is not supported in this release: KubeVirt needs a NetworkAttachmentDefinition with cluster-wide address management for a migration network, which the release does not ship; remove it, live migration uses the pod network (docs/network-reference.md#storage-and-migration-networks)")
+// refuseStorageVlan refuses storageVlan. It was copied to a Setting that
+// nothing read: Ceph kept using the pod network on the management network,
+// so the install looked like it had a storage network that it did not have.
+func refuseStorageVlan(vlan int32) error {
+	if vlan != 0 {
+		return fmt.Errorf("spec.network.storageVlan is not supported in this release: Ceph runs on the pod network over the management network, and a dedicated storage network needs host addresses on it (Rook host networking with address ranges), which a VLAN id does not give; remove it and size the management bonds for Ceph (docs/network-reference.md#storage-network)")
 	}
 	return nil
 }
@@ -526,7 +522,6 @@ func SettingValues(cfg v1alpha1.ClusterConfig) map[string]string {
 		"storage.replicas":              strconv.Itoa(int(cfg.Spec.Storage.Replicas)),
 		"storage.cephx-cipher":          fallback(cfg.Spec.Storage.CephxCipher, cephx.Aes),
 		"storage.network":               vlanValue(cfg.Spec.Network.StorageVlan),
-		"migration.network":             vlanValue(cfg.Spec.Network.MigrationVlan),
 		"virt.emulation":                strconv.FormatBool(cfg.Spec.Virtualization.Emulation),
 		"kata.enabled":                  strconv.FormatBool(cfg.Spec.Addons["kata"]),
 		"loki.enabled":                  strconv.FormatBool(cfg.Spec.Addons["loki"]),

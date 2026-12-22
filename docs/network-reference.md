@@ -392,13 +392,13 @@ A gateway node that returns keeps the hold label until it has been Ready
 for 30 s, its `ovn-controller` is connected and the BFD of every Geneve
 tunnel is up; the gateways then move back in one planned move.
 
-## Storage and migration networks
+## Storage network
 
 Ceph replication and live migration ride the Geneve overlay on the
-management network. A dedicated storage or migration VLAN is not supported
-in this release: `bedrock init` refuses `spec.network.storageVlan` and
-`spec.network.migrationVlan`, and the Settings `storage.network` and
-`migration.network` accept only an empty value. Size the management bonds
+management network. A dedicated storage VLAN is not supported in this
+release: `bedrock init` refuses `spec.network.storageVlan`, and the Setting
+`storage.network` accepts only an empty value. A dedicated migration network
+is not part of Bedrock. Size the management bonds
 for Ceph traffic (2 x 25 GbE is a common choice) and use MTU 9000.
 
 ## Firewall ports
