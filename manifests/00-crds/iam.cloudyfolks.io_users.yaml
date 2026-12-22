@@ -186,6 +186,12 @@ spec:
               upstreamSubject:
                 description: The ID of the user at the identity provider.
                 type: string
+              upstreamVerifiedAt:
+                description: |-
+                  When the identity provider last confirmed the account. It can be up to
+                  an hour behind.
+                format: date-time
+                type: string
             type: object
         required:
         - spec

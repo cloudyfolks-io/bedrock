@@ -53,6 +53,10 @@ spec:
       nameAttribute: cn
 ```
 
+Set `userSearch.filter` so that the search leaves out disabled accounts.
+[Identity and access](../authn.md#ldap) shows an example. `bedrock-authn`
+cuts a user that the filter no longer finds, and only that one.
+
 This step writes only the `IdentityProvider` and its `Secret`, in the
 test cluster. It makes no LDAP write.
 

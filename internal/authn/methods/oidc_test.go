@@ -26,10 +26,11 @@ import (
 )
 
 type fakeUpstreamIssuer struct {
-	server      *httptest.Server
-	key         *rsa.PrivateKey
-	claims      map[string]any
-	beforeToken func(context.Context) error
+	server       *httptest.Server
+	key          *rsa.PrivateKey
+	claims       map[string]any
+	beforeToken  func(context.Context) error
+	refreshToken string
 }
 
 func newFakeUpstreamIssuer(t *testing.T) *fakeUpstreamIssuer {
@@ -88,10 +89,11 @@ func (f *fakeUpstreamIssuer) token(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(map[string]any{
-		"access_token": "upstream-access-token",
-		"token_type":   "Bearer",
-		"expires_in":   3600,
-		"id_token":     idToken,
+		"access_token":  "upstream-access-token",
+		"token_type":    "Bearer",
+		"expires_in":    3600,
+		"id_token":      idToken,
+		"refresh_token": f.refreshToken,
 	})
 }
 
