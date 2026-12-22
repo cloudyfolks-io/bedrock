@@ -1,9 +1,11 @@
 package proxy
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -151,6 +153,7 @@ func TestSubresourceVerbFollowsTheTable(t *testing.T) {
 		{"virtualmachines", "snapshot", "GET", "get"},
 		{"virtualmachines", "console/vnc", "GET", "get"},
 		{"virtualmachines", "console/serial", "GET", "get"},
+		{"virtualmachines", "portforward", "GET", "get"},
 		{"images", "upload", "POST", "create"},
 		{"containers", "logs", "GET", "get"},
 		{"containers", "exec", "GET", "get"},
@@ -251,6 +254,18 @@ func TestClusterScopedSubresource(t *testing.T) {
 	keys := called.calls()
 	if rec.Code != http.StatusOK || len(keys) != 1 || keys[0] != (client.ObjectKey{Name: "ubuntu"}) {
 		t.Fatalf("%d %v", rec.Code, keys)
+	}
+}
+
+func TestSubresourceRequestLogNamesTheUser(t *testing.T) {
+	var logs bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+	_, _, _, _, router, _ := routerFixture(t, allowAll)
+	do(requestLog(asCaller(router, "caller-token")), httptest.NewRequest(http.MethodPost, vmStart, nil))
+	if !strings.Contains(logs.String(), "user=bedrock:alice") {
+		t.Fatalf("log %q", logs.String())
 	}
 }
 
