@@ -254,7 +254,7 @@ VM interfaces use security groups, not this policy.
 A project user with the prefix `bedrock:` cannot create a Pod or Deployment with these fields:
 
 - `hostNetwork`, `hostPID` or `hostIPC`.
-- A `hostPath` volume.
+- A volume of another type than `configMap`, `secret`, `emptyDir`, `persistentVolumeClaim`, `ephemeral`, `projected` and `downwardAPI`. So `hostPath`, `nfs`, `iscsi`, `csi` and `image` volumes are refused.
 - A privileged container or init container.
 - Added capabilities other than `NET_BIND_SERVICE`.
 - A `procMount` other than `Default`.

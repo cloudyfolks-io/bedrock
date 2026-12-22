@@ -27,8 +27,9 @@ spec:
     - expression: "!(has(variables.podSpec.hostNetwork) && variables.podSpec.hostNetwork) && !(has(variables.podSpec.hostPID) && variables.podSpec.hostPID) && !(has(variables.podSpec.hostIPC) && variables.podSpec.hostIPC)"
       message: "host namespaces are not allowed in a project"
       reason: Forbidden
-    - expression: "!has(variables.podSpec.volumes) || variables.podSpec.volumes.all(v, !has(v.hostPath))"
-      message: "hostPath volumes are not allowed in a project"
+    # An allow list: the kubelet mounts many other types from the network or the devices of the host.
+    - expression: "!has(variables.podSpec.volumes) || variables.podSpec.volumes.all(v, has(v.configMap) || has(v.secret) || has(v.emptyDir) || has(v.persistentVolumeClaim) || has(v.ephemeral) || has(v.projected) || has(v.downwardAPI))"
+      message: "volumes in a project must be configMap, secret, emptyDir, persistentVolumeClaim, ephemeral, projected or downwardAPI volumes"
       reason: Forbidden
     - expression: "variables.podSpec.containers.all(c, !has(c.securityContext) || !has(c.securityContext.privileged) || !c.securityContext.privileged) && (!has(variables.podSpec.initContainers) || variables.podSpec.initContainers.all(c, !has(c.securityContext) || !has(c.securityContext.privileged) || !c.securityContext.privileged)) && (!has(variables.podSpec.ephemeralContainers) || variables.podSpec.ephemeralContainers.all(c, !has(c.securityContext) || !has(c.securityContext.privileged) || !c.securityContext.privileged))"
       message: "privileged containers are not allowed in a project"
@@ -95,8 +96,9 @@ spec:
     - expression: "!(has(variables.podSpec.hostNetwork) && variables.podSpec.hostNetwork) && !(has(variables.podSpec.hostPID) && variables.podSpec.hostPID) && !(has(variables.podSpec.hostIPC) && variables.podSpec.hostIPC)"
       message: "host namespaces are not allowed in a project"
       reason: Forbidden
-    - expression: "!has(variables.podSpec.volumes) || variables.podSpec.volumes.all(v, !has(v.hostPath))"
-      message: "hostPath volumes are not allowed in a project"
+    # An allow list: the kubelet mounts many other types from the network or the devices of the host.
+    - expression: "!has(variables.podSpec.volumes) || variables.podSpec.volumes.all(v, has(v.configMap) || has(v.secret) || has(v.emptyDir) || has(v.persistentVolumeClaim) || has(v.ephemeral) || has(v.projected) || has(v.downwardAPI))"
+      message: "volumes in a project must be configMap, secret, emptyDir, persistentVolumeClaim, ephemeral, projected or downwardAPI volumes"
       reason: Forbidden
     - expression: "variables.podSpec.containers.all(c, !has(c.securityContext) || !has(c.securityContext.privileged) || !c.securityContext.privileged) && (!has(variables.podSpec.initContainers) || variables.podSpec.initContainers.all(c, !has(c.securityContext) || !has(c.securityContext.privileged) || !c.securityContext.privileged)) && (!has(variables.podSpec.ephemeralContainers) || variables.podSpec.ephemeralContainers.all(c, !has(c.securityContext) || !has(c.securityContext.privileged) || !c.securityContext.privileged))"
       message: "privileged containers are not allowed in a project"
@@ -159,8 +161,9 @@ spec:
     - expression: "!(has(variables.podSpec.hostNetwork) && variables.podSpec.hostNetwork) && !(has(variables.podSpec.hostPID) && variables.podSpec.hostPID) && !(has(variables.podSpec.hostIPC) && variables.podSpec.hostIPC)"
       message: "host namespaces are not allowed in a project"
       reason: Forbidden
-    - expression: "!has(variables.podSpec.volumes) || variables.podSpec.volumes.all(v, !has(v.hostPath))"
-      message: "hostPath volumes are not allowed in a project"
+    # An allow list: the kubelet mounts many other types from the network or the devices of the host.
+    - expression: "!has(variables.podSpec.volumes) || variables.podSpec.volumes.all(v, has(v.configMap) || has(v.secret) || has(v.emptyDir) || has(v.persistentVolumeClaim) || has(v.ephemeral) || has(v.projected) || has(v.downwardAPI))"
+      message: "volumes in a project must be configMap, secret, emptyDir, persistentVolumeClaim, ephemeral, projected or downwardAPI volumes"
       reason: Forbidden
     - expression: "variables.podSpec.containers.all(c, !has(c.securityContext) || !has(c.securityContext.privileged) || !c.securityContext.privileged) && (!has(variables.podSpec.initContainers) || variables.podSpec.initContainers.all(c, !has(c.securityContext) || !has(c.securityContext.privileged) || !c.securityContext.privileged)) && (!has(variables.podSpec.ephemeralContainers) || variables.podSpec.ephemeralContainers.all(c, !has(c.securityContext) || !has(c.securityContext.privileged) || !c.securityContext.privileged))"
       message: "privileged containers are not allowed in a project"
