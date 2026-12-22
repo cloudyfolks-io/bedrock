@@ -77,6 +77,7 @@ func Run(ctx context.Context, c client.WithWatch, deps Deps) error {
 	snapshots.Go(func() { snapshotLoop(ctx, c, deps) })
 	snapshots.Go(func() { uncordonAfterBoot(ctx, c, deps.Node) })
 	snapshots.Go(func() { watchShutdown(ctx, c, deps) })
+	rollout := &CoreRollout{Log: logLine}
 	for {
 		if err := Tick(ctx, c, deps); err != nil {
 			fmt.Fprintf(os.Stderr, "agent: %v\n", err)
@@ -98,6 +99,9 @@ func Run(ctx context.Context, c client.WithWatch, deps Deps) error {
 		}
 		if err := RenewCertificates(ctx, c, deps); err != nil {
 			fmt.Fprintf(os.Stderr, "agent: %v\n", err)
+		}
+		if err := rollout.Run(ctx, deps); err != nil {
+			fmt.Fprintf(os.Stderr, "agent: release %s: %v\n", deps.Version, err)
 		}
 		for ready := false; !ready; {
 			select {

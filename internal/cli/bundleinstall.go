@@ -27,7 +27,6 @@ import (
 const (
 	bundleInstallUsage = "usage: bedrock bundle install <file> [--images-only]"
 	installedStateDir  = "var/lib/bedrock"
-	keptReleaseDir     = "var/lib/bedrock/release"
 	unitFileDir        = "etc/systemd/system"
 	controllerUnit     = "k0scontroller.service"
 	workerUnit         = "k0sworker.service"
@@ -139,7 +138,7 @@ func installBundle(ctx context.Context, o bundleInstallOptions, deps BundleInsta
 	}
 	if controller {
 		step(stdout, "keeping the release directory")
-		if err := keepReleaseDir(filepath.Join(unpacked, "release"), filepath.Join(deps.Root, keptReleaseDir, spec.Version)); err != nil {
+		if err := keepReleaseDir(filepath.Join(unpacked, "release"), filepath.Join(deps.Root, agent.ReleaseDir, spec.Version)); err != nil {
 			return err
 		}
 	}
