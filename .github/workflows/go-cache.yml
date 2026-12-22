@@ -7,9 +7,10 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+# A run that has started finishes. Otherwise, merges in quick succession would cancel each other before any cache is saved.
 concurrency:
-  group: go-cache
-  cancel-in-progress: true
+  group: go-cache-${{ github.ref }}
+  cancel-in-progress: false
 jobs:
   save:
     runs-on: ubuntu-latest
