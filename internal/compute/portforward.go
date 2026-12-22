@@ -100,6 +100,9 @@ func ownPod() client.ObjectKey {
 	return client.ObjectKey{Namespace: release.SystemNamespace, Name: name}
 }
 
+// podExec uses SPDY. The WebSocket client of client-go ends a stream whose
+// output it could not write for a minute, which a paused client of a port
+// forward causes.
 func podExec(cfg *rest.Config) PodExec {
 	return func(ctx context.Context, pod client.ObjectKey, command []string, stdin io.Reader, stdout io.Writer) error {
 		clientset, err := kubernetes.NewForConfig(cfg)
@@ -108,7 +111,7 @@ func podExec(cfg *rest.Config) PodExec {
 		}
 		target := clientset.CoreV1().RESTClient().Post().Resource("pods").Namespace(pod.Namespace).Name(pod.Name).SubResource("exec").
 			VersionedParams(&corev1.PodExecOptions{Container: relayContainer, Command: command, Stdin: true, Stdout: true}, scheme.ParameterCodec).URL()
-		executor, err := remotecommand.NewWebSocketExecutor(cfg, http.MethodGet, target.String())
+		executor, err := remotecommand.NewSPDYExecutor(cfg, http.MethodPost, target)
 		if err != nil {
 			return err
 		}

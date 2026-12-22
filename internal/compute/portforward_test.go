@@ -1,6 +1,7 @@
 package compute
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -19,6 +20,9 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/httpstream"
+	"k8s.io/apimachinery/pkg/util/httpstream/spdy"
+	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	computev1 "github.com/cloudyfolks-io/bedrock/api/compute/v1alpha1"
@@ -537,5 +541,48 @@ func TestPortForwardRemovesRelaysThatEnded(t *testing.T) {
 	err := rig.c.Get(context.Background(), client.ObjectKeyFromObject(left), &corev1.Pod{})
 	if !apierrors.IsNotFound(err) {
 		t.Fatalf("the ended relay pod stays: %v", err)
+	}
+}
+
+// The relay is reached over SPDY: a WebSocket exec of client-go loses the
+// stream of a client that pauses for a minute. The end of the input reaches the
+// command, and its answer still comes.
+func TestPodExecCarriesTheStreamsOverSPDY(t *testing.T) {
+	var asked string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		asked = r.Method + " " + r.URL.Path + " " + strings.Join(r.URL.Query()["command"], " ")
+		if _, err := httpstream.Handshake(r, w, []string{"v4.channel.k8s.io"}); err != nil {
+			return
+		}
+		opened := make(chan httpstream.Stream, 3)
+		conn := spdy.NewResponseUpgrader().UpgradeResponse(w, r, func(stream httpstream.Stream, _ <-chan struct{}) error {
+			opened <- stream
+			return nil
+		})
+		if conn == nil {
+			return
+		}
+		defer conn.Close()
+		streams := map[string]httpstream.Stream{}
+		for len(streams) < 3 {
+			stream := <-opened
+			streams[stream.Headers().Get(corev1.StreamType)] = stream
+		}
+		request, _ := io.ReadAll(streams[corev1.StreamTypeStdin])
+		_, _ = streams[corev1.StreamTypeStdout].Write(append([]byte("got "), request...))
+		_ = streams[corev1.StreamTypeStdout].Close()
+		_ = streams[corev1.StreamTypeError].Close()
+		<-conn.CloseChan()
+	}))
+	t.Cleanup(server.Close)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	var out bytes.Buffer
+	err := podExec(&rest.Config{Host: server.URL})(ctx, client.ObjectKey{Namespace: "web", Name: "relay"}, []string{"/bedrock", "relay"}, strings.NewReader("request"), &out)
+	if err != nil || out.String() != "got request" {
+		t.Fatalf("out %q, error %v", out.String(), err)
+	}
+	if want := "POST /api/v1/namespaces/web/pods/relay/exec /bedrock relay"; asked != want {
+		t.Fatalf("asked %q, want %q", asked, want)
 	}
 }

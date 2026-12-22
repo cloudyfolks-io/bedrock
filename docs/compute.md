@@ -308,9 +308,9 @@ own pod. So the proxy starts a relay pod for each connection:
   nothing and has no token.
 - The proxy opens the connection with `pods/exec` of `bedrock relay dial`
   in that pod.
-- The pod ends with the connection, and after 12 hours at the latest. The
-  next port forward in the namespace removes a relay pod that a stopped
-  proxy left behind.
+- The pod ends with the connection, and after 12 hours at the latest. A
+  relay pod of a stopped proxy ends when the VM closes the connection, and
+  the next port forward in the namespace removes it.
 
 The traffic to the VM comes from the address of the relay pod. A security
 group of the VM must allow the port from the Subnet.
