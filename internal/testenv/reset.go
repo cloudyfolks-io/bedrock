@@ -34,6 +34,7 @@ var serverOwned = []string{
 	registry + "flowschemas/",
 	registry + "leases/kube-system/apiserver-",
 	registry + "masterleases/",
+	registry + "peerserverleases/",
 	registry + "prioritylevelconfigurations/",
 	registry + "servicecidrs/kubernetes",
 	registry + "services/endpoints/default/kubernetes",
@@ -100,7 +101,7 @@ func (p *plane) remember() error {
 		return err
 	}
 	p.baseline = known
-	p.crds, err = p.crdGenerations()
+	p.crds, err = p.crdVersions()
 	return err
 }
 
@@ -148,7 +149,8 @@ func (p *plane) builtInParamKind() (string, error) {
 	return "", nil
 }
 
-func (p *plane) crdGenerations() (map[string]int64, error) {
+// crdVersions returns what changes when a definition gets another spec, is deleted or is created again.
+func (p *plane) crdVersions() (map[string]string, error) {
 	c, err := metadata.NewForConfig(p.adminConfig())
 	if err != nil {
 		return nil, err
@@ -158,14 +160,11 @@ func (p *plane) crdGenerations() (map[string]int64, error) {
 	if err != nil {
 		return nil, err
 	}
-	generations := make(map[string]int64, len(list.Items))
+	versions := make(map[string]string, len(list.Items))
 	for _, crd := range list.Items {
-		generations[crd.Name] = crd.Generation
-		if crd.DeletionTimestamp != nil {
-			generations[crd.Name] = -1
-		}
+		versions[crd.Name] = fmt.Sprint(crd.UID, crd.Generation, crd.DeletionTimestamp != nil)
 	}
-	return generations, nil
+	return versions, nil
 }
 
 func (p *plane) adminConfig() *rest.Config {
@@ -175,14 +174,18 @@ func (p *plane) adminConfig() *rest.Config {
 }
 
 // reset undoes everything that the last test changed. After an error the control plane must not be used again.
-func (p *plane) reset() error {
+func (p *plane) reset(seen traces) error {
+	if seen.lasting != "" {
+		return fmt.Errorf("the test did %s", seen.lasting)
+	}
 	records, err := p.store.records(true)
 	if err != nil {
 		return err
 	}
 	var undo []operation
 	var added []string
-	var crdsTouched, accessTouched, policiesTouched bool
+	var crdsTouched bool
+	accessTouched, policiesTouched := seen.access, seen.policies
 	note := func(key string) error {
 		if hasAnyPrefix(key, irreversible) {
 			return fmt.Errorf("the test changed %s", key)
@@ -197,8 +200,8 @@ func (p *plane) reset() error {
 			continue
 		}
 		if name, isCRD := strings.CutPrefix(key, crdRegistry); isCRD && known {
+			// Its spec is checked below. The rest, such as labels, can be put back.
 			crdsTouched = true
-			continue
 		} else if isCRD {
 			added = append(added, name)
 		}
@@ -224,12 +227,12 @@ func (p *plane) reset() error {
 		undo = append(undo, putKey(key, before.value))
 	}
 	if crdsTouched {
-		generations, err := p.crdGenerations()
+		versions, err := p.crdVersions()
 		if err != nil {
 			return err
 		}
-		for name, generation := range p.crds {
-			if generations[name] != generation {
+		for name, version := range p.crds {
+			if versions[name] != version {
 				return fmt.Errorf("the test changed the custom resource definition %s", name)
 			}
 		}
@@ -247,7 +250,8 @@ func (p *plane) reset() error {
 	if err != nil {
 		return err
 	}
-	if err := p.store.apply(undo); err != nil {
+	restored, err := p.store.apply(undo)
+	if err != nil {
 		return err
 	}
 	if err := p.settleDefinitions(served); err != nil {
@@ -263,23 +267,31 @@ func (p *plane) reset() error {
 			return fmt.Errorf("wait for the admission policies: %w", err)
 		}
 	}
-	return p.refresh()
-}
-
-// refresh takes over the revisions of the restored objects, so the next reset leaves them alone.
-func (p *plane) refresh() error {
-	records, err := p.store.records(true)
+	records, err = p.store.records(true)
 	if err != nil {
 		return err
 	}
-	for key, current := range records {
-		before, known := p.baseline[key]
-		if known {
-			before.revision = current.revision
-			p.baseline[key] = before
-		} else if !hasAnyPrefix(key, serverOwned) {
+	return p.takeOver(records, restored)
+}
+
+// takeOver makes the revisions of the restored objects the new baseline. Any other difference is a late change.
+func (p *plane) takeOver(records map[string]record, restored map[string]int64) error {
+	for key := range records {
+		if _, known := p.baseline[key]; !known && !hasAnyPrefix(key, serverOwned) {
 			return fmt.Errorf("%s appeared after the reset", key)
 		}
+	}
+	for key, before := range p.baseline {
+		if hasAnyPrefix(key, serverOwned) {
+			continue
+		}
+		if revision, ok := restored[key]; ok {
+			before.revision = revision
+		}
+		if records[key].revision != before.revision {
+			return fmt.Errorf("%s changed after the reset", key)
+		}
+		p.baseline[key] = before
 	}
 	return nil
 }
@@ -377,12 +389,10 @@ func (p *plane) settleAccess() error {
 			return err
 		}
 	}
-	return p.store.apply([]operation{
-		deleteKey(registry + "clusterroles/" + name),
-		deleteKey(registry + "clusterrolebindings/" + name),
-		deleteKey(registry + "roles/default/" + name),
-		deleteKey(registry + "rolebindings/default/" + name),
-	})
+	return p.store.remove(
+		registry+"clusterroles/"+name, registry+"clusterrolebindings/"+name,
+		registry+"roles/default/"+name, registry+"rolebindings/default/"+name,
+	)
 }
 
 func refusal(name string, rule admissionv1.Rule) (*admissionv1.ValidatingAdmissionPolicy, *admissionv1.ValidatingAdmissionPolicyBinding) {
@@ -441,8 +451,5 @@ func (p *plane) settlePolicies() error {
 	if err != nil {
 		return err
 	}
-	return p.store.apply([]operation{
-		deleteKey(registry + "validatingadmissionpolicies/" + name),
-		deleteKey(registry + "validatingadmissionpolicybindings/" + name),
-	})
+	return p.store.remove(registry+"validatingadmissionpolicies/"+name, registry+"validatingadmissionpolicybindings/"+name)
 }

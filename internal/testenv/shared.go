@@ -66,7 +66,7 @@ func Start(t testing.TB, options Options) *rest.Config {
 	t.Cleanup(func() {
 		err := access.close()
 		if err == nil {
-			err = p.reset()
+			err = p.reset(access.seen)
 		}
 		if err != nil {
 			t.Logf("the next test starts a new control plane: %v", err)
@@ -155,7 +155,7 @@ type plane struct {
 	config    *rest.Config
 	store     store
 	baseline  map[string]record
-	crds      map[string]int64
+	crds      map[string]string
 	sentinels int
 }
 

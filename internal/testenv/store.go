@@ -86,21 +86,49 @@ func (s store) records(keysOnly bool) (map[string]record, error) {
 	return records, nil
 }
 
-func (s store) apply(operations []operation) error {
+// apply returns the new revision of every key that it put.
+func (s store) apply(operations []operation) (map[string]int64, error) {
+	put := map[string]int64{}
 	for len(operations) > 0 {
 		size := min(len(operations), transactionSize)
 		var out struct {
+			Header struct {
+				Revision string `json:"revision"`
+			} `json:"header"`
 			Succeeded bool `json:"succeeded"`
 		}
 		if err := s.call("/v3/kv/txn", map[string]any{"success": operations[:size]}, &out); err != nil {
-			return err
+			return nil, err
 		}
 		if !out.Succeeded {
-			return fmt.Errorf("etcd did not apply %d operations", size)
+			return nil, fmt.Errorf("etcd did not apply %d operations", size)
+		}
+		revision, err := strconv.ParseInt(out.Header.Revision, 10, 64)
+		if err != nil {
+			return nil, err
+		}
+		for _, done := range operations[:size] {
+			if done.Put == nil {
+				continue
+			}
+			key, err := base64.StdEncoding.DecodeString(done.Put.Key)
+			if err != nil {
+				return nil, err
+			}
+			put[string(key)] = revision
 		}
 		operations = operations[size:]
 	}
-	return nil
+	return put, nil
+}
+
+func (s store) remove(keys ...string) error {
+	operations := make([]operation, len(keys))
+	for i, key := range keys {
+		operations[i] = deleteKey(key)
+	}
+	_, err := s.apply(operations)
+	return err
 }
 
 func (s store) call(path string, in, out any) error {
