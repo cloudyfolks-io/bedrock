@@ -25,10 +25,10 @@ The condition `Ready` shows the reason `NotInProject`.
 | `resources` | `requests` and `limits` for `cpu` and `memory`. The defaults are 100m, 500m, 128Mi and 512Mi. A request cannot be above its limit. A limit cannot be above 32 CPUs or 256Gi. |
 | `replicas` | From 0 to 20. Without `replicas` and without `autoscale` the container has one replica. |
 | `strategy` | `Recreate` or `RollingUpdate`. |
-| `fsGroup` | The group of the mounted volumes. |
+| `fsGroup` | An additional group of the processes of the container. It cannot be set together with `shares`. |
 | `probes` | `liveness` and `readiness`. Each has one `exec`, `httpGet`, `tcpSocket` or `grpc` handler. Network handlers need tenant management networking. |
 | `autoscale` | `min`, `max`, `cpuPercent` and `memoryPercent`. |
-| `volumes` | At most 8 Volumes with a `volumeRef` and a `mountPath`. |
+| `shares` | At most 8 FileShares with a `shareRef` and a `mountPath`. See [File shares](#file-shares). |
 | `imagePullSecrets` | Names of Secrets of the type `kubernetes.io/dockerconfigjson` in the namespace. The node pulls the image at each start of a pod, so the registry checks these credentials each time. |
 | `network` | `subnetRef` (the default is `default`), an optional `address` or `addresses`, and `securityGroups`. |
 
@@ -40,10 +40,11 @@ A reference must not hold `/`, `,`, `{`, a space or an upper-case letter.
 These rules are checked by the API server.
 
 - `replicas` and `autoscale` exclude each other.
-- An `address` and `volumes` need `replicas` of at most 1 and no `autoscale`.
+- An `address` needs `replicas` of at most 1 and no `autoscale`.
 - `addresses` and `address` exclude each other.
 - `addresses` need `replicas` of at most the number of entries and no `autoscale`.
-- An `address`, `addresses` and `volumes` need the strategy `Recreate`.
+- An `address` and `addresses` need the strategy `Recreate`.
+- `fsGroup` cannot be set together with `shares`.
 - A probe needs exactly one handler. An `exec` handler needs a command. A network handler needs a numeric port from 1 to 65535.
 
 The operator checks these rules after the API server.
@@ -135,15 +136,32 @@ Fabric gives each pod the first address of the list that no other pod holds (`pk
 The same rules as for `address` apply to every entry: `AddressOutsideSubnet`, `AddressReserved` and `AddressInUse`.
 An older Container that pins an entry, as `address` or in `addresses`, keeps it.
 
-## Volumes
+## File shares
 
-A Volume of a Container must have the storage class `filesystem`.
-The reason is `VolumeClassUnsupported` for another class.
-A Volume has one holder, a VM or a Container. The oldest user is the holder.
-The reason `VolumeInUse` shows another holder, for example `Container/web`.
-`Volume.status.attachedTo` shows `Container/<name>`.
-The Volume cannot be deleted while a Container uses it.
-Delete the Container to free the Volume. The data stays.
+A Container mounts FileShares of its namespace. See [File shares](storage.md#file-shares).
+A Container cannot mount a Volume. A Volume is a block disk for a virtual machine.
+
+```yaml
+spec:
+  image: docker.io/library/nginx:1
+  replicas: 3
+  shares:
+    - shareRef: web-data
+      mountPath: /data
+```
+
+Many Containers and many replicas use one share at the same time.
+The share does not limit `replicas`, `autoscale` or the strategy.
+
+The Container waits while a share is missing or not ready.
+The reasons are `ShareNotFound` and `ShareNotReady`.
+A share cannot be deleted while a Container names it.
+
+A pod with a share has the `fsGroup` 107 and the `fsGroupChangePolicy` `OnRootMismatch`.
+The first mount gives the empty root of the share to the group 107 and sets the setgid bit.
+So every container can create files there, and new files and directories get the group 107.
+Later mounts change nothing.
+A file has the user and the mode that its writer gave it. With the common mode 0644 a container of another user can read the file but cannot change it.
 
 ## Autoscale
 
@@ -211,10 +229,10 @@ The addon `kata` creates the RuntimeClass `kata`. See `docs/addons.md`.
 
 ## Limits
 
-- At most 20 replicas, 8 ports, 8 volumes and 8 security groups.
+- At most 20 replicas, 8 ports, 8 file shares and 8 security groups.
 - One container in a pod. The container is named `app`.
 - Network probes require tenant management networking; the one-interface path supports `exec` only.
-- A Container with an `address` or with `volumes` has at most one replica. A Container with `addresses` has at most as many replicas as entries.
+- A Container with an `address` has at most one replica. A Container with `addresses` has at most as many replicas as entries.
 - The quota key `count/containers.compute.cloudyfolks.io` limits the number of Containers of a project. The quota of memory and CPU counts the requests of the pods and the overhead of Kata.
 - The cluster setting selects the interface model. Custom domains, ingress, container plans and revisions are not part of the Container kind.
 
@@ -233,9 +251,8 @@ Run `kubectl describe container <name>` and read the condition `Ready`.
 | `AddressInUse` | Another Container or pod holds the `address`. | Use another address or delete the other object. |
 | `SecurityGroupNotReady` | A named SecurityGroup is missing or not ready. | Create the group or check its condition. |
 | `WaitingForDefaultSecurityGroup` | The default group of the project does not exist yet. | Wait. The operator creates it. |
-| `VolumeNotFound` | A Volume does not exist. | Check `volumes[].volumeRef`. |
-| `VolumeInUse` | A VM or another Container holds the Volume. | Free the Volume or use another one. |
-| `VolumeClassUnsupported` | The Volume has not the storage class `filesystem`. | Create the Volume with the storage class `filesystem`. |
+| `ShareNotFound` | A FileShare does not exist. | Check `shares[].shareRef`. |
+| `ShareNotReady` | A FileShare is not ready, or it is being deleted. | Check the FileShare condition. |
 | `RuntimeUnavailable` | The RuntimeClass of the Setting does not exist. | Turn on the addon `kata` on a host with KVM, or set the Setting to `none` on a cluster with no KVM. |
 | `PullSecretNotFound` | A pull Secret does not exist. | Create the Secret or correct `imagePullSecrets`. |
 | `SecretTypeInvalid` | A pull Secret is not of the type `kubernetes.io/dockerconfigjson` or `kubernetes.io/dockercfg`. A Secret of an adopted registry robot has no password. | Correct the Secret. For an adopted robot, set a new value of the annotation `bedrock.cloudyfolks.io/reset-secret` on the `RegistryCredential`. |

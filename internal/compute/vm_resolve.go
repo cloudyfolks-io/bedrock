@@ -38,23 +38,22 @@ func EffectiveNetworks(vm computev1.VirtualMachine) []computev1.VMNetwork {
 	return vm.Spec.Networks
 }
 
+// VolumeOwner is the virtual machine that holds the volume: the oldest one that lists it.
 func VolumeOwner(vms []computev1.VirtualMachine, volume string) string {
-	holder, held := container.VolumeHolder(volume, vms, nil)
-	if !held {
+	var owner *computev1.VirtualMachine
+	for index := range vms {
+		vm := &vms[index]
+		if !slices.Contains(computev1.VolumeRefs(*vm), volume) {
+			continue
+		}
+		if owner == nil || network.Older(vm, owner) || (network.CompareAge(vm, owner) == 0 && vm.Name < owner.Name) {
+			owner = vm
+		}
+	}
+	if owner == nil {
 		return ""
 	}
-	return holder.Name
-}
-
-func VolumeConsumer(vms []computev1.VirtualMachine, containers []computev1.Container, volume string) string {
-	holder, held := container.VolumeHolder(volume, vms, containers)
-	switch {
-	case !held:
-		return ""
-	case holder.Kind == container.Kind:
-		return holder.String()
-	}
-	return holder.Name
+	return owner.Name
 }
 
 func (r *VirtualMachineReconciler) resolve(ctx context.Context, vm computev1.VirtualMachine, labels map[string]string) (RenderInput, *Gate, error) {

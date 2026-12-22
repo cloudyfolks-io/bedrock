@@ -217,11 +217,19 @@ func setRuntimeSetting(t testing.TB, c client.Client, value string) {
 	t.Cleanup(func() { _ = c.Delete(ctx, &platformv1.Setting{ObjectMeta: metav1.ObjectMeta{Name: RuntimeSetting}}) })
 }
 
-func createVolume(t testing.TB, c client.Client, namespace, name, class string) {
+// createShare makes a FileShare whose controller reported the given Ready status.
+func createShare(t testing.TB, c client.Client, namespace, name string, ready metav1.ConditionStatus) {
 	t.Helper()
-	createObject(t, c, &storagev1.Volume{
+	share := &storagev1.FileShare{
 		ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name},
-		Spec:       storagev1.VolumeSpec{SizeGi: 10, StorageClass: class},
+		Spec:       storagev1.FileShareSpec{SizeGi: 1},
+	}
+	createObject(t, c, share)
+	if ready == "" {
+		return
+	}
+	updateStatus(t, c, share, func(s *storagev1.FileShare) {
+		s.Status.Conditions = []metav1.Condition{{Type: commonv1.ConditionReady, Status: ready, Reason: "Test", LastTransitionTime: metav1.Now()}}
 	})
 }
 

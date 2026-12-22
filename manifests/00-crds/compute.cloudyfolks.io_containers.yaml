@@ -160,7 +160,8 @@ spec:
                 - name
                 x-kubernetes-list-type: map
               fsGroup:
-                description: The group ID that owns the mounted volumes.
+                description: The group ID that owns the mounted volumes. A container
+                  with shares always uses the group 107.
                 format: int64
                 minimum: 0
                 type: integer
@@ -509,40 +510,40 @@ spec:
                 - message: limits.memory must be at most 256Gi
                   rule: '!has(self.limits) || !has(self.limits.memory) || quantity(string(self.limits.memory)).compareTo(quantity(''256Gi''))
                     <= 0'
-              strategy:
-                description: 'How a change is rolled out: Recreate or RollingUpdate.'
-                enum:
-                - Recreate
-                - RollingUpdate
-                type: string
-              volumes:
-                description: Volumes to mount.
+              shares:
+                description: FileShares to mount.
                 items:
-                  description: A Volume that the container mounts.
+                  description: A FileShare that the container mounts.
                   properties:
                     mountPath:
                       description: Where it is mounted.
                       maxLength: 4096
                       pattern: ^/[^:]+$
                       type: string
-                    volumeRef:
-                      description: The name of the Volume.
-                      maxLength: 253
+                    shareRef:
+                      description: The name of the FileShare.
+                      maxLength: 36
                       minLength: 1
-                      pattern: ^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$
+                      pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
                       type: string
                   required:
                   - mountPath
-                  - volumeRef
+                  - shareRef
                   type: object
                 maxItems: 8
                 type: array
                 x-kubernetes-list-type: atomic
                 x-kubernetes-validations:
-                - message: a volume can be listed once
-                  rule: self.all(a, self.exists_one(b, b.volumeRef == a.volumeRef))
+                - message: a file share can be listed once
+                  rule: self.all(a, self.exists_one(b, b.shareRef == a.shareRef))
                 - message: a mount path can be used once
                   rule: self.all(a, self.exists_one(b, b.mountPath == a.mountPath))
+              strategy:
+                description: 'How a change is rolled out: Recreate or RollingUpdate.'
+                enum:
+                - Recreate
+                - RollingUpdate
+                type: string
             required:
             - image
             type: object
@@ -556,13 +557,11 @@ spec:
                 and no autoscale
               rule: '!has(self.network.addresses) || (!has(self.autoscale) && (has(self.replicas)
                 ? self.replicas : 1) <= self.network.addresses.size())'
-            - message: volumes need replicas of at most 1 and no autoscale
-              rule: '!has(self.volumes) || self.volumes.size() == 0 || (!has(self.autoscale)
-                && (!has(self.replicas) || self.replicas <= 1))'
-            - message: address, addresses and volumes need the strategy Recreate
+            - message: fsGroup cannot be set together with shares
+              rule: '!has(self.shares) || self.shares.size() == 0 || !has(self.fsGroup)'
+            - message: address and addresses need the strategy Recreate
               rule: '!has(self.strategy) || self.strategy == ''Recreate'' || (!has(self.network.address)
-                && !has(self.network.addresses) && (!has(self.volumes) || self.volumes.size()
-                == 0))'
+                && !has(self.network.addresses))'
           status:
             description: The observed state of the container.
             properties:

@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strings"
 
 	corev1 "k8s.io/api/core/v1"
 	storagev1 "k8s.io/api/storage/v1"
@@ -76,9 +75,8 @@ func (r *VolumeReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 
 // volumeHolders is one read of everything that can hold a volume in a namespace.
 type volumeHolders struct {
-	vms        []computev1.VirtualMachine
-	containers []computev1.Container
-	instances  []unstructured.Unstructured
+	vms       []computev1.VirtualMachine
+	instances []unstructured.Unstructured
 }
 
 func listVolumeHolders(ctx context.Context, c client.Reader, namespace string) (volumeHolders, error) {
@@ -86,19 +84,15 @@ func listVolumeHolders(ctx context.Context, c client.Reader, namespace string) (
 	if err := c.List(ctx, &vms, client.InNamespace(namespace)); err != nil {
 		return volumeHolders{}, err
 	}
-	var containers computev1.ContainerList
-	if err := c.List(ctx, &containers, client.InNamespace(namespace)); err != nil {
-		return volumeHolders{}, err
-	}
 	instances, err := container.ListInstances(ctx, c, namespace)
-	return volumeHolders{vms: vms.Items, containers: containers.Items, instances: instances}, err
+	return volumeHolders{vms: vms.Items, instances: instances}, err
 }
 
 func (h volumeHolders) owner(volume string) string {
 	if mounted := container.InstanceMounting(h.instances, volume); mounted != "" {
 		return mounted
 	}
-	return VolumeConsumer(h.vms, h.containers, volume)
+	return VolumeOwner(h.vms, volume)
 }
 
 func (r *VolumeReconciler) addFinalizer(ctx context.Context, volume bedrockstoragev1.Volume) (bedrockstoragev1.Volume, error) {
@@ -134,16 +128,9 @@ func (r *VolumeReconciler) release(ctx context.Context, volume bedrockstoragev1.
 		return nil
 	}
 	if owner != "" {
-		return r.writeStatus(ctx, volume, volumeOutcome{Gate: gateOf(ReasonInUse, "%s uses the volume", describeConsumer(owner)), AttachedTo: owner, Phase: computev1.VolumePhaseInUse})
+		return r.writeStatus(ctx, volume, volumeOutcome{Gate: gateOf(ReasonInUse, "the virtual machine %q uses the volume", owner), AttachedTo: owner, Phase: computev1.VolumePhaseInUse})
 	}
 	return r.removeFinalizer(ctx, volume)
-}
-
-func describeConsumer(owner string) string {
-	if name, isContainer := strings.CutPrefix(owner, container.Kind+"/"); isContainer {
-		return fmt.Sprintf("the container %q", name)
-	}
-	return fmt.Sprintf("the virtual machine %q", owner)
 }
 
 func (r *VolumeReconciler) converge(ctx context.Context, volume bedrockstoragev1.Volume, labels map[string]string, owner string) (volumeOutcome, error) {
@@ -357,7 +344,6 @@ func (r *VolumeReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Owns(emptyOf(dataVolumeGVK)).
 		Watches(&corev1.PersistentVolumeClaim{}, handler.EnqueueRequestsFromMapFunc(sameName)).
 		Watches(&computev1.VirtualMachine{}, handler.EnqueueRequestsFromMapFunc(listedVolumes)).
-		Watches(&computev1.Container{}, handler.EnqueueRequestsFromMapFunc(containerVolumes)).
 		Watches(&bedrockstoragev1.VolumeSnapshot{}, handler.EnqueueRequestsFromMapFunc(r.cloningFrom)).
 		Watches(emptyOf(kubeVirtVMIGVK), handler.EnqueueRequestsFromMapFunc(mountedVolumes)).
 		Complete(r)
@@ -388,18 +374,6 @@ func listedVolumes(_ context.Context, obj client.Object) []reconcile.Request {
 	requests := make([]reconcile.Request, 0, len(refs))
 	for _, ref := range refs {
 		requests = append(requests, reconcile.Request{NamespacedName: client.ObjectKey{Namespace: vm.Namespace, Name: ref}})
-	}
-	return requests
-}
-
-func containerVolumes(_ context.Context, obj client.Object) []reconcile.Request {
-	c, ok := obj.(*computev1.Container)
-	if !ok {
-		return nil
-	}
-	requests := make([]reconcile.Request, 0, len(c.Spec.Volumes))
-	for _, mount := range c.Spec.Volumes {
-		requests = append(requests, reconcile.Request{NamespacedName: client.ObjectKey{Namespace: c.Namespace, Name: mount.VolumeRef}})
 	}
 	return requests
 }

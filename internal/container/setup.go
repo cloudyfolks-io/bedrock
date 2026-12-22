@@ -47,7 +47,7 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Watches(&corev1.Pod{}, handler.EnqueueRequestsFromMapFunc(containerOfPod)).
 		Watches(&networkv1.Subnet{}, handler.EnqueueRequestsFromMapFunc(r.containersOf(usesSubnet))).
 		Watches(&networkv1.SecurityGroup{}, handler.EnqueueRequestsFromMapFunc(r.containersOf(usesGroup))).
-		Watches(&storagev1.Volume{}, handler.EnqueueRequestsFromMapFunc(r.containersOf(usesVolume))).
+		Watches(&storagev1.FileShare{}, handler.EnqueueRequestsFromMapFunc(r.containersOf(UsesShare))).
 		Watches(&nodev1.RuntimeClass{}, handler.EnqueueRequestsFromMapFunc(r.allContainers)).
 		Watches(&platformv1.Cluster{}, handler.EnqueueRequestsFromMapFunc(r.allContainers)).
 		Watches(&platformv1.Setting{}, handler.EnqueueRequestsFromMapFunc(r.allContainers), builder.WithPredicates(predicate.NewPredicateFuncs(func(obj client.Object) bool {
@@ -72,8 +72,9 @@ func usesGroup(c computev1.Container, name string) bool {
 	return slices.Contains(c.Spec.Network.SecurityGroups, name)
 }
 
-func usesVolume(c computev1.Container, name string) bool {
-	return slices.ContainsFunc(c.Spec.Volumes, func(v computev1.ContainerVolume) bool { return v.VolumeRef == name })
+// UsesShare says whether the container mounts the FileShare.
+func UsesShare(c computev1.Container, name string) bool {
+	return slices.ContainsFunc(c.Spec.Shares, func(mount computev1.ContainerShare) bool { return mount.ShareRef == name })
 }
 
 func (r *Reconciler) containersOf(uses containerFilter) handler.MapFunc {

@@ -135,9 +135,18 @@ func TestContainerValidation(t *testing.T) {
 	pinned.Spec.Strategy = "Recreate"
 	createValid(t, c, pinned)
 
-	withVolume := validContainer("with-volume")
-	withVolume.Spec.Volumes = []computev1.ContainerVolume{{VolumeRef: "data", MountPath: "/data"}}
-	createValid(t, c, withVolume)
+	shared := validContainer("with-shares")
+	shared.Spec.FSGroup = nil
+	shared.Spec.Replicas = ptr.To(int32(3))
+	shared.Spec.Strategy = "RollingUpdate"
+	shared.Spec.Shares = []computev1.ContainerShare{{ShareRef: "data", MountPath: "/data"}, {ShareRef: "cache", MountPath: "/cache"}}
+	createValid(t, c, shared)
+
+	scaledShare := validContainer("autoscaled-share")
+	scaledShare.Spec.FSGroup = nil
+	scaledShare.Spec.Autoscale = &computev1.ContainerAutoscale{Min: 1, Max: 3}
+	scaledShare.Spec.Shares = []computev1.ContainerShare{{ShareRef: "data", MountPath: "/data"}}
+	createValid(t, c, scaledShare)
 }
 
 func TestContainerRefusesWrongMixes(t *testing.T) {
@@ -160,22 +169,13 @@ func TestContainerRefusesWrongMixes(t *testing.T) {
 			x.Spec.Autoscale = &computev1.ContainerAutoscale{Min: 1, Max: 3}
 		}, "address needs replicas of at most 1 and no autoscale"},
 		{"address-not-ipv4", func(x *computev1.Container) { x.Spec.Network.Address = "fd00::1" }, "address must be an IPv4 address"},
-		{"volume-with-two-replicas", func(x *computev1.Container) {
-			x.Spec.Volumes = []computev1.ContainerVolume{{VolumeRef: "data", MountPath: "/data"}}
-			x.Spec.Replicas = ptr.To(int32(2))
-		}, "volumes need replicas of at most 1 and no autoscale"},
-		{"volume-with-autoscale", func(x *computev1.Container) {
-			x.Spec.Volumes = []computev1.ContainerVolume{{VolumeRef: "data", MountPath: "/data"}}
-			x.Spec.Autoscale = &computev1.ContainerAutoscale{Min: 1, Max: 3}
-		}, "volumes need replicas of at most 1 and no autoscale"},
+		{"share-with-fs-group", func(x *computev1.Container) {
+			x.Spec.Shares = []computev1.ContainerShare{{ShareRef: "data", MountPath: "/data"}}
+		}, "fsGroup cannot be set together with shares"},
 		{"pinned-rolling-update", func(x *computev1.Container) {
 			x.Spec.Network.Address = "10.0.0.50"
 			x.Spec.Strategy = "RollingUpdate"
-		}, "address, addresses and volumes need the strategy Recreate"},
-		{"volume-rolling-update", func(x *computev1.Container) {
-			x.Spec.Volumes = []computev1.ContainerVolume{{VolumeRef: "data", MountPath: "/data"}}
-			x.Spec.Strategy = "RollingUpdate"
-		}, "address, addresses and volumes need the strategy Recreate"},
+		}, "address and addresses need the strategy Recreate"},
 		{"addresses-with-too-many-replicas", func(x *computev1.Container) {
 			x.Spec.Network.Addresses = []string{"10.0.0.50", "10.0.0.51"}
 			x.Spec.Replicas = ptr.To(int32(3))
@@ -188,7 +188,7 @@ func TestContainerRefusesWrongMixes(t *testing.T) {
 		{"addresses-rolling-update", func(x *computev1.Container) {
 			x.Spec.Network.Addresses = []string{"10.0.0.50", "10.0.0.51"}
 			x.Spec.Strategy = "RollingUpdate"
-		}, "address, addresses and volumes need the strategy Recreate"},
+		}, "address and addresses need the strategy Recreate"},
 		{"address-and-addresses", func(x *computev1.Container) {
 			x.Spec.Network.Address = "10.0.0.50"
 			x.Spec.Network.Addresses = []string{"10.0.0.51"}
@@ -240,20 +240,28 @@ func TestContainerRefusesWrongMixes(t *testing.T) {
 		{"autoscale-percent", func(x *computev1.Container) {
 			x.Spec.Autoscale = &computev1.ContainerAutoscale{Min: 1, Max: 3, CPUPercent: ptr.To(int32(101))}
 		}, "spec.autoscale.cpuPercent"},
-		{"too-many-volumes", func(x *computev1.Container) {
+		{"too-many-shares", func(x *computev1.Container) {
+			x.Spec.FSGroup = nil
 			for i := 0; i < 9; i++ {
-				x.Spec.Volumes = append(x.Spec.Volumes, computev1.ContainerVolume{VolumeRef: "v" + string(rune('a'+i)), MountPath: "/m" + string(rune('a'+i))})
+				x.Spec.Shares = append(x.Spec.Shares, computev1.ContainerShare{ShareRef: "s" + string(rune('a'+i)), MountPath: "/m" + string(rune('a'+i))})
 			}
-		}, "spec.volumes"},
-		{"duplicate-volume", func(x *computev1.Container) {
-			x.Spec.Volumes = []computev1.ContainerVolume{{VolumeRef: "data", MountPath: "/a"}, {VolumeRef: "data", MountPath: "/b"}}
-		}, "a volume can be listed once"},
+		}, "spec.shares"},
+		{"duplicate-share", func(x *computev1.Container) {
+			x.Spec.FSGroup = nil
+			x.Spec.Shares = []computev1.ContainerShare{{ShareRef: "data", MountPath: "/a"}, {ShareRef: "data", MountPath: "/b"}}
+		}, "a file share can be listed once"},
 		{"duplicate-mount-path", func(x *computev1.Container) {
-			x.Spec.Volumes = []computev1.ContainerVolume{{VolumeRef: "one", MountPath: "/a"}, {VolumeRef: "two", MountPath: "/a"}}
+			x.Spec.FSGroup = nil
+			x.Spec.Shares = []computev1.ContainerShare{{ShareRef: "one", MountPath: "/a"}, {ShareRef: "two", MountPath: "/a"}}
 		}, "a mount path can be used once"},
 		{"relative-mount-path", func(x *computev1.Container) {
-			x.Spec.Volumes = []computev1.ContainerVolume{{VolumeRef: "data", MountPath: "data"}}
-		}, "spec.volumes[0].mountPath"},
+			x.Spec.FSGroup = nil
+			x.Spec.Shares = []computev1.ContainerShare{{ShareRef: "data", MountPath: "data"}}
+		}, "spec.shares[0].mountPath"},
+		{"share-name-too-long", func(x *computev1.Container) {
+			x.Spec.FSGroup = nil
+			x.Spec.Shares = []computev1.ContainerShare{{ShareRef: strings.Repeat("a", 37), MountPath: "/data"}}
+		}, "spec.shares[0].shareRef"},
 		{"too-many-groups", func(x *computev1.Container) {
 			x.Spec.Network.SecurityGroups = []string{"a", "b", "c", "d", "e", "f", "g", "h", "i"}
 		}, "spec.network.securityGroups"},

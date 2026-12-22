@@ -108,7 +108,7 @@ func retryFor(gate *Gate) time.Duration {
 		return 0
 	}
 	switch gate.Reason {
-	case ReasonAddressInUse, ReasonWaitingForDefaultGroup, ReasonVolumeInUse, ReasonRuntimeUnavailable, ReasonSubnetNotReady, ReasonSecurityGroupNotReady:
+	case ReasonAddressInUse, ReasonWaitingForDefaultGroup, ReasonRuntimeUnavailable, ReasonSubnetNotReady, ReasonSecurityGroupNotReady:
 		return applyFailureRetry
 	}
 	return 0

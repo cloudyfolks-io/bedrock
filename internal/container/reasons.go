@@ -13,9 +13,8 @@ const (
 	ReasonAddressInUse           = network.ReasonAddressInUse
 	ReasonSecurityGroupNotReady  = "SecurityGroupNotReady"
 	ReasonWaitingForDefaultGroup = "WaitingForDefaultSecurityGroup"
-	ReasonVolumeNotFound         = "VolumeNotFound"
-	ReasonVolumeInUse            = "VolumeInUse"
-	ReasonVolumeClassUnsupported = "VolumeClassUnsupported"
+	ReasonShareNotFound          = "ShareNotFound"
+	ReasonShareNotReady          = "ShareNotReady"
 	ReasonRuntimeUnavailable     = "RuntimeUnavailable"
 	ReasonPullSecretNotFound     = "PullSecretNotFound"
 	ReasonApplyFailed            = "ApplyFailed"
@@ -48,7 +47,7 @@ func Reasons() []string {
 		ReasonNotInProject, ReasonInvalidSpec, ReasonSubnetNotFound, ReasonSubnetNotReady,
 		ReasonAddressOutsideSubnet, ReasonAddressReserved, ReasonAddressInUse,
 		ReasonSecurityGroupNotReady, ReasonWaitingForDefaultGroup,
-		ReasonVolumeNotFound, ReasonVolumeInUse, ReasonVolumeClassUnsupported,
+		ReasonShareNotFound, ReasonShareNotReady,
 		ReasonRuntimeUnavailable, ReasonPullSecretNotFound, ReasonApplyFailed, ReasonNameConflict,
 		ReasonQuotaExceeded, ReasonDeploying, ReasonRunning, ReasonStopped, ReasonFailed, ReasonImagePullFailed, ReasonContainerConfigError,
 	}
