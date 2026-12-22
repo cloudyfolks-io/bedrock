@@ -46,7 +46,7 @@ const (
 	ldapUser         = "ldap-e2e-operator"
 	ldapPassword     = "ldap-e2e-operator-pw"
 	lockoutUser      = "lockout-target"
-	lockoutPassword  = "lockout-target-pw"
+	lockoutPassword  = "s3cret-e2e-passphrase"
 	disableDeadline  = 60 * time.Second
 	devicePrompt     = time.Minute
 	deviceApproval   = 2 * time.Minute

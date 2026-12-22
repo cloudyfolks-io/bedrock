@@ -118,6 +118,9 @@ func (m passwordMethod) recordSuccess(ctx context.Context, user v1alpha1.User, n
 }
 
 func SetPassword(ctx context.Context, c client.Client, random io.Reader, user v1alpha1.User, password string) error {
+	if err := CheckPassword(user, password); err != nil {
+		return err
+	}
 	hash, err := secret.Hash(random, secret.DefaultParams, password)
 	if err != nil {
 		return err

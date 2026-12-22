@@ -299,6 +299,20 @@ func TestResetPassword(t *testing.T) {
 	}
 }
 
+func TestResetPasswordNeverHoldsAOneLetterUserName(t *testing.T) {
+	c, newClient := resetEnv(t)
+	createTestUser(t, c, v1alpha1.UserSpec{Username: "a", Methods: []string{v1alpha1.MethodPassword}})
+	for range 8 {
+		var out, errOut bytes.Buffer
+		if code := RunResetPassword(context.Background(), []string{"a", "--kubeconfig", "/unused/admin.conf"}, newClient, rand.Reader, &out, &errOut); code != 0 {
+			t.Fatalf("exit %d stderr %s", code, errOut.String())
+		}
+		if password := strings.TrimPrefix(out.String(), "password: "); strings.ContainsAny(password, "aA") {
+			t.Fatalf("the generated password holds the user name: %q", password)
+		}
+	}
+}
+
 func TestResetPasswordRefusesLDAPUser(t *testing.T) {
 	c, newClient := resetEnv(t)
 	createTestUser(t, c, v1alpha1.UserSpec{Username: "t.farahani", Source: "corp-ldap", Methods: []string{v1alpha1.MethodLDAP}})

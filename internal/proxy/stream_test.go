@@ -588,3 +588,9 @@ func TestStreamSharesOneByteBudgetAcrossConnections(t *testing.T) {
 		t.Fatalf("global bytes %d", hub.globalQueued.Load())
 	}
 }
+
+func TestAWatchIsReopenedWithinFiveMinutes(t *testing.T) {
+	if got := streamDefaults(StreamOptions{}).WatchTimeout; got > 5*time.Minute {
+		t.Fatalf("a watch must be reopened with fresh rights within five minutes, got %v", got)
+	}
+}

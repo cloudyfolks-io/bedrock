@@ -146,11 +146,11 @@ func createCLIClient(t *testing.T, c client.Client) {
 func newTestServer(t *testing.T, cfg *rest.Config, clock func() time.Time) *httptest.Server {
 	t.Helper()
 	handler, err := New(context.Background(), Config{
-		RestConfig:    cfg,
-		Random:        rand.Reader,
-		Clock:         clock,
-		UI:            fstest.MapFS{"index.html": {Data: []byte(indexPage)}},
-		WebhookSecret: func(context.Context) (string, error) { return testBearer, nil },
+		RestConfig:     cfg,
+		Random:         rand.Reader,
+		Clock:          clock,
+		UI:             fstest.MapFS{"index.html": {Data: []byte(indexPage)}},
+		WebhookBearers: func(context.Context) ([]string, error) { return []string{testBearer}, nil },
 	})
 	if err != nil {
 		t.Fatal(err)

@@ -50,7 +50,7 @@ func mergeAPIServerArgs(root string, wanted map[string]string) (bool, error) {
 }
 
 func authnFilesPresent(root string) bool {
-	for _, name := range []string{apiserver.AuthenticationFile, apiserver.WebhookFile} {
+	for _, name := range apiserver.FileNames() {
 		if _, err := os.Stat(filepath.Join(root, authnDir, name)); err != nil {
 			return false
 		}

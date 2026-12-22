@@ -63,7 +63,7 @@ func RenderAuthn(in AddonInput) (Rendered, error) {
 		return Rendered{}, err
 	}
 	objects := append([]*unstructured.Unstructured{authnIngressRoute(host), authnNetworkPolicy(hostPeers(in))}, BuiltinClients(host)...)
-	objects = append(objects, authnConfigMap(authentication), authnWebhookSecret(webhook))
+	objects = append(objects, authnConfigMap(authentication), authnWebhookSecret(webhook, in.WebhookToken))
 	probe := Probe{GVK: authnDeploymentGVK, Key: client.ObjectKey{Namespace: release.SystemNamespace, Name: authnName}, Gate: release.DefaultGate}
 	return Rendered{Objects: objects, Probes: []Probe{probe}}, nil
 }
@@ -159,10 +159,13 @@ func authnConfigMap(authentication []byte) *unstructured.Unstructured {
 	return authnObject("v1", "ConfigMap", apiserver.ConfigMapName, map[string]any{"data": map[string]any{apiserver.AuthenticationFile: string(authentication)}})
 }
 
-func authnWebhookSecret(webhook []byte) *unstructured.Unstructured {
+func authnWebhookSecret(webhook []byte, bearer string) *unstructured.Unstructured {
 	secret := authnObject("v1", "Secret", apiserver.SecretName, map[string]any{
 		"type": "Opaque",
-		"data": map[string]any{apiserver.WebhookFile: base64.StdEncoding.EncodeToString(webhook)},
+		"data": map[string]any{
+			apiserver.WebhookFile: base64.StdEncoding.EncodeToString(webhook),
+			apiserver.TokenFile:   base64.StdEncoding.EncodeToString([]byte(bearer)),
+		},
 	})
 	labels := secret.GetLabels()
 	labels[v1alpha1.LabelAuthn] = "true"
