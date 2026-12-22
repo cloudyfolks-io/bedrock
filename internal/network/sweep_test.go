@@ -292,3 +292,46 @@ func TestSweeperConfirmsTheOwnerWithALiveRead(t *testing.T) {
 		t.Fatalf("an object whose owner is gone must be deleted: %v", err)
 	}
 }
+
+func TestSweeperDeletesTheDependentsLeftByAForcedFinalizerRemoval(t *testing.T) {
+	f := newSubnetFixture(t)
+	ctx := context.Background()
+	subnet := f.create(t, f.namespace, "default", "10.100.1.0/24")
+	group := securityGroupOf(f.namespace, "web", nil, nil)
+	requireAccepted(t, f.c, group)
+	reconcileSubnet(t, f.c, f.namespace, "default")
+	reconcileSecurityGroup(t, f.c, f.namespace, "web")
+	sweeper := &Sweeper{Client: f.c, Now: func() time.Time { return time.Now().Add(2 * time.Minute) }}
+	sweep := func() {
+		t.Helper()
+		if err := sweeper.SweepOnce(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sweep()
+	if _, err := attachmentOf(f.c, f.namespace, "default"); err != nil {
+		t.Fatalf("the attachment of a live Subnet must stay: %v", err)
+	}
+	if _, err := policyOf(f.c, f.namespace, "web"); err != nil {
+		t.Fatalf("the policy of a live group must stay: %v", err)
+	}
+	for _, owner := range []client.Object{subnet, group} {
+		if err := f.c.Get(ctx, client.ObjectKeyFromObject(owner), owner); err != nil {
+			t.Fatal(err)
+		}
+		owner.SetFinalizers(nil)
+		if err := f.c.Update(ctx, owner); err != nil {
+			t.Fatal(err)
+		}
+		if err := f.c.Delete(ctx, owner); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sweep()
+	if _, err := attachmentOf(f.c, f.namespace, "default"); !apierrors.IsNotFound(err) {
+		t.Fatalf("the attachment must be swept: %v", err)
+	}
+	if _, err := policyOf(f.c, f.namespace, "web"); !apierrors.IsNotFound(err) {
+		t.Fatalf("the policy must be swept: %v", err)
+	}
+}

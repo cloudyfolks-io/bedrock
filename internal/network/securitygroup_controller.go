@@ -3,6 +3,7 @@ package network
 import (
 	"context"
 	"fmt"
+	"maps"
 	"slices"
 	"time"
 
@@ -49,7 +50,7 @@ func (r *SecurityGroupReconciler) Reconcile(ctx context.Context, req reconcile.R
 	}
 	// No ownerReference on the NetworkPolicy (see platform.Disown).
 	policy := client.ObjectKey{Namespace: group.Namespace, Name: policyNamePrefix + group.Name}
-	if err := platform.Disown(ctx, r.Client, &networkingv1.NetworkPolicy{}, policy, group.UID, nil); err != nil {
+	if err := platform.Disown(ctx, r.Client, &networkingv1.NetworkPolicy{}, policy, group.UID, OwnerAnnotations(&group)); err != nil {
 		return reconcile.Result{}, err
 	}
 	if !group.DeletionTimestamp.IsZero() {
@@ -162,6 +163,7 @@ func (r *SecurityGroupReconciler) applyPolicy(ctx context.Context, group network
 	}
 	np := PolicyFor(group.Namespace, group.Name, ingress, egress, names)
 	np.Labels = ObjectLabels("SecurityGroup", group.Name, tenant, project)
+	maps.Copy(np.Annotations, OwnerAnnotations(&group))
 	return ssa.Apply(ctx, r.Client, np, networkv1.NetworkFieldManager)
 }
 

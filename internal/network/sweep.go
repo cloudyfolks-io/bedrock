@@ -31,6 +31,8 @@ const (
 var sweptKinds = []schema.GroupVersionKind{
 	fabric.OvnSnatRuleGVK, fabric.OvnFipGVK, fabric.RouterLBRuleGVK, fabric.SwitchLBRuleGVK, fabric.DNSZoneGVK, fabric.VipGVK, fabric.OvnEipGVK,
 	fabric.SecurityGroupGVK, fabric.SubnetGVK, fabric.VpcGVK,
+	// Without an ownerReference, the garbage collector does not delete these.
+	attachmentGVK, networkPolicyGVK,
 }
 
 var deletionRank = map[string]int{
@@ -45,10 +47,11 @@ type OwnerKey struct {
 }
 
 type Orphan struct {
-	GVK   schema.GroupVersionKind
-	Name  string
-	Owner OwnerKey
-	UID   types.UID
+	GVK       schema.GroupVersionKind
+	Namespace string
+	Name      string
+	Owner     OwnerKey
+	UID       types.UID
 }
 
 func ownerOfManaged(u *unstructured.Unstructured) (OwnerKey, types.UID, bool) {
@@ -75,7 +78,7 @@ func isOrphan(u *unstructured.Unstructured, owners map[OwnerKey]types.UID, now t
 	if found && (uid == "" || live == uid) {
 		return Orphan{}, false
 	}
-	return Orphan{GVK: u.GroupVersionKind(), Name: u.GetName(), Owner: key, UID: uid}, true
+	return Orphan{GVK: u.GroupVersionKind(), Namespace: u.GetNamespace(), Name: u.GetName(), Owner: key, UID: uid}, true
 }
 
 func FindOrphans(objects []*unstructured.Unstructured, owners map[OwnerKey]types.UID, now time.Time, minAge time.Duration) []Orphan {
@@ -153,7 +156,9 @@ func (s *Sweeper) SweepOnce(ctx context.Context) error {
 	for _, orphan := range FindOrphans(objects, owners, s.now(), s.minAge()) {
 		gone, err := s.ownerGone(ctx, orphan)
 		if err == nil && gone {
-			err = deleteObject(ctx, s.Client, orphan.GVK, orphan.Name)
+			object := newObject(orphan.GVK, orphan.Name)
+			object.SetNamespace(orphan.Namespace)
+			err = client.IgnoreNotFound(s.Client.Delete(ctx, object))
 		}
 		if err != nil && first == nil {
 			first = err
