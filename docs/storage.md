@@ -267,6 +267,11 @@ No backup holds its data.
 Deleting the FileShare deletes the data.
 The delete waits while a Container names the share.
 Remove the share from `spec.shares` of each such Container to finish it.
+While the delete waits, the data stays usable.
+The claim has no owner reference to the share: the operator deletes it when the wait ends.
+This is true for every propagation policy: `Foreground`, `Background` and `Orphan`.
+So `kubectl delete --cascade=foreground` and Argo CD do not take the data of a used share.
+`--cascade=orphan` does not keep the data after the wait.
 
 A Volume, or the disk of a VM, cannot take the name of the claim of a share.
 Such a Volume or VM reports `NameConflict`.
