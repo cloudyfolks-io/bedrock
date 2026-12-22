@@ -155,7 +155,7 @@ func notReady(reason, message string) metav1.Condition {
 }
 
 func (r *Reconciler) apply(ctx context.Context, def Definition, input gathered) outcome {
-	objects, ok := r.Bundle.Addons[def.Name]
+	objects, ok := r.Bundle.Addons[def.Name][""]
 	if !ok {
 		return outcome{ready: notReady("RenderFailed", "the release has no manifests for addon "+def.Name)}
 	}
@@ -259,7 +259,7 @@ func (r *Reconciler) pruneOnce(ctx context.Context, addon string) (bool, []strin
 	if err != nil {
 		return false, nil, err
 	}
-	done, waiting, err := pruneStep(ctx, r.Client, previous, selectorsOf(r.Bundle.Addons[addon]))
+	done, waiting, err := pruneStep(ctx, r.Client, previous, selectorsOf(r.Bundle.AddonObjects(addon)))
 	if err != nil || !done {
 		return false, waiting, err
 	}

@@ -71,7 +71,7 @@ func TestSeedCreatesKnownAddons(t *testing.T) {
 func TestSeedOnlyExposesPackagedLegacyProductAddons(t *testing.T) {
 	c := newSeedClient(t)
 	ctx := context.Background()
-	bundle := release.Bundle{Addons: map[string][]*unstructured.Unstructured{CNPG: nil}}
+	bundle := release.Bundle{Addons: map[string]map[string][]*unstructured.Unstructured{CNPG: nil}}
 	if err := Seed(ctx, c, bundle); err != nil {
 		t.Fatal(err)
 	}

@@ -252,8 +252,8 @@ func platformNamespaces(bundle release.Bundle) map[string]bool {
 
 func addonObjects(bundle release.Bundle) []*unstructured.Unstructured {
 	var objects []*unstructured.Unstructured
-	for _, addon := range bundle.Addons {
-		objects = append(objects, addon...)
+	for name := range bundle.Addons {
+		objects = append(objects, bundle.AddonObjects(name)...)
 	}
 	return objects
 }

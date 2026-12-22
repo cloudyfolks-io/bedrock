@@ -6,9 +6,13 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
+	"reflect"
+	"regexp"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -38,6 +42,17 @@ type ComponentConfig struct {
 	// before the chart's other objects, in this order. The applier applies
 	// the objects of a group one by one in their order in the bundle.
 	ApplyFirst []string `json:"applyFirst,omitempty"`
+	// Versions makes an addon versioned, oldest first. Such an addon says
+	// what it installs in the parts of its versions.
+	Versions []AddonVersionConfig `json:"versions,omitempty"`
+}
+
+type AddonVersionConfig struct {
+	Version string   `json:"version"`
+	From    []string `json:"from,omitempty"`
+	// A part is a component without order, addon and versions. Its name is
+	// the Helm release name.
+	Parts []ComponentConfig `json:"parts"`
 }
 
 type BuildConfig struct {
@@ -79,6 +94,9 @@ func LoadBuildConfig(path string) (BuildConfig, error) {
 		if _, duplicate := seen[component.Name]; duplicate {
 			return BuildConfig{}, fmt.Errorf("component %q is listed twice", component.Name)
 		}
+		if err := checkVersions(component); err != nil {
+			return BuildConfig{}, fmt.Errorf("component %q: %w", component.Name, err)
+		}
 		seen[component.Name] = struct{}{}
 	}
 	return cfg, nil
@@ -105,8 +123,8 @@ func WithOptional(cfg BuildConfig, paths ...string) (BuildConfig, error) {
 			return BuildConfig{}, fmt.Errorf("%s lists no components", path)
 		}
 		for _, component := range optional.Components {
-			if !component.Addon || !validComponentName(component) || component.CRDsToGroup != "" {
-				return BuildConfig{}, fmt.Errorf("%s: optional component %q must be an addon that adds no CRDs to a core group", path, component.Name)
+			if !component.Addon || !validComponentName(component) || component.CRDsToGroup != "" || len(component.Versions) > 0 {
+				return BuildConfig{}, fmt.Errorf("%s: optional component %q must be an addon without versions that adds no CRDs to a core group", path, component.Name)
 			}
 			if slices.ContainsFunc(out.Components, func(known ComponentConfig) bool { return known.Name == component.Name }) {
 				return BuildConfig{}, fmt.Errorf("%s: component %q is listed twice", path, component.Name)
@@ -122,6 +140,108 @@ func validComponentName(component ComponentConfig) bool {
 		return AddonNamePattern.MatchString(component.Name)
 	}
 	return GroupDirPattern.MatchString(fmt.Sprintf("%02d-%s", component.Order, component.Name))
+}
+
+var addonVersionPattern = regexp.MustCompile(`^[0-9]+(\.[0-9]+)?$`)
+
+func checkVersions(component ComponentConfig) error {
+	if len(component.Versions) == 0 {
+		return nil
+	}
+	if !component.Addon {
+		return fmt.Errorf("only an addon has versions")
+	}
+	if !reflect.DeepEqual(component, ComponentConfig{Name: component.Name, Addon: true, Versions: component.Versions}) {
+		return fmt.Errorf("an addon with versions sets charts, dirs, images and the rest in its parts")
+	}
+	for i, version := range component.Versions {
+		if !addonVersionPattern.MatchString(version.Version) {
+			return fmt.Errorf("version %q is not a minor line such as 1.21", version.Version)
+		}
+		if i > 0 && compareVersions(component.Versions[i-1].Version, version.Version) >= 0 {
+			return fmt.Errorf("versions must be ascending, %s is not newer than %s", version.Version, component.Versions[i-1].Version)
+		}
+		for _, from := range version.From {
+			if !addonVersionPattern.MatchString(from) || compareVersions(from, version.Version) >= 0 {
+				return fmt.Errorf("version %s: from %q is not an older version", version.Version, from)
+			}
+		}
+		if err := checkParts(version, i == len(component.Versions)-1); err != nil {
+			return fmt.Errorf("version %s: %w", version.Version, err)
+		}
+	}
+	// A second version needs rules for the change from one to the other.
+	if len(component.Versions) > 1 {
+		return fmt.Errorf("an addon has one version until version changes have rules")
+	}
+	return nil
+}
+
+func checkParts(version AddonVersionConfig, newest bool) error {
+	if len(version.Parts) == 0 {
+		return fmt.Errorf("no parts")
+	}
+	seen := map[string]bool{}
+	for _, part := range version.Parts {
+		if !AddonNamePattern.MatchString(part.Name) || part.Order != 0 || part.Addon || len(part.Versions) > 0 {
+			return fmt.Errorf("part %q needs a lower-case name and sets no order, addon or versions", part.Name)
+		}
+		if seen[part.Name] {
+			return fmt.Errorf("part %q is listed twice", part.Name)
+		}
+		seen[part.Name] = true
+		if part.CRDsToGroup != "" && !newest {
+			return fmt.Errorf("part %q: only the newest version sets crdsToGroup", part.Name)
+		}
+	}
+	return nil
+}
+
+func compareVersions(a, b string) int {
+	line := func(version string) []int {
+		major, minor, _ := strings.Cut(version, ".")
+		x, _ := strconv.Atoi(major)
+		y, _ := strconv.Atoi(minor)
+		return []int{x, y}
+	}
+	return slices.Compare(line(a), line(b))
+}
+
+// unit is what Build renders into one manifest file: a component, or a part
+// of an addon version.
+type unit struct {
+	ComponentConfig
+	group    string
+	file     string
+	dropCRDs bool
+}
+
+func unitsOf(cfg BuildConfig) []unit {
+	var units []unit
+	for _, component := range cfg.Components {
+		if len(component.Versions) == 0 {
+			units = append(units, unit{ComponentConfig: component, group: groupDir(component), file: component.Name + ".yaml"})
+			continue
+		}
+		for _, version := range component.Versions {
+			units = append(units, partsOf(component, version)...)
+		}
+	}
+	return units
+}
+
+func partsOf(component ComponentConfig, version AddonVersionConfig) []unit {
+	newest := component.Versions[len(component.Versions)-1]
+	units := make([]unit, 0, len(version.Parts))
+	for i, part := range version.Parts {
+		// The crds group holds the CRDs of the newest version. An older one
+		// installs none of them again.
+		drop := version.Version != newest.Version && slices.ContainsFunc(newest.Parts, func(other ComponentConfig) bool {
+			return other.Name == part.Name && other.CRDsToGroup != ""
+		})
+		units = append(units, unit{ComponentConfig: part, group: path.Join(groupDir(component), version.Version), file: fmt.Sprintf("%02d-%s.yaml", i, part.Name), dropCRDs: drop})
+	}
+	return units
 }
 
 type rendered struct {
@@ -173,7 +293,7 @@ func Build(cfg BuildConfig, opts BuildOptions) error {
 	cfg = withOverrides(cfg, opts)
 	dirs := groupDirs(cfg)
 	var files []rendered
-	for _, component := range cfg.Components {
+	for _, component := range unitsOf(cfg) {
 		out, err := renderComponent(component, dirs, opts)
 		if err != nil {
 			return fmt.Errorf("component %s: %w", component.Name, err)
@@ -193,7 +313,7 @@ func Build(cfg BuildConfig, opts BuildOptions) error {
 		if err != nil {
 			return err
 		}
-		files = PinImages(files, pins, keepTagGroups(cfg))
+		files = PinImages(files, pins, keepTagFiles(cfg))
 		cfg = pinExtraImages(cfg, pins)
 	}
 	if err := writeManifests(cfg, files, opts.Out); err != nil {
@@ -203,7 +323,8 @@ func Build(cfg BuildConfig, opts BuildOptions) error {
 	if err != nil {
 		return err
 	}
-	builtAddons, err := loadAddons(os.DirFS(opts.Out))
+	versioned := releaseAddons(cfg, files, pins, opts.Version)
+	builtAddons, err := loadAddons(os.DirFS(opts.Out), versioned)
 	if err != nil {
 		return err
 	}
@@ -212,7 +333,7 @@ func Build(cfg BuildConfig, opts BuildOptions) error {
 	// them pinned: the bundle then pulls the resolved digest and names it by
 	// both tag and digest, so the tag on the node is the pinned image.
 	images := sortedImages(mergeImages(pinnedRefs(ImagesOf(groups), pins), extraImagesOf(cfg)))
-	components := componentSpecs(cfg, groups, opts.Version)
+	components := componentSpecs(cfg, builtGroups, builtAddons, opts.Version)
 	for i := range components {
 		components[i].Image = pinnedRefs([]string{components[i].Image}, pins)[0]
 	}
@@ -222,6 +343,7 @@ func Build(cfg BuildConfig, opts BuildOptions) error {
 		K0sVersion:  cfg.K0sVersion,
 		SupportedOS: cfg.SupportedOS,
 		Components:  components,
+		Addons:      versioned,
 		Images:      images,
 	}
 	if opts.Binaries != "" {
@@ -278,7 +400,7 @@ func sortedImages(images []string) []string {
 
 func extraImagesOf(cfg BuildConfig) []string {
 	var images []string
-	for _, component := range cfg.Components {
+	for _, component := range unitsOf(cfg) {
 		if component.Image != "" {
 			images = append(images, component.Image)
 		}
@@ -287,20 +409,22 @@ func extraImagesOf(cfg BuildConfig) []string {
 	return images
 }
 
-func keepTagGroups(cfg BuildConfig) map[string]struct{} {
-	groups := map[string]struct{}{}
-	for _, component := range cfg.Components {
+func keepTagFiles(cfg BuildConfig) map[string]struct{} {
+	files := map[string]struct{}{}
+	for _, component := range unitsOf(cfg) {
 		if component.KeepTags {
-			groups[groupDir(component)] = struct{}{}
+			files[path.Join(component.group, component.file)] = struct{}{}
 		}
 	}
-	return groups
+	return files
 }
 
-func addonGroups(addons map[string][]*unstructured.Unstructured) []Group {
-	groups := make([]Group, 0, len(addons))
-	for name, objects := range addons {
-		groups = append(groups, Group{Name: name, Objects: objects})
+func addonGroups(addons map[string]map[string][]*unstructured.Unstructured) []Group {
+	var groups []Group
+	for name, versions := range addons {
+		for _, objects := range versions {
+			groups = append(groups, Group{Name: name, Objects: objects})
+		}
 	}
 	return groups
 }
@@ -318,18 +442,27 @@ func loadRenderedGroups(files []rendered) []Group {
 }
 
 func pinExtraImages(cfg BuildConfig, pins map[string]string) BuildConfig {
-	components := make([]ComponentConfig, 0, len(cfg.Components))
-	for _, component := range cfg.Components {
+	cfg.Components = pinComponents(cfg.Components, pins)
+	return cfg
+}
+
+func pinComponents(components []ComponentConfig, pins map[string]string) []ComponentConfig {
+	out := make([]ComponentConfig, 0, len(components))
+	for _, component := range components {
 		extra := make([]string, 0, len(component.ExtraImages))
 		for _, image := range component.ExtraImages {
 			extra = append(extra, pinned(image, pins))
 		}
 		component.ExtraImages = extra
 		component.Image = pinned(component.Image, pins)
-		components = append(components, component)
+		versions := slices.Clone(component.Versions)
+		for i := range versions {
+			versions[i].Parts = pinComponents(versions[i].Parts, pins)
+		}
+		component.Versions = versions
+		out = append(out, component)
 	}
-	cfg.Components = components
-	return cfg
+	return out
 }
 
 func pinned(image string, pins map[string]string) string {
@@ -363,7 +496,8 @@ func mergeImages(images, extra []string) []string {
 	return merged
 }
 
-func renderComponent(component ComponentConfig, dirs map[string]string, opts BuildOptions) ([]rendered, error) {
+func renderComponent(u unit, dirs map[string]string, opts BuildOptions) ([]rendered, error) {
+	component := u.ComponentConfig
 	objects := namespaceFirst(component)
 	for _, dir := range component.Dirs {
 		loaded, err := loadObjects(os.DirFS(opts.Root), dir, component.Name)
@@ -387,7 +521,10 @@ func renderComponent(component ComponentConfig, dirs map[string]string, opts Bui
 		}
 		objects = append(objects, templated...)
 	}
-	return placeCRDs(component, dirs, objects)
+	if u.dropCRDs {
+		_, objects = partitionCRDs(objects)
+	}
+	return placeCRDs(u, dirs, objects)
 }
 
 func withoutOmitted(objects []*unstructured.Unstructured, omit []string) []*unstructured.Unstructured {
@@ -418,9 +555,8 @@ func namespaceFirst(component ComponentConfig) []*unstructured.Unstructured {
 	return []*unstructured.Unstructured{namespaceObject(component.Namespace)}
 }
 
-func placeCRDs(component ComponentConfig, dirs map[string]string, objects []*unstructured.Unstructured) ([]rendered, error) {
-	group := groupDir(component)
-	file := component.Name + ".yaml"
+func placeCRDs(component unit, dirs map[string]string, objects []*unstructured.Unstructured) ([]rendered, error) {
+	group, file := component.group, component.file
 	if component.CRDsToGroup == "" {
 		return []rendered{{group: group, file: file, objects: objects}}, nil
 	}
@@ -539,8 +675,8 @@ func writeManifests(cfg BuildConfig, files []rendered, out string) error {
 	if err := os.RemoveAll(filepath.Join(out, manifestsDir)); err != nil {
 		return err
 	}
-	for _, component := range cfg.Components {
-		if err := os.MkdirAll(filepath.Join(out, manifestsDir, groupDir(component)), 0o755); err != nil {
+	for _, component := range unitsOf(cfg) {
+		if err := os.MkdirAll(filepath.Join(out, manifestsDir, component.group), 0o755); err != nil {
 			return err
 		}
 	}
@@ -586,20 +722,71 @@ func mergeRendered(files []rendered) []rendered {
 	return merged
 }
 
-func componentSpecs(cfg BuildConfig, groups []Group, version string) []platformv1.ReleaseComponent {
+func componentSpecs(cfg BuildConfig, groups []Group, addons map[string]map[string][]*unstructured.Unstructured, version string) []platformv1.ReleaseComponent {
 	byName := map[string]Group{}
 	for _, group := range groups {
 		byName[group.Name] = group
 	}
 	specs := make([]platformv1.ReleaseComponent, 0, len(cfg.Components))
 	for _, component := range cfg.Components {
-		componentVersion := component.Version
-		if componentVersion == "" {
-			componentVersion = version
+		objects := byName[component.Name].Objects
+		if component.Addon {
+			objects = addons[component.Name][""]
 		}
-		specs = append(specs, platformv1.ReleaseComponent{Name: component.Name, Version: componentVersion, Image: primaryImage(component, ImagesOf([]Group{byName[component.Name]}))})
+		// A versioned addon shows as the component of its newest version.
+		if len(component.Versions) > 0 {
+			newest := component.Versions[len(component.Versions)-1]
+			component = mergedParts(component.Name, newest.Parts)
+			objects = addons[component.Name][newest.Version]
+		}
+		specs = append(specs, componentSpec(component, ImagesOf([]Group{{Objects: objects}}), version))
 	}
 	return specs
+}
+
+func mergedParts(name string, parts []ComponentConfig) ComponentConfig {
+	merged := ComponentConfig{Name: name, Version: parts[0].Version}
+	for _, part := range parts {
+		if merged.Image == "" {
+			merged.Image = part.Image
+		}
+		merged.ExtraImages = append(merged.ExtraImages, part.ExtraImages...)
+	}
+	return merged
+}
+
+func componentSpec(component ComponentConfig, rendered []string, version string) platformv1.ReleaseComponent {
+	if component.Version != "" {
+		version = component.Version
+	}
+	return platformv1.ReleaseComponent{Name: component.Name, Version: version, Image: primaryImage(component, rendered)}
+}
+
+func releaseAddons(cfg BuildConfig, files []rendered, pins map[string]string, version string) []platformv1.ReleaseAddon {
+	objects := map[string][]*unstructured.Unstructured{}
+	for _, file := range files {
+		key := path.Join(file.group, file.file)
+		objects[key] = append(objects[key], file.objects...)
+	}
+	var addons []platformv1.ReleaseAddon
+	for _, component := range cfg.Components {
+		if len(component.Versions) == 0 {
+			continue
+		}
+		addon := platformv1.ReleaseAddon{Name: component.Name}
+		for _, entry := range component.Versions {
+			listed := platformv1.ReleaseAddonVersion{Version: entry.Version, From: entry.From}
+			for _, part := range partsOf(component, entry) {
+				images := ImagesOf([]Group{{Objects: objects[path.Join(part.group, part.file)]}})
+				spec := componentSpec(part.ComponentConfig, images, version)
+				spec.Image = pinned(spec.Image, pins)
+				listed.Parts = append(listed.Parts, spec)
+			}
+			addon.Versions = append(addon.Versions, listed)
+		}
+		addons = append(addons, addon)
+	}
+	return addons
 }
 
 func primaryImage(component ComponentConfig, rendered []string) string {

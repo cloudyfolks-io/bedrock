@@ -3,6 +3,7 @@ package release
 import (
 	"context"
 	"fmt"
+	"path"
 	"strings"
 	"sync"
 	"time"
@@ -89,7 +90,7 @@ func PinImages(files []rendered, pins map[string]string, skip map[string]struct{
 	toPin := make([]rendered, 0, len(files))
 	unchanged := make([]rendered, 0, len(files))
 	for _, file := range files {
-		if _, found := skip[file.group]; found {
+		if _, found := skip[path.Join(file.group, file.file)]; found {
 			unchanged = append(unchanged, file)
 			continue
 		}

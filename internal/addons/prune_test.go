@@ -103,7 +103,7 @@ func TestPruneNeverDeletesNamespaces(t *testing.T) {
 	r, c := newFixture(t)
 	createAddon(t, c, "loki", true, "")
 	runReconcile(t, r, "loki")
-	inventory := inventoryOf(testBundle.Addons["loki"])
+	inventory := inventoryOf(testBundle.AddonObjects("loki"))
 	inventory[release.RefOf(&unstructured.Unstructured{Object: map[string]any{"apiVersion": "v1", "kind": "Namespace", "metadata": map[string]any{"name": "monitoring"}}})] = struct{}{}
 	if err := writeInventory(context.Background(), c, "loki", inventory); err != nil {
 		t.Fatal(err)
@@ -177,7 +177,7 @@ func TestPartialApplyIsStillPrunedWhenDisabled(t *testing.T) {
 	r, c := newFixture(t)
 	widget := &unstructured.Unstructured{Object: map[string]any{"apiVersion": "example.test/v1", "kind": "Widget", "metadata": map[string]any{"name": "w", "namespace": "kube-system"}}}
 	bundle := testBundle
-	bundle.Addons = map[string][]*unstructured.Unstructured{"kata": append(append([]*unstructured.Unstructured{}, testBundle.Addons["kata"]...), widget)}
+	bundle.Addons = map[string]map[string][]*unstructured.Unstructured{"kata": {"": append(testBundle.AddonObjects("kata"), widget)}}
 	r.Bundle = bundle
 	addHost(t, c, "w1", platformv1.RoleWorkload, boolPtr(true), true)
 	createAddon(t, c, "kata", true, "")

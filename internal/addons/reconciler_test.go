@@ -149,7 +149,7 @@ func exists(c client.Client, obj client.Object, namespace, name string) bool {
 func markWorkloadsReady(t *testing.T, c client.Client, addon string) {
 	t.Helper()
 	ctx := context.Background()
-	for _, obj := range testBundle.Addons[addon] {
+	for _, obj := range testBundle.AddonObjects(addon) {
 		key := client.ObjectKey{Namespace: obj.GetNamespace(), Name: obj.GetName()}
 		switch obj.GetKind() {
 		case "StatefulSet":
@@ -198,7 +198,7 @@ func TestReconcileAppliesWhenEnabled(t *testing.T) {
 	r, c := newFixture(t)
 	createAddon(t, c, "loki", true, "")
 	runReconcile(t, r, "loki")
-	for _, obj := range testBundle.Addons["loki"] {
+	for _, obj := range testBundle.AddonObjects("loki") {
 		live := &unstructured.Unstructured{}
 		live.SetGroupVersionKind(obj.GroupVersionKind())
 		if err := c.Get(context.Background(), client.ObjectKeyFromObject(obj), live); err != nil {
@@ -304,7 +304,7 @@ func TestReconcileRemovesObjectsOfAnOldRelease(t *testing.T) {
 	if err := c.Create(context.Background(), stale); err != nil {
 		t.Fatal(err)
 	}
-	inventory := inventoryOf(testBundle.Addons["loki"])
+	inventory := inventoryOf(testBundle.AddonObjects("loki"))
 	inventory[release.RefOf(&unstructured.Unstructured{Object: map[string]any{"apiVersion": "v1", "kind": "ConfigMap", "metadata": map[string]any{"namespace": "monitoring", "name": "loki-old"}}})] = struct{}{}
 	if err := writeInventory(context.Background(), c, "loki", inventory); err != nil {
 		t.Fatal(err)
@@ -439,7 +439,7 @@ func TestFailedPruneKeepsTheObjectRecorded(t *testing.T) {
 		t.Fatal(err)
 	}
 	stale := release.RefOf(&unstructured.Unstructured{Object: map[string]any{"apiVersion": "v1", "kind": "ConfigMap", "metadata": map[string]any{"namespace": "monitoring", "name": "loki-old"}}})
-	recorded := inventoryOf(testBundle.Addons["loki"])
+	recorded := inventoryOf(testBundle.AddonObjects("loki"))
 	recorded[stale] = struct{}{}
 	if err := writeInventory(ctx, c, "loki", recorded); err != nil {
 		t.Fatal(err)
@@ -458,7 +458,7 @@ func TestFailedPruneKeepsTheObjectRecorded(t *testing.T) {
 	if exists(c, &corev1.ConfigMap{}, "monitoring", "loki-old") {
 		t.Fatal("the next reconcile did not delete the stale object")
 	}
-	if got, _ := readInventory(ctx, c, "loki"); len(got) != len(testBundle.Addons["loki"]) {
+	if got, _ := readInventory(ctx, c, "loki"); len(got) != len(testBundle.AddonObjects("loki")) {
 		t.Fatalf("inventory %d objects", len(got))
 	}
 }

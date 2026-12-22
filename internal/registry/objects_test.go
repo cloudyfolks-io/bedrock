@@ -325,7 +325,7 @@ func TestJobserviceEgressPolicyMatchesTheRenderedJobservicePods(t *testing.T) {
 	}
 	policy := JobserviceEgressPolicy(baseConfig(), nil, nil)
 	want, _, _ := unstructured.NestedStringMap(policy.Object, "spec", "podSelector", "matchLabels")
-	deployment := find(t, bundle.Addons["registry"], "Deployment", "harbor-jobservice")
+	deployment := find(t, bundle.AddonObjects("registry"), "Deployment", "harbor-jobservice")
 	if deployment.GetNamespace() != policy.GetNamespace() {
 		t.Errorf("the jobservice runs in %q, the policy applies to %q", deployment.GetNamespace(), policy.GetNamespace())
 	}

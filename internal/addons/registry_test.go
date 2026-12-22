@@ -132,7 +132,7 @@ func registryObjects(t *testing.T, settings map[string]string) []*unstructured.U
 	if err != nil {
 		t.Fatal(err)
 	}
-	rendered, err := Render(Registry, bundle.Addons[Registry], vars)
+	rendered, err := Render(Registry, bundle.AddonObjects(Registry), vars)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -7,8 +7,10 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"path"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -43,7 +45,33 @@ type Bundle struct {
 	Spec   platformv1.ReleaseSpec
 	Groups []Group
 	Images []string
-	Addons map[string][]*unstructured.Unstructured
+	// Addons holds the objects of each addon by version. An addon without
+	// versions has the one version "".
+	Addons map[string]map[string][]*unstructured.Unstructured
+}
+
+// AddonVersions returns the versions that the release lists for the addon,
+// oldest first. An addon without versions has none.
+func (b Bundle) AddonVersions(name string) []string {
+	var versions []string
+	for _, addon := range b.Spec.Addons {
+		if addon.Name != name {
+			continue
+		}
+		for _, version := range addon.Versions {
+			versions = append(versions, version.Version)
+		}
+	}
+	return versions
+}
+
+// AddonObjects returns the objects of every version of the addon.
+func (b Bundle) AddonObjects(name string) []*unstructured.Unstructured {
+	var objects []*unstructured.Unstructured
+	for _, version := range slices.Sorted(maps.Keys(b.Addons[name])) {
+		objects = append(objects, b.Addons[name][version]...)
+	}
+	return objects
 }
 
 func Load(fsys fs.FS) (Bundle, error) {
@@ -55,7 +83,7 @@ func Load(fsys fs.FS) (Bundle, error) {
 	if err != nil {
 		return Bundle{}, err
 	}
-	addons, err := loadAddons(fsys)
+	addons, err := loadAddons(fsys, spec.Addons)
 	if err != nil {
 		return Bundle{}, err
 	}
@@ -72,7 +100,9 @@ func LoadSpec(fsys fs.FS) (platformv1.ReleaseSpec, error) {
 		return platformv1.ReleaseSpec{}, fmt.Errorf("read %s: %w", releaseFile, err)
 	}
 	var spec platformv1.ReleaseSpec
-	if err := sigyaml.UnmarshalStrict(raw, &spec); err != nil {
+	// Unknown fields pass: a binary reads the release.yaml of a newer release
+	// during a node upgrade.
+	if err := sigyaml.Unmarshal(raw, &spec); err != nil {
 		return platformv1.ReleaseSpec{}, fmt.Errorf("parse %s: %w", releaseFile, err)
 	}
 	if spec.Version == "" {
@@ -106,18 +136,28 @@ func loadGroups(fsys fs.FS) ([]Group, error) {
 	return groups, nil
 }
 
-func loadAddons(fsys fs.FS) (map[string][]*unstructured.Unstructured, error) {
+func loadAddons(fsys fs.FS, versioned []platformv1.ReleaseAddon) (map[string]map[string][]*unstructured.Unstructured, error) {
 	dir := path.Join(manifestsDir, addonsDir)
+	addons := map[string]map[string][]*unstructured.Unstructured{}
+	for _, addon := range versioned {
+		addons[addon.Name] = map[string][]*unstructured.Unstructured{}
+		for _, version := range addon.Versions {
+			objects, err := loadObjects(fsys, path.Join(dir, addon.Name, version.Version), addon.Name)
+			if err != nil {
+				return nil, err
+			}
+			addons[addon.Name][version.Version] = objects
+		}
+	}
 	entries, err := fs.ReadDir(fsys, dir)
 	if errors.Is(err, fs.ErrNotExist) {
-		return nil, nil
+		return addons, nil
 	}
 	if err != nil {
 		return nil, err
 	}
-	addons := map[string][]*unstructured.Unstructured{}
 	for _, entry := range entries {
-		if !entry.IsDir() {
+		if _, listed := addons[entry.Name()]; listed || !entry.IsDir() {
 			continue
 		}
 		if !AddonNamePattern.MatchString(entry.Name()) {
@@ -127,7 +167,7 @@ func loadAddons(fsys fs.FS) (map[string][]*unstructured.Unstructured, error) {
 		if err != nil {
 			return nil, err
 		}
-		addons[entry.Name()] = objects
+		addons[entry.Name()] = map[string][]*unstructured.Unstructured{"": objects}
 	}
 	return addons, nil
 }

@@ -53,8 +53,8 @@ func ruleAllows(group, resource, verb string) bool {
 
 func TestAddonRulesCoverTheAddonManifests(t *testing.T) {
 	bundle := addonBundle(t)
-	for name, objects := range bundle.Addons {
-		for _, obj := range objects {
+	for name := range bundle.Addons {
+		for _, obj := range bundle.AddonObjects(name) {
 			kind := obj.GroupVersionKind().GroupKind()
 			resource := resourceOf(kind, nil)
 			for _, verb := range verbsOfAddonObject(kind.Kind) {
