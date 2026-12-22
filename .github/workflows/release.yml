@@ -16,7 +16,7 @@ jobs:
   prepare:
     # Keep staging disabled until the offline path and writer isolation are reviewed.
     if: ${{ false && github.repository == 'cloudyfolks-io/bedrock' }}
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-4vcpu-ubuntu-2604
     permissions: {}
     outputs:
       version: ${{ steps.version.outputs.version }}
@@ -60,7 +60,7 @@ jobs:
   release:
     if: github.event_name == 'workflow_dispatch'
     needs: [prepare, qualification]
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-4vcpu-ubuntu-2604
     permissions:
       contents: read
       id-token: write
@@ -71,7 +71,7 @@ jobs:
       RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
       STAGING_RETENTION_DAYS: '14'
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: useblacksmith/checkout@v1 # v5
         with:
           persist-credentials: false
       - run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /usr/local/share/boost /usr/share/swift /usr/local/share/powershell /opt/hostedtoolcache/CodeQL && docker image prune -af && df -h /
@@ -93,11 +93,8 @@ jobs:
       - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4
         with:
           image: docker.io/tonistiigi/binfmt@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0
-      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
-        with:
-          version: v0.38.1
-          driver: docker-container
-          driver-opts: image=docker.io/moby/buildkit@sha256:b059f8d7226d0b326bc871af489a5dddf65e36af4d20d14251b072974d9ee87c # v0.34.0
+      - name: Setup Blacksmith Builder
+        uses: useblacksmith/setup-docker-builder@v1
       # The native registry ships as an optional addon: bundled, off until enabled.
       - run: make release VERSION="$RELEASE_VERSION" IMAGE="$BEDROCK_IMAGE_REPOSITORY:$RELEASE_VERSION" PIN_DIGESTS=1 RELEASE_OPTIONAL=release/optional/registry-native.yaml
       - name: Verify Fabric in the rendered release
@@ -231,7 +228,7 @@ jobs:
     # Block the legacy publisher until it verifies the signed offline schema and publishes the exact OCI bytes.
     # Activation also requires the operator App and owner-approved repository and package policy.
     if: ${{ false && github.event_name == 'push' && github.ref_protected && startsWith(github.ref, 'refs/tags/v') }}
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-4vcpu-ubuntu-2604
     needs: prepare
     permissions:
       actions: read
@@ -247,7 +244,7 @@ jobs:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       BEDROCK_RELEASE_SOURCE_APPROVAL: ${{ vars.BEDROCK_RELEASE_SOURCE_APPROVAL }}
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: useblacksmith/checkout@v1 # v5.1.0
         with:
           ref: ${{ github.ref }}
           persist-credentials: false
