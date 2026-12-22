@@ -168,8 +168,9 @@ func TestSSHRunsTheSystemSSHThroughThePlugin(t *testing.T) {
 	want := []string{
 		"-o", `ProxyCommand='/opt/my tools/kubectl-bedrock' port-forward --stdio --context other --kubeconfig '/tmp/100%%/my config' -n web web-1 %p`,
 		"-o", "HostKeyAlias=web-1.web.bedrock",
+		"-o", "ControlPath=none",
 		"-p", "2222", "-i", "/home/dana/k",
-		"dana@web-1", "-v", "ls", "-l",
+		"dana@web-1.web.bedrock", "-v", "ls", "-l",
 	}
 	if seen[0].name != "ssh" || !slices.Equal(seen[0].args, want) {
 		t.Fatalf("%s %q", seen[0].name, seen[0].args)
@@ -183,7 +184,7 @@ func TestSSHLeavesThePortAndKeyToTheSSHConfig(t *testing.T) {
 		t.Fatalf("code %d", code)
 	}
 	args := seen[0].args
-	if slices.Contains(args, "-p") || slices.Contains(args, "-i") || args[len(args)-1] != "web-1" {
+	if slices.Contains(args, "-p") || slices.Contains(args, "-i") || args[len(args)-1] != "web-1.web.bedrock" {
 		t.Fatalf("%q", args)
 	}
 }

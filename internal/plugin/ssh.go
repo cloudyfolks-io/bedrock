@@ -233,10 +233,16 @@ func runSSH(ctx context.Context, deps VMDeps, login, name string, port int, iden
 	if err != nil {
 		return 0, fmt.Errorf("find the path of this plugin: %w", err)
 	}
+	// ssh knows the VM by this name, whatever its address: in the options of
+	// the user, and in the name of a shared connection. The bare name of the VM
+	// is that of VMs in other namespaces too.
+	host := target.name + "." + target.namespace + ".bedrock"
 	args := []string{
 		"-o", "ProxyCommand=" + proxyCommand(self, deps.Conn, target.namespace, target.name),
-		// The key of the VM is known by this name, whatever its address.
-		"-o", "HostKeyAlias=" + target.name + "." + target.namespace + ".bedrock",
+		"-o", "HostKeyAlias=" + host,
+		// Another installation has the same names, and a shared connection
+		// would run on its VM without a look at any key.
+		"-o", "ControlPath=none",
 	}
 	if port != 0 {
 		args = append(args, "-p", strconv.Itoa(port))
@@ -244,7 +250,7 @@ func runSSH(ctx context.Context, deps VMDeps, login, name string, port int, iden
 	if identity != "" {
 		args = append(args, "-i", identity)
 	}
-	args = append(append(args, login+target.name), tail...)
+	args = append(append(args, login+host), tail...)
 	// Ctrl-C is for ssh, which shares the terminal: the plugin waits for it.
 	interrupts := make(chan os.Signal, 1)
 	signal.Notify(interrupts, os.Interrupt)

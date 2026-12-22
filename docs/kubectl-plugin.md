@@ -77,10 +77,19 @@ kubectl bedrock ssh ubuntu@web-1 -n web -i ~/.ssh/id_ed25519 -- -L 8080:localhos
 kubectl bedrock ssh ubuntu@web-1 -n web -- uptime
 ```
 
-`ssh` keeps the host key of the VM in `known_hosts` under
-`<vm>.<namespace>.bedrock`. The name stays when the address of the VM
-changes. After you delete a VM and make one with the same name, remove
-the old key with `ssh-keygen -R web-1.web.bedrock`.
+For `ssh`, the host is named `<vm>.<namespace>.bedrock`. No DNS knows the
+name, and none has to. Put the options of one VM in your `~/.ssh/config`
+under this name, such as `Host web-1.web.bedrock`. A `Host web-1` block
+does not apply.
+
+`ssh` keeps the host key of the VM in `known_hosts` under this name. The
+name stays when the address of the VM changes. After you delete a VM and
+make one with the same name, remove the old key with
+`ssh-keygen -R web-1.web.bedrock`. Two installations that have a VM of the
+same namespace and name share this entry, so `ssh` reports a changed key.
+
+The command never shares a connection with another `ssh`
+(`ControlPath=none`), so it cannot run on the VM of another installation.
 
 `scp`, `sftp`, `rsync` and editors use the same connection through your
 `~/.ssh/config`:
