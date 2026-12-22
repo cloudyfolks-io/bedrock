@@ -17,6 +17,7 @@ spec:
   - name: v1alpha1
     schema:
       openAPIV3Schema:
+        description: A signed-in browser of a user.
         properties:
           apiVersion:
             description: |-
@@ -36,23 +37,30 @@ spec:
           metadata:
             type: object
           spec:
+            description: A browser session.
             properties:
               amr:
+                description: The authentication methods of the sign-in.
                 items:
                   type: string
                 type: array
                 x-kubernetes-list-type: set
               authTime:
+                description: When the user signed in.
                 format: date-time
                 type: string
               clientIP:
+                description: The address of the browser.
                 type: string
               expiresAt:
+                description: When the session ends.
                 format: date-time
                 type: string
               userAgent:
+                description: The browser.
                 type: string
               userRef:
+                description: The User.
                 type: string
             required:
             - authTime
@@ -63,8 +71,10 @@ spec:
             - message: spec is immutable
               rule: self == oldSelf
           status:
+            description: The state of a session.
             properties:
               conditions:
+                description: The conditions of the session.
                 items:
                   description: Condition contains details for one aspect of the current
                     state of this API Resource.
@@ -124,9 +134,11 @@ spec:
                 - type
                 x-kubernetes-list-type: map
               lastSeen:
+                description: When the session was last used.
                 format: date-time
                 type: string
               observedGeneration:
+                description: The generation of the object that this status describes.
                 format: int64
                 type: integer
             type: object

@@ -21,9 +21,16 @@ spec:
     - jsonPath: .status.namespace
       name: Namespace
       type: string
+    - jsonPath: .status.conditions[?(@.type=="Ready")].status
+      name: Ready
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
     name: v1alpha1
     schema:
       openAPIV3Schema:
+        description: A group of resources with its own members and limits.
         properties:
           apiVersion:
             description: |-
@@ -43,20 +50,27 @@ spec:
           metadata:
             type: object
           spec:
+            description: The wanted state of the project.
             properties:
               displayName:
+                description: The name that people see.
                 type: string
               members:
+                description: The users and groups of the project.
                 items:
+                  description: A user or group with a role in a project.
                   properties:
                     ref:
+                      description: The user or group.
                       properties:
                         kind:
+                          description: User or Group.
                           enum:
                           - User
                           - Group
                           type: string
                         name:
+                          description: The name of the user or group.
                           maxLength: 253
                           minLength: 1
                           type: string
@@ -65,6 +79,7 @@ spec:
                       - name
                       type: object
                     role:
+                      description: owner, editor or viewer.
                       enum:
                       - owner
                       - editor
@@ -77,8 +92,10 @@ spec:
                 type: array
                 x-kubernetes-list-type: atomic
               quota:
+                description: The limits of the project.
                 properties:
                   containers:
+                    description: Containers.
                     format: int32
                     minimum: 0
                     type: integer
@@ -86,13 +103,16 @@ spec:
                     anyOf:
                     - type: integer
                     - type: string
+                    description: vCPUs.
                     pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
                     x-kubernetes-int-or-string: true
                   databases:
+                    description: Databases.
                     format: int32
                     minimum: 0
                     type: integer
                   kubernetesClusters:
+                    description: Kubernetes clusters.
                     format: int32
                     minimum: 0
                     type: integer
@@ -100,9 +120,11 @@ spec:
                     anyOf:
                     - type: integer
                     - type: string
+                    description: Memory.
                     pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
                     x-kubernetes-int-or-string: true
                   registries:
+                    description: Container registries.
                     format: int32
                     minimum: 0
                     type: integer
@@ -110,14 +132,17 @@ spec:
                     anyOf:
                     - type: integer
                     - type: string
+                    description: Storage capacity.
                     pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
                     x-kubernetes-int-or-string: true
                   vms:
+                    description: Virtual machines.
                     format: int32
                     minimum: 0
                     type: integer
                 type: object
               tenantRef:
+                description: The Tenant of the project.
                 maxLength: 30
                 minLength: 1
                 pattern: ^[a-z0-9]+$
@@ -129,8 +154,10 @@ spec:
             - tenantRef
             type: object
           status:
+            description: The observed state of the project.
             properties:
               conditions:
+                description: The conditions of the object, such as Ready.
                 items:
                   description: Condition contains details for one aspect of the current
                     state of this API Resource.
@@ -190,15 +217,20 @@ spec:
                 - type
                 x-kubernetes-list-type: map
               namespace:
+                description: The namespace that holds the objects of the project.
                 type: string
               observedGeneration:
+                description: The generation of the object that this status describes.
                 format: int64
                 type: integer
               subnet:
+                description: The default Subnet of the project.
                 type: string
               usage:
+                description: What the project uses now.
                 properties:
                   containers:
+                    description: Containers.
                     format: int32
                     minimum: 0
                     type: integer
@@ -206,13 +238,16 @@ spec:
                     anyOf:
                     - type: integer
                     - type: string
+                    description: vCPUs.
                     pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
                     x-kubernetes-int-or-string: true
                   databases:
+                    description: Databases.
                     format: int32
                     minimum: 0
                     type: integer
                   kubernetesClusters:
+                    description: Kubernetes clusters.
                     format: int32
                     minimum: 0
                     type: integer
@@ -220,9 +255,11 @@ spec:
                     anyOf:
                     - type: integer
                     - type: string
+                    description: Memory.
                     pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
                     x-kubernetes-int-or-string: true
                   registries:
+                    description: Container registries.
                     format: int32
                     minimum: 0
                     type: integer
@@ -230,9 +267,11 @@ spec:
                     anyOf:
                     - type: integer
                     - type: string
+                    description: Storage capacity.
                     pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
                     x-kubernetes-int-or-string: true
                   vms:
+                    description: Virtual machines.
                     format: int32
                     minimum: 0
                     type: integer

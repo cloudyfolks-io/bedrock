@@ -24,9 +24,13 @@ spec:
     - jsonPath: .spec.output.image
       name: Image
       type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
     name: v1alpha1
     schema:
       openAPIV3Schema:
+        description: One build of a container image.
         properties:
           apiVersion:
             description: |-
@@ -46,15 +50,19 @@ spec:
           metadata:
             type: object
           spec:
+            description: What to build.
             properties:
               cache:
                 default: {}
+                description: The build cache.
                 properties:
                   enabled:
+                    description: Reuse layers from earlier builds.
                     type: boolean
                 type: object
               contextPath:
                 default: .
+                description: The directory in the repository that is built.
                 maxLength: 255
                 type: string
                 x-kubernetes-validations:
@@ -63,6 +71,7 @@ spec:
                     part == ''..'')'
               dockerfilePath:
                 default: Dockerfile
+                description: The path of the Dockerfile.
                 maxLength: 255
                 type: string
                 x-kubernetes-validations:
@@ -70,20 +79,25 @@ spec:
                   rule: '!self.startsWith(''/'') && !self.split(''/'').exists(part,
                     part == ''..'')'
               network:
+                description: The network of the build.
                 properties:
                   subnetRef:
+                    description: The Subnet that the build runs in.
                     maxLength: 63
                     pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
                     type: string
                 type: object
               output:
+                description: Where the image goes.
                 properties:
                   image:
+                    description: The image reference to push.
                     maxLength: 512
                     minLength: 1
                     pattern: ^[a-z0-9][a-z0-9.-]*(:[0-9]+)?(/[a-z0-9._-]+)+(:[A-Za-z0-9._-]+)?$
                     type: string
                   pushSecretRef:
+                    description: The Secret with the registry credentials.
                     maxLength: 253
                     minLength: 1
                     pattern: ^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$
@@ -94,25 +108,31 @@ spec:
                 type: object
               size:
                 default: m
+                description: 'The size of the build machine: s, m or l.'
                 enum:
                 - s
                 - m
                 - l
                 type: string
               source:
+                description: The source code.
                 properties:
                   git:
+                    description: A git repository.
                     properties:
                       revision:
+                        description: The branch, tag or commit.
                         maxLength: 255
                         minLength: 1
                         pattern: ^[^\s-][^\s]*$
                         type: string
                       secretRef:
+                        description: The Secret with the git credentials.
                         maxLength: 253
                         pattern: ^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$
                         type: string
                       url:
+                        description: The HTTPS URL of the repository.
                         maxLength: 512
                         minLength: 9
                         pattern: ^https://[^\s/@]+(/[^\s]*)?$
@@ -125,9 +145,11 @@ spec:
                 - git
                 type: object
               timeout:
+                description: The time limit of the build.
                 type: string
               type:
                 default: dockerfile
+                description: dockerfile or buildpacks.
                 enum:
                 - dockerfile
                 - buildpacks
@@ -140,6 +162,7 @@ spec:
             - message: a build is immutable
               rule: self == oldSelf
           status:
+            description: The observed state of the build.
             properties:
               commit:
                 description: Commit is the git commit that the clone resolved the
@@ -147,6 +170,7 @@ spec:
                 pattern: ^[a-f0-9]{40,64}$
                 type: string
               conditions:
+                description: The conditions of the object, such as Ready.
                 items:
                   description: Condition contains details for one aspect of the current
                     state of this API Resource.
@@ -211,16 +235,21 @@ spec:
                 pattern: ^sha256:[a-f0-9]{64}$
                 type: string
               finishedAt:
+                description: When the build ended.
                 format: date-time
                 type: string
               image:
+                description: The image that was pushed.
                 type: string
               jobName:
+                description: The Job that runs the build.
                 type: string
               observedGeneration:
+                description: The generation of the object that this status describes.
                 format: int64
                 type: integer
               phase:
+                description: Pending, Running, Succeeded or Failed.
                 enum:
                 - Pending
                 - Running
@@ -228,8 +257,10 @@ spec:
                 - Failed
                 type: string
               reason:
+                description: Why the build failed.
                 type: string
               startedAt:
+                description: When the build began.
                 format: date-time
                 type: string
             type: object

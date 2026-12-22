@@ -11,6 +11,8 @@ spec:
     kind: NetworkPeering
     listKind: NetworkPeeringList
     plural: networkpeerings
+    shortNames:
+    - peering
     singular: networkpeering
   scope: Cluster
   versions:
@@ -21,9 +23,16 @@ spec:
     - jsonPath: .status.connectCIDR
       name: Connect
       type: string
+    - jsonPath: .status.conditions[?(@.type=="Ready")].status
+      name: Ready
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
     name: v1alpha1
     schema:
       openAPIV3Schema:
+        description: A private connection between two Networks.
         properties:
           apiVersion:
             description: |-
@@ -43,8 +52,11 @@ spec:
           metadata:
             type: object
           spec:
+            description: The wanted state of the peering.
             properties:
               connectCIDR:
+                description: The range for the link between the networks. Empty means
+                  one is assigned.
                 maxLength: 43
                 type: string
                 x-kubernetes-validations:
@@ -53,6 +65,7 @@ spec:
                   rule: isCIDR(self) && cidr(self).ip().family() == 4 && string(cidr(self).masked())
                     == self && cidr(self).prefixLength() == 30
               networkRefs:
+                description: The two Networks to connect.
                 items:
                   maxLength: 30
                   minLength: 1
@@ -74,8 +87,10 @@ spec:
             - message: networkRefs is immutable
               rule: self.networkRefs == oldSelf.networkRefs
           status:
+            description: The observed state of the peering.
             properties:
               conditions:
+                description: The conditions of the object, such as Ready.
                 items:
                   description: Condition contains details for one aspect of the current
                     state of this API Resource.
@@ -135,9 +150,11 @@ spec:
                 - type
                 x-kubernetes-list-type: map
               connectCIDR:
+                description: The range of the link between the networks.
                 maxLength: 43
                 type: string
               observedGeneration:
+                description: The generation of the object that this status describes.
                 format: int64
                 type: integer
             type: object

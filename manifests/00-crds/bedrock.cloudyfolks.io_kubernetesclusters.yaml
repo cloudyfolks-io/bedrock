@@ -11,6 +11,8 @@ spec:
     kind: KubernetesCluster
     listKind: KubernetesClusterList
     plural: kubernetesclusters
+    shortNames:
+    - kc
     singular: kubernetescluster
   scope: Namespaced
   versions:
@@ -24,9 +26,13 @@ spec:
     - jsonPath: .status.endpoint
       name: Endpoint
       type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
     name: v1alpha1
     schema:
       openAPIV3Schema:
+        description: A managed Kubernetes cluster of a project.
         properties:
           apiVersion:
             description: |-
@@ -46,10 +52,14 @@ spec:
           metadata:
             type: object
           spec:
+            description: The wanted state of the Kubernetes cluster.
             properties:
               controlPlane:
+                description: The control plane.
                 properties:
                   address:
+                    description: A fixed API address in the Subnet. Empty means one
+                      is assigned.
                     maxLength: 15
                     type: string
                     x-kubernetes-validations:
@@ -68,6 +78,7 @@ spec:
                     format: int32
                     type: integer
                   securityGroups:
+                    description: The SecurityGroups of the control plane.
                     items:
                       maxLength: 63
                       pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
@@ -91,9 +102,11 @@ spec:
                   rule: '!has(self.replicas) || self.replicas == 1 || !has(self.address)'
               network:
                 default: {}
+                description: The network of the cluster.
                 properties:
                   podCIDR:
                     default: 100.64.0.0/16
+                    description: The pod range of the cluster.
                     maxLength: 18
                     type: string
                     x-kubernetes-validations:
@@ -101,6 +114,7 @@ spec:
                       rule: isCIDR(self) && cidr(self).ip().family() == 4
                   serviceCIDR:
                     default: 100.65.0.0/16
+                    description: The Service range of the cluster.
                     maxLength: 18
                     type: string
                     x-kubernetes-validations:
@@ -108,6 +122,7 @@ spec:
                       rule: isCIDR(self) && cidr(self).ip().family() == 4
                   subnetRef:
                     default: default
+                    description: The Subnet of the control plane and the workers.
                     maxLength: 63
                     minLength: 1
                     pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
@@ -117,8 +132,10 @@ spec:
                 - message: network is immutable
                   rule: self == oldSelf
               suspended:
+                description: Stop the cluster and keep its data.
                 type: boolean
               version:
+                description: The Kubernetes version.
                 maxLength: 50
                 pattern: ^v[0-9]+\.[0-9]+\.[0-9]+\+k0s\.[0-9]+$
                 type: string
@@ -138,9 +155,12 @@ spec:
                 - Required
                 type: string
               workers:
+                description: The worker VMs.
                 items:
+                  description: A worker VM of the cluster.
                   properties:
                     address:
+                      description: A fixed IP address. Empty means one is assigned.
                       maxLength: 15
                       type: string
                       x-kubernetes-validations:
@@ -148,27 +168,34 @@ spec:
                         rule: isIP(self) && ip(self).family() == 4
                     compute:
                       default: {}
+                      description: The CPU and memory.
                       properties:
                         cores:
                           default: 2
+                          description: The number of vCPUs.
                           format: int32
                           maximum: 16
                           minimum: 1
                           type: integer
                         memoryMiB:
                           default: 4096
+                          description: The memory in MiB.
                           format: int32
                           maximum: 65536
                           minimum: 1024
                           type: integer
                       type: object
                     image:
+                      description: The image of the worker.
                       properties:
                         name:
+                          description: The name of the image.
                           minLength: 1
                           type: string
                         scope:
                           default: cluster
+                          description: cluster for a ClusterImage, project for an
+                            Image of the project.
                           enum:
                           - cluster
                           - project
@@ -177,21 +204,25 @@ spec:
                       - name
                       type: object
                     name:
+                      description: The name of the worker.
                       maxLength: 63
                       minLength: 1
                       pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
                       type: string
                     rootDisk:
                       default: {}
+                      description: The boot disk.
                       properties:
                         sizeGi:
                           default: 40
+                          description: The size in GiB.
                           format: int32
                           maximum: 500
                           minimum: 20
                           type: integer
                       type: object
                     securityGroups:
+                      description: The SecurityGroups of the worker.
                       items:
                         maxLength: 63
                         pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
@@ -201,6 +232,7 @@ spec:
                       type: array
                       x-kubernetes-list-type: set
                     sshKeys:
+                      description: The names of the SSHKeys that the worker accepts.
                       items:
                         maxLength: 253
                         pattern: ^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$
@@ -228,19 +260,23 @@ spec:
                 !oldSelf.workers.exists(o, o.name == n.name && (has(o.address) !=
                 has(n.address) || (has(n.address) && o.address != n.address))))'
           status:
+            description: The observed state of the Kubernetes cluster.
             properties:
               certificateRenewal:
                 description: CertificateRenewal is the renewal that runs.
                 properties:
                   message:
+                    description: Details of the renewal.
                     type: string
                   phase:
+                    description: RenewSecrets, RollEtcd or RollControlPlane.
                     enum:
                     - RenewSecrets
                     - RollEtcd
                     - RollControlPlane
                     type: string
                   phaseStartedAt:
+                    description: When the current phase began.
                     format: date-time
                     type: string
                   pods:
@@ -270,6 +306,7 @@ spec:
                     control plane.
                   properties:
                     kind:
+                      description: Secret or Pod.
                       enum:
                       - Secret
                       - Pod
@@ -299,6 +336,7 @@ spec:
                 format: date-time
                 type: string
               conditions:
+                description: The conditions of the object, such as Ready.
                 items:
                   description: Condition contains details for one aspect of the current
                     state of this API Resource.
@@ -358,6 +396,7 @@ spec:
                 - type
                 x-kubernetes-list-type: map
               controlPlane:
+                description: The state of the control plane.
                 properties:
                   address:
                     description: |-
@@ -375,6 +414,7 @@ spec:
                     type: array
                     x-kubernetes-list-type: atomic
                   ready:
+                    description: Whether the control plane serves the API.
                     type: boolean
                   readyReplicas:
                     description: ReadyReplicas counts the ready control plane pods.
@@ -382,13 +422,17 @@ spec:
                     type: integer
                 type: object
               endpoint:
+                description: The URL of the Kubernetes API of the cluster.
                 type: string
               kubeconfigSecret:
+                description: The Secret with the kubeconfig of the cluster.
                 type: string
               observedGeneration:
+                description: The generation of the object that this status describes.
                 format: int64
                 type: integer
               phase:
+                description: Pending, Provisioning, Ready, Suspended, Failed or Deleting.
                 enum:
                 - Pending
                 - Provisioning
@@ -398,13 +442,18 @@ spec:
                 - Deleting
                 type: string
               workers:
+                description: The state of the workers.
                 items:
+                  description: The state of a worker.
                   properties:
                     name:
+                      description: The name of the worker.
                       type: string
                     phase:
+                      description: The phase of the worker.
                       type: string
                     vm:
+                      description: The VirtualMachine of the worker.
                       type: string
                   required:
                   - name

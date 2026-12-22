@@ -7,6 +7,7 @@ const (
 	DefaultFailedBuildsHistoryLimit     int32 = 5
 )
 
+// The settings of repeated builds.
 type BuildConfigSpec struct {
 	BuildSpec `json:",inline"`
 	// SuccessfulBuildsHistoryLimit is the number of Succeeded Builds of this BuildConfig to keep.
@@ -23,12 +24,14 @@ type BuildConfigSpec struct {
 	FailedBuildsHistoryLimit *int32 `json:"failedBuildsHistoryLimit,omitempty"`
 }
 
+// A reusable build definition. Each build of it is a Build.
 // +kubebuilder:object:root=true
-// +kubebuilder:resource:scope=Namespaced
+// +kubebuilder:resource:scope=Namespaced,shortName=bc
 // +kubebuilder:validation:XValidation:rule="self.spec.type == 'dockerfile'",message="a BuildConfig only supports Dockerfile builds"
 // +kubebuilder:validation:XValidation:rule="self.metadata.name.size() <= 63",message="the name must have at most 63 characters"
 // +kubebuilder:validation:XValidation:rule="self.metadata.name.matches('^[a-z0-9]([-a-z0-9]*[a-z0-9])?$')",message="the name must be a DNS label"
 // +kubebuilder:printcolumn:name="Image",type=string,JSONPath=`.spec.output.image`
+// +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
 type BuildConfig struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`

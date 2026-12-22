@@ -17,6 +17,7 @@ spec:
   - name: v1alpha1
     schema:
       openAPIV3Schema:
+        description: A device sign-in in progress. The sign-in service manages it.
         properties:
           apiVersion:
             description: |-
@@ -36,23 +37,29 @@ spec:
           metadata:
             type: object
           spec:
+            description: An OAuth device authorization request.
             properties:
               audience:
+                description: The requested audiences.
                 items:
                   type: string
                 type: array
                 x-kubernetes-list-type: set
               clientID:
+                description: The OAuth client.
                 type: string
               expiresAt:
+                description: When the request is no longer valid.
                 format: date-time
                 type: string
               scopes:
+                description: The requested scopes.
                 items:
                   type: string
                 type: array
                 x-kubernetes-list-type: set
               userCodeHash:
+                description: A digest of the code that the user types.
                 type: string
             required:
             - clientID
@@ -63,16 +70,20 @@ spec:
             - message: spec is immutable
               rule: self == oldSelf
           status:
+            description: The state of a device request.
             properties:
               amr:
+                description: The authentication methods that were used.
                 items:
                   type: string
                 type: array
                 x-kubernetes-list-type: set
               authTime:
+                description: When the user signed in.
                 format: date-time
                 type: string
               conditions:
+                description: The conditions of the request.
                 items:
                   description: Condition contains details for one aspect of the current
                     state of this API Resource.
@@ -132,18 +143,22 @@ spec:
                 - type
                 x-kubernetes-list-type: map
               lastPoll:
+                description: When the client last asked for the result.
                 format: date-time
                 type: string
               observedGeneration:
+                description: The generation of the object that this status describes.
                 format: int64
                 type: integer
               state:
+                description: Pending, Approved or Denied.
                 enum:
                 - Pending
                 - Approved
                 - Denied
                 type: string
               subject:
+                description: The user that approved.
                 type: string
             type: object
         required:

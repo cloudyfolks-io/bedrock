@@ -17,6 +17,7 @@ spec:
   - name: v1alpha1
     schema:
       openAPIV3Schema:
+        description: The configuration file of bedrock init.
         properties:
           apiVersion:
             description: |-
@@ -36,17 +37,22 @@ spec:
           metadata:
             type: object
           spec:
+            description: The settings of a new cluster.
             properties:
               addons:
                 additionalProperties:
                   type: boolean
+                description: Which optional components to install.
                 type: object
               api:
+                description: The address of the Kubernetes API.
                 properties:
                   vip:
+                    description: The virtual IP address.
                     type: string
                   vipMode:
                     default: arp
+                    description: 'How the address is announced: arp or bgp.'
                     enum:
                     - arp
                     - bgp
@@ -55,36 +61,47 @@ spec:
                 - vip
                 type: object
               dns:
+                description: DNS settings.
                 properties:
                   upstreams:
+                    description: The DNS servers that the cluster forwards to.
                     items:
                       type: string
                     type: array
                 type: object
               egress:
+                description: Outgoing traffic settings.
                 properties:
                   dns01Nameservers:
+                    description: The name servers that certificate DNS checks use.
                     items:
                       type: string
                     type: array
                   httpProxy:
+                    description: An HTTP proxy for outgoing requests.
                     type: string
                   noProxy:
+                    description: Destinations that bypass the proxy.
                     items:
                       type: string
                     type: array
                 type: object
               encryption:
+                description: Encryption of Kubernetes secrets.
                 properties:
                   action:
+                    description: rotate makes a new key, revert goes back to the previous
+                      one.
                     enum:
                     - ""
                     - rotate
                     - revert
                     type: string
                   kms:
+                    description: A key management plugin.
                     properties:
                       endpoint:
+                        description: The unix socket of the plugin.
                         pattern: ^unix:///.+
                         type: string
                     required:
@@ -92,6 +109,7 @@ spec:
                     type: object
                 type: object
               host:
+                description: Settings of the first host.
                 properties:
                   maintenanceWindow:
                     description: |-
@@ -99,13 +117,17 @@ spec:
                       certificate renewal on the initial host (for example, "Sun 02:00-04:00").
                     type: string
                   management:
+                    description: Whether Bedrock manages its operating system.
                     type: boolean
                 type: object
               network:
+                description: The network.
                 properties:
                   fabric:
+                    description: The settings of the network layer.
                     properties:
                       eipMode:
+                        description: 'How public addresses are announced: bgp or l2.'
                         enum:
                         - bgp
                         - l2
@@ -116,6 +138,7 @@ spec:
                           default 100.64.0.0/16. It is set at install and cannot change later.
                         type: string
                       ovnTLS:
+                        description: Encrypt the control traffic of the network.
                         type: boolean
                       podCIDR:
                         description: |-
@@ -123,26 +146,35 @@ spec:
                           install and cannot change later.
                         type: string
                       providerNetworks:
+                        description: The physical networks for external traffic.
                         items:
+                          description: A physical network that carries external traffic.
                           properties:
                             cidr:
+                              description: The address range.
                               type: string
                             excludeIPs:
+                              description: Addresses that are never assigned.
                               items:
                                 type: string
                               type: array
                               x-kubernetes-list-type: set
                             gateway:
+                              description: The gateway address.
                               type: string
                             interface:
+                              description: The host interface of the network.
                               type: string
                             name:
+                              description: The name of the network.
                               type: string
                             providerName:
+                              description: The name of the provider network in Fabric.
                               maxLength: 30
                               pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
                               type: string
                             role:
+                              description: tenant, platform, transit or services.
                               enum:
                               - tenant
                               - platform
@@ -150,6 +182,7 @@ spec:
                               - services
                               type: string
                             vlan:
+                              description: The VLAN id.
                               format: int32
                               type: integer
                             vlanInterfaces:
@@ -185,28 +218,36 @@ spec:
                         type: string
                     type: object
                   managementCIDR:
+                    description: The range of the management network.
                     maxLength: 43
                     type: string
                     x-kubernetes-validations:
                     - message: managementCIDR must be a CIDR
                       rule: isCIDR(self)
                   managementInterface:
+                    description: The host interface for management traffic.
                     type: string
                   migrationVlan:
+                    description: The VLAN id of live migration traffic.
                     format: int32
                     type: integer
                   podMTU:
+                    description: The MTU of the pod network.
                     format: int32
                     maximum: 9000
                     minimum: 576
                     type: integer
                   storageVlan:
+                    description: The VLAN id of storage traffic.
                     format: int32
                     type: integer
                   tenantLegs:
+                    description: Host interfaces that reach tenant networks.
                     items:
+                      description: A host interface that reaches tenant networks.
                       properties:
                         allowSources:
+                          description: The source ranges that may enter.
                           items:
                             maxLength: 43
                             type: string
@@ -220,6 +261,7 @@ spec:
                           type: array
                           x-kubernetes-list-type: set
                         interface:
+                          description: The interface name.
                           maxLength: 15
                           pattern: ^[A-Za-z0-9_.-]+$
                           type: string
@@ -235,10 +277,13 @@ spec:
                 - managementInterface
                 type: object
               platform:
+                description: The public address of the platform.
                 properties:
                   host:
+                    description: The domain of the platform.
                     type: string
                   tlsMode:
+                    description: SelfSigned, LetsEncrypt or Custom.
                     enum:
                     - SelfSigned
                     - LetsEncrypt
@@ -248,13 +293,17 @@ spec:
                 - host
                 type: object
               registry:
+                description: Where the images come from.
                 properties:
                   bundle:
+                    description: The path of a release bundle.
                     type: string
                   mirror:
+                    description: A registry mirror.
                     type: string
                 type: object
               roles:
+                description: The roles of the first host.
                 items:
                   enum:
                   - control-plane
@@ -265,22 +314,30 @@ spec:
                 minItems: 1
                 type: array
               storage:
+                description: The storage.
                 properties:
                   adopt:
+                    description: An existing Ceph cluster to take over.
                     properties:
                       cephx:
+                        description: Ceph authentication settings to keep.
                         type: object
                         x-kubernetes-preserve-unknown-fields: true
                       fsid:
+                        description: The fsid of the Ceph cluster.
                         type: string
                       hosts:
+                        description: The hosts with storage devices.
                         items:
+                          description: A host with Ceph devices.
                           properties:
                             devices:
+                              description: Its devices.
                               items:
                                 type: string
                               type: array
                             node:
+                              description: The host.
                               type: string
                           required:
                           - devices
@@ -288,15 +345,21 @@ spec:
                           type: object
                         type: array
                       keyFile:
+                        description: A file with the keys of the Ceph cluster.
                         type: string
                       monitors:
+                        description: The monitors of the cluster.
                         items:
+                          description: A Ceph monitor.
                           properties:
                             address:
+                              description: The address of the monitor.
                               type: string
                             id:
+                              description: The monitor ID.
                               type: string
                             node:
+                              description: The host of the monitor.
                               type: string
                           required:
                           - address
@@ -305,12 +368,16 @@ spec:
                           type: object
                         type: array
                       pools:
+                        description: The pools to use.
                         properties:
                           block:
+                            description: The pool of block volumes.
                             type: string
                           filesystem:
+                            description: The file system.
                             type: string
                           objectStore:
+                            description: The object store.
                             type: string
                         required:
                         - block
@@ -324,24 +391,30 @@ spec:
                     - pools
                     type: object
                   cephxCipher:
+                    description: 'The cipher of Ceph keys: aes or aes256k.'
                     enum:
                     - aes
                     - aes256k
                     type: string
                   devices:
+                    description: The devices of the first host that Ceph uses.
                     items:
                       type: string
                     type: array
                   replicas:
+                    description: The number of copies of the data.
                     format: int32
                     minimum: 1
                     type: integer
                 type: object
               version:
+                description: The Bedrock version.
                 type: string
               virtualization:
+                description: Virtualization settings.
                 properties:
                   emulation:
+                    description: Run VMs without hardware virtualization.
                     type: boolean
                 type: object
             required:

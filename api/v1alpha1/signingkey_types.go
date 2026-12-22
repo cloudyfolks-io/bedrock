@@ -8,24 +8,33 @@ import (
 
 const AlgorithmES256 = "ES256"
 
+// A key that signs tokens.
 // +kubebuilder:validation:XValidation:rule="self == oldSelf",message="spec is immutable"
 type SigningKeySpec struct {
+	// ES256.
 	// +kubebuilder:validation:Enum=ES256
-	Algorithm   string      `json:"algorithm"`
-	SecretRef   string      `json:"secretRef"`
-	NotBefore   metav1.Time `json:"notBefore"`
+	Algorithm string `json:"algorithm"`
+	// The Secret with the private key.
+	SecretRef string `json:"secretRef"`
+	// When the key starts to sign.
+	NotBefore metav1.Time `json:"notBefore"`
+	// When the key is retired.
 	RetireAfter metav1.Time `json:"retireAfter"`
 }
 
+// The state of a key.
 type SigningKeyStatus struct {
+	// The generation of the object that this status describes.
 	// +optional
 	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
+	// The conditions of the key.
 	// +optional
 	// +listType=map
 	// +listMapKey=type
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
 }
 
+// A token signing key. The platform manages it.
 // +kubebuilder:object:root=true
 // +kubebuilder:resource:scope=Namespaced
 // +kubebuilder:subresource:status

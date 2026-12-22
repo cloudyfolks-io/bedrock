@@ -17,6 +17,7 @@ spec:
   - name: v1alpha1
     schema:
       openAPIV3Schema:
+        description: A sign-in in progress. The sign-in service manages it.
         properties:
           apiVersion:
             description: |-
@@ -36,44 +37,60 @@ spec:
           metadata:
             type: object
           spec:
+            description: An OAuth authorization request.
             properties:
               clientID:
+                description: The OAuth client.
                 type: string
               codeChallenge:
+                description: The PKCE challenge.
                 type: string
               codeChallengeMethod:
+                description: The PKCE challenge method.
                 type: string
               deviceRequest:
+                description: The DeviceRequest that the sign-in approves.
                 type: string
               expiresAt:
+                description: When the request is no longer valid.
                 format: date-time
                 type: string
               loginHint:
+                description: A user name that the client suggests.
                 type: string
               maxAge:
+                description: The largest age of the sign-in in seconds.
                 format: int64
                 type: integer
               nonce:
+                description: The nonce of the ID token.
                 type: string
               prompt:
+                description: The OpenID Connect prompt values.
                 items:
                   type: string
                 type: array
                 x-kubernetes-list-type: set
               redirectURI:
+                description: Where the browser goes after the sign-in.
                 type: string
               responseMode:
+                description: The OAuth response mode.
                 type: string
               responseType:
+                description: The OAuth response type.
                 type: string
               scopes:
+                description: The requested scopes.
                 items:
                   type: string
                 type: array
                 x-kubernetes-list-type: set
               state:
+                description: The state value of the client.
                 type: string
               uiLocales:
+                description: The preferred languages.
                 items:
                   type: string
                 type: array
@@ -86,16 +103,20 @@ spec:
             - message: spec is immutable
               rule: self == oldSelf
           status:
+            description: The state of a sign-in.
             properties:
               amr:
+                description: The authentication methods that were used.
                 items:
                   type: string
                 type: array
                 x-kubernetes-list-type: set
               authTime:
+                description: When the user signed in.
                 format: date-time
                 type: string
               conditions:
+                description: The conditions of the request.
                 items:
                   description: Condition contains details for one aspect of the current
                     state of this API Resource.
@@ -155,46 +176,62 @@ spec:
                 - type
                 x-kubernetes-list-type: map
               cookieHash:
+                description: A digest of the browser cookie.
                 type: string
               done:
+                description: Whether the sign-in is complete.
                 type: boolean
               login:
+                description: The progress of the sign-in.
                 properties:
                   completed:
+                    description: The methods that succeeded.
                     items:
                       type: string
                     type: array
                     x-kubernetes-list-type: set
                   csrfHash:
+                    description: A digest of the CSRF token.
                     type: string
                   error:
+                    description: Why the last step failed.
                     type: string
                   failures:
+                    description: The failed attempts.
                     format: int32
                     minimum: 0
                     type: integer
                   primary:
+                    description: The first method that succeeded.
                     type: string
                   provider:
+                    description: The identity provider of the sign-in.
                     type: string
                   required:
+                    description: The methods that are still needed.
                     items:
                       type: string
                     type: array
                     x-kubernetes-list-type: set
                   step:
+                    description: The step that the user is at.
                     type: string
                   upstream:
+                    description: The state of the sign-in at the identity provider.
                     type: string
                   username:
+                    description: The user name that was entered.
                     type: string
                 type: object
               observedGeneration:
+                description: The generation of the object that this status describes.
                 format: int64
                 type: integer
               session:
+                description: The Session of the sign-in.
                 type: string
               subject:
+                description: The user that signed in.
                 type: string
             type: object
         required:

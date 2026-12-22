@@ -11,6 +11,8 @@ spec:
     kind: LoadBalancer
     listKind: LoadBalancerList
     plural: loadbalancers
+    shortNames:
+    - lb
     singular: loadbalancer
   scope: Namespaced
   versions:
@@ -21,9 +23,16 @@ spec:
     - jsonPath: .status.address
       name: Address
       type: string
+    - jsonPath: .status.conditions[?(@.type=="Ready")].status
+      name: Ready
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
     name: v1alpha1
     schema:
       openAPIV3Schema:
+        description: A layer 4 load balancer of a project.
         properties:
           apiVersion:
             description: |-
@@ -43,11 +52,15 @@ spec:
           metadata:
             type: object
           spec:
+            description: The wanted state of the load balancer.
             properties:
               elasticIPRef:
+                description: The ElasticIP that makes the load balancer public.
                 type: string
               listeners:
+                description: The ports that the load balancer serves.
                 items:
+                  description: A port that the load balancer serves.
                   properties:
                     healthCheck:
                       description: |-
@@ -63,48 +76,61 @@ spec:
                           type: boolean
                         failureThreshold:
                           default: 3
+                          description: The failed probes before a backend is taken
+                            out. Not used yet.
                           format: int32
                           minimum: 1
                           type: integer
                         intervalSeconds:
                           default: 5
+                          description: The time between probes. Not used yet.
                           format: int32
                           minimum: 1
                           type: integer
                         successThreshold:
                           default: 3
+                          description: The successful probes before a backend is used
+                            again. Not used yet.
                           format: int32
                           minimum: 1
                           type: integer
                         timeoutSeconds:
                           default: 3
+                          description: The time limit of a probe. Not used yet.
                           format: int32
                           minimum: 1
                           type: integer
                       type: object
                     port:
+                      description: The port of the listener.
                       format: int32
                       maximum: 65535
                       minimum: 1
                       type: integer
                     protocol:
                       default: TCP
+                      description: TCP or UDP.
                       enum:
                       - TCP
                       - UDP
                       type: string
                     targets:
+                      description: The backends of the listener.
                       items:
+                        description: A backend of a listener.
                         properties:
                           containerRef:
+                            description: The Container that receives the traffic.
                             minLength: 1
                             type: string
                           port:
+                            description: The port on the backend.
                             format: int32
                             maximum: 65535
                             minimum: 1
                             type: integer
                           vmRef:
+                            description: The VM that receives the traffic.
                             minLength: 1
                             type: string
                         required:
@@ -129,10 +155,13 @@ spec:
             - listeners
             type: object
           status:
+            description: The observed state of the load balancer.
             properties:
               address:
+                description: The public address.
                 type: string
               conditions:
+                description: The conditions of the object, such as Ready.
                 items:
                   description: Condition contains details for one aspect of the current
                     state of this API Resource.
@@ -192,8 +221,10 @@ spec:
                 - type
                 x-kubernetes-list-type: map
               internalAddress:
+                description: The address inside the network.
                 type: string
               observedGeneration:
+                description: The generation of the object that this status describes.
                 format: int64
                 type: integer
             type: object

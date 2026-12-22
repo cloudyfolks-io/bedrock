@@ -11,6 +11,8 @@ spec:
     kind: Network
     listKind: NetworkList
     plural: networks
+    shortNames:
+    - net
     singular: network
   scope: Cluster
   versions:
@@ -30,9 +32,16 @@ spec:
     - jsonPath: .status.egress
       name: Egress
       type: string
+    - jsonPath: .status.conditions[?(@.type=="Ready")].status
+      name: Ready
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
     name: v1alpha1
     schema:
       openAPIV3Schema:
+        description: A private network with its own router.
         properties:
           apiVersion:
             description: |-
@@ -52,8 +61,10 @@ spec:
           metadata:
             type: object
           spec:
+            description: The wanted state of the network.
             properties:
               cidr:
+                description: The IPv4 range of the network. Use it or cidrs.
                 maxLength: 43
                 type: string
                 x-kubernetes-validations:
@@ -62,6 +73,7 @@ spec:
                 - message: cidr is immutable
                   rule: self == oldSelf
               cidrs:
+                description: The IPv4 ranges of the network.
                 items:
                   maxLength: 43
                   type: string
@@ -78,17 +90,23 @@ spec:
                   rule: self.all(a, self.all(b, a == b || !isCIDR(a) || !isCIDR(b)
                     || !(cidr(a).containsCIDR(b) || cidr(b).containsCIDR(a))))
               enableExternal:
+                description: Connect the router of the network to the external network.
                 type: boolean
               internetAccess:
                 default: Shared
+                description: Shared gives outgoing internet access through a shared
+                  address. Private gives none.
                 enum:
                 - Shared
                 - Private
                 type: string
               staticRoutes:
+                description: Extra routes of the router of the network.
                 items:
+                  description: A static route.
                   properties:
                     cidr:
+                      description: The destination range.
                       maxLength: 43
                       type: string
                       x-kubernetes-validations:
@@ -97,6 +115,7 @@ spec:
                         rule: isCIDR(self) && cidr(self).ip().family() == 4 && string(cidr(self).masked())
                           == self && self != '0.0.0.0/0'
                     nextHop:
+                      description: The address that the traffic goes to.
                       maxLength: 45
                       type: string
                       x-kubernetes-validations:
@@ -112,6 +131,7 @@ spec:
                 - cidr
                 x-kubernetes-list-type: map
               tenantRef:
+                description: The Tenant of the network.
                 maxLength: 30
                 minLength: 1
                 pattern: ^[a-z0-9]+$
@@ -120,6 +140,7 @@ spec:
                 - message: tenantRef is immutable
                   rule: self == oldSelf
               vrfId:
+                description: The VRF number for BGP routing.
                 format: int32
                 maximum: 65535
                 minimum: 1
@@ -145,8 +166,10 @@ spec:
             - message: vrfId can only be set when the Network is created
               rule: has(oldSelf.vrfId) || !has(self.vrfId)
           status:
+            description: The observed state of the network.
             properties:
               conditions:
+                description: The conditions of the object, such as Ready.
                 items:
                   description: Condition contains details for one aspect of the current
                     state of this API Resource.
@@ -206,6 +229,8 @@ spec:
                 - type
                 x-kubernetes-list-type: map
               egress:
+                description: 'How outgoing traffic leaves: Shared, Dedicated, Private
+                  or None.'
                 enum:
                 - None
                 - Shared
@@ -213,24 +238,32 @@ spec:
                 - Private
                 type: string
               egressAddress:
+                description: The public address that outgoing traffic leaves with.
                 maxLength: 45
                 type: string
               observedGeneration:
+                description: The generation of the object that this status describes.
                 format: int64
                 type: integer
               servicesIdentity:
+                description: The identity of the network towards the platform services.
                 maxLength: 45
                 type: string
               subnets:
+                description: The Subnets of the network.
                 items:
+                  description: A Subnet of a network.
                   properties:
                     cidr:
+                      description: The range of the Subnet.
                       maxLength: 43
                       type: string
                     name:
+                      description: The name of the Subnet.
                       maxLength: 63
                       type: string
                     namespace:
+                      description: The namespace of the Subnet.
                       maxLength: 63
                       type: string
                   required:
@@ -245,6 +278,7 @@ spec:
                 - name
                 x-kubernetes-list-type: map
               vpc:
+                description: The router of the network.
                 type: string
             type: object
         required:

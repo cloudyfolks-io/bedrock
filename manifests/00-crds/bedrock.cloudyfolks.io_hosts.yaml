@@ -36,9 +36,13 @@ spec:
     - jsonPath: .status.maintenance.phase
       name: Maintenance
       type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
     name: v1alpha1
     schema:
       openAPIV3Schema:
+        description: A server of the cluster.
         properties:
           apiVersion:
             description: |-
@@ -58,6 +62,7 @@ spec:
           metadata:
             type: object
           spec:
+            description: The wanted state of a host.
             properties:
               bmc:
                 description: |-
@@ -103,14 +108,18 @@ spec:
                   given days and times (for example, "Sun 02:00-04:00").
                 type: string
               management:
+                description: Whether Bedrock manages the operating system.
                 properties:
                   enabled:
                     default: false
+                    description: Turn management on.
                     type: boolean
                 required:
                 - enabled
                 type: object
               roles:
+                description: 'What the host does: control-plane, ceph-osd, fabric-gateway,
+                  workload.'
                 items:
                   enum:
                   - control-plane
@@ -121,8 +130,10 @@ spec:
                 minItems: 1
                 type: array
               storage:
+                description: The devices for Ceph.
                 properties:
                   devices:
+                    description: The devices that Ceph uses.
                     items:
                       type: string
                     type: array
@@ -131,19 +142,27 @@ spec:
             - roles
             type: object
           status:
+            description: The state of a host.
             properties:
               agentVersion:
+                description: The version of the Bedrock agent.
                 type: string
               applied:
+                description: The configuration that the agent applied.
                 properties:
                   steps:
+                    description: The result of each step.
                     items:
+                      description: The result of a configuration step.
                       properties:
                         message:
+                          description: Details, such as an error.
                           type: string
                         name:
+                          description: The step.
                           type: string
                         state:
+                          description: The state of the step.
                           type: string
                       required:
                       - name
@@ -152,14 +171,19 @@ spec:
                     type: array
                 type: object
               authn:
+                description: The sign-in configuration files.
                 properties:
                   hash:
+                    description: A digest of the files.
                     type: string
                   message:
+                    description: Details, such as an error.
                     type: string
                   webhookRestartPending:
+                    description: Whether the webhook still has to restart.
                     type: boolean
                   writtenAt:
+                    description: When the files were written.
                     format: date-time
                     type: string
                 type: object
@@ -168,19 +192,25 @@ spec:
                 format: date-time
                 type: string
               checks:
+                description: Health values.
                 properties:
                   certificatesNotAfter:
+                    description: The earliest expiry of the certificates.
                     format: date-time
                     type: string
                   etcdHealthy:
+                    description: Whether etcd is healthy.
                     type: boolean
                   etcdMembers:
+                    description: The number of etcd members.
                     format: int32
                     type: integer
                   imagesBytes:
+                    description: The space that container images use.
                     format: int64
                     type: integer
                   kvm:
+                    description: Whether hardware virtualization is available.
                     type: boolean
                   renewableCertificatesNotAfter:
                     description: |-
@@ -192,15 +222,19 @@ spec:
                     format: date-time
                     type: string
                   timeSynced:
+                    description: Whether the clock is synchronized.
                     type: boolean
                   varLibFreeBytes:
+                    description: The free space of /var/lib.
                     format: int64
                     type: integer
                   varLibSizeBytes:
+                    description: The size of /var/lib.
                     format: int64
                     type: integer
                 type: object
               conditions:
+                description: The conditions of the host, such as Ready.
                 items:
                   description: Condition contains details for one aspect of the current
                     state of this API Resource.
@@ -260,14 +294,19 @@ spec:
                 - type
                 x-kubernetes-list-type: map
               encryption:
+                description: The encryption configuration file.
                 properties:
                   failedHash:
+                    description: A digest of a file that the API server did not accept.
                     type: string
                   handledGrant:
+                    description: The last restart permission that was used.
                     type: string
                   hash:
+                    description: A digest of the file.
                     type: string
                   restartPending:
+                    description: Whether the API server still has to restart.
                     type: boolean
                 type: object
               fencing:
@@ -305,11 +344,15 @@ spec:
                       A renewal after the power-off means the BMC controls another machine.
                     type: string
                   message:
+                    description: What the fence waits for, or why it failed.
                     type: string
                   nextAttemptAt:
+                    description: When the next BMC attempt runs.
                     format: date-time
                     type: string
                   phase:
+                    description: Suspected, AwaitingConfirmation, PoweringOff, Isolating,
+                      Fenced, Recovering or Failed.
                     enum:
                     - Suspected
                     - AwaitingConfirmation
@@ -337,40 +380,56 @@ spec:
                 - phase
                 type: object
               hostname:
+                description: The host name.
                 type: string
               inventory:
+                description: The hardware.
                 properties:
                   cpu:
+                    description: The CPUs.
                     properties:
                       cores:
+                        description: The physical cores.
                         format: int32
                         type: integer
                       model:
+                        description: The CPU model.
                         type: string
                       sockets:
+                        description: The sockets.
                         format: int32
                         type: integer
                       threads:
+                        description: The hardware threads.
                         format: int32
                         type: integer
                     type: object
                   disks:
+                    description: The disks.
                     items:
+                      description: A disk of a host.
                       properties:
                         inUseBy:
+                          description: What uses the disk.
                           type: string
                         model:
+                          description: The disk model.
                           type: string
                         path:
+                          description: The device path.
                           type: string
                         rotational:
+                          description: Whether the disk spins.
                           type: boolean
                         serial:
+                          description: The serial number.
                           type: string
                         sizeBytes:
+                          description: The size in bytes.
                           format: int64
                           type: integer
                         wwn:
+                          description: The World Wide Name.
                           type: string
                       required:
                       - path
@@ -379,14 +438,19 @@ spec:
                       type: object
                     type: array
                   firmware:
+                    description: The firmware and operating system.
                     properties:
                       bios:
+                        description: The BIOS version.
                         type: string
                       kernel:
+                        description: The kernel version.
                         type: string
                       os:
+                        description: The operating system.
                         type: string
                       osVersion:
+                        description: The version of the operating system.
                         type: string
                       systemUUID:
                         description: |-
@@ -395,16 +459,21 @@ spec:
                         type: string
                     type: object
                   links:
+                    description: The network links.
                     items:
+                      description: A network link of a host.
                       properties:
                         addresses:
+                          description: The IP addresses.
                           items:
                             type: string
                           type: array
                         mtu:
+                          description: The MTU.
                           format: int32
                           type: integer
                         name:
+                          description: The link name.
                           type: string
                       required:
                       - mtu
@@ -412,22 +481,31 @@ spec:
                       type: object
                     type: array
                   memoryBytes:
+                    description: The memory in bytes.
                     format: int64
                     type: integer
                   nics:
+                    description: The network cards.
                     items:
+                      description: A network card of a host.
                       properties:
                         driver:
+                          description: The kernel driver.
                           type: string
                         link:
+                          description: Whether the link is up.
                           type: boolean
                         mac:
+                          description: The MAC address.
                           type: string
                         name:
+                          description: The interface name.
                           type: string
                         pciAddress:
+                          description: The PCI address.
                           type: string
                         speedMbps:
+                          description: The link speed in Mbit/s.
                           format: int32
                           type: integer
                       required:
@@ -437,20 +515,28 @@ spec:
                       type: object
                     type: array
                   pci:
+                    description: The PCI devices.
                     items:
+                      description: A PCI device of a host.
                       properties:
                         address:
+                          description: The PCI address.
                           type: string
                         class:
+                          description: The device class.
                           type: string
                         device:
+                          description: The device ID.
                           type: string
                         driver:
+                          description: The kernel driver.
                           type: string
                         iommuGroup:
+                          description: The IOMMU group.
                           format: int32
                           type: integer
                         vendor:
+                          description: The vendor ID.
                           type: string
                       required:
                       - address
@@ -461,8 +547,10 @@ spec:
                     type: array
                 type: object
               k0sVersion:
+                description: The version of k0s.
                 type: string
               kubernetesVersion:
+                description: The kubelet version.
                 type: string
               maintenance:
                 description: |-
@@ -493,6 +581,7 @@ spec:
                       type: integer
                     type: array
                   phase:
+                    description: Entering, InMaintenance or Leaving.
                     enum:
                     - Entering
                     - InMaintenance
@@ -509,9 +598,11 @@ spec:
                 - startedAt
                 type: object
               observedGeneration:
+                description: The generation of the object that this status describes.
                 format: int64
                 type: integer
               reportedAt:
+                description: When the agent last reported.
                 format: date-time
                 type: string
               storage:
@@ -522,6 +613,7 @@ spec:
                   StorageDevicesAccepted).
                 properties:
                   devices:
+                    description: The probe of each device.
                     items:
                       description: |-
                         DeviceProbe is what the agent found on a device of spec.storage.devices,

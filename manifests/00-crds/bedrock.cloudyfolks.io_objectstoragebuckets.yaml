@@ -11,6 +11,8 @@ spec:
     kind: ObjectStorageBucket
     listKind: ObjectStorageBucketList
     plural: objectstoragebuckets
+    shortNames:
+    - bucket
     singular: objectstoragebucket
   scope: Namespaced
   versions:
@@ -24,9 +26,13 @@ spec:
     - jsonPath: .status.usage.objects
       name: Objects
       type: integer
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
     name: v1alpha1
     schema:
       openAPIV3Schema:
+        description: An S3 bucket of a project.
         properties:
           apiVersion:
             description: |-
@@ -46,11 +52,14 @@ spec:
           metadata:
             type: object
           spec:
+            description: The wanted state of the bucket.
             properties:
               bucketName:
+                description: The S3 name of the bucket. Empty means a generated name.
                 pattern: ^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$
                 type: string
               corsOrigins:
+                description: The web origins that may call the bucket from a browser.
                 items:
                   maxLength: 253
                   type: string
@@ -58,24 +67,30 @@ spec:
                 type: array
                 x-kubernetes-list-type: set
               forceDestroy:
+                description: Delete the bucket even if it holds objects.
                 type: boolean
               policy:
+                description: The S3 bucket policy as JSON.
                 maxLength: 20480
                 type: string
               quota:
+                description: The limits of the bucket.
                 properties:
                   bytes:
                     anyOf:
                     - type: integer
                     - type: string
+                    description: The size limit.
                     pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
                     x-kubernetes-int-or-string: true
                   objects:
+                    description: The object count limit.
                     format: int64
                     minimum: 0
                     type: integer
                 type: object
               versioning:
+                description: Keep old versions of objects.
                 type: boolean
             type: object
             x-kubernetes-validations:
@@ -83,10 +98,13 @@ spec:
               rule: has(self.bucketName) == has(oldSelf.bucketName) && (!has(self.bucketName)
                 || self.bucketName == oldSelf.bucketName)
           status:
+            description: The observed state of the bucket.
             properties:
               bucketName:
+                description: The S3 name of the bucket.
                 type: string
               conditions:
+                description: The conditions of the object, such as Ready.
                 items:
                   description: Condition contains details for one aspect of the current
                     state of this API Resource.
@@ -146,19 +164,25 @@ spec:
                 - type
                 x-kubernetes-list-type: map
               endpoint:
+                description: The S3 endpoint URL.
                 type: string
               observedGeneration:
+                description: The generation of the object that this status describes.
                 format: int64
                 type: integer
               usage:
+                description: The size of the bucket.
                 properties:
                   bytes:
+                    description: The bytes in use.
                     format: int64
                     type: integer
                   objects:
+                    description: The number of objects.
                     format: int64
                     type: integer
                   sampledAt:
+                    description: When the usage was measured.
                     format: date-time
                     type: string
                 required:

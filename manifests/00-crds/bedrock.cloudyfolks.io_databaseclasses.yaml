@@ -11,6 +11,8 @@ spec:
     kind: DatabaseClass
     listKind: DatabaseClassList
     plural: databaseclasses
+    shortNames:
+    - dbclass
     singular: databaseclass
   scope: Cluster
   versions:
@@ -27,9 +29,13 @@ spec:
     - jsonPath: .spec.enabled
       name: Enabled
       type: boolean
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
     name: v1alpha1
     schema:
       openAPIV3Schema:
+        description: A database size that the platform offers.
         properties:
           apiVersion:
             description: |-
@@ -49,20 +55,25 @@ spec:
           metadata:
             type: object
           spec:
+            description: The settings of a database size.
             properties:
               cpu:
                 anyOf:
                 - type: integer
                 - type: string
+                description: The CPUs of an instance.
                 pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
                 x-kubernetes-int-or-string: true
               enabled:
                 default: true
+                description: Whether new databases may use the class.
                 type: boolean
               highAvailability:
                 default: false
+                description: Whether the database runs with standby instances.
                 type: boolean
               maxStorageGi:
+                description: The largest disk in GiB.
                 format: int32
                 minimum: 1
                 type: integer
@@ -70,9 +81,11 @@ spec:
                 anyOf:
                 - type: integer
                 - type: string
+                description: The memory of an instance.
                 pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
                 x-kubernetes-int-or-string: true
               minStorageGi:
+                description: The smallest disk in GiB.
                 format: int32
                 minimum: 1
                 type: integer

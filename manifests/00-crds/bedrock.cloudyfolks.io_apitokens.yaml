@@ -14,9 +14,23 @@ spec:
     singular: apitoken
   scope: Namespaced
   versions:
-  - name: v1alpha1
+  - additionalPrinterColumns:
+    - jsonPath: .spec.userRef
+      name: User
+      type: string
+    - jsonPath: .spec.expiresAt
+      name: Expires
+      type: string
+    - jsonPath: .status.lastUsed
+      name: Last Used
+      type: date
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
     schema:
       openAPIV3Schema:
+        description: A long-lived token of a user for scripts and tools.
         properties:
           apiVersion:
             description: |-
@@ -36,18 +50,23 @@ spec:
           metadata:
             type: object
           spec:
+            description: The settings of an API token.
             properties:
               description:
+                description: What the token is for.
                 type: string
               expiresAt:
+                description: When the token stops working.
                 format: date-time
                 type: string
               scopes:
+                description: What the token may be used for.
                 items:
                   type: string
                 type: array
                 x-kubernetes-list-type: set
               userRef:
+                description: The User that the token acts as.
                 minLength: 1
                 type: string
                 x-kubernetes-validations:
@@ -57,8 +76,10 @@ spec:
             - userRef
             type: object
           status:
+            description: The state of an API token.
             properties:
               conditions:
+                description: The conditions of the token.
                 items:
                   description: Condition contains details for one aspect of the current
                     state of this API Resource.
@@ -118,9 +139,11 @@ spec:
                 - type
                 x-kubernetes-list-type: map
               lastUsed:
+                description: When the token was last used.
                 format: date-time
                 type: string
               observedGeneration:
+                description: The generation of the object that this status describes.
                 format: int64
                 type: integer
             type: object

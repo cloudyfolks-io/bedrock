@@ -11,6 +11,8 @@ spec:
     kind: Image
     listKind: ImageList
     plural: images
+    shortNames:
+    - img
     singular: image
   scope: Namespaced
   versions:
@@ -21,9 +23,16 @@ spec:
     - jsonPath: .status.phase
       name: Phase
       type: string
+    - jsonPath: .status.sizeBytes
+      name: Bytes
+      type: integer
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
     name: v1alpha1
     schema:
       openAPIV3Schema:
+        description: An image of one project.
         properties:
           apiVersion:
             description: |-
@@ -43,71 +52,95 @@ spec:
           metadata:
             type: object
           spec:
+            description: The wanted state of the image.
             properties:
               os:
+                description: The operating system in the image.
                 properties:
                   architecture:
+                    description: The CPU architecture.
                     enum:
                     - amd64
                     - arm64
                     type: string
                   displayName:
+                    description: The name that people see.
                     maxLength: 128
                     type: string
                   family:
+                    description: The family, such as linux or windows.
                     type: string
                   preference:
+                    description: The preference that VMs from the image get.
                     type: string
                   version:
+                    description: The version of the operating system.
                     type: string
                 type: object
               refresh:
+                description: When to import the source again.
                 properties:
                   keep:
+                    description: How many old versions to keep.
                     format: int32
                     minimum: 1
                     type: integer
                   schedule:
+                    description: The schedule in cron format.
                     minLength: 1
                     type: string
                 required:
                 - schedule
                 type: object
               sizeGi:
+                description: The size of the image disk in GiB.
                 format: int32
                 minimum: 1
                 type: integer
               source:
+                description: Where the image comes from.
                 properties:
                   http:
+                    description: A web server.
                     properties:
                       caConfigMap:
+                        description: The ConfigMap with the CA certificate of the
+                          server.
                         type: string
                       checksum:
+                        description: The checksum that the file must have.
                         type: string
                       secretRef:
+                        description: The Secret with the credentials of the server.
                         type: string
                       url:
+                        description: The URL of the file.
                         minLength: 1
                         type: string
                     required:
                     - url
                     type: object
                   registry:
+                    description: A container registry.
                     properties:
                       image:
+                        description: The image reference.
                         minLength: 1
                         type: string
                       pullSecretRef:
+                        description: The Secret with the registry credentials.
                         type: string
                     required:
                     - image
                     type: object
                   upload:
+                    description: An upload by the user.
                     type: object
                   volumeRef:
+                    description: An existing Volume.
                     properties:
                       name:
+                        description: The name of the Volume.
                         minLength: 1
                         type: string
                     required:
@@ -120,6 +153,7 @@ spec:
                     set).size() == 1'
               type:
                 default: disk
+                description: disk or iso.
                 enum:
                 - disk
                 - iso
@@ -136,8 +170,10 @@ spec:
             - message: refresh is not allowed for an iso image
               rule: '!has(self.refresh) || !has(self.type) || self.type != "iso"'
           status:
+            description: The observed state of the image.
             properties:
               conditions:
+                description: The conditions of the object, such as Ready.
                 items:
                   description: Condition contains details for one aspect of the current
                     state of this API Resource.
@@ -197,13 +233,17 @@ spec:
                 - type
                 x-kubernetes-list-type: map
               dataSource:
+                description: The object that holds the data of the current version.
                 type: string
               digest:
+                description: The digest of the current version.
                 type: string
               observedGeneration:
+                description: The generation of the object that this status describes.
                 format: int64
                 type: integer
               phase:
+                description: Pending, WaitingForUpload, Importing, Ready or Failed.
                 enum:
                 - Pending
                 - WaitingForUpload
@@ -212,20 +252,28 @@ spec:
                 - Failed
                 type: string
               progress:
+                description: The progress of the import.
                 type: string
               sizeBytes:
+                description: The size of the image in bytes.
                 format: int64
                 type: integer
               uploadURL:
+                description: Where to upload the file.
                 type: string
               versions:
+                description: The imported versions.
                 items:
+                  description: An imported version of an image.
                   properties:
                     dataSource:
+                      description: The object that holds the data of the version.
                       type: string
                     digest:
+                      description: The digest of the content.
                       type: string
                     time:
+                      description: When the version was imported.
                       format: date-time
                       type: string
                   required:

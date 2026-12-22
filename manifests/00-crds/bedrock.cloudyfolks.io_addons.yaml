@@ -21,9 +21,13 @@ spec:
     - jsonPath: .status.conditions[?(@.type=="Ready")].status
       name: Ready
       type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
     name: v1alpha1
     schema:
       openAPIV3Schema:
+        description: An optional component of the platform.
         properties:
           apiVersion:
             description: |-
@@ -43,18 +47,23 @@ spec:
           metadata:
             type: object
           spec:
+            description: The wanted state of an addon.
             properties:
               enabled:
+                description: Whether the addon is installed.
                 type: boolean
               values:
+                description: Settings of the addon.
                 type: object
                 x-kubernetes-preserve-unknown-fields: true
             required:
             - enabled
             type: object
           status:
+            description: The state of an addon.
             properties:
               conditions:
+                description: The conditions of the object, such as Ready.
                 items:
                   description: Condition contains details for one aspect of the current
                     state of this API Resource.
@@ -114,6 +123,7 @@ spec:
                 - type
                 x-kubernetes-list-type: map
               observedGeneration:
+                description: The generation of the object that this status describes.
                 format: int64
                 type: integer
             type: object

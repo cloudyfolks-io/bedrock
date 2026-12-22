@@ -11,6 +11,8 @@ spec:
     kind: VirtualMachine
     listKind: VirtualMachineList
     plural: virtualmachines
+    shortNames:
+    - bvm
     singular: virtualmachine
   scope: Namespaced
   versions:
@@ -24,9 +26,19 @@ spec:
     - jsonPath: .status.node
       name: Node
       type: string
+    - jsonPath: .status.addresses[0].ip
+      name: Address
+      type: string
+    - jsonPath: .status.elasticIP
+      name: Elastic IP
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
     name: v1alpha1
     schema:
       openAPIV3Schema:
+        description: A virtual machine of a project.
         properties:
           apiVersion:
             description: |-
@@ -46,11 +58,15 @@ spec:
           metadata:
             type: object
           spec:
+            description: The wanted state of the virtual machine.
             properties:
               cdroms:
+                description: The CD drives.
                 items:
+                  description: A CD drive of a VM.
                   properties:
                     imageRef:
+                      description: The name of the ISO image in the drive.
                       maxLength: 253
                       minLength: 1
                       pattern: ^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$
@@ -62,15 +78,19 @@ spec:
                 type: array
                 x-kubernetes-list-type: atomic
               cloudInit:
+                description: The data that cloud-init reads at boot.
                 properties:
                   networkData:
+                    description: The cloud-init network configuration.
                     maxLength: 65536
                     type: string
                   secretRef:
+                    description: The name of a Secret that holds the cloud-init data.
                     maxLength: 253
                     pattern: ^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$
                     type: string
                   userData:
+                    description: The cloud-init user data.
                     maxLength: 65536
                     type: string
                 type: object
@@ -78,12 +98,15 @@ spec:
                 - message: secretRef excludes userData and networkData
                   rule: '!has(self.secretRef) || (!has(self.userData) && !has(self.networkData))'
               compute:
+                description: The CPU and memory, instead of an instance type.
                 properties:
                   cores:
+                    description: The number of vCPUs.
                     format: int32
                     minimum: 1
                     type: integer
                   memoryMiB:
+                    description: The memory in MiB.
                     format: int32
                     minimum: 128
                     type: integer
@@ -92,27 +115,35 @@ spec:
                 - memoryMiB
                 type: object
               cpu:
+                description: The CPU model and pinning.
                 properties:
                   dedicated:
+                    description: Pin each vCPU to its own host CPU.
                     type: boolean
                   model:
+                    description: The CPU model that the guest sees.
                     pattern: ^[A-Za-z0-9._-]{1,64}$
                     type: string
                 type: object
               disks:
+                description: The data disks.
                 items:
+                  description: A data disk of a VM.
                   properties:
                     bus:
+                      description: 'The disk bus: virtio, sata or scsi.'
                       enum:
                       - virtio
                       - sata
                       - scsi
                       type: string
                     serial:
+                      description: The serial number that the guest sees for the disk.
                       maxLength: 36
                       pattern: ^[A-Za-z0-9._-]+$
                       type: string
                     volumeRef:
+                      description: The name of the Volume.
                       maxLength: 253
                       minLength: 1
                       pattern: ^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$
@@ -127,24 +158,32 @@ spec:
                 - message: a volume can be listed once
                   rule: self.all(a, self.exists_one(b, b.volumeRef == a.volumeRef))
               evictionStrategy:
+                description: 'What happens to the VM when its host is drained: LiveMigrate,
+                  LiveMigrateIfPossible or None.'
                 enum:
                 - LiveMigrate
                 - LiveMigrateIfPossible
                 - None
                 type: string
               firmware:
+                description: The firmware settings.
                 properties:
                   secureBoot:
+                    description: Turn on UEFI secure boot.
                     type: boolean
                   serial:
+                    description: The SMBIOS serial number that the guest sees.
                     maxLength: 64
                     pattern: ^[A-Za-z0-9._-]+$
                     type: string
                   tpm:
+                    description: Give the VM a virtual TPM.
                     type: boolean
                   uefi:
+                    description: Boot with UEFI instead of BIOS.
                     type: boolean
                   uuid:
+                    description: The SMBIOS UUID that the guest sees.
                     pattern: ^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$
                     type: string
                 type: object
@@ -153,9 +192,12 @@ spec:
                   rule: '!(has(self.secureBoot) && self.secureBoot) || (has(self.uefi)
                     && self.uefi)'
               hostDevices:
+                description: The host devices that the VM gets.
                 items:
+                  description: A host device that a VM gets.
                   properties:
                     claimRef:
+                      description: The name of the claim of the device.
                       maxLength: 253
                       minLength: 1
                       pattern: ^[A-Za-z0-9]([-A-Za-z0-9._/]*[A-Za-z0-9])?$
@@ -167,12 +209,16 @@ spec:
                 type: array
                 x-kubernetes-list-type: atomic
               image:
+                description: The image that the root disk is made from.
                 properties:
                   name:
+                    description: The name of the image.
                     minLength: 1
                     type: string
                   scope:
                     default: cluster
+                    description: cluster for a ClusterImage, project for an Image
+                      of the project.
                     enum:
                     - cluster
                     - project
@@ -181,27 +227,40 @@ spec:
                 - name
                 type: object
               instanceType:
+                description: The name of the instance type that sets CPU and memory.
+                  Set it or compute.
                 minLength: 1
                 type: string
               networks:
+                description: The network interfaces.
                 items:
+                  description: A network interface of a VM.
                   properties:
                     address:
+                      description: A fixed IP address in the Subnet. Empty means one
+                        is assigned.
                       maxLength: 15
                       type: string
                       x-kubernetes-validations:
                       - message: address must be an IPv4 address
                         rule: isIP(self) && ip(self).family() == 4
                     elasticIPRef:
+                      description: The ElasticIP that gives the interface a public
+                        address.
                       maxLength: 63
                       pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
                       type: string
                     macAddress:
+                      description: A fixed MAC address. Empty means one is assigned.
                       pattern: ^([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}$
                       type: string
                     portSecurity:
+                      description: Whether the interface may only send from its own
+                        MAC and IP addresses.
                       type: boolean
                     securityGroups:
+                      description: The SecurityGroups that filter the traffic of the
+                        interface.
                       items:
                         maxLength: 63
                         pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
@@ -210,6 +269,7 @@ spec:
                       type: array
                       x-kubernetes-list-type: set
                     subnetRef:
+                      description: The Subnet of the interface.
                       maxLength: 63
                       minLength: 1
                       pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
@@ -227,8 +287,11 @@ spec:
                   rule: self.all(n, oldSelf.all(o, o.subnetRef != n.subnetRef || (has(o.address)
                     == has(n.address) && (!has(n.address) || n.address == o.address))))
               preference:
+                description: The preference that sets defaults for the guest operating
+                  system.
                 type: string
               rootDisk:
+                description: The boot disk.
                 properties:
                   bus:
                     description: |-
@@ -240,10 +303,12 @@ spec:
                     - scsi
                     type: string
                   serial:
+                    description: The serial number that the guest sees for the disk.
                     maxLength: 36
                     pattern: ^[A-Za-z0-9._-]+$
                     type: string
                   sizeGi:
+                    description: The size of the disk in GiB.
                     format: int32
                     minimum: 1
                     type: integer
@@ -251,11 +316,13 @@ spec:
                     - message: rootDisk.sizeGi can only grow
                       rule: self >= oldSelf
                   storageClass:
+                    description: The storage class of the disk.
                     type: string
                     x-kubernetes-validations:
                     - message: rootDisk.storageClass is immutable
                       rule: self == oldSelf
                   volumeRef:
+                    description: The name of an existing Volume to boot from.
                     maxLength: 253
                     minLength: 1
                     pattern: ^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$
@@ -271,8 +338,10 @@ spec:
                     == oldSelf.serial)'
               running:
                 default: true
+                description: Whether the VM is on.
                 type: boolean
               scheduling:
+                description: Limits on the hosts that may run the VM.
                 properties:
                   affinity:
                     description: Affinity is a group of affinity scheduling rules.
@@ -1196,9 +1265,11 @@ spec:
                   nodeSelector:
                     additionalProperties:
                       type: string
+                    description: The labels that the host must have.
                     type: object
                 type: object
               sshKeys:
+                description: The names of the SSHKeys that the guest accepts.
                 items:
                   maxLength: 253
                   pattern: ^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$
@@ -1235,15 +1306,21 @@ spec:
                 && has(oldSelf.firmware.serial)) && (!(has(self.firmware) && has(self.firmware.serial))
                 || self.firmware.serial == oldSelf.firmware.serial)
           status:
+            description: The observed state of the virtual machine.
             properties:
               addresses:
+                description: The addresses of the network interfaces.
                 items:
+                  description: The address of a network interface.
                   properties:
                     ip:
+                      description: The IP address.
                       type: string
                     mac:
+                      description: The MAC address.
                       type: string
                     subnet:
+                      description: The Subnet of the interface.
                       type: string
                   required:
                   - ip
@@ -1252,6 +1329,7 @@ spec:
                 type: array
                 x-kubernetes-list-type: atomic
               conditions:
+                description: The conditions of the object, such as Ready.
                 items:
                   description: Condition contains details for one aspect of the current
                     state of this API Resource.
@@ -1311,32 +1389,45 @@ spec:
                 - type
                 x-kubernetes-list-type: map
               console:
+                description: The API paths of the consoles.
                 properties:
                   serialPath:
+                    description: The path of the serial console.
                     type: string
                   vncPath:
+                    description: The path of the VNC console.
                     type: string
                 type: object
               elasticIP:
+                description: The public address of the VM.
                 type: string
               guestAgent:
+                description: What the guest agent reports.
                 properties:
                   hostname:
+                    description: The host name of the guest.
                     type: string
                   os:
+                    description: The operating system of the guest.
                     type: string
                   version:
+                    description: The version of the guest agent.
                     type: string
                 type: object
               migration:
+                description: The last live migration.
                 properties:
                   message:
+                    description: Details of the migration, such as why it failed.
                     type: string
                   name:
+                    description: The name of the migration.
                     type: string
                   phase:
+                    description: The phase of the migration.
                     type: string
                   startedAt:
+                    description: When the migration began.
                     format: date-time
                     type: string
                 required:
@@ -1344,11 +1435,14 @@ spec:
                 - phase
                 type: object
               node:
+                description: The host that runs the VM.
                 type: string
               observedGeneration:
+                description: The generation of the object that this status describes.
                 format: int64
                 type: integer
               phase:
+                description: Stopped, Starting, Running, Migrating, Stopping or Failed.
                 enum:
                 - Stopped
                 - Starting
