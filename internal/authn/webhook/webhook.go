@@ -96,6 +96,9 @@ func lookup(ctx context.Context, reader client.Reader, writer client.Client, tok
 	if err := reader.Get(ctx, objectKey(stored.Spec.UserRef), &user); err != nil {
 		return authenticationv1.TokenReviewStatus{}
 	}
+	if refused, err := policy.CheckUpstream(ctx, reader, user, now); err != nil || refused {
+		return authenticationv1.TokenReviewStatus{}
+	}
 	var groups iamv1.GroupList
 	if err := reader.List(ctx, &groups, client.InNamespace(release.SystemNamespace)); err != nil {
 		return authenticationv1.TokenReviewStatus{}
