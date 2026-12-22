@@ -28,6 +28,10 @@ spec:
         apiVersions: [v1]
         operations: [CREATE, UPDATE]
         resources: [deployments, replicasets, statefulsets, daemonsets]
+      - apiGroups: [""]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE]
+        resources: [replicationcontrollers]
       - apiGroups: [batch]
         apiVersions: [v1]
         operations: [CREATE, UPDATE]
@@ -83,8 +87,8 @@ spec:
         ' or leave it empty for the default class; an administrator opens a class with the label storage.bedrock.cloudyfolks.io/open-to-tenants=true'
       reason: Forbidden
     - expression: >-
-        (request.operation == 'UPDATE' && (has(oldObject.spec.volumeName) || variables.claimsBefore.exists(c, c.?spec.?volumeName.orValue('') != ''))) ||
-        variables.claims.all(c, c.?spec.?volumeName.orValue('') == '')
+        variables.claims.all(c, c.?spec.?volumeName.orValue('') == '' ||
+        variables.claimsBefore.exists(b, b.?spec.?volumeName.orValue('') == c.spec.volumeName))
       message: "a claim in a project must not name a PersistentVolume: remove volumeName, so a new volume is provisioned"
       reason: Forbidden
 ---

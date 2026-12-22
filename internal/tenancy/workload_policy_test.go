@@ -99,6 +99,7 @@ func workloadsWith(name string, change func(*corev1.PodSpec)) []client.Object {
 		&appsv1.ReplicaSet{ObjectMeta: meta, Spec: appsv1.ReplicaSetSpec{Selector: &metav1.LabelSelector{MatchLabels: labels}, Template: template(corev1.RestartPolicyAlways)}},
 		&appsv1.StatefulSet{ObjectMeta: meta, Spec: appsv1.StatefulSetSpec{ServiceName: "x", Selector: &metav1.LabelSelector{MatchLabels: labels}, Template: template(corev1.RestartPolicyAlways)}},
 		&appsv1.DaemonSet{ObjectMeta: meta, Spec: appsv1.DaemonSetSpec{Selector: &metav1.LabelSelector{MatchLabels: labels}, Template: template(corev1.RestartPolicyAlways)}},
+		&corev1.ReplicationController{ObjectMeta: meta, Spec: corev1.ReplicationControllerSpec{Selector: labels, Template: ptr.To(template(corev1.RestartPolicyAlways))}},
 		&batchv1.Job{ObjectMeta: meta, Spec: batchv1.JobSpec{Template: template(corev1.RestartPolicyNever)}},
 		&batchv1.CronJob{ObjectMeta: meta, Spec: batchv1.CronJobSpec{Schedule: "* * * * *", JobTemplate: batchv1.JobTemplateSpec{Spec: batchv1.JobSpec{Template: template(corev1.RestartPolicyNever)}}}},
 	}
@@ -113,6 +114,8 @@ func templateOf(obj client.Object) *corev1.PodSpec {
 	case *appsv1.StatefulSet:
 		return &typed.Spec.Template.Spec
 	case *appsv1.DaemonSet:
+		return &typed.Spec.Template.Spec
+	case *corev1.ReplicationController:
 		return &typed.Spec.Template.Spec
 	case *batchv1.Job:
 		return &typed.Spec.Template.Spec

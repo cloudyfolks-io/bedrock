@@ -133,6 +133,13 @@ func TestTenantCannotNameAClosedStorageClass(t *testing.T) {
 			})},
 		}}},
 	}
+	controller := &corev1.ReplicationController{
+		ObjectMeta: metav1.ObjectMeta{Name: "rc", Namespace: "acme-shop"},
+		Spec: corev1.ReplicationControllerSpec{Selector: map[string]string{"app": "rc"}, Template: &corev1.PodTemplateSpec{
+			ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{"app": "rc"}},
+			Spec:       podSpecWith(scratch(ptr.To("block-retain"))),
+		}},
+	}
 	attempts := map[string]struct {
 		actor client.Client
 		obj   client.Object
@@ -142,6 +149,7 @@ func TestTenantCannotNameAClosedStorageClass(t *testing.T) {
 		"ephemeral volume of a pod": {eddie, plainPod("pod", "acme-shop", scratch(ptr.To("block-retain")))},
 		"deployment":                {eddie, deploymentWith("deploy", "acme-shop", scratch(ptr.To("block-retain")))},
 		"cronjob":                   {carol, cron},
+		"replication controller":    {carol, controller},
 		"claim":                     {carol, claimOn("claim", ptr.To("block-retain"))},
 		"datavolume storage":        {carol, dataVolumeOn("dv-storage", "storage", "block-retain")},
 		"datavolume pvc":            {carol, dataVolumeOn("dv-pvc", "pvc", "block-retain")},
@@ -168,6 +176,22 @@ func TestTenantCannotBindAClaimToAnExistingVolume(t *testing.T) {
 	claim := claimOn("pinned", ptr.To("block"))
 	claim.Spec.VolumeName = "pv-of-another"
 	requireDenied(t, carol.Create(ctx, claim), "must not name a PersistentVolume")
+}
+
+func TestTenantCannotChangeTheVolumeThatAnAdministratorPinned(t *testing.T) {
+	admin, eddie, _, _ := startStorageRules(t)
+	ctx := context.Background()
+	mustCreate(t, admin, deploymentWith("pinned", "acme-shop", pinned("pv-admin")))
+	var live appsv1.Deployment
+	if err := admin.Get(ctx, client.ObjectKey{Namespace: "acme-shop", Name: "pinned"}, &live); err != nil {
+		t.Fatal(err)
+	}
+	live.Spec.Template.Spec.Containers[0].Image = pauseImage + "x"
+	if err := eddie.Update(ctx, &live, client.DryRunAll); err != nil {
+		t.Fatalf("an update that keeps the volume: %v", err)
+	}
+	live.Spec.Template.Spec.Volumes[0].Ephemeral.VolumeClaimTemplate.Spec.VolumeName = "pv-of-another"
+	requireDenied(t, eddie.Update(ctx, &live), "must not name a PersistentVolume")
 }
 
 func TestOpenDefaultAndPlatformRequestsPass(t *testing.T) {
