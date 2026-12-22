@@ -18,11 +18,15 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+	"sigs.k8s.io/yaml"
 
 	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/host"
+	"github.com/cloudyfolks-io/bedrock/internal/release"
+	"github.com/cloudyfolks-io/bedrock/internal/ssa"
 )
 
 const (
@@ -58,6 +62,8 @@ const rolloutOperator = `apiVersion: rollout.test/v1
 kind: RolloutWidget
 metadata:
   name: rollout-widget
+  annotations:
+    rollout.test/vip: ${BEDROCK_VIP}
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -229,6 +235,8 @@ func kindName(obj any) string {
 		return "Hosts"
 	case *appsv1.Deployment:
 		return "Deployment"
+	case *metav1.PartialObjectMetadata:
+		return obj.(*metav1.PartialObjectMetadata).Kind
 	}
 	return "other"
 }
@@ -278,11 +286,34 @@ func (f *rolloutFixture) requireNothing(t *testing.T) {
 	}
 }
 
+const crdWrite = "apply CustomResourceDefinition"
+
+// requireOnlyCRDs is what a waiting controller does: the CRDs once, no
+// component.
+func (f *rolloutFixture) requireOnlyCRDs(t *testing.T) {
+	t.Helper()
+	if writes := f.writes(); !slices.Equal(writes, []string{crdWrite}) {
+		t.Fatalf("applied %v; lines %v", writes, *f.lines)
+	}
+}
+
+const crdLine = "release v2.0.0 applied the CRDs over v1.0.0"
+
 func TestCoreRolloutAppliesTheCRDsThenTheOperator(t *testing.T) {
 	f := newRolloutFixture(t, oldRelease, upgradedHost("cp-0", true))
 	f.run(t)
 	f.requireApplied(t)
-	want := []string{"apply CustomResourceDefinition", "apply RolloutWidget", "apply Deployment"}
+	widget := &unstructured.Unstructured{}
+	widget.SetAPIVersion("rollout.test/v1")
+	widget.SetKind("RolloutWidget")
+	if err := k8sClient.Get(context.Background(), client.ObjectKey{Name: "rollout-widget"}, widget); err != nil {
+		t.Fatal(err)
+	}
+	if vip := widget.GetAnnotations()["rollout.test/vip"]; vip != "10.0.0.10" {
+		t.Fatalf("the variables of the cluster are not in the manifests: %q", vip)
+	}
+	// The CRDs go in before the hosts are counted, and again before the group.
+	want := []string{crdWrite, crdWrite, "apply RolloutWidget", "apply Deployment"}
 	if writes := f.writes(); !slices.Equal(writes, want) {
 		t.Fatalf("writes %v", writes)
 	}
@@ -290,7 +321,7 @@ func TestCoreRolloutAppliesTheCRDsThenTheOperator(t *testing.T) {
 	if managers := deployment.ManagedFields; len(managers) != 1 || managers[0].Manager != "bedrock-release" {
 		t.Fatalf("managed fields %+v", managers)
 	}
-	if !slices.Equal(*f.lines, []string{"release v2.0.0 applies over v1.0.0"}) {
+	if !slices.Equal(*f.lines, []string{crdLine, "release v2.0.0 applies over v1.0.0"}) {
 		t.Fatalf("lines %q", *f.lines)
 	}
 }
@@ -305,21 +336,21 @@ func TestCoreRolloutWaitsForTheHosts(t *testing.T) {
 		line    string
 	}{
 		"one controller":                     {hosts: []rolloutHost{upgradedHost("cp-0", true)}, applies: true},
-		"one controller that is old":         {hosts: []rolloutHost{oldHost("cp-0", true)}, line: "release v2.0.0 waits: controllers not upgraded or in maintenance: cp-0; 0 of 1 hosts upgraded"},
+		"one controller that is old":         {hosts: []rolloutHost{oldHost("cp-0", true)}, line: "release v2.0.0 waits: controllers not upgraded: cp-0; 0 of 1 hosts upgraded"},
 		"two controllers":                    {hosts: []rolloutHost{upgradedHost("cp-0", true), upgradedHost("cp-1", true)}, applies: true},
-		"two controllers, one old":           {hosts: []rolloutHost{upgradedHost("cp-0", true), oldHost("cp-1", true)}, line: "release v2.0.0 waits: controllers not upgraded or in maintenance: cp-1; 1 of 2 hosts upgraded"},
+		"two controllers, one old":           {hosts: []rolloutHost{upgradedHost("cp-0", true), oldHost("cp-1", true)}, line: "release v2.0.0 waits: controllers not upgraded: cp-1; 1 of 2 hosts upgraded"},
 		"three controllers":                  {hosts: []rolloutHost{upgradedHost("cp-0", true), upgradedHost("cp-1", true), upgradedHost("cp-2", true)}, applies: true},
-		"three controllers, one old":         {hosts: []rolloutHost{upgradedHost("cp-0", true), upgradedHost("cp-1", true), oldHost("cp-2", true), upgradedHost("w-0", false), upgradedHost("w-1", false)}, line: "release v2.0.0 waits: controllers not upgraded or in maintenance: cp-2; 4 of 5 hosts upgraded"},
-		"a new agent on an old k0s":          {hosts: []rolloutHost{upgradedHost("cp-0", true), agentOnly, upgradedHost("w-0", false)}, line: "release v2.0.0 waits: controllers not upgraded or in maintenance: cp-1; 2 of 3 hosts upgraded"},
-		"a new k0s with an old agent":        {hosts: []rolloutHost{upgradedHost("cp-0", true), k0sOnly, upgradedHost("w-0", false)}, line: "release v2.0.0 waits: controllers not upgraded or in maintenance: cp-1; 2 of 3 hosts upgraded"},
-		"a controller without a report":      {hosts: []rolloutHost{upgradedHost("cp-0", true), silent, upgradedHost("w-0", false)}, line: "release v2.0.0 waits: controllers not upgraded or in maintenance: cp-1; 2 of 3 hosts upgraded"},
+		"three controllers, one old":         {hosts: []rolloutHost{upgradedHost("cp-0", true), upgradedHost("cp-1", true), oldHost("cp-2", true), upgradedHost("w-0", false), upgradedHost("w-1", false)}, line: "release v2.0.0 waits: controllers not upgraded: cp-2; 4 of 5 hosts upgraded"},
+		"a new agent on an old k0s":          {hosts: []rolloutHost{upgradedHost("cp-0", true), agentOnly, upgradedHost("w-0", false)}, line: "release v2.0.0 waits: controllers not upgraded: cp-1; 2 of 3 hosts upgraded"},
+		"a new k0s with an old agent":        {hosts: []rolloutHost{upgradedHost("cp-0", true), k0sOnly, upgradedHost("w-0", false)}, line: "release v2.0.0 waits: controllers not upgraded: cp-1; 2 of 3 hosts upgraded"},
+		"a controller without a report":      {hosts: []rolloutHost{upgradedHost("cp-0", true), silent, upgradedHost("w-0", false)}, line: "release v2.0.0 waits: controllers not upgraded: cp-1; 2 of 3 hosts upgraded"},
 		"exactly half of the hosts":          {hosts: []rolloutHost{upgradedHost("cp-0", true), upgradedHost("w-0", false), oldHost("w-1", false), oldHost("w-2", false)}, line: "release v2.0.0 waits: 2 of 4 hosts upgraded"},
 		"more than half of the hosts":        {hosts: []rolloutHost{upgradedHost("cp-0", true), upgradedHost("w-0", false), upgradedHost("w-1", false), oldHost("w-2", false)}, applies: true},
 		"workers with a new agent only":      {hosts: []rolloutHost{upgradedHost("cp-0", true), {name: "w-0", agent: newRelease, k0s: oldK0s}}, line: "release v2.0.0 waits: 1 of 2 hosts upgraded"},
-		"the last controller in maintenance": {hosts: []rolloutHost{upgradedHost("cp-0", true), maintainedUpgradedHost("cp-1", true, v1alpha1.MaintenancePhaseInMaintenance), upgradedHost("w-0", false)}, line: "release v2.0.0 waits: controllers not upgraded or in maintenance: cp-1; 2 of 3 hosts upgraded"},
-		"a controller that enters":           {hosts: []rolloutHost{upgradedHost("cp-0", true), maintainedUpgradedHost("cp-1", true, "asked"), upgradedHost("w-0", false)}, line: "release v2.0.0 waits: controllers not upgraded or in maintenance: cp-1; 2 of 3 hosts upgraded"},
-		"the deciding worker that leaves":    {hosts: []rolloutHost{upgradedHost("cp-0", true), maintainedUpgradedHost("w-0", false, v1alpha1.MaintenancePhaseLeaving)}, line: "release v2.0.0 waits: 1 of 2 hosts upgraded"},
-		"a broken worker in maintenance":     {hosts: []rolloutHost{upgradedHost("cp-0", true), upgradedHost("w-0", false), {name: "w-1", agent: oldRelease, k0s: oldK0s, maintenance: v1alpha1.MaintenancePhaseInMaintenance}}, applies: true},
+		"the last controller in maintenance": {hosts: []rolloutHost{upgradedHost("cp-0", true), maintainedUpgradedHost("cp-1", true, v1alpha1.MaintenancePhaseInMaintenance), upgradedHost("w-0", false)}, line: "release v2.0.0 waits: in maintenance: cp-1; 3 of 3 hosts upgraded"},
+		"a controller that enters":           {hosts: []rolloutHost{upgradedHost("cp-0", true), maintainedUpgradedHost("cp-1", true, "asked"), upgradedHost("w-0", false)}, line: "release v2.0.0 waits: in maintenance: cp-1; 3 of 3 hosts upgraded"},
+		"a worker that leaves":               {hosts: []rolloutHost{upgradedHost("cp-0", true), maintainedUpgradedHost("w-0", false, v1alpha1.MaintenancePhaseLeaving)}, line: "release v2.0.0 waits: in maintenance: w-0; 2 of 2 hosts upgraded"},
+		"an old worker in maintenance":       {hosts: []rolloutHost{upgradedHost("cp-0", true), upgradedHost("w-0", false), upgradedHost("w-1", false), upgradedHost("w-2", false), {name: "w-3", agent: oldRelease, k0s: oldK0s, maintenance: v1alpha1.MaintenancePhaseInMaintenance}}, line: "release v2.0.0 waits: in maintenance: w-3; 4 of 5 hosts upgraded"},
 		"no host with the controller role":   {hosts: []rolloutHost{upgradedHost("w-0", false)}, line: "release v2.0.0 waits: no host has the control-plane role"},
 		"no hosts":                           {line: "release v2.0.0 waits: no host has the control-plane role"},
 	} {
@@ -331,8 +362,8 @@ func TestCoreRolloutWaitsForTheHosts(t *testing.T) {
 				f.requireApplied(t)
 				return
 			}
-			f.requireNothing(t)
-			if !slices.Equal(*f.lines, []string{test.line}) {
+			f.requireOnlyCRDs(t)
+			if !slices.Equal(*f.lines, []string{crdLine, test.line}) {
 				t.Fatalf("lines %q", *f.lines)
 			}
 		})
@@ -353,7 +384,7 @@ func TestCoreRolloutLogsWhenTheReasonToWaitChanges(t *testing.T) {
 	}
 	f.run(t)
 	f.run(t)
-	want := []string{"release v2.0.0 waits: controllers not upgraded or in maintenance: cp-1; 1 of 5 hosts upgraded", "release v2.0.0 waits: 2 of 5 hosts upgraded"}
+	want := []string{crdLine, "release v2.0.0 waits: controllers not upgraded: cp-1; 1 of 5 hosts upgraded", "release v2.0.0 waits: 2 of 5 hosts upgraded"}
 	if !slices.Equal(*f.lines, want) {
 		t.Fatalf("lines %q", *f.lines)
 	}
@@ -443,41 +474,144 @@ func TestCoreRolloutDoesNothingOnAWorker(t *testing.T) {
 	}
 }
 
-func TestCoreRolloutWaitsForAReleaseBeingApplied(t *testing.T) {
-	f := newRolloutFixture(t, oldRelease, upgradedHost("cp-0", true))
-	var cluster v1alpha1.Cluster
-	if err := k8sClient.Get(context.Background(), client.ObjectKey{Name: v1alpha1.ClusterName}, &cluster); err != nil {
+// An apply is safe to start again, and a release that cannot finish must not
+// block the newer one.
+func TestCoreRolloutReplacesAReleaseBeingApplied(t *testing.T) {
+	for name, degraded := range map[string]metav1.ConditionStatus{"that does not report a failure": metav1.ConditionFalse, "that fails": metav1.ConditionTrue} {
+		t.Run(name, func(t *testing.T) {
+			f := newRolloutFixture(t, oldRelease, upgradedHost("cp-0", true))
+			var cluster v1alpha1.Cluster
+			if err := k8sClient.Get(context.Background(), client.ObjectKey{Name: v1alpha1.ClusterName}, &cluster); err != nil {
+				t.Fatal(err)
+			}
+			v1alpha1.SetCondition(&cluster.Status.Conditions, metav1.Condition{Type: v1alpha1.ConditionProgressing, Status: metav1.ConditionTrue, Reason: v1alpha1.ReasonApplyingRelease})
+			v1alpha1.SetCondition(&cluster.Status.Conditions, metav1.Condition{Type: v1alpha1.ConditionDegraded, Status: degraded, Reason: "GroupFailed"})
+			if err := k8sClient.Status().Update(context.Background(), &cluster); err != nil {
+				t.Fatal(err)
+			}
+			f.run(t)
+			f.requireApplied(t)
+		})
+	}
+}
+
+func liveHostCRD(t *testing.T) *unstructured.Unstructured {
+	t.Helper()
+	crd := &unstructured.Unstructured{}
+	crd.SetAPIVersion("apiextensions.k8s.io/v1")
+	crd.SetKind("CustomResourceDefinition")
+	if err := k8sClient.Get(context.Background(), client.ObjectKey{Name: hostCRD}, crd); err != nil {
 		t.Fatal(err)
 	}
-	v1alpha1.SetCondition(&cluster.Status.Conditions, metav1.Condition{Type: v1alpha1.ConditionProgressing, Status: metav1.ConditionTrue, Reason: v1alpha1.ReasonApplyingRelease})
-	if err := k8sClient.Status().Update(context.Background(), &cluster); err != nil {
-		t.Fatal(err)
-	}
+	return crd
+}
+
+func TestCoreRolloutAppliesTheCRDsAgainWhenTheyArePutBack(t *testing.T) {
+	f := newRolloutFixture(t, oldRelease, oldHost("cp-0", true))
 	f.run(t)
+	f.run(t)
+	f.requireOnlyCRDs(t)
+	// An older operator that still applies its release writes its CRDs back.
+	for _, names := range []string{`["rolloutprobe"]`, `null`} {
+		patch := client.RawPatch(types.MergePatchType, []byte(`{"spec":{"names":{"shortNames":`+names+`}}}`))
+		if err := k8sClient.Patch(context.Background(), liveHostCRD(t), patch); err != nil {
+			t.Fatal(err)
+		}
+		*f.calls = nil
+		f.run(t)
+		f.run(t)
+		f.requireOnlyCRDs(t)
+	}
+}
+
+func TestCoreRolloutLeavesTheCRDsToTheNewOperator(t *testing.T) {
+	f := newRolloutFixture(t, oldRelease, oldHost("cp-0", true))
+	deployment := appsv1.Deployment{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "bedrock-system", Name: "bedrock-operator"},
+		Spec: appsv1.DeploymentSpec{
+			Selector: &metav1.LabelSelector{MatchLabels: map[string]string{"app": "bedrock-operator"}},
+			Template: corev1.PodTemplateSpec{
+				ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{"app": "bedrock-operator"}},
+				Spec:       corev1.PodSpec{Containers: []corev1.Container{{Name: "operator", Image: newImage}}},
+			},
+		},
+	}
+	if err := k8sClient.Create(context.Background(), &deployment); err != nil {
+		t.Fatal(err)
+	}
 	f.run(t)
 	f.requireNothing(t)
-	if !slices.Equal(*f.lines, []string{"release v2.0.0 waits: a release is being applied"}) {
+	if !slices.Equal(*f.lines, []string{"release v2.0.0 is applied, the operator has not recorded it yet"}) {
 		t.Fatalf("lines %q", *f.lines)
 	}
 }
 
-func TestCoreRolloutReplacesAReleaseThatFails(t *testing.T) {
-	f := newRolloutFixture(t, oldRelease, upgradedHost("cp-0", true))
-	var cluster v1alpha1.Cluster
-	if err := k8sClient.Get(context.Background(), client.ObjectKey{Name: v1alpha1.ClusterName}, &cluster); err != nil {
+// The agents write their status with server-side apply, which rejects a field
+// that the CRD does not know. The hosts could then never report the new
+// version, so the CRDs cannot wait for them.
+func TestCoreRolloutLetsANewAgentReportItsStatus(t *testing.T) {
+	ctx := context.Background()
+	original, err := os.ReadFile(filepath.Join("..", "..", "manifests", "00-crds", "bedrock.cloudyfolks.io_hosts.yaml"))
+	if err != nil {
 		t.Fatal(err)
 	}
-	v1alpha1.SetCondition(&cluster.Status.Conditions, metav1.Condition{Type: v1alpha1.ConditionProgressing, Status: metav1.ConditionTrue, Reason: v1alpha1.ReasonApplyingRelease})
-	v1alpha1.SetCondition(&cluster.Status.Conditions, metav1.Condition{Type: v1alpha1.ConditionDegraded, Status: metav1.ConditionTrue, Reason: "GroupFailed"})
-	if err := k8sClient.Status().Update(context.Background(), &cluster); err != nil {
+	var newer unstructured.Unstructured
+	if err := yaml.Unmarshal(original, &newer.Object); err != nil {
 		t.Fatal(err)
+	}
+	versions := newer.Object["spec"].(map[string]any)["versions"].([]any)
+	field := []string{"schema", "openAPIV3Schema", "properties", "status", "properties", "rolloutProbe"}
+	if err := unstructured.SetNestedField(versions[0].(map[string]any), "string", append(field, "type")...); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := yaml.Marshal(newer.Object)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := newRolloutFixture(t, oldRelease, oldHost("cp-0", true))
+	writeRolloutFile(t, f.deps.Root, filepath.Join(ReleaseDir, newRelease, "manifests/00-crds/hosts.yaml"), string(raw))
+	t.Cleanup(func() {
+		var restored unstructured.Unstructured
+		if err := yaml.Unmarshal(original, &restored.Object); err != nil {
+			t.Error(err)
+			return
+		}
+		if err := ssa.Apply(context.Background(), k8sClient, &restored, release.FieldManager); err != nil {
+			t.Error(err)
+		}
+	})
+	report := func() error {
+		status := &unstructured.Unstructured{Object: map[string]any{"status": map[string]any{"agentVersion": newRelease, "rolloutProbe": "x"}}}
+		status.SetAPIVersion(v1alpha1.GroupVersion.String())
+		status.SetKind("Host")
+		status.SetName("cp-0")
+		return ssa.ApplyStatus(ctx, k8sClient, status, v1alpha1.AgentFieldManager)
+	}
+	if err := report(); err == nil || !strings.Contains(err.Error(), "field not declared in schema") {
+		t.Fatalf("the old CRD takes the new field: %v", err)
 	}
 	f.run(t)
-	f.requireApplied(t)
+	if _, found := operatorOfRollout(t); found {
+		t.Fatal("the components do not wait for the hosts")
+	}
+	// The API server serves the new schema a moment after the apply.
+	deadline := time.Now().Add(30 * time.Second)
+	for err = report(); err != nil; err = report() {
+		if time.Now().After(deadline) {
+			t.Fatalf("the new status is still rejected: %v", err)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
 }
 
 func TestCoreRolloutDoesNothingWhenAReadFails(t *testing.T) {
-	for _, call := range []string{"get Cluster", "list Hosts", "get Deployment"} {
+	// The CRDs do not wait for the hosts, so a failed list comes after them.
+	for call, writes := range map[string][]string{
+		"get Cluster":                  nil,
+		"get Deployment":               nil,
+		"get CustomResourceDefinition": nil,
+		"list Hosts":                   {crdWrite},
+	} {
 		t.Run(call, func(t *testing.T) {
 			f := newRolloutFixture(t, oldRelease, upgradedHost("cp-0", true))
 			f.fail[call] = errors.New("injected")
@@ -485,7 +619,9 @@ func TestCoreRolloutDoesNothingWhenAReadFails(t *testing.T) {
 			if err == nil || !strings.Contains(err.Error(), "injected") {
 				t.Fatalf("error %v", err)
 			}
-			f.requireNothing(t)
+			if got := f.writes(); !slices.Equal(got, writes) {
+				t.Fatalf("applied %v", got)
+			}
 		})
 	}
 }
@@ -504,7 +640,7 @@ func TestCoreRolloutTriesAFailedApplyAgain(t *testing.T) {
 			delete(f.fail, call)
 			f.run(t)
 			f.requireApplied(t)
-			if len(*f.lines) != 1 {
+			if len(*f.lines) != 2 {
 				t.Fatalf("lines %q", *f.lines)
 			}
 		})
