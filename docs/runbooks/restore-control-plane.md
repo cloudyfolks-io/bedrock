@@ -17,7 +17,10 @@ them again with `kubectl delete node <name>` and
 - Get the bundle of the version that took the snapshot, for each node
   architecture.
 - Find the snapshot. On the controller that you restore (the backup node),
-  take the newest `etcd-*` archive under `/var/lib/bedrock/backups`.
+  take the newest `etcd-*` archive under `/var/lib/bedrock/backups`. To go
+  back after an upgrade, take the one that you copied elsewhere before the
+  upgrade: a newer one holds what the new release wrote, and only the newest 7
+  are kept.
   `<path>` below is its path. It ends in `.tar.gz.age`. An archive of an older
   release is not sealed, and `<path>` ends in `.tar.gz`.
 - If you rotated the Secrets key after the time of the archive, the restored
