@@ -118,7 +118,7 @@ spike_suspend() {
 }
 
 spike_user_blocked() {
-  ! spike_user_aws spike-user s3 ls s3://spike-allowed
+  expect_refused AccessDenied spike_user_aws spike-user s3 ls s3://spike-allowed
 }
 
 spike_expect_denied() {

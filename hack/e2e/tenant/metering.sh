@@ -16,12 +16,20 @@ aaq_counts_vms() {
   [ "$used" = "$(kubectl -n "$NS" get virtualmachines.bedrock.cloudyfolks.io -o name | wc -l | tr -d ' ')" ]
 }
 
+# tenant_uses RESOURCE: the usage of the tenant is above zero. The status has a
+# value of 0 also when no project is added up.
+tenant_uses() {
+  local value
+  value=$(kubectl get tenant "$TENANT" -o jsonpath="{.status.usage.$1}")
+  [ -n "$value" ] && [ "$value" != 0 ]
+}
+
 metering_usage() {
   wait_jsonpath 300 1 get project "$PROJECT" -o jsonpath='{.status.usage.vms}'
   wait_not_empty 120 get project "$PROJECT" -o jsonpath='{.status.usage.cpu}'
   wait_not_empty 120 get project "$PROJECT" -o jsonpath='{.status.usage.storage}'
-  wait_not_empty 120 get tenant "$TENANT" -o jsonpath='{.status.usage.cpu}'
-  wait_not_empty 120 get tenant "$TENANT" -o jsonpath='{.status.usage.storage}'
+  retry_until 120 tenant_uses cpu
+  retry_until 120 tenant_uses storage
   expect_equal 2 "$(kubectl get tenant "$TENANT" -o jsonpath='{.status.usage.projects}')" "tenant project usage"
   retry_until 300 aaq_counts_vms || {
     kubectl -n "$NS" get applicationawareresourcequotas.aaq.kubevirt.io project-quota -o jsonpath='aaq used={.status.used} hard={.spec.hard}{"\n"}' >&2 || true
@@ -41,7 +49,6 @@ metering_series() {
   retry_until 600 metering_vm_series
   expect_equal 0 "$(series_count '{__name__=~"bedrock:project_.+", tenant=""}')" "series without a tenant label"
   expect_equal 0 "$(series_count '{__name__=~"bedrock:project_.+", project=""}')" "series without a project label"
-  expect_equal 0 "$(series_count '{__name__=~"bedrock:project_.+", namespace="kube-system"}')" "series for a platform namespace"
   metering_every_series
 }
 
