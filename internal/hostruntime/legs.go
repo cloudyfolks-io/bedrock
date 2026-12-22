@@ -162,16 +162,15 @@ func replaceLegsFiles(deps Deps, ruleset string) error {
 	if err := os.Remove(filepath.Join(deps.Root, legsAppliedPath)); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
-	if err := writeRuleset(filepath.Join(deps.Root, legsRulesetPath), ruleset); err != nil {
+	if err := writeWhole(filepath.Join(deps.Root, legsRulesetPath), ruleset); err != nil {
 		return err
 	}
-	_, err = host.ReplaceFile(filepath.Join(deps.Root, legsUnitPath), legsUnit, 0o644)
-	return err
+	return writeWhole(filepath.Join(deps.Root, legsUnitPath), legsUnit)
 }
 
-// writeRuleset never leaves half a ruleset, on a full disk for example: the
-// next boot would load it, and the host would be open.
-func writeRuleset(path, ruleset string) error {
+// writeWhole never leaves half a file, on a full disk for example: the next
+// boot would load no rules, and the host would be open.
+func writeWhole(path, content string) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}
@@ -179,7 +178,7 @@ func writeRuleset(path, ruleset string) error {
 	if err != nil {
 		return err
 	}
-	_, err = part.WriteString(ruleset)
+	_, err = part.WriteString(content)
 	if err := errors.Join(err, part.Sync(), part.Close()); err != nil {
 		return errors.Join(err, os.Remove(part.Name()))
 	}
@@ -230,8 +229,13 @@ func GuardLegs(ctx context.Context, deps Deps, config Config) error {
 	if current && tableIntact(ctx, deps) {
 		return nil
 	}
-	_, err = legsStep(ctx, deps, config)
-	return err
+	if _, err := legsStep(ctx, deps, config); err != nil {
+		// Load the rules all the same. The table is not recorded, so the next
+		// pass runs the whole step again.
+		_, restartErr := deps.Exec.Run(ctx, "systemctl", "restart", legsUnitName)
+		return errors.Join(err, restartErr)
+	}
+	return nil
 }
 
 // KeepGuard keeps the guard of the ruleset that the host holds, for an agent

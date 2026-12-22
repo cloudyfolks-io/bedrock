@@ -197,8 +197,18 @@ when the Host has no result yet. `bedrock reset` removes the file.
 The result is in `status.applied` and in the condition `ManagementApplied` of
 the Host. An agent that cannot read the `Cluster` leaves the host as it is
 (reason `ClusterUnreadable`). It still loads the tenant leg guard of the host
-again when the table differs, and it does the same while the API server does
-not answer. With management off, the agent does not touch these files.
+again when the table differs. With management off, the agent does not touch
+these files.
+
+While the API server does not answer, the agent cannot know whether management
+is on, and it keeps the guard whose files are on the host. To end the guard of
+a host without management:
+
+```
+systemctl disable --now bedrock-tenant-legs
+rm /etc/bedrock/tenant-legs.nft
+nft delete table inet bedrock_legs
+```
 
 ```
 kubectl get host <host> -o jsonpath='{.status.applied}{"\n"}'

@@ -409,3 +409,34 @@ func TestAFailedWriteKeepsTheOldRuleset(t *testing.T) {
 		t.Fatalf("the next boot loads this ruleset: %q %v", after, err)
 	}
 }
+
+func TestGuardLegsLoadsAFlushedTableWhenSystemdRefusesTheReload(t *testing.T) {
+	root, fake := installedLegs(t)
+	fake.Calls = nil
+	fake.Errors = map[string]error{"systemctl daemon-reload": errors.New("no space left on /run")}
+	exec := &flushedRuleset{FakeExec: fake, flushed: true}
+	err := GuardLegs(context.Background(), Deps{Exec: exec, Root: root}, Config{TenantLegs: productionLegs})
+	if err == nil || !strings.Contains(err.Error(), "no space left") {
+		t.Fatalf("error %v", err)
+	}
+	if exec.flushed {
+		t.Fatalf("the host stays open: %v", fake.Calls)
+	}
+}
+
+func TestAFailedWriteKeepsTheOldUnit(t *testing.T) {
+	root, exec := installedLegs(t)
+	unit := filepath.Join(root, legsUnitPath)
+	if err := os.WriteFile(unit, []byte("[Unit]\nDescription=older release\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(unit+".part", 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := GuardLegs(context.Background(), legsDeps(root, exec), Config{TenantLegs: productionLegs}); err == nil {
+		t.Fatal("expected the failed write")
+	}
+	if after, err := os.ReadFile(unit); err != nil || !strings.Contains(string(after), "older release") {
+		t.Fatalf("the next boot needs a unit: %q %v", after, err)
+	}
+}
