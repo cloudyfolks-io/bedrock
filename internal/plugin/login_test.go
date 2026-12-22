@@ -253,6 +253,7 @@ func TestWriteKubeconfigFalseDisablesWrite(t *testing.T) {
 	home := t.TempDir()
 	deps := LoginDeps{Home: home, HTTP: func(string) (*http.Client, error) { return op.Client(), nil }, Open: func(string) error { t.Fatal("must not open a browser"); return nil }, Now: time.Now}
 	var stdout, stderr bytes.Buffer
+	deps.Kubeconfig = filepath.Join(home, "named")
 	if code := RunLogin(context.Background(), []string{"--server", op.URL, "--write-kubeconfig=false"}, deps, &stdout, &stderr); code != 0 {
 		t.Fatalf("exit %d stderr %q", code, stderr.String())
 	}
@@ -261,6 +262,9 @@ func TestWriteKubeconfigFalseDisablesWrite(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(home, ".kube", "config")); !os.IsNotExist(err) {
 		t.Fatalf("expected no kubeconfig written, stat err %v", err)
+	}
+	if _, err := os.Stat(deps.Kubeconfig); !os.IsNotExist(err) {
+		t.Fatalf("=false must win over --kubeconfig, stat err %v", err)
 	}
 	if _, err := os.Stat("false"); !os.IsNotExist(err) {
 		t.Fatal("must not write a file literally named false")

@@ -131,12 +131,14 @@ func renewTokens(ctx context.Context, c *http.Client, deps LoginDeps, issuer, cl
 
 type optionalPath struct {
 	set   bool
+	off   bool // =false: write no kubeconfig, not even that of --kubeconfig
 	value string
 }
 
 func (p *optionalPath) String() string { return p.value }
 
 func (p *optionalPath) Set(value string) error {
+	p.off = value == "false"
 	switch value {
 	case "false":
 		p.set = false
@@ -296,7 +298,7 @@ func RunLogin(ctx context.Context, args []string, deps LoginDeps, stdout, stderr
 			return 1
 		}
 		fmt.Fprintln(stdout, string(credential))
-	case writeKubeconfig.set || deps.Kubeconfig != "":
+	case writeKubeconfig.set || (deps.Kubeconfig != "" && !writeKubeconfig.off):
 		path := writeKubeconfig.value
 		if path == "" {
 			path = deps.kubeconfigPath()
