@@ -129,9 +129,9 @@ spec:
 
 Add the name of the group to `spec.networks[0].securityGroups` of the VM.
 
-The connection reaches the VM on its first network. A user can have 8
-connections open at one time. A connection ends after 12 hours, or when
-your machine does not answer for 60 seconds. An idle connection stays
+The connection reaches the VM on its first network. Each replica of the
+proxy allows a user 8 open connections. A connection ends after 12 hours,
+or when your machine does not answer for 60 seconds. An idle connection stays
 open. `docs/compute.md` describes how the platform carries it and what it
 records.
 
