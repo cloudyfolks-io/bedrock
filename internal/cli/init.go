@@ -70,6 +70,15 @@ type InitDeps struct {
 	NewClient       func(kubeconfig string) (client.Client, error)
 	NewConfigClient func(*rest.Config) (client.Client, error)
 	Executable      func() (string, error)
+	// PollEvery replaces the usual pause between two looks at the cluster.
+	PollEvery time.Duration
+}
+
+func (d InitDeps) pause(usual time.Duration) time.Duration {
+	if d.PollEvery > 0 {
+		return d.PollEvery
+	}
+	return usual
 }
 
 type initOptions struct {
@@ -427,7 +436,7 @@ func RunInit(ctx context.Context, args []string, deps InitDeps, stdout, stderr i
 	fmt.Fprintln(stdout, adminLine(password))
 
 	step(stdout, "waiting for the operator")
-	if err := waitClusterVersion(ctx, c, bundle.Spec.Version); err != nil {
+	if err := waitClusterVersion(ctx, c, bundle.Spec.Version, deps.pause(5*time.Second)); err != nil {
 		return fail(stderr, err)
 	}
 	fmt.Fprintf(stdout, "cluster %s ready\n", bundle.Spec.Version)
@@ -471,13 +480,13 @@ func installRelease(ctx context.Context, c client.Client, deps InitDeps, o initO
 	if o.bundleDir != "" {
 		beforeGroup = func(ctx context.Context, group release.Group) error {
 			images := release.ImagesOf([]release.Group{group})
-			if err := agent.WaitForImages(ctx, deps.Exec, o.k0sBin, images, 2*time.Second); err != nil {
+			if err := agent.WaitForImages(ctx, deps.Exec, o.k0sBin, images, deps.pause(2*time.Second)); err != nil {
 				return err
 			}
 			return grafanaHook(ctx, group)
 		}
 	}
-	if err := release.InstallGroups(ctx, c, bundle, vars, release.Gates{}, 2*time.Second, 30*time.Minute, report, beforeGroup, rookIdentityHook(c, cfg.Spec.Storage.Adopt, rookSecret)); err != nil {
+	if err := release.InstallGroups(ctx, c, bundle, vars, release.Gates{}, deps.pause(2*time.Second), 30*time.Minute, report, beforeGroup, rookIdentityHook(c, cfg.Spec.Storage.Adopt, rookSecret)); err != nil {
 		return err
 	}
 
@@ -800,8 +809,8 @@ func createOrUpdateSpec[O any, T interface {
 	})
 }
 
-func waitClusterVersion(ctx context.Context, c client.Client, version string) error {
-	ticker := time.NewTicker(5 * time.Second)
+func waitClusterVersion(ctx context.Context, c client.Client, version string, pause time.Duration) error {
+	ticker := time.NewTicker(pause)
 	defer ticker.Stop()
 	for {
 		var cluster platformv1.Cluster

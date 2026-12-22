@@ -66,7 +66,7 @@ func bootEnv() error {
 	if err := os.WriteFile(tokenFile, []byte(tokenFileContent), 0o600); err != nil {
 		return err
 	}
-	testEnv = &envtest.Environment{CRDDirectoryPaths: testenv.CRDPaths(), ErrorIfCRDPathMissing: true}
+	testEnv = testenv.New(testenv.Options{CRDPaths: testenv.CRDPaths()})
 	testEnv.ControlPlane.GetAPIServer().Configure().Append("token-auth-file", tokenFile)
 	cfg, err := testEnv.Start()
 	if err != nil {

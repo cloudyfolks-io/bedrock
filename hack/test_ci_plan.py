@@ -58,12 +58,12 @@ class PlanTest(unittest.TestCase):
         self.assertNotIn("needs:", envtest)
         self.assertIn("make test-envtest", envtest)
         self.assertIn("fail-fast: false", envtest)
-        self.assertIn("shard: [packages, operator]", envtest)
+        self.assertIn("shard: [packages-1, packages-2, operator]", envtest)
         self.assertIn("ENVTEST_SHARD: ${{ matrix.shard }}", envtest)
         self.assertIn("schedule:", workflow)
         self.assertIn("workflow_dispatch:", workflow)
         self.assertIn(
-            "needs: [source-tree, plan, fast-checks, envtest, registry-integration, e2e-kind, e2e-authn, e2e-tenant]",
+            "needs: [source-tree, plan, ui, ui-tests, fast-checks, tooling-tests, release-check, envtest, registry-integration, e2e-kind, e2e-authn, e2e-tenant]",
             workflow,
         )
         release = (Path(__file__).resolve().parents[1] / ".github/workflows/release.yml").read_text()
@@ -84,7 +84,7 @@ class PlanTest(unittest.TestCase):
         root = Path(__file__).resolve().parents[1]
         workflow = (root / ".github/workflows/ci.yml").read_text()
         self.assertIn("  workflow_dispatch:\n  workflow_call:\npermissions:", workflow)
-        plan = workflow.split("  plan:\n", 1)[1].split("  fast-checks:\n", 1)[0]
+        plan = workflow.split("  plan:\n", 1)[1].split("  ui:\n", 1)[0]
         script = textwrap.dedent(plan.split("        run: |\n", 1)[1])
         with tempfile.TemporaryDirectory() as scratch:
             (Path(scratch) / "hack").symlink_to(root / "hack")
@@ -101,8 +101,8 @@ class PlanTest(unittest.TestCase):
     def test_fast_checks_run_every_offline_tooling_test(self):
         root = Path(__file__).resolve().parents[1]
         workflow = (root / ".github/workflows/ci.yml").read_text()
-        fast = workflow.split("\n  fast-checks:\n", 1)[1].split("\n  envtest:\n", 1)[0]
-        self.assertIn("unittest discover -s hack -p 'test_ci_*.py'", fast)
+        fast = workflow.split("\n  tooling-tests:\n", 1)[1].split("\n  release-check:\n", 1)[0]
+        self.assertIn("/usr/bin/python3 hack/ci_unittest.py\n", fast)
         for path in sorted({*root.glob("hack/test_*.py"), *root.glob("hack/*/test_*.py")}):
             name = path.relative_to(root).as_posix()
             if path.name.startswith("test_ci_") and path.parent.name == "hack":
@@ -115,19 +115,45 @@ class PlanTest(unittest.TestCase):
             with self.subTest(module=directory):
                 self.assertIn(f"(cd {directory} && go vet ./... && go test -count=1 ./...)", fast)
 
-    def test_tenant_uses_exact_source_fast_checks_artifact(self):
+    def test_ui_is_built_once_from_the_exact_source(self):
         workflow = (Path(__file__).resolve().parents[1] / ".github/workflows/ci.yml").read_text()
-        producer = workflow.split("\n  fast-checks:\n", 1)[1].split("\n  envtest:\n", 1)[0]
-        tenant = workflow.split("\n  e2e-tenant:\n", 1)[1]
-        self.assertIn("    needs: [fast-checks, plan]\n", tenant)
-        self.assertIn("uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4\n        with:\n          name: ui-${{ github.sha }}", producer)
-        self.assertIn("uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4\n        with:\n          name: ui-${{ github.sha }}", tenant)
+        producer, tests = workflow.split("\n  ui:\n", 1)[1].split("\n  fast-checks:\n", 1)[0].split("\n  ui-tests:\n", 1)
+        self.assertIn("      - run: make ui-build\n", producer)
+        self.assertRegex(tests, r"      - run: make ui-test$")
+        self.assertIn("uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2\n        with:\n          name: ui-${{ github.sha }}", producer)
+        for job, needs in (("release-check", "ui"), ("e2e-kind", "[ui, plan]"), ("e2e-authn", "[ui, plan]"), ("e2e-tenant", "[ui, plan]")):
+            with self.subTest(job=job):
+                consumer = re.split(r"\n  [\w-]+:\n", workflow.split(f"\n  {job}:\n", 1)[1], maxsplit=1)[0]
+                self.assertIn(f"    needs: {needs}\n", consumer)
+                self.assertIn('      UI_PREBUILT: "1"\n', consumer)
+                self.assertIn("uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2\n        with:\n          name: ui-${{ github.sha }}", consumer)
+
+    def test_the_containerfile_is_built_as_released(self):
+        # e2e-kind replaces the build stage with the files that it has built already.
+        root = Path(__file__).resolve().parents[1]
+        workflow = (root / ".github/workflows/ci.yml").read_text()
+        release = workflow.split("\n  release-check:\n", 1)[1].split("\n  envtest:\n", 1)[0]
+        self.assertIn("      - run: docker build --build-arg VERSION=ci -f Containerfile .", release)
+        self.assertRegex((root / "Containerfile").read_text(), r"(?m)^FROM .* AS build$")
+        self.assertIn('--build-context "build=$tmpdir/build" -f Containerfile .', (root / "hack/e2e-kind.sh").read_text())
+
+    def test_only_main_saves_go_caches(self):
+        root = Path(__file__).resolve().parents[1]
+        for path in sorted([*root.glob(".github/workflows/*.yml"), *root.glob(".github/actions/*/action.yml")]):
+            if path.name == "go-cache.yml":
+                continue
+            with self.subTest(path=path.name):
+                text = path.read_text()
+                self.assertNotRegex(text, r"actions/cache(/save)?@")
+                self.assertEqual(text.count("actions/setup-go@"), text.count("cache: false"))
+        writer = (root / ".github/workflows/go-cache.yml").read_text()
+        self.assertIn("on:\n  push:\n    branches: [main]\n  workflow_dispatch:\n", writer)
 
     def test_registry_integration_runs_the_shipped_registry_when_code_changes(self):
         workflow = (Path(__file__).resolve().parents[1] / ".github/workflows/ci.yml").read_text()
         job = workflow.split("\n  registry-integration:\n", 1)[1]
         job = re.split(r"\n  [a-z0-9-]+:\n", job, maxsplit=1)[0]
-        self.assertIn("    needs: [fast-checks, plan]\n", job)
+        self.assertIn("    needs: plan\n", job)
         self.assertIn("    if: contains(fromJSON(needs.plan.outputs.jobs), 'kind')\n", job)
         self.assertIn("go test -tags registryintegration -run Integration -count=1 -v ./internal/registry/native", job)
         self.assertRegex(job, r"REGTEST_S3_IMAGE: docker\.io/chrislusf/seaweedfs:[0-9.]+@sha256:[0-9a-f]{64}\n")
@@ -141,7 +167,7 @@ class PlanTest(unittest.TestCase):
 
         for tier in ([], ["kind"], sorted(ALL)):
             with self.subTest(tier=tier):
-                jobs = {name: {"result": "success"} for name in ("plan", "fast-checks", "envtest")}
+                jobs = {name: {"result": "success"} for name in ("plan", "ui", "ui-tests", "fast-checks", "tooling-tests", "release-check", "envtest")}
                 event = "workflow_dispatch" if tier == sorted(ALL) else "pull_request"
                 jobs["source-tree"] = {"result": "success" if event == "pull_request" else "skipped"}
                 jobs["plan"]["outputs"] = {"jobs": json.dumps(tier)}

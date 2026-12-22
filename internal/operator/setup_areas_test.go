@@ -2,12 +2,12 @@ package operator
 
 import (
 	"context"
-	bedrockapi "github.com/cloudyfolks-io/bedrock/api"
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
 
+	bedrockapi "github.com/cloudyfolks-io/bedrock/api"
 	iamv1 "github.com/cloudyfolks-io/bedrock/api/iam/v1alpha1"
 
 	rbacv1 "k8s.io/api/rbac/v1"
@@ -114,14 +114,6 @@ func startEnvWithPreviousReleaseCRDs(t *testing.T) *rest.Config {
 			t.Fatal(err)
 		}
 	}
-	env := &envtest.Environment{
-		CRDDirectoryPaths:     append([]string{dir}, testenv.CRDPaths()[1:]...),
-		ErrorIfCRDPathMissing: true,
-	}
-	cfg, err := env.Start()
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = env.Stop() })
+	cfg := testenv.Start(t, testenv.Options{CRDPaths: append([]string{dir}, testenv.CRDPaths()[1:]...)})
 	return cfg
 }
