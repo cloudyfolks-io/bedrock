@@ -418,7 +418,7 @@ func relayNotStarted(pod corev1.Pod) error {
 
 // pipe copies between the client and the relay until one of them ends or the
 // request does. It returns the number of bytes of each direction.
-func (f *Forwarder) pipe(ctx context.Context, ws *websocket.Conn, fromVM io.Reader, toVM io.Writer) (int64, int64) {
+func (f *Forwarder) pipe(ctx context.Context, ws *websocket.Conn, fromVM io.Reader, toVM io.WriteCloser) (int64, int64) {
 	var received atomic.Int64
 	var sent int64
 	end := func(code int) {
@@ -460,7 +460,12 @@ func (f *Forwarder) pipe(ctx context.Context, ws *websocket.Conn, fromVM io.Read
 				end(websocket.CloseGoingAway)
 				return
 			case <-ticker.C:
-				_ = ws.WriteControl(websocket.PingMessage, nil, time.Now().Add(f.Silence))
+				if err := ws.WriteControl(websocket.PingMessage, nil, time.Now().Add(f.Silence)); err != nil {
+					// A write to a VM that reads nothing keeps the loop below
+					// from seeing that the client is gone.
+					_ = ws.Close()
+					_ = toVM.Close()
+				}
 			}
 		}
 	}()

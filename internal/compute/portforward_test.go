@@ -418,6 +418,22 @@ func TestPortForwardEndsForAClientThatIsGone(t *testing.T) {
 	}
 }
 
+// A write to a VM that reads nothing keeps the handler from reading that the
+// client closed.
+func TestPortForwardEndsForAClientThatLeftWhileTheVMReadsNothing(t *testing.T) {
+	rig := newForwardRig(t, true, func(f *Forwarder) { f.Ping = 50 * time.Millisecond })
+	rig.forwarder.Exec = func(ctx context.Context, _ client.ObjectKey, _ []string, _ io.Reader, stdout io.Writer) error {
+		_, _ = io.WriteString(stdout, relay.StatusOK)
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	conn := rig.dial(t, "bedrock:alice")
+	must(t, conn.WriteMessage(websocket.BinaryMessage, []byte("never read")))
+	time.Sleep(200 * time.Millisecond)
+	must(t, conn.Close())
+	rig.requireNoRelay(t)
+}
+
 func TestPortForwardEndsWithItsRequest(t *testing.T) {
 	rig := newForwardRig(t, true, unchanged)
 	ctx, end := context.WithCancel(context.Background())
