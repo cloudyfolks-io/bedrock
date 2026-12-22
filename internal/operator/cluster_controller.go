@@ -143,11 +143,10 @@ func lastCondition(conditions []metav1.Condition, conditionType string, value me
 // embedded version, so an operator that restarts mid-apply starts the apply
 // again; applying a group twice changes nothing.
 func (r *ClusterReconciler) reconcileRelease(ctx context.Context, cluster v1alpha1.Cluster, running string) (ctrl.Result, error) {
-	vars, err := release.Vars(ctx, r.APIReader, cluster.Spec.API.VIP)
+	vars, err := release.ClusterVars(ctx, r.APIReader, cluster)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
-	vars = release.WithPodMTU(vars, cluster.Spec.PodMTU)
 	if release.Uses(r.Bundle, release.VarMasterIPs) && vars[release.VarMasterIPs] == "" {
 		return ctrl.Result{RequeueAfter: 15 * time.Second}, r.writeStatus(ctx, func(s *v1alpha1.ClusterStatus) {
 			setCondition(s, v1alpha1.ConditionProgressing, metav1.ConditionTrue, "WaitingForMasterNodes", fmt.Sprintf("no node carries %s=master yet", roles.FabricRoleLabel), cluster.Generation)

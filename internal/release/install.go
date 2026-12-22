@@ -31,16 +31,10 @@ func UpgradeGroups(ctx context.Context, c client.Client, bundle Bundle, vars map
 }
 
 func applyGroups(ctx context.Context, c client.Client, bundle Bundle, vars map[string]string, gates Gates, interval, groupTimeout time.Duration, report func(group Group, err error), before, after func(ctx context.Context, group Group) error, events groupEvents) error {
-	bundle, err := Substitute(bundle, vars)
+	bundle, err := render(bundle, vars)
 	if err != nil {
 		return err
 	}
-	bundle, err = SetPodMTU(bundle, vars)
-	if err != nil {
-		return err
-	}
-	bundle = SetCentralTopology(bundle, vars)
-	bundle = SetControlReplicas(bundle, vars)
 	previous, err := ReadInventory(ctx, c)
 	if err != nil {
 		return err
@@ -83,28 +77,55 @@ func ReapplyGroup(ctx context.Context, c client.Client, bundle Bundle, vars map[
 	return applyNamedGroup(ctx, c, bundle, vars, gates, interval, groupTimeout, name, before, after, groupEvents{beforeReady: beforeReady})
 }
 
-func applyNamedGroup(ctx context.Context, c client.Client, bundle Bundle, vars map[string]string, gates Gates, interval, groupTimeout time.Duration, name string, before, after func(ctx context.Context, group Group) error, events groupEvents) error {
-	bundle, err := Substitute(bundle, vars)
+// ApplyGroup applies the objects of one group as InstallGroup does, without
+// waiting for them.
+func ApplyGroup(ctx context.Context, c client.Client, bundle Bundle, vars map[string]string, name string) error {
+	group, err := renderGroup(bundle, vars, name)
 	if err != nil {
 		return err
+	}
+	if err := (Applier{Client: c}).Apply(ctx, forHelmEvents(group, "")); err != nil {
+		return fmt.Errorf("group %s: %w", group.Name, err)
+	}
+	return nil
+}
+
+func applyNamedGroup(ctx context.Context, c client.Client, bundle Bundle, vars map[string]string, gates Gates, interval, groupTimeout time.Duration, name string, before, after func(ctx context.Context, group Group) error, events groupEvents) error {
+	group, err := renderGroup(bundle, vars, name)
+	if err != nil {
+		return err
+	}
+	selected := forHelmEvents(group, "", events.before, events.after)
+	if err := applyGroup(ctx, c, Applier{Client: c}, gates, selected, interval, groupTimeout, before, after, events); err != nil {
+		return fmt.Errorf("group %s: %w", group.Name, err)
+	}
+	return nil
+}
+
+func render(bundle Bundle, vars map[string]string) (Bundle, error) {
+	bundle, err := Substitute(bundle, vars)
+	if err != nil {
+		return Bundle{}, err
 	}
 	bundle, err = SetPodMTU(bundle, vars)
 	if err != nil {
-		return err
+		return Bundle{}, err
 	}
 	bundle = SetCentralTopology(bundle, vars)
-	bundle = SetControlReplicas(bundle, vars)
-	for _, group := range bundle.Groups {
-		if group.Name != name {
-			continue
-		}
-		selected := forHelmEvents(group, "", events.before, events.after)
-		if err := applyGroup(ctx, c, Applier{Client: c}, gates, selected, interval, groupTimeout, before, after, events); err != nil {
-			return fmt.Errorf("group %s: %w", group.Name, err)
-		}
-		return nil
+	return SetControlReplicas(bundle, vars), nil
+}
+
+func renderGroup(bundle Bundle, vars map[string]string, name string) (Group, error) {
+	bundle, err := render(bundle, vars)
+	if err != nil {
+		return Group{}, err
 	}
-	return fmt.Errorf("group %s: not in the release", name)
+	for _, group := range bundle.Groups {
+		if group.Name == name {
+			return group, nil
+		}
+	}
+	return Group{}, fmt.Errorf("group %s: not in the release", name)
 }
 
 func applyGroup(ctx context.Context, c client.Client, applier Applier, gates Gates, group Group, interval, timeout time.Duration, before, after func(ctx context.Context, group Group) error, events groupEvents) error {

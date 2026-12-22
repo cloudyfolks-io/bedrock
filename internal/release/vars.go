@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
 )
 
 const (
@@ -46,6 +48,16 @@ func Vars(ctx context.Context, c client.Reader, vip string) (map[string]string, 
 	maps.Copy(vars, SettingVars(values, vip, networks))
 	maps.Copy(vars, dns)
 	return WithNetworks(vars, networks), nil
+}
+
+// ClusterVars are the variables an existing cluster renders a release with.
+// The operator and the agent use the same, so nothing flips between them.
+func ClusterVars(ctx context.Context, c client.Reader, cluster v1alpha1.Cluster) (map[string]string, error) {
+	vars, err := Vars(ctx, c, cluster.Spec.API.VIP)
+	if err != nil {
+		return nil, err
+	}
+	return WithPodMTU(vars, cluster.Spec.PodMTU), nil
 }
 
 func WaitVars(ctx context.Context, c client.Client, vip string, interval time.Duration) (map[string]string, error) {

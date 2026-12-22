@@ -67,7 +67,7 @@ func PinOwnImage(dir, digest string) error {
 	if !found || !validImageDigest(value) {
 		return fmt.Errorf("digest %q is not a sha256 digest", digest)
 	}
-	spec, err := loadSpec(os.DirFS(dir))
+	spec, err := LoadSpec(os.DirFS(dir))
 	if err != nil {
 		return err
 	}
