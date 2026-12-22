@@ -51,6 +51,7 @@ const (
 	ReasonQuotaExceeded          = "QuotaExceeded"
 	ReasonUnschedulable          = "Unschedulable"
 	ReasonNameConflict           = "NameConflict"
+	ReasonNameTaken              = "NameTaken"
 	ReasonWaitingForDefaultGroup = "WaitingForDefaultSecurityGroup"
 	ReasonRunning                = "Running"
 	ReasonMigrating              = "Migrating"
