@@ -326,19 +326,23 @@ func runVNC(ctx context.Context, deps VMDeps, name string, open bool, stdout, st
 	if err != nil {
 		return err
 	}
-	pipeVNC(ctx, conn, viewer)
+	if err := pipeVNC(ctx, conn, viewer); err != nil {
+		return fmt.Errorf("the console closed: %w\nRun the command again to connect a viewer", err)
+	}
 	return nil
 }
 
-// pipeVNC copies the RFB stream of one viewer until either side ends.
-func pipeVNC(ctx context.Context, conn *websocket.Conn, viewer net.Conn) {
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
+// pipeVNC copies the RFB stream of one viewer until either side ends. The
+// error says why the console ended first.
+func pipeVNC(ctx context.Context, conn *websocket.Conn, viewer net.Conn) error {
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
 	go func() {
-		defer cancel()
+		defer cancel(nil)
 		for {
 			_, data, err := conn.ReadMessage()
 			if err != nil {
+				cancel(consoleEnded{err})
 				return
 			}
 			if _, err := viewer.Write(data); err != nil {
@@ -347,7 +351,7 @@ func pipeVNC(ctx context.Context, conn *websocket.Conn, viewer net.Conn) {
 		}
 	}()
 	go func() {
-		defer cancel()
+		defer cancel(nil)
 		buffer := make([]byte, 32<<10)
 		for {
 			n, err := viewer.Read(buffer)
@@ -363,4 +367,11 @@ func pipeVNC(ctx context.Context, conn *websocket.Conn, viewer net.Conn) {
 	}()
 	<-ctx.Done()
 	closeSocket(conn)
+	var ended consoleEnded
+	if !errors.As(context.Cause(ctx), &ended) || websocket.IsCloseError(ended.error, websocket.CloseNormalClosure, websocket.CloseGoingAway) {
+		return nil
+	}
+	return ended.error
 }
+
+type consoleEnded struct{ error }

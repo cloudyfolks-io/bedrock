@@ -443,10 +443,10 @@ func TestExecCredentialFailsAtOnceWithoutATerminal(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	if code := RunLogin(ctx, []string{"--server", op.URL, "--exec-credential"}, deps, &stdout, &stderr); code != 1 || stdout.Len() != 0 {
+	if code := RunLogin(ctx, []string{"--server", op.URL, "--ca-file", "/my files/ca.pem", "--exec-credential"}, deps, &stdout, &stderr); code != 1 || stdout.Len() != 0 {
 		t.Fatalf("exit %d stdout %q", code, stdout.String())
 	}
-	if text := stderr.String(); !strings.Contains(text, "Run kubectl bedrock login --server "+op.URL) || strings.Contains(text, "ABCD-EFGH") {
+	if text := stderr.String(); !strings.Contains(text, "Run kubectl bedrock login --server "+op.URL+" --ca-file '/my files/ca.pem'\n") || strings.Contains(text, "ABCD-EFGH") {
 		t.Fatalf("stderr %q", text)
 	}
 }

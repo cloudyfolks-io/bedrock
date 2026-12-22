@@ -404,6 +404,39 @@ func TestVNCServesOneViewer(t *testing.T) {
 	}
 }
 
+func TestVNCSaysWhenTheConsoleIsCut(t *testing.T) {
+	proxy := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if conn, err := (&websocket.Upgrader{}).Upgrade(w, r, nil); err == nil {
+			_ = conn.Close()
+		}
+	}))
+	t.Cleanup(proxy.Close)
+	deps := vmDeps(signedIn(t, proxy), vmClient(t, "Running", true, true), proxy, nil, &terminal{})
+	reader, writer := io.Pipe()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	done := make(chan int, 1)
+	var stderr bytes.Buffer
+	go func() {
+		done <- vnc(ctx, deps, []string{"web-1"}, writer, &stderr)
+		writer.Close()
+	}()
+	lines := bufio.NewReader(reader)
+	first, err := lines.ReadString('\n')
+	if err != nil {
+		t.Fatalf("%v: %q", err, stderr.String())
+	}
+	go func() { _, _ = io.Copy(io.Discard, lines) }()
+	viewer, err := net.Dial("tcp", strings.TrimSpace(first[strings.LastIndex(first, " ")+1:]))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer viewer.Close()
+	if code := <-done; code != 1 || !strings.Contains(stderr.String(), "the console closed") {
+		t.Fatalf("code %d stderr %q", code, stderr.String())
+	}
+}
+
 func TestVNCNeedsTheRightBeforeItOpensAPort(t *testing.T) {
 	var paths []string
 	proxy := consoleProxy(t, 0, &paths)

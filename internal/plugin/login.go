@@ -284,9 +284,9 @@ func RunLogin(ctx context.Context, args []string, deps LoginDeps, stdout, stderr
 		if errors.Is(err, errSignInExpired) {
 			ca := ""
 			if *caFile != "" {
-				ca = " --ca-file " + *caFile
+				ca = " --ca-file " + shellWord(*caFile)
 			}
-			fmt.Fprintf(stderr, "Run %s login --server %s%s\n", program, *server, ca)
+			fmt.Fprintf(stderr, "Run %s login --server %s%s\n", program, shellWord(*server), ca)
 		}
 		return 1
 	}
