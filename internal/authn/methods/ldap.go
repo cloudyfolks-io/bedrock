@@ -134,6 +134,10 @@ func (m ldapMethod) Complete(ctx context.Context, flow Flow, user iamv1.User, an
 	if err != nil {
 		return Result{}, err
 	}
+	provisioned, err = confirmUpstream(ctx, m.client, provisioned.Name, "", flow.Now)
+	if err != nil {
+		return Result{}, err
+	}
 	return Result{Subject: &Subject{User: provisioned, AMR: []string{"pwd"}}}, nil
 }
 
