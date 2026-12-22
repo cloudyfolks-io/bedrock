@@ -145,8 +145,7 @@ class PlanTest(unittest.TestCase):
             with self.subTest(path=path.name):
                 text = path.read_text()
                 self.assertNotRegex(text, r"actions/cache(/save)?@")
-                if path.name != "release.yml":
-                    self.assertEqual(text.count("actions/setup-go@"), text.count("cache: false"))
+                self.assertEqual(text.count("actions/setup-go@"), text.count("cache: false"))
         writer = (root / ".github/workflows/go-cache.yml").read_text()
         self.assertIn("on:\n  push:\n    branches: [main]\n  workflow_dispatch:\n", writer)
 
