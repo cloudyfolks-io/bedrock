@@ -33,7 +33,7 @@ func proxyManifest(t *testing.T, file string) []*unstructured.Unstructured {
 func allProxyObjects(t *testing.T) []*unstructured.Unstructured {
 	t.Helper()
 	var objects []*unstructured.Unstructured
-	for _, file := range []string{"00-namespace.yaml", "10-rbac.yaml", "20-workload.yaml"} {
+	for _, file := range []string{"00-namespace.yaml", "10-rbac.yaml", "20-workload.yaml", "30-relay-policy.yaml"} {
 		objects = append(objects, proxyManifest(t, file)...)
 	}
 	return objects
@@ -321,7 +321,7 @@ func TestProxyServersTransportAndCertificate(t *testing.T) {
 
 func TestProxyObjectsCarryTheGroupComponentLabel(t *testing.T) {
 	for _, obj := range allProxyObjects(t) {
-		if obj.GetNamespace() == "" && obj.GetKind() != "Namespace" && !strings.HasPrefix(obj.GetKind(), "Cluster") {
+		if obj.GetNamespace() == "" && obj.GetKind() != "Namespace" && !strings.HasPrefix(obj.GetKind(), "Cluster") && !strings.HasPrefix(obj.GetKind(), "ValidatingAdmissionPolicy") {
 			t.Errorf("%s %s has no namespace", obj.GetKind(), obj.GetName())
 		}
 		if obj.GetLabels()["bedrock.cloudyfolks.io/component"] != "proxy" {
