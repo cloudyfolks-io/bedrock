@@ -3,7 +3,6 @@ package native
 import (
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -17,7 +16,7 @@ import (
 	"github.com/cloudyfolks-io/bedrock/internal/settings"
 )
 
-var pinnedDistribution = regexp.MustCompile(`^docker\.io/library/registry:3\.1\.2@sha256:[0-9a-f]{64}$`)
+const pinnedDistribution = "docker.io/library/registry:3.1.5@sha256:4462e9291b968e7103f505f94c7613450e6939a5e74809470b3984353f116e8e"
 
 func builtAddon(t *testing.T) release.Bundle {
 	t.Helper()
@@ -120,7 +119,7 @@ type distributionConfig struct {
 		Addr         string
 		RelativeURLs bool
 	}
-	Proxy *struct{ RemoteURL, TTL, Username, Password string }
+	Proxy *struct{ RemoteURL, TTL, CacheWriteTimeout, Username, Password string }
 }
 
 func configOf(t *testing.T, objects []*unstructured.Unstructured, name string) (distributionConfig, string) {
@@ -136,6 +135,28 @@ func configOf(t *testing.T, objects []*unstructured.Unstructured, name string) (
 	return config, raw
 }
 
+// The write timeout bounds a slow download and also how long a stalled one blocks a blob.
+func TestRegistryDocsStateTheRulesOfTheCache(t *testing.T) {
+	objects := rendered(t, builtAddon(t), map[string]string{
+		"registry-native.host": "registry.example.com", "registry-native.cache-upstream": "https://registry-1.docker.io",
+	})
+	cache, _ := configOf(t, objects, "registry-cache")
+	raw, err := os.ReadFile(filepath.Join("..", "..", "..", "docs", "registry-native.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"`cachewritetimeout: " + cache.Proxy.CacheWriteTimeout + "`",
+		"kubectl -n " + Namespace + " rollout restart deployment " + named(t, objects, "Deployment", "registry-cache").GetName(),
+		// Distribution checks the address of every redirect that leaves the origin.
+		"another host, port or scheme",
+	} {
+		if !strings.Contains(string(raw), want) {
+			t.Errorf("docs/registry-native.md does not say %q", want)
+		}
+	}
+}
+
 func TestOptionalReleaseRendersTheRegistryOnS3BehindTheTokenService(t *testing.T) {
 	bundle := builtAddon(t)
 	if len(bundle.Groups) != 0 || len(bundle.Addons) != 1 {
@@ -147,8 +168,8 @@ func TestOptionalReleaseRendersTheRegistryOnS3BehindTheTokenService(t *testing.T
 			distribution = append(distribution, image)
 		}
 	}
-	if len(distribution) != 1 || !pinnedDistribution.MatchString(distribution[0]) {
-		t.Fatalf("Distribution images %v must be one digest-pinned reference", distribution)
+	if len(distribution) != 1 || distribution[0] != pinnedDistribution {
+		t.Fatalf("Distribution images %v, want only %s", distribution, pinnedDistribution)
 	}
 	if slices.ContainsFunc(bundle.Images, func(image string) bool { return strings.Contains(image, "harbor") }) {
 		t.Fatalf("images %v", bundle.Images)
@@ -203,6 +224,10 @@ func TestOptionalReleaseRendersTheRegistryOnS3BehindTheTokenService(t *testing.T
 		cache.Proxy.Username != "" || cache.Proxy.Password != "" || cache.Storage.S3.RootDirectory != "/cache" {
 		t.Fatalf("cache %+v root %s", cache.Proxy, cache.Storage.S3.RootDirectory)
 	}
+	// A cold pull waits until the whole blob is fetched and verified.
+	if cache.Proxy.CacheWriteTimeout != "1h" {
+		t.Fatalf("cache write timeout %q", cache.Proxy.CacheWriteTimeout)
+	}
 	if strings.HasPrefix(cache.Storage.S3.RootDirectory, hosted.Storage.S3.RootDirectory) || strings.HasPrefix(hosted.Storage.S3.RootDirectory, cache.Storage.S3.RootDirectory) {
 		t.Fatal("the cache root and the hosted root overlap")
 	}
@@ -217,7 +242,7 @@ func TestOptionalReleaseRendersTheRegistryOnS3BehindTheTokenService(t *testing.T
 			t.Errorf("%s mounts an API token", name)
 		}
 		container := pod["containers"].([]any)[0].(map[string]any)
-		if !pinnedDistribution.MatchString(container["image"].(string)) {
+		if container["image"] != pinnedDistribution {
 			t.Errorf("%s: image %v", name, container["image"])
 		}
 		fromSecret := map[string]string{}

@@ -19,7 +19,7 @@ import (
 	"github.com/go-jose/go-jose/v4/jwt"
 )
 
-// Distribution v3.1.2 allows another minute of verifier clock skew after exp.
+// Distribution v3.1.5 allows another minute of verifier clock skew after exp.
 const lifetime = 60 * time.Second
 
 const (

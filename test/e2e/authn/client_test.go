@@ -464,6 +464,11 @@ func tokensFrom(t *testing.T, e env, req *http.Request) tokenResponse {
 	if status != http.StatusOK {
 		t.Fatalf("token: status %d: %s", status, body)
 	}
+	return decodeTokens(t, body)
+}
+
+func decodeTokens(t *testing.T, body []byte) tokenResponse {
+	t.Helper()
 	var out tokenResponse
 	if err := json.Unmarshal(body, &out); err != nil {
 		t.Fatalf("token: decode: %v: %s", err, body)
