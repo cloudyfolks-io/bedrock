@@ -258,11 +258,12 @@ jobs:
           docker system prune -af
           rm -rf -- dist/cache/blobs dist/cache/k0s
       - run: CGO_ENABLED=0 go test -c -tags e2e -o dist/e2e-authn-amd64.test ./test/e2e/authn
+      - run: CGO_ENABLED=0 go build -o dist/e2e-kubectl-bedrock ./cmd/kubectl-bedrock
       - run: make crane && CRANE=$(go env GOPATH)/bin/crane hack/e2e-authn-images.sh
       - run: |
           df -h /
           sudo -E env "PATH=$PATH" KUBECONFIG=/var/lib/k0s/pki/admin.conf BUNDLE=dist/bedrock-dev-bundle-amd64.tar.zst IMAGE=localhost:5000/bedrock:dev E2E_HOSTED_CPU=1 hack/e2e-init.sh
-      - run: sudo -E env "PATH=$PATH" BEDROCK_BIN=dist/bedrock-dev-linux-amd64 E2E_TEST=dist/e2e-authn-amd64.test hack/e2e-authn.sh
+      - run: sudo -E env "PATH=$PATH" E2E_TEST=dist/e2e-authn-amd64.test hack/e2e-authn.sh
   e2e-tenant:
     runs-on: ubuntu-24.04
     timeout-minutes: 240

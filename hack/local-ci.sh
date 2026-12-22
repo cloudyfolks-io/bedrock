@@ -291,10 +291,11 @@ run_e2e_bundle() {
 run_e2e_authn() {
   build_offline_release release/components.yaml
   CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go test -c -tags e2e -o "dist/e2e-authn-$arch.test" ./test/e2e/authn
+  CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -o dist/e2e-kubectl-bedrock ./cmd/kubectl-bedrock
   ARCH="$arch" hack/e2e-authn-images.sh
   vm_up
   in_vm "KUBECONFIG=/var/lib/k0s/pki/admin.conf BUNDLE=dist/bedrock-dev-bundle-$arch.tar.zst IMAGE=localhost:$port/bedrock:dev BIN=dist/bedrock-dev-linux-$arch ARCH=$arch EMULATION=$(emulation_flag)" hack/e2e-init.sh
-  in_vm "BEDROCK_BIN=dist/bedrock-dev-linux-$arch E2E_TEST=dist/e2e-authn-$arch.test" hack/e2e-authn.sh
+  in_vm "E2E_TEST=dist/e2e-authn-$arch.test" hack/e2e-authn.sh
   rm -f "dist/bedrock-dev-bundle-$arch.tar.zst"
   vm_down
 }
