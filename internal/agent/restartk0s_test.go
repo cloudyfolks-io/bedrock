@@ -19,10 +19,14 @@ import (
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/host"
+	"github.com/cloudyfolks-io/bedrock/internal/k0s"
 )
+
+const imageListCall = k0s.DefaultBinary + " ctr --namespace k8s.io images ls"
 
 type restartFixture struct {
 	t         *testing.T
@@ -33,6 +37,22 @@ type restartFixture struct {
 	moved     string
 	leader    string
 	dead      bool
+	vipDead   bool
+}
+
+// renewVIP does what the kube-vip that the Lease names does at its next retry.
+func (f *restartFixture) renewVIP(ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+	if err := c.Patch(ctx, obj, patch, opts...); err != nil {
+		return err
+	}
+	lease, ok := obj.(*coordinationv1.Lease)
+	if !ok || f.vipDead {
+		return nil
+	}
+	renewed := lease.DeepCopy()
+	at := metav1.NewMicroTime(lease.Spec.RenewTime.Add(time.Millisecond))
+	renewed.Spec.RenewTime = &at
+	return c.Update(ctx, renewed)
 }
 
 func (f *restartFixture) Run(ctx context.Context, name string, args ...string) (string, error) {
@@ -117,8 +137,8 @@ func vipPod(node string, ready corev1.ConditionStatus) *corev1.Pod {
 
 func vipLease(holder string, acquired time.Time) *coordinationv1.Lease {
 	duration := int32(1)
-	at := metav1.NewMicroTime(acquired)
-	return &coordinationv1.Lease{ObjectMeta: metav1.ObjectMeta{Namespace: "kube-system", Name: "plndr-cp-lock"}, Spec: coordinationv1.LeaseSpec{HolderIdentity: &holder, AcquireTime: &at, RenewTime: &at, LeaseDurationSeconds: &duration}}
+	at, renewed := metav1.NewMicroTime(acquired), metav1.NewMicroTime(acquired.Add(time.Millisecond))
+	return &coordinationv1.Lease{ObjectMeta: metav1.ObjectMeta{Namespace: "kube-system", Name: "plndr-cp-lock"}, Spec: coordinationv1.LeaseSpec{HolderIdentity: &holder, AcquireTime: &at, RenewTime: &renewed, LeaseDurationSeconds: &duration}}
 }
 
 func newRestartFixture(t *testing.T, controllers int, objects ...client.Object) *restartFixture {
@@ -150,6 +170,7 @@ func newRestartFixture(t *testing.T, controllers int, objects ...client.Object) 
 		merged = append(merged, object)
 	}
 	f.client = fake.NewClientBuilder().WithScheme(scheme).WithObjects(merged...).
+		WithInterceptorFuncs(interceptor.Funcs{Patch: f.renewVIP}).
 		WithIndex(&corev1.Pod{}, "spec.nodeName", func(o client.Object) []string { return []string{o.(*corev1.Pod).Spec.NodeName} }).
 		Build()
 	srv := f.etcd()
@@ -314,13 +335,66 @@ func TestRestartK0sWaitsForAVIPThatARunCutOffHadMoved(t *testing.T) {
 	}
 }
 
+func TestRestartK0sStopsWhenTheOtherKubeVIPDoesNotTakeTheVIP(t *testing.T) {
+	f := newRestartFixture(t, 3)
+	f.vipDead = true
+	for range 2 {
+		if _, err := f.restart(true, false); err == nil || !strings.Contains(err.Error(), "node-b has not taken the API VIP") {
+			t.Fatalf("err %v", err)
+		}
+		if len(f.systemctl()) != 0 {
+			t.Fatalf("calls %v", f.systemctl())
+		}
+	}
+}
+
+func TestRestartK0sWaitsForTheImagesOfTheArchive(t *testing.T) {
+	pause := imageListing([]string{pauseRef, "quay.io/k0sproject/pause@sha256:aa"}, nil)
+	cases := map[string]struct {
+		listing string
+		linked  bool
+		message string
+	}{
+		"not imported":     {listing: imageListing(nil, nil), message: "k0s-airgap.tar"},
+		"still linked":     {listing: pause, linked: true, message: "k0s-airgap.tar"},
+		"all imported":     {listing: pause},
+		"k0s does not run": {},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			f := newRestartFixture(t, 3)
+			writeFixtureFile(t, archiveFile(f.deps.Root, "v0.3.0", airgapFile), string(k0sAirgapIndex(t)))
+			if c.listing == "" {
+				f.fake.Errors = map[string]error{imageListCall: errors.New("containerd is down")}
+			} else {
+				f.fake.Responses[imageListCall] = c.listing
+			}
+			if c.linked {
+				if err := recordLinks(f.deps.Root, []string{"v0.3.0-" + airgapFile}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			_, err := f.restart(true, false)
+			if c.message == "" {
+				if err != nil || !slices.Equal(f.systemctl(), controllerRestart) {
+					t.Fatalf("err %v calls %v", err, f.systemctl())
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), c.message) || len(f.systemctl()) != 0 || f.vipHolder() != "node-a" {
+				t.Fatalf("err %v calls %v holder %s", err, f.systemctl(), f.vipHolder())
+			}
+		})
+	}
+}
+
 func TestRestartK0sNamesWhatIsMissingAndKeepsTheAgent(t *testing.T) {
 	f := newRestartFixture(t, 1)
 	f.dead = true
 	f.fake.Responses["/usr/local/bin/k0s status -o json"] = `{"Version":"v1.36.3+k0s.0"}`
 	f.fake.Errors = map[string]error{adminKubectlKey(f.deps.Root, "--request-timeout=10s", "get", "--raw", "/readyz/etcd"): errors.New("refused")}
 	_, err := f.restart(true, false)
-	for _, want := range []string{"k0s runs v1.36.3+k0s.0, not v1.37.1+k0s.0", "/readyz/etcd", "the kubelet of node-a has not reported", "bedrock-agent was not restarted"} {
+	for _, want := range []string{"k0s runs v1.36.3+k0s.0, not v1.37.1+k0s.0", "/readyz/etcd", "the kubelet of node-a has not reported", "bedrock-agent was not restarted", "systemctl restart bedrock-agent.service"} {
 		if err == nil || !strings.Contains(err.Error(), want) {
 			t.Fatalf("err %v, want %q", err, want)
 		}

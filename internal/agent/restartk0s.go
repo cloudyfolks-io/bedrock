@@ -43,6 +43,9 @@ func RestartK0s(ctx context.Context, c client.Client, deps Deps, controller, wit
 	} else if err := requireDrained(ctx, c, deps.Node); err != nil {
 		return err
 	}
+	if err := requireImported(ctx, deps, out); err != nil {
+		return err
+	}
 	unit := k0sWorkerUnit
 	if controller {
 		unit = k0sControllerUnit
@@ -61,7 +64,7 @@ func RestartK0s(ctx context.Context, c client.Client, deps Deps, controller, wit
 		return restartProblem(waitCtx, c, deps, installed, controller, restarted)
 	})
 	if err != nil {
-		return fmt.Errorf("k0s is not ready after %s, bedrock-agent was not restarted: %s", deps.K0sTimeout, observed)
+		return fmt.Errorf("k0s is not ready after %s, bedrock-agent was not restarted: %s; when k0s is ready, run systemctl restart %s", deps.K0sTimeout, observed, agentUnit)
 	}
 	if _, err := deps.Exec.Run(ctx, "systemctl", "restart", agentUnit); err != nil {
 		return fmt.Errorf("restart %s: %w", agentUnit, err)
@@ -96,6 +99,30 @@ func requireDrained(ctx context.Context, c client.Client, node string) error {
 	}
 	if len(running) > 0 {
 		return fmt.Errorf("VMs still run on %s: %s"+override, node, strings.Join(running, ", "))
+	}
+	return nil
+}
+
+// requireImported wants every archived image in containerd, and no link left:
+// k0s imports each linked tarball before it starts the kubelet, and without
+// the images of its release an offline host cannot start pods. When k0s is
+// down nothing can be read, and a restart may be the repair.
+func requireImported(ctx context.Context, deps Deps, out io.Writer) error {
+	tarballs, err := archivedTarballs(deps.Root)
+	if err != nil || len(tarballs) == 0 {
+		return err
+	}
+	images, err := ctrStore{exec: deps.Exec, timeout: ctrCallTimeout}.List(ctx)
+	if err != nil {
+		fmt.Fprintf(out, "cannot check the images of this host: %v\n", err)
+		return nil
+	}
+	pending := readLinkRecord(deps.Root)
+	for _, tarball := range notImported(tarballs, images) {
+		pending = appendMissing(pending, tarball.linkName())
+	}
+	if len(pending) > 0 {
+		return fmt.Errorf("bedrock-agent still imports %d image files, such as %s; try again when it is done, or see the condition %s of the Host", len(pending), pending[0], v1alpha1.ConditionImagesImported)
 	}
 	return nil
 }
@@ -237,6 +264,10 @@ func moveAPIVIP(ctx context.Context, c client.Client, deps Deps, others []string
 	}
 	if holds(lease, deps.Node) {
 		return fmt.Errorf("the API VIP came back to %s, check kube-vip on the other controllers", deps.Node)
+	}
+	// A holder that renews keeps the time at which it got the Lease.
+	if holder, acquired := lease.Spec.HolderIdentity, lease.Spec.AcquireTime; holder != nil && acquired != nil && acquired.Equal(lease.Spec.RenewTime) {
+		return fmt.Errorf("%s has not taken the API VIP, check kube-vip there", *holder)
 	}
 	return nil
 }
