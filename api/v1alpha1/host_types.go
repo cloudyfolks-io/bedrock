@@ -268,8 +268,10 @@ type StepResult struct {
 }
 
 type AppliedConfig struct {
+	// InputHash names the input of the last apply: the configuration that the
+	// agent took from the Cluster and the release of the agent.
 	// +optional
-	Generation int64 `json:"generation,omitempty"`
+	InputHash string `json:"inputHash,omitempty"`
 	// +optional
 	Steps []StepResult `json:"steps,omitempty"`
 }

@@ -167,7 +167,22 @@ On each host:
    Check the disk name twice. Bedrock wipes a disk only when you name it to
    `bedrock reset --wipe-disk`. The preflight of
    `bedrock init` refuses a disk with a signature or a label copy.
-4. Copy the `bedrock` binary and, for an install without internet access,
+4. Install the packages that the host needs. Bedrock does not install OS
+   packages.
+
+   | Package | Needed for |
+   |---|---|
+   | `nftables` | The tenant leg guard. Required when `spec.network.tenantLegs` is set: the preflight check `nftables` is fatal without it. |
+   | `pciutils` | The hardware inventory of the agent (`lspci`). |
+   | `gdisk` | `bedrock reset --wipe-disk` (`sgdisk`). |
+   | `lvm2` | Only on a host that uses LVM. |
+
+   Install them with `apt-get install` on Ubuntu and Debian, `dnf install`
+   on Fedora, RHEL, CentOS Stream, Rocky Linux and AlmaLinux, and `zypper
+   install` on SLES and openSUSE. The package names are the same.
+5. Set up the network of the host with the tools of the OS: bonds, VLAN
+   interfaces, tenant legs and addresses. Bedrock does not change them.
+6. Copy the `bedrock` binary and, for an install without internet access,
    the release bundle (`--bundle`).
 
 `kubectl` is not installed by Bedrock (the Fabric plugin `kubectl-ko` is,

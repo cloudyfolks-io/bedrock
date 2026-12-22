@@ -170,6 +170,35 @@ anti-affinity and the budget to the upstream manifest of the snapshot
 controller, and the budget of `virt-operator`. The anti-affinity stays a preference, not a rule: a single-node
 cluster, or a cluster with one ready host, keeps running all replicas.
 
+## Host management
+
+With `spec.management.enabled: true` on a Host, its agent keeps the files that
+the runtime of Bedrock needs:
+
+| Step | What the agent keeps |
+|---|---|
+| `modules` | `/etc/modules-load.d/bedrock.conf`, and the modules loaded. |
+| `sysctls` | `/etc/sysctl.d/90-bedrock.conf`, and the values set. |
+| `tenantLegs` | The tenant leg guard of `spec.tenantLegs` of the `Cluster` (see [Host guard](network.md#host-guard)). |
+| `containerdMirrors` | The mirror of `spec.registry.mirror` of the `Cluster`. |
+| `containerdDevices` | The device ownership setting of containerd. |
+| `containerdAppArmor` | The AppArmor profile of containerd. |
+| `lvmFilter` | The LVM filter for guest volumes. |
+
+Bedrock changes nothing else in the OS. It installs no packages, and it does
+not change the kernel command line, the network or other systemd units.
+
+The agent applies the steps when their input changes: the `Cluster` or the
+release of the agent. It also applies them again while a step fails. The
+result is in `status.applied` and in the condition `ManagementApplied` of the
+Host. An agent that cannot read the `Cluster` leaves the host as it is (reason
+`ClusterUnreadable`). With management off, the agent does not touch these
+files.
+
+```
+kubectl get host <host> -o jsonpath='{.status.applied}{"\n"}'
+```
+
 ## Host maintenance
 
 Bedrock does not update or reboot the host OS. The administrator is

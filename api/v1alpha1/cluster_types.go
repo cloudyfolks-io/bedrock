@@ -79,6 +79,19 @@ type EncryptionSpec struct {
 	Action string `json:"action,omitempty"`
 }
 
+type TenantLegSpec struct {
+	// +kubebuilder:validation:MaxLength=15
+	// +kubebuilder:validation:Pattern=`^[A-Za-z0-9_.-]+$`
+	Interface string `json:"interface"`
+	// +optional
+	// +listType=set
+	// +kubebuilder:validation:MaxItems=32
+	// +kubebuilder:validation:items:MaxLength=43
+	// +kubebuilder:validation:items:XValidation:rule="isCIDR(self)",message="every allowSources entry must be a CIDR"
+	// +kubebuilder:validation:items:XValidation:rule="!isCIDR(self) || cidr(self).prefixLength() > 0",message="allowSources must not match every address"
+	AllowSources []string `json:"allowSources,omitempty"`
+}
+
 // +kubebuilder:validation:XValidation:rule="(has(self.encryption) && has(self.encryption.kms)) == (has(oldSelf.encryption) && has(oldSelf.encryption.kms)) && (!(has(self.encryption) && has(self.encryption.kms)) || self.encryption.kms == oldSelf.encryption.kms)",message="encryption.kms is set at install and is immutable"
 // +kubebuilder:validation:XValidation:rule="(has(self.storage) && has(self.storage.adopt)) == (has(oldSelf.storage) && has(oldSelf.storage.adopt)) && (!(has(self.storage) && has(self.storage.adopt)) || self.storage.adopt.fsid == oldSelf.storage.adopt.fsid)",message="storage.adopt cannot be added or removed after install and its fsid is immutable"
 type ClusterSpec struct {

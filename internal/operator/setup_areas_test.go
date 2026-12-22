@@ -21,7 +21,7 @@ import (
 	"github.com/cloudyfolks-io/bedrock/internal/testenv"
 )
 
-var previousReleaseCRDs = []string{"clusterconfigs", "clusters", "hostconfigs", "hosts", "settings"}
+var previousReleaseCRDs = []string{"clusterconfigs", "clusters", "hosts", "settings"}
 
 func TestSetupAreasRegistersWithAManager(t *testing.T) {
 	_, cfg := StartTestEnv(t)

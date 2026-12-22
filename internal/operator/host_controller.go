@@ -3,7 +3,6 @@ package operator
 import (
 	"context"
 	"errors"
-	"fmt"
 	"slices"
 	"time"
 
@@ -81,14 +80,8 @@ func (r *HostReconciler) reconcileHost(ctx context.Context, req ctrl.Request) (c
 	if err != nil {
 		return ctrl.Result{}, err
 	}
-	if err := r.requireClusterForExistingConfig(ctx, host, cluster); err != nil {
-		return ctrl.Result{}, err
-	}
 	host, err = r.ensureAdoptDevices(ctx, host, cluster)
 	if err != nil {
-		return ctrl.Result{}, err
-	}
-	if err := r.ensureHostConfig(ctx, host, cluster); err != nil {
 		return ctrl.Result{}, err
 	}
 	cephDevices, err := readCephDevices(ctx, r.Client)
@@ -183,18 +176,13 @@ func (r *HostReconciler) createHostFromNode(ctx context.Context, name string) er
 	return client.IgnoreAlreadyExists(r.Client.Create(ctx, host))
 }
 
-func (r *HostReconciler) requireClusterForExistingConfig(ctx context.Context, host v1alpha1.Host, cluster v1alpha1.Cluster) error {
-	if cluster.Name != "" {
-		return nil
-	}
-	err := r.Client.Get(ctx, client.ObjectKey{Name: host.Name}, &v1alpha1.HostConfig{})
+func (r *HostReconciler) cluster(ctx context.Context) (v1alpha1.Cluster, error) {
+	var cluster v1alpha1.Cluster
+	err := r.Client.Get(ctx, client.ObjectKey{Name: v1alpha1.ClusterName}, &cluster)
 	if apierrors.IsNotFound(err) {
-		return nil
+		return v1alpha1.Cluster{}, nil
 	}
-	if err != nil {
-		return err
-	}
-	return fmt.Errorf("the Cluster object is not readable, the HostConfig of %s is kept as it is", host.Name)
+	return cluster, err
 }
 
 func (r *HostReconciler) updateStatus(ctx context.Context, host v1alpha1.Host, next v1alpha1.HostStatus) error {
@@ -232,7 +220,6 @@ func hostStatusEqual(a, b v1alpha1.HostStatus) bool {
 func (r *HostReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&v1alpha1.Host{}).
-		Owns(&v1alpha1.HostConfig{}).
 		Watches(&corev1.Node{}, handler.EnqueueRequestsFromMapFunc(func(_ context.Context, obj client.Object) []reconcile.Request {
 			return []reconcile.Request{{NamespacedName: types.NamespacedName{Name: obj.GetName()}}}
 		})).

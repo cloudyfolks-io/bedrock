@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"k8s.io/apimachinery/pkg/api/equality"
-	"k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/fields"
 	"k8s.io/apimachinery/pkg/watch"
@@ -21,8 +20,7 @@ import (
 	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/authn/apiserver"
 	"github.com/cloudyfolks-io/bedrock/internal/host"
-	"github.com/cloudyfolks-io/bedrock/internal/hostconfig"
-	"github.com/cloudyfolks-io/bedrock/internal/pkgmgr"
+	"github.com/cloudyfolks-io/bedrock/internal/hostruntime"
 )
 
 const (
@@ -38,9 +36,8 @@ type Deps struct {
 	Now          func() time.Time
 	Interval     time.Duration
 	Inventory    func(context.Context, host.Exec, string) (v1alpha1.Inventory, error)
-	Apply        func(context.Context, hostconfig.Deps, v1alpha1.HostConfigSpec) []v1alpha1.StepResult
-	Guard        func(context.Context, hostconfig.Deps, v1alpha1.HostConfigSpec) error
-	Packages     pkgmgr.Manager
+	Apply        func(context.Context, hostruntime.Deps, hostruntime.Config) []v1alpha1.StepResult
+	Guard        func(context.Context, hostruntime.Deps, hostruntime.Config) error
 	Version      string
 	Hostname     func() (string, error)
 	DiskSpace    func(string) (host.Space, error)
@@ -156,13 +153,16 @@ func ensureWatch(ctx context.Context, c client.WithWatch, node string) (<-chan s
 	return events, stop
 }
 
+// watchOwn signals every change of the Host of this node that the agent did
+// not make itself, and every change of the spec of the Cluster.
 func watchOwn(ctx context.Context, c client.WithWatch, name string) (<-chan struct{}, func(), error) {
 	selector := client.MatchingFieldsSelector{Selector: fields.OneTermEqualSelector("metadata.name", name)}
 	hosts, err := c.Watch(ctx, &v1alpha1.HostList{}, selector)
 	if err != nil {
 		return nil, nil, err
 	}
-	configs, err := c.Watch(ctx, &v1alpha1.HostConfigList{}, selector)
+	cluster := client.MatchingFieldsSelector{Selector: fields.OneTermEqualSelector("metadata.name", v1alpha1.ClusterName)}
+	clusters, err := c.Watch(ctx, &v1alpha1.ClusterList{}, cluster)
 	if err != nil {
 		hosts.Stop()
 		return nil, nil, err
@@ -170,16 +170,10 @@ func watchOwn(ctx context.Context, c client.WithWatch, name string) (<-chan stru
 	events := make(chan struct{}, 1)
 	var forwarding sync.WaitGroup
 	forwarding.Add(2)
-	forward := func(in <-chan watch.Event) {
+	forward := func(in <-chan watch.Event, quiet func(watch.Event) bool) {
 		defer forwarding.Done()
-		var previous *v1alpha1.Host
 		for event := range in {
-			host, _ := event.Object.(*v1alpha1.Host)
-			skip := event.Type == watch.Modified && onlyReportsChanged(previous, host)
-			if host != nil {
-				previous = host
-			}
-			if skip {
+			if quiet(event) {
 				continue
 			}
 			select {
@@ -188,13 +182,40 @@ func watchOwn(ctx context.Context, c client.WithWatch, name string) (<-chan stru
 			}
 		}
 	}
-	go forward(hosts.ResultChan())
-	go forward(configs.ResultChan())
+	go forward(hosts.ResultChan(), ownReportFilter())
+	go forward(clusters.ResultChan(), statusOnlyFilter())
 	go func() {
 		forwarding.Wait()
 		close(events)
 	}()
-	return events, func() { hosts.Stop(); configs.Stop() }, nil
+	return events, func() { hosts.Stop(); clusters.Stop() }, nil
+}
+
+func ownReportFilter() func(watch.Event) bool {
+	var previous *v1alpha1.Host
+	return func(event watch.Event) bool {
+		host, _ := event.Object.(*v1alpha1.Host)
+		quiet := event.Type == watch.Modified && onlyReportsChanged(previous, host)
+		if host != nil {
+			previous = host
+		}
+		return quiet
+	}
+}
+
+// statusOnlyFilter drops the writes of the operator to the status of the
+// Cluster: the agent takes only its spec.
+func statusOnlyFilter() func(watch.Event) bool {
+	var previous int64
+	return func(event watch.Event) bool {
+		cluster, ok := event.Object.(*v1alpha1.Cluster)
+		if !ok {
+			return false
+		}
+		quiet := event.Type == watch.Modified && cluster.Generation == previous
+		previous = cluster.Generation
+		return quiet
+	}
 }
 
 // onlyReportsChanged is true when a Host changed in nothing but what
@@ -294,27 +315,28 @@ func reportTime(previous *metav1.Time, deps Deps) *metav1.Time {
 	return &reported
 }
 
+// manage keeps the host as the Cluster asks. A Cluster that cannot be read
+// says nothing about the host, so the host stays as it is: an empty Cluster
+// would remove the tenant leg guard.
 func manage(ctx context.Context, c client.Client, deps Deps, current v1alpha1.Host) (*v1alpha1.AppliedConfig, metav1.Condition, []v1alpha1.TenantLegSpec) {
-	var config v1alpha1.HostConfig
-	err := c.Get(ctx, client.ObjectKey{Name: deps.Node}, &config)
-	if errors.IsNotFound(err) {
-		return current.Status.Applied, condition(v1alpha1.ConditionManagementApplied, metav1.ConditionFalse, "NoHostConfig", "no HostConfig for this host yet", current.Generation), nil
+	var cluster v1alpha1.Cluster
+	if err := c.Get(ctx, client.ObjectKey{Name: v1alpha1.ClusterName}, &cluster); err != nil {
+		message := "the host is left as it is: " + err.Error()
+		return current.Status.Applied, condition(v1alpha1.ConditionManagementApplied, metav1.ConditionFalse, "ClusterUnreadable", message, current.Generation), nil
 	}
-	if err != nil {
-		return current.Status.Applied, condition(v1alpha1.ConditionManagementApplied, metav1.ConditionFalse, "ReadFailed", err.Error(), current.Generation), nil
-	}
+	config := hostruntime.Render(cluster)
+	hash := config.Hash(deps.Version)
 	applied := current.Status.Applied
-	hostDeps := hostconfig.Deps{Exec: deps.Exec, Root: deps.Root, Packages: deps.Packages}
-	if applied == nil || applied.Generation != config.Generation || hostconfig.Failed(applied.Steps) {
-		steps := deps.Apply(ctx, hostDeps, config.Spec)
-		applied = &v1alpha1.AppliedConfig{Generation: config.Generation, Steps: steps}
-	} else if err := deps.Guard(ctx, hostDeps, config.Spec); err != nil {
-		return applied, condition(v1alpha1.ConditionManagementApplied, metav1.ConditionFalse, "GuardFailed", err.Error(), current.Generation), config.Spec.TenantLegs
+	hostDeps := hostruntime.Deps{Exec: deps.Exec, Root: deps.Root}
+	if applied == nil || applied.InputHash != hash || hostruntime.Failed(applied.Steps) {
+		applied = &v1alpha1.AppliedConfig{InputHash: hash, Steps: deps.Apply(ctx, hostDeps, config)}
+	} else if err := deps.Guard(ctx, hostDeps, config); err != nil {
+		return applied, condition(v1alpha1.ConditionManagementApplied, metav1.ConditionFalse, "GuardFailed", err.Error(), current.Generation), config.TenantLegs
 	}
-	if hostconfig.Failed(applied.Steps) {
-		return applied, condition(v1alpha1.ConditionManagementApplied, metav1.ConditionFalse, "StepFailed", firstFailure(applied.Steps), current.Generation), config.Spec.TenantLegs
+	if hostruntime.Failed(applied.Steps) {
+		return applied, condition(v1alpha1.ConditionManagementApplied, metav1.ConditionFalse, "StepFailed", firstFailure(applied.Steps), current.Generation), config.TenantLegs
 	}
-	return applied, condition(v1alpha1.ConditionManagementApplied, metav1.ConditionTrue, "Applied", "", current.Generation), config.Spec.TenantLegs
+	return applied, condition(v1alpha1.ConditionManagementApplied, metav1.ConditionTrue, "Applied", "", current.Generation), config.TenantLegs
 }
 
 func legsPresence(deps Deps, legs []v1alpha1.TenantLegSpec, generation int64) []metav1.Condition {
@@ -353,7 +375,7 @@ func reuseTransition(existing []metav1.Condition, cond metav1.Condition) metav1.
 
 func firstFailure(steps []v1alpha1.StepResult) string {
 	for _, s := range steps {
-		if s.State == hostconfig.StateFailed {
+		if s.State == hostruntime.StateFailed {
 			return s.Name + ": " + s.Message
 		}
 	}

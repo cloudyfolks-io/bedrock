@@ -18,7 +18,7 @@ import (
 
 	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/host"
-	"github.com/cloudyfolks-io/bedrock/internal/hostconfig"
+	"github.com/cloudyfolks-io/bedrock/internal/hostruntime"
 	"github.com/cloudyfolks-io/bedrock/internal/release"
 )
 
@@ -86,12 +86,17 @@ func grantNodeAuthorizerEquivalent(t *testing.T) {
 	}
 }
 
-func nodeIdentityRESTClient(t *testing.T) client.Client {
+func nodeIdentityConfig(t *testing.T) *rest.Config {
 	t.Helper()
 	conf := rest.CopyConfig(cfg)
 	conf.Impersonate = rest.ImpersonationConfig{UserName: "system:node:" + identityNode, Groups: []string{"system:nodes", "system:authenticated"}}
 	conf.Wrap(func(next http.RoundTripper) http.RoundTripper { return forbiddenRecorder{next: next, t: t} })
-	c, err := client.New(conf, client.Options{Scheme: k8sClient.Scheme()})
+	return conf
+}
+
+func nodeIdentityRESTClient(t *testing.T) client.Client {
+	t.Helper()
+	c, err := client.New(nodeIdentityConfig(t), client.Options{Scheme: k8sClient.Scheme()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -115,22 +120,32 @@ func TestAgentCallsStayWithinTheRightsOfTheNodeIdentity(t *testing.T) {
 	if err := k8sClient.Update(ctx, &own); err != nil {
 		t.Fatal(err)
 	}
-	hostConfig := &v1alpha1.HostConfig{ObjectMeta: metav1.ObjectMeta{Name: identityNode}}
-	if err := k8sClient.Create(ctx, hostConfig); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = k8sClient.Delete(ctx, hostConfig) })
+	createCluster(t, v1alpha1.ClusterSpec{})
 
 	deps := newDeps(&host.FakeExec{}, time.Now())
 	deps.Node = identityNode
 	deps.Root = t.TempDir()
-	deps.Apply = func(context.Context, hostconfig.Deps, v1alpha1.HostConfigSpec) []v1alpha1.StepResult { return nil }
-	deps.Guard = func(context.Context, hostconfig.Deps, v1alpha1.HostConfigSpec) error { return nil }
+	deps.Apply = func(context.Context, hostruntime.Deps, hostruntime.Config) []v1alpha1.StepResult { return nil }
+	deps.Guard = func(context.Context, hostruntime.Deps, hostruntime.Config) error { return nil }
 
-	t.Run("Tick reads own Host and HostConfig and writes the Host status", func(t *testing.T) {
+	t.Run("Tick reads own Host and the Cluster and writes the Host status", func(t *testing.T) {
 		if err := Tick(ctx, nodeClient, deps); err != nil {
 			t.Fatal(err)
 		}
+		if cond := requireCondition(t, identityNode, v1alpha1.ConditionManagementApplied); cond.Status != metav1.ConditionTrue {
+			t.Fatalf("condition %+v", cond)
+		}
+	})
+	t.Run("own Host and the Cluster are watched", func(t *testing.T) {
+		watching, err := client.NewWithWatch(nodeIdentityConfig(t), client.Options{Scheme: k8sClient.Scheme()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, stop, err := watchOwn(ctx, watching, identityNode)
+		if err != nil {
+			t.Fatal(err)
+		}
+		stop()
 	})
 	t.Run("backup schedule and archive recipients are read", func(t *testing.T) {
 		if _, err := etcdSchedule(ctx, nodeClient); err != nil {

@@ -1,4 +1,4 @@
-package hostconfig
+package hostruntime
 
 import (
 	"context"
@@ -10,7 +10,6 @@ import (
 
 	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/host"
-	"github.com/cloudyfolks-io/bedrock/internal/pkgmgr"
 )
 
 var productionLegs = []v1alpha1.TenantLegSpec{
@@ -68,7 +67,7 @@ func TestRenderLegsRulesetRejectsUnsafeInput(t *testing.T) {
 }
 
 func legsDeps(root string, exec *host.FakeExec) Deps {
-	return Deps{Exec: exec, Root: root, Packages: pkgmgr.Manager{Exec: exec, Family: "apt"}}
+	return Deps{Exec: exec, Root: root}
 }
 
 const (
@@ -90,7 +89,7 @@ func restarts(exec *host.FakeExec) int {
 func TestLegsStepInstallsGuardBeforeNetwork(t *testing.T) {
 	root := t.TempDir()
 	exec := legsExec()
-	message, err := legsStep(context.Background(), legsDeps(root, exec), v1alpha1.HostConfigSpec{TenantLegs: productionLegs})
+	message, err := legsStep(context.Background(), legsDeps(root, exec), Config{TenantLegs: productionLegs})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -111,14 +110,14 @@ func TestLegsStepInstallsGuardBeforeNetwork(t *testing.T) {
 	if string(rules) != want {
 		t.Fatal("rule file differs from the rendered ruleset")
 	}
-	if !strings.HasPrefix(strings.Join(exec.Calls, "|"), "systemctl daemon-reload|systemctl enable --now bedrock-tenant-legs.service") {
+	if !strings.HasPrefix(strings.Join(exec.Calls, "|"), "nft --version|systemctl daemon-reload|systemctl enable --now bedrock-tenant-legs.service") {
 		t.Fatalf("calls %v", exec.Calls)
 	}
 }
 
 func TestLegsStepIsIdempotent(t *testing.T) {
 	root := t.TempDir()
-	spec := v1alpha1.HostConfigSpec{TenantLegs: productionLegs}
+	spec := Config{TenantLegs: productionLegs}
 	if _, err := legsStep(context.Background(), legsDeps(root, legsExec()), spec); err != nil {
 		t.Fatal(err)
 	}
@@ -133,11 +132,11 @@ func TestLegsStepIsIdempotent(t *testing.T) {
 
 func TestLegsStepReplacesTableInOneTransaction(t *testing.T) {
 	root := t.TempDir()
-	if _, err := legsStep(context.Background(), legsDeps(root, legsExec()), v1alpha1.HostConfigSpec{TenantLegs: productionLegs[:1]}); err != nil {
+	if _, err := legsStep(context.Background(), legsDeps(root, legsExec()), Config{TenantLegs: productionLegs[:1]}); err != nil {
 		t.Fatal(err)
 	}
 	exec := legsExec()
-	if _, err := legsStep(context.Background(), legsDeps(root, exec), v1alpha1.HostConfigSpec{TenantLegs: productionLegs}); err != nil {
+	if _, err := legsStep(context.Background(), legsDeps(root, exec), Config{TenantLegs: productionLegs}); err != nil {
 		t.Fatal(err)
 	}
 	if restarts(exec) != 1 {
@@ -152,7 +151,7 @@ func TestLegsStepReplacesTableInOneTransaction(t *testing.T) {
 
 func TestLegsStepDoesNothingWithoutLegs(t *testing.T) {
 	exec := &host.FakeExec{}
-	message, err := legsStep(context.Background(), legsDeps(t.TempDir(), exec), v1alpha1.HostConfigSpec{})
+	message, err := legsStep(context.Background(), legsDeps(t.TempDir(), exec), Config{})
 	if err != nil || message == "" {
 		t.Fatalf("message %q err %v", message, err)
 	}
@@ -163,11 +162,11 @@ func TestLegsStepDoesNothingWithoutLegs(t *testing.T) {
 
 func TestLegsStepRetiresTheGuardWhenLegsAreRemoved(t *testing.T) {
 	root := t.TempDir()
-	if _, err := legsStep(context.Background(), legsDeps(root, legsExec()), v1alpha1.HostConfigSpec{TenantLegs: productionLegs}); err != nil {
+	if _, err := legsStep(context.Background(), legsDeps(root, legsExec()), Config{TenantLegs: productionLegs}); err != nil {
 		t.Fatal(err)
 	}
 	exec := legsExec()
-	if _, err := legsStep(context.Background(), legsDeps(root, exec), v1alpha1.HostConfigSpec{}); err != nil {
+	if _, err := legsStep(context.Background(), legsDeps(root, exec), Config{}); err != nil {
 		t.Fatal(err)
 	}
 	if strings.Join(exec.Calls, "|") != "systemctl disable --now bedrock-tenant-legs.service|nft delete table inet bedrock_legs|systemctl daemon-reload" {
@@ -182,7 +181,7 @@ func TestLegsStepRetiresTheGuardWhenLegsAreRemoved(t *testing.T) {
 
 func TestLegsStepFailsOnUnsafeLeg(t *testing.T) {
 	exec := &host.FakeExec{}
-	_, err := legsStep(context.Background(), legsDeps(t.TempDir(), exec), v1alpha1.HostConfigSpec{TenantLegs: []v1alpha1.TenantLegSpec{{Interface: "a b"}}})
+	_, err := legsStep(context.Background(), legsDeps(t.TempDir(), exec), Config{TenantLegs: []v1alpha1.TenantLegSpec{{Interface: "a b"}}})
 	if err == nil || len(exec.Calls) != 0 {
 		t.Fatalf("err %v calls %v", err, exec.Calls)
 	}
@@ -192,7 +191,7 @@ func installedLegs(t *testing.T) (string, *host.FakeExec) {
 	t.Helper()
 	root := t.TempDir()
 	exec := legsExec()
-	if _, err := legsStep(context.Background(), legsDeps(root, exec), v1alpha1.HostConfigSpec{TenantLegs: productionLegs}); err != nil {
+	if _, err := legsStep(context.Background(), legsDeps(root, exec), Config{TenantLegs: productionLegs}); err != nil {
 		t.Fatal(err)
 	}
 	return root, exec
@@ -229,8 +228,8 @@ func TestLegsStepRepairsAMissingTable(t *testing.T) {
 	root, fake := installedLegs(t)
 	fake.Calls = nil
 	exec := &flushedRuleset{FakeExec: fake, flushed: true}
-	deps := Deps{Exec: exec, Root: root, Packages: pkgmgr.Manager{Exec: fake, Family: "apt"}}
-	if _, err := legsStep(context.Background(), deps, v1alpha1.HostConfigSpec{TenantLegs: productionLegs}); err != nil {
+	deps := Deps{Exec: exec, Root: root}
+	if _, err := legsStep(context.Background(), deps, Config{TenantLegs: productionLegs}); err != nil {
 		t.Fatal(err)
 	}
 	if restarts(fake) != 1 {
@@ -242,7 +241,7 @@ func TestLegsStepRepairsATamperedTable(t *testing.T) {
 	root, exec := installedLegs(t)
 	exec.Calls = nil
 	exec.Responses[listLegsTable] = "table inet bedrock_legs {\n}\n"
-	if _, err := legsStep(context.Background(), legsDeps(root, exec), v1alpha1.HostConfigSpec{TenantLegs: productionLegs}); err != nil {
+	if _, err := legsStep(context.Background(), legsDeps(root, exec), Config{TenantLegs: productionLegs}); err != nil {
 		t.Fatal(err)
 	}
 	if restarts(exec) != 1 {
@@ -254,7 +253,7 @@ func TestLegsStepIgnoresCounterChanges(t *testing.T) {
 	root, exec := installedLegs(t)
 	exec.Calls = nil
 	exec.Responses[listLegsTable] = strings.Replace(loadedListing, "packets 0 bytes 0", "packets 912 bytes 70112", 1)
-	if _, err := legsStep(context.Background(), legsDeps(root, exec), v1alpha1.HostConfigSpec{TenantLegs: productionLegs}); err != nil {
+	if _, err := legsStep(context.Background(), legsDeps(root, exec), Config{TenantLegs: productionLegs}); err != nil {
 		t.Fatal(err)
 	}
 	if restarts(exec) != 0 {
@@ -266,7 +265,30 @@ func TestLegsStepFailsWhenTheTableIsMissingAfterTheLoad(t *testing.T) {
 	exec := legsExec()
 	exec.Errors = map[string]error{listLegsTable: errors.New("No such file or directory")}
 	delete(exec.Responses, listLegsTable)
-	if _, err := legsStep(context.Background(), legsDeps(t.TempDir(), exec), v1alpha1.HostConfigSpec{TenantLegs: productionLegs}); err == nil {
+	if _, err := legsStep(context.Background(), legsDeps(t.TempDir(), exec), Config{TenantLegs: productionLegs}); err == nil {
 		t.Fatal("a guard that did not load must fail the step")
+	}
+}
+
+func TestLegsStepSaysThatNftIsMissing(t *testing.T) {
+	exec := legsExec()
+	exec.Errors = map[string]error{"nft --version": errors.New("executable file not found in $PATH")}
+	root := t.TempDir()
+	steps := Apply(context.Background(), legsDeps(root, exec), Config{TenantLegs: productionLegs})
+	got := stateOf(steps, "tenantLegs")
+	if got.State != StateFailed || !strings.Contains(got.Message, "install the package nftables") {
+		t.Fatalf("tenantLegs %+v", got)
+	}
+}
+
+func TestGuardLegsSaysThatNftIsMissing(t *testing.T) {
+	exec := legsExec()
+	exec.Errors = map[string]error{
+		"nft --version": errors.New("executable file not found in $PATH"),
+		listLegsTable:   errors.New("executable file not found in $PATH"),
+	}
+	err := GuardLegs(context.Background(), legsDeps(t.TempDir(), exec), Config{TenantLegs: productionLegs})
+	if err == nil || !strings.Contains(err.Error(), "install the package nftables") {
+		t.Fatalf("error %v", err)
 	}
 }

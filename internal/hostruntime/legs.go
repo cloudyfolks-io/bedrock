@@ -1,4 +1,4 @@
-package hostconfig
+package hostruntime
 
 import (
 	"context"
@@ -128,12 +128,15 @@ func sourceRules(leg v1alpha1.TenantLegSpec) (string, error) {
 	return b.String(), nil
 }
 
-func legsStep(ctx context.Context, deps Deps, spec v1alpha1.HostConfigSpec) (string, error) {
-	if len(spec.TenantLegs) == 0 {
+func legsStep(ctx context.Context, deps Deps, config Config) (string, error) {
+	if len(config.TenantLegs) == 0 {
 		return retireLegs(ctx, deps)
 	}
-	ruleset, err := RenderLegsRuleset(spec.TenantLegs)
+	ruleset, err := RenderLegsRuleset(config.TenantLegs)
 	if err != nil {
+		return "", err
+	}
+	if err := requireNft(ctx, deps); err != nil {
 		return "", err
 	}
 	rulesetReplaced, err := host.ReplaceFile(filepath.Join(deps.Root, legsRulesetPath), ruleset, 0o644)
@@ -150,7 +153,7 @@ func legsStep(ctx context.Context, deps Deps, spec v1alpha1.HostConfigSpec) (str
 	if err := enableLegsUnit(ctx, deps, rulesetReplaced || unitReplaced); err != nil {
 		return "", err
 	}
-	return fmt.Sprintf("guarding %d tenant legs", len(spec.TenantLegs)), nil
+	return fmt.Sprintf("guarding %d tenant legs", len(config.TenantLegs)), nil
 }
 
 func enableLegsUnit(ctx context.Context, deps Deps, replaced bool) error {
@@ -163,11 +166,23 @@ func enableLegsUnit(ctx context.Context, deps Deps, replaced bool) error {
 	return reloadTable(ctx, deps)
 }
 
-func GuardLegs(ctx context.Context, deps Deps, spec v1alpha1.HostConfigSpec) error {
-	if len(spec.TenantLegs) == 0 || tableIntact(ctx, deps) {
+func GuardLegs(ctx context.Context, deps Deps, config Config) error {
+	if len(config.TenantLegs) == 0 || tableIntact(ctx, deps) {
 		return nil
 	}
+	if err := requireNft(ctx, deps); err != nil {
+		return err
+	}
 	return reloadTable(ctx, deps)
+}
+
+// requireNft names the package when the guard cannot work without it:
+// Bedrock installs no packages.
+func requireNft(ctx context.Context, deps Deps) error {
+	if _, err := deps.Exec.Run(ctx, "nft", "--version"); err != nil {
+		return fmt.Errorf("nft does not run (%w), so the tenant leg guard cannot work: install the package nftables", err)
+	}
+	return nil
 }
 
 func reloadTable(ctx context.Context, deps Deps) error {

@@ -130,9 +130,11 @@ spec:
                 type: string
               applied:
                 properties:
-                  generation:
-                    format: int64
-                    type: integer
+                  inputHash:
+                    description: |-
+                      InputHash names the input of the last apply: the configuration that the
+                      agent took from the Cluster and the release of the agent.
+                    type: string
                   steps:
                     items:
                       properties:

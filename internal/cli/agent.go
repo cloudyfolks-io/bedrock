@@ -20,10 +20,9 @@ import (
 	"github.com/cloudyfolks-io/bedrock/internal/agent"
 	"github.com/cloudyfolks-io/bedrock/internal/authn/apiserver"
 	"github.com/cloudyfolks-io/bedrock/internal/host"
-	"github.com/cloudyfolks-io/bedrock/internal/hostconfig"
+	"github.com/cloudyfolks-io/bedrock/internal/hostruntime"
 	"github.com/cloudyfolks-io/bedrock/internal/inventory"
 	"github.com/cloudyfolks-io/bedrock/internal/operator"
-	"github.com/cloudyfolks-io/bedrock/internal/pkgmgr"
 )
 
 type agentOptions struct {
@@ -35,7 +34,6 @@ type agentOptions struct {
 
 type agentDeps struct {
 	Exec host.Exec
-	OSID string
 	Load func(path string) (client.WithWatch, time.Time, error)
 	Run  func(ctx context.Context, c client.WithWatch, deps agent.Deps) error
 }
@@ -62,10 +60,6 @@ func agentCommand(args []string, _, stderr io.Writer) int {
 		}
 		o.node = strings.ToLower(name)
 	}
-	id, _, err := host.ReadOSRelease(filepath.Join(o.root, "etc", "os-release"))
-	if err != nil {
-		return fail(stderr, err)
-	}
 	scheme, err := operator.Scheme()
 	if err != nil {
 		return fail(stderr, err)
@@ -75,7 +69,6 @@ func agentCommand(args []string, _, stderr io.Writer) int {
 	load := func(path string) (client.WithWatch, time.Time, error) { return agent.LoadClient(path, scheme) }
 	deps := agentDeps{
 		Exec: host.RealExec{},
-		OSID: id,
 		Load: load,
 		Run:  agent.Run,
 	}
@@ -86,10 +79,6 @@ func agentCommand(args []string, _, stderr io.Writer) int {
 }
 
 func runAgent(ctx context.Context, o agentOptions, deps agentDeps, stderr io.Writer) error {
-	family, err := pkgmgr.Detect(deps.OSID)
-	if err != nil {
-		fmt.Fprintf(stderr, "agent: %v, package steps will fail\n", err)
-	}
 	loopDeps := agent.Deps{
 		Exec:            deps.Exec,
 		Root:            o.root,
@@ -97,9 +86,8 @@ func runAgent(ctx context.Context, o agentOptions, deps agentDeps, stderr io.Wri
 		Now:             time.Now,
 		Interval:        o.interval,
 		Inventory:       inventory.Gather,
-		Apply:           hostconfig.Apply,
-		Guard:           hostconfig.GuardLegs,
-		Packages:        pkgmgr.Manager{Exec: deps.Exec, Family: family},
+		Apply:           hostruntime.Apply,
+		Guard:           hostruntime.GuardLegs,
 		Version:         Version,
 		Hostname:        os.Hostname,
 		DiskSpace:       host.DiskSpace,

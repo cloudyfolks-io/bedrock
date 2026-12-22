@@ -314,7 +314,6 @@ if ! [ "${cores:-0}" -gt 0 ] 2>/dev/null; then
 fi
 test "$(kubectl get host "$node" -o jsonpath='{.status.inventory.memoryBytes}')" -gt 0
 test "$(kubectl get host "$node" -o jsonpath='{.status.inventory.disks[0].path}')" != ""
-kubectl get hostconfig "$node" -o jsonpath='{.spec.modules}' | grep -q br_netfilter
 kubectl get node "$node" -o jsonpath='{.metadata.labels.bedrock\.cloudyfolks\.io/managed}' | grep -qx false
 if kubectl --as=system:node:other --as-group=system:nodes patch host "$node" --subresource=status --type=merge -p '{"status":{"kubernetesVersion":"x"}}' 2>"$workdir/impersonate.err"; then
   echo "impersonated status patch must be denied"
@@ -324,6 +323,7 @@ grep -q 'a node may only update the status of its own Host' "$workdir/impersonat
 kubectl patch host "$node" --type=merge -p '{"spec":{"management":{"enabled":true}}}'
 kubectl wait --for=condition=ManagementApplied host/"$node" --timeout=180s
 test -f /etc/sysctl.d/90-bedrock.conf
+grep -qx br_netfilter /etc/modules-load.d/bedrock.conf
 grep -q 'net.ipv4.ip_forward = 1' /etc/sysctl.d/90-bedrock.conf
 kubectl get node "$node" -o jsonpath='{.metadata.labels.bedrock\.cloudyfolks\.io/managed}' | grep -qx true
 kubectl patch host "$node" --type=merge -p '{"spec":{"management":{"enabled":false}}}'
