@@ -231,7 +231,8 @@ controller when etcd would lose its quorum (two controllers). Plan an
 outage for work on those hosts.
 
 Use the switch on the host page of the panel or run these commands on a
-controller.
+controller. On another machine, run them as `kubectl bedrock node ...`
+(`docs/kubectl-plugin.md`).
 
 ```
 sudo bedrock node maintenance on <host> [--wait] [--timeout 30m]    # enter

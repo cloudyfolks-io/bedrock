@@ -95,7 +95,7 @@ A sweeper deletes expired records every minute.
 
 Send a bearer token to `api.<host>`.
 The token is an access token or an API token that starts with `brk_`.
-Run `bedrock login` to get a token.
+Run `kubectl bedrock login` to get a token.
 
 `GET /kubeconfig` returns a kubeconfig file for the cluster.
 `GET /ca.crt` returns the public CA of the platform.

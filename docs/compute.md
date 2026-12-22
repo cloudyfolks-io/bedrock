@@ -284,6 +284,8 @@ A console needs a Running or Migrating VM.
 The request must be a same-origin WebSocket request.
 The proxy removes the credentials of the caller before it calls KubeVirt.
 The VM status shows the console paths in `status.console`.
+From a terminal, use `kubectl bedrock console` and `kubectl bedrock vnc`
+(`docs/kubectl-plugin.md`).
 
 ## Node drains
 
