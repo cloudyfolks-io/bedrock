@@ -26,6 +26,7 @@ import (
 
 	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
 	computev1 "github.com/cloudyfolks-io/bedrock/api/compute/v1alpha1"
+	storagev1 "github.com/cloudyfolks-io/bedrock/api/storage/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/network"
 	"github.com/cloudyfolks-io/bedrock/internal/ssa"
 )
@@ -257,7 +258,26 @@ func guardOwnership(ctx context.Context, c client.Client, gvk schema.GroupVersio
 	return ensureOwned(existing, desired, gvk.Kind)
 }
 
+// guardShareClaim refuses a DataVolume with the name of the claim of a file
+// share: CDI would adopt that claim.
+func guardShareClaim(ctx context.Context, c client.Client, desired *unstructured.Unstructured) error {
+	var pvc corev1.PersistentVolumeClaim
+	if err := c.Get(ctx, client.ObjectKeyFromObject(desired), &pvc); err != nil {
+		return client.IgnoreNotFound(err)
+	}
+	owner := metav1.GetControllerOf(&pvc)
+	if owner == nil || owner.APIVersion != storagev1.GroupVersion.String() || owner.Kind != "FileShare" {
+		return nil
+	}
+	return nameConflict{Kind: "PersistentVolumeClaim", Name: pvc.Name}
+}
+
 func createIfAbsent(ctx context.Context, c client.Client, obj *unstructured.Unstructured) error {
+	if obj.GroupVersionKind() == dataVolumeGVK {
+		if err := guardShareClaim(ctx, c, obj); err != nil {
+			return err
+		}
+	}
 	existing := emptyOf(obj.GroupVersionKind())
 	err := c.Get(ctx, client.ObjectKeyFromObject(obj), existing)
 	if err == nil {

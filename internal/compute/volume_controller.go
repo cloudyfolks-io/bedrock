@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 
 	corev1 "k8s.io/api/core/v1"
 	storagev1 "k8s.io/api/storage/v1"
@@ -235,6 +236,13 @@ func (r *VolumeReconciler) cloneSource(ctx context.Context, volume bedrockstorag
 	if err != nil {
 		return ClaimSource{}, nil, err
 	}
+	block, err := r.isBlockClaim(ctx, pvc)
+	if err != nil {
+		return ClaimSource{}, nil, err
+	}
+	if !block {
+		return ClaimSource{}, gateOf(ReasonSourceNotReady, "the claim %q is not a block disk", name), nil
+	}
 	if sizeGi := ceilGi(pvc.Spec.Resources.Requests.Storage().Value()); volume.Spec.SizeGi < sizeGi {
 		return ClaimSource{}, gateOf(ReasonSourceNotReady, "the volume of %dGi is smaller than the source of %dGi", volume.Spec.SizeGi, sizeGi), nil
 	}
@@ -256,16 +264,24 @@ func (r *VolumeReconciler) resize(ctx context.Context, volume bedrockstoragev1.V
 	return nil, growClaim(ctx, r.Client, volume.Namespace, volume.Name, volume.Spec.SizeGi)
 }
 
-func (r *VolumeReconciler) expandable(ctx context.Context, pvc corev1.PersistentVolumeClaim) (bool, error) {
-	if pvc.Spec.StorageClassName == nil {
-		return false, nil
-	}
+// classOf is the StorageClass of the claim, or a zero class when there is none.
+func (r *VolumeReconciler) classOf(ctx context.Context, pvc corev1.PersistentVolumeClaim) (storagev1.StorageClass, error) {
 	var class storagev1.StorageClass
-	err := r.Client.Get(ctx, client.ObjectKey{Name: *pvc.Spec.StorageClassName}, &class)
-	if apierrors.IsNotFound(err) {
-		return false, nil
+	if pvc.Spec.StorageClassName == nil {
+		return class, nil
 	}
-	return err == nil && class.AllowVolumeExpansion != nil && *class.AllowVolumeExpansion, err
+	err := r.Client.Get(ctx, client.ObjectKey{Name: *pvc.Spec.StorageClassName}, &class)
+	return class, client.IgnoreNotFound(err)
+}
+
+func (r *VolumeReconciler) isBlockClaim(ctx context.Context, pvc corev1.PersistentVolumeClaim) (bool, error) {
+	class, err := r.classOf(ctx, pvc)
+	return strings.HasSuffix(class.Provisioner, ".rbd.csi.ceph.com"), err
+}
+
+func (r *VolumeReconciler) expandable(ctx context.Context, pvc corev1.PersistentVolumeClaim) (bool, error) {
+	class, err := r.classOf(ctx, pvc)
+	return class.AllowVolumeExpansion != nil && *class.AllowVolumeExpansion, err
 }
 
 func (r *VolumeReconciler) observe(ctx context.Context, volume bedrockstoragev1.Volume, owner string, pvc *corev1.PersistentVolumeClaim) (volumeOutcome, error) {

@@ -172,6 +172,48 @@ func TestFileShareRefusesATakenName(t *testing.T) {
 	}
 }
 
+func TestNoDataVolumeTakesTheClaimOfAShare(t *testing.T) {
+	c, _ := startEnv(t)
+	ns := seedPlatform(t, c)
+	createShare(t, c, ns, "data", 1)
+	reconcileShare(t, c, ns, "data")
+	before := getClaim(t, c, ns, "share-data")
+
+	newVolume(t, c, ns, "share-data", func(*storagev1.Volume) {})
+	volume := reconcileVolume(t, c, ns, "share-data")
+	requireVolumeReason(t, volume, ReasonNameConflict)
+	requireAbsent(t, c, dataVolumeGVK, ns, "share-data")
+	if after := getClaim(t, c, ns, "share-data"); !reflect.DeepEqual(after.Labels, before.Labels) {
+		t.Fatalf("the volume changed the claim of the share: %v", after.Labels)
+	}
+
+	// The root claim of the machine "share-web" has the name of the claim of the share "web-root".
+	createShare(t, c, ns, "web-root", 1)
+	reconcileShare(t, c, ns, "web-root")
+	createVM(t, c, ns, "share-web", func(vm *computev1.VirtualMachine) { vm.Spec.Disks = nil })
+	reconcileVM(t, newVMReconciler(c), ns, "share-web")
+	requireReason(t, getVM(t, c, ns, "share-web"), ReasonNameConflict)
+	requireAbsent(t, c, dataVolumeGVK, ns, "share-web-root")
+}
+
+func TestVolumeCloneRefusesAClaimThatIsNotABlockDisk(t *testing.T) {
+	c, _ := startEnv(t)
+	ensureStorageClass(t, c, "filesystem", cephfsProvisioner, true)
+	ns := uniqueNamespace(t, c)
+	createShare(t, c, ns, "data", 1)
+	reconcileShare(t, c, ns, "data")
+	createObject(t, c, otherClaim(ns, "old-files", "filesystem"))
+	for _, source := range []string{"share-data", "old-files"} {
+		newVolume(t, c, ns, "from-"+source, func(v *storagev1.Volume) { v.Spec.Source = &storagev1.VolumeDataSource{VolumeRef: source} })
+		volume := reconcileVolume(t, c, ns, "from-"+source)
+		requireVolumeReason(t, volume, ReasonSourceNotReady)
+		if message := volumeReady(volume).Message; !strings.Contains(message, "block disk") {
+			t.Fatalf("message %q", message)
+		}
+		requireAbsent(t, c, dataVolumeGVK, ns, "from-"+source)
+	}
+}
+
 func TestFileShareDeleteWaitsForTheContainers(t *testing.T) {
 	c, _ := startEnv(t)
 	ns := uniqueNamespace(t, c)
