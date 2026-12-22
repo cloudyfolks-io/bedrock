@@ -162,11 +162,28 @@ func replaceLegsFiles(deps Deps, ruleset string) error {
 	if err := os.Remove(filepath.Join(deps.Root, legsAppliedPath)); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
-	if _, err := host.ReplaceFile(filepath.Join(deps.Root, legsRulesetPath), ruleset, 0o644); err != nil {
+	if err := writeRuleset(filepath.Join(deps.Root, legsRulesetPath), ruleset); err != nil {
 		return err
 	}
 	_, err = host.ReplaceFile(filepath.Join(deps.Root, legsUnitPath), legsUnit, 0o644)
 	return err
+}
+
+// writeRuleset never leaves half a ruleset, on a full disk for example: the
+// next boot would load it, and the host would be open.
+func writeRuleset(path, ruleset string) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	part, err := os.OpenFile(path+".part", os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o644)
+	if err != nil {
+		return err
+	}
+	_, err = part.WriteString(ruleset)
+	if err := errors.Join(err, part.Sync(), part.Close()); err != nil {
+		return errors.Join(err, os.Remove(part.Name()))
+	}
+	return os.Rename(part.Name(), path)
 }
 
 func legsFilesCurrent(deps Deps, ruleset string) (bool, error) {
@@ -196,8 +213,8 @@ func enableLegsUnit(ctx context.Context, deps Deps) error {
 }
 
 // GuardLegs keeps the guard that config asks for: it runs the whole step when
-// a file of the guard is missing or differs, and loads the table again when
-// only the table differs.
+// a file of the guard or the loaded table differs. A table alone is not enough:
+// a repair that was cut off may have left the unit disabled.
 func GuardLegs(ctx context.Context, deps Deps, config Config) error {
 	if len(config.TenantLegs) == 0 {
 		return nil
@@ -210,11 +227,11 @@ func GuardLegs(ctx context.Context, deps Deps, config Config) error {
 	if err != nil {
 		return err
 	}
-	if !current {
-		_, err := legsStep(ctx, deps, config)
-		return err
+	if current && tableIntact(ctx, deps) {
+		return nil
 	}
-	return reloadChangedTable(ctx, deps)
+	_, err = legsStep(ctx, deps, config)
+	return err
 }
 
 // KeepGuard keeps the guard of the ruleset that the host holds, for an agent
@@ -228,10 +245,6 @@ func KeepGuard(ctx context.Context, deps Deps) error {
 	if err != nil {
 		return err
 	}
-	return reloadChangedTable(ctx, deps)
-}
-
-func reloadChangedTable(ctx context.Context, deps Deps) error {
 	if tableIntact(ctx, deps) {
 		return nil
 	}
@@ -291,7 +304,12 @@ func retireLegs(ctx context.Context, deps Deps) (string, error) {
 	if _, err := deps.Exec.Run(ctx, "systemctl", "disable", "--now", legsUnitName); err != nil {
 		return "", err
 	}
-	deps.Exec.Run(ctx, "nft", "delete", "table", "inet", legsTable)
+	if _, err := deps.Exec.Run(ctx, "nft", "delete", "table", "inet", legsTable); err != nil {
+		// The delete also fails when the table is already gone.
+		if _, listErr := loadedTable(ctx, deps); listErr == nil {
+			return "", err
+		}
+	}
 	for _, path := range []string{unit, filepath.Join(deps.Root, legsRulesetPath), filepath.Join(deps.Root, legsAppliedPath)} {
 		if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return "", err

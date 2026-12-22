@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"k8s.io/apimachinery/pkg/api/equality"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/fields"
 	"k8s.io/apimachinery/pkg/watch"
@@ -321,7 +323,10 @@ func Report(ctx context.Context, c client.Client, deps Deps) error {
 func tick(ctx context.Context, c client.Client, deps Deps) (inventoryErr, writeErr error) {
 	var current v1alpha1.Host
 	if err := c.Get(ctx, client.ObjectKey{Name: deps.Node}, &current); err != nil {
-		return nil, client.IgnoreNotFound(err)
+		if apierrors.IsNotFound(err) {
+			return nil, nil
+		}
+		return nil, errors.Join(err, deps.KeepGuard(ctx, hostruntime.Deps{Exec: deps.Exec, Root: deps.Root}))
 	}
 	gathered := bounded(ctx, deps.ProbeTimeout, func(probeCtx context.Context) inventoryRead {
 		inv, err := deps.Inventory(probeCtx, deps.Exec, deps.Root)

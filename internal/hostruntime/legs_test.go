@@ -347,3 +347,65 @@ func TestGuardLegsRestoresItsFiles(t *testing.T) {
 		})
 	}
 }
+
+// The first repair writes the unit and stops there. The next pass finds the
+// files as they must be, and still has to enable the unit for the next boot.
+func TestGuardLegsEnablesTheUnitAfterACutOffRepair(t *testing.T) {
+	root, exec := installedLegs(t)
+	if err := os.Remove(filepath.Join(root, legsUnitPath)); err != nil {
+		t.Fatal(err)
+	}
+	config := Config{TenantLegs: productionLegs}
+	exec.Errors = map[string]error{"systemctl daemon-reload": errors.New("connection timed out")}
+	if err := GuardLegs(context.Background(), legsDeps(root, exec), config); err == nil {
+		t.Fatal("expected the failed daemon-reload")
+	}
+	exec.Errors, exec.Calls = nil, nil
+	if err := GuardLegs(context.Background(), legsDeps(root, exec), config); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(strings.Join(exec.Calls, "|"), "systemctl daemon-reload|systemctl enable --now bedrock-tenant-legs.service") {
+		t.Fatalf("the unit is not enabled: %v", exec.Calls)
+	}
+	exec.Calls = nil
+	if err := GuardLegs(context.Background(), legsDeps(root, exec), config); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(strings.Join(exec.Calls, "|"), "systemctl") {
+		t.Fatalf("a guard that is whole needs no change: %v", exec.Calls)
+	}
+}
+
+func TestRetireLegsReportsATableThatStays(t *testing.T) {
+	remove := "nft delete table inet bedrock_legs"
+	root, exec := installedLegs(t)
+	exec.Errors = map[string]error{remove: errors.New("device or resource busy")}
+	if _, err := legsStep(context.Background(), legsDeps(root, exec), Config{}); err == nil {
+		t.Fatal("the table still drops traffic")
+	}
+	if _, err := os.Stat(filepath.Join(root, legsUnitPath)); err != nil {
+		t.Fatalf("the next pass needs the unit to try again: %v", err)
+	}
+	exec.Errors[listLegsTable] = errors.New("No such file or directory")
+	if _, err := legsStep(context.Background(), legsDeps(root, exec), Config{}); err != nil {
+		t.Fatalf("a table that is already gone is no failure: %v", err)
+	}
+}
+
+func TestAFailedWriteKeepsTheOldRuleset(t *testing.T) {
+	root, exec := installedLegs(t)
+	rules := filepath.Join(root, legsRulesetPath)
+	before, err := os.ReadFile(rules)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(rules+".part", 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := GuardLegs(context.Background(), legsDeps(root, exec), Config{TenantLegs: productionLegs[:1]}); err == nil {
+		t.Fatal("expected the failed write")
+	}
+	if after, err := os.ReadFile(rules); err != nil || string(after) != string(before) {
+		t.Fatalf("the next boot loads this ruleset: %q %v", after, err)
+	}
+}

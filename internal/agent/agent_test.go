@@ -483,6 +483,34 @@ func TestTickRepairsTheGuardWhileTheClusterCannotBeRead(t *testing.T) {
 	}
 }
 
+// While the API server is away, nothing else puts the guard back.
+func TestTickKeepsTheGuardWhileTheHostCannotBeRead(t *testing.T) {
+	restart := "systemctl restart bedrock-tenant-legs.service"
+	deps, exec := legsGuardEnv(t, "node-api-away")
+	tickHost(t, deps)
+	watching, err := client.NewWithWatch(cfg, client.Options{Scheme: k8sClient.Scheme()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	away := interceptor.NewClient(watching, interceptor.Funcs{Get: func(context.Context, client.WithWatch, client.ObjectKey, client.Object, ...client.GetOption) error {
+		return errors.New("connection refused")
+	}})
+	exec.Calls = nil
+	if err := Tick(context.Background(), away, deps); err == nil || !strings.Contains(err.Error(), "connection refused") {
+		t.Fatalf("error %v", err)
+	}
+	if countCalls(exec, restart) != 0 {
+		t.Fatalf("a guard that is whole needs no change: %v", exec.Calls)
+	}
+	exec.Responses["nft list table inet bedrock_legs"] = "table inet bedrock_legs {\n\tchain other {\n\t}\n}\n"
+	if err := Tick(context.Background(), away, deps); err == nil {
+		t.Fatal("expected the failed read")
+	}
+	if countCalls(exec, restart) != 1 {
+		t.Fatalf("a changed table must be loaded again: %v", exec.Calls)
+	}
+}
+
 // A new agent under the old access rules may not watch the Cluster.
 func TestWatchOwnKeepsTheHostWhenTheClusterWatchIsRefused(t *testing.T) {
 	retry := clusterWatchRetry
@@ -807,19 +835,19 @@ func TestTickRepairsTheLegsGuardAtTheSameGeneration(t *testing.T) {
 		t.Fatal(err)
 	}
 	restart := "systemctl restart bedrock-tenant-legs.service"
-	reload := "systemctl daemon-reload"
-	restarts, reloads := countCalls(exec, restart), countCalls(exec, reload)
+	apply := "modprobe overlay"
+	restarts, applies := countCalls(exec, restart), countCalls(exec, apply)
 	if err := Tick(context.Background(), k8sClient, deps); err != nil {
 		t.Fatal(err)
 	}
-	if countCalls(exec, restart) != restarts || countCalls(exec, reload) != reloads {
+	if countCalls(exec, restart) != restarts || countCalls(exec, apply) != applies {
 		t.Fatalf("an intact guard needs no action: %v", exec.Calls)
 	}
 	exec.Responses["nft list table inet bedrock_legs"] = "table inet bedrock_legs {\n\tchain other {\n\t}\n}\n"
 	if err := Tick(context.Background(), k8sClient, deps); err != nil {
 		t.Fatal(err)
 	}
-	if countCalls(exec, restart) != restarts+1 || countCalls(exec, reload) != reloads {
+	if countCalls(exec, restart) != restarts+1 || countCalls(exec, apply) != applies {
 		t.Fatalf("a changed table must be loaded again without a new apply: %v", exec.Calls)
 	}
 }
