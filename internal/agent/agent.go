@@ -3,12 +3,14 @@ package agent
 import (
 	"context"
 	"fmt"
+	"io"
 	"io/fs"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"k8s.io/apimachinery/pkg/api/equality"
@@ -22,6 +24,10 @@ import (
 	"github.com/cloudyfolks-io/bedrock/internal/host"
 	"github.com/cloudyfolks-io/bedrock/internal/hostruntime"
 )
+
+// clusterWatchRetry is how long the agent waits before it watches the
+// Cluster again after the watch ended or was refused.
+var clusterWatchRetry = v1alpha1.AgentReportInterval
 
 const (
 	K0sRestartTimeout = 10 * time.Minute
@@ -38,6 +44,7 @@ type Deps struct {
 	Inventory    func(context.Context, host.Exec, string) (v1alpha1.Inventory, error)
 	Apply        func(context.Context, hostruntime.Deps, hostruntime.Config) []v1alpha1.StepResult
 	Guard        func(context.Context, hostruntime.Deps, hostruntime.Config) error
+	KeepGuard    func(context.Context, hostruntime.Deps) error
 	Version      string
 	Hostname     func() (string, error)
 	DiskSpace    func(string) (host.Space, error)
@@ -154,24 +161,20 @@ func ensureWatch(ctx context.Context, c client.WithWatch, node string) (<-chan s
 }
 
 // watchOwn signals every change of the Host of this node that the agent did
-// not make itself, and every change of the spec of the Cluster.
+// not make itself, and every change of the spec of the Cluster. It ends with
+// the watch of the Host. A watch of the Cluster that ends or is refused, as
+// under access rules of an older release, is tried again: the agent reads the
+// Cluster at each interval meanwhile.
 func watchOwn(ctx context.Context, c client.WithWatch, name string) (<-chan struct{}, func(), error) {
 	selector := client.MatchingFieldsSelector{Selector: fields.OneTermEqualSelector("metadata.name", name)}
 	hosts, err := c.Watch(ctx, &v1alpha1.HostList{}, selector)
 	if err != nil {
 		return nil, nil, err
 	}
-	cluster := client.MatchingFieldsSelector{Selector: fields.OneTermEqualSelector("metadata.name", v1alpha1.ClusterName)}
-	clusters, err := c.Watch(ctx, &v1alpha1.ClusterList{}, cluster)
-	if err != nil {
-		hosts.Stop()
-		return nil, nil, err
-	}
+	clusterCtx, cancel := context.WithCancel(ctx)
+	clusters := watchCluster(clusterCtx, c)
 	events := make(chan struct{}, 1)
-	var forwarding sync.WaitGroup
-	forwarding.Add(2)
 	forward := func(in <-chan watch.Event, quiet func(watch.Event) bool) {
-		defer forwarding.Done()
 		for event := range in {
 			if quiet(event) {
 				continue
@@ -182,13 +185,50 @@ func watchOwn(ctx context.Context, c client.WithWatch, name string) (<-chan stru
 			}
 		}
 	}
-	go forward(hosts.ResultChan(), ownReportFilter())
-	go forward(clusters.ResultChan(), statusOnlyFilter())
+	var forwarding sync.WaitGroup
+	forwarding.Go(func() {
+		defer cancel()
+		forward(hosts.ResultChan(), ownReportFilter())
+	})
+	forwarding.Go(func() {
+		for {
+			if clusters != nil {
+				release := context.AfterFunc(clusterCtx, clusters.Stop)
+				forward(clusters.ResultChan(), statusOnlyFilter())
+				release()
+				clusters.Stop()
+			}
+			select {
+			case <-clusterCtx.Done():
+				return
+			case <-time.After(clusterWatchRetry):
+			}
+			clusters = watchCluster(clusterCtx, c)
+		}
+	})
 	go func() {
 		forwarding.Wait()
 		close(events)
 	}()
-	return events, func() { hosts.Stop(); clusters.Stop() }, nil
+	return events, func() { hosts.Stop(); cancel() }, nil
+}
+
+// clusterWatchRefused keeps the log to one line while the watch of the
+// Cluster fails.
+var clusterWatchRefused atomic.Bool
+
+// watchCluster returns nil when the Cluster cannot be watched.
+func watchCluster(ctx context.Context, c client.WithWatch) watch.Interface {
+	selector := client.MatchingFieldsSelector{Selector: fields.OneTermEqualSelector("metadata.name", v1alpha1.ClusterName)}
+	clusters, err := c.Watch(ctx, &v1alpha1.ClusterList{}, selector)
+	if err != nil {
+		if ctx.Err() == nil && !clusterWatchRefused.Swap(true) {
+			logLine(fmt.Sprintf("watch of the Cluster: %v", err))
+		}
+		return nil
+	}
+	clusterWatchRefused.Store(false)
+	return clusters
 }
 
 func ownReportFilter() func(watch.Event) bool {
@@ -317,26 +357,58 @@ func reportTime(previous *metav1.Time, deps Deps) *metav1.Time {
 
 // manage keeps the host as the Cluster asks. A Cluster that cannot be read
 // says nothing about the host, so the host stays as it is: an empty Cluster
-// would remove the tenant leg guard.
+// would remove the tenant leg guard. The guard that the host holds is kept.
 func manage(ctx context.Context, c client.Client, deps Deps, current v1alpha1.Host) (*v1alpha1.AppliedConfig, metav1.Condition, []v1alpha1.TenantLegSpec) {
+	applied := current.Status.Applied
+	hostDeps := hostruntime.Deps{Exec: deps.Exec, Root: deps.Root}
+	unapplied := func(reason, message string) metav1.Condition {
+		return condition(v1alpha1.ConditionManagementApplied, metav1.ConditionFalse, reason, message, current.Generation)
+	}
 	var cluster v1alpha1.Cluster
 	if err := c.Get(ctx, client.ObjectKey{Name: v1alpha1.ClusterName}, &cluster); err != nil {
 		message := "the host is left as it is: " + err.Error()
-		return current.Status.Applied, condition(v1alpha1.ConditionManagementApplied, metav1.ConditionFalse, "ClusterUnreadable", message, current.Generation), nil
+		if guardErr := deps.KeepGuard(ctx, hostDeps); guardErr != nil {
+			message += "; the tenant leg guard failed: " + guardErr.Error()
+		}
+		return applied, unapplied("ClusterUnreadable", message), nil
 	}
 	config := hostruntime.Render(cluster)
 	hash := config.Hash(deps.Version)
-	applied := current.Status.Applied
-	hostDeps := hostruntime.Deps{Exec: deps.Exec, Root: deps.Root}
-	if applied == nil || applied.InputHash != hash || hostruntime.Failed(applied.Steps) {
-		applied = &v1alpha1.AppliedConfig{InputHash: hash, Steps: deps.Apply(ctx, hostDeps, config)}
+	record := filepath.Join(deps.Root, hostRuntimeRecord)
+	// A record that cannot be read does not match, so the agent applies.
+	recorded, _ := os.ReadFile(record)
+	var recordErr error
+	if applied == nil || len(applied.Steps) == 0 || hostruntime.Failed(applied.Steps) || string(recorded) != hash {
+		applied, recordErr = applyAndRecord(ctx, deps, hostDeps, config, record, hash)
 	} else if err := deps.Guard(ctx, hostDeps, config); err != nil {
-		return applied, condition(v1alpha1.ConditionManagementApplied, metav1.ConditionFalse, "GuardFailed", err.Error(), current.Generation), config.TenantLegs
+		return applied, unapplied("GuardFailed", err.Error()), config.TenantLegs
 	}
 	if hostruntime.Failed(applied.Steps) {
-		return applied, condition(v1alpha1.ConditionManagementApplied, metav1.ConditionFalse, "StepFailed", firstFailure(applied.Steps), current.Generation), config.TenantLegs
+		return applied, unapplied("StepFailed", firstFailure(applied.Steps)), config.TenantLegs
+	}
+	if recordErr != nil {
+		return applied, unapplied("RecordFailed", recordErr.Error()), config.TenantLegs
 	}
 	return applied, condition(v1alpha1.ConditionManagementApplied, metav1.ConditionTrue, "Applied", "", current.Generation), config.TenantLegs
+}
+
+// applyAndRecord applies config and records its hash on the host. The record
+// goes before the apply and comes back only after one without a failed step:
+// it lives next to the files that it describes, so a lost status write cannot
+// make files of another input look current.
+func applyAndRecord(ctx context.Context, deps Deps, hostDeps hostruntime.Deps, config hostruntime.Config, record, hash string) (*v1alpha1.AppliedConfig, error) {
+	removeErr := removeIfExists(record)
+	applied := &v1alpha1.AppliedConfig{Steps: deps.Apply(ctx, hostDeps, config)}
+	if removeErr != nil || hostruntime.Failed(applied.Steps) {
+		return applied, removeErr
+	}
+	if err := os.MkdirAll(filepath.Dir(record), 0o755); err != nil {
+		return applied, err
+	}
+	return applied, writeAtomic(record, func(w io.Writer) error {
+		_, err := io.WriteString(w, hash)
+		return err
+	})
 }
 
 func legsPresence(deps Deps, legs []v1alpha1.TenantLegSpec, generation int64) []metav1.Condition {

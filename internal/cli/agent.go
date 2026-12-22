@@ -88,6 +88,7 @@ func runAgent(ctx context.Context, o agentOptions, deps agentDeps, stderr io.Wri
 		Inventory:       inventory.Gather,
 		Apply:           hostruntime.Apply,
 		Guard:           hostruntime.GuardLegs,
+		KeepGuard:       hostruntime.KeepGuard,
 		Version:         Version,
 		Hostname:        os.Hostname,
 		DiskSpace:       host.DiskSpace,

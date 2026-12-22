@@ -2,6 +2,7 @@ package agent
 
 const (
 	backupDir         = "var/lib/bedrock/backups"
+	hostRuntimeRecord = "var/lib/bedrock/host-runtime"
 	ovnDir            = "etc/origin/ovn"
 	containerdSocket  = "run/k0s/containerd.sock"
 	k0sImagesDir      = "var/lib/k0s/images"
