@@ -22,12 +22,8 @@ func TestTenantLegsRejectAnyAddressSource(t *testing.T) {
 		if err := c.Create(ctx, cluster); err == nil {
 			t.Fatalf("Cluster must reject %s", source)
 		}
-		hostConfig := &v1alpha1.HostConfig{ObjectMeta: metav1.ObjectMeta{Name: "legs-host"}, Spec: v1alpha1.HostConfigSpec{TenantLegs: legs(source)}}
-		if err := c.Create(ctx, hostConfig); err == nil {
-			t.Fatalf("HostConfig must reject %s", source)
-		}
 	}
-	ok := &v1alpha1.HostConfig{ObjectMeta: metav1.ObjectMeta{Name: "legs-host"}, Spec: v1alpha1.HostConfigSpec{TenantLegs: legs("100.65.0.1/32")}}
+	ok := &v1alpha1.Cluster{ObjectMeta: metav1.ObjectMeta{Name: v1alpha1.ClusterName}, Spec: v1alpha1.ClusterSpec{API: v1alpha1.APISpec{VIP: "10.0.0.10", VIPMode: "arp"}, TenantLegs: legs("100.65.0.1/32")}}
 	if err := c.Create(ctx, ok); err != nil {
 		t.Fatal(err)
 	}

@@ -67,7 +67,6 @@ dump() {
     kubectl -n kubevirt get pods -o wide || true
     kubectl -n cdi get pods -o wide || true
     kubectl -n traefik get pods,svc -o wide || true
-    dump_nmstate
     kubectl -n kube-system get ds kube-multus-ds -o wide || true
     kubectl -n kubevirt get kubevirt kubevirt -o yaml || true
     kubectl get cdi cdi -o yaml || true
@@ -276,7 +275,6 @@ if grep -qE 'ImagePullBackOff|ErrImagePull' <<<"$waiting"; then
 fi
 kubectl -n cert-manager rollout status deployment/cert-manager --timeout=300s
 kubectl -n kube-system rollout status daemonset/kube-multus-ds --timeout=300s
-kubectl -n nmstate rollout status deployment/nmstate-operator --timeout=300s
 kubectl -n kube-system rollout status deployment/snapshot-controller --timeout=300s
 kubectl -n rook-ceph rollout status deployment/rook-ceph-operator --timeout=300s
 kubectl -n kubevirt rollout status deployment/virt-operator --timeout=300s
@@ -303,7 +301,6 @@ done
 test "$lb" = "$vip"
 code=$(curl -sk -o /dev/null -w '%{http_code}' -m 10 "https://$vip/")
 test "$code" = "404"
-test "$(kubectl -n nmstate get ds nmstate-handler -o jsonpath='{.status.desiredNumberScheduled}')" = "0"
 systemctl is-active bedrock-agent.service
 node=$(hostname | tr '[:upper:]' '[:lower:]')
 for _ in $(seq 1 60); do
@@ -317,7 +314,6 @@ if ! [ "${cores:-0}" -gt 0 ] 2>/dev/null; then
 fi
 test "$(kubectl get host "$node" -o jsonpath='{.status.inventory.memoryBytes}')" -gt 0
 test "$(kubectl get host "$node" -o jsonpath='{.status.inventory.disks[0].path}')" != ""
-kubectl get hostconfig "$node" -o jsonpath='{.spec.modules}' | grep -q br_netfilter
 kubectl get node "$node" -o jsonpath='{.metadata.labels.bedrock\.cloudyfolks\.io/managed}' | grep -qx false
 if kubectl --as=system:node:other --as-group=system:nodes patch host "$node" --subresource=status --type=merge -p '{"status":{"kubernetesVersion":"x"}}' 2>"$workdir/impersonate.err"; then
   echo "impersonated status patch must be denied"
@@ -326,29 +322,8 @@ fi
 grep -q 'a node may only update the status of its own Host' "$workdir/impersonate.err"
 kubectl patch host "$node" --type=merge -p '{"spec":{"management":{"enabled":true}}}'
 kubectl wait --for=condition=ManagementApplied host/"$node" --timeout=180s
-# The nmstate handler runs only where NetworkManager is active; without it
-# the Host says so in NMStateAvailable instead of a crash-looping handler.
-if systemctl is-active --quiet NetworkManager.service; then
-  want_handler=1
-  want_nmstate=True
-else
-  want_handler=0
-  want_nmstate=False
-fi
-for _ in $(seq 1 30); do
-  nmstate=$(kubectl get host "$node" -o jsonpath='{.status.conditions[?(@.type=="NMStateAvailable")].status}' 2>/dev/null || true)
-  if [ "$nmstate" = "$want_nmstate" ]; then break; fi
-  sleep 5
-done
-test "$nmstate" = "$want_nmstate"
-kubectl get node "$node" -o jsonpath='{.metadata.labels.bedrock\.cloudyfolks\.io/network-manager}' | grep -qx "$(test "$want_handler" = 1 && echo true || echo false)"
-for _ in $(seq 1 30); do
-  desired=$(kubectl -n nmstate get ds nmstate-handler -o jsonpath='{.status.desiredNumberScheduled}' 2>/dev/null || true)
-  if [ "${desired:-0}" = "$want_handler" ]; then break; fi
-  sleep 5
-done
-test "${desired:-0}" = "$want_handler"
 test -f /etc/sysctl.d/90-bedrock.conf
+grep -qx br_netfilter /etc/modules-load.d/bedrock.conf
 grep -q 'net.ipv4.ip_forward = 1' /etc/sysctl.d/90-bedrock.conf
 kubectl get node "$node" -o jsonpath='{.metadata.labels.bedrock\.cloudyfolks\.io/managed}' | grep -qx true
 kubectl patch host "$node" --type=merge -p '{"spec":{"management":{"enabled":false}}}'

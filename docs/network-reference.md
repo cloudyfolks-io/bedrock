@@ -147,9 +147,8 @@ for example a tenant leg, is not touched by this check.
 
 ## Bonds
 
-Bedrock creates no bond: the OS does (netplan, NetworkManager, or the Host
-`nmstate` field, which needs NetworkManager). Use the same bond options on
-every host.
+Bedrock creates no bond: the OS does (netplan or NetworkManager). Use the
+same bond options on every host.
 
 | Option | LACP to an MLAG pair (recommended) | Active-backup to two independent ToRs |
 |---|---|---|

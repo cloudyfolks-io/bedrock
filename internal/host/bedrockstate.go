@@ -36,8 +36,9 @@ var BedrockPKIPaths = []string{
 
 // BedrockClusterStatePaths are the records of the agent of the old cluster
 // and the depot that older releases served, relative to the root. The records
-// name objects, versions and times of that cluster only, so bedrock reset
-// removes them without a copy.
+// name objects, versions, times and configuration of that cluster only, so
+// bedrock reset removes them without a copy, and the agent of the next one
+// applies its configuration again.
 var BedrockClusterStatePaths = []string{
 	"var/lib/bedrock/certificate-renew",
 	"var/lib/bedrock/etcd-ship.json",
@@ -47,6 +48,7 @@ var BedrockClusterStatePaths = []string{
 	"var/lib/bedrock/image-unnamed",
 	"var/lib/bedrock/image-links",
 	"var/lib/bedrock/depot",
+	"var/lib/bedrock/host-runtime",
 }
 
 // PresentPaths returns the paths of the list that exist under the root.

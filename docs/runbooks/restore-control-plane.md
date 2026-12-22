@@ -225,7 +225,6 @@ namespaces are `kube-system` and the namespaces with the label
 The restarts cause short effects:
 
 - Traefik closes long connections.
-- The nmstate handler applies its policies again.
 - A VM migration that runs at this time fails. Running VMs continue.
 
 When the command shows a failure, run it again.

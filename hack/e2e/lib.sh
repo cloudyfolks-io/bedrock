@@ -75,17 +75,6 @@ dump_scheduling_failure() {
   done
 }
 
-dump_nmstate() {
-  local pod
-  echo "--- nmstate"
-  kubectl -n nmstate get pods,ds,deploy -o wide || true
-  kubectl -n nmstate describe pods || true
-  for pod in $(kubectl -n nmstate get pods -o name 2>/dev/null || true); do
-    kubectl -n nmstate logs "$pod" --all-containers --prefix --tail=100 || true
-    kubectl -n nmstate logs "$pod" --all-containers --prefix --tail=100 --previous || true
-  done
-}
-
 retry_until() {
   local timeout=$1 deadline
   shift
