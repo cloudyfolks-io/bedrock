@@ -389,6 +389,7 @@ spec:
                     items:
                       properties:
                         image:
+                          description: Image is the name of the image.
                           type: string
                         usedBy:
                           description: UsedBy names some of the objects that need

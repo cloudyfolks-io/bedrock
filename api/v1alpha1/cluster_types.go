@@ -266,6 +266,7 @@ type OldImagesStatus struct {
 }
 
 type KeptImage struct {
+	// Image is the name of the image.
 	Image string `json:"image"`
 	// UsedBy names some of the objects that need the image.
 	// +listType=atomic
