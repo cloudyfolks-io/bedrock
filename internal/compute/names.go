@@ -46,6 +46,8 @@ const (
 	ReasonRestoreInProgress      = "RestoreInProgress"
 	ReasonApplyFailed            = "ApplyFailed"
 	ReasonNoDedicatedCPUHost     = "NoDedicatedCPUHost"
+	ReasonQuotaExceeded          = "QuotaExceeded"
+	ReasonUnschedulable          = "Unschedulable"
 	ReasonNameConflict           = "NameConflict"
 	ReasonWaitingForDefaultGroup = "WaitingForDefaultSecurityGroup"
 	ReasonRunning                = "Running"

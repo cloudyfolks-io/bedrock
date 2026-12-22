@@ -30,6 +30,7 @@ type observation struct {
 	GuestAgent *v1alpha1.VMGuestAgent
 	Migration  *v1alpha1.VMMigration
 	KubeVirt   ObservedVM
+	Gated      bool
 }
 
 func Refs(vm v1alpha1.VirtualMachine) []string {
@@ -147,6 +148,8 @@ func (r *VirtualMachineReconciler) observe(ctx context.Context, vm v1alpha1.Virt
 	if err := r.Client.List(ctx, &pods, client.InNamespace(vm.Namespace), client.MatchingLabels{launcherPodLabel: vm.Name}); err != nil {
 		return obs, err
 	}
+	obs.KubeVirt.Unplaced = Unplaced(pods.Items, r.Now())
+	obs.Gated = slices.ContainsFunc(pods.Items, func(pod corev1.Pod) bool { return len(pod.Spec.SchedulingGates) > 0 })
 	subnets := make([]string, 0)
 	for _, network := range EffectiveNetworks(vm) {
 		subnets = append(subnets, network.SubnetRef)
