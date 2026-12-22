@@ -247,6 +247,16 @@ func TestStartReplacesAControlPlaneItCannotUndo(t *testing.T) {
 		"webhook": func(t *testing.T, c client.Client) {
 			mustCreate(t, c, &admissionv1.ValidatingWebhookConfiguration{ObjectMeta: meta("", "hook")})
 		},
+		"API service": func(t *testing.T, c client.Client) {
+			mustCreate(t, c, &unstructured.Unstructured{Object: map[string]any{
+				"apiVersion": "apiregistration.k8s.io/v1", "kind": "APIService",
+				"metadata": map[string]any{"name": "v1.left.test"},
+				"spec": map[string]any{
+					"group": "left.test", "version": "v1", "groupPriorityMinimum": int64(100), "versionPriority": int64(100),
+					"service": map[string]any{"namespace": "default", "name": "missing"}, "insecureSkipTLSVerify": true,
+				},
+			}})
+		},
 	}
 	for name, change := range changes {
 		t.Run(name, func(t *testing.T) {

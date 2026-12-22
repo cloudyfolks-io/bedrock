@@ -52,6 +52,25 @@ func TestCloseWaitsForAWriteThatItsCallerGaveUp(t *testing.T) {
 	}
 }
 
+func TestAWriteThatItsCallerGaveUpBeforehandIsNotSent(t *testing.T) {
+	var sent atomic.Bool
+	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { sent.Store(true) }))
+	t.Cleanup(server.Close)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, server.URL, strings.NewReader("{}"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := newGate().wrap(http.DefaultTransport).RoundTrip(req)
+	if err == nil {
+		_ = resp.Body.Close()
+	}
+	if !errors.Is(err, context.Canceled) || sent.Load() {
+		t.Fatalf("sent %t, error %v", sent.Load(), err)
+	}
+}
+
 func TestStartUndoesTheLabelsOfADefinition(t *testing.T) {
 	var hosts []string
 	for range 2 {

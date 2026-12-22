@@ -95,7 +95,11 @@ func (t gatedTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	if req.Method == http.MethodGet || req.Method == http.MethodHead {
 		return t.next.RoundTrip(req)
 	}
+	if err := req.Context().Err(); err != nil {
+		return nil, err
+	}
 	// The API server can store a write whose caller has given up. Wait for its answer, so that close does too.
+	// A caller with a short deadline therefore waits as long as the API server stays silent.
 	resp, err := t.next.RoundTrip(req.WithContext(context.WithoutCancel(req.Context())))
 	t.gate.note(req, resp)
 	if gaveUp := req.Context().Err(); gaveUp != nil && err == nil {
@@ -106,7 +110,9 @@ func (t gatedTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 }
 
 func (g *gate) note(req *http.Request, resp *http.Response) {
-	if resp != nil && resp.StatusCode >= http.StatusMultipleChoices || req.URL.Query().Has("dryRun") {
+	// A write can be stored even if the answer is a server error, such as a timeout.
+	refused := resp != nil && resp.StatusCode >= http.StatusMultipleChoices && resp.StatusCode < http.StatusInternalServerError
+	if refused || req.URL.Query().Has("dryRun") {
 		return
 	}
 	group, resource := target(req.URL.Path)
@@ -119,7 +125,7 @@ func (g *gate) note(req *http.Request, resp *http.Response) {
 	case group == "admissionregistration.k8s.io" && resource == "validatingadmissionpolicybindings",
 		group == "admissionregistration.k8s.io" && resource == "validatingadmissionpolicies" && !removed:
 		g.seen.policies = true
-	case group == "admissionregistration.k8s.io", group == "flowcontrol.apiserver.k8s.io",
+	case group == "admissionregistration.k8s.io", group == "flowcontrol.apiserver.k8s.io", group == "apiregistration.k8s.io",
 		group == "apiextensions.k8s.io" && removed:
 		g.seen.lasting = req.Method + " " + req.URL.Path
 	}
