@@ -1,4 +1,4 @@
-package cli
+package nodecmd
 
 import (
 	"context"
@@ -21,6 +21,8 @@ const nodeMaintenanceUsage = `usage: bedrock node maintenance on NAME [--wait] [
        bedrock node maintenance status NAME [--kubeconfig FILE]`
 
 type nodeMaintenanceOptions struct {
+	program    string
+	flags      string
 	action     string
 	name       string
 	kubeconfig string
@@ -36,20 +38,16 @@ type NodeMaintenanceDeps struct {
 	Interval time.Duration
 }
 
-func defaultNodeMaintenanceDeps() NodeMaintenanceDeps {
-	return NodeMaintenanceDeps{Client: newClusterClient, Now: time.Now}
-}
-
-func parseNodeMaintenanceFlags(args []string, stderr io.Writer) (nodeMaintenanceOptions, error) {
-	var o nodeMaintenanceOptions
+func parseNodeMaintenanceFlags(program string, args []string, stderr io.Writer) (nodeMaintenanceOptions, error) {
+	o := nodeMaintenanceOptions{program: program}
 	if len(args) == 0 || (args[0] != "on" && args[0] != "off" && args[0] != "status") {
-		fmt.Fprintln(stderr, nodeMaintenanceUsage)
+		fmt.Fprintln(stderr, usageOf(program, nodeMaintenanceUsage))
 		return o, errors.New("on, off or status is required")
 	}
 	o.action = args[0]
 	flags := flag.NewFlagSet("node maintenance "+o.action, flag.ContinueOnError)
 	flags.SetOutput(stderr)
-	flags.StringVar(&o.kubeconfig, "kubeconfig", "/var/lib/k0s/pki/admin.conf", "admin kubeconfig of this controller")
+	kubeconfigFlag(flags, program, &o.kubeconfig)
 	if o.action != "status" {
 		flags.BoolVar(&o.wait, "wait", false, "follow the progress until the host is in maintenance (on) or out of it (off)")
 		flags.DurationVar(&o.timeout, "timeout", 30*time.Minute, "how long --wait follows the progress; the operator goes on after it")
@@ -67,28 +65,21 @@ func parseNodeMaintenanceFlags(args []string, stderr io.Writer) (nodeMaintenance
 		}
 	}
 	if len(positional) != 1 {
-		fmt.Fprintln(stderr, nodeMaintenanceUsage)
+		fmt.Fprintln(stderr, usageOf(program, nodeMaintenanceUsage))
 		return o, errors.New("one host name is required")
 	}
 	o.name = strings.ToLower(positional[0])
 	return o, nil
 }
 
-func nodeMaintenanceCommand(ctx context.Context, args []string, stdout, stderr io.Writer) int {
-	o, err := parseNodeMaintenanceFlags(args, stderr)
-	if err != nil {
-		return 2
-	}
-	return RunNodeMaintenance(ctx, o, defaultNodeMaintenanceDeps(), stdout, stderr)
-}
-
 // RunNodeMaintenance asks for the maintenance of a host (spec.maintenance)
 // or ends it, or shows its state. The operator does the work and writes
 // the progress in status.maintenance and the condition MaintenanceMode.
 func RunNodeMaintenance(ctx context.Context, o nodeMaintenanceOptions, deps NodeMaintenanceDeps, stdout, stderr io.Writer) int {
+	program := programOr(o.program)
 	c, err := deps.Client(o.kubeconfig)
 	if err != nil {
-		return fail(stderr, fmt.Errorf("run this on a controller with the admin kubeconfig: %w", err))
+		return fail(stderr, clientError(program, err))
 	}
 	var host v1alpha1.Host
 	if err := c.Get(ctx, client.ObjectKey{Name: o.name}, &host); err != nil {
@@ -100,7 +91,7 @@ func RunNodeMaintenance(ctx context.Context, o nodeMaintenanceOptions, deps Node
 	}
 	on := o.action == "on"
 	if on && host.Annotations[operator.HostRemovingAnnotation] != "" {
-		return fail(stderr, fmt.Errorf("bedrock node remove takes %s out of the cluster; it cannot enter maintenance", o.name))
+		return fail(stderr, fmt.Errorf("%s node remove takes %s out of the cluster; it cannot enter maintenance", program, o.name))
 	}
 	if host.Spec.Maintenance == on {
 		fmt.Fprintf(stdout, "spec.maintenance of %s is already %v\n", o.name, on)
@@ -122,7 +113,7 @@ func RunNodeMaintenance(ctx context.Context, o nodeMaintenanceOptions, deps Node
 		}
 	}
 	if !o.wait {
-		fmt.Fprintf(stdout, "follow it with bedrock node maintenance status %s\n", o.name)
+		fmt.Fprintf(stdout, "follow it with %s node maintenance status %s%s\n", program, o.name, o.flags)
 		return 0
 	}
 	return followMaintenance(ctx, c, o, deps, stdout, stderr)
@@ -163,7 +154,7 @@ func followMaintenance(ctx context.Context, c client.Client, o nodeMaintenanceOp
 		}
 		if host.Name != "" && maintenanceDone(host, on) {
 			if on {
-				fmt.Fprintf(stdout, "%s is in maintenance; end it with bedrock node maintenance off %s\n", o.name, o.name)
+				fmt.Fprintf(stdout, "%s is in maintenance; end it with %s node maintenance off %s%s\n", o.name, programOr(o.program), o.name, o.flags)
 			} else {
 				fmt.Fprintf(stdout, "%s is out of maintenance\n", o.name)
 			}
@@ -175,7 +166,7 @@ func followMaintenance(ctx context.Context, c client.Client, o nodeMaintenanceOp
 			if condition != nil {
 				state = condition.Reason
 			}
-			return fail(stderr, fmt.Errorf("%s after %s; the operator goes on. Follow it with bedrock node maintenance status %s", state, o.timeout, o.name))
+			return fail(stderr, fmt.Errorf("%s %s; the operator goes on. Follow it with %s node maintenance status %s%s", state, ended(ctx, o.timeout), programOr(o.program), o.name, o.flags))
 		case <-time.After(interval):
 		}
 	}

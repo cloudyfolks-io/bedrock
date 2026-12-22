@@ -11,6 +11,8 @@ spec:
     kind: Volume
     listKind: VolumeList
     plural: volumes
+    shortNames:
+    - vol
     singular: volume
   scope: Namespaced
   versions:
@@ -24,9 +26,13 @@ spec:
     - jsonPath: .status.attachedTo
       name: Attached To
       type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
     name: v1alpha1
     schema:
       openAPIV3Schema:
+        description: A block storage volume of a project.
         properties:
           apiVersion:
             description: |-
@@ -46,15 +52,19 @@ spec:
           metadata:
             type: object
           spec:
+            description: The wanted state of the volume.
             properties:
               bus:
                 default: virtio
+                description: 'The disk bus that the volume uses in a VM: virtio, sata
+                  or scsi.'
                 enum:
                 - virtio
                 - sata
                 - scsi
                 type: string
               sizeGi:
+                description: The size in GiB.
                 format: int32
                 minimum: 1
                 type: integer
@@ -62,14 +72,20 @@ spec:
                 - message: sizeGi can only grow
                   rule: self >= oldSelf
               source:
+                description: The first content of the volume. Empty means a blank
+                  volume.
                 properties:
                   image:
+                    description: An image to copy.
                     properties:
                       name:
+                        description: The name of the image.
                         minLength: 1
                         type: string
                       scope:
                         default: cluster
+                        description: cluster for a ClusterImage, project for an Image
+                          of the project.
                         enum:
                         - cluster
                         - project
@@ -78,10 +94,12 @@ spec:
                     - name
                     type: object
                   snapshotRef:
+                    description: A VolumeSnapshot to restore.
                     maxLength: 253
                     pattern: ^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$
                     type: string
                   volumeRef:
+                    description: A Volume to clone.
                     maxLength: 253
                     pattern: ^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$
                     type: string
@@ -93,6 +111,7 @@ spec:
                 - message: image.name must be a DNS subdomain
                   rule: '!has(self.image) || self.image.name.matches(''^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$'')'
               storageClass:
+                description: The storage class of the volume.
                 type: string
                 x-kubernetes-validations:
                 - message: storageClass is immutable
@@ -101,13 +120,17 @@ spec:
             - sizeGi
             type: object
           status:
+            description: The observed state of the volume.
             properties:
               actualSizeGi:
+                description: The size in GiB that the storage provides.
                 format: int32
                 type: integer
               attachedTo:
+                description: The VM that uses the volume.
                 type: string
               conditions:
+                description: The conditions of the object, such as Ready.
                 items:
                   description: Condition contains details for one aspect of the current
                     state of this API Resource.
@@ -167,9 +190,11 @@ spec:
                 - type
                 x-kubernetes-list-type: map
               observedGeneration:
+                description: The generation of the object that this status describes.
                 format: int64
                 type: integer
               phase:
+                description: Pending, Available, InUse, Resizing or Failed.
                 type: string
             type: object
         required:

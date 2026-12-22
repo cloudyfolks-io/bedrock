@@ -1556,7 +1556,7 @@ msgid "account.downloads.caDescription"
 msgstr "با این گواهی می‌توانید به اتصال‌های TLS خوشه‌ای که از CA خصوصی استفاده می‌کند، اعتماد کنید."
 
 msgid "account.downloads.kubeconfigDescription"
-msgstr "برای اتصال به این خوشه Bedrock، ابزار kubectl را پیکربندی کنید."
+msgstr "برای اتصال به این خوشه Bedrock، ابزار kubectl را پیکربندی کنید. این فایل با افزونه kubectl-bedrock شما را وارد می‌کند؛ این افزونه باید در PATH شما باشد."
 
 msgid "addons.addValues"
 msgstr "افزودن مقادیر سفارشی"

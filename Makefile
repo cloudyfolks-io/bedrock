@@ -16,6 +16,7 @@ PIN_DIGESTS ?=
 BUNDLE_ARCH ?= amd64
 K0S_VERSION ?=
 
+.PHONY: plugin-binaries
 .PHONY: build test lint generate crds envtest-assets e2e-kind e2e-init e2e-bundle e2e-authn e2e-tenant controller-gen release crane bundle binaries rbac local-ci ui
 
 ui:
@@ -33,6 +34,11 @@ build: ui
 
 binaries: ui
 	for arch in amd64 arm64; do CGO_ENABLED=0 GOOS=linux GOARCH=$$arch $(GO) build -trimpath -ldflags "-X github.com/cloudyfolks-io/bedrock/internal/cli.Version=$(VERSION)" -o dist/bedrock-$(VERSION)-linux-$$arch ./cmd/bedrock; done
+
+PLUGIN_PLATFORMS ?= linux-amd64 linux-arm64 darwin-amd64 darwin-arm64 windows-amd64 windows-arm64
+
+plugin-binaries:
+	for platform in $(PLUGIN_PLATFORMS); do os=$${platform%-*}; arch=$${platform#*-}; suffix=; if [ $$os = windows ]; then suffix=.exe; fi; CGO_ENABLED=0 GOOS=$$os GOARCH=$$arch $(GO) build -trimpath -ldflags "-X github.com/cloudyfolks-io/bedrock/internal/plugin.Version=$(VERSION)" -o dist/kubectl-bedrock-$(VERSION)-$$platform$$suffix ./cmd/kubectl-bedrock || exit 1; done
 
 test: envtest-assets
 	KUBEBUILDER_ASSETS="$$($(ENVTEST) use $(ENVTEST_K8S_VERSION) -p path)" $(GO) test ./... -count=1 -timeout 45m
@@ -91,6 +97,7 @@ e2e-bundle: bundle
 
 e2e-authn: bundle crane
 	CGO_ENABLED=0 $(GO) test -c -tags e2e -o dist/e2e-authn.test ./test/e2e/authn
+	CGO_ENABLED=0 $(GO) build -o dist/e2e-kubectl-bedrock ./cmd/kubectl-bedrock
 	CRANE=$(CRANE) hack/e2e-authn-images.sh
 	BUNDLE=dist/bedrock-$(VERSION)-bundle-$(BUNDLE_ARCH).tar.zst hack/e2e-init.sh
 	E2E_TEST=dist/e2e-authn.test hack/e2e-authn.sh

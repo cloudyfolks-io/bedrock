@@ -10,7 +10,7 @@ it("shows language and downloads without a theme choice", () => {
   expect(screen.getAllByRole("combobox")).toEqual([screen.getByRole("combobox", { name: "Language" })]);
   const rows = within(screen.getByRole("region", { name: "Downloads" })).getAllByRole("listitem");
   expect(rows).toHaveLength(2);
-  const kubeconfig = within(rows[0]!).getByRole("link", { name: "Download kubeconfig", description: /Configure kubectl/ });
+  const kubeconfig = within(rows[0]!).getByRole("link", { name: "Download kubeconfig", description: /Configure kubectl.*plugin kubectl-bedrock/ });
   const ca = within(rows[1]!).getByRole("link", { name: "Download CA certificate", description: /trust TLS connections/ });
   expect(kubeconfig.getAttribute("href")).toBe("/kubeconfig");
   expect(ca.getAttribute("href")).toBe("/ca.crt");

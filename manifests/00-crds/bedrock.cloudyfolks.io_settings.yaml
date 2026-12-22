@@ -21,9 +21,13 @@ spec:
     - jsonPath: .status.default
       name: Default
       type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
     name: v1alpha1
     schema:
       openAPIV3Schema:
+        description: A platform setting. The object name is the setting name.
         properties:
           apiVersion:
             description: |-
@@ -43,15 +47,20 @@ spec:
           metadata:
             type: object
           spec:
+            description: The value of a setting.
             properties:
               value:
+                description: The value. Empty means the default.
                 type: string
             type: object
           status:
+            description: The state of a setting.
             properties:
               applied:
+                description: The value in force.
                 type: string
               conditions:
+                description: The conditions of the setting.
                 items:
                   description: Condition contains details for one aspect of the current
                     state of this API Resource.
@@ -108,8 +117,10 @@ spec:
                   type: object
                 type: array
               default:
+                description: The default value.
                 type: string
               observedGeneration:
+                description: The generation of the object that this status describes.
                 format: int64
                 type: integer
             type: object

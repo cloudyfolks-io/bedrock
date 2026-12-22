@@ -4,7 +4,7 @@ set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/e2e/lib.sh"
 
 admin_password_file=${ADMIN_PASSWORD_FILE:-/var/lib/bedrock/e2e-admin-password}
-bin=${BEDROCK_BIN:-bin/bedrock}
+plugin=${KUBECTL_BEDROCK_BIN:-dist/e2e-kubectl-bedrock}
 test_bin=${E2E_TEST:-dist/e2e-authn.test}
 ldap_user=ldap-e2e-operator
 workdir=$(mktemp -d)
@@ -98,8 +98,8 @@ grep -q '"issuer"' "$workdir/dex.out" || {
   false
 }
 
-install -m 0755 "$bin" /usr/local/bin/bedrock
+install -m 0755 "$plugin" /usr/local/bin/kubectl-bedrock
 
-BEDROCK_HOST=$host BEDROCK_BIN=/usr/local/bin/bedrock ADMIN_PASSWORD=$(cat "$admin_password_file") \
+BEDROCK_HOST=$host KUBECTL_BEDROCK_BIN=/usr/local/bin/kubectl-bedrock ADMIN_PASSWORD=$(cat "$admin_password_file") \
   "$test_bin" -test.count=1 -test.v -test.timeout 20m
 echo "e2e-authn passed"

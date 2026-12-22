@@ -11,6 +11,8 @@ spec:
     kind: Container
     listKind: ContainerList
     plural: containers
+    shortNames:
+    - ctr
     singular: container
   scope: Namespaced
   versions:
@@ -24,9 +26,19 @@ spec:
     - jsonPath: .status.replicas
       name: Replicas
       type: integer
+    - jsonPath: .status.readyReplicas
+      name: Ready
+      type: integer
+    - jsonPath: .status.addresses[0]
+      name: Address
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
     name: v1alpha1
     schema:
       openAPIV3Schema:
+        description: A container app of a project.
         properties:
           apiVersion:
             description: |-
@@ -46,31 +58,38 @@ spec:
           metadata:
             type: object
           spec:
+            description: The wanted state of the container.
             properties:
               args:
+                description: The arguments of the command.
                 items:
                   type: string
                 maxItems: 256
                 type: array
                 x-kubernetes-list-type: atomic
               autoscale:
+                description: Automatic scaling, instead of replicas.
                 properties:
                   cpuPercent:
+                    description: The CPU use to aim for, in percent of the request.
                     format: int32
                     maximum: 100
                     minimum: 1
                     type: integer
                   max:
+                    description: The most replicas.
                     format: int32
                     maximum: 20
                     minimum: 1
                     type: integer
                   memoryPercent:
+                    description: The memory use to aim for, in percent of the request.
                     format: int32
                     maximum: 100
                     minimum: 1
                     type: integer
                   min:
+                    description: The fewest replicas.
                     format: int32
                     maximum: 20
                     minimum: 1
@@ -83,32 +102,41 @@ spec:
                 - message: min must not be above max
                   rule: self.min <= self.max
               command:
+                description: Replaces the entrypoint of the image.
                 items:
                   type: string
                 maxItems: 64
                 type: array
                 x-kubernetes-list-type: atomic
               env:
+                description: Environment variables.
                 items:
+                  description: An environment variable.
                   properties:
                     name:
+                      description: The name of the variable.
                       maxLength: 253
                       minLength: 1
                       pattern: ^[-._a-zA-Z][-._a-zA-Z0-9]*$
                       type: string
                     value:
+                      description: The value. Set it or valueFrom.
                       maxLength: 32768
                       type: string
                     valueFrom:
+                      description: Where the value comes from.
                       properties:
                         secretKeyRef:
+                          description: A key of a Secret.
                           properties:
                             key:
+                              description: The key in the Secret.
                               maxLength: 253
                               minLength: 1
                               pattern: ^[-._a-zA-Z0-9]+$
                               type: string
                             name:
+                              description: The name of the Secret.
                               maxLength: 253
                               minLength: 1
                               pattern: ^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$
@@ -132,14 +160,17 @@ spec:
                 - name
                 x-kubernetes-list-type: map
               fsGroup:
+                description: The group ID that owns the mounted volumes.
                 format: int64
                 minimum: 0
                 type: integer
               image:
+                description: The container image.
                 maxLength: 1024
                 minLength: 1
                 type: string
               imagePullSecrets:
+                description: Secrets with registry credentials.
                 items:
                   maxLength: 253
                   pattern: ^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$
@@ -149,14 +180,17 @@ spec:
                 x-kubernetes-list-type: set
               network:
                 default: {}
+                description: The Subnet, addresses and SecurityGroups.
                 properties:
                   address:
+                    description: A fixed IP address for one replica.
                     maxLength: 15
                     type: string
                     x-kubernetes-validations:
                     - message: address must be an IPv4 address
                       rule: isIP(self) && ip(self).family() == 4
                   addresses:
+                    description: Fixed IP addresses for the replicas.
                     items:
                       maxLength: 15
                       type: string
@@ -167,6 +201,7 @@ spec:
                     type: array
                     x-kubernetes-list-type: set
                   securityGroups:
+                    description: The SecurityGroups of the replicas.
                     items:
                       maxLength: 63
                       pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
@@ -176,6 +211,7 @@ spec:
                     x-kubernetes-list-type: set
                   subnetRef:
                     default: default
+                    description: The Subnet of the replicas.
                     maxLength: 63
                     minLength: 1
                     pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
@@ -194,19 +230,24 @@ spec:
                   rule: '!has(oldSelf.addresses) || (has(self.addresses) && oldSelf.addresses.all(a,
                     a in self.addresses))'
               ports:
+                description: The ports that the container listens on.
                 items:
+                  description: A port that the container listens on.
                   properties:
                     name:
+                      description: The name of the port.
                       maxLength: 15
                       pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
                       type: string
                     port:
+                      description: The port number.
                       format: int32
                       maximum: 65535
                       minimum: 1
                       type: integer
                     protocol:
                       default: TCP
+                      description: TCP, UDP or SCTP.
                       enum:
                       - TCP
                       - UDP
@@ -223,12 +264,16 @@ spec:
                   rule: 'self.all(a, self.exists_one(b, b.port == a.port && (has(a.protocol)
                     ? a.protocol : ''TCP'') == (has(b.protocol) ? b.protocol : ''TCP'')))'
               probes:
+                description: Health checks.
                 properties:
                   liveness:
+                    description: When it fails, the replica restarts.
                     properties:
                       exec:
+                        description: Run a command.
                         properties:
                           command:
+                            description: The command and its arguments.
                             items:
                               type: string
                             maxItems: 64
@@ -239,50 +284,63 @@ spec:
                         - command
                         type: object
                       failureThreshold:
+                        description: The failures before the check fails.
                         format: int32
                         minimum: 1
                         type: integer
                       grpc:
+                        description: Call the gRPC health service.
                         properties:
                           port:
+                            description: The port of the health service.
                             format: int32
                             type: integer
                           service:
+                            description: The service name to ask about.
                             type: string
                         required:
                         - port
                         type: object
                       httpGet:
+                        description: Send an HTTP request.
                         properties:
                           path:
+                            description: The path of the request.
                             type: string
                           port:
+                            description: The port of the request.
                             format: int32
                             type: integer
                         required:
                         - port
                         type: object
                       initialDelaySeconds:
+                        description: The wait before the first check.
                         format: int32
                         minimum: 0
                         type: integer
                       periodSeconds:
+                        description: The time between checks.
                         format: int32
                         minimum: 1
                         type: integer
                       successThreshold:
+                        description: The successes before the check passes again.
                         format: int32
                         minimum: 1
                         type: integer
                       tcpSocket:
+                        description: Open a TCP connection.
                         properties:
                           port:
+                            description: The port to connect to.
                             format: int32
                             type: integer
                         required:
                         - port
                         type: object
                       timeoutSeconds:
+                        description: The time limit of a check.
                         format: int32
                         minimum: 1
                         type: integer
@@ -297,10 +355,13 @@ spec:
                         <= 65535)) && (!has(self.grpc) || (self.grpc.port >= 1 &&
                         self.grpc.port <= 65535))'
                   readiness:
+                    description: While it fails, the replica gets no traffic.
                     properties:
                       exec:
+                        description: Run a command.
                         properties:
                           command:
+                            description: The command and its arguments.
                             items:
                               type: string
                             maxItems: 64
@@ -311,50 +372,63 @@ spec:
                         - command
                         type: object
                       failureThreshold:
+                        description: The failures before the check fails.
                         format: int32
                         minimum: 1
                         type: integer
                       grpc:
+                        description: Call the gRPC health service.
                         properties:
                           port:
+                            description: The port of the health service.
                             format: int32
                             type: integer
                           service:
+                            description: The service name to ask about.
                             type: string
                         required:
                         - port
                         type: object
                       httpGet:
+                        description: Send an HTTP request.
                         properties:
                           path:
+                            description: The path of the request.
                             type: string
                           port:
+                            description: The port of the request.
                             format: int32
                             type: integer
                         required:
                         - port
                         type: object
                       initialDelaySeconds:
+                        description: The wait before the first check.
                         format: int32
                         minimum: 0
                         type: integer
                       periodSeconds:
+                        description: The time between checks.
                         format: int32
                         minimum: 1
                         type: integer
                       successThreshold:
+                        description: The successes before the check passes again.
                         format: int32
                         minimum: 1
                         type: integer
                       tcpSocket:
+                        description: Open a TCP connection.
                         properties:
                           port:
+                            description: The port to connect to.
                             format: int32
                             type: integer
                         required:
                         - port
                         type: object
                       timeoutSeconds:
+                        description: The time limit of a check.
                         format: int32
                         minimum: 1
                         type: integer
@@ -370,21 +444,25 @@ spec:
                         self.grpc.port <= 65535))'
                 type: object
               replicas:
+                description: The number of replicas. 0 stops the container.
                 format: int32
                 maximum: 20
                 minimum: 0
                 type: integer
               resources:
                 default: {}
+                description: CPU and memory of each replica.
                 properties:
                   limits:
                     default: {}
+                    description: The most that may be used.
                     properties:
                       cpu:
                         anyOf:
                         - type: integer
                         - type: string
                         default: 500m
+                        description: CPU.
                         pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
                         x-kubernetes-int-or-string: true
                       memory:
@@ -392,17 +470,20 @@ spec:
                         - type: integer
                         - type: string
                         default: 512Mi
+                        description: Memory.
                         pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
                         x-kubernetes-int-or-string: true
                     type: object
                   requests:
                     default: {}
+                    description: What is reserved.
                     properties:
                       cpu:
                         anyOf:
                         - type: integer
                         - type: string
                         default: 100m
+                        description: CPU.
                         pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
                         x-kubernetes-int-or-string: true
                       memory:
@@ -410,6 +491,7 @@ spec:
                         - type: integer
                         - type: string
                         default: 128Mi
+                        description: Memory.
                         pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
                         x-kubernetes-int-or-string: true
                     type: object
@@ -428,18 +510,23 @@ spec:
                   rule: '!has(self.limits) || !has(self.limits.memory) || quantity(string(self.limits.memory)).compareTo(quantity(''256Gi''))
                     <= 0'
               strategy:
+                description: 'How a change is rolled out: Recreate or RollingUpdate.'
                 enum:
                 - Recreate
                 - RollingUpdate
                 type: string
               volumes:
+                description: Volumes to mount.
                 items:
+                  description: A Volume that the container mounts.
                   properties:
                     mountPath:
+                      description: Where it is mounted.
                       maxLength: 4096
                       pattern: ^/[^:]+$
                       type: string
                     volumeRef:
+                      description: The name of the Volume.
                       maxLength: 253
                       minLength: 1
                       pattern: ^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$
@@ -477,13 +564,16 @@ spec:
                 && !has(self.network.addresses) && (!has(self.volumes) || self.volumes.size()
                 == 0))'
           status:
+            description: The observed state of the container.
             properties:
               addresses:
+                description: The IP addresses of the replicas.
                 items:
                   type: string
                 type: array
                 x-kubernetes-list-type: atomic
               conditions:
+                description: The conditions of the object, such as Ready.
                 items:
                   description: Condition contains details for one aspect of the current
                     state of this API Resource.
@@ -543,11 +633,14 @@ spec:
                 - type
                 x-kubernetes-list-type: map
               deployment:
+                description: The Deployment that runs the replicas.
                 type: string
               observedGeneration:
+                description: The generation of the object that this status describes.
                 format: int64
                 type: integer
               phase:
+                description: Pending, Running, Stopped or Failed.
                 enum:
                 - Pending
                 - Running
@@ -555,17 +648,24 @@ spec:
                 - Failed
                 type: string
               pods:
+                description: The replicas.
                 items:
+                  description: The state of a replica.
                   properties:
                     name:
+                      description: The name of the pod.
                       type: string
                     node:
+                      description: The host that runs the replica.
                       type: string
                     phase:
+                      description: The phase of the pod.
                       type: string
                     ready:
+                      description: Whether the replica is ready.
                       type: boolean
                     startedAt:
+                      description: When the replica started.
                       format: date-time
                       type: string
                   required:
@@ -576,9 +676,11 @@ spec:
                 type: array
                 x-kubernetes-list-type: atomic
               readyReplicas:
+                description: The number of ready replicas.
                 format: int32
                 type: integer
               replicas:
+                description: The number of replicas.
                 format: int32
                 type: integer
             type: object

@@ -26,7 +26,6 @@ func Commands() map[string]Command {
 		"restart-workloads": restartWorkloadsCommand,
 		"restart-k0s":       restartK0sCommand,
 		"authn":             authnCommand,
-		"login":             loginCommand,
 		"proxy":             proxyCommand,
 		"backup":            backupCommand,
 		"registry":          registryCommand,

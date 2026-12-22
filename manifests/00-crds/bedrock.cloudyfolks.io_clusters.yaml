@@ -18,9 +18,16 @@ spec:
     - jsonPath: .status.version
       name: Version
       type: string
+    - jsonPath: .status.conditions[?(@.type=="Available")].status
+      name: Available
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
     name: v1alpha1
     schema:
       openAPIV3Schema:
+        description: The Bedrock cluster. There is one, named cluster.
         properties:
           apiVersion:
             description: |-
@@ -40,13 +47,17 @@ spec:
           metadata:
             type: object
           spec:
+            description: The wanted state of the cluster.
             properties:
               api:
+                description: The address of the Kubernetes API.
                 properties:
                   vip:
+                    description: The virtual IP address.
                     type: string
                   vipMode:
                     default: arp
+                    description: 'How the address is announced: arp or bgp.'
                     enum:
                     - arp
                     - bgp
@@ -55,16 +66,21 @@ spec:
                 - vip
                 type: object
               encryption:
+                description: Encryption of Kubernetes secrets.
                 properties:
                   action:
+                    description: rotate makes a new key, revert goes back to the previous
+                      one.
                     enum:
                     - ""
                     - rotate
                     - revert
                     type: string
                   kms:
+                    description: A key management plugin.
                     properties:
                       endpoint:
+                        description: The unix socket of the plugin.
                         pattern: ^unix:///.+
                         type: string
                     required:
@@ -81,6 +97,7 @@ spec:
                 - message: joinCIDR is immutable
                   rule: self == oldSelf
               managementCIDR:
+                description: The range of the management network.
                 maxLength: 43
                 type: string
                 x-kubernetes-validations:
@@ -96,13 +113,16 @@ spec:
                 - message: podCIDR is set at install and is immutable
                   rule: self == oldSelf
               podMTU:
+                description: The MTU of the pod network.
                 format: int32
                 maximum: 9000
                 minimum: 576
                 type: integer
               registry:
+                description: The image registry settings.
                 properties:
                   mirror:
+                    description: A registry mirror.
                     type: string
                 type: object
               serviceCIDR:
@@ -116,22 +136,30 @@ spec:
                 - message: serviceCIDR is set at install and is immutable
                   rule: self == oldSelf
               storage:
+                description: Storage settings.
                 properties:
                   adopt:
+                    description: The existing Ceph cluster that was taken over.
                     properties:
                       cephx:
+                        description: Ceph authentication settings to keep.
                         type: object
                         x-kubernetes-preserve-unknown-fields: true
                       fsid:
+                        description: The fsid of the Ceph cluster.
                         type: string
                       hosts:
+                        description: The hosts with storage devices.
                         items:
+                          description: A host with Ceph devices.
                           properties:
                             devices:
+                              description: Its devices.
                               items:
                                 type: string
                               type: array
                             node:
+                              description: The host.
                               type: string
                           required:
                           - devices
@@ -139,15 +167,21 @@ spec:
                           type: object
                         type: array
                       keyFile:
+                        description: A file with the keys of the Ceph cluster.
                         type: string
                       monitors:
+                        description: The monitors of the cluster.
                         items:
+                          description: A Ceph monitor.
                           properties:
                             address:
+                              description: The address of the monitor.
                               type: string
                             id:
+                              description: The monitor ID.
                               type: string
                             node:
+                              description: The host of the monitor.
                               type: string
                           required:
                           - address
@@ -156,12 +190,16 @@ spec:
                           type: object
                         type: array
                       pools:
+                        description: The pools to use.
                         properties:
                           block:
+                            description: The pool of block volumes.
                             type: string
                           filesystem:
+                            description: The file system.
                             type: string
                           objectStore:
+                            description: The object store.
                             type: string
                         required:
                         - block
@@ -176,9 +214,12 @@ spec:
                     type: object
                 type: object
               tenantLegs:
+                description: Host interfaces that reach tenant networks.
                 items:
+                  description: A host interface that reaches tenant networks.
                   properties:
                     allowSources:
+                      description: The source ranges that may enter.
                       items:
                         maxLength: 43
                         type: string
@@ -191,6 +232,7 @@ spec:
                       type: array
                       x-kubernetes-list-type: set
                     interface:
+                      description: The interface name.
                       maxLength: 15
                       pattern: ^[A-Za-z0-9_.-]+$
                       type: string
@@ -216,19 +258,27 @@ spec:
                 && has(oldSelf.storage.adopt)) && (!(has(self.storage) && has(self.storage.adopt))
                 || self.storage.adopt.fsid == oldSelf.storage.adopt.fsid)
           status:
+            description: The state of the cluster.
             properties:
               components:
+                description: The state of the components.
                 items:
+                  description: The state of a platform component.
                   properties:
                     available:
+                      description: Whether it works.
                       type: boolean
                     degraded:
+                      description: Whether it works only in part.
                       type: boolean
                     message:
+                      description: Details.
                       type: string
                     name:
+                      description: The component.
                       type: string
                     version:
+                      description: Its version.
                       type: string
                   required:
                   - available
@@ -237,6 +287,7 @@ spec:
                   type: object
                 type: array
               conditions:
+                description: The conditions of the cluster.
                 items:
                   description: Condition contains details for one aspect of the current
                     state of this API Resource.
@@ -293,25 +344,34 @@ spec:
                   type: object
                 type: array
               encryption:
+                description: The progress of a key rotation.
                 properties:
                   lastRotatedAt:
+                    description: When the last rotation ended.
                     format: date-time
                     type: string
                   message:
+                    description: Details.
                     type: string
                   newKey:
+                    description: The name of the new key.
                     type: string
                   oldKey:
+                    description: The name of the previous key.
                     type: string
                   phase:
+                    description: The current step.
                     type: string
                   reverting:
+                    description: Whether the rotation goes back.
                     type: boolean
                   rewrittenSecrets:
+                    description: The secrets that are encrypted again.
                     format: int64
                     type: integer
                 type: object
               observedGeneration:
+                description: The generation of the object that this status describes.
                 format: int64
                 type: integer
               oldImages:
@@ -329,6 +389,7 @@ spec:
                     items:
                       properties:
                         image:
+                          description: Image is the name of the image.
                           type: string
                         usedBy:
                           description: UsedBy names some of the objects that need
@@ -372,20 +433,25 @@ spec:
                   k0sChecksums:
                     additionalProperties:
                       type: string
+                    description: The checksums of the k0s binaries.
                     type: object
                   k0sVersion:
+                    description: The k0s version.
                     type: string
                   supportedOS:
+                    description: The supported operating systems.
                     items:
                       type: string
                     type: array
                   version:
+                    description: The Bedrock version.
                     type: string
                 required:
                 - k0sVersion
                 - version
                 type: object
               version:
+                description: The Bedrock version that the cluster runs.
                 type: string
             type: object
         type: object

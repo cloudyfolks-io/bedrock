@@ -11,6 +11,8 @@ spec:
     kind: InternetGateway
     listKind: InternetGatewayList
     plural: internetgateways
+    shortNames:
+    - igw
     singular: internetgateway
   scope: Namespaced
   versions:
@@ -21,9 +23,17 @@ spec:
     - jsonPath: .spec.elasticIPRef
       name: Elastic IP
       type: string
+    - jsonPath: .status.conditions[?(@.type=="Ready")].status
+      name: Ready
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
     name: v1alpha1
     schema:
       openAPIV3Schema:
+        description: The way out of a Network to the internet with a public address
+          of its own.
         properties:
           apiVersion:
             description: |-
@@ -43,17 +53,21 @@ spec:
           metadata:
             type: object
           spec:
+            description: The wanted state of the internet gateway.
             properties:
               elasticIPRef:
+                description: The ElasticIP that the traffic leaves with.
                 minLength: 1
                 type: string
               networkRef:
+                description: The Network that reaches the internet through the gateway.
                 minLength: 1
                 type: string
                 x-kubernetes-validations:
                 - message: networkRef is immutable
                   rule: self == oldSelf
               subnetRef:
+                description: The Subnet that the gateway serves.
                 minLength: 1
                 type: string
             required:
@@ -61,8 +75,10 @@ spec:
             - networkRef
             type: object
           status:
+            description: The observed state of the internet gateway.
             properties:
               conditions:
+                description: The conditions of the object, such as Ready.
                 items:
                   description: Condition contains details for one aspect of the current
                     state of this API Resource.
@@ -122,6 +138,7 @@ spec:
                 - type
                 x-kubernetes-list-type: map
               observedGeneration:
+                description: The generation of the object that this status describes.
                 format: int64
                 type: integer
             type: object

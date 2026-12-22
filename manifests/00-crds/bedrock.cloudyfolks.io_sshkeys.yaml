@@ -14,9 +14,17 @@ spec:
     singular: sshkey
   scope: Namespaced
   versions:
-  - name: v1alpha1
+  - additionalPrinterColumns:
+    - jsonPath: .status.conditions[?(@.type=="Ready")].status
+      name: Ready
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
     schema:
       openAPIV3Schema:
+        description: A public SSH key that VMs accept.
         properties:
           apiVersion:
             description: |-
@@ -36,8 +44,10 @@ spec:
           metadata:
             type: object
           spec:
+            description: The wanted state of the SSH key.
             properties:
               publicKey:
+                description: The public key in the OpenSSH format.
                 maxLength: 16384
                 minLength: 1
                 pattern: ^[^\r\n]+$
@@ -46,8 +56,10 @@ spec:
             - publicKey
             type: object
           status:
+            description: The observed state of the SSH key.
             properties:
               conditions:
+                description: The conditions of the object, such as Ready.
                 items:
                   description: Condition contains details for one aspect of the current
                     state of this API Resource.
@@ -107,6 +119,7 @@ spec:
                 - type
                 x-kubernetes-list-type: map
               observedGeneration:
+                description: The generation of the object that this status describes.
                 format: int64
                 type: integer
             type: object

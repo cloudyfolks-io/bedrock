@@ -54,35 +54,48 @@ func (c Cluster) ReleaseBeingApplied() bool {
 	return progressing != nil && progressing.Status == metav1.ConditionTrue && progressing.Reason == ReasonApplyingRelease
 }
 
+// The address of the Kubernetes API.
 type APISpec struct {
+	// The virtual IP address.
 	VIP string `json:"vip"`
+	// How the address is announced: arp or bgp.
 	// +kubebuilder:validation:Enum=arp;bgp
 	// +kubebuilder:default=arp
 	VIPMode string `json:"vipMode,omitempty"`
 }
 
+// The image registry settings.
 type RegistrySpec struct {
+	// A registry mirror.
 	// +optional
 	Mirror string `json:"mirror,omitempty"`
 }
 
+// A key management plugin.
 type KMSSpec struct {
+	// The unix socket of the plugin.
 	// +kubebuilder:validation:Pattern=`^unix:///.+`
 	Endpoint string `json:"endpoint"`
 }
 
+// Encryption of Kubernetes secrets.
 type EncryptionSpec struct {
+	// A key management plugin.
 	// +optional
 	KMS *KMSSpec `json:"kms,omitempty"`
+	// rotate makes a new key, revert goes back to the previous one.
 	// +kubebuilder:validation:Enum="";rotate;revert
 	// +optional
 	Action string `json:"action,omitempty"`
 }
 
+// A host interface that reaches tenant networks.
 type TenantLegSpec struct {
+	// The interface name.
 	// +kubebuilder:validation:MaxLength=15
 	// +kubebuilder:validation:Pattern=`^[A-Za-z0-9_.-]+$`
 	Interface string `json:"interface"`
+	// The source ranges that may enter.
 	// +optional
 	// +listType=set
 	// +kubebuilder:validation:MaxItems=32
@@ -92,14 +105,19 @@ type TenantLegSpec struct {
 	AllowSources []string `json:"allowSources,omitempty"`
 }
 
+// The wanted state of the cluster.
 // +kubebuilder:validation:XValidation:rule="(has(self.encryption) && has(self.encryption.kms)) == (has(oldSelf.encryption) && has(oldSelf.encryption.kms)) && (!(has(self.encryption) && has(self.encryption.kms)) || self.encryption.kms == oldSelf.encryption.kms)",message="encryption.kms is set at install and is immutable"
 // +kubebuilder:validation:XValidation:rule="(has(self.storage) && has(self.storage.adopt)) == (has(oldSelf.storage) && has(oldSelf.storage.adopt)) && (!(has(self.storage) && has(self.storage.adopt)) || self.storage.adopt.fsid == oldSelf.storage.adopt.fsid)",message="storage.adopt cannot be added or removed after install and its fsid is immutable"
 type ClusterSpec struct {
+	// The address of the Kubernetes API.
 	API APISpec `json:"api"`
+	// The image registry settings.
 	// +optional
 	Registry RegistrySpec `json:"registry,omitempty"`
+	// Encryption of Kubernetes secrets.
 	// +optional
 	Encryption EncryptionSpec `json:"encryption,omitempty"`
+	// Storage settings.
 	// +optional
 	Storage ClusterStorageSpec `json:"storage,omitempty"`
 	// PodCIDR is the pod network of the cluster, set at install from
@@ -121,14 +139,17 @@ type ClusterSpec struct {
 	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="joinCIDR is immutable"
 	// +optional
 	JoinCIDR string `json:"joinCIDR,omitempty"`
+	// The MTU of the pod network.
 	// +kubebuilder:validation:Minimum=576
 	// +kubebuilder:validation:Maximum=9000
 	// +optional
 	PodMTU int32 `json:"podMTU,omitempty"`
+	// The range of the management network.
 	// +kubebuilder:validation:MaxLength=43
 	// +kubebuilder:validation:XValidation:rule="isCIDR(self)",message="managementCIDR must be a CIDR"
 	// +optional
 	ManagementCIDR string `json:"managementCIDR,omitempty"`
+	// Host interfaces that reach tenant networks.
 	// +optional
 	// +listType=map
 	// +listMapKey=interface
@@ -136,59 +157,85 @@ type ClusterSpec struct {
 	TenantLegs []TenantLegSpec `json:"tenantLegs,omitempty"`
 }
 
+// Storage settings.
 type ClusterStorageSpec struct {
+	// The existing Ceph cluster that was taken over.
 	// +optional
 	Adopt *AdoptSpec `json:"adopt,omitempty"`
 }
 
+// The state of a platform component.
 type ComponentStatus struct {
-	Name      string `json:"name"`
-	Version   string `json:"version,omitempty"`
-	Available bool   `json:"available"`
-	Degraded  bool   `json:"degraded"`
-	Message   string `json:"message,omitempty"`
+	// The component.
+	Name string `json:"name"`
+	// Its version.
+	Version string `json:"version,omitempty"`
+	// Whether it works.
+	Available bool `json:"available"`
+	// Whether it works only in part.
+	Degraded bool `json:"degraded"`
+	// Details.
+	Message string `json:"message,omitempty"`
 }
 
 // ClusterRelease is what the operator publishes about the release it applied,
 // for readers that run before any node has the bundle: bedrock token create
 // and bedrock join.
 type ClusterRelease struct {
-	Version    string `json:"version"`
+	// The Bedrock version.
+	Version string `json:"version"`
+	// The k0s version.
 	K0sVersion string `json:"k0sVersion"`
+	// The checksums of the k0s binaries.
 	// +optional
 	K0sChecksums map[string]string `json:"k0sChecksums,omitempty"`
+	// The supported operating systems.
 	// +optional
 	SupportedOS []string `json:"supportedOS,omitempty"`
 }
 
+// The progress of a key rotation.
 type EncryptionRotationStatus struct {
+	// The current step.
 	// +optional
 	Phase string `json:"phase,omitempty"`
+	// The name of the previous key.
 	// +optional
 	OldKey string `json:"oldKey,omitempty"`
+	// The name of the new key.
 	// +optional
 	NewKey string `json:"newKey,omitempty"`
+	// Whether the rotation goes back.
 	// +optional
 	Reverting bool `json:"reverting,omitempty"`
+	// The secrets that are encrypted again.
 	// +optional
 	RewrittenSecrets int64 `json:"rewrittenSecrets,omitempty"`
+	// When the last rotation ended.
 	// +optional
 	LastRotatedAt *metav1.Time `json:"lastRotatedAt,omitempty"`
+	// Details.
 	// +optional
 	Message string `json:"message,omitempty"`
 }
 
+// The state of the cluster.
 type ClusterStatus struct {
+	// The generation of the object that this status describes.
 	// +optional
 	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
+	// The Bedrock version that the cluster runs.
 	// +optional
 	Version string `json:"version,omitempty"`
 	// +optional
 	Release *ClusterRelease `json:"release,omitempty"`
+	// The conditions of the cluster.
 	// +optional
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
+	// The state of the components.
 	// +optional
 	Components []ComponentStatus `json:"components,omitempty"`
+	// The progress of a key rotation.
 	// +optional
 	Encryption *EncryptionRotationStatus `json:"encryption,omitempty"`
 	// OldImages says which images of older releases the hosts may remove,
@@ -219,16 +266,20 @@ type OldImagesStatus struct {
 }
 
 type KeptImage struct {
+	// Image is the name of the image.
 	Image string `json:"image"`
 	// UsedBy names some of the objects that need the image.
 	// +listType=atomic
 	UsedBy []string `json:"usedBy"`
 }
 
+// The Bedrock cluster. There is one, named cluster.
 // +kubebuilder:object:root=true
 // +kubebuilder:resource:scope=Cluster
 // +kubebuilder:subresource:status
 // +kubebuilder:printcolumn:name="Version",type=string,JSONPath=`.status.version`
+// +kubebuilder:printcolumn:name="Available",type=string,JSONPath=`.status.conditions[?(@.type=="Available")].status`
+// +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
 type Cluster struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`

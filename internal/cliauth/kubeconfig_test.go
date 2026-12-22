@@ -26,7 +26,7 @@ func TestKubeconfigGolden(t *testing.T) {
 		t.Fatalf("cluster %+v", cluster)
 	}
 	authInfo, ok := config.AuthInfos["bedrock"]
-	if !ok || authInfo.Exec == nil || authInfo.Exec.Command != "bedrock" {
+	if !ok || authInfo.Exec == nil || authInfo.Exec.Command != "kubectl-bedrock" {
 		t.Fatalf("authInfo %+v", authInfo)
 	}
 	want := []string{"login", "--server", "https://sso.example.com", "--exec-credential"}

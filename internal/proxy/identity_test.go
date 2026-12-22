@@ -103,7 +103,7 @@ func TestKubeconfigPointsAtTheAPIAndSSO(t *testing.T) {
 	cluster := loaded.Clusters[loaded.Contexts[loaded.CurrentContext].Cluster]
 	exec := loaded.AuthInfos[loaded.Contexts[loaded.CurrentContext].AuthInfo].Exec
 	if cluster.Server != "https://api.lab.example:6443" || string(cluster.CertificateAuthorityData) != testCACert ||
-		exec.Command != "bedrock" || strings.Join(exec.Args, " ") != "login --server https://sso.lab.example --exec-credential" {
+		exec.Command != "kubectl-bedrock" || strings.Join(exec.Args, " ") != "login --server https://sso.lab.example --exec-credential" {
 		t.Fatalf("kubeconfig %+v %+v", cluster, exec)
 	}
 	want, err := cliauth.Kubeconfig("https://api.lab.example:6443", []byte(testCACert), "https://sso.lab.example", "")

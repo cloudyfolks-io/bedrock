@@ -1,4 +1,4 @@
-package cli
+package nodecmd
 
 import (
 	"bytes"
@@ -63,14 +63,14 @@ func annotationsOf(t *testing.T, c client.Client) map[string]string {
 }
 
 func TestParseNodeFenceFlags(t *testing.T) {
-	o, err := parseNodeFenceFlags("fence", []string{"N3", "--confirm-powered-off", "--wait", "0"}, io.Discard)
+	o, err := parseNodeFenceFlags("", "fence", []string{"N3", "--confirm-powered-off", "--wait", "0"}, io.Discard)
 	if err != nil || o.name != "n3" || !o.confirmOff || o.wait != 0 || o.unfence {
 		t.Fatalf("options %+v err %v", o, err)
 	}
-	if _, err := parseNodeFenceFlags("unfence", []string{"n3", "--confirm-powered-off"}, io.Discard); err == nil {
+	if _, err := parseNodeFenceFlags("", "unfence", []string{"n3", "--confirm-powered-off"}, io.Discard); err == nil {
 		t.Fatal("unfence has no --confirm-powered-off")
 	}
-	if _, err := parseNodeFenceFlags("fence", nil, io.Discard); err == nil {
+	if _, err := parseNodeFenceFlags("", "fence", nil, io.Discard); err == nil {
 		t.Fatal("a missing name must fail")
 	}
 }
@@ -152,7 +152,7 @@ func TestNodeUnfence(t *testing.T) {
 
 func TestNodeCommandUsageListsFence(t *testing.T) {
 	var stderr bytes.Buffer
-	if code := nodeCommand([]string{"bogus"}, io.Discard, &stderr); code != 2 || !strings.Contains(stderr.String(), "bedrock node fence NAME") {
+	if code := (Command{}).Run(context.Background(), []string{"bogus"}, io.Discard, &stderr); code != 2 || !strings.Contains(stderr.String(), "bedrock node fence NAME") {
 		t.Fatalf("code %d stderr %q", code, stderr.String())
 	}
 }

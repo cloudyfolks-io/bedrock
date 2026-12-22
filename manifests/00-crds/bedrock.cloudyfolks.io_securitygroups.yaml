@@ -11,12 +11,22 @@ spec:
     kind: SecurityGroup
     listKind: SecurityGroupList
     plural: securitygroups
+    shortNames:
+    - secgroup
     singular: securitygroup
   scope: Namespaced
   versions:
-  - name: v1alpha1
+  - additionalPrinterColumns:
+    - jsonPath: .status.conditions[?(@.type=="Ready")].status
+      name: Ready
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
     schema:
       openAPIV3Schema:
+        description: A set of firewall rules for network interfaces.
         properties:
           apiVersion:
             description: |-
@@ -36,28 +46,35 @@ spec:
           metadata:
             type: object
           spec:
+            description: The wanted state of the security group.
             properties:
               egress:
+                description: The rules for outgoing traffic.
                 items:
+                  description: A rule that allows traffic.
                   properties:
                     cidr:
+                      description: The address range of the other side.
                       maxLength: 43
                       type: string
                       x-kubernetes-validations:
                       - message: cidr must be a CIDR
                         rule: isCIDR(self)
                     endPort:
+                      description: The last port of a range.
                       format: int32
                       maximum: 65535
                       minimum: 1
                       type: integer
                     port:
+                      description: The port, or the first port of a range.
                       format: int32
                       maximum: 65535
                       minimum: 1
                       type: integer
                     protocol:
                       default: all
+                      description: all, icmp, tcp or udp.
                       enum:
                       - all
                       - icmp
@@ -65,6 +82,7 @@ spec:
                       - udp
                       type: string
                     securityGroupRef:
+                      description: The SecurityGroup of the other side.
                       minLength: 1
                       type: string
                   type: object
@@ -80,26 +98,32 @@ spec:
                 type: array
                 x-kubernetes-list-type: atomic
               ingress:
+                description: The rules for incoming traffic.
                 items:
+                  description: A rule that allows traffic.
                   properties:
                     cidr:
+                      description: The address range of the other side.
                       maxLength: 43
                       type: string
                       x-kubernetes-validations:
                       - message: cidr must be a CIDR
                         rule: isCIDR(self)
                     endPort:
+                      description: The last port of a range.
                       format: int32
                       maximum: 65535
                       minimum: 1
                       type: integer
                     port:
+                      description: The port, or the first port of a range.
                       format: int32
                       maximum: 65535
                       minimum: 1
                       type: integer
                     protocol:
                       default: all
+                      description: all, icmp, tcp or udp.
                       enum:
                       - all
                       - icmp
@@ -107,6 +131,7 @@ spec:
                       - udp
                       type: string
                     securityGroupRef:
+                      description: The SecurityGroup of the other side.
                       minLength: 1
                       type: string
                   type: object
@@ -123,8 +148,10 @@ spec:
                 x-kubernetes-list-type: atomic
             type: object
           status:
+            description: The observed state of the security group.
             properties:
               conditions:
+                description: The conditions of the object, such as Ready.
                 items:
                   description: Condition contains details for one aspect of the current
                     state of this API Resource.
@@ -184,6 +211,7 @@ spec:
                 - type
                 x-kubernetes-list-type: map
               observedGeneration:
+                description: The generation of the object that this status describes.
                 format: int64
                 type: integer
             type: object

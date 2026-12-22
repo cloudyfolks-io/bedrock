@@ -21,9 +21,16 @@ spec:
     - jsonPath: .status.vpc
       name: VPC
       type: string
+    - jsonPath: .status.conditions[?(@.type=="Ready")].status
+      name: Ready
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
     name: v1alpha1
     schema:
       openAPIV3Schema:
+        description: A customer or organization that owns projects.
         properties:
           apiVersion:
             description: |-
@@ -43,12 +50,16 @@ spec:
           metadata:
             type: object
           spec:
+            description: The wanted state of the tenant.
             properties:
               displayName:
+                description: The name that people see.
                 type: string
               network:
+                description: The private network of the tenant.
                 properties:
                   vpcCIDR:
+                    description: The IPv4 range of the network of the tenant.
                     maxLength: 43
                     type: string
                     x-kubernetes-validations:
@@ -61,6 +72,7 @@ spec:
                     - message: vpcCIDR is immutable
                       rule: self == oldSelf
                   vrfId:
+                    description: The VRF number for BGP routing.
                     format: int32
                     maximum: 65535
                     minimum: 1
@@ -79,14 +91,18 @@ spec:
                 - message: vrfId can only be set when the Tenant is created
                   rule: has(oldSelf.vrfId) || !has(self.vrfId)
               owners:
+                description: The users and groups that own the tenant.
                 items:
+                  description: A user or a group.
                   properties:
                     kind:
+                      description: User or Group.
                       enum:
                       - User
                       - Group
                       type: string
                     name:
+                      description: The name of the user or group.
                       maxLength: 253
                       minLength: 1
                       type: string
@@ -97,14 +113,17 @@ spec:
                 type: array
                 x-kubernetes-list-type: atomic
               quota:
+                description: The limits of the tenant.
                 properties:
                   cpu:
                     anyOf:
                     - type: integer
                     - type: string
+                    description: vCPUs.
                     pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
                     x-kubernetes-int-or-string: true
                   elasticIPs:
+                    description: Public addresses.
                     format: int32
                     minimum: 0
                     type: integer
@@ -112,9 +131,11 @@ spec:
                     anyOf:
                     - type: integer
                     - type: string
+                    description: Memory.
                     pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
                     x-kubernetes-int-or-string: true
                   projects:
+                    description: Projects.
                     format: int32
                     minimum: 0
                     type: integer
@@ -122,6 +143,7 @@ spec:
                     anyOf:
                     - type: integer
                     - type: string
+                    description: Storage capacity.
                     pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
                     x-kubernetes-int-or-string: true
                 type: object
@@ -129,8 +151,10 @@ spec:
             - network
             type: object
           status:
+            description: The observed state of the tenant.
             properties:
               conditions:
+                description: The conditions of the object, such as Ready.
                 items:
                   description: Condition contains details for one aspect of the current
                     state of this API Resource.
@@ -190,22 +214,27 @@ spec:
                 - type
                 x-kubernetes-list-type: map
               observedGeneration:
+                description: The generation of the object that this status describes.
                 format: int64
                 type: integer
               providerNetworks:
+                description: The provider networks that the tenant may use.
                 items:
                   type: string
                 type: array
                 x-kubernetes-list-type: set
               usage:
+                description: What the tenant uses now.
                 properties:
                   cpu:
                     anyOf:
                     - type: integer
                     - type: string
+                    description: vCPUs.
                     pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
                     x-kubernetes-int-or-string: true
                   elasticIPs:
+                    description: Public addresses.
                     format: int32
                     minimum: 0
                     type: integer
@@ -213,9 +242,11 @@ spec:
                     anyOf:
                     - type: integer
                     - type: string
+                    description: Memory.
                     pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
                     x-kubernetes-int-or-string: true
                   projects:
+                    description: Projects.
                     format: int32
                     minimum: 0
                     type: integer
@@ -223,10 +254,12 @@ spec:
                     anyOf:
                     - type: integer
                     - type: string
+                    description: Storage capacity.
                     pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
                     x-kubernetes-int-or-string: true
                 type: object
               vpc:
+                description: The router of the tenant network.
                 type: string
             type: object
         required:

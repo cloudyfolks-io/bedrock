@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/url"
+	"strings"
 	"time"
 
 	"golang.org/x/oauth2"
@@ -38,10 +40,26 @@ func callbackHandler(state string, result chan<- callbackResult) http.Handler {
 	})
 }
 
+// checkAuthorizationEndpoint keeps the server from choosing what the desktop
+// opens: a URL of another scheme starts a local file or another handler.
+func checkAuthorizationEndpoint(issuer, endpoint string) error {
+	parsed, err := url.Parse(endpoint)
+	if err != nil {
+		return err
+	}
+	if parsed.Scheme == "https" || (parsed.Scheme == "http" && strings.HasPrefix(issuer, "http://")) {
+		return nil
+	}
+	return fmt.Errorf("the authorization endpoint %q of %s is not an https URL: check --server", endpoint, issuer)
+}
+
 func LoopbackLogin(ctx context.Context, c *http.Client, issuer, clientID string, open func(url string) error) (Tokens, error) {
 	ctx = context.WithValue(ctx, oauth2.HTTPClient, c)
 	doc, err := discover(ctx, c, issuer)
 	if err != nil {
+		return Tokens{}, err
+	}
+	if err := checkAuthorizationEndpoint(issuer, doc.AuthorizationEndpoint); err != nil {
 		return Tokens{}, err
 	}
 	listener, err := net.Listen("tcp", "127.0.0.1:0")

@@ -17,6 +17,7 @@ spec:
   - name: v1alpha1
     schema:
       openAPIV3Schema:
+        description: A refresh token. The sign-in service manages it.
         properties:
           apiVersion:
             description: |-
@@ -36,35 +37,45 @@ spec:
           metadata:
             type: object
           spec:
+            description: An OAuth refresh token.
             properties:
               amr:
+                description: The authentication methods of the sign-in.
                 items:
                   type: string
                 type: array
                 x-kubernetes-list-type: set
               audience:
+                description: The audiences of the access tokens.
                 items:
                   type: string
                 type: array
                 x-kubernetes-list-type: set
               authTime:
+                description: When the user signed in.
                 format: date-time
                 type: string
               clientID:
+                description: The OAuth client.
                 type: string
               expiresAt:
+                description: When the token stops working.
                 format: date-time
                 type: string
               family:
+                description: The chain of tokens that the token belongs to.
                 type: string
               scopes:
+                description: The granted scopes.
                 items:
                   type: string
                 type: array
                 x-kubernetes-list-type: set
               session:
+                description: The Session of the sign-in.
                 type: string
               userRef:
+                description: The User.
                 type: string
             required:
             - authTime
@@ -77,8 +88,10 @@ spec:
             - message: spec is immutable
               rule: self == oldSelf
           status:
+            description: The state of a token.
             properties:
               conditions:
+                description: The conditions of the token.
                 items:
                   description: Condition contains details for one aspect of the current
                     state of this API Resource.
@@ -138,9 +151,11 @@ spec:
                 - type
                 x-kubernetes-list-type: map
               observedGeneration:
+                description: The generation of the object that this status describes.
                 format: int64
                 type: integer
               usedAt:
+                description: When the token was exchanged for a new one.
                 format: date-time
                 type: string
             type: object

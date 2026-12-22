@@ -30,9 +30,13 @@ spec:
     - jsonPath: .status.conditions[?(@.type=="Ready")].status
       name: Ready
       type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
     name: v1alpha1
     schema:
       openAPIV3Schema:
+        description: A private container registry of a project.
         properties:
           apiVersion:
             description: |-
@@ -52,49 +56,65 @@ spec:
           metadata:
             type: object
           spec:
+            description: The settings of a container registry.
             properties:
               forceDestroy:
+                description: Delete the registry even if it holds images.
                 type: boolean
               name:
+                description: The name of the registry project. Empty means a generated
+                  name.
                 pattern: ^[a-z0-9][a-z0-9-]{1,28}[a-z0-9]$
                 type: string
               quotaGB:
+                description: The storage limit in GB.
                 format: int64
                 minimum: 1
                 type: integer
               retention:
+                description: Which images the registry keeps.
                 properties:
                   keepLastN:
+                    description: Keep this many of the newest tags.
                     format: int32
                     maximum: 1000
                     minimum: 1
                     type: integer
                   retainDays:
+                    description: Keep tags for this many days.
                     format: int32
                     maximum: 3650
                     minimum: 1
                     type: integer
                   retainUntagged:
+                    description: Keep images without a tag.
                     type: boolean
                   schedule:
+                    description: When the cleanup runs, in cron format.
                     enum:
                     - "off"
                     - hourly
                     - daily
                     type: string
                   tagPattern:
+                    description: The tags that the rules apply to.
                     maxLength: 256
                     type: string
                 type: object
               webhook:
+                description: A URL that the registry calls on events.
                 properties:
                   authHeaderSecretRef:
+                    description: The Secret key with the Authorization header of the
+                      call.
                     properties:
                       key:
+                        description: The key in the Secret.
                         maxLength: 253
                         minLength: 1
                         type: string
                       name:
+                        description: The name of the Secret.
                         maxLength: 253
                         minLength: 1
                         type: string
@@ -103,6 +123,7 @@ spec:
                     - name
                     type: object
                   url:
+                    description: The URL to call.
                     maxLength: 2048
                     pattern: ^https://[^\s]+$
                     type: string
@@ -115,8 +136,10 @@ spec:
               rule: has(self.name) == has(oldSelf.name) && (!has(self.name) || self.name
                 == oldSelf.name)
           status:
+            description: The observed state of the registry.
             properties:
               conditions:
+                description: The conditions of the object, such as Ready.
                 items:
                   description: Condition contains details for one aspect of the current
                     state of this API Resource.
@@ -176,27 +199,36 @@ spec:
                 - type
                 x-kubernetes-list-type: map
               hardBytes:
+                description: The storage limit in bytes.
                 format: int64
                 type: integer
               host:
+                description: The host name of the registry.
                 type: string
               observedGeneration:
+                description: The generation of the object that this status describes.
                 format: int64
                 type: integer
               projectID:
+                description: The ID of the project in the registry server.
                 format: int64
                 type: integer
               projectMarkedAt:
+                description: When the operator reserved the project name.
                 format: date-time
                 type: string
               projectName:
+                description: The project path of the images on the host.
                 type: string
               repositoryCount:
+                description: The number of repositories.
                 format: int64
                 type: integer
               retentionApplied:
+                description: Whether the retention rules are in force.
                 type: boolean
               usedBytes:
+                description: The storage in use.
                 format: int64
                 type: integer
             type: object

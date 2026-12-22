@@ -11,6 +11,8 @@ spec:
     kind: ObjectStorageUser
     listKind: ObjectStorageUserList
     plural: objectstorageusers
+    shortNames:
+    - s3user
     singular: objectstorageuser
   scope: Namespaced
   versions:
@@ -24,9 +26,13 @@ spec:
     - jsonPath: .spec.displayName
       name: Display Name
       type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
     name: v1alpha1
     schema:
       openAPIV3Schema:
+        description: A set of S3 access keys of a project.
         properties:
           apiVersion:
             description: |-
@@ -46,8 +52,10 @@ spec:
           metadata:
             type: object
           spec:
+            description: The wanted state of the S3 user.
             properties:
               buckets:
+                description: The buckets that the user may use.
                 items:
                   maxLength: 63
                   pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
@@ -56,22 +64,28 @@ spec:
                 type: array
                 x-kubernetes-list-type: set
               displayName:
+                description: The name that people see.
                 type: string
               permission:
+                description: read or readWrite.
                 enum:
                 - read
                 - readWrite
                 type: string
               suspended:
+                description: Block the keys of the user.
                 type: boolean
             required:
             - permission
             type: object
           status:
+            description: The observed state of the S3 user.
             properties:
               arn:
+                description: The ARN of the user in bucket policies.
                 type: string
               conditions:
+                description: The conditions of the object, such as Ready.
                 items:
                   description: Condition contains details for one aspect of the current
                     state of this API Resource.
@@ -131,8 +145,10 @@ spec:
                 - type
                 x-kubernetes-list-type: map
               credentialsSecret:
+                description: The Secret with the access key and secret key.
                 type: string
               observedGeneration:
+                description: The generation of the object that this status describes.
                 format: int64
                 type: integer
             type: object

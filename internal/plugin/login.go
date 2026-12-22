@@ -1,4 +1,4 @@
-package cli
+package plugin
 
 import (
 	"context"
@@ -20,6 +20,7 @@ import (
 
 	"github.com/cloudyfolks-io/bedrock/internal/cliauth"
 	"golang.org/x/oauth2"
+	clientauthenticationv1 "k8s.io/client-go/pkg/apis/clientauthentication/v1"
 	"k8s.io/client-go/tools/clientcmd"
 	clientcmdapi "k8s.io/client-go/tools/clientcmd/api"
 )
@@ -29,16 +30,39 @@ type LoginDeps struct {
 	HTTP func(caFile string) (*http.Client, error)
 	Open func(url string) error
 	Now  func() time.Time
+	// Kubeconfig is --kubeconfig and KubeconfigEnv is $KUBECONFIG: they
+	// name the file to write, as in kubectl.
+	Kubeconfig    string
+	KubeconfigEnv string
+	// ExecInfo is $KUBERNETES_EXEC_INFO, which kubectl sets when it asks
+	// for a token.
+	ExecInfo string
 }
 
-func loginCommand(args []string, stdout, stderr io.Writer) int {
+func (d LoginDeps) kubeconfigPath() string {
+	if d.Kubeconfig != "" {
+		return d.Kubeconfig
+	}
+	for _, path := range filepath.SplitList(d.KubeconfigEnv) {
+		if path != "" {
+			return path
+		}
+	}
+	return filepath.Join(d.Home, ".kube", "config")
+}
+
+func login(ctx context.Context, conn Connection, args []string, stdout, stderr io.Writer) int {
+	if conn.Context != "" || conn.Namespace != "" {
+		fmt.Fprintln(stderr, "login takes no --context and no -n: it writes the context \"bedrock\"")
+		return 2
+	}
 	home, err := os.UserHomeDir()
 	if err != nil {
 		fmt.Fprintln(stderr, err)
 		return 1
 	}
-	deps := LoginDeps{Home: home, HTTP: httpClientWithCA, Open: openBrowser, Now: time.Now}
-	return RunLogin(context.Background(), args, deps, stdout, stderr)
+	deps := LoginDeps{Home: home, HTTP: httpClientWithCA, Open: openURL, Now: time.Now, Kubeconfig: conn.Kubeconfig, KubeconfigEnv: os.Getenv("KUBECONFIG"), ExecInfo: os.Getenv("KUBERNETES_EXEC_INFO")}
+	return RunLogin(ctx, args, deps, stdout, stderr)
 }
 
 type flowFunc func(ctx context.Context, c *http.Client, issuer, clientID string) (cliauth.Tokens, error)
@@ -56,6 +80,17 @@ func loopbackFlow(deps LoginDeps) flowFunc {
 	return func(ctx context.Context, c *http.Client, issuer, clientID string) (cliauth.Tokens, error) {
 		return cliauth.LoopbackLogin(ctx, c, issuer, clientID, deps.Open)
 	}
+}
+
+var errSignInExpired = errors.New("the sign-in expired and kubectl has no terminal to sign in again")
+
+// interactive is false when kubectl says that nobody can answer a sign-in.
+func interactive(execInfo string) bool {
+	var info clientauthenticationv1.ExecCredential
+	if err := json.Unmarshal([]byte(execInfo), &info); err != nil {
+		return true
+	}
+	return info.Spec.Interactive
 }
 
 // renewTimeout bounds the wait for the cache lock and the refresh under it.
@@ -101,7 +136,7 @@ func refreshCached(ctx context.Context, c *http.Client, deps LoginDeps, issuer, 
 }
 
 // renewTokens returns a fresh cached token without the lock. The sign-in flow
-// waits for a person, so it runs without the lock too.
+// waits for a person, so it runs without the lock too. A nil flow fails instead.
 func renewTokens(ctx context.Context, c *http.Client, deps LoginDeps, issuer, clientID string, flow flowFunc, execCredential bool, stderr io.Writer) (cliauth.Tokens, error) {
 	path := cliauth.CachePath(deps.Home, issuer)
 	if cached, err := cliauth.ReadCache(path); err == nil && cliauth.Fresh(cached, deps.Now()) {
@@ -110,6 +145,9 @@ func renewTokens(ctx context.Context, c *http.Client, deps LoginDeps, issuer, cl
 	tokens, err := refreshCached(ctx, c, deps, issuer, clientID, execCredential, stderr)
 	if !errors.Is(err, errSignInNeeded) {
 		return tokens, err
+	}
+	if flow == nil {
+		return cliauth.Tokens{}, errSignInExpired
 	}
 	tokens, err = flow(ctx, c, issuer, clientID)
 	if err != nil {
@@ -127,12 +165,14 @@ func renewTokens(ctx context.Context, c *http.Client, deps LoginDeps, issuer, cl
 
 type optionalPath struct {
 	set   bool
+	off   bool // =false: write no kubeconfig, not even that of --kubeconfig
 	value string
 }
 
 func (p *optionalPath) String() string { return p.value }
 
 func (p *optionalPath) Set(value string) error {
+	p.off = value == "false"
 	switch value {
 	case "false":
 		p.set = false
@@ -245,7 +285,7 @@ func RunLogin(ctx context.Context, args []string, deps LoginDeps, stdout, stderr
 	browser := flags.Bool("browser", false, "use the loopback authorization code flow instead of the device flow")
 	caFile := flags.String("ca-file", "", "additional CA certificate for the authn server")
 	var writeKubeconfig optionalPath
-	flags.Var(&writeKubeconfig, "write-kubeconfig", "write a kubeconfig for the cluster, optionally =<path> (default ~/.kube/config, =false to skip)")
+	flags.Var(&writeKubeconfig, "write-kubeconfig", "write a kubeconfig for the cluster, optionally =<path> (default: --kubeconfig, $KUBECONFIG or ~/.kube/config; =false to skip)")
 	execCredential := flags.Bool("exec-credential", false, "print an ExecCredential instead of logging in interactively")
 	if err := flags.Parse(args); err != nil {
 		return 2
@@ -267,9 +307,21 @@ func RunLogin(ctx context.Context, args []string, deps LoginDeps, stdout, stderr
 	if *browser {
 		flow = loopbackFlow(deps)
 	}
+	// Waiting for an approval that nobody sees blocks kubectl for the whole
+	// life of the device code.
+	if *execCredential && !interactive(deps.ExecInfo) {
+		flow = nil
+	}
 	tokens, err := renewTokens(ctx, client, deps, *server, *clientID, flow, *execCredential, stderr)
 	if err != nil {
 		fmt.Fprintln(stderr, err)
+		if errors.Is(err, errSignInExpired) {
+			ca := ""
+			if *caFile != "" {
+				ca = " --ca-file " + shellWord(*caFile)
+			}
+			fmt.Fprintf(stderr, "Run %s login --server %s%s\n", program, shellWord(*server), ca)
+		}
 		return 1
 	}
 	switch {
@@ -280,10 +332,10 @@ func RunLogin(ctx context.Context, args []string, deps LoginDeps, stdout, stderr
 			return 1
 		}
 		fmt.Fprintln(stdout, string(credential))
-	case writeKubeconfig.set:
+	case writeKubeconfig.set || (deps.Kubeconfig != "" && !writeKubeconfig.off):
 		path := writeKubeconfig.value
 		if path == "" {
-			path = filepath.Join(deps.Home, ".kube", "config")
+			path = deps.kubeconfigPath()
 		}
 		if err := writeKubeconfigFile(ctx, client, *server, *caFile, path); err != nil {
 			fmt.Fprintln(stderr, err)
@@ -332,9 +384,13 @@ func httpClientWithCA(caFile string) (*http.Client, error) {
 	return &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: pool}}}, nil
 }
 
-func openBrowser(url string) error {
-	if runtime.GOOS == "darwin" {
+// openURL hands a URL to the handler of the desktop.
+func openURL(url string) error {
+	switch runtime.GOOS {
+	case "darwin":
 		return exec.Command("open", url).Start()
+	case "windows":
+		return exec.Command("rundll32", "url.dll,FileProtocolHandler", url).Start()
 	}
 	return exec.Command("xdg-open", url).Start()
 }

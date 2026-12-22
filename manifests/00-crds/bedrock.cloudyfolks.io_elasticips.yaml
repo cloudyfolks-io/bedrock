@@ -11,6 +11,8 @@ spec:
     kind: ElasticIP
     listKind: ElasticIPList
     plural: elasticips
+    shortNames:
+    - eip
     singular: elasticip
   scope: Namespaced
   versions:
@@ -21,9 +23,16 @@ spec:
     - jsonPath: .spec.target.name
       name: Target
       type: string
+    - jsonPath: .status.conditions[?(@.type=="Ready")].status
+      name: Ready
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
     name: v1alpha1
     schema:
       openAPIV3Schema:
+        description: A public IPv4 address of a project.
         properties:
           apiVersion:
             description: |-
@@ -43,28 +52,36 @@ spec:
           metadata:
             type: object
           spec:
+            description: The wanted state of the public address.
             properties:
               address:
+                description: A specific public address to ask for.
                 maxLength: 45
                 type: string
                 x-kubernetes-validations:
                 - message: address must be an IP address
                   rule: isIP(self)
               providerNetwork:
+                description: The provider network to take the address from.
                 minLength: 1
                 type: string
               target:
+                description: What the address leads to.
                 properties:
                   kind:
+                    description: VirtualMachine, LoadBalancer or InternetGateway.
                     enum:
                     - VirtualMachine
                     - LoadBalancer
                     - InternetGateway
                     type: string
                   name:
+                    description: The name of the object.
                     minLength: 1
                     type: string
                   subnetRef:
+                    description: The Subnet of the interface to use, for a VM with
+                      several.
                     type: string
                 required:
                 - kind
@@ -84,10 +101,13 @@ spec:
               rule: has(self.address) == has(oldSelf.address) && (!has(self.address)
                 || self.address == oldSelf.address)
           status:
+            description: The observed state of the public address.
             properties:
               address:
+                description: The public address.
                 type: string
               conditions:
+                description: The conditions of the object, such as Ready.
                 items:
                   description: Condition contains details for one aspect of the current
                     state of this API Resource.
@@ -147,9 +167,11 @@ spec:
                 - type
                 x-kubernetes-list-type: map
               observedGeneration:
+                description: The generation of the object that this status describes.
                 format: int64
                 type: integer
               providerNetwork:
+                description: The provider network of the address.
                 type: string
             type: object
         required:

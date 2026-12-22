@@ -750,3 +750,39 @@ func TestRemoveHostOfADeadHostDoesNotWaitForItsTerminatingOperatorPod(t *testing
 		t.Errorf("monmap %v", w.ceph.mons)
 	}
 }
+
+// Away from a controller there is no k0s: the member leaves through its
+// EtcdMember object, and the object is deleted only after it left.
+func TestRemoveEtcdMemberWithoutK0sAsksTheEtcdMemberToLeave(t *testing.T) {
+	member := func(name string) *unstructured.Unstructured {
+		obj := &unstructured.Unstructured{}
+		obj.SetGroupVersionKind(etcdMemberGVK)
+		obj.SetName(name)
+		return obj
+	}
+	var asked []string
+	c := fake.NewClientBuilder().WithScheme(newTestScheme(t)).WithObjects(member("cp1"), member("cp2"), member("cp3")).WithInterceptorFuncs(interceptor.Funcs{
+		Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+			current := obj.(*unstructured.Unstructured)
+			if leave, _, _ := unstructured.NestedBool(current.Object, "spec", "leave"); leave {
+				asked = append(asked, current.GetName())
+				if err := unstructured.SetNestedSlice(current.Object, []any{map[string]any{"type": "Joined", "status": "False"}}, "status", "conditions"); err != nil {
+					return err
+				}
+			}
+			return c.Patch(ctx, obj, patch, opts...)
+		},
+	}).Build()
+	env := RemoveEnv{Client: c, Interval: time.Millisecond, Log: func(string) {}}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := removeEtcdMember(ctx, env, removalTarget{Name: "cp3", Controller: true}); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(asked, []string{"cp3"}) {
+		t.Fatalf("asked to leave: %v", asked)
+	}
+	if err := c.Get(ctx, client.ObjectKey{Name: "cp3"}, member("cp3")); !apierrors.IsNotFound(err) {
+		t.Fatalf("the EtcdMember must be gone: %v", err)
+	}
+}

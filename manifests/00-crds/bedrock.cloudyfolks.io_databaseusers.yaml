@@ -11,6 +11,8 @@ spec:
     kind: DatabaseUser
     listKind: DatabaseUserList
     plural: databaseusers
+    shortNames:
+    - dbuser
     singular: databaseuser
   scope: Namespaced
   versions:
@@ -24,9 +26,13 @@ spec:
     - jsonPath: .status.conditions[?(@.type=="Ready")].status
       name: Ready
       type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
     name: v1alpha1
     schema:
       openAPIV3Schema:
+        description: A login of a Database.
         properties:
           apiVersion:
             description: |-
@@ -46,8 +52,10 @@ spec:
           metadata:
             type: object
           spec:
+            description: The wanted state of the database login.
             properties:
               databaseRef:
+                description: The Database of the user.
                 maxLength: 63
                 minLength: 1
                 pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
@@ -56,12 +64,16 @@ spec:
                 - message: databaseRef is immutable
                   rule: self == oldSelf
               grants:
+                description: What the user may access.
                 items:
+                  description: The access of a user to a database.
                   properties:
                     database:
+                      description: The name of the database in the server.
                       pattern: ^[a-z][a-z0-9_]{1,62}$
                       type: string
                     level:
+                      description: readonly, readwrite or all.
                       enum:
                       - readonly
                       - readwrite
@@ -77,12 +89,16 @@ spec:
                 - database
                 x-kubernetes-list-type: map
               keyPrefix:
+                description: For Valkey, the prefix of the keys that the user may
+                  access.
                 maxLength: 64
                 pattern: ^[A-Za-z0-9:_.\-]*$
                 type: string
               passwordSecretRef:
+                description: A Secret with the password to use.
                 properties:
                   name:
+                    description: The name of the Secret.
                     maxLength: 253
                     minLength: 1
                     pattern: ^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$
@@ -91,6 +107,7 @@ spec:
                 - name
                 type: object
               username:
+                description: The login name. Empty means a name from the object.
                 pattern: ^[a-z][a-z0-9_]{1,62}$
                 type: string
             required:
@@ -101,11 +118,14 @@ spec:
               rule: has(self.username) == has(oldSelf.username) && (!has(self.username)
                 || self.username == oldSelf.username)
           status:
+            description: The observed state of the database login.
             properties:
               appliedGrants:
+                description: A digest of the grants in force.
                 maxLength: 64
                 type: string
               conditions:
+                description: The conditions of the object, such as Ready.
                 items:
                   description: Condition contains details for one aspect of the current
                     state of this API Resource.
@@ -165,18 +185,24 @@ spec:
                 - type
                 x-kubernetes-list-type: map
               credentialsSecret:
+                description: The Secret with the login data.
                 maxLength: 253
                 type: string
               observedGeneration:
+                description: The generation of the object that this status describes.
                 format: int64
                 type: integer
               passwordDigest:
+                description: A digest of the password in force.
                 maxLength: 64
                 type: string
               roleCreateIntent:
+                description: A mark that the operator writes before it creates the
+                  login.
                 maxLength: 64
                 type: string
               username:
+                description: The login name.
                 maxLength: 63
                 type: string
             type: object

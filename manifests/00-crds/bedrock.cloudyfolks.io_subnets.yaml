@@ -11,6 +11,8 @@ spec:
     kind: Subnet
     listKind: SubnetList
     plural: subnets
+    shortNames:
+    - snet
     singular: subnet
   scope: Namespaced
   versions:
@@ -21,9 +23,19 @@ spec:
     - jsonPath: .spec.cidr
       name: CIDR
       type: string
+    - jsonPath: .spec.gateway
+      name: Gateway
+      type: string
+    - jsonPath: .status.conditions[?(@.type=="Ready")].status
+      name: Ready
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
     name: v1alpha1
     schema:
       openAPIV3Schema:
+        description: An IPv4 subnet in a Network.
         properties:
           apiVersion:
             description: |-
@@ -43,8 +55,10 @@ spec:
           metadata:
             type: object
           spec:
+            description: The wanted state of the subnet.
             properties:
               cidr:
+                description: The IPv4 range of the subnet.
                 maxLength: 43
                 type: string
                 x-kubernetes-validations:
@@ -54,8 +68,10 @@ spec:
                   rule: self == oldSelf
               dhcp:
                 default: true
+                description: Whether the subnet gives addresses by DHCP.
                 type: boolean
               dnsServers:
+                description: The DNS servers that the subnet gives to its machines.
                 items:
                   maxLength: 45
                   type: string
@@ -65,24 +81,29 @@ spec:
                 - message: dnsServers must be IPv4 addresses
                   rule: self.all(s, isIP(s) && ip(s).family() == 4)
               dnsZoneRef:
+                description: The DNSZone that the subnet resolves.
                 type: string
               excludeIPs:
+                description: Addresses that are never assigned.
                 items:
                   type: string
                 type: array
                 x-kubernetes-list-type: set
               gateway:
+                description: The gateway address. Empty means one is assigned.
                 maxLength: 45
                 type: string
                 x-kubernetes-validations:
                 - message: gateway must be an IP address
                   rule: isIP(self)
               mtu:
+                description: The MTU of the interfaces in the subnet.
                 format: int32
                 maximum: 9000
                 minimum: 576
                 type: integer
               networkRef:
+                description: The Network of the subnet.
                 minLength: 1
                 type: string
                 x-kubernetes-validations:
@@ -102,8 +123,10 @@ spec:
               rule: '!has(self.gateway) || size(self.gateway) == 0 || (isIP(self.gateway)
                 && cidr(self.cidr).containsIP(self.gateway))'
           status:
+            description: The observed state of the subnet.
             properties:
               conditions:
+                description: The conditions of the object, such as Ready.
                 items:
                   description: Condition contains details for one aspect of the current
                     state of this API Resource.
@@ -163,6 +186,7 @@ spec:
                 - type
                 x-kubernetes-list-type: map
               observedGeneration:
+                description: The generation of the object that this status describes.
                 format: int64
                 type: integer
             type: object

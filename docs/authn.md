@@ -145,7 +145,7 @@ sets the login session cookie lifetime. The default is `12h`.
 `authn.refresh-ttl` sets the refresh token lifetime. The default is
 `720h`.
 
-An access token lives 10 minutes. `bedrock login` and the panel renew
+An access token lives 10 minutes. `kubectl bedrock login` and the panel renew
 it with the refresh token. Each renewal checks that the user exists and
 is not disabled, and reads the groups again. It reads them from the
 `User` and `Group` objects and does not ask an LDAP or OIDC provider. A
@@ -341,40 +341,48 @@ A password change on the account page revokes all of the user's API
 tokens, their other sessions and those sessions' refresh tokens. The browser
 session that made the change and its refresh tokens stay signed in.
 
-## `bedrock login` and kubeconfig
+## `kubectl bedrock login` and kubeconfig
+
+The sign-in is a command of the kubectl plugin. `docs/kubectl-plugin.md`
+tells how to install it.
 
 ```sh
-bedrock login --server https://sso.<platform.host>
+kubectl bedrock login --server https://sso.<platform.host>
 ```
 
 By default, this runs the device flow. It prints a URL and a short
 code. Open the URL on any device, sign in and enter the code. Add
 `--browser` to open a local browser instead and complete an
 authorization-code exchange on a loopback port. Either way,
-`bedrock login` caches the tokens under `~/.config/bedrock/tokens/` and
+`kubectl bedrock login` caches the tokens under `~/.config/bedrock/tokens/` and
 refreshes them until you revoke them.
 
 ```sh
-bedrock login --server https://sso.<platform.host> --write-kubeconfig
+kubectl bedrock login --server https://sso.<platform.host> --write-kubeconfig
 ```
 
-This command writes a context named `bedrock` into `~/.kube/config`.
-Use `--write-kubeconfig=<path>` to write another file instead. The
-written user config runs
-`bedrock login --server <issuer> --exec-credential` for every `kubectl`
-call, plus `--ca-file <path>` when the login used one. This way,
-`kubectl` always uses a fresh access token, and nothing long-lived sits
-in the kubeconfig file itself. Parallel calls wait for each other, so
-they spend each refresh token once. A call starts a new sign-in only when
-there is no refresh token or `bedrock-authn` refuses it. When a renewal
-fails for another reason, the call fails and the next call tries again.
-`bedrock login` without `--exec-credential` starts a new sign-in after any
-failed renewal.
+This command writes a context named `bedrock` into the file of
+`--kubeconfig`, else into the first file of `$KUBECONFIG`, else into
+`~/.kube/config`. It makes this context the current one. Use
+`--write-kubeconfig=<path>` to write another file instead. The written
+user config runs
+`kubectl-bedrock login --server <issuer> --exec-credential` for every
+`kubectl` call, plus `--ca-file <path>` when the login used one. This
+way, `kubectl` always uses a fresh access token, and nothing long-lived
+sits in the kubeconfig file itself. Parallel calls wait for each other,
+so they spend each refresh token once.
+
+A call needs a new sign-in only when there is no refresh token or
+`bedrock-authn` refuses it. On a terminal it then shows the device code.
+Without a terminal, as in a script or a CI job, it fails at once and says
+to run `kubectl bedrock login`. When a renewal fails for another reason,
+the call fails and the next call tries again. `kubectl bedrock login`
+without `--exec-credential` starts a new sign-in after any failed renewal.
 
 `--write-kubeconfig=false` skips this write. This is also the default
-when you leave the flag out. When the target path is a symlink,
-`bedrock login` follows it and writes the merged kubeconfig at the
-symlink's target, not over the symlink itself.
+when you leave the flag out and give no `--kubeconfig`. When the target
+path is a symlink, `kubectl bedrock login` follows it and writes the
+merged kubeconfig at the symlink's target, not over the symlink itself.
 
 ## Token exchange for other services
 
@@ -440,7 +448,7 @@ removes it when the restart is done or the time is over.
    ```
 
 3. Keep the password. The command prints it only one time.
-4. Sign in as `admin` with `bedrock login --server https://sso.<host>`.
+4. Sign in as `admin` with `kubectl bedrock login --server https://sso.<host>`.
 
 If `admin` already has a password, the command prints `admin exists` and
 changes nothing. To get a new password, use
