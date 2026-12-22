@@ -119,7 +119,7 @@ type distributionConfig struct {
 		Addr         string
 		RelativeURLs bool
 	}
-	Proxy *struct{ RemoteURL, TTL, Username, Password string }
+	Proxy *struct{ RemoteURL, TTL, CacheWriteTimeout, Username, Password string }
 }
 
 func configOf(t *testing.T, objects []*unstructured.Unstructured, name string) (distributionConfig, string) {
@@ -201,6 +201,10 @@ func TestOptionalReleaseRendersTheRegistryOnS3BehindTheTokenService(t *testing.T
 	if cache.Proxy == nil || cache.Proxy.RemoteURL != "https://registry-1.docker.io" || cache.Proxy.TTL != "72h" ||
 		cache.Proxy.Username != "" || cache.Proxy.Password != "" || cache.Storage.S3.RootDirectory != "/cache" {
 		t.Fatalf("cache %+v root %s", cache.Proxy, cache.Storage.S3.RootDirectory)
+	}
+	// A cold pull waits until the whole blob is fetched and verified.
+	if cache.Proxy.CacheWriteTimeout != "1h" {
+		t.Fatalf("cache write timeout %q", cache.Proxy.CacheWriteTimeout)
 	}
 	if strings.HasPrefix(cache.Storage.S3.RootDirectory, hosted.Storage.S3.RootDirectory) || strings.HasPrefix(hosted.Storage.S3.RootDirectory, cache.Storage.S3.RootDirectory) {
 		t.Fatal("the cache root and the hosted root overlap")

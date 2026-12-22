@@ -199,6 +199,7 @@ The `<name>-docker` Secret also holds the login for the cache host.
 
 The cache checks the digest of a whole blob before it sends the first byte of it.
 So the first pull of a large layer starts late.
+The cache has one hour to fetch and store a blob. It goes on when the client gives up, so a later pull finds the blob.
 
 The upstream must meet these rules of Distribution:
 

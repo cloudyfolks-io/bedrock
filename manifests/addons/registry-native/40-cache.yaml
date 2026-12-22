@@ -45,6 +45,9 @@ data:
     proxy:
       remoteurl: ${BEDROCK_REGISTRY_NATIVE_CACHE_UPSTREAM}
       ttl: ${BEDROCK_REGISTRY_NATIVE_CACHE_TTL}
+      # A cold pull waits until the whole blob is fetched, stored and verified.
+      # The default of 5m is too short for a large layer on a slow link.
+      cachewritetimeout: 1h
 ---
 apiVersion: v1
 kind: Service
