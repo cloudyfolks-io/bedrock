@@ -29,7 +29,8 @@ on your `PATH`.
 
 `-n`, `--namespace`, `--context` and `--kubeconfig` work as in
 `kubectl`. Put them after `kubectl bedrock`, not before it. `login` takes
-no `-n` and no `--context`.
+no `-n` and no `--context`. The commands that the plugin suggests carry
+your `--context` and `--kubeconfig`.
 
 ## VM consoles
 

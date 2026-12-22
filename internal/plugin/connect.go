@@ -119,7 +119,7 @@ func proxyTLS(cfg *rest.Config) (*tls.Config, error) {
 
 // dialConsole opens a console WebSocket of a VM at the proxy with the
 // token of the user.
-func dialConsole(ctx context.Context, cfg *rest.Config, proxy *url.URL, namespace, name, console string) (*websocket.Conn, error) {
+func dialConsole(ctx context.Context, cfg *rest.Config, proxy *url.URL, namespace, name, console, flags string) (*websocket.Conn, error) {
 	authorization, err := bearerOf(ctx, cfg)
 	if err != nil {
 		return nil, err
@@ -163,11 +163,11 @@ func dialConsole(ctx context.Context, cfg *rest.Config, proxy *url.URL, namespac
 		return nil, fmt.Errorf("connect to %s: %w\nCheck that this machine reaches port 443 of %s", target.Host, err, target.Host)
 	}
 	defer response.Body.Close()
-	return nil, refusal(response, namespace, name, console)
+	return nil, refusal(response, namespace, name, console, flags)
 }
 
 // refusal explains why the proxy did not open the console.
-func refusal(response *http.Response, namespace, name, console string) error {
+func refusal(response *http.Response, namespace, name, console, flags string) error {
 	var body struct {
 		Message string `json:"message"`
 		Error   string `json:"error"`
@@ -184,7 +184,7 @@ func refusal(response *http.Response, namespace, name, console string) error {
 	case http.StatusForbidden:
 		hint = fmt.Sprintf("You need get on virtualmachines/console/%s in the namespace %s: ask for the role editor or owner of the project", console, namespace)
 	case http.StatusNotFound:
-		hint = fmt.Sprintf("See the virtual machines with kubectl get virtualmachines.bedrock.cloudyfolks.io -n %s", namespace)
+		hint = fmt.Sprintf("See the virtual machines with kubectl get virtualmachines.bedrock.cloudyfolks.io -n %s%s", namespace, flags)
 	}
 	return fmt.Errorf("console of %s/%s refused: %d %s\n%s", namespace, name, response.StatusCode, detail, hint)
 }

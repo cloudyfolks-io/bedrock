@@ -24,6 +24,7 @@ const nodeFenceUsage = `usage: bedrock node fence NAME [--confirm-powered-off] [
 
 type nodeFenceOptions struct {
 	program    string
+	flags      string
 	name       string
 	kubeconfig string
 	wait       time.Duration
@@ -117,13 +118,13 @@ func RunNodeFence(ctx context.Context, o nodeFenceOptions, deps NodeFenceDeps, s
 		annotations = map[string]string{v1alpha1.AnnotationUnfence: now}
 		prompt = fmt.Sprintf("Release %s although it did not report a new boot ID? Its Ceph blocklist and its out-of-service taint go, and pods start on it again. Do this only when you know that nothing of its old VMs and pods runs on it (it was restarted, or you stopped them). Type the host name to confirm: ", o.name)
 	case ready:
-		return fail(stderr, fmt.Errorf("%s is Ready: fencing is for a dead host. To take a working host out of service, drain it or use %s node remove", o.name, program))
+		return fail(stderr, fmt.Errorf("%s is Ready: fencing is for a dead host. To take a working host out of service, drain it or use %s node remove %s%s", o.name, program, o.name, o.flags))
 	case o.confirmOff:
 		annotations = map[string]string{v1alpha1.AnnotationFenceConfirmedOff: now, v1alpha1.AnnotationFenceConfirmedBy: deps.Who()}
 		prompt = fmt.Sprintf("Confirm that %s is POWERED OFF (or cut from the network and the storage) and stays so until you start it again. Bedrock then restarts its VMs and pods on other hosts. If %s still runs, two copies of a VM write the same disk and corrupt it. Type the host name to confirm: ", o.name, o.name)
 	default:
 		if host.Spec.BMC == nil {
-			return fail(stderr, fmt.Errorf("%s has no BMC (spec.bmc). Make sure that it is powered off, then run %s node fence %s --confirm-powered-off", o.name, program, o.name))
+			return fail(stderr, fmt.Errorf("%s has no BMC (spec.bmc). Make sure that it is powered off, then run %s node fence %s --confirm-powered-off%s", o.name, program, o.name, o.flags))
 		}
 		annotations = map[string]string{v1alpha1.AnnotationFenceRequested: now}
 		prompt = fmt.Sprintf("Power off %s now through its BMC (%s) and restart its VMs and pods on other hosts? Type the host name to confirm: ", o.name, host.Spec.BMC.Address)
@@ -142,7 +143,7 @@ func RunNodeFence(ctx context.Context, o nodeFenceOptions, deps NodeFenceDeps, s
 	if err := c.Patch(ctx, patched, client.MergeFrom(&host)); err != nil {
 		return fail(stderr, err)
 	}
-	fmt.Fprintf(stdout, "requested; the operator reports the progress in the status of Host %s (kubectl get host %s -o yaml)\n", o.name, o.name)
+	fmt.Fprintf(stdout, "requested; the operator reports the progress in the status of Host %s (kubectl get host %s -o yaml%s)\n", o.name, o.name, o.flags)
 	if o.wait <= 0 {
 		return 0
 	}
@@ -241,7 +242,7 @@ func followFence(ctx context.Context, c client.Client, o nodeFenceOptions, deps 
 		}
 		select {
 		case <-ctx.Done():
-			return fail(stderr, fmt.Errorf("still %q %s; the operator goes on. Follow it with kubectl get host %s -o yaml", phase, ended(ctx, o.wait), o.name))
+			return fail(stderr, fmt.Errorf("still %q %s; the operator goes on. Follow it with kubectl get host %s -o yaml%s", phase, ended(ctx, o.wait), o.name, o.flags))
 		case <-time.After(interval):
 		}
 	}

@@ -22,6 +22,7 @@ const nodeMaintenanceUsage = `usage: bedrock node maintenance on NAME [--wait] [
 
 type nodeMaintenanceOptions struct {
 	program    string
+	flags      string
 	action     string
 	name       string
 	kubeconfig string
@@ -112,7 +113,7 @@ func RunNodeMaintenance(ctx context.Context, o nodeMaintenanceOptions, deps Node
 		}
 	}
 	if !o.wait {
-		fmt.Fprintf(stdout, "follow it with %s node maintenance status %s\n", program, o.name)
+		fmt.Fprintf(stdout, "follow it with %s node maintenance status %s%s\n", program, o.name, o.flags)
 		return 0
 	}
 	return followMaintenance(ctx, c, o, deps, stdout, stderr)
@@ -153,7 +154,7 @@ func followMaintenance(ctx context.Context, c client.Client, o nodeMaintenanceOp
 		}
 		if host.Name != "" && maintenanceDone(host, on) {
 			if on {
-				fmt.Fprintf(stdout, "%s is in maintenance; end it with %s node maintenance off %s\n", o.name, programOr(o.program), o.name)
+				fmt.Fprintf(stdout, "%s is in maintenance; end it with %s node maintenance off %s%s\n", o.name, programOr(o.program), o.name, o.flags)
 			} else {
 				fmt.Fprintf(stdout, "%s is out of maintenance\n", o.name)
 			}
@@ -165,7 +166,7 @@ func followMaintenance(ctx context.Context, c client.Client, o nodeMaintenanceOp
 			if condition != nil {
 				state = condition.Reason
 			}
-			return fail(stderr, fmt.Errorf("%s %s; the operator goes on. Follow it with %s node maintenance status %s", state, ended(ctx, o.timeout), programOr(o.program), o.name))
+			return fail(stderr, fmt.Errorf("%s %s; the operator goes on. Follow it with %s node maintenance status %s%s", state, ended(ctx, o.timeout), programOr(o.program), o.name, o.flags))
 		case <-time.After(interval):
 		}
 	}

@@ -266,6 +266,34 @@ func TestConsoleSaysWhatToDo(t *testing.T) {
 	}
 }
 
+// A suggested command must not reach another cluster than the one that the
+// user named.
+func TestHintsKeepTheClusterFlags(t *testing.T) {
+	flags := Connection{Context: "other", Kubeconfig: "/tmp/my config", Namespace: "web"}.hintFlags()
+	const want = " --context other --kubeconfig '/tmp/my config'"
+	if flags != want {
+		t.Fatalf("flags %q", flags)
+	}
+	for _, c := range []struct {
+		status  int
+		running bool
+		phase   string
+		vm      string
+	}{{0, false, "Stopped", "web-1"}, {0, true, "Scheduling", "web-1"}, {0, true, "Running", "web-2"}, {http.StatusNotFound, true, "Running", "web-1"}} {
+		var paths []string
+		proxy := consoleProxy(t, c.status, &paths)
+		deps := vmDeps(signedIn(t, proxy), vmClient(t, c.phase, c.running, true), proxy, strings.NewReader(""), &terminal{})
+		deps.Flags = flags
+		var stderr bytes.Buffer
+		if code := console(context.Background(), deps, []string{c.vm}, io.Discard, &stderr); code != 1 || !strings.Contains(stderr.String(), want) {
+			t.Errorf("%+v: code %d stderr %q", c, code, stderr.String())
+		}
+	}
+	if got := nodeCommand(Connection{Context: "other"}, nil).command.Flags; got != " --context other" {
+		t.Errorf("node command flags %q", got)
+	}
+}
+
 func TestVNCServesALocalPortAndOpensAViewerOnlyWithTheFlag(t *testing.T) {
 	for _, args := range [][]string{{"web-1"}, {"web-1", "--open"}} {
 		var paths []string

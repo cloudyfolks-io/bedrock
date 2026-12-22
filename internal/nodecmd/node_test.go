@@ -11,6 +11,9 @@ import (
 	"testing"
 	"time"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	"github.com/cloudyfolks-io/bedrock/api/v1alpha1"
 	"github.com/cloudyfolks-io/bedrock/internal/operator"
 )
 
@@ -132,6 +135,42 @@ func TestPluginNodeCommandNamesItselfAndNeedsNoController(t *testing.T) {
 	command.Run(context.Background(), []string{"bogus"}, io.Discard, &stderr)
 	if !strings.Contains(stderr.String(), "kubectl bedrock node remove NAME") || !strings.Contains(stderr.String(), "kubectl bedrock node fence NAME") {
 		t.Fatalf("usage %q", stderr.String())
+	}
+}
+
+func TestSuggestedCommandsKeepTheCluster(t *testing.T) {
+	var removed []string
+	var program string
+	deps := nodeDeps(&removed, &operator.RemovalIncompleteError{Host: "n1", Step: "drain", Err: errors.New("timeout")})
+	deps.Stat, deps.Hostname = nil, nil
+	remove := deps.Remove
+	deps.Remove = func(ctx context.Context, env operator.RemoveEnv, name string) error {
+		program = env.Program
+		return remove(ctx, env, name)
+	}
+	const flags = " --context other"
+	run := func(command Command, args ...string) string {
+		var output bytes.Buffer
+		command.Program, command.Flags = "kubectl bedrock", flags
+		command.Run(context.Background(), args, &output, &output)
+		return output.String()
+	}
+	for _, c := range []struct{ output, want string }{
+		{run(Command{Remove: deps}, "remove", "n1", "--yes"), "kubectl bedrock node remove n1 --context other` again"},
+		{run(Command{Remove: deps}, "remove", "n1", "--dead"), "node remove n1 --dead --confirm-powered-off --context other"},
+		{run(Command{Maintenance: maintenanceDeps(maintenanceClient(t, &v1alpha1.Host{ObjectMeta: metav1.ObjectMeta{Name: "n3"}}))}, "maintenance", "on", "n3"), "node maintenance status n3 --context other"},
+		{run(Command{Maintenance: maintenanceDeps(maintenanceClient(t, &v1alpha1.Host{ObjectMeta: metav1.ObjectMeta{Name: "n3"}}))}, "maintenance", "on", "n3", "--wait", "--timeout", "20ms"), "node maintenance status n3 --context other"},
+		{run(Command{Fence: fenceDeps(fenceClient(t, true, true, nil), "")}, "fence", "n3"), "node remove n3 --context other"},
+		{run(Command{Fence: fenceDeps(fenceClient(t, false, false, nil), "")}, "fence", "n3"), "node fence n3 --confirm-powered-off --context other"},
+		{run(Command{Fence: fenceDeps(fenceClient(t, false, true, nil), "")}, "fence", "n3", "--yes", "--wait", "20ms"), "(kubectl get host n3 -o yaml --context other)"},
+		{run(Command{Fence: fenceDeps(fenceClient(t, false, true, nil), "")}, "fence", "n3", "--yes", "--wait", "20ms"), "Follow it with kubectl get host n3 -o yaml --context other"},
+	} {
+		if !strings.Contains(c.output, c.want) {
+			t.Errorf("output %q must say %q", c.output, c.want)
+		}
+	}
+	if program != "kubectl bedrock"+flags {
+		t.Errorf("the hints of the operator get %q", program)
 	}
 }
 

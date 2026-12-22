@@ -44,6 +44,7 @@ func kubeconfigFlag(flags *flag.FlagSet, program string, target *string) {
 
 type nodeRemoveOptions struct {
 	program    string
+	flags      string
 	name       string
 	kubeconfig string
 	timeout    time.Duration
@@ -65,7 +66,10 @@ type NodeRemoveDeps struct {
 
 // Command is "node ..." with its outside dependencies.
 type Command struct {
-	Program     string
+	Program string
+	// Flags select the cluster. They go behind each suggested command, with
+	// a space in front, so that it reaches the same one.
+	Flags       string
 	Maintenance NodeMaintenanceDeps
 	Fence       NodeFenceDeps
 	Remove      NodeRemoveDeps
@@ -78,6 +82,7 @@ func (c Command) Run(ctx context.Context, args []string, stdout, stderr io.Write
 		if err != nil {
 			return 2
 		}
+		o.flags = c.Flags
 		return RunNodeMaintenance(ctx, o, c.Maintenance, stdout, stderr)
 	}
 	if len(args) > 0 && (args[0] == "fence" || args[0] == "unfence") {
@@ -85,6 +90,7 @@ func (c Command) Run(ctx context.Context, args []string, stdout, stderr io.Write
 		if err != nil {
 			return 2
 		}
+		o.flags = c.Flags
 		return RunNodeFence(ctx, o, c.Fence, stdout, stderr)
 	}
 	if len(args) == 0 || args[0] != "remove" {
@@ -95,6 +101,7 @@ func (c Command) Run(ctx context.Context, args []string, stdout, stderr io.Write
 	if err != nil {
 		return 2
 	}
+	o.flags = c.Flags
 	return RunNodeRemove(ctx, o, c.Remove, stdout, stderr)
 }
 
@@ -140,7 +147,7 @@ func RunNodeRemove(ctx context.Context, o nodeRemoveOptions, deps NodeRemoveDeps
 		}
 	}
 	if o.dead && !o.confirmOff {
-		return fail(stderr, fmt.Errorf("--dead removes a host that is down. Make sure that %s is powered off (or cut from every network), then run %s node remove %s --dead --confirm-powered-off", o.name, program, o.name))
+		return fail(stderr, fmt.Errorf("--dead removes a host that is down. Make sure that %s is powered off (or cut from every network), then run %s node remove %s --dead --confirm-powered-off%s", o.name, program, o.name, o.flags))
 	}
 	if o.confirmOff && !o.dead {
 		return fail(stderr, errors.New("--confirm-powered-off goes with --dead"))
@@ -155,7 +162,9 @@ func RunNodeRemove(ctx context.Context, o nodeRemoveOptions, deps NodeRemoveDeps
 		return fail(stderr, err)
 	}
 	env.Dead = o.dead
-	env.Program = program
+	// The hints of the operator put the flags right behind the program,
+	// where the plugin takes them too.
+	env.Program = program + o.flags
 	ctx, cancel := context.WithTimeout(ctx, o.timeout)
 	defer cancel()
 	if err := deps.Remove(ctx, env, o.name); err != nil {
@@ -171,7 +180,7 @@ func RunNodeRemove(ctx context.Context, o nodeRemoveOptions, deps NodeRemoveDeps
 				fmt.Fprintf(stderr, "%v\nNothing was changed. Fix the problems above before you remove %s.\n", err, o.name)
 			}
 		case errors.As(err, &incomplete):
-			fmt.Fprintf(stderr, "%v\nThe removal of %s has started. Run `%s node remove %s` again to continue.\n", err, o.name, program, o.name)
+			fmt.Fprintf(stderr, "%v\nThe removal of %s has started. Run `%s node remove %s%s` again to continue.\n", err, o.name, program, o.name, o.flags)
 		default:
 			fmt.Fprintf(stderr, "%v\nThe removal of %s did not start.\n", err, o.name)
 		}

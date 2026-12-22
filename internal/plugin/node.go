@@ -50,6 +50,7 @@ func nodeCommand(conn Connection, stdin *os.File) interruptibleNode {
 	}
 	return interruptibleNode{nodecmd.Command{
 		Program:     program,
+		Flags:       conn.hintFlags(),
 		Maintenance: nodecmd.NodeMaintenanceDeps{Client: newClient, Now: time.Now},
 		Fence:       nodecmd.NodeFenceDeps{Client: newClient, Now: time.Now, Who: nodecmd.WhoAmI, Stdin: stdin},
 		Remove:      nodecmd.NodeRemoveDeps{Env: removeEnv, Remove: operator.RemoveHost, Stdin: stdin},

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"regexp"
 	"strings"
 )
 
@@ -60,6 +61,28 @@ type Connection struct {
 	Kubeconfig string
 	Context    string
 	Namespace  string
+}
+
+var shellSafe = regexp.MustCompile(`^[A-Za-z0-9_./:@,+-]+$`)
+
+func shellWord(value string) string {
+	if shellSafe.MatchString(value) {
+		return value
+	}
+	return "'" + strings.ReplaceAll(value, "'", `'\''`) + "'"
+}
+
+// hintFlags are the flags that a suggested command needs to reach the same
+// cluster. The namespace is not among them: each hint names it.
+func (c Connection) hintFlags() string {
+	var flags string
+	if c.Context != "" {
+		flags += " --context " + shellWord(c.Context)
+	}
+	if c.Kubeconfig != "" {
+		flags += " --kubeconfig " + shellWord(c.Kubeconfig)
+	}
+	return flags
 }
 
 // connectionFlags takes the flags of Connection out of args, wherever they

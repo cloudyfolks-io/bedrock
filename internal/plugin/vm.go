@@ -44,10 +44,12 @@ type VMDeps struct {
 	// terminal.
 	Raw  func() (restore func(), err error)
 	Open func(url string) error
+	// Flags are Connection.hintFlags.
+	Flags string
 }
 
 func defaultVMDeps(conn Connection, stdin *os.File) VMDeps {
-	return VMDeps{Load: conn.load, Client: apiClient, Proxy: proxyOf, Stdin: stdin, Raw: func() (func(), error) { return rawTerminal(stdin) }, Open: openURL}
+	return VMDeps{Load: conn.load, Client: apiClient, Proxy: proxyOf, Stdin: stdin, Flags: conn.hintFlags(), Raw: func() (func(), error) { return rawTerminal(stdin) }, Open: openURL}
 }
 
 func rawTerminal(stdin *os.File) (func(), error) {
@@ -97,12 +99,12 @@ func apiClient(cfg *rest.Config) (client.Client, error) {
 }
 
 // runningVM checks with the rights of the user that the VM has a console.
-func runningVM(ctx context.Context, c client.Client, namespace, name string) error {
+func runningVM(ctx context.Context, c client.Client, namespace, name, flags string) error {
 	var vm v1alpha1.VirtualMachine
 	err := c.Get(ctx, client.ObjectKey{Namespace: namespace, Name: name}, &vm)
 	switch {
 	case apierrors.IsNotFound(err):
-		return fmt.Errorf("no virtual machine %q in the namespace %s\nList them with kubectl get virtualmachines.bedrock.cloudyfolks.io -n %s, or pass -n", name, namespace, namespace)
+		return fmt.Errorf("no virtual machine %q in the namespace %s\nList them with kubectl get virtualmachines.bedrock.cloudyfolks.io -n %s%s, or pass -n", name, namespace, namespace, flags)
 	case err != nil:
 		return err
 	}
@@ -110,9 +112,9 @@ func runningVM(ctx context.Context, c client.Client, namespace, name string) err
 	case v1alpha1.VMPhaseRunning, v1alpha1.VMPhaseMigrating:
 		return nil
 	}
-	hint := fmt.Sprintf("Wait with kubectl get virtualmachines.bedrock.cloudyfolks.io %s -n %s -w", name, namespace)
+	hint := fmt.Sprintf("Wait with kubectl get virtualmachines.bedrock.cloudyfolks.io %s -n %s -w%s", name, namespace, flags)
 	if !vm.Spec.Running {
-		hint = fmt.Sprintf(`Start it with kubectl patch virtualmachines.bedrock.cloudyfolks.io %s -n %s --type merge -p '{"spec":{"running":true}}'`, name, namespace)
+		hint = fmt.Sprintf(`Start it with kubectl patch virtualmachines.bedrock.cloudyfolks.io %s -n %s --type merge -p '{"spec":{"running":true}}'%s`, name, namespace, flags)
 	}
 	return fmt.Errorf("the virtual machine %s/%s is %q and must be Running\n%s", namespace, name, vm.Status.Phase, hint)
 }
@@ -123,6 +125,7 @@ type vmTarget struct {
 	namespace string
 	name      string
 	client    client.Client
+	flags     string
 }
 
 func (d VMDeps) target(ctx context.Context, name string) (vmTarget, error) {
@@ -138,14 +141,14 @@ func (d VMDeps) target(ctx context.Context, name string) (vmTarget, error) {
 	if err != nil {
 		return vmTarget{}, err
 	}
-	if err := runningVM(ctx, c, namespace, name); err != nil {
+	if err := runningVM(ctx, c, namespace, name, d.Flags); err != nil {
 		return vmTarget{}, err
 	}
-	return vmTarget{cfg: cfg, proxy: proxy, namespace: namespace, name: name, client: c}, nil
+	return vmTarget{cfg: cfg, proxy: proxy, namespace: namespace, name: name, client: c, flags: d.Flags}, nil
 }
 
 func (t vmTarget) dial(ctx context.Context, console string) (*websocket.Conn, error) {
-	return dialConsole(ctx, t.cfg, t.proxy, t.namespace, t.name, console)
+	return dialConsole(ctx, t.cfg, t.proxy, t.namespace, t.name, console, t.flags)
 }
 
 func console(ctx context.Context, deps VMDeps, args []string, stdout, stderr io.Writer) int {
