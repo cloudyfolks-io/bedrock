@@ -2,6 +2,7 @@ package proxy
 
 import (
 	"context"
+	"log/slog"
 	"net/http"
 	"strings"
 	"sync"
@@ -21,8 +22,9 @@ import (
 )
 
 const (
-	identityCacheLife = 30 * time.Second
-	maxSubSegments    = 2
+	identityCacheLife      = 30 * time.Second
+	maxSubSegments         = 2
+	portForwardSubresource = "portforward"
 )
 
 type User struct {
@@ -91,6 +93,13 @@ func SubresourceRouter(subs *Subresources, u *Upstream, privileged client.Client
 			return
 		}
 		if !allowed {
+			// The logs name who was refused. The answer does not depend on it.
+			if user, err := identities.userOf(r.Context(), reviews, caller); err == nil {
+				noteUser(r.Context(), user.Name)
+				if target.subresource == portForwardSubresource {
+					slog.InfoContext(r.Context(), "port forward refused", forwardAttributes(user, target, r)...)
+				}
+			}
 			httpjson.WriteError(w, http.StatusForbidden, "forbidden")
 			return
 		}
@@ -102,6 +111,10 @@ func SubresourceRouter(subs *Subresources, u *Upstream, privileged client.Client
 		noteUser(r.Context(), user.Name)
 		handler(r.Context(), privileged, target.key, w, r.WithContext(WithUser(r.Context(), user)))
 	})
+}
+
+func forwardAttributes(user User, target subresourceTarget, r *http.Request) []any {
+	return []any{"user", user.Name, "namespace", target.key.Namespace, "vm", target.key.Name, "port", r.URL.Query().Get("port")}
 }
 
 func SubresourceVerb(plural, subresource, method string) string {
