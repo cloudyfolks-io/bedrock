@@ -178,13 +178,13 @@ To let a kept image go, change or delete the objects that need it, or restart th
 An object needs an image when a string in it names the image, also as separate `repository` and `tag` fields. The operator reads:
 
 - Pods that can still run, and the templates of Deployments, StatefulSets, DaemonSets, ReplicaSets, ReplicationControllers, CronJobs, unfinished Jobs and PodTemplates, also at zero replicas or suspended;
-- the ControllerRevisions and old ReplicaSets of the workloads of projects. Those of the components of Bedrock do not count, as Bedrock does not roll its components back;
+- the ControllerRevisions and old ReplicaSets of the workloads of projects. Those of the components of Bedrock do not count, as Bedrock does not roll its components back. What runs in a project for Bedrock, such as the control plane and etcd of a KubernetesCluster, counts like any workload of that project, so an old image of it stays while such a revision exists;
 - every ConfigMap;
 - every custom resource, for example virtual machines and their snapshots, KubeVirt, CDI, Rook, database and catalog objects, Containers, Builds, Addons and Settings.
 
 Some controllers make an image from a version. A k0s version, such as that of a KubernetesCluster or each one in the Setting `clusters.versions`, keeps `quay.io/k0sproject/k0s` of that version, also while the tenant cluster is suspended. While that Setting is `any`, every `quay.io/k0sproject/k0s` image stays. A version in KubeVirt, CDI, AAQ, Prometheus, Alertmanager or ThanosRuler keeps the images of that version from their repositories.
 
-The operator removes nothing while a Host does not run its release and k0s, or is in maintenance, or while a kind cannot be read. It reads the custom resources of the components that Bedrock installs and of the database engines. A CustomResourceDefinition that you added yourself is a kind that it does not know, so as long as one exists, every old image stays and `message` names the kind. Definitions of k0s autopilot are the exception: they name no image.
+The operator removes nothing while a Host does not run its release and k0s, or is in maintenance, or while a kind cannot be read. It reads the custom resources of the components that Bedrock installs and of the database engines. A CustomResourceDefinition of no component of the running release, one that you added or one that an earlier release left behind, is a kind that it does not know. As long as one exists, every old image stays and `message` names the kind. You can delete a definition that an earlier release left behind once it has no objects: deleting a definition deletes its objects. Definitions of k0s autopilot are the exception: they name no image.
 
 The operator does not read Secrets or the contents of a Velero backup. An image that only a Secret names, or only a workload inside a backup that you made yourself, does not count.
 
