@@ -86,6 +86,9 @@ func LoadBuildConfig(path string) (BuildConfig, error) {
 	if err := sigyaml.UnmarshalStrict(raw, &cfg); err != nil {
 		return BuildConfig{}, fmt.Errorf("parse %s: %w", path, err)
 	}
+	if err := checkVersionsAreQuoted(raw); err != nil {
+		return BuildConfig{}, fmt.Errorf("parse %s: %w", path, err)
+	}
 	seen := map[string]struct{}{}
 	for _, component := range cfg.Components {
 		if !validComponentName(component) {
@@ -143,6 +146,34 @@ func validComponentName(component ComponentConfig) bool {
 }
 
 var addonVersionPattern = regexp.MustCompile(`^[0-9]+(\.[0-9]+)?$`)
+
+// checkVersionsAreQuoted refuses a version that YAML does not read as a
+// string. It reads 1.20 as the number 1.2, and the decode into a string field
+// keeps that without an error.
+func checkVersionsAreQuoted(raw []byte) error {
+	var written struct {
+		Components []struct {
+			Name     string `json:"name"`
+			Versions []struct {
+				Version any   `json:"version"`
+				From    []any `json:"from"`
+			} `json:"versions"`
+		} `json:"components"`
+	}
+	if err := sigyaml.Unmarshal(raw, &written); err != nil {
+		return err
+	}
+	for _, component := range written.Components {
+		for _, version := range component.Versions {
+			for _, line := range append(version.From, version.Version) {
+				if _, ok := line.(string); !ok {
+					return fmt.Errorf("component %q: write versions in quotes, YAML reads %v as something else than a string", component.Name, line)
+				}
+			}
+		}
+	}
+	return nil
+}
 
 func checkVersions(component ComponentConfig) error {
 	if len(component.Versions) == 0 {

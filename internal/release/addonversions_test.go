@@ -194,6 +194,10 @@ func TestLoadBuildConfigRefusesABadAddonCatalog(t *testing.T) {
 		"part with addon":  {catalog("      - version: \"1.0\"\n        parts:\n          - {name: demo, addon: true}\n"), "part"},
 		"part bad name":    {catalog("      - version: \"1.0\"\n        parts:\n          - {name: ../demo}\n"), "part"},
 		"a second version": {catalog(version("1.0", ""), version("1.1", "")), "one version"},
+		// YAML reads these as the numbers 1.2 and 2.
+		"unquoted version": {catalog("      - version: 1.20\n        parts:\n" + part), "quotes"},
+		"unquoted major":   {catalog("      - version: 2.0\n        parts:\n" + part), "quotes"},
+		"unquoted from":    {catalog(version("1.3", "        from: [1.20]\n")), "quotes"},
 	}
 	for name, tc := range cases {
 		path := filepath.Join(t.TempDir(), "components.yaml")
