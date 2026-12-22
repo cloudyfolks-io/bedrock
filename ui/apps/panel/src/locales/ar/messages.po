@@ -2041,6 +2041,9 @@ msgstr "لا توجد مشاريع لهذا المستأجر."
 msgid "tenantDetail.quota.bytes"
 msgstr "{number} {unit, select, KiB {كيبي بايت} MiB {ميبي بايت} GiB {غيبي بايت} TiB {تيبي بايت} PiB {بيبي بايت} other {بايت}}"
 
+msgid "tenantDetail.quota.fileStorage"
+msgstr "تخزين الملفات"
+
 msgid "tenantDetail.quota.noUsage"
 msgstr "{resource}: الحد {limit} (بيانات الاستخدام غير متاحة)"
 

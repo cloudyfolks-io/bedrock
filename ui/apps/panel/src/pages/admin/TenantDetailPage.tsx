@@ -24,6 +24,7 @@ const quotaLabels = {
   cpu: msg({ id: "wizard.cores", message: "CPU cores" }),
   memory: msg({ id: "col.memory", message: "Memory" }),
   storage: msg({ id: "tenantDetail.quota.storage", message: "Storage" }),
+  fileStorage: msg({ id: "tenantDetail.quota.fileStorage", message: "File storage" }),
   projects: msg({ id: "tenantDetail.projects", message: "Projects" }),
   elasticIPs: msg({ id: "nav.item.elasticIps", message: "Elastic IPs" }),
 };
@@ -56,7 +57,7 @@ function QuotaRows({ tenant }: { tenant: KubeObject }) {
   }
   function formatAmount(key: keyof typeof quotaLabels, value: number, raw: unknown): string {
     if (!Number.isFinite(value)) return typeof raw === "string" ? raw : "—";
-    if (key !== "memory" && key !== "storage") return formatNumber(value, locale);
+    if (key !== "memory" && key !== "storage" && key !== "fileStorage") return formatNumber(value, locale);
     const [number = "", unit = "B"] = formatBytes(value, locale).split(" ");
     return i18n._({ ...quotaBytes, values: { number, unit } });
   }
