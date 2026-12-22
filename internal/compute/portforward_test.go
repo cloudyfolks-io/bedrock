@@ -283,6 +283,13 @@ func TestPortForwardCarriesBytesThroughARelayPod(t *testing.T) {
 	rig.requireNoRelay(t)
 }
 
+func TestForwardAddressIsOnTheFirstEffectiveNetwork(t *testing.T) {
+	vm := computev1.VirtualMachine{Status: computev1.VirtualMachineStatus{Addresses: []computev1.VMAddress{{Subnet: DefaultSubnetName, IP: "10.0.0.5"}}}}
+	if subnet, address, found := forwardAddress(vm); !found || subnet != DefaultSubnetName || address != "10.0.0.5" {
+		t.Fatalf("a VM without spec.networks is on the default subnet: %q %q %v", subnet, address, found)
+	}
+}
+
 func TestPortForwardRefusesBeforeItMakesAPod(t *testing.T) {
 	rig := newForwardRig(t, true, unchanged)
 	for _, port := range []string{"", "0", "65536", "x", "-1"} {

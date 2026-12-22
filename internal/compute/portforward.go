@@ -147,12 +147,12 @@ func (f *Forwarder) Handle(ctx context.Context, c client.Client, key client.Obje
 		writeError(w, badRequest("port must be a TCP port from 1 to 65535"))
 		return
 	}
-	release, err := f.acquire(user.Name)
+	done, err := f.acquire(user.Name)
 	if err != nil {
 		writeError(w, err)
 		return
 	}
-	defer release()
+	defer done()
 	target := forward{user: user.Name, key: key, port: port}
 	if err := f.serve(ctx, c, target, w, r); err != nil {
 		slog.WarnContext(ctx, "port forward failed", append(target.attributes(), "error", err)...)
@@ -188,10 +188,7 @@ func unavailable(format string, args ...any) error {
 // forwardAddress is the address of the VM on its first network, which has its
 // default route.
 func forwardAddress(vm computev1.VirtualMachine) (subnet, address string, found bool) {
-	if len(vm.Spec.Networks) == 0 {
-		return "", "", false
-	}
-	subnet = vm.Spec.Networks[0].SubnetRef
+	subnet = EffectiveNetworks(vm)[0].SubnetRef
 	index := slices.IndexFunc(vm.Status.Addresses, func(a computev1.VMAddress) bool {
 		parsed, err := netip.ParseAddr(a.IP)
 		return a.Subnet == subnet && err == nil && parsed.Is4()
