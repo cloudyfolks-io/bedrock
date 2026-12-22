@@ -122,10 +122,27 @@ func RunAuthnServe(ctx context.Context, args []string, deps AuthnDeps, stdout, s
 	if err != nil {
 		return fail(stderr, err)
 	}
+	// The checks of 10000 users must not wait in the queue of the client that
+	// reads the webhook bearer.
+	checker, err := client.New(tuned, client.Options{Scheme: scheme})
+	if err != nil {
+		return fail(stderr, err)
+	}
+	upstream := &housekeeping.Upstream{Client: checker, Dial: methods.DialLDAP, RelyingParty: server.RelyingParties(checker), Clock: time.Now}
 	background := make(chan error, 1)
-	go func() { background <- housekeeping.Run(ctx, tuned, c, podIdentity(), housekeepingEvery) }()
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		background <- housekeeping.Run(ctx, tuned, c, podIdentity(), housekeepingEvery, upstream)
+	}()
 	fmt.Fprintf(stdout, "authn serving on %s\n", listener.Addr())
-	return serveTLS(ctx, listener, handler, certificate, background, stderr)
+	code := serveTLS(ctx, listener, handler, certificate, background, stderr)
+	// A rotation in flight stores its token before the process ends.
+	select {
+	case <-stopped:
+	case <-time.After(drainTimeout):
+	}
+	return code
 }
 
 func parseServeFlags(args []string, stderr io.Writer) (serveOptions, error) {

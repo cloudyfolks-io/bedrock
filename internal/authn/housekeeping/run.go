@@ -23,7 +23,9 @@ const (
 	retryPeriod   = 2 * time.Second
 )
 
-func Run(ctx context.Context, cfg *rest.Config, c client.Client, identity string, interval time.Duration) error {
+// Run does the periodic work of the replica that leads. upstream is nil when
+// nothing checks the accounts at the identity providers.
+func Run(ctx context.Context, cfg *rest.Config, c client.Client, identity string, interval time.Duration, upstream *Upstream) error {
 	clientset, err := kubernetes.NewForConfig(cfg)
 	if err != nil {
 		return err
@@ -42,7 +44,12 @@ func Run(ctx context.Context, cfg *rest.Config, c client.Client, identity string
 			ReleaseOnCancel: true,
 			Name:            LeaseName,
 			Callbacks: leaderelection.LeaderCallbacks{
-				OnStartedLeading: func(leading context.Context) { lead(leading, c, interval) },
+				OnStartedLeading: func(leading context.Context) {
+					if upstream != nil {
+						go upstream.run(leading)
+					}
+					lead(leading, c, interval)
+				},
 				OnStoppedLeading: func() {},
 			},
 		})
@@ -50,6 +57,9 @@ func Run(ctx context.Context, cfg *rest.Config, c client.Client, identity string
 			return err
 		}
 		elector.Run(ctx)
+	}
+	if upstream != nil {
+		upstream.wait()
 	}
 	return nil
 }

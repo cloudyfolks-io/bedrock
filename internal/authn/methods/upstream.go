@@ -13,6 +13,7 @@ import (
 
 	commonv1 "github.com/cloudyfolks-io/bedrock/api/common/v1alpha1"
 	iamv1 "github.com/cloudyfolks-io/bedrock/api/iam/v1alpha1"
+	"github.com/cloudyfolks-io/bedrock/internal/authn/policy"
 	"github.com/cloudyfolks-io/bedrock/internal/release"
 )
 
@@ -67,6 +68,16 @@ func confirmUpstream(ctx context.Context, c client.Client, name, subject string,
 	return confirmed, err
 }
 
+// ClaimedGroups gives the Bedrock groups of an ID token. found is false when
+// the token says nothing about groups.
+func ClaimedGroups(provider iamv1.IdentityProvider, claims map[string]any) ([]string, bool) {
+	claim, found := claims[stringOr(provider.Spec.OIDC.GroupsClaim, "groups")]
+	if !found {
+		return nil, false
+	}
+	return policy.MapGroups(provider.Spec.GroupMapping, claimStrings(claim)), true
+}
+
 // UpstreamSecretName names the Secret with the refresh token that the provider
 // of a user gave.
 func UpstreamSecretName(user string) string {
@@ -112,9 +123,9 @@ func upstreamSecret(user iamv1.User, provider iamv1.OIDCProvider, token string) 
 	}
 }
 
-// keepUpstreamGrant stores the grant of a new sign-in. A sign-in without a
+// KeepUpstreamGrant stores the grant of a new sign-in. A sign-in without a
 // refresh token drops the old one, which belongs to an older grant.
-func keepUpstreamGrant(ctx context.Context, c client.Client, user iamv1.User, provider iamv1.OIDCProvider, token string) error {
+func KeepUpstreamGrant(ctx context.Context, c client.Client, user iamv1.User, provider iamv1.OIDCProvider, token string) error {
 	desired := upstreamSecret(user, provider, token)
 	if token == "" {
 		return client.IgnoreNotFound(c.Delete(ctx, desired))

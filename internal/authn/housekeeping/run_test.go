@@ -46,7 +46,7 @@ func eventually(t *testing.T, what string, condition func() bool) {
 func runner(ctx context.Context, cfg *rest.Config, c client.Client, identity string) <-chan error {
 	done := make(chan error, 1)
 	go func() {
-		done <- Run(ctx, cfg, c, identity, 200*time.Millisecond)
+		done <- Run(ctx, cfg, c, identity, 200*time.Millisecond, nil)
 	}()
 	return done
 }

@@ -249,11 +249,13 @@ func (m oidcMethod) Complete(ctx context.Context, flow Flow, user iamv1.User, an
 	if err != nil {
 		return Result{}, err
 	}
-	provisioned, err = confirmUpstream(ctx, m.client, provisioned.Name, identity.Subject, flow.Now)
-	if err != nil {
+	// The grant comes first: a check that sees the new confirmation then also
+	// sees the new token.
+	if err := KeepUpstreamGrant(ctx, m.client, provisioned, *current.Spec.OIDC, tokens.RefreshToken); err != nil {
 		return Result{}, err
 	}
-	if err := keepUpstreamGrant(ctx, m.client, provisioned, *current.Spec.OIDC, tokens.RefreshToken); err != nil {
+	provisioned, err = confirmUpstream(ctx, m.client, provisioned.Name, identity.Subject, flow.Now)
+	if err != nil {
 		return Result{}, err
 	}
 	amr := append(UpstreamAMR(claims), "fed")
