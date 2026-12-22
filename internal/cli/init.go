@@ -38,6 +38,7 @@ import (
 	"github.com/cloudyfolks-io/bedrock/internal/config"
 	"github.com/cloudyfolks-io/bedrock/internal/encryption"
 	"github.com/cloudyfolks-io/bedrock/internal/host"
+	"github.com/cloudyfolks-io/bedrock/internal/hostpaths"
 	"github.com/cloudyfolks-io/bedrock/internal/k0s"
 	"github.com/cloudyfolks-io/bedrock/internal/operator"
 	"github.com/cloudyfolks-io/bedrock/internal/preflight"
@@ -52,8 +53,9 @@ const (
 	monitoringStackGroup = "kube-prometheus-stack"
 )
 
+var authnBootstrapDir = hostpaths.Rel(hostpaths.AuthnBootstrapDir)
+
 const (
-	authnBootstrapDir       = "var/lib/bedrock/authn"
 	bootstrapCACert         = "ca.crt"
 	bootstrapCAKey          = "ca.key"
 	bootstrapBearer         = "webhook-token"
@@ -95,11 +97,11 @@ func parseInitFlags(args []string, stderr io.Writer) (initOptions, error) {
 	flags.StringVar(&o.releaseDir, "release-dir", "", "release directory, default is extracted from the image")
 	flags.StringVar(&o.image, "image", "ghcr.io/cloudyfolks-io/bedrock:"+Version, "bedrock image")
 	flags.StringVar(&o.imagesDir, "images-dir", "", "directory of image tarballs to preload")
-	flags.StringVar(&o.dataDir, "data-dir", "/var/lib/k0s", "k0s data directory")
+	flags.StringVar(&o.dataDir, "data-dir", hostpaths.K0sDataDir, "k0s data directory")
 	flags.StringVar(&o.k0sBin, "k0s-bin", k0s.DefaultBinary, "k0s binary path")
 	flags.StringVar(&o.k0sBaseURL, "k0s-base-url", release.DefaultK0sBaseURL, "k0s download base url")
 	flags.StringVar(&o.bundle, "bundle", "", "install from this bundle archive")
-	flags.StringVar(&o.workDir, "work-dir", "/var/lib/bedrock", "directory for extracted bundles")
+	flags.StringVar(&o.workDir, "work-dir", hostpaths.StateDir, "directory for extracted bundles")
 	flags.DurationVar(&o.timeout, "timeout", 30*time.Minute, "overall timeout")
 	flags.Var(&o.kubelet, "kubelet-setting", "kubelet setting as key=value, repeatable")
 	if err := flags.Parse(args); err != nil {
@@ -217,7 +219,7 @@ func RunInit(ctx context.Context, args []string, deps InitDeps, stdout, stderr i
 		}
 	}
 
-	configPath := filepath.Join(deps.Root, "etc", "k0s", "k0s.yaml")
+	configPath := filepath.Join(deps.Root, hostpaths.K0sConfigFile)
 	if err := checkK0sNetworks(configPath, o.dataDir, running, config.NetworksOf(cfg)); err != nil {
 		return fail(stderr, err)
 	}
@@ -313,7 +315,7 @@ func RunInit(ctx context.Context, args []string, deps InitDeps, stdout, stderr i
 
 	if o.imagesDir != "" {
 		step(stdout, "preloading images from %s", o.imagesDir)
-		n, err := release.PreloadImages(o.imagesDir, filepath.Join(o.dataDir, "images"))
+		n, err := release.PreloadImages(o.imagesDir, hostpaths.K0sImagesDir(o.dataDir))
 		if err != nil {
 			return fail(stderr, err)
 		}
@@ -364,7 +366,7 @@ func RunInit(ctx context.Context, args []string, deps InitDeps, stdout, stderr i
 		return fail(stderr, err)
 	}
 
-	c, err := deps.NewClient(filepath.Join(o.dataDir, "pki", "admin.conf"))
+	c, err := deps.NewClient(hostpaths.AdminKubeconfig(o.dataDir))
 	if err != nil {
 		return fail(stderr, err)
 	}
@@ -462,7 +464,7 @@ func RunInit(ctx context.Context, args []string, deps InitDeps, stdout, stderr i
 		return fail(stderr, err)
 	}
 	fmt.Fprintf(stdout, "cluster %s ready\n", bundle.Spec.Version)
-	fmt.Fprintf(stdout, "kubeconfig: %s\n", filepath.Join(o.dataDir, "pki", "admin.conf"))
+	fmt.Fprintf(stdout, "kubeconfig: %s\n", hostpaths.AdminKubeconfig(o.dataDir))
 	fmt.Fprintf(stdout, "join nodes with: bedrock token create --roles %s\n", strings.Join(cfg.Spec.Roles, ","))
 	printOperationalWarnings(stdout, settingValues)
 	removeBundleDir(bundleDir)
@@ -510,7 +512,7 @@ func installAgent(ctx context.Context, deps InitDeps, dataDir string) error {
 	if err := host.InstallBinary(self, filepath.Join(deps.Root, host.DefaultAgentBinary)); err != nil {
 		return err
 	}
-	return host.EnsureAgentUnit(ctx, deps.Exec, deps.Root, host.DefaultAgentBinary, filepath.Join(dataDir, "kubelet.conf"))
+	return host.EnsureAgentUnit(ctx, deps.Exec, deps.Root, host.DefaultAgentBinary, hostpaths.KubeletKubeconfig(dataDir))
 }
 
 func clusterVars(ctx context.Context, c client.Client, bundle release.Bundle, vip string) (map[string]string, error) {
@@ -659,7 +661,7 @@ func writeK0sConfig(path string, cfg platformv1.ClusterConfig, address string, e
 // removes the data directory, so the k0s.yaml of a reset host belongs to no
 // cluster and a new init may choose other networks.
 func checkK0sNetworks(path, dataDir string, running bool, networks config.Networks) error {
-	installed, err := dirExists(filepath.Join(dataDir, "etcd"))
+	installed, err := dirExists(hostpaths.EtcdDataDir(dataDir))
 	if err != nil {
 		return err
 	}
@@ -986,7 +988,7 @@ func checkRunningInit(ctx context.Context, k0sClient k0s.Client, newClient func(
 	if err := k0sClient.WaitReady(readyCtx); err != nil {
 		return err
 	}
-	c, err := newClient(filepath.Join(dataDir, "pki", "admin.conf"))
+	c, err := newClient(hostpaths.AdminKubeconfig(dataDir))
 	if err != nil {
 		return err
 	}

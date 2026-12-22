@@ -17,6 +17,7 @@ import (
 	"github.com/cloudyfolks-io/bedrock/internal/authn/apiserver"
 	"github.com/cloudyfolks-io/bedrock/internal/config"
 	"github.com/cloudyfolks-io/bedrock/internal/host"
+	"github.com/cloudyfolks-io/bedrock/internal/hostpaths"
 	"github.com/cloudyfolks-io/bedrock/internal/k0s"
 	"github.com/cloudyfolks-io/bedrock/internal/settings"
 )
@@ -32,7 +33,7 @@ func tokenCommand(args []string, stdout, stderr io.Writer) int {
 	flags.SetOutput(stderr)
 	roleList := flags.String("roles", "", "comma separated roles for the joining node")
 	expiry := flags.String("expiry", "1h", "token validity")
-	kubeconfig := flags.String("kubeconfig", "/var/lib/k0s/pki/admin.conf", "admin kubeconfig")
+	kubeconfig := flags.String("kubeconfig", hostpaths.AdminKubeconfig(hostpaths.K0sDataDir), "admin kubeconfig")
 	k0sBin := flags.String("k0s-bin", k0s.DefaultBinary, "k0s binary path")
 	if err := flags.Parse(args[1:]); err != nil {
 		return 2
@@ -51,7 +52,7 @@ func tokenCommand(args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		return fail(stderr, err)
 	}
-	token, err := buildToken(context.Background(), c, k0s.Client{Exec: host.RealExec{}, Binary: *k0sBin}, nodeRoles, *expiry, "/etc/k0s/k0s.yaml", apiserver.Dir)
+	token, err := buildToken(context.Background(), c, k0s.Client{Exec: host.RealExec{}, Binary: *k0sBin}, nodeRoles, *expiry, hostpaths.K0sConfigFile, apiserver.Dir)
 	if err != nil {
 		return fail(stderr, err)
 	}

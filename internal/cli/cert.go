@@ -10,22 +10,26 @@ import (
 	"strings"
 	"time"
 
+	"github.com/cloudyfolks-io/bedrock/internal/hostpaths"
 	"github.com/cloudyfolks-io/bedrock/internal/k0s"
 )
 
-const certUsage = `usage:
-  bedrock cert renew-ca [--pki-dir /var/lib/k0s/pki] [--validity 87600h]
+var certUsage = `usage:
+  bedrock cert renew-ca [--pki-dir ` + defaultPKIDir + `] [--validity 87600h]
       Renew the k0s CA certificates of this controller with their keys.
   bedrock cert renew-ca --cert FILE --key FILE --out FILE [--validity 87600h]
       Renew one CA certificate with its key (bedrock-ca).
-  bedrock cert install-ca --from DIR [--pki-dir /var/lib/k0s/pki]
+  bedrock cert install-ca --from DIR [--pki-dir ` + defaultPKIDir + `]
       Put renewed k0s CA certificates from DIR on this host.
 `
 
+var (
+	defaultPKIDir = hostpaths.PKIDir(hostpaths.K0sDataDir)
+	defaultK0sDir = hostpaths.K0sDataDir
+	caBackupRoot  = hostpaths.CABackupDir
+)
+
 const (
-	defaultPKIDir    = "/var/lib/k0s/pki"
-	defaultK0sDir    = "/var/lib/k0s"
-	caBackupRoot     = "/var/lib/bedrock/ca-backup"
 	caBackupStamp    = "20060102T150405Z"
 	kubeletConfName  = "kubelet.conf"
 	adminConfName    = "admin.conf"
@@ -36,7 +40,7 @@ and the new CA certificate. Before the old one expires:
   1. Copy %[1]s/{ca.crt,front-proxy-ca.crt,etcd/ca.crt} to a directory on
      every other host and run there: bedrock cert install-ca --from <dir>
   2. Restart k0s on one controller at a time (systemctl restart
-     k0scontroller), waiting for etcd and the Node; then k0sworker on the
+     ` + hostpaths.ControllerUnitName + `), waiting for etcd and the Node; then ` + hostpaths.WorkerUnitName + ` on the
      workers.
   3. Give the new %[1]s/ca.crt to the clients that pinned the old one
      (kubeconfig files, join tokens: create new ones).
@@ -180,6 +184,6 @@ func certInstallCA(args []string, now time.Time, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stdout, "nothing to change: this host already has the renewed CA")
 		return 0
 	}
-	fmt.Fprintf(stdout, "old files in %s; restart k0s on this host (k0scontroller or k0sworker) to load them\n", *backupDir)
+	fmt.Fprintf(stdout, "old files in %s; restart k0s on this host (%s or %s) to load them\n", *backupDir, hostpaths.ControllerUnitName, hostpaths.WorkerUnitName)
 	return 0
 }
