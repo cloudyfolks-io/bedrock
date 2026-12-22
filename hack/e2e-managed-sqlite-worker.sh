@@ -35,7 +35,7 @@ cluster=sqlite-source
 service=sqlite-endpoint
 worker=sqlite-worker
 root_disk=$worker-root
-release=k0s-v1.36.3+k0s.1
+release=k0s-v1.36.8+k0s.0
 busybox=docker.io/library/busybox:1.37.0
 
 [[ $assets =~ ^/[a-zA-Z0-9._/-]+$ && $(realpath -e "$assets") == "$assets" && -O $assets && $(stat -c '%a' "$assets") == 700 ]]

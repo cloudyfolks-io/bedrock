@@ -486,12 +486,10 @@ The role does not give any other right.
 containerd confines each container with its AppArmor profile `cri-containerd.apparmor.d`.
 Ubuntu 26.04 sets `kernel.apparmor_restrict_unprivileged_unconfined = 1`.
 With this setting the container processes get the stacked label `cri-containerd.apparmor.d//&unconfined`.
-The profile of containerd allows signals and ptrace only for the label `cri-containerd.apparmor.d`.
-QEMU then cannot signal its own vCPU threads, and every VM stops with `qemu:cpus_kick_thread: Permission denied`.
+The default profile of the containerd that k0s ships allows `signal` and `ptrace` for the peer with this stacked label.
+QEMU needs this to signal its own vCPU threads.
 
-`bedrock init` and `bedrock join` therefore install the profile before k0s starts, when AppArmor is enabled on the host.
-The profile is the default profile of the containerd that k0s ships, plus two rules.
-The rules allow `signal` and `ptrace` for the peer `cri-containerd.apparmor.d//&unconfined`.
+`bedrock init` and `bedrock join` install this profile unchanged before k0s starts, when AppArmor is enabled on the host.
 The file is `/etc/apparmor.d/bedrock-cri-containerd`.
 `apparmor.service` loads it at boot, before k0s.
 containerd does not generate its own profile when a profile of that name is loaded.

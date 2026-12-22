@@ -35,14 +35,14 @@ COMMON = ("schema", "stage", "nonce", "binding_sha256", "guest", "lima_home", "g
 SQLITE_HARNESS = {
     "hack/e2e-grouped-sqlite-fixture.sh": ("100644", "0497955be51cc9f1870e118458281c4fe635e05eafe726ebb5c6a46537e7cbd1"),
     "hack/e2e-managed-sqlite-source.sh": ("100644", "b16b20fefa93cc7ee1385dee6020d126235167f90598399b836faf4255b55d19"),
-    "hack/e2e-managed-sqlite-worker.sh": ("100644", "14f4c639020d5d9ba8f5a90351f25831cfc0c3879ed85434b73371a9e4166fbf"),
-    "hack/e2e-managed-sqlite-worker-confirm.sh": ("100644", "13e4b3d33261efe4b056baf5cfe57f87f63eaf05428d7cfb381c8c3fd14bc59b"),
-    "hack/e2e-managed-sqlite-recovery.sh": ("100644", "287df001e8991e41e03e43c1ec6648f4974aeac4726900d38e417001505f049d"),
+    "hack/e2e-managed-sqlite-worker.sh": ("100644", "7b9f7f3a328115c4398bf8a1265c5da9b695fe0312f27940115eff89c3c6667a"),
+    "hack/e2e-managed-sqlite-worker-confirm.sh": ("100644", "adaa89f389e9deabd85ddd85bd96ea4dbf40eaee494576eedbc659897931fbcf"),
+    "hack/e2e-managed-sqlite-recovery.sh": ("100644", "29d9036d0309db437333815254629280ec187d52727f9ca34651657575b6a9ec"),
     "hack/e2e-managed-sqlite-copy.sh": ("100644", "a6d14355f71704d76ac1c06e18bea4087252cc5d9803e104ae6f19cdce0642e7"),
     "hack/e2e/grouped-sqlite-boot.sh": ("100644", "01517cee519e3c907f8c4b1b502234fdd58da2a47c37355c89ebfe19ca8e02e1"),
     "hack/e2e/grouped-sqlite-custody.sh": ("100644", "b5e88bab75e9caf2ebc7538b8f12878b1fa0cbb0b9643aed4e0d80f9932ea91a"),
     "hack/e2e/lib.sh": ("100644", "a020ff81d3230bb4894e007fe5845646d2c7fab2a6633bc2c46f6b0b10d9f92b"),
-    "hack/e2e/tenant/clusters.sh": ("100644", "aefafddbfa45abefee1a71e36cea90ebddc7d4d80bec11153874e58d8fca975d"),
+    "hack/e2e/tenant/clusters.sh": ("100644", "ce914580001fb7a79515fbfff7f5f4264ea041f70f817cf404f880b0b88729ae"),
 }
 STATIC_PINS = {
     **{HARNESS_ROOT / path: sha for path, (_, sha) in SQLITE_HARNESS.items()},

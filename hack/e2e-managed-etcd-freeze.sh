@@ -87,7 +87,7 @@ jq -e --arg guest "$guest_uid" --arg ns "$namespace" --arg cluster "$cluster" --
     (.disk.volume | length <= 253 and test("^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$")) and
     (.image_id | test("sha256:[0-9a-f]{64}$")) and (.disk.handle_sha256 | test($sha));
   .version == 1 and .guest_uid == $guest and .namespace == $ns and .cluster == $cluster and
-  .k0s_version == "v1.36.3+k0s.1" and .marker.name == "bedrock-etcd-continuity" and
+  .k0s_version == "v1.36.8+k0s.0" and .marker.name == "bedrock-etcd-continuity" and
   .api_service.name == "etcd-endpoint" and (.api_service.address | test("^[0-9]+([.][0-9]+){3}$")) and
   .api_endpoint == ("https://" + .api_service.address + ":6443") and .konnectivity_endpoint == (.api_service.address + ":8132") and
   .etcd.service.name == $etcd and (.marker.revision | positive) and .marker.revision as $revision |

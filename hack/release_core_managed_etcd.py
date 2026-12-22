@@ -43,7 +43,7 @@ CONTROLLER = "kmc-etcd-source"
 ETCD = CONTROLLER + "-etcd"
 MARKER = "bedrock-etcd-continuity"
 MARKER_KEY = f"/etcd-source/configmaps/default/{MARKER}"
-IMAGES = {"controller": "quay.io/k0sproject/k0s:v1.36.3-k0s.1", "etcd": "quay.io/k0sproject/etcd:v3.7.1"}
+IMAGES = {"controller": "quay.io/k0sproject/k0s:v1.36.8-k0s.0", "etcd": "quay.io/k0sproject/etcd:v3.7.1"}
 POD_FIELDS = ("statefulset", "statefulset_uid", "pod", "pod_uid", "image_id", "container_id", "restart_count")
 MEMBER_FIELDS = ("cluster_id", "member_id", "peer_url", "endpoint", "version", "committed_revision",
                  "raft_term", "raft_index", "raft_applied_index")
@@ -187,7 +187,7 @@ def _check_source(source, guest_uid, images):
     if (not isinstance(address, str) or IPv4Address(address).is_unspecified
             or type(source["version"]) is not int or source["version"] != 2 or source["guest_uid"] != guest_uid
             or source["namespace"] != "bedrock-e2e-etcd-source" or source["cluster"] != "etcd-source"
-            or source["k0s_version"] != "v1.36.3+k0s.1" or api["name"] != "etcd-endpoint"
+            or source["k0s_version"] != "v1.36.8+k0s.0" or api["name"] != "etcd-endpoint"
             or source["api_endpoint"] != f"https://{address}:6443"
             or source["konnectivity_endpoint"] != f"{address}:8132" or marker["name"] != MARKER
             or marker["namespace"] != "default" or marker["state"] != "before-handoff"

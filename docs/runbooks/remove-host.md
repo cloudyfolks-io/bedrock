@@ -78,7 +78,7 @@ When the checks pass, the command marks the Host with the annotation
    `NotReady` already and the step passes at once. With `--dead`, a Node that
    is `Ready` again fails the step: the host was not powered off.
 9. Removes the etcd member (`k0s etcd leave --peer-address`), and the k0s
-   `EtcdMember` and `ControlNode` objects.
+   `EtcdMember` object, and its `ControlNode` object if there is one.
 10. Kicks the host from the OVN Northbound and Southbound raft clusters
     (`ovn-appctl cluster/kick`) when it was a Fabric master. The operator then
     shrinks `ovn-central` to the remaining masters.

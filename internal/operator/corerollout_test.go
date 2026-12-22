@@ -37,7 +37,7 @@ func shippedCore(t *testing.T, dir, version string) string {
 			t.Fatal(err)
 		}
 	}
-	write("release.yaml", "version: "+version+"\nimage: "+image+"\nk0sVersion: v1.36.3+k0s.1\ncomponents:\n  - name: rook\n    version: 1.21.0\n    image: quay.io/ceph/ceph:v20.2.4\n")
+	write("release.yaml", "version: "+version+"\nimage: "+image+"\nk0sVersion: v1.36.8+k0s.0\ncomponents:\n  - name: rook\n    version: 1.21.0\n    image: quay.io/ceph/ceph:v20.2.4\n")
 	write("images.txt", image+"\n")
 	for _, group := range []string{"00-crds", "90-bedrock"} {
 		source := os.DirFS(filepath.Join("..", "..", "manifests", group))
@@ -95,7 +95,7 @@ func TestTheNewOperatorTakesOverWhatTheAgentApplied(t *testing.T) {
 	if err := c.Create(ctx, host); err != nil {
 		t.Fatal(err)
 	}
-	host.Status.AgentVersion, host.Status.K0sVersion = "v2.0.0", "v1.36.3+k0s.1"
+	host.Status.AgentVersion, host.Status.K0sVersion = "v2.0.0", "v1.36.8+k0s.0"
 	if err := c.Status().Update(ctx, host); err != nil {
 		t.Fatal(err)
 	}
