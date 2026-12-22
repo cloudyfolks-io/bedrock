@@ -362,7 +362,11 @@ written user config runs
 call, plus `--ca-file <path>` when the login used one. This way,
 `kubectl` always uses a fresh access token, and nothing long-lived sits
 in the kubeconfig file itself. Parallel calls wait for each other, so
-they spend each refresh token once.
+they spend each refresh token once. A call starts a new sign-in only when
+there is no refresh token or `bedrock-authn` refuses it. When a renewal
+fails for another reason, the call fails and the next call tries again.
+`bedrock login` without `--exec-credential` starts a new sign-in after any
+failed renewal.
 
 `--write-kubeconfig=false` skips this write. This is also the default
 when you leave the flag out. When the target path is a symlink,
