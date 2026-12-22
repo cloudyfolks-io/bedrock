@@ -47,6 +47,7 @@ data:
       ttl: ${BEDROCK_REGISTRY_NATIVE_CACHE_TTL}
       # A cold pull waits until the whole blob is fetched, stored and verified.
       # The default of 5m is too short for a large layer on a slow link.
+      # A stalled upstream download blocks pulls of its blob for this long too.
       cachewritetimeout: 1h
 ---
 apiVersion: v1

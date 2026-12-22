@@ -199,12 +199,20 @@ The `<name>-docker` Secret also holds the login for the cache host.
 
 The cache checks the digest of a whole blob before it sends the first byte of it.
 So the first pull of a large layer starts late.
-The cache has one hour to fetch and store a blob. It goes on when the client gives up, so a later pull finds the blob.
+The cache has one hour to fetch and store a blob (`cachewritetimeout: 1h`). It goes on when the client gives up, so a later pull finds a slow blob.
+
+An upstream download that stalls and keeps its connection open holds every later pull of that blob on the same cache replica.
+The hold stays when the upstream works again. It can last the whole hour. Then the held pulls fail, and the next pull fetches the blob again.
+To end the hold at once, restart the cache:
+
+```sh
+kubectl -n bedrock-oci-registry rollout restart deployment registry-cache
+```
 
 The upstream must meet these rules of Distribution:
 
 - Its token service has the same host and port as the upstream. Docker Hub is the one exception, as `https://registry-1.docker.io`. An upstream with its token service on another host does not work, for example `registry.gitlab.com`.
-- When it redirects a download to another host, the DNS of the cluster gives that host a public address. A DNS service that answers with a private or `100.64.0.0/10` address makes the pull fail. The log of the cache then says `refusing non-public upstream redirect destination`.
+- When it redirects a download to another host, port or scheme, the DNS of the cluster gives the target host a public address. A DNS service that answers with a private or `100.64.0.0/10` address makes the pull fail. The log of the cache then says `refusing non-public upstream redirect destination`.
 
 One cache has one upstream. This is a limit of Distribution.
 For an upstream that needs a login, create the Secret `registry-cache-upstream` in `bedrock-oci-registry` with the keys `username` and `password`.

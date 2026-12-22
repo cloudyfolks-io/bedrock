@@ -135,6 +135,28 @@ func configOf(t *testing.T, objects []*unstructured.Unstructured, name string) (
 	return config, raw
 }
 
+// The write timeout bounds a slow download and also how long a stalled one blocks a blob.
+func TestRegistryDocsStateTheRulesOfTheCache(t *testing.T) {
+	objects := rendered(t, builtAddon(t), map[string]string{
+		"registry-native.host": "registry.example.com", "registry-native.cache-upstream": "https://registry-1.docker.io",
+	})
+	cache, _ := configOf(t, objects, "registry-cache")
+	raw, err := os.ReadFile(filepath.Join("..", "..", "..", "docs", "registry-native.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"`cachewritetimeout: " + cache.Proxy.CacheWriteTimeout + "`",
+		"kubectl -n " + Namespace + " rollout restart deployment " + named(t, objects, "Deployment", "registry-cache").GetName(),
+		// Distribution checks the address of every redirect that leaves the origin.
+		"another host, port or scheme",
+	} {
+		if !strings.Contains(string(raw), want) {
+			t.Errorf("docs/registry-native.md does not say %q", want)
+		}
+	}
+}
+
 func TestOptionalReleaseRendersTheRegistryOnS3BehindTheTokenService(t *testing.T) {
 	bundle := builtAddon(t)
 	if len(bundle.Groups) != 0 || len(bundle.Addons) != 1 {
