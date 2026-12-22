@@ -26,7 +26,8 @@ func chooseVersion(listed []string, wanted, installed string) versionChoice {
 	case installed != "" && !slices.Contains(listed, installed):
 		return versionChoice{hold: true, reason: reasonVersionNotInRelease, message: fmt.Sprintf("version %s is installed and this release does not have it", installed)}
 	case wanted != "" && !slices.Contains(listed, wanted):
-		return versionChoice{target: installed, hold: installed == "", reason: reasonUnknownVersion, message: fmt.Sprintf("this release has no version %s of the addon", wanted)}
+		// An addon without versions has one thing to apply, installed or not.
+		return versionChoice{target: installed, hold: installed == "" && len(listed) > 0, reason: reasonUnknownVersion, message: fmt.Sprintf("this release has no version %s of the addon", wanted)}
 	case wanted != "":
 		return versionChoice{target: wanted}
 	case installed != "":

@@ -77,7 +77,7 @@ wanted one.
 |---|---|---|
 | `Current` | `True` | The wanted version is installed. |
 | `Progressing` | `False` | The version is not ready yet. |
-| `UnknownVersion` | `False` | The release has no version `spec.version`. Bedrock keeps the installed version. With none installed, it installs nothing. |
+| `UnknownVersion` | `False` | The release has no version `spec.version`. Bedrock keeps the installed version. With none installed, it installs nothing. An addon without versions ignores `spec.version` and is applied. |
 | `VersionNotInRelease` | `False` | The release does not have the installed version. Bedrock changes and removes nothing. To install the version of the release, turn the addon off and on again. |
 
 The file `release/components.yaml` lists the versions. Each version has

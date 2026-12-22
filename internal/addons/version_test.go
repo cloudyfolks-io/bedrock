@@ -260,25 +260,26 @@ func TestPruneWaitsForThePodsOfEveryVersion(t *testing.T) {
 	}
 }
 
-func TestAnAddonWithoutVersionsRefusesSpecVersion(t *testing.T) {
+func TestAnAddonWithoutVersionsAppliesDespiteSpecVersion(t *testing.T) {
 	r, c := newFixture(t)
 	bundle := withVersions()
 	bundle.Addons[Loki] = map[string][]*unstructured.Unstructured{"": testBundle.AddonObjects(Loki)}
 	bundle.Spec.Addons = slices.DeleteFunc(bundle.Spec.Addons, func(a platformv1.ReleaseAddon) bool { return a.Name == Loki })
 	r.Bundle = bundle
 	createAddon(t, c, Loki, true, "")
+	install(t, r, c)
 	updateAddon(t, c, Loki, func(a *platformv1.Addon) { a.Spec.Version = "3.7" })
-	runReconcile(t, r, Loki)
-	if exists(c, &appsv1.StatefulSet{}, "monitoring", Loki) {
-		t.Fatal("objects were applied")
+	if err := c.Delete(context.Background(), &appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{Namespace: "monitoring", Name: Loki}}); err != nil {
+		t.Fatal(err)
 	}
-	checkVersionCurrent(t, c, metav1.ConditionFalse, "UnknownVersion")
-	updateAddon(t, c, Loki, func(a *platformv1.Addon) { a.Spec.Version = "" })
 	install(t, r, c)
 	if got := condition(t, c, Loki, "Ready"); got.Status != metav1.ConditionTrue {
 		t.Errorf("ready %+v", got)
 	}
+	checkVersionCurrent(t, c, metav1.ConditionFalse, "UnknownVersion")
 	checkVersions(t, c, "")
+	updateAddon(t, c, Loki, func(a *platformv1.Addon) { a.Spec.Version = "" })
+	runReconcile(t, r, Loki)
 	if hasCondition(t, c, Loki, ConditionVersionCurrent) {
 		t.Error("an addon without versions has a version condition")
 	}
